@@ -1,0 +1,5 @@
+{
+  "web/src/features/tasks/FilterMenu.tsx": {
+    "no-volatile-use-actor": 1
+  }
+}

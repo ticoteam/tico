@@ -13,12 +13,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import time
 import uuid
 
 import pytest
 import yaml
 
+from backend.tests.helpers.wait import wait_for
 
 pytestmark = pytest.mark.slow
 ROOT = Path(__file__).resolve().parents[2]
@@ -384,15 +384,13 @@ class Containers:
         return result
 
     def wait(self, condition, description, seconds=35):
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            try:
-                if condition():
-                    return
-            except (OSError, http.client.HTTPException, ValueError):
-                pass
-            time.sleep(0.2)
-        raise AssertionError("fixture transition timed out: " + description)
+        wait_for(
+            condition,
+            description,
+            seconds=seconds,
+            every=0.2,
+            ignoring=(OSError, http.client.HTTPException, ValueError),
+        )
 
     def applied(self):
         result = self.docker("exec", self.caddy, "cat", "/tmp/tico-caddy/applied", check=False)

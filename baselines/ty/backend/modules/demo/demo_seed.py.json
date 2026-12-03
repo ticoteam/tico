@@ -1,0 +1,235 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/demo/demo_seed.py": [
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 15,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 22,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 29,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 16,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 15,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 18,
+        "endColumn": 31,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 14,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 25,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 21,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 54,
+        "endColumn": 74,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 61,
+        "endColumn": 81,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 59,
+        "endColumn": 79,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 59,
+        "endColumn": 79,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 60,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 20,
+        "endColumn": 70,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 20,
+        "endColumn": 70,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 28,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 44,
+        "endColumn": 67,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 40,
+        "endColumn": 50,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 16,
+        "endColumn": 29,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 16,
+        "endColumn": 29,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-iterable",
+        "startColumn": 33,
+        "endColumn": 47,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 25,
+        "endColumn": 59,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 16,
+        "endColumn": 48,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-iterable",
+        "startColumn": 52,
+        "endColumn": 66,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 55,
+        "endColumn": 61,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-iterable",
+        "startColumn": 24,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 28,
+        "endColumn": 53,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 22,
+        "endColumn": 51,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 36,
+        "endColumn": 40,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 41,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 42,
+        "endColumn": 46,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 45,
+        "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 65,
+        "endColumn": 69,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 32,
+        "endColumn": 48,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 25,
+        "endColumn": 38,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 45,
+        "endColumn": 58,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 87,
+        "endColumn": 103,
+        "lineCount": 1
+      }
+    ]
+  }
+}

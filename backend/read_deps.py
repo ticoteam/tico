@@ -302,21 +302,32 @@ def sweep(conn, batch=BATCH, span=SPAN, stop=None, gate=None, searched=None):
     return done
 
 
-def loop(store, stop, seconds=10, first_wait=60):
-    """`sweep` on its own connection beside the server until it stops; a failed pass is retried on the next. The first
-    pass waits `first_wait` seconds: a server that has just started has every runner replaying its queued writes at
-    once, and a pass started then competes with that burst for the CPU and the writer lock."""
+def periodic(store, stop, seconds=10, first_wait=60):
+    """`sweep` on its own connection beside the server (backend/loops.py), every `seconds`; a failed pass is logged and
+    retried on the next. The first pass waits `first_wait` seconds: a server that has just started has every runner
+    replaying its queued writes at once, and a pass started then competes with that burst for the CPU and the writer
+    lock. `stop` (set on the lifespan's way out) ends a sweep part way."""
+    from .loops import Periodic
+
+    return Periodic("read_deps", Settling(store, stop).one_pass, every=seconds, first_wait=first_wait, on_error=_failed)
+
+
+class Settling:
+    """What one sweep leaves the next: how far every row was searched, in which database file."""
+
+    def __init__(self, store, stop):
+        self.store, self.stop = store, stop
+        self.searched, self.file = {}, None
+
+    def one_pass(self):
+        with self.store.read() as conn:
+            if getattr(conn, "pool_file", None) != self.file:
+                # A restored or replaced database file is searched from its first row again.
+                self.searched, self.file = {}, getattr(conn, "pool_file", None)
+            sweep(conn, stop=self.stop, gate=self.store.writer, searched=self.searched)
+
+
+def _failed(exc):
     import logging
 
-    searched, file = {}, None
-    stop.wait(first_wait)
-    while not stop.is_set():
-        try:
-            with store.read() as conn:
-                if getattr(conn, "pool_file", None) != file:
-                    # A restored or replaced database file is searched from its first row again.
-                    searched, file = {}, getattr(conn, "pool_file", None)
-                sweep(conn, stop=stop, gate=store.writer, searched=searched)
-        except Exception as exc:
-            logging.getLogger("tico.read_deps").error("Settling history reads failed: %s", type(exc).__name__)
-        stop.wait(seconds)
+    logging.getLogger("tico.read_deps").error("Settling history reads failed: %s", type(exc).__name__)

@@ -1,11 +1,12 @@
 // The conversation's reads and writes: its timeline (paged backwards), sending, read marks, and the live reply.
 // Messages themselves reach the timeline through live/patch.ts (the built-in `messages` patcher); this file adds
 // what only a conversation knows: a pending send giving way to its echo, and a reply being written (`runs`).
-import { infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
-import { api, ApiError } from '@/api/client';
-import type { Assistant, SlackMessage, SlackThread } from '@/api/schema';
-import { keys, queryClient, quietRoot, rangeText, transient, write } from '@/data';
-import { onTopic, type TimelineView } from '@/live';
+import { hashKey, infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
+import { useSyncExternalStore } from 'react';
+import { api, ApiError, operation, type OperationAnswer } from '@/api/client';
+import type { AssistantInfo, SlackMessage, SlackThread } from '@/api/schema';
+import { keys, onConnectionStatus, queryClient, quietRoot, rangeText, sessionEpoch, transient, write } from '@/data';
+import { onPatchReset, onTopic, type TimelineView } from '@/live';
 import { newId } from '@/lib/ids';
 import { chatAddress } from '@/lib/chat';
 import { safeFrame } from '@/lib/safeFrame';
@@ -22,18 +23,19 @@ export const liveKey = (id: string) => ['thread', id, 'live'] as const;
 export const waitsKey = (id: string) => ['thread', id, 'waits'] as const;
 export const proposalKey = (aid: string) => ['assistant', 'action', aid] as const;
 
-export type TicoInfo = Pick<Assistant, 'available' | 'bot' | 'can_turn_on' | 'state'> & { room_id: string | null };
+export type TicoInfo = Pick<AssistantInfo, 'available' | 'bot' | 'can_turn_on' | 'state'> & { room_id: string | null };
 
 /**
- * GET /api/v2/assistant, kept to the few fields this app uses: whether Tico is on and its room. The answer also carries
- * the chat's recent messages (about 100 KB), which the chat reads from its timeline instead, so Tico's power and its
- * room share one read: asked for together (the first load, a `bots` change), they cost one.
+ * GET /api/v2/assistant/info: whether Tico is on and its room, without the chat's recent messages, run and cards
+ * (GET /api/v2/assistant's, which the chat reads from its timeline instead). The app's stream waits on it, so it
+ * stays this small. Tico's power and its room share one read: asked for together (the first load, a `bots`
+ * change), they cost one.
  */
 const ticoInfoQuery = queryOptions({
   queryKey: ['assistant', 'info'] as const,
   staleTime: 0,
-  queryFn: async (): Promise<TicoInfo> => {
-    const a = await api.get<Assistant>('/api/v2/assistant');
+  queryFn: async ({ signal }): Promise<TicoInfo> => {
+    const a = await operation('GET /api/v2/assistant/info', {}, { signal });
     return { available: a.available, bot: a.bot, can_turn_on: a.can_turn_on, state: a.state, room_id: a.room_id ?? null };
   },
 });
@@ -64,8 +66,11 @@ export const timelineQuery = (id: string, view?: TimelineView | null) =>
         `/api/v2/threads/${enc(id)}/timeline?flat=1&limit=${PAGE}${viewParam(view)}${pageParam == null ? '' : `&cursor=${enc(String(pageParam))}`}`,
         { signal },
       );
-      // the first page says which bots the thread waits on: the same read, so a chat opened mid-run shows it
-      if (page.bot_status) setWaits(id, page.bot_status, page.bot_status_version);
+      // the first page says which bots the thread waits on: the same read, so a chat opened mid-run shows it. They are
+      // the root's (a sub-thread's included), kept under the root as the stream's `bot_status` names it
+      const root = page.thread?.root_id || id;
+      setRoot(id, root);
+      if (page.bot_status) setWaits(root, page.bot_status, page.bot_status_version);
       return page;
     },
     initialPageParam: null as string | number | null,
@@ -80,6 +85,18 @@ export function rowsOf(data: Timeline | undefined): ChatMessage[] {
   return out;
 }
 
+/** Whether the signed-in person may post in a thread (GET /api/v2/threads/{id} `me.can_post`): a sub-thread a task's
+    Comments shows, which takes a reply only where they may write. */
+export const postableQuery = (thread: string) =>
+  queryOptions({
+    queryKey: ['thread', thread, 'postable'] as const,
+    queryFn: async ({ signal }) => {
+      const t = await operation('GET /api/v2/threads/{thread_id}', { path: { thread_id: thread } }, { signal });
+      return (t.me as { can_post?: boolean } | undefined)?.can_post === true;
+    },
+    staleTime: 5 * 60_000,
+  });
+
 /** The live replies of a conversation, kept in the cache so every view of it shows the same rows. */
 export const liveQuery = (id: string) =>
   queryOptions({
@@ -87,6 +104,34 @@ export const liveQuery = (id: string) =>
     queryFn: () => queryClient.getQueryData<LiveRun[]>(liveKey(id)) ?? [],
     initialData: [] as LiveRun[],
   });
+
+/** Each opened thread's root, from its timeline's first page: a root's bot status is one for all its sub-threads, and
+    the stream's `bot_status` names the root (docs/dev/threads-contract.md 4.10). */
+const roots = new Map<string, string>();
+const rootListeners = new Set<() => void>();
+
+function setRoot(id: string, root: string): void {
+  if (roots.get(id) === root) return;
+  roots.set(id, root);
+  for (const fn of [...rootListeners]) fn();
+}
+
+const onRoot = (fn: () => void) => {
+  rootListeners.add(fn);
+  return () => void rootListeners.delete(fn);
+};
+
+/** The root whose bot status `id` shows: itself until its timeline has said. */
+export const rootOf = (id: string): string => roots.get(id) ?? id;
+
+/** rootOf, kept current where it is drawn: the chat follows its root once the timeline names it. */
+export function useRootOf(id: string): string {
+  return useSyncExternalStore(
+    onRoot,
+    () => rootOf(id),
+    () => id,
+  );
+}
 
 /** How long the bots a thread waits on go without the stream before they are read again: a backstop only. */
 const WAITS_BACKSTOP_MS = 5 * 60_000;
@@ -122,8 +167,9 @@ export const waitsQuery = (id: string) =>
     },
     initialData: { bots: [] } as Waits,
     staleTime: Infinity,
-    // a `replied` row ends nothing the stream could miss: its reply is in the chat
-    refetchInterval: (q) => (q.state.data?.bots.some((b) => b.state !== 'replied') ? WAITS_BACKSTOP_MS : false),
+    // a `replied` row ends nothing the stream could miss (its reply is in the chat), and a `stopped` one stays until a
+    // Retry, a newer message or its task's end, each of which sends its own `bot_status` change
+    refetchInterval: (q) => (q.state.data?.bots.some((b) => b.state !== 'replied' && b.state !== 'stopped') ? WAITS_BACKSTOP_MS : false),
     enabled: !!id,
   });
 
@@ -177,16 +223,38 @@ export interface Send {
   /** A task's chat: the person's words are a task comment (POST /api/v2/tasks/{task}/comments), which reaches only whom
       it addresses; with `to`, the agent whose session it is written to, which wakes it. A reply goes to its author
       instead, as a Reply does. Files go as a thread message (a comment, which wakes nobody): with `to` it takes none.
-      A ❓ is answered on its own card (QuestionCard), not here. */
+      With `ask`, it answers that ❓ by name (the Comments box's ↩ chip). */
   task?: TaskSend;
   /** The view of the task's thread the chat shows: the pending row goes there. */
   view?: TimelineView | null;
+  /** A ❓ it names (`task.ask`): told as it is sent (`start`), and once it was answered by it (`taken`): not held, not
+      sent again answering nothing. */
+  answering?: AnswerHooks;
+  /** A reply to a message of a sub-thread under the chat's thread (an older task's): posted in that thread, by the
+      thread route, never as a task comment; its pending row still shows in the chat. */
+  under?: string;
+}
+
+export interface AnswerHooks {
+  start: (ask: string) => void;
+  taken: (ask: string) => void;
+}
+
+/** What Retry sends again of a pending row (ChatMessage.resend): its request, less what tells the page about it. Its
+    Idempotency-Key is kept by the row's id (`sendKeys`). */
+export interface Resend {
+  request: Omit<Send, 'onMoved' | 'onFailed' | 'answering' | 'retry'>;
+  /** Its ❓ was answered meanwhile: it went on as the request that answers nothing, under `<key>:plain`. */
+  plain?: boolean;
 }
 
 /** Where a task's chat sends: the task, and the agent whose session it is (`to`). */
 export interface TaskSend {
   id: string;
   to?: string;
+  /** The ❓ waiting on the person that this comment answers (`qmark:<id>`), as the Comments box's ↩ chip names it: a
+      comment answers only the ❓ it names. Never with `to`. */
+  ask?: string;
 }
 
 type Sent = ChatMessage | { message?: ChatMessage } | { comment?: ChatMessage } | { hold?: unknown };
@@ -202,11 +270,53 @@ const messageBody = (text: string, from: FromPage | null | undefined, toDm?: str
   ...(toDm && { to_dm: toDm }),
 });
 
+/** The ❓ a comment answered by name was answered already, elsewhere or by an earlier send (409). */
+const answered = (e: unknown) => e instanceof ApiError && e.status === 409 && e.code === 'answered';
+
+/** How one send goes, kept across its resends (a dropped connection's replay, Retry): `plain` once its ❓ was found
+    answered, so every later try is the request that answers nothing, under its own key, never the ❓ again. */
+interface Way {
+  plain: boolean;
+  /** Told before the plain request goes, so a Retry of the row sends that one. */
+  wentPlain: () => void;
+}
+
+/**
+ * A post that answers the ❓ it names (`task.ask`): the comment route, or the thread route of a reply in a sub-thread
+ * (the upload route takes no `ask`: a Reply with files to a ❓'s message answers it there, by its message). That ❓
+ * answered meanwhile (elsewhere, while the words were typed), the words go once more answering nothing (`plain`: a
+ * Reply on the comment route says `no_answer`, else the server would pin the ❓ from its message again) under
+ * `<key>:plain`, which every later try of this send uses. Only an answer the server took and did not hold is `taken`.
+ */
+function naming(s: Send, url: `/api/${string}`, body: Record<string, unknown>, plain: Record<string, unknown>, idempotencyKey: string, way: Way): Promise<Sent> {
+  const ask = s.task && !body.to && !s.toDm ? s.task.ask : undefined;
+  if (!ask) return api.post<Sent>(url, body, { idempotencyKey });
+  const asPlain = () => api.post<Sent>(url, plain, { idempotencyKey: `${idempotencyKey}:plain` });
+  if (way.plain) return asPlain();
+  const settled = (r: Sent) => {
+    void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(s.task!.id) }); // the ❓ it named no longer waits
+    return r;
+  };
+  s.answering?.start(ask);
+  return api.post<Sent>(url, { ...body, ask }, { idempotencyKey }).then(
+    (r) => {
+      if (answerOf(r)) s.answering?.taken(ask);
+      return settled(r);
+    },
+    (e: unknown) => {
+      if (!answered(e)) return Promise.reject(e);
+      way.plain = true;
+      way.wentPlain();
+      return asPlain().then(settled);
+    },
+  );
+}
+
 /** The server looked up the DM a `to_dm` message meant, and it was not the same one by the time it wrote (409). */
 const dmChanged = (e: unknown) => e instanceof ApiError && e.code === 'dm_changed';
 export const isDmChanged = dmChanged;
 
-function post(s: Send, idempotencyKey: string): Promise<Sent> {
+function post(s: Send, idempotencyKey: string, way: Way): Promise<Sent> {
   const files = s.files ?? [];
   const opts = { idempotencyKey };
   if (s.variant === 'tico') {
@@ -220,10 +330,16 @@ function post(s: Send, idempotencyKey: string): Promise<Sent> {
   const reply = s.replyTo ? { in_reply_to: s.replyTo } : {};
   // a session message goes to its agent; a reply goes to whom it answers, never both (the server refuses both)
   const to = s.task?.to && !s.replyTo ? s.task.to : undefined;
-  if (s.task && !files.length)
-    return api.post<Sent>(`/api/v2/tasks/${enc(s.task.id)}/comments`, { text: s.text, ...(to && { to }), ...reply }, opts);
-  const where = s.toDm ? DM_ADDRESS : enc(s.id);
-  if (!files.length) return api.post<Sent>(`/api/v2/threads/${where}/messages`, { ...messageBody(s.text, s.from, s.toDm), ...reply }, opts);
+  if (s.task && !s.under && !files.length) {
+    const body = { text: s.text, ...(to && { to }), ...reply };
+    return naming(s, `/api/v2/tasks/${enc(s.task.id)}/comments`, body, s.replyTo ? { ...body, no_answer: true } : body, idempotencyKey, way);
+  }
+  const where = s.toDm ? DM_ADDRESS : enc(s.under ?? s.id);
+  if (!files.length) {
+    // a reply in a sub-thread: the thread route names its ❓ too; without it, a Reply pins only a ❓ still open
+    const body = { ...messageBody(s.text, s.from, s.toDm), ...reply };
+    return naming(s, `/api/v2/threads/${where}/messages`, body, body, idempotencyKey, way);
+  }
   const f = new FormData();
   f.set('text', s.text);
   if (s.replyTo) f.set('in_reply_to', s.replyTo);
@@ -315,16 +431,114 @@ const pageFor = (s: Send): FromPage | null => (!s.from ? null : s.variant === 't
 /** The thread a `toDm` send was written to, when it is not the one the chat shows. */
 const movedTo = (s: Send, real: ChatMessage) => !!s.toDm && !!(real.conversation_id || real.thread_id) && (real.conversation_id || real.thread_id) !== s.id;
 
+/**
+ * The Idempotency-Key of each send not yet taken, by its pending row: Retry of a "Not sent" message sends it under the
+ * key it was first sent with, so a send whose answer never came (a dropped connection, a gateway's 5xx after the write)
+ * lands once, never twice. A refusal (4xx) is saved under its key and wrote nothing: that key is dropped, and the next
+ * Retry has a fresh one, or it would only replay the refusal.
+ */
+const sendKeys = new Map<string, string>();
+
+/**
+ * The sends whose outcome under their key is unknown: an attempt failed with no answer (a 5xx, or the connection). It may
+ * have landed; a later 4xx (the thread archived meanwhile, whose replay checks access again) says nothing of that, so
+ * such a key is never dropped: Retry once the thread is open again lands once.
+ */
+const ambiguous = new Set<string>();
+
+/** Whether the server answered `e` with a refusal: it wrote nothing, and saved that answer under the key. */
+const refusedOutright = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.status < 500;
+
+/* Sends the server has not taken, by their timeline (its key's hash) and pending row: a failed one is drawn from here
+   too, so a read of the timeline again (a 409's) never takes its words, its files or its Retry away. One leaves when the
+   server takes it, or when the person signs out. */
+const unsent = new Map<string, Map<string, ChatMessage>>();
+const failedRows = new Map<string, ChatMessage[]>();
+const unsentListeners = new Set<() => void>();
+const NONE: ChatMessage[] = [];
+
+function keepUnsent(timeline: string, tmp: string, row: ChatMessage | null): void {
+  const rows = unsent.get(timeline) ?? new Map<string, ChatMessage>();
+  if (row) rows.set(tmp, row);
+  else rows.delete(tmp);
+  if (rows.size) unsent.set(timeline, rows);
+  else unsent.delete(timeline);
+  const failed = [...rows.values()].filter((m) => m.pending === 'failed');
+  if (failed.length) failedRows.set(timeline, failed);
+  else failedRows.delete(timeline);
+  for (const fn of [...unsentListeners]) fn();
+}
+
+function clearUnsent(): void {
+  unsent.clear();
+  failedRows.clear();
+  sendKeys.clear();
+  ambiguous.clear();
+  for (const fn of [...unsentListeners]) fn();
+}
+
+const onUnsent = (fn: () => void) => {
+  unsentListeners.add(fn);
+  return () => void unsentListeners.delete(fn);
+};
+
+/** The sends to a timeline (`id`, its `view`) that failed and wait for Retry: the chat draws each one, whether or not a
+    read of the timeline still holds it. */
+export function useUnsent(id: string, view?: TimelineView | null): ChatMessage[] {
+  const timeline = hashKey(timelineKey(id, view));
+  return useSyncExternalStore(
+    onUnsent,
+    () => failedRows.get(timeline) ?? NONE,
+    () => NONE,
+  );
+}
+
+/** `rows` (oldest first) with each failed send not among them put in by its time. */
+export function withUnsent(rows: ChatMessage[], failed: ChatMessage[]): ChatMessage[] {
+  const missing = failed.filter((f) => !rows.some((m) => m.id === f.id));
+  if (!missing.length) return rows;
+  const out = [...rows];
+  for (const f of missing) {
+    const at = out.findIndex((m) => (m.created_at ?? '') > (f.created_at ?? ''));
+    out.splice(at < 0 ? out.length : at, 0, f);
+  }
+  return out;
+}
+
+/** The pending row `id` of the timeline `key`: one the server has not taken, kept here though a read of the timeline
+    again dropped it, else as the timeline holds it. */
+const pendingRow = (key: readonly unknown[], id: string): ChatMessage | undefined =>
+  unsent.get(hashKey(key))?.get(id) ?? queryClient.getQueryData<Timeline>(key)?.pages.flatMap((p) => p.messages).find((m) => m.id === id);
+
 export async function sendMessage(given: Send): Promise<ChatMessage | null> {
   // a file goes as a thread message, which carries no `to` (the task's comment route has no upload yet): a message to
   // an agent's session takes none, whatever its box held
   const bare = !!given.task?.to && !given.replyTo;
-  const s = { ...given, from: pageFor(given), ...(bare && { files: [] }) };
+  // Retry sends the row's own request (kept on the row, so it goes when the row does) under its kept key: one that
+  // reached the server before its answer was lost is written once, whatever the box aims at by then
+  const kept = given.retry ? pendingRow(timelineKey(given.id, given.view), given.retry)?.resend : undefined;
+  const { onMoved, onFailed, answering } = given;
+  const request: Resend['request'] = kept ? kept.request : (({ onMoved: _m, onFailed: _f, answering: _a, retry: _r, ...rest }) => rest)({ ...given, from: pageFor(given), ...(bare && { files: [] }) });
+  const s: Send = { ...request, onMoved, onFailed, answering, ...(given.retry && { retry: given.retry }) };
   const tmp = s.retry ?? `tmp:${newId()}`;
+  const idempotencyKey = sendKeys.get(tmp) ?? newId();
+  sendKeys.set(tmp, idempotencyKey);
+  const timeline = hashKey(timelineKey(s.id, s.view));
+  const epoch = sessionEpoch();
+  const way: Way = {
+    plain: !!kept?.plain,
+    // the row as the timeline holds it and as it is kept unsent: a Retry or a reread finds the plain request either way
+    wentPlain: () => {
+      const plain = (m: ChatMessage) => (m.id === tmp && m.resend ? { ...m, resend: { ...m.resend, plain: true } } : m);
+      queryClient.setQueryData<Timeline>(timelineKey(s.id, s.view), (d) => withRows(d, (rows) => rows.map(plain)));
+      const held = unsent.get(timeline)?.get(tmp);
+      if (held) keepUnsent(timeline, tmp, plain(held));
+    },
+  };
   const row: ChatMessage = {
     id: tmp,
-    thread_id: s.id,
-    conversation_id: s.id,
+    thread_id: s.under ?? s.id,
+    conversation_id: s.under ?? s.id,
     sender_id: s.me,
     body: s.text,
     created_at: new Date().toISOString(),
@@ -333,14 +547,16 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
       ...(s.files?.length && { attachments: s.files.map((f, i) => ({ id: `${tmp}:${i}`, name: f.name, content_type: f.type })) }),
     },
     pending: 'sending',
+    resend: { request, ...(way.plain && { plain: true }) },
     ...(s.files?.length && { files: s.files }),
     ...(s.replyTo && { in_reply_to: s.replyTo, reply_to: s.quote ?? { id: s.replyTo } }),
   };
+  if (!s.toDm) keepUnsent(timeline, tmp, row);
   try {
     const answer = await write<Sent>({
       key: timelineKey(s.id, s.view),
       optimistic: (d: Timeline | undefined) => withRows(d, (rows) => [...rows.filter((m) => m.id !== tmp), row]),
-      send: (key) => post(s, key),
+      send: (key) => post(s, key, way),
       settle: (d: Timeline | undefined, answer: Sent) => {
         const real = answerOf(answer);
         if (!real) return withRows(d, markRow(tmp, 'held'));
@@ -355,13 +571,29 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
       // back in its box (`onFailed`).
       revert: (d: Timeline | undefined) => withRows(d, s.toDm ? (rows) => rows.filter((m) => m.id !== tmp) : markRow(tmp, 'failed')),
       offline: 'hold',
+      idempotencyKey,
     });
+    sendKeys.delete(tmp);
+    ambiguous.delete(tmp);
+    keepUnsent(timeline, tmp, null);
     const real = answerOf(answer);
     if (real && movedTo(s, real)) s.onMoved?.(real.conversation_id ?? real.thread_id ?? '');
     return real;
   } catch (e) {
+    const refused = refusedOutright(e);
     // The Agent bar keeps no failed row (`revert`): its words go back into its box (`onFailed`), for Send again
-    if (s.toDm) s.onFailed?.(e);
+    if (s.toDm) {
+      sendKeys.delete(tmp);
+      ambiguous.delete(tmp);
+      s.onFailed?.(e);
+      return null;
+    }
+    // signed out meanwhile: nothing of it is kept for whoever signs in next
+    if (sessionEpoch() !== epoch) return null;
+    if (!refused) ambiguous.add(tmp);
+    else if (!ambiguous.has(tmp)) sendKeys.delete(tmp);
+    // as kept while it went (it may have gone on as the plain request meanwhile)
+    keepUnsent(timeline, tmp, { ...(unsent.get(timeline)?.get(tmp) ?? row), pending: 'failed' });
     return null;
   }
 }
@@ -370,6 +602,11 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
 /* ---------------------------------------------------------------- read marks */
 
 const marked = new Map<string, number>();
+
+/** Clear in-memory read marks (sign-out, stopLive, tests). */
+export function resetReadMarks(): void {
+  marked.clear();
+}
 
 /** Read up to `seq`. The highest mark wins on the server too, so only a higher one is sent. The timelines held for the
     thread take the new mark too, so a page opened again from them does not count what was read as new. */
@@ -414,6 +651,9 @@ interface RunEvent {
   conversation_id?: string;
   bot_id?: string;
   state?: string;
+  /** When the change happened (the stream's own field): a `running` state's is when its run started. */
+  at?: string;
+  started_at?: string;
   output?: { kind?: string; compact?: boolean; label?: string; payload?: { text?: string; final?: boolean; delta_kind?: string } };
 }
 interface ThreadEvent {
@@ -433,6 +673,19 @@ const END_WAIT_MS = 2000;
 /** Runs whose output came before their start was seen: drawn from the middle they would start mid-sentence. */
 const late = new Set<string>();
 
+const resetConversationSession = () => {
+  marked.clear();
+  late.clear();
+};
+onConnectionStatus((s) => {
+  if (s === 'signed-out') {
+    resetConversationSession();
+    clearUnsent();
+    roots.clear();
+  }
+});
+onPatchReset(resetConversationSession);
+
 function setRuns(cid: string, fn: (runs: LiveRun[]) => LiveRun[]): void {
   const was = queryClient.getQueryData<LiveRun[]>(liveKey(cid)) ?? [];
   const next = fn(was);
@@ -440,10 +693,17 @@ function setRuns(cid: string, fn: (runs: LiveRun[]) => LiveRun[]): void {
 }
 
 /** A run already under way when its view opened (its snapshot, GET .../execution): drawn as the stream would have drawn
-    it, so the stream's next pieces carry on from there. Nothing when the stream already has it. */
+    it, so the stream's next pieces carry on from there. When the stream already has it, only its start is added. */
 export function seedRun(cid: string, r: LiveRun): void {
   late.delete(r.run);
-  setRuns(cid, (runs) => (runs.some((x) => x.run === r.run) ? runs : [...runs, r]));
+  setRuns(cid, (runs) => {
+    const i = runs.findIndex((x) => x.run === r.run);
+    if (i < 0) return [...runs, r];
+    // the stream's row stays; it takes the snapshot's start when it has none (its `running` change came before the
+    // view opened)
+    const had = runs[i] as LiveRun;
+    return r.since && !had.since ? runs.with(i, { ...had, since: r.since }) : runs;
+  });
 }
 
 /** A run its view drew from a snapshot that has since ended without the stream saying so: its row goes. */
@@ -460,8 +720,12 @@ export function stepRun(runs: LiveRun[], d: RunEvent): LiveRun[] {
   const out = d.output;
   if (!out) {
     if (d.state === 'leased' || d.state === 'running') {
-      if (r || !d.bot_id || late.has(run)) return runs;
-      return [...runs, { run, bot: `bot:${d.bot_id}`, parts: [], typing: null, doing: 'think', ended: false }];
+      // when it started: the event's own word, else a `running` change's time; a run seeded from its snapshot keeps
+      // the snapshot's start
+      const since = d.started_at || (d.state === 'running' ? d.at : undefined);
+      if (r) return since && !r.since && !r.ended ? runs.with(i, { ...r, since }) : runs;
+      if (!d.bot_id || late.has(run)) return runs;
+      return [...runs, { run, bot: `bot:${d.bot_id}`, parts: [], typing: null, doing: 'think', ended: false, ...(since && { since }) }];
     }
     if (r && !r.ended && d.state && d.state !== 'input') return runs.with(i, { ...r, ended: true });
     return runs;
@@ -498,6 +762,21 @@ export function setWaits(cid: string, bots: BotWait[], version?: number): void {
 /** What the live row says: its pieces and what is being typed, a blank line between. */
 export const liveText = (r: LiveRun) =>
   [...r.parts, r.typing ?? ''].map((p) => p.trim()).filter(Boolean).join('\n\n');
+
+/**
+ * Retry a wake whose run stopped before replying (POST /api/v2/wakes/{wake_id}/retry), with the stopped run its status
+ * row named. The server claims it once per stopped run, so a second press, whatever its key, queues nothing. Each press
+ * has its own Idempotency-Key: a refusal (a paused agent) is saved under its key, and a later press once that lifts must
+ * not replay it. Whatever the answer, the thread's status is read again: a Retry moves the row to up next, a refusal
+ * that says the wake moved on takes it away. Rejects with the server's refusal.
+ */
+export async function retryWake(thread: string, wake: string, run: string): Promise<void> {
+  try {
+    await operation('POST /api/v2/wakes/{wake_id}/retry', { path: { wake_id: wake }, body: { retry_id: run } }, { idempotencyKey: newId() });
+  } finally {
+    void queryClient.invalidateQueries({ queryKey: waitsKey(rootOf(thread)), exact: true });
+  }
+}
 
 /** The signed-in person's actor id, from the cache. */
 export const meId = () => queryClient.getQueryData<{ id?: string }>(keys.me())?.id;
@@ -592,14 +871,14 @@ export interface SlackPlace {
 }
 
 /** Whether a message came in from Slack. Every writer stores the channel and the message's time there (`refs.slack`:
-    backend/slack_gateway.py refs_for adds a link, the agent it went to and more; backend/slack_threads.py, a linked
+    backend/modules/channels/slack/slack_gateway.py refs_for adds a link, the agent it went to and more; backend/modules/channels/slack/slack_threads.py, a linked
     channel, stores only `channel`, `ts` and `team`). */
 export function fromSlack(m: Pick<ChatMessage, 'refs'>): boolean {
   const s = m.refs?.slack;
   return typeof s?.channel === 'string' && !!s.channel && typeof s.ts === 'string' && !!s.ts;
 }
 
-/** A message that came in from Slack (`refs.slack`, backend/slack_gateway.py refs_for): its thread, read as the agent
+/** A message that came in from Slack (`refs.slack`, backend/modules/channels/slack/slack_gateway.py refs_for): its thread, read as the agent
     it was routed to. Null when the message did not come from Slack or names no agent. */
 export function slackPlaceOf(m: Pick<ChatMessage, 'refs'>): SlackPlace | null {
   const s = m.refs?.slack;
@@ -686,4 +965,107 @@ export const officePreviewQuery = (url: `/api/${string}`) =>
     staleTime: Infinity,
     retry: (tries, e) => transient(tries, e) || (tries < PREVIEW_TRIES && e instanceof ApiError && e.status === PENDING),
     retryDelay: (tries, e) => Math.min((e instanceof ApiError && e.status === PENDING ? PREVIEW_WAIT : 1000) * 2 ** tries, 30_000),
+  });
+
+/* ---------------------------------------------------------------- an agent's tasks (StatusDots) */
+
+/** A task row as the status dots read it: GET /api/v2/tasks brief rows (done_at once set; turn.running on an agent's
+    turn while it runs). */
+export interface DotTask {
+  id: string;
+  number?: number | null;
+  title: string;
+  status: string;
+  pipeline_id?: string | null;
+  owner_id?: string | null;
+  requester_id?: string | null;
+  assignee_id?: string | null;
+  created_at?: string;
+  updated_at: string;
+  done_at?: string | null;
+  snoozed?: boolean;
+  turn?: { running?: boolean } | null;
+}
+export interface DotTaskList {
+  tasks: DotTask[];
+  cursor?: string;
+  next_after?: string | null;
+}
+
+/** The roles a set is read by: an agent's tasks are the ones it owns, is assigned or asked for; a person's (Tico's
+    dots) the ones they asked for. */
+export type DotRole = 'owner' | 'assignee' | 'requester';
+export const dotRoles = (who: string): readonly DotRole[] => (who.startsWith('human:') ? ['requester'] : ['owner', 'assignee', 'requester']);
+
+/** How many pages a list reads before it leaves the rest. */
+const TASK_PAGES = 50;
+
+/**
+ * A task list page after page (each names the next with `next_after`, passed back as `after`) in one cache entry,
+ * until there is no next page. The first page's `cursor` stays: the stream's changes after it apply again, which is
+ * harmless.
+ */
+async function taskPages(params: Record<string, string | number>, signal: AbortSignal): Promise<DotTaskList> {
+  const read = (after?: string) => {
+    const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+    if (after) q.set('after', after);
+    return api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal });
+  };
+  const first = await read();
+  let tasks = first.tasks;
+  let after = first.next_after;
+  for (let n = 1; after && n < TASK_PAGES; n++) {
+    const page = await read(after);
+    const seen = new Set(tasks.map((t) => t.id));
+    tasks = [...tasks, ...page.tasks.filter((t) => !seen.has(t.id))];
+    after = page.next_after;
+  }
+  return { ...first, tasks, next_after: null };
+}
+
+/* Both reads sit under the tasks root, so the stream's tasks events patch them in place (live/patch.ts). They name the
+   actor by id, never `me`, and send exact: one the server does not know answers 422, never every task. The default
+   snooze filter leaves snoozed tasks out, and a snooze starting or ending moves them out and back live. */
+
+/** The open tasks `who` has in one role, every page. */
+export const openTasksQuery = (role: DotRole, who: string) => {
+  const params = { [role]: who, status: 'open', exact: 'true', brief: 'true', limit: 200 };
+  return queryOptions({ queryKey: keys.tasks.list(params), queryFn: ({ signal }) => taskPages(params, signal) });
+};
+
+/** The 20 tasks `who` most recently finished in one role: the chat's ✓ lines. */
+export const doneTasksQuery = (role: DotRole, who: string) => {
+  const params = { [role]: who, status: 'done', sort: 'finished', exact: 'true', brief: 'true', limit: 20 };
+  return queryOptions({
+    queryKey: keys.tasks.list(params),
+    queryFn: ({ signal }) => {
+      const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+      return api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal });
+    },
+  });
+};
+
+type Latest = OperationAnswer<'GET /api/v2/tasks/latest'>['latest'];
+/** One of a task's newest comments, as its own page shows them (GET /api/v2/tasks/latest): the first line, its author
+    (null when masked) and when. */
+export type LatestLine = Latest[string][number];
+const LATEST_IDS = 100;
+
+/** The newest `n` comments of each task, read in chunks of 100 ids. `stamp` names each row's last change, so a row
+    that changes while shown is read again. A task the viewer may not read, or with no comment, is missing. */
+export const latestQuery = (ids: readonly string[], n: 1 | 3, stamp: string) =>
+  queryOptions({
+    queryKey: ['task-latest', n, ids, stamp] as const,
+    // read again each time the list opens, and kept no longer than it is open: a reopened list never shows the last
+    // opening's lines (a comment since deleted or no longer readable) while it reads
+    staleTime: 0,
+    gcTime: 0,
+    queryFn: async ({ signal }) => {
+      const chunks: string[][] = [];
+      for (let i = 0; i < ids.length; i += LATEST_IDS) chunks.push(ids.slice(i, i + LATEST_IDS));
+      const answers = await Promise.all(
+        chunks.map((c) => operation('GET /api/v2/tasks/latest', { query: { ids: c.join(','), n } }, { signal })),
+      );
+      return Object.assign({}, ...answers.map((a) => a.latest)) as Latest;
+    },
   });

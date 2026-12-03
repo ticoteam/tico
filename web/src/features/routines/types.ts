@@ -21,7 +21,7 @@ export interface ListenRule {
 }
 
 /** `type` says which of the others it carries (backend/automation_flow.py). */
-export interface Trigger {
+export type Trigger = {
   type: string;
   cron?: string;
   tz?: string;
@@ -44,7 +44,7 @@ export interface Trigger {
   only_if?: OnlyIf;
   /** due: the rule's due date it was made for. */
   rule_due_id?: string;
-}
+};
 
 /** `read` is `tasks` or `prs` with that source's filters (`tasks?stage=Release ready&status=open`); one of the two rules. */
 export interface OnlyIf {
@@ -114,7 +114,8 @@ export interface MaintenanceRun {
   id: string;
   started_at: string;
   finished_at?: string | null;
-  ok?: boolean | null;
+  /** 1 when it went well, 0 when it failed, null while running (the declared MaintenanceRun schema). */
+  ok?: number | null;
   result?: string | null;
   steps?: unknown[];
 }
@@ -151,13 +152,13 @@ export interface Hook {
   /** The address without its secret; '' for a built-in one. */
   url: string;
   builtin?: boolean;
-  created_by?: string;
+  created_by?: string | null;
   last_received?: string | null;
   received_24h?: number;
   refused_24h?: number;
   signed?: boolean;
   preset?: string;
-  automations?: { id: string; name: string; owner_id?: string }[];
+  automations?: { id: string; name: string; owner_id?: string | null }[];
   /** Where a call's type is read: a header or a /json/path; '' for the preset's own. */
   type_from?: string;
   /** Calls taken an hour, at most. */
@@ -170,7 +171,7 @@ export interface Hook {
 export interface Delivery {
   delivery: string;
   received_at: string;
-  outcome: 'accepted' | 'refused' | 'rate_limited' | 'replayed' | 'duplicate' | string;
+  outcome: 'accepted' | 'refused' | 'rate_limited' | 'replayed' | 'duplicate' | 'module_off' | string;
   reason?: string | null;
   type?: string | null;
   tasks?: number;
@@ -278,7 +279,7 @@ export interface StageRule {
   reason?: string | null;
   status: string;
   revision: number;
-  created_by?: string;
+  created_by?: string | null;
   updated_at?: string;
   can_edit?: boolean;
   not_acting?: string | null;

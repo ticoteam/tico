@@ -1,7 +1,7 @@
 // "Sign in to Tico" through the Tico Cloud portal (platforms.md 6, after app/src/signin.rs). The portal lists the
 // person's Cloud companies; when they pick, it goes to `{portal}/desktop/orgs/done?issuer=<origin>&org=<server>...`.
 // That navigation is cancelled and read here. Pure.
-import { checkAddress } from './address';
+import { checkAddress, isLoopback } from './address';
 
 const DEFAULT_PORTAL = 'https://app.tico.dev';
 
@@ -63,8 +63,7 @@ export function parsePicks(portal: string, raw: string): Picks | null {
   if (issuerUrl.pathname !== '/' || issuerUrl.search || issuerUrl.hash) return null;
   const host = new URL(issuer.origin).hostname;
   const portalHost = new URL(portal).hostname;
-  const loopback = host === 'localhost' || host === '127.0.0.1';
-  if (host === 'google.com' || host.endsWith('.google.com') || (!loopback && host === portalHost)) return null;
+  if (host === 'google.com' || host.endsWith('.google.com') || (!isLoopback(host) && host === portalHost)) return null;
   const servers: string[] = [];
   for (const raw of url.searchParams.getAll('org')) {
     if (!/^https?:\/\//i.test(raw)) continue;

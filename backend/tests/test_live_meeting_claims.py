@@ -1,11 +1,11 @@
-"""Who owns a claimed live-meeting turn, and how a lost claim ends (backend/live_meetings.py claim_runner_turn,
+"""Who owns a claimed live-meeting turn, and how a lost claim ends (backend/modules/channels/calls/live_meetings.py claim_runner_turn,
 abandon_lost_claims). A bot that claims a turn through the meeting API and loses the answer, or crashes, used to stay
 busy for the rest of the meeting: the poll listed only pending turns, nothing ever aged the claim out, and the router
 passed the bot over as busy. Each test drives the real routes and the router's own admission (_enqueue)."""
 
 import json
 
-from backend import live_meetings as LM
+from backend.modules.channels.calls import live_meetings as LM
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import assign, get, headers, post, runner

@@ -28,10 +28,16 @@ Each accepted call is kept (raw body, headers) for the trigger's `keep_days`, so
 that was given it can read it in parts, and one delivery can be run again. A call's type comes from the
 trigger's `type_from` (a header name, or a JSON pointer starting with /).
 
-A trigger whose `consumer` is `finance` is Finance's (it becomes one when a Finance preset, `mercury`, is set;
-trigger_presets.FINANCE): its calls go to Finance, never to rules or automations; only a finance admin makes one,
-changes, signs, replays, recovers or deletes it, whoever made it;
-and its kept calls are Finance's, never listed here.
+A trigger whose `consumer` is `finance` is Finance's (it becomes one when a Finance preset, `mercury`, is set; Finance
+registers its presets and what its deliveries do in backend/webhook_hooks.py): its calls go to Finance, never to rules or
+automations; only a finance admin makes one, changes, signs, replays, recovers or deletes it, whoever made it;
+and its kept calls are Finance's, never listed here. Where the company runs Finance Off (its store bound Finance's
+handlers off), a call to it is acked and recorded as "Finance is off", and neither its body nor anything read from it is
+kept.
+
+A trigger bound to a two-way issue sync connection is a doorbell (backend/issue_sync_doorbell.py): `receive` hands its
+call to the doorbell before the signature, dedupe, storage and routing below, so its body is never kept, refused or
+not, and no rule or automation hears it. A verified call only marks the synced issues it names to be read again.
 """
 
 import asyncio
@@ -40,27 +46,41 @@ import hmac
 import json
 import re
 import secrets
+import time
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import ConfigDict, Field
 
+from . import api_routing
+from . import area_hooks
 from . import hook_relay
 from . import hubdb as H
+from . import issue_sync_doorbell as doorbells
 from . import models as M
 from . import tico_notices
 from . import trigger_presets as P
+from . import webhook_hooks as WH
 from .models import Contract
 from .slugs import slugify
 from .store import Problem
+from .store_hooks import NotRegistered
 from .api_contract import api_v2
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+    from .auth import Auth
+    from .deps import Deps
 
 PATH = "/api/v2/hooks/"  # under /api/v2: the runner hostname routes only that prefix
 EVENT = "webhook."  # a routine runs `on: webhook.<id>`
 RECEIVED = "webhook.received"  # what rules see
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+AUTOMATIONS = "automations"  # the consumer of a trigger rules and automations hear; any other is a module's
 HOURLY = 60  # deliveries an hour unless the trigger says otherwise; also the refusals logged an hour
 MAX_HOURLY = 600
 KEEP_DAYS = 7
@@ -79,14 +99,16 @@ SWEEP_BATCH = 2000
 MAX_RECOVER_HOURS = 30 * 24  # how far back a recovery may reach (a refused call is kept at most MAX_KEEP_DAYS)
 RECOVER_BATCH = 200  # refused calls one recovery re-runs; `more` says another round waits
 
-_state = {"auth": None}  # set by install: who is an admin
+_state: "dict[str, Auth | None]" = {"auth": None}  # set by wire: who is an admin
 
 
 @dataclass
 class Received:
     """What one call to a trigger came to; every outcome is final (the Gateway relay acks after the commit)."""
 
-    outcome: str  # accepted | duplicate | refused | rate_limited | not_found | challenge
+    outcome: (
+        str  # accepted | duplicate | refused | rate_limited | not_found | challenge (a `module_off` call: accepted)
+    )
     status: int  # the HTTP status a direct sender gets
     delivery: Optional[str]
     reason: Optional[str]
@@ -191,14 +213,51 @@ def finance_owned(trigger):
 
 
 def _consumer_for(preset):
-    """The consumer a verification preset implies: a Finance preset (Mercury's) makes its trigger Finance's."""
-    return "finance" if preset in P.FINANCE else "automations"
+    """The consumer a verification preset implies: a module's preset (Finance's: Mercury's) makes its trigger the
+    module's (backend/webhook_hooks.py)."""
+    return WH.owner(preset) or AUTOMATIONS
+
+
+def _presets():
+    """Every preset a trigger may have: Core's and each registered module's."""
+    return P.PRESETS + WH.presets()
+
+
+def _module_of(trigger):
+    """The module whose trigger this is (its preset's, else its `consumer`), or None for one rules and automations
+    hear."""
+    owner = WH.owner(effective_preset(trigger))
+    if owner is not None:
+        return owner
+    return trigger["consumer"] if trigger["consumer"] != AUTOMATIONS else None
+
+
+# A delivery log row's outcome: acked unchecked while its module is Off here, never "accepted".
+MODULE_OFF = "module_off"
+OFF_SUFFIX = ":off"  # the log id of a module_off call whose own id is already logged with another outcome
+
+
+def _off_key(c, trigger_id, delivery):
+    """The log id of a module_off call: its own, else the first of `<id>:off`, `<id>:off:2`, ... that holds no row of
+    another outcome, so an off call never replaces an accepted (or refused) call's row."""
+    key, n = delivery, 1
+    while True:
+        logged = c.execute(
+            "SELECT outcome FROM trigger_deliveries WHERE trigger_id=? AND delivery=?", (trigger_id, key)
+        ).fetchone()
+        if logged is None or logged["outcome"] == MODULE_OFF:
+            return key
+        key, n = delivery + OFF_SUFFIX + (f":{n}" if n > 1 else ""), n + 1
+
+
+def _module_off(module):
+    """The result row of a delivery its module does not take in this store: "Finance is off"."""
+    words = WH.off_words(module)
+    return {"outcome": module, "target": module, "ok": False, "detail": words}
 
 
 def _finance_admin(c, who):
-    from .finance import reads as finance_reads
-
-    return finance_reads.hook_admin(c, who.actor)
+    return area_hooks.finance().hook_admin(c, who.actor)
 
 
 def _finance_only(c, who, what):
@@ -216,12 +275,13 @@ def _may_change(c, who, trigger, what):
 
 def _leave_finance(c, found, preset):
     """A trigger moved off Finance takes no bank payloads with it: its kept calls go (Finance has its own copy)."""
-    if finance_owned(found) and preset not in P.FINANCE:
+    if finance_owned(found) and WH.owner(preset) is None:
         c.execute("DELETE FROM trigger_bodies WHERE trigger_id=?", (found["id"],))
 
 
 def type_spec(trigger):
-    return trigger["type_from"] or P.TYPE_FROM.get(effective_preset(trigger), "")
+    preset = effective_preset(trigger)
+    return trigger["type_from"] or P.TYPE_FROM.get(preset) or WH.type_from(preset)
 
 
 def hourly_of(trigger):
@@ -353,17 +413,17 @@ def sign(c, who, vault, trigger_id, body):
         H.event(c, who.actor, "trigger.signing_off", trigger_id, {})
         return {"id": trigger_id, "signed": False, "preset": "none"}
     preset = body.preset or (effective_preset(found) if effective_preset(found) != "none" else "hmac")
-    if preset not in P.PRESETS or preset == "none":
+    if preset not in _presets() or preset == "none":
         raise Problem(
             "trigger",
             "A preset is one of: "
-            + ", ".join(p for p in P.PRESETS if p != "none")
+            + ", ".join(p for p in _presets() if p != "none")
             + " (to stop checking, turn signing off)",
             422,
         )
-    if preset in P.FINANCE:
+    if WH.owner(preset) is not None:
         _finance_only(c, who, "make a Finance trigger of")  # its calls would go to Finance
-    if preset in P.HQ_CHECKED:
+    if WH.hq_checked(preset):
         raise Problem(
             "trigger",
             "Intuit and Xero calls are checked by Tico HQ, which holds their keys; this install has none",
@@ -386,9 +446,9 @@ def update(c, who, settings, vault, trigger_id, body):
     unheard call does."""
     found = _row(c, trigger_id)
     _may_change(c, who, found, "change")
-    if body.preset in P.FINANCE:
+    if body.preset and WH.owner(body.preset) is not None:
         _finance_only(c, who, "make a Finance trigger of")
-    if body.preset in P.HQ_CHECKED:
+    if body.preset and WH.hq_checked(body.preset):
         raise Problem(
             "trigger",
             "Intuit and Xero calls are checked by Tico HQ, which holds their keys; this install has none",
@@ -416,10 +476,10 @@ def update(c, who, settings, vault, trigger_id, body):
             raise Problem("trigger", "unheard is log or note", 422)
         sets["unheard"] = body.unheard
     if body.preset is not None and body.preset != effective_preset(found):
-        if body.preset not in P.PRESETS:
-            raise Problem("trigger", "A preset is one of: " + ", ".join(P.PRESETS), 422)
+        if body.preset not in _presets():
+            raise Problem("trigger", "A preset is one of: " + ", ".join(_presets()), 422)
         if body.preset == "none":
-            sets["signing_secret"], sets["preset"], sets["consumer"] = None, "none", "automations"
+            sets["signing_secret"], sets["preset"], sets["consumer"] = None, "none", AUTOMATIONS
         else:
             # The signing secret stays; it must suit the new preset (a Standard Webhooks one is whsec_ and base64).
             if not found["signing_secret"]:
@@ -564,6 +624,7 @@ def remove(c, who, trigger_id):
     ):  # what senders posted goes with it; a new trigger of this id starts clean
         c.execute(f"DELETE FROM {table} WHERE trigger_id=?", (trigger_id,))
     hook_relay.forget(c, trigger_id)  # its Tico Gateway address goes with it
+    doorbells.forget(c, trigger_id)  # and its issue sync binding, so the id made again is a plain trigger
     H.event(c, who.actor, "trigger.deleted", trigger_id, {})
     return {"id": trigger_id, "deleted": True}
 
@@ -632,12 +693,17 @@ def _payload_of(body):
 
 
 def _judge(c, ctx, event=RECEIVED):
-    """What the rules did with this call. Rules never raise; a surprise is rolled back and costs only the rules."""
+    """What the rules did with this call. A surprise is rolled back and costs only the rules; a process that registered
+    no module's rule actions (NotRegistered) fails the whole call, so it is tried again, never judged without them."""
     from . import rules
 
     c.execute("SAVEPOINT trigger_rules")
     try:
         out = [r for r in (rules.judge_event(c, event, ctx) or []) if isinstance(r, dict)]
+    except NotRegistered:
+        c.execute("ROLLBACK TO trigger_rules")
+        c.execute("RELEASE trigger_rules")
+        raise
     except Exception as exc:
         c.execute("ROLLBACK TO trigger_rules")
         c.execute("RELEASE trigger_rules")
@@ -656,26 +722,14 @@ def _route(c, found, delivery, type_, via, body, headers, auth):
     shown = content + (f"\nThe rest: tico trigger delivery {trigger_id} {delivery} --part 2" if cut else "")
     payload = _payload_of(body)
     fired = []
-    if effective_preset(found) == "stripe_finance":
-        # Stripe's balance events are Finance's alone (backend/finance/stripe_sync.py): kept once by event id, a
-        # doorbell only, never shown to rules.
-        from .finance import actions as finance
-
-        status = finance.stripe_delivery(c, payload if isinstance(payload, dict) else {})
-        return fired, [{"outcome": "finance", "target": "finance", "ok": status in ("kept", "seen"), "detail": status}]
-    if effective_preset(found) in ("intuit", "xero"):
-        # QuickBooks and Xero events are Finance's too (spec §3.4, §10): kept once by event id for the books worker.
-        from .finance import actions as finance
-
-        status = finance.books_delivery(c, effective_preset(found), payload if isinstance(payload, dict) else {})
-        return fired, [{"outcome": "finance", "target": "finance", "ok": status != "refused", "detail": status}]
-    if finance_owned(found):
-        # Finance's calls (its bank's events, backend/finance/sync.py) are Finance's alone: kept once by event id, never
-        # shown to rules.
-        from .finance import actions as finance
-
-        kept = finance.receive(c, payload if isinstance(payload, dict) else {})
-        return fired, [{"outcome": "finance", "target": "finance", "ok": True, "detail": "kept" if kept else "seen"}]
+    if (module := _module_of(found)) is not None:
+        # A module's calls (Finance's: its bank's, Stripe's, QuickBooks' and Xero's events) are the module's alone,
+        # handed to what it registered (backend/webhook_hooks.py), never shown to rules. Off in this store (a replay of
+        # a call kept before), nothing reads it.
+        handlers = WH.handlers(c, module)
+        if handlers is None:
+            return fired, [_module_off(module)]
+        return fired, [handlers.deliver(c, effective_preset(found), payload if isinstance(payload, dict) else {})]
     if builtin(trigger_id):
         # A notice from Tico Team is judged once, as `tico.notice`; `webhook.received` is for senders outside Tico.
         results = tico_notices.arrived(c, found, delivery, type_, via, body, payload, content, _judge)
@@ -758,9 +812,23 @@ def receive(
     if len(body) > MAX_BODY:
         return Received("refused", 413, None, f"A webhook body is at most {MAX_BODY // 1024} KB", code="too_large")
     at = received_at or H.now()
+    if (bell := doorbells.of(c, trigger_id)) is not None:
+        # An issue sync doorbell, before anything below keeps or routes the call (backend/issue_sync_doorbell.py).
+        return _doorbell(c, found, bell, body, headers, at, via, sender, vault)
     preset = effective_preset(found)
     delivery = delivery_id or sender or P.body_id(preset, body) or P.fallback_id(headers, body, at)
-    if preset in P.HQ_CHECKED:
+    if (module := _module_of(found)) is not None and WH.handlers(c, module) is None:
+        # The company runs this trigger's module Off: the call is acked and recorded as `module_off`, before its
+        # signature, HQ gating, dedupe or hourly cap are checked, so it never counts as an accepted call. Neither its
+        # body, its headers, its type nor its id in the dedupe ledger is kept, so nothing of it waits for the module to
+        # come back. The logged delivery id is the one the call carried: a sender header, else the body's own id. An id
+        # already logged with another outcome (a call accepted before Finance went off, sent again) keeps its row: this
+        # call is logged beside it as `<id>:off` (`<id>:off:2` and on, where a sender used that id too), unchecked.
+        off = [_module_off(module)]
+        key = _off_key(c, trigger_id, delivery)
+        _log(c, trigger_id, key, sender, body, 0, MODULE_OFF, WH.off_words(module), via=via, results=off, at=at)
+        return Received("accepted", 202, delivery, None, rules=off)
+    if WH.hq_checked(preset):
         # Tico HQ checked this call with the provider's key (spec §3.4), so the install takes it only over its own relay.
         # This address never takes one: the install holds no key to check it with, whatever the headers say.
         if via != "gateway":
@@ -851,6 +919,36 @@ def receive(
     if not _acted(fired, results):
         _unheard(c, found, delivery, type_)
     return Received("accepted", 202, delivery, None, tasks=len(fired), rules=results, type=type_)
+
+
+def _doorbell(c, found, bell, body, headers, at, via, sender, vault):
+    """A call to an issue sync doorbell: checked, and the synced pairs it names marked to be read again. Neither its
+    body nor its headers nor its id in the dedupe ledger is kept, accepted or refused, and no rule or automation hears
+    it; its log row has only its size, type, outcome and how many pairs it marked. No hourly cap: it wakes no model."""
+    trigger_id = found["id"]
+    secret = None
+    if found["signing_secret"]:
+        if vault is None:
+            return Received(
+                "refused", 503, None, "This trigger's signing secret cannot be read here", code="vault_unavailable"
+            )
+        secret = vault.cipher.unseal(c, sealed_as(trigger_id), found["signing_secret"])
+    stamp = H.parse_ts(at)  # a Linear call's signed time is judged against when it came
+    now = stamp.timestamp() if stamp is not None else time.time()
+    rang = doorbells.ring(c, bell, effective_preset(found), headers, body, secret, now)
+    ident = sender or rang.delivery or H.new_id()
+    if not rang.ok:
+        hour = c.execute(
+            "SELECT count(*) FROM trigger_deliveries WHERE trigger_id=? AND outcome='refused' AND received_at>?",
+            (trigger_id, H.shift(H.now(), hours=-1)),
+        ).fetchone()[0]
+        if hour < HOURLY:
+            _log(c, trigger_id, H.new_id(), ident, body, 0, "refused", rang.reason, type=rang.type, via=via, at=at)
+        return Received("refused", rang.status, None, rang.reason, code=rang.code)
+    results = [doorbells.result(rang)]
+    _log(c, trigger_id, ident, "", body, 0, "accepted", type=rang.type, via=via, results=results, at=at)
+    # Linear counts any answer but 200 as a failed delivery, retries it and in time turns the webhook off.
+    return Received("accepted", 200, ident, None, rules=results, type=rang.type)
 
 
 def replay(c, who, auth, trigger_id, delivery):
@@ -1098,223 +1196,280 @@ def sweep(store, now=None, batch=SWEEP_BATCH):
                     break
 
 
-def install(app, settings, store, auth, mutate):
-    _state["auth"] = auth
+def wire(app: "FastAPI") -> None:
+    """Who is an admin, for the module's checks: the app's Auth, set where the old install call stood."""
+    deps: "Deps" = app.state.deps
+    _state["auth"] = deps.auth
 
-    def once(request, body, fn):
-        """A write whose answer carries a secret goes through the vault's receipt (Vault.change): the idempotency row
-        keeps a keyed fingerprint of the request and the answer without the secret, so neither the address secret nor
-        the signing secret is stored in the clear or guessable offline. A replay answers without the secret and with
-        `replayed: true`, so the page asks for a new secret instead of showing an address that lacks it."""
-        shown = {}
 
-        def run(c):
-            shown["replayed"] = False
-            result = fn(c)
-            if "signing_secret" in result:
-                shown["signing_secret"] = result.pop("signing_secret")
-            if "url" in result:
-                shown["url"], result["url"] = result["url"], address(settings, result["id"])
-            return {"trigger": result}
+def _once(request, body, fn, settings):
+    """A write whose answer carries a secret goes through the vault's receipt (Vault.change): the idempotency row
+    keeps a keyed fingerprint of the request and the answer without the secret, so neither the address secret nor
+    the signing secret is stored in the clear or guessable offline. A replay answers without the secret and with
+    `replayed: true`, so the page asks for a new secret instead of showing an address that lacks it."""
+    shown = {}
 
-        out = request.app.state.vault.change(
-            request.state.identity,
-            request.url.path,
-            request.headers.get("idempotency-key"),
-            body,
-            lambda c, who: None,
-            run,
-        )
-        return {"trigger": {**out["trigger"], "replayed": True, **shown}}
+    def run(c):
+        shown["replayed"] = False
+        result = fn(c)
+        if "signing_secret" in result:
+            shown["signing_secret"] = result.pop("signing_secret")
+        if "url" in result:
+            shown["url"], result["url"] = result["url"], address(settings, result["id"])
+        return {"trigger": result}
 
-    def readers(request):
-        who = request.state.identity
-        if who.role not in ("human", "owner", "bot"):
-            raise Problem("forbidden", "Only people and bots read triggers", 403)
-        return who
-
-    @app.get(
-        "/api/v2/triggers",
-        **api_v2("Triggers", "listTriggers", "Every trigger with its address (no secret), settings and routines"),
+    out = request.app.state.vault.change(
+        request.state.identity,
+        request.url.path,
+        request.headers.get("idempotency-key"),
+        body,
+        lambda c, who: None,
+        run,
     )
-    def trigger_list(request: Request):
-        """Every trigger, its address without the secret, its settings, and the automations that listen for it."""
-        who = readers(request)
-        with store.read() as c:
-            rows = listing(c, settings)
-            if not _finance_admin(c, who):
-                rows = [r for r in rows if r["consumer"] != "finance"]  # Finance's calls are read in Finance
-            return {"triggers": rows}
+    return {"trigger": {**out["trigger"], "replayed": True, **shown}}
 
-    @app.post(
-        "/api/v2/triggers",
-        **api_v2(
-            "Triggers", "createTrigger", "Make a trigger (a person or a bot); the address with its secret is shown once"
-        ),
-    )
-    def trigger_create(request: Request, body: TriggerCreate):
-        """A new webhook trigger (a person or a bot may make one). The answer's `url` carries the secret and is shown only now."""
-        return once(request, body, lambda c: create(c, request.state.identity, settings, body))
 
-    @app.get("/api/v2/triggers/{trigger_id}", **api_v2("Triggers", "getTrigger", "One trigger"))
-    def trigger_show(request: Request, trigger_id: str):
-        """One trigger: address without the secret, settings, 24-hour counts and its automations."""
-        who = readers(request)
-        with store.read() as c:
-            if finance_owned(_row(c, trigger_id)):
-                _finance_only(c, who, "read")  # a Finance trigger is shown to finance admins only (spec 3.4)
-            return {"trigger": show(c, settings, trigger_id)}
+shown_once = _once  # for another route whose answer carries a trigger's secrets (backend/issue_sync_routes.py)
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}",
-        **api_v2(
-            "Triggers",
-            "updateTrigger",
-            "Change its name, preset, type source, hourly limit, keep days or unheard setting",
-        ),
-    )
-    def trigger_update(request: Request, trigger_id: str, body: TriggerUpdate):
-        """Change a trigger's name, preset, type source, hourly limit, keep days, or what an unheard call does."""
-        return mutate(
-            request,
-            body,
-            lambda c: {
-                "trigger": update(
-                    c, request.state.identity, settings, getattr(request.app.state, "vault", None), trigger_id, body
-                )
-            },
-        )
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/rotate",
-        **api_v2("Triggers", "rotateTrigger", "A new address secret; the old one stops at once"),
-    )
-    def trigger_rotate(request: Request, trigger_id: str, body: M.Empty):
-        """A new secret; the old address stops working at once."""
-        return once(request, body, lambda c: rotate(c, request.state.identity, settings, trigger_id))
+def _readers(request):
+    who = request.state.identity
+    if who.role not in ("human", "owner", "bot"):
+        raise Problem("forbidden", "Only people and bots read triggers", 403)
+    return who
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/signing",
-        **api_v2(
-            "Triggers",
-            "signTrigger",
-            "Verify calls with a preset (hmac, github, standard, stripe, slack, mercury) or stop; the signing secret is shown once",
-        ),
-    )
-    def trigger_signing(request: Request, trigger_id: str, body: TriggerSigning):
-        """Verify each delivery with a preset (hmac, github, standard, stripe, slack), or stop with `off`. The secret is shown only now."""
-        return once(request, body, lambda c: sign(c, request.state.identity, request.app.state.vault, trigger_id, body))
 
-    @app.get(
-        "/api/v2/triggers/{trigger_id}/deliveries",
-        **api_v2("Triggers", "listTriggerDeliveries", "The latest calls, newest first"),
-    )
-    def trigger_deliveries(request: Request, trigger_id: str):
-        """The latest calls to this trigger, accepted and refused, newest first."""
-        who = readers(request)
-        with store.read() as c:
-            return {"deliveries": deliveries(c, trigger_id, who)}
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/deliveries/{delivery:path}/replay",
-        **api_v2("Triggers", "replayTriggerDelivery", "Run a kept call again as a new occurrence"),
-    )
-    def trigger_replay(request: Request, trigger_id: str, delivery: str, body: M.Empty):
-        """Run one stored delivery again, as a new occurrence. Refused once its body has expired."""
-        return mutate(
-            request, body, lambda c: {"replay": replay(c, request.state.identity, auth, trigger_id, delivery)}
-        )
 
-    @app.get(
-        "/api/v2/triggers/{trigger_id}/deliveries/{delivery:path}",
-        **api_v2(
-            "Triggers",
-            "getTriggerDelivery",
-            "One kept call: redacted headers and body (a bot reads fenced 20,000-character parts, only of a call it was given)",
-        ),
-    )
-    def trigger_delivery(request: Request, trigger_id: str, delivery: str, part: int = 1):
-        """One stored call with redacted headers. People who manage the trigger get the whole body; a bot gets
-        20,000-character fenced parts (`part`), only for a call it was given."""
-        who = readers(request)
-        with store.read() as c:
-            return {"delivery": read(c, who, trigger_id, delivery, part)}
+@router.get(
+    "/api/v2/triggers",
+    **api_v2(
+        "Triggers",
+        "listTriggers",
+        "Every trigger with its address (no secret), settings and routines",
+        "TriggerList",
+    ),
+)
+def trigger_list(request: Request, deps: Injected):
+    """Every trigger, its address without the secret, its settings, and the automations that listen for it."""
+    store = deps.store
+    settings = deps.settings
+    who = _readers(request)
+    with store.read() as c:
+        rows = listing(c, settings)
+        if not _finance_admin(c, who):
+            rows = [r for r in rows if r["consumer"] != "finance"]  # Finance's calls are read in Finance
+        return {"triggers": rows}
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/recover",
-        **api_v2(
-            "Triggers",
-            "recoverTrigger",
-            "Run again, under the current secret and preset, the calls refused in the last since_hours (1-720) whose body is kept; each keeps its delivery id",
-        ),
-    )
-    def trigger_recover(request: Request, trigger_id: str, body: TriggerRecover):
-        """Run again, under the current secret and preset, every refused call of the last `since_hours` that is still kept."""
-        return mutate(
-            request,
-            body,
-            lambda c: {
-                "recover": recover(
-                    c,
-                    request.state.identity,
-                    auth,
-                    getattr(request.app.state, "vault", None),
-                    trigger_id,
-                    body.since_hours,
-                )
-            },
-        )
 
-    @app.post(
-        "/api/v2/triggers/{trigger_id}/delete",
-        **api_v2("Triggers", "deleteTrigger", "Delete a trigger and its kept calls"),
-    )
-    def trigger_delete(request: Request, trigger_id: str, body: M.Empty):
-        """Routines that listened for it stay, and fire again if the same id is made again."""
-        return mutate(request, body, lambda c: {"trigger": remove(c, request.state.identity, trigger_id)})
+@router.post(
+    "/api/v2/triggers",
+    **api_v2(
+        "Triggers",
+        "createTrigger",
+        "Make a trigger (a person or a bot); the address with its secret is shown once",
+        "TriggerShownOnce",
+    ),
+)
+def trigger_create(request: Request, body: TriggerCreate, deps: Injected):
+    """A new webhook trigger (a person or a bot may make one). The answer's `url` carries the secret and is shown only now."""
+    settings = deps.settings
+    return _once(request, body, lambda c: create(c, request.state.identity, settings, body), settings)
 
-    def accept(trigger_id, secret, body, headers, vault):
-        # A wrong address or secret is answered from a read, so it never waits on (or takes) the writer.
-        with store.read() as c:
-            known(c, trigger_id, secret)
-        with store.transaction() as c:
-            return receive(c, trigger_id, body, headers, secret=secret, auth=auth, vault=vault)
 
-    def answer(got):
-        if got.outcome == "challenge":
-            return JSONResponse({"challenge": got.answer}, status_code=200)
-        if got.outcome == "accepted":
-            return JSONResponse(
-                {
-                    "ok": True,
-                    "tasks": got.tasks,
-                    "delivery": got.delivery,
-                    "type": got.type,
-                    "rules": _worked(got.rules),
-                },
-                status_code=202,
+@router.get("/api/v2/triggers/{trigger_id}", **api_v2("Triggers", "getTrigger", "One trigger"))
+def trigger_show(request: Request, trigger_id: str, deps: Injected):
+    """One trigger: address without the secret, settings, 24-hour counts and its automations."""
+    store = deps.store
+    settings = deps.settings
+    who = _readers(request)
+    with store.read() as c:
+        if finance_owned(_row(c, trigger_id)):
+            _finance_only(c, who, "read")  # a Finance trigger is shown to finance admins only (spec 3.4)
+        return {"trigger": show(c, settings, trigger_id)}
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}",
+    **api_v2(
+        "Triggers",
+        "updateTrigger",
+        "Change its name, preset, type source, hourly limit, keep days or unheard setting",
+        "TriggerSaved",
+    ),
+)
+def trigger_update(request: Request, trigger_id: str, body: TriggerUpdate, deps: Injected):
+    """Change a trigger's name, preset, type source, hourly limit, keep days, or what an unheard call does."""
+    mutate = deps.mutate
+    settings = deps.settings
+    return mutate(
+        request,
+        body,
+        lambda c: {
+            "trigger": update(
+                c, request.state.identity, settings, getattr(request.app.state, "vault", None), trigger_id, body
             )
-        if got.outcome == "duplicate":
-            return JSONResponse({"ok": True, "duplicate": True, "tasks": 0, "delivery": got.delivery}, status_code=200)
-        raise Problem(got.code or "not_found", got.reason or "Not found", got.status)
+        },
+    )
 
-    async def take(request: Request, trigger_id: str, secret: str):
-        body = await request.body()
-        if len(body) > MAX_BODY:
-            raise Problem("too_large", f"A webhook body is at most {MAX_BODY // 1024} KB", 413)
-        if not secret:
-            bearer = request.headers.get("authorization", "")
-            secret = bearer[7:].strip() if bearer[:7].lower() == "bearer " else ""
-        return answer(
-            await asyncio.to_thread(
-                accept, trigger_id, secret, body, request.headers, getattr(request.app.state, "vault", None)
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/rotate",
+    **api_v2("Triggers", "rotateTrigger", "A new address secret; the old one stops at once", "TriggerShownOnce"),
+)
+def trigger_rotate(request: Request, trigger_id: str, body: M.Empty, deps: Injected):
+    """A new secret; the old address stops working at once."""
+    settings = deps.settings
+    return _once(request, body, lambda c: rotate(c, request.state.identity, settings, trigger_id), settings)
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/signing",
+    **api_v2(
+        "Triggers",
+        "signTrigger",
+        "Verify calls with a preset (hmac, github, standard, stripe, slack, mercury) or stop; the signing secret is shown once",
+        "TriggerShownOnce",
+    ),
+)
+def trigger_signing(request: Request, trigger_id: str, body: TriggerSigning, deps: Injected):
+    """Verify each delivery with a preset (hmac, github, standard, stripe, slack), or stop with `off`. The secret is shown only now."""
+    settings = deps.settings
+    return _once(
+        request, body, lambda c: sign(c, request.state.identity, request.app.state.vault, trigger_id, body), settings
+    )
+
+
+@router.get(
+    "/api/v2/triggers/{trigger_id}/deliveries",
+    **api_v2("Triggers", "listTriggerDeliveries", "The latest calls, newest first", "TriggerDeliveries"),
+)
+def trigger_deliveries(request: Request, trigger_id: str, deps: Injected):
+    """The latest calls to this trigger, accepted and refused, newest first."""
+    store = deps.store
+    who = _readers(request)
+    with store.read() as c:
+        return {"deliveries": deliveries(c, trigger_id, who)}
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/deliveries/{delivery:path}/replay",
+    **api_v2("Triggers", "replayTriggerDelivery", "Run a kept call again as a new occurrence"),
+)
+def trigger_replay(request: Request, trigger_id: str, delivery: str, body: M.Empty, deps: Injected):
+    """Run one stored delivery again, as a new occurrence. Refused once its body has expired."""
+    auth = deps.auth
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: {"replay": replay(c, request.state.identity, auth, trigger_id, delivery)})
+
+
+@router.get(
+    "/api/v2/triggers/{trigger_id}/deliveries/{delivery:path}",
+    **api_v2(
+        "Triggers",
+        "getTriggerDelivery",
+        "One kept call: redacted headers and body (a bot reads fenced 20,000-character parts, only of a call it was given)",
+        "TriggerDelivery",
+    ),
+)
+def trigger_delivery(request: Request, trigger_id: str, delivery: str, deps: Injected, part: int = 1):
+    """One stored call with redacted headers. People who manage the trigger get the whole body; a bot gets
+    20,000-character fenced parts (`part`), only for a call it was given."""
+    store = deps.store
+    who = _readers(request)
+    with store.read() as c:
+        return {"delivery": read(c, who, trigger_id, delivery, part)}
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/recover",
+    **api_v2(
+        "Triggers",
+        "recoverTrigger",
+        "Run again, under the current secret and preset, the calls refused in the last since_hours (1-720) whose body is kept; each keeps its delivery id",
+    ),
+)
+def trigger_recover(request: Request, trigger_id: str, body: TriggerRecover, deps: Injected):
+    """Run again, under the current secret and preset, every refused call of the last `since_hours` that is still kept."""
+    auth = deps.auth
+    mutate = deps.mutate
+    return mutate(
+        request,
+        body,
+        lambda c: {
+            "recover": recover(
+                c,
+                request.state.identity,
+                auth,
+                getattr(request.app.state, "vault", None),
+                trigger_id,
+                body.since_hours,
             )
+        },
+    )
+
+
+@router.post(
+    "/api/v2/triggers/{trigger_id}/delete",
+    **api_v2("Triggers", "deleteTrigger", "Delete a trigger and its kept calls", "TriggerDeleted"),
+)
+def trigger_delete(request: Request, trigger_id: str, body: M.Empty, deps: Injected):
+    """Routines that listened for it stay, and fire again if the same id is made again."""
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: {"trigger": remove(c, request.state.identity, trigger_id)})
+
+
+def _accept(trigger_id, secret, body, headers, vault, store, auth):
+    # A wrong address or secret is answered from a read, so it never waits on (or takes) the writer.
+    with store.read() as c:
+        known(c, trigger_id, secret)
+    with store.transaction() as c:
+        return receive(c, trigger_id, body, headers, secret=secret, auth=auth, vault=vault)
+
+
+def _answer(got):
+    if got.outcome == "challenge":
+        return JSONResponse({"challenge": got.answer}, status_code=200)
+    if got.outcome == "accepted":
+        return JSONResponse(
+            {
+                "ok": True,
+                "tasks": got.tasks,
+                "delivery": got.delivery,
+                "type": got.type,
+                "rules": _worked(got.rules),
+            },
+            status_code=got.status,
         )
+    if got.outcome == "duplicate":
+        return JSONResponse({"ok": True, "duplicate": True, "tasks": 0, "delivery": got.delivery}, status_code=200)
+    raise Problem(got.code or "not_found", got.reason or "Not found", got.status)
 
-    @app.post(PATH + "{trigger_id}")
-    async def hook_bearer(request: Request, trigger_id: str):
-        return await take(request, trigger_id, "")
 
-    @app.post(PATH + "{trigger_id}/{secret}")
-    async def hook(request: Request, trigger_id: str, secret: str):
-        return await take(request, trigger_id, secret)
+async def _take(request: Request, trigger_id: str, secret: str, store, auth):
+    body = await request.body()
+    if len(body) > MAX_BODY:
+        raise Problem("too_large", f"A webhook body is at most {MAX_BODY // 1024} KB", 413)
+    if not secret:
+        bearer = request.headers.get("authorization", "")
+        secret = bearer[7:].strip() if bearer[:7].lower() == "bearer " else ""
+    return _answer(
+        await asyncio.to_thread(
+            _accept, trigger_id, secret, body, request.headers, getattr(request.app.state, "vault", None), store, auth
+        )
+    )
+
+
+@router.post(PATH + "{trigger_id}")
+async def hook_bearer(request: Request, trigger_id: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    return await _take(request, trigger_id, "", store, auth)
+
+
+@router.post(PATH + "{trigger_id}/{secret}")
+async def hook(request: Request, trigger_id: str, secret: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    return await _take(request, trigger_id, secret, store, auth)

@@ -117,16 +117,22 @@ def save(
 
 
 def save_read(
-    conn: "sqlite3.Connection", item: tuple[str, str, str, str], fields: Row, version: int, due_seen: str = ""
+    conn: "sqlite3.Connection",
+    item: tuple[str, str, str, str],
+    fields: Row,
+    version: int,
+    due_seen: str = "",
+    title: str | None = None,
 ) -> bool:
     """Save what a read saw of an item at `version` (newest wins, item_metadata.save) and clear a failed read's marks.
+    `title`, when the read saw one, replaces the saved title.
     The due mark is cleared only when it is still `due_seen`, the one the read began under: a newer mark stays. Whether
     it was saved."""
     scoped = "source=? AND item_type=? AND item_key=? AND connection_id=?"
     source, item_type, key, connection_id = item
     found = conn.execute(f"SELECT due_at FROM item_metadata WHERE {scoped}", item).fetchone()
     due_now = str(found[0] or "") if found else ""
-    if not save(conn, source, item_type, key, fields, version, connection_id=connection_id):
+    if not save(conn, source, item_type, key, fields, version, title=title, connection_id=connection_id):
         return False
     after = conn.execute(f"SELECT due_at FROM item_metadata WHERE {scoped}", item).fetchone()[0]
     # A tie at the same version keeps or sets its own mark (item_metadata.save); else a mark newer than the read's stays.

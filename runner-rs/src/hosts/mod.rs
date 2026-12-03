@@ -10,7 +10,9 @@ pub mod acp_host;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
-pub mod cursor;
+pub(crate) mod codex_limits;
+pub mod codex_models;
+pub mod copilot;
 pub mod failure;
 pub mod gemini;
 pub mod grok;
@@ -153,12 +155,17 @@ fn secretish_re() -> &'static Regex {
 /// A request too large to send (HTTP 413, hosts::failure::too_large) is never a limit, whatever its body says: the
 /// same request fails the same way after any wait.
 pub fn is_limit(text: &str) -> bool {
-    limit_re().is_match(text) && !is_edge_outage(text) && !failure::too_large(text)
+    (limit_re().is_match(text) || failure::credit_refusal(text))
+        && !is_edge_outage(text)
+        && !failure::too_large(text)
 }
 
 /// Whether a limit notice is the provider's temporary model capacity: quota or billing words in it win.
 pub fn is_capacity(text: &str) -> bool {
-    capacity_re().is_match(text) && !quota_re().is_match(text) && !is_edge_outage(text)
+    capacity_re().is_match(text)
+        && !quota_re().is_match(text)
+        && !failure::credit_refusal(text)
+        && !is_edge_outage(text)
 }
 
 fn edge_re() -> &'static Regex {
@@ -492,6 +499,21 @@ pub fn shell_outside_actions(command: &str) -> Vec<&'static str> {
         .filter(|(_, pattern)| pattern.is_match(command) || pattern.is_match(&normalized))
         .map(|(label, _)| *label)
         .collect()
+}
+
+/// What a Stop says of the queued messages it took back from the harness unread, each in full, or None for none.
+pub fn cleared_notice(cleared: &[String]) -> Option<String> {
+    let n = cleared.len();
+    if n == 0 {
+        return None;
+    }
+    let noun = if n == 1 { "message" } else { "messages" };
+    let mut lines = vec![format!(
+        "Stop cleared {n} queued {noun} the agent had not read:"
+    )];
+    // An image-only message comes back as empty text.
+    lines.extend(cleared.iter().filter(|t| !t.is_empty()).cloned());
+    Some(lines.join("\n\n"))
 }
 
 /// Whether a shell line only reads, judged on the whole line: every run of it (`|`, `;`, `&&`, `||`, newlines) is setup
@@ -995,18 +1017,6 @@ pub fn harness_command(
     }
 }
 
-/// `harness_command` for a harness that runs as this runner's own user even when isolation is on.
-pub fn own_user_harness_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
-    match crate::turn_limits::prefix() {
-        Some(parent) => {
-            let mut cmd = tokio::process::Command::new(&parent[0]);
-            cmd.args(&parent[1..]).arg(program);
-            cmd
-        }
-        None => tokio::process::Command::new(program),
-    }
-}
-
 /// Makes the process `command` starts the leader of a new session and process group, so a stop (`own`) reaches
 /// what it starts (tool commands, MCP servers, a browser) as well as itself. A turn's standard streams are piped, so
 /// losing the controlling terminal costs nothing, and nothing it runs can stop on a read from one.
@@ -1163,12 +1173,11 @@ pub fn return_code(status: &std::io::Result<std::process::ExitStatus>) -> i32 {
 pub enum Host {
     Claude(claude::ClaudeHost),
     Codex(codex::CodexHost),
-    Gemini(gemini::GeminiHost),
     Antigravity(antigravity::AntigravityHost),
     MuseCode(musecode::MuseCodeHost),
     Pi(pi::PiHost),
-    Cursor(cursor::CursorHost),
-    /// A CLI whose manifest says `protocol = "acp"` (Grok Build), on the generic ACP host.
+    /// A CLI whose manifest says `protocol = "acp"` (Grok Build, the Gemini CLI, Cursor's agent), on the generic ACP
+    /// host.
     Acp(acp_host::AcpHost),
 }
 
@@ -1201,11 +1210,9 @@ impl Host {
         match self {
             Host::Claude(h) => h.track_allocation(turn),
             Host::Codex(h) => h.track_allocation(turn),
-            Host::Gemini(h) => h.track_allocation(turn),
             Host::Antigravity(h) => h.track_allocation(turn),
             Host::MuseCode(h) => h.track_allocation(turn),
             Host::Pi(h) => h.track_allocation(turn),
-            Host::Cursor(h) => h.track_allocation(turn),
             Host::Acp(h) => h.track_allocation(turn),
         }
     }
@@ -1239,20 +1246,12 @@ impl Host {
         match self {
             Host::Claude(h) => h.start().await,
             Host::Codex(h) => h.start().await,
-            Host::Gemini(h) => {
-                h.start();
-                Ok(())
-            }
             Host::Antigravity(h) => h.start(),
             Host::MuseCode(h) => {
                 h.start();
                 Ok(())
             }
             Host::Pi(h) => {
-                h.start();
-                Ok(())
-            }
-            Host::Cursor(h) => {
                 h.start();
                 Ok(())
             }
@@ -1267,11 +1266,9 @@ impl Host {
         match self {
             Host::Claude(h) => h.stop().await,
             Host::Codex(h) => h.stop().await,
-            Host::Gemini(h) => h.stop().await,
             Host::Antigravity(h) => h.stop().await,
             Host::MuseCode(h) => h.stop().await,
             Host::Pi(h) => h.stop().await,
-            Host::Cursor(h) => h.stop().await,
             Host::Acp(h) => h.stop().await,
         }
     }
@@ -1280,11 +1277,9 @@ impl Host {
         match self {
             Host::Claude(h) => h.alive(),
             Host::Codex(h) => h.alive(),
-            Host::Gemini(h) => h.alive(),
             Host::Antigravity(h) => h.alive(),
             Host::MuseCode(h) => h.alive(),
             Host::Pi(h) => h.alive(),
-            Host::Cursor(h) => h.alive(),
             Host::Acp(h) => h.alive(),
         }
     }
@@ -1294,11 +1289,9 @@ impl Host {
         match self {
             Host::Claude(_) => "claude",
             Host::Codex(_) => "codex",
-            Host::Gemini(_) => "gemini",
             Host::Antigravity(_) => "antigravity",
             Host::MuseCode(_) => "musecode",
             Host::Pi(_) => "pi",
-            Host::Cursor(_) => "cursor",
             Host::Acp(h) => h.runtime(),
         }
     }
@@ -1318,11 +1311,9 @@ impl Host {
         match self {
             Host::Claude(h) => Ok(h.start_thread(settings)),
             Host::Codex(h) => h.start_thread(bot, settings).await,
-            Host::Gemini(h) => Ok(h.start_thread(settings)),
             Host::Antigravity(h) => Ok(h.start_thread(settings)),
             Host::MuseCode(h) => Ok(h.start_thread(settings)),
             Host::Pi(h) => Ok(h.start_thread(settings)),
-            Host::Cursor(h) => h.start_thread(settings).await,
             Host::Acp(h) => h.start_thread(bot, settings).await,
         }
     }
@@ -1349,11 +1340,9 @@ impl Host {
         match self {
             Host::Claude(h) => Ok(h.resume_thread(thread_id, settings)),
             Host::Codex(h) => h.resume_thread(thread_id, settings).await,
-            Host::Gemini(h) => Ok(h.resume_thread(thread_id, settings)),
             Host::Antigravity(h) => h.resume_thread(thread_id, settings),
             Host::MuseCode(h) => Ok(h.resume_thread(thread_id, settings)),
             Host::Pi(h) => Ok(h.resume_thread(thread_id, settings)),
-            Host::Cursor(h) => Ok(h.resume_thread(thread_id, settings)),
             Host::Acp(h) => h.resume_thread(thread_id, settings).await,
         }
     }
@@ -1370,11 +1359,9 @@ impl Host {
                 h.start_turn(thread_id, text, effort)
             }
             Host::Codex(h) => h.start_turn(thread_id, text, effort).await,
-            Host::Gemini(h) => h.start_turn(thread_id, text, effort),
             Host::Antigravity(h) => h.start_turn(thread_id, text, effort).await,
             Host::MuseCode(h) => h.start_turn(thread_id, text, effort),
             Host::Pi(h) => h.start_turn(thread_id, text, effort).await,
-            Host::Cursor(h) => h.start_turn(thread_id, text, effort),
             Host::Acp(h) => h.start_turn(thread_id, text).await,
         }
     }
@@ -1383,46 +1370,30 @@ impl Host {
         match self {
             Host::Claude(h) => h.steer(thread_id, turn_id, text),
             Host::Codex(h) => h.steer(thread_id, turn_id, text).await,
-            Host::Gemini(_) => Err(failed("Gemini runtime cannot steer a running turn")),
-            Host::Antigravity(h) => h.steer(),
+            Host::Antigravity(h) => h.steer(thread_id, turn_id, text).await,
             Host::MuseCode(_) => Err(HostError::SteerRefused(
                 "Muse Code cannot steer a running turn".into(),
             )),
             Host::Pi(h) => h.steer(thread_id, turn_id, text).await,
-            Host::Cursor(_) => Err(failed("Cursor runtime cannot steer a running turn")),
             Host::Acp(h) => h.steer(thread_id, turn_id, text).await,
         }
     }
 
-    pub async fn interrupt(&self, thread_id: &str, turn_id: &str) -> Result<(), HostError> {
+    /// Stops the running turn, handing back the queued messages the harness took out unread (pi's `clear_queue`).
+    pub async fn interrupt(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<Vec<String>, HostError> {
         match self {
-            Host::Claude(h) => {
-                h.interrupt(thread_id, turn_id);
-                Ok(())
-            }
-            Host::Codex(h) => h.interrupt(thread_id, turn_id).await,
-            Host::Gemini(h) => {
-                h.interrupt(turn_id);
-                Ok(())
-            }
-            Host::Antigravity(h) => {
-                h.interrupt().await;
-                Ok(())
-            }
-            Host::MuseCode(h) => {
-                h.interrupt(thread_id, turn_id);
-                Ok(())
-            }
-            Host::Pi(h) => {
-                h.interrupt(turn_id);
-                Ok(())
-            }
-            Host::Cursor(h) => {
-                h.interrupt(turn_id);
-                Ok(())
-            }
-            Host::Acp(h) => h.interrupt(thread_id).await,
+            Host::Claude(h) => h.interrupt(thread_id, turn_id),
+            Host::Codex(h) => return h.interrupt(thread_id, turn_id).await.map(|()| vec![]),
+            Host::Antigravity(h) => h.interrupt().await,
+            Host::MuseCode(h) => h.interrupt(thread_id, turn_id),
+            Host::Pi(h) => return Ok(h.interrupt(turn_id).await),
+            Host::Acp(h) => return h.interrupt(thread_id).await.map(|()| vec![]),
         }
+        Ok(vec![])
     }
 
     pub fn session_id(&self, thread_id: &str) -> String {
@@ -1433,21 +1404,17 @@ impl Host {
     }
 
     /// Whether this host says when a thread it started is up (a `thread_confirmed` event: Claude's system init,
-    /// Gemini's init, pi's reply to its first prompt, Codex's first turn/started). A new thread on one is kept only then.
+    /// pi's reply to its first prompt, Codex's first turn/started). A new thread on one is kept only then.
     pub fn confirms_threads(&self) -> bool {
-        matches!(
-            self,
-            Host::Claude(_) | Host::Codex(_) | Host::Gemini(_) | Host::Pi(_)
-        )
+        matches!(self, Host::Claude(_) | Host::Codex(_) | Host::Pi(_))
     }
 
     /// Whether a thread this host was asked to resume turned out not to be on this computer, and the harness began a
-    /// new session in its place (Claude Code and Gemini find out only when the turn runs; Antigravity when `agy` will not
+    /// new session in its place (Claude Code finds out only when the turn runs; Antigravity when `agy` will not
     /// resume it, before the prompt goes).
     pub fn restored(&self, thread_id: &str) -> bool {
         match self {
             Host::Claude(h) => h.restored(thread_id),
-            Host::Gemini(h) => h.restored(thread_id),
             Host::Antigravity(h) => h.restored(thread_id),
             _ => false,
         }
@@ -1530,7 +1497,6 @@ impl Host {
         match self {
             Host::Claude(h) => h.confirmed(thread_id),
             Host::Codex(h) => h.confirmed(thread_id),
-            Host::Gemini(h) => h.confirmed(thread_id),
             Host::Pi(h) => h.confirmed(thread_id),
             _ => None,
         }
@@ -2396,6 +2362,7 @@ pub fn bot_key_sign_in(runtime: &str, assignments: &[Value]) -> (&'static str, S
     match runtime {
         "gemini" => gemini::sign_in(assignments),
         "pi" => pi::sign_in(assignments),
+        "copilot" => copilot::sign_in(assignments),
         _ => ("unknown", "This harness's key cannot be checked".into()),
     }
 }
@@ -2417,9 +2384,29 @@ pub fn bot_key_problem(
             pi::needs_grant(config).then_some("OPENROUTER_API_KEY")?,
             "OpenRouter",
         ),
+        "copilot" => {
+            return (!gemini::has_grant_in(grants, bot, copilot::KEY))
+                .then(|| "GitHub Copilot token required".to_string())
+        }
         _ => return None,
     };
     (!gemini::has_grant_in(grants, bot, key)).then(|| format!("{label} API key required"))
+}
+
+/// Before an ACP CLI's agent starts, and before each thread opens on it: the CLI's own state in `home`, and what it
+/// needs in `env` to read it (the Gemini CLI's settings file). Err says why the bot cannot run it.
+pub fn prepare_agent(
+    runtime: &str,
+    home: &std::path::Path,
+    model: &str,
+    settings: &Settings,
+    env: &mut Env,
+) -> Result<(), String> {
+    match runtime {
+        "gemini" => gemini::prepare_agent(home, model, settings, env),
+        "copilot" => copilot::prepare_agent(home, env),
+        _ => Ok(()),
+    }
 }
 
 /// Hand a host's default computer-login store to the account that runs its CLI. Profile homes have their own handoff.
@@ -2505,11 +2492,12 @@ pub fn models(
     match runtime {
         "codex" => crate::readiness::codex_models(profile.and_then(|p| p.home("codex"))),
         "claude" => claude::models(version),
-        "gemini" => gemini::MODELS.iter().map(|s| s.to_string()).collect(),
         "musecode" => musecode::MODELS.iter().map(|s| s.to_string()).collect(),
         "pi" => pi::model_names(),
-        "cursor" => cursor::model_names(),
-        _ => vec![],
+        // An ACP CLI's own list, from its manifest's `[acp.models]` (the Gemini CLI's, Cursor's).
+        other => crate::harness_tools::acp_spec(other)
+            .map(|spec| spec.model_names())
+            .unwrap_or_default(),
     }
 }
 

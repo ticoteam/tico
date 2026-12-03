@@ -185,10 +185,18 @@ CHECKS: dict[str, tuple[Part, ...]] = {
             "Checks pass at the newest commit.",
             at=0.75,  # the page with an older commit's checks scored 0.57 to 0.71 (BARS, "raised_by_eval")
         ),
+        # Task #4976: of Nov 27 to 29's 35 unsure QA verdicts, 22 could not tell what a reviewer found, on pages that gave
+        # findings to both reviewers, called Reviewer 2 the independent reviewer, or said a reviewer found nothing
+        # blocking. Each reviewer part says which findings are that reviewer's and that a clean outcome counts, as the
+        # Review check's findings part says a page with no blocking finding meets it.
         Part(
             "reviewer_1",
-            "says what Reviewer 1 found on the commit it reviewed, or that it found nothing to fix (commits after the "
-            "review are fine)",
+            "says what Reviewer 1 found on the commit it reviewed, or that it found nothing to fix or nothing blocking "
+            "(commits after the review are fine). Reviewer 1 is that review by any name the page gives it (Reviewer 1, the first review, the Review stage's reviewer, or its model). "
+            "Its findings count when the page gives them to Reviewer 1 or to both reviewers, already fixed or still "
+            "open, and its outcome counts when the page says Reviewer 1 found no blocking finding or nothing to fix. A "
+            "page that names Reviewer 1 without saying what it found or that it found nothing, or that lists findings "
+            "without saying which review found them, does not have this part",
             "Reviewer 1's findings are missing.",
             "Can't tell what Reviewer 1 found.",
             "Has Reviewer 1's findings.",
@@ -196,8 +204,12 @@ CHECKS: dict[str, tuple[Part, ...]] = {
         ),
         Part(
             "reviewer_2",
-            "says what Reviewer 2 found on the commit it reviewed, or that it found nothing to fix (commits after the "
-            "review are fine)",
+            "says what Reviewer 2 found on the commit it reviewed, or that it found nothing to fix or nothing blocking "
+            "(commits after the review are fine). Reviewer 2 is that review by any name the page gives it (Reviewer 2, the second or independent review or reviewer, the second opinion, or its model). "
+            "Its findings count when the page gives them to Reviewer 2 or to both reviewers, already fixed or still "
+            "open, and its outcome counts when the page says Reviewer 2 found no blocking finding or nothing to fix. A "
+            "page that names Reviewer 2 without saying what it found or that it found nothing, or that lists findings "
+            "without saying which review found them, does not have this part",
             "Reviewer 2's findings are missing.",
             "Can't tell what Reviewer 2 found.",
             "Has Reviewer 2's findings.",
@@ -350,16 +362,12 @@ def _words(text: object) -> str:
     return " ".join(str(text or "").split())
 
 
-def check_of(rubric: object) -> str | None:
-    """Which of CHECKS a rubric is: the preset's line for it, now or as it shipped before (pipeline_settings.EARLIER), or
-    None for a rubric of a company's own."""
+def _known_texts() -> dict[str, tuple[str, ...]]:
+    """Each of CHECKS's texts: the preset's line for it, now or as it shipped before (pipeline_settings.EARLIER)."""
     from . import pipeline_settings as PS
 
     S: Any = PS
-    said = _words(rubric)
-    if not said:
-        return None
-    known: dict[str, tuple[str, ...]] = {
+    return {
         "spec": (S.SPEC_RUBRIC, *S.EARLIER.get("product-spec/page/rubric", ())),
         # The single review the presets shipped before the one Review stage, and the two reviews on one page since
         # (Tico's text, and its text before the PR-description line).
@@ -372,10 +380,67 @@ def check_of(rubric: object) -> str | None:
         "qa": (S.QA_RUBRIC, *S.EARLIER.get("engineering-qa/page/rubric", ())),
         "validate": (S.VALIDATE_RUBRIC, *S.EARLIER.get("product-validate/page/rubric", ())),
     }
+
+
+# Task #4976: the checks a team may add paragraphs to and keep: a bar that is one of these checks' texts whole, then a
+# blank line and the team's own paragraphs, is asked as the check's calibrated parts and the added text as one more part
+# (ADDED). Engineering's Review bar gained a no-spec paragraph on Nov 28 (settings v26); asked whole from then on, 124 of
+# 148 Review verdicts were unsure and none met. A rewrite, a part of the text, or a paragraph put before it stays a
+# company's own (`near_bar`). Spec, QA and Checked in production are unchanged: an edit to them is asked whole.
+ADDS_TO = ("two_reviews",)
+ADDED = "added"
+_PARAGRAPH = re.compile(r"\n[ \t]*\n")
+
+
+def _split(rubric: object) -> tuple[str | None, str]:
+    """(check, the paragraphs added after it) for a rubric: its check and "" when it is one of CHECKS's texts, the check
+    of ADDS_TO and the rest when the paragraphs before a blank line are one of its texts whole, else (None, "")."""
+    said = _words(rubric)
+    if not said:
+        return None, ""
+    known = _known_texts()
     for check, texts in known.items():
         if any(_words(text) == said for text in texts):
-            return check
-    return None
+            return check, ""
+    paragraphs = _PARAGRAPH.split(str(rubric).strip())
+    for n in range(1, len(paragraphs)):
+        head = _words(" ".join(paragraphs[:n]))
+        for check in ADDS_TO:
+            if any(_words(text) == head for text in known[check]):
+                return check, "\n\n".join(one.strip() for one in paragraphs[n:] if one.strip())
+    return None, ""
+
+
+def check_of(rubric: object) -> str | None:
+    """Which of CHECKS a rubric is: the preset's line for it, now or as it shipped before (pipeline_settings.EARLIER),
+    or one of ADDS_TO's with paragraphs added after it (`added_of`); None for a rubric of a company's own."""
+    return _split(rubric)[0]
+
+
+def added_of(rubric: object) -> str:
+    """The paragraphs a team added after one of ADDS_TO's texts (asked as one more part, `parts_of`), or ""."""
+    return _split(rubric)[1]
+
+
+def _added_part(added: str) -> Part:
+    quoted = added if len(added) <= SENTENCE_CHARS else added[: SENTENCE_CHARS - 1].rstrip() + "…"
+    return Part(
+        ADDED,
+        "meets the paragraph the team added to `requirement.rubric`, read as the rule it states: "
+        f"{json.dumps(added, ensure_ascii=False)}. Where the paragraph applies only to some work (a kind of work, or "
+        "work without something) and it does not apply to this work, the page has this part. Where it says the "
+        "reviews may go on without something, a page that lacks that thing still has this part; what the paragraph "
+        "excuses never counts against the page. The page does not have this part only when it goes against what the "
+        "paragraph asks",
+        f"Doesn't meet the team's added paragraph: {json.dumps(quoted, ensure_ascii=False)}",
+        f"Can't tell if it meets the team's added paragraph: {json.dumps(quoted, ensure_ascii=False)}",
+        "Meets the team's added paragraph.",
+    )
+
+
+def parts_of(check: str, added: str = "") -> tuple[Part, ...]:
+    """The parts a check is asked: CHECKS[check], and the team's added paragraph as one more (`added_of`)."""
+    return (*CHECKS[check], _added_part(added)) if added and check in ADDS_TO else CHECKS[check]
 
 
 # A rubric a company edited to be close to one of Tico's bars, but not the same, is a company's own: asked whole on the
@@ -617,14 +682,15 @@ def part_bar(part: Part, bar: tuple[float, float]) -> tuple[float, float]:
     return yes, min(max(bar[1], part.no_at), yes) if part.no_at is not None else bar[1]
 
 
-def _part_lines(check: str, parts: dict[str, float]) -> tuple[str, float, str]:
+def _part_lines(check: str, parts: dict[str, float], added: str = "") -> tuple[str, float, str]:
     """(verdict, p, reason) from each part's probability: not met naming the parts that are no, else unsure naming the
     parts Jev can't tell, else met. p is the lowest part's, so a check's bands read the same on p alone. Each part is
-    read against the check's bar."""
+    read against the check's bar; a team's added paragraph (`added`) is one more part, on the same bar."""
     bar = BARS.get(check, (MET_AT, NOT_MET_AT))
-    said = {part.key: _band(parts[part.key], part_bar(part, bar)) for part in CHECKS[check] if part.key in parts}
+    asked = parts_of(check, added)
+    said = {part.key: _band(parts[part.key], part_bar(part, bar)) for part in asked if part.key in parts}
     # A part that only makes sense after another (`needs`) is not named while that one is missing.
-    named = [part for part in CHECKS[check] if not (part.needs and said.get(part.needs) == "no")]
+    named = [part for part in asked if not (part.needs and said.get(part.needs) == "no")]
     no = [part.missing for part in named if said.get(part.key) == "no"]
     unclear = [part.unclear for part in named if said.get(part.key) in ("unsure", None)]
     p = min(parts.values()) if parts else 0.5
@@ -808,12 +874,13 @@ def _fit(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def _questions(
-    check: str | None = None, explain: tuple[Part, ...] = (), lines: list[str] | None = None
+    check: str | None = None, explain: tuple[Part, ...] = (), lines: list[str] | None = None, added: str = ""
 ) -> dict[str, Any]:
     """The question set's questions (questions/pipeline-requirement.json): its one `met` question, or for one of CHECKS a
     yes/no question per part (`part_<key>`), each with the set's rules for reading the work and the attachment. A rubric
     asked whole with parts that explain it (`explain_parts`) is asked `met` and those parts beside it, and a rubric asked
-    whole on a page with text also which line of it the answer rests on (READ, from `page_lines`)."""
+    whole on a page with text also which line of it the answer rests on (READ, from `page_lines`). `added` is a team's
+    paragraph after the check's text, asked as one more part (`parts_of`)."""
     asked: dict[str, Any] = J.load_set(QUESTION_SET)["questions"]
     met: dict[str, Any] = asked["met"]
     rules = str(met["instructions"])
@@ -850,7 +917,7 @@ def _questions(
                     f"the work as it is now. Answer high when it does, low when it does not. {rules}"
                 ),
             }
-            for part in CHECKS[check]
+            for part in parts_of(check, added)
         },
     }
 
@@ -858,7 +925,8 @@ def _questions(
 def _asked(rubric: object, text: object = None) -> dict[str, Any]:
     """The questions a requirement with this rubric is asked about a page with this text: its check's parts, or its
     whole question with the parts that explain it and the line it rests on."""
-    return _questions(check_of(rubric), explain_parts(rubric), page_lines(text))
+    check, added = _split(rubric)
+    return _questions(check, explain_parts(rubric), page_lines(text), added)
 
 
 def _default_engine() -> "Callable[[str, dict[str, Any], dict[str, Any], str], dict[str, Any]] | None":
@@ -1043,7 +1111,7 @@ def _finish(
     its parts when it was asked as one of CHECKS (`_part_lines`), else from its one probability."""
     chosen = base["model"]
     p = _probability(result.get("p"))
-    check = check_of(requirement.get("rubric"))
+    check, added = _split(requirement.get("rubric"))
     raw: object = result.get("parts")
     parts: dict[str, float] = {}
     if isinstance(raw, dict):
@@ -1052,7 +1120,7 @@ def _finish(
             if got is not None:
                 parts[str(key)] = got
     if check is not None and parts:
-        verdict, p, reason = _part_lines(check, parts)
+        verdict, p, reason = _part_lines(check, parts, added)
     elif p is None:
         return _failed(base, "The judge's answer could not be read")
     else:

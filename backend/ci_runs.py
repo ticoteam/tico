@@ -27,15 +27,15 @@ from typing import TYPE_CHECKING, Any, cast
 from fastapi import Request
 from pydantic import Field
 
-from . import hubdb, task_caps
-from .finance import ci as FC
+from . import api_routing, area_hooks, hubdb, task_caps
 from .models import Contract
+from .deps import Injected
 from .store import Problem
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
-    from .auth import Auth
+    from .deps import Deps
     from .config import Settings
     from .github_app import GitHubApp
     from .store import Store
@@ -178,15 +178,15 @@ def digest_line(c: sqlite3.Connection, at: str | None = None) -> str | None:
     """The one line of CI build time in a manager's update request (updates.request_text), for today: what CI has cost
     or reserved against today's share, and the builder runs refused today. None when there is nothing to say."""
     at = at or _now()
-    book = FC.current_book(c)
-    found = FC.ci_budget(c, book) if book is not None else None
+    book = area_hooks.finance().ci_book(c)
+    found = area_hooks.finance().ci_budget(c, book) if book is not None else None
     refused = c.execute(
         "SELECT COUNT(*) AS n FROM ci_runs WHERE status = 'refused' AND created_at LIKE ?", (at[:10] + "%",)
     ).fetchone()["n"]
-    spent = FC.day_spent(c, book, found, at) if book is not None and found is not None else 0
+    spent = area_hooks.finance().ci_day_spent(c, book, found, at) if book is not None and found is not None else 0
     if not spent and not refused:
         return None
-    _, share = FC.day_share(c, at)
+    _, share = area_hooks.finance().ci_day_share(c, at)
     line = f"CI today: ${spent / 100:,.2f}"
     if share is not None:
         line += f" of a ${share / 100:,.2f} share"
@@ -310,15 +310,17 @@ def permit(
     if used >= cap:
         why = f"ticket {task['number'] or task['id']} has used its {cap} VM-minutes"
         return _refusal(c, who, task, body.remote_id, body.cpus, body.minutes, reserve, why, at, cap)
-    found, share = FC.day_share(c, at)
-    book = FC.current_book(c)
+    found, share = area_hooks.finance().ci_day_share(c, at)
+    book = area_hooks.finance().ci_book(c)
     if share is not None and found is not None and book is not None:
-        if FC.day_spent(c, book, found, at) + reserve > share:
+        if area_hooks.finance().ci_day_spent(c, book, found, at) + reserve > share:
             why = f"today's CI share (${share / 100:,.2f}) has no room for this run"
             return _refusal(c, who, task, body.remote_id, body.cpus, body.minutes, reserve, why, at, cap)
     hold_id = ""
     if share is not None and found is not None and book is not None and reserve > 0:
-        allowed, hold_id = FC.reserve(c, found, book, body.remote_id, reserve, at, _shift(at, hours=RESERVE_HOURS))
+        allowed, hold_id = area_hooks.finance().ci_reserve(
+            c, found, book, body.remote_id, reserve, at, _shift(at, hours=RESERVE_HOURS)
+        )
         if not allowed:
             why = "the CI budget will not hold this run"
             return _refusal(c, who, task, body.remote_id, body.cpus, body.minutes, reserve, why, at, cap)
@@ -407,13 +409,13 @@ def _record(c: sqlite3.Connection, run: dict[str, Any], jobs: list[dict[str, Any
         (gh_id, minutes, cents, at, row["id"]),
     )
     if not cents and row["hold_id"]:
-        FC.release_unused(c, str(row["hold_id"]), at)  # a run that cost nothing frees its estimate now
+        area_hooks.finance().ci_release(c, str(row["hold_id"]), at)  # a run that cost nothing frees its estimate now
 
 
 def post_unposted(c: sqlite3.Connection, at: str) -> int:
     """Post every priced run that has no entry yet (a run priced before Finance was set up posts once it is). Each run's
     cost goes to CI (6150) against Accrued expenses (2100) in Finance, absorbing its permit's hold."""
-    book = FC.current_book(c)
+    book = area_hooks.finance().ci_book(c)
     if book is None:
         return 0
     rows = c.execute(
@@ -422,7 +424,7 @@ def post_unposted(c: sqlite3.Connection, at: str) -> int:
     ).fetchall()
     posted = 0
     for row in rows:
-        entry_id = FC.post_run(
+        entry_id = area_hooks.finance().ci_post_run(
             c,
             book,
             at,
@@ -505,7 +507,7 @@ def sentences(c: sqlite3.Connection) -> list[dict[str, Any]]:
             "edit": None,
         }
     ]
-    _, share = FC.day_share(c, _now())
+    _, share = area_hooks.finance().ci_day_share(c, _now())
     if share is None:
         text = "No daily CI limit set"
     else:
@@ -515,41 +517,54 @@ def sentences(c: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------------------------------- the routes
-def install(app: "FastAPI", store: "Store", auth: "Auth", mutate: "Callable[..., Any]") -> None:
-    def current_settings() -> "Settings":
-        return store.settings
+def _current_settings(store: "Store") -> "Settings":
+    return store.settings
 
-    ACTIVE["minutes"] = current_settings().ci_minutes_per_ticket
-    ACTIVE["rate"] = current_settings().ci_rate_per_job_minute
 
-    @app.post("/api/v2/ci/permits")
-    def ci_permit(request: Request, body: Permit) -> Any:
-        """A builder's remote run asks to start (scripts/remote.py). Refused with one line when its ticket has used its
-        minutes or today's CI share has no room; the answer is `allowed` either way. Only a bot working the ticket or a
-        person who can read it may ask (may_ask)."""
-        who = request.state.identity
-        cast(Any, auth).domain(who)
-        settings = current_settings()
+def wire(app: "FastAPI") -> None:
+    """The CI rates the server runs with, set once per app where the old install call stood."""
+    deps: "Deps" = app.state.deps
+    store = deps.store
+    ACTIVE["minutes"] = _current_settings(store).ci_minutes_per_ticket
+    ACTIVE["rate"] = _current_settings(store).ci_rate_per_job_minute
 
-        def asker(c: sqlite3.Connection) -> None:
-            # Checked before a replayed Idempotency-Key's answer too: access is current on every retry.
-            task = _task(c, body.task_id)
-            if task is not None:
-                may_ask(c, who, auth, task)
 
-        def work(c: sqlite3.Connection) -> dict[str, Any]:
-            return permit(c, who.actor, body, settings.ci_rate_per_job_minute, settings.ci_minutes_per_ticket, _now())
+router = api_routing.router()
 
-        return mutate(request, body, work, check=asker)
 
-    @app.post("/api/v2/ci/extensions")
-    def ci_extension(request: Request, body: Extension) -> Any:
-        """A manager above a ticket's builder grants the ticket one extension of its CI minutes."""
-        who = request.state.identity
-        cast(Any, auth).domain(who)
-        settings = current_settings()
+@router.post("/api/v2/ci/permits")
+def ci_permit(request: Request, body: Permit, deps: Injected) -> Any:
+    """A builder's remote run asks to start (scripts/remote.py). Refused with one line when its ticket has used its
+    minutes or today's CI share has no room; the answer is `allowed` either way. Only a bot working the ticket or a
+    person who can read it may ask (may_ask)."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    cast(Any, auth).domain(who)
+    settings = _current_settings(deps.store)
 
-        def work(c: sqlite3.Connection) -> dict[str, Any]:
-            return extend(c, who.actor, body.task_id, settings.ci_minutes_per_ticket, _now())
+    def asker(c: sqlite3.Connection) -> None:
+        # Checked before a replayed Idempotency-Key's answer too: access is current on every retry.
+        task = _task(c, body.task_id)
+        if task is not None:
+            may_ask(c, who, auth, task)
 
-        return mutate(request, body, work)
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        return permit(c, who.actor, body, settings.ci_rate_per_job_minute, settings.ci_minutes_per_ticket, _now())
+
+    return mutate(request, body, work, check=asker)
+
+
+@router.post("/api/v2/ci/extensions")
+def ci_extension(request: Request, body: Extension, deps: Injected) -> Any:
+    """A manager above a ticket's builder grants the ticket one extension of its CI minutes."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    cast(Any, auth).domain(who)
+    settings = _current_settings(deps.store)
+
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        return extend(c, who.actor, body.task_id, settings.ci_minutes_per_ticket, _now())
+
+    return mutate(request, body, work)

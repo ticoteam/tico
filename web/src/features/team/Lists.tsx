@@ -140,7 +140,7 @@ const whole = (l: Line) => isListField(l.field) && !!l.value.trim() && (!/_withi
 
 /**
  * A list's name and filter (ui bot-sidebar botFilterOpen): rows a task must all match. New when `list` is left out.
- * Stage and Pipeline are not offered: the server refuses them on save (backend/models.py BotTaskCondition).
+ * Stage and Pipeline are not offered: the server refuses them on save (backend/models_team.py BotTaskCondition).
  */
 export function ListEditor({
   open,

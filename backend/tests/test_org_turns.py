@@ -2,8 +2,11 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
+from backend.tests.helpers.attempt_contention import fleet
 from backend.tests.helpers.start_places import waiters
 from backend.tests.helpers.org_turns import one_person, people
 
@@ -460,3 +463,162 @@ def test_company_turns_row_says_when_in_clock_time_never_an_iso_stamp(api):
     done = row()
     assert not iso.search(done['summary'])
     assert done['summary'].endswith(f"Incident resolved {resolved[11:16]} UTC")
+
+
+def test_a_turn_parked_by_the_stop_is_not_counted_on_its_next_poll(api):
+    """A new turn the company's stop parked must keep waiting on its next start-place poll: its own wait is the stop's
+    (org_turns.in_use leaves it out), so it was never counted and must not take a place past the stop (FV-15 #1)."""
+    from backend import org_turns, start_places
+
+    one_person(api)
+    waiters(api, n=100, running=1)
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute("UPDATE attempts SET state='leased' WHERE id='attempt-100'")
+        c.execute("UPDATE jobs SET state='leased' WHERE attempt_id='attempt-100'")
+        c.execute("DELETE FROM start_places WHERE attempt_id='attempt-100'")
+        c.execute("INSERT INTO start_places(attempt_id,managed) VALUES('attempt-100',1)")
+        assert org_turns.admission(c)['in_use'] == 100
+    for poll in (1, 2):
+        with store.transaction() as c:
+            attempt = c.execute("SELECT * FROM attempts WHERE id='attempt-100'").fetchone()
+            answer = start_places.reserve(c, attempt, store.settings)
+            assert answer == {'reserved': False, 'waiting': REASON}, poll
+            assert org_turns.admission(c)['in_use'] == 100
+
+
+@pytest.mark.parametrize('held_by', ['server-sample', 'runner-report'])
+@pytest.mark.parametrize('parked_first', [True, False], ids=['parked-by-the-stop', 'never-parked'])
+def test_a_computer_hold_does_not_let_a_turn_past_the_company_stop(api, parked_first, held_by):
+    """A turn held by its computer must still pass the stop: the hold's wait reason counted it in use, and once the
+    hold cleared it was granted a place while the company was at its stop (#5418). The hold is either found by the
+    server from the computer's samples, or reported by a Linux runner that checks its own memory before a start."""
+    from backend import org_turns
+    from backend.tests.helpers.start_places import memory
+
+    one_person(api)
+    post(api, 'settings/turn-levels', {'warning_per_person': 1, 'stop_per_person': 2})
+    computer = fleet(api, attempts=3, trees=0)  # attempt-0 and attempt-1 run: the company is at its stop
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute('UPDATE runner_states SET capacity=10 WHERE runner_id=?', (computer['runner_id'],))
+        c.execute("UPDATE attempts SET state='leased' WHERE id='attempt-2'")
+        c.execute("UPDATE jobs SET state='leased' WHERE attempt_id='attempt-2'")
+        c.execute("UPDATE messages SET sender_id='bot:ops' WHERE id='message-2'")  # memory holds a bot's start
+        c.execute("INSERT INTO start_places(attempt_id,managed) VALUES('attempt-2',1)")  # claimed, no start yet
+
+    def start_place():
+        return post(api, 'attempts/attempt-2/start-place', {}, computer['token'])
+
+    def in_use():
+        with store.read() as c:
+            return org_turns.in_use(c)
+
+    if parked_first:
+        assert start_place() == {'reserved': False, 'waiting': REASON}
+        assert start_place() == {'reserved': False, 'waiting': REASON}  # asking again does not pass the stop
+    if held_by == 'server-sample':
+        memory(api, computer, 0.9)
+        assert start_place() == {'reserved': False, 'waiting': REASON}
+    else:
+        held = post(api, 'attempts/attempt-2/start-place', {'waiting': 'computer busy: memory 90%'}, computer['token'])
+        assert held == {'reserved': False}
+        with store.read() as c:
+            assert (
+                c.execute("SELECT wait_reason FROM start_places WHERE attempt_id='attempt-2'").fetchone()[0] == REASON
+            )
+    assert in_use() == 2
+    memory(api, computer, 0.3)
+    assert start_place() == {'reserved': False, 'waiting': REASON}
+    assert in_use() == 2
+    with store.transaction() as c:
+        c.execute("UPDATE attempts SET state='completed' WHERE id='attempt-0'")
+        c.execute("UPDATE jobs SET state='completed' WHERE attempt_id='attempt-0'")
+    assert start_place()['reserved'] is True
+    assert in_use() == 2
+
+
+def _two_waiters_at_the_warning(api):
+    """A computer whose two bots each have a stop-level waiter, the older one's bot paused, the company back under
+    its stop but past its warning."""
+    one_person(api)
+    machine = waiters(api, n=99, running=1)
+    other = runner(api, label='Other synthetic computer')
+    for bot in ('doc-updater', 'finance'):
+        assign(api, other, bot)
+    ready(api, other, ['doc-updater', 'finance'])
+    with api.app.state.store.transaction() as c:
+        c.execute('UPDATE runner_states SET capacity=200 WHERE runner_id=?', (other['runner_id'],))
+    for minutes, bot in ((-2, 'doc-updater'), (-1, 'finance')):
+        post(api, 'chat/' + bot, {'text': 'Synthetic waiting work'})
+        with api.app.state.store.transaction() as c:
+            c.execute(
+                "UPDATE jobs SET created_at=? WHERE bot_id=? AND state='queued'",
+                (H.shift(H.now(), minutes=minutes), bot),
+            )
+    assert post(api, 'jobs/claim', {'start_places': True}, other['token'])['waiting'] == REASON
+    with api.app.state.store.transaction() as c:
+        jobs = dict(
+            c.execute("SELECT bot_id,id FROM jobs WHERE state='queued' AND bot_id IN ('doc-updater','finance')")
+        )
+        assert {r[0] for r in c.execute('SELECT job_id FROM org_turn_waits')} >= set(jobs.values())
+        c.execute("UPDATE attempts SET state='completed' WHERE id IN ('attempt-0','attempt-1','attempt-2')")
+        c.execute("UPDATE jobs SET state='completed' WHERE attempt_id IN ('attempt-0','attempt-1','attempt-2')")
+        c.execute("UPDATE bots SET state='paused' WHERE id='doc-updater'")
+    from backend import org_turns
+
+    with api.app.state.store.transaction() as c:  # the drop under the stop is seen; the waiters stay at the warning
+        value = org_turns.observe(c, api.app.state.store.settings, detailed=False)
+        assert value['at_warning'] and not value['at_stop'], value
+    return machine, other, jobs
+
+
+def test_the_claims_write_passes_over_the_waiters_its_read_found_not_runnable(api, monkeypatch):
+    """Past the warning every claim judged each waiter job by job under the write lock, however many could not run.
+    The read snapshot judges them now: the write checks only the waiter chosen, and the oldest runnable one goes."""
+    _, other, jobs = _two_waiters_at_the_warning(api)
+    execution = api.app.state.execution
+    real, checked = execution.candidate, []
+
+    def candidate(c, *args, job_id=None, **kw):
+        if job_id is not None:
+            checked.append((job_id, bool(getattr(c, 'write_transaction', False))))
+        return real(c, *args, job_id=job_id, **kw)
+
+    monkeypatch.setattr(execution, 'candidate', candidate)
+    answer = post(api, 'jobs/claim', {'start_places': True}, other['token'])
+    assert answer['attempt'] and answer['attempt']['job_id'] == jobs['finance'], answer
+    assert (jobs['doc-updater'], False) in checked
+    assert (jobs['doc-updater'], True) not in checked, checked
+
+
+def test_a_claim_with_no_runnable_waiter_is_answered_on_the_read_connection(api, monkeypatch):
+    """Waiters that cannot run (their bots paused) and nothing else queued: the claim is answered from its read, as
+    an idle one is, instead of taking the write lock to judge every waiter again."""
+    _, other, _ = _two_waiters_at_the_warning(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='paused' WHERE id='finance'")
+    wrote = []
+    monkeypatch.setattr(api.app.state.execution, 'claim', lambda *a, **k: wrote.append(1) or {'attempt': None})
+    assert post(api, 'jobs/claim', {'start_places': True}, other['token'])['attempt'] is None
+    assert not wrote
+
+
+def test_a_write_that_finds_more_unplanned_waiters_than_it_may_check_answers_waiting(api, monkeypatch):
+    """The write checks the waiters its read never judged, at most CLAIM_PICKS: past that the claim answers waiting
+    and the next poll plans again, instead of judging an unbounded backlog under the lock."""
+    from backend import execution
+    from backend.execution import ClaimFaults
+    from backend.models import Claim
+
+    _, other, _ = _two_waiters_at_the_warning(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='paused' WHERE id='finance'")
+    monkeypatch.setattr(execution, 'CLAIM_PICKS', 1)
+    failed = ClaimFaults()
+    failed.waiters = {'passed': set()}  # a read that judged none of them
+    who = execution.Identity('runner:' + other['runner_id'], 'runner', runner_id=other['runner_id'])
+    with api.app.state.store.transaction() as c:
+        row = api.app.state.execution.runner(c, who)
+        assert api.app.state.execution.company_waiter(c, who, Claim(), row, failed=failed) == (None, None)
+        assert api.app.state.execution.company_waiter(c, who, Claim(), row) is None  # no plan: every waiter

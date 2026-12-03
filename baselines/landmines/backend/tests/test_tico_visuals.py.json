@@ -1,5 +1,0 @@
-{
-  "backend/tests/test_tico_visuals.py": {
-    "timing-assert": 1
-  }
-}

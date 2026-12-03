@@ -70,6 +70,12 @@ SCHEMAS.update(
                     "description": "the file's details only: the file it was made from, when the caller may read it",
                 },
                 "may_edit": {"type": "boolean", "description": "the file's details only: may change tags and metadata"},
+                "visual_src": {
+                    "type": ["string", "null"],
+                    "description": "the file's details only, a page: the address it shows live from; null when this "
+                    "install cannot show it inline",
+                },
+                "visual_app": {"type": "boolean", "description": "the file's details only, a page: it shows as an app"},
             },
             required=[
                 "id",
@@ -115,11 +121,44 @@ SCHEMAS.update(
             required=["bot", "files"],
         ),
         "BotFileResult": obj({"file": "o", "created": "b"}, required=["file"]),
+        # GET /api/v2/files/{fid}/info: the file as its bot's list shows it, with its details (files.Files.info).
+        "BotFileShown": obj({"file": ref("BotFile")}),
         "FileTag": obj({"id": "s", "key": "s", "label": "s"}),
         "FileTags": obj({"file": "s", "tags": items(ref("FileTag"))}),
         "FileMetadata": obj({"file": "s", "metadata": {"type": "object"}}),
         "FileActivity": obj({"file": "s", "activity": "a"}, actors=ACTORS),
-        "FileVersions": obj({"file": "s", "versions": "a"}),
+        # One version as files.Files.versions lists it, newest first; `signed` on a version a signing made.
+        "FileVersions": obj(
+            {
+                "file": "s",
+                "versions": items(
+                    obj(
+                        {
+                            "version": "i",
+                            "current": "b",
+                            "signed": {
+                                "oneOf": [obj({"by": "s", "by_name": "s", "at": "s"}), {"type": "null"}],
+                                "description": "who signed it in Tico, when a signing made this version",
+                            },
+                            "name": "s",
+                            "size": "i",
+                            "mime": "s",
+                            "digest": "s",
+                            "actor": "s",
+                            "created_at": "s",
+                            "url": {"type": "string", "description": "where its bytes download from"},
+                            "github_url": "n",
+                            "width": {"type": ["integer", "null"]},
+                            "height": {"type": ["integer", "null"]},
+                            "duration_ms": {"type": ["integer", "null"]},
+                            "poster_blob_id": "n",
+                            "thumb_blob_id": "n",
+                            "media_state": {"type": "string", "enum": ["ready", "pending", "none"]},
+                        }
+                    )
+                ),
+            }
+        ),
         "FileSigning": obj(
             {
                 "id": "s",

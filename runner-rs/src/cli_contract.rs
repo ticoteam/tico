@@ -1,15 +1,16 @@
-//! What the runner needs from the real `claude` and `codex` CLIs, checked against the CLIs themselves.
+//! What the runner needs from the real Connect-capable CLIs, checked against the CLIs themselves.
 //!
-//! Every other test drives a fake `claude` or `codex` script. The product drives the real ones, which change every
+//! Every other test drives a fake CLI script. The product drives the real ones, which change every
 //! week, and a cloud computer installs the newest (`[update] policy = "latest"`, docs/cloud-machines.md). These tests
-//! run whichever `claude` and `codex` are on PATH, in an empty home, up to authentication and never through it, and
+//! run `claude`, `codex` and `agy` from PATH, in empty homes, up to authentication and never through it, and
 //! read what they print with the runner's own code: `login::parse`, the harness manifests, `hosts::is_auth_rejected`.
 //!
-//! One command, on any machine with both CLIs: `scripts/cli_contract.sh` (docs/harnesses.md, Contract check).
+//! One command, on any machine with these CLIs: `scripts/cli_contract.sh` (docs/harnesses.md, Contract check).
 //! They are `#[ignore]`d so no ordinary test run starts a real CLI or reaches a provider.
 //!
 //! No sign-in is ever finished: `claude setup-token` and `claude auth login` get a made-up code, `codex login --device-auth` is stopped
-//! as soon as it has shown its link and code. A failure never prints a link, a code or a token: only `parse`'s
+//! as soon as it has shown its link and code, and `agy acp --login` stops at its code prompt.
+//! A failure never prints a link, a code or a token: only `parse`'s
 //! scrubbed lines.
 //!
 //! `login.rs` keeps `spawn`, `oauth_retry` and `oauth_failure` private, so the terminal here is opened the way
@@ -36,10 +37,14 @@ use crate::login::parse;
 const MADE_UP_CODE: &str = "tico-contract-not-a-code#tico-contract-not-a-state";
 
 /// An empty home for one test, with `open` and `xdg-open` that do nothing so no CLI opens a browser.
-struct Home(PathBuf);
+struct Home(PathBuf, Env);
 
 impl Home {
     fn new() -> Home {
+        Home::with_env(&[])
+    }
+
+    fn with_env(env: &[(String, String)]) -> Home {
         let root = std::env::temp_dir().join(format!(
             "tico-cli-contract-{}",
             uuid::Uuid::new_v4().simple()
@@ -50,12 +55,12 @@ impl Home {
         for name in ["open", "xdg-open", "no-browser"] {
             crate::util::write_script(&root.join("bin").join(name), "#!/bin/sh\nexit 0\n");
         }
-        Home(root)
+        Home(root, env.iter().cloned().collect())
     }
 
     fn env(&self) -> Env {
         let path = std::env::var("PATH").unwrap_or_default();
-        Env::from([
+        let mut env = Env::from([
             (
                 "PATH".to_string(),
                 format!("{}:{path}", self.0.join("bin").display()),
@@ -70,7 +75,9 @@ impl Home {
                 self.0.join("bin/no-browser").display().to_string(),
             ),
             ("TERM".to_string(), "xterm-256color".to_string()),
-        ])
+        ]);
+        env.extend(self.1.clone());
+        env
     }
 
     fn command(&self, exe: &str, args: &[String]) -> Command {
@@ -320,9 +327,8 @@ fn squeezed(raw: &str, hide: &str) -> String {
 }
 
 #[test]
-#[ignore = "runs the real claude and codex CLIs: scripts/cli_contract.sh"]
-fn both_clis_report_a_version_the_runner_can_read() {
-    let home = Home::new();
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
+fn connectable_clis_report_a_version_the_runner_can_read() {
     // The CLIs a plan can be connected on (the manifest's `connect`): the ones this contract is about.
     let connectable: Vec<Manifest> = harness_tools::load_all()
         .unwrap()
@@ -330,11 +336,15 @@ fn both_clis_report_a_version_the_runner_can_read() {
         .filter(|m| m.login.as_ref().is_some_and(|l| !l.connect.is_empty()))
         .collect();
     assert_eq!(
-        connectable.len(),
-        2,
-        "a new CLI with Connect needs its own contract tests here"
+        connectable
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["antigravity", "claude-code", "codex"],
+        "Connect-capable manifests must match the CLIs with live sign-in tests here"
     );
     for m in connectable {
+        let home = Home::with_env(&m.env);
         let (code, out) = home.run(&m.executable, &m.version_args, "", 30);
         assert_eq!(code, Some(0), "`{} --version` failed", m.executable);
         let found = Regex::new(&m.version_pattern)
@@ -363,7 +373,7 @@ fn both_clis_report_a_version_the_runner_can_read() {
 }
 
 #[test]
-#[ignore = "runs the real claude and codex CLIs: scripts/cli_contract.sh"]
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
 fn claude_still_has_every_command_and_flag_the_runner_passes() {
     let home = Home::new();
     let m = manifest("claude-code");
@@ -386,6 +396,8 @@ fn claude_still_has_every_command_and_flag_the_runner_passes() {
     turn.extend([
         "--setting-sources",
         "--strict-mcp-config",
+        "--permission-mode",
+        "--disallowedTools",
         "--tools",
         "--disable-slash-commands",
         "--settings",
@@ -434,7 +446,7 @@ fn claude_still_has_every_command_and_flag_the_runner_passes() {
 }
 
 #[test]
-#[ignore = "runs the real claude and codex CLIs: scripts/cli_contract.sh"]
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
 fn codex_still_has_every_command_and_flag_the_runner_passes() {
     let home = Home::new();
     let m = manifest("codex");
@@ -476,7 +488,7 @@ fn codex_still_has_every_command_and_flag_the_runner_passes() {
 }
 
 #[test]
-#[ignore = "runs the real claude and codex CLIs: scripts/cli_contract.sh"]
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
 fn a_signed_out_cli_says_so_in_the_words_the_status_check_reads() {
     let home = Home::new();
     // Claude Code: one JSON object whose `loggedIn` is false (login.rs `sign_in_status`, "json").
@@ -517,7 +529,7 @@ fn a_signed_out_cli_says_so_in_the_words_the_status_check_reads() {
 }
 
 #[test]
-#[ignore = "runs the real claude and codex CLIs: scripts/cli_contract.sh"]
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
 fn claude_connect_shows_a_link_and_a_code_prompt_and_a_wrong_code_gives_the_retry_screen() {
     let home = Home::new();
     let login = manifest("claude-code").login.unwrap();
@@ -581,7 +593,7 @@ fn claude_connect_shows_a_link_and_a_code_prompt_and_a_wrong_code_gives_the_retr
 }
 
 #[test]
-#[ignore = "runs the real claude and codex CLIs: scripts/cli_contract.sh"]
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
 fn claude_full_login_shows_a_link_with_the_manual_code_callback_and_a_code_prompt() {
     // A full login's Connect (backend/claude_login.py) runs the CLI's own sign-in on the side, not `setup-token`.
     let home = Home::new();
@@ -720,7 +732,7 @@ fn short_sign_in_link(url: &str) -> bool {
 }
 
 #[test]
-#[ignore = "runs the real claude and codex CLIs: scripts/cli_contract.sh"]
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
 fn codex_device_sign_in_shows_a_link_and_a_one_time_code() {
     let home = Home::new();
     let login = manifest("codex").login.unwrap();
@@ -758,7 +770,54 @@ fn codex_device_sign_in_shows_a_link_and_a_one_time_code() {
 }
 
 #[test]
-#[ignore = "runs the real claude and codex CLIs: scripts/cli_contract.sh"]
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
+fn antigravity_connect_shows_a_google_link_and_a_code_prompt() {
+    let m = manifest("antigravity");
+    let home = Home::with_env(&m.env);
+
+    let status = m.capabilities.sign_in_status;
+    assert_eq!(status.check, "command");
+    let (_, out) = home.run(&m.executable, &status.args, "", status.timeout_s);
+    assert!(
+        out.to_lowercase().contains(&status.not_ready),
+        "`agy models` in an empty home does not say {:?}: readiness would not see a signed-out Antigravity",
+        status.not_ready
+    );
+
+    let plan_home = home.0.join("plan");
+    std::fs::create_dir(&plan_home).unwrap();
+    let login = m.login.unwrap();
+    let argv: Vec<String> = login
+        .connect
+        .iter()
+        .map(|arg| arg.replace("{home}", plan_home.to_str().unwrap()))
+        .collect();
+    let mut screen = Screen::start(&home, &m.executable, &argv, login.terminal);
+    let ready = screen.wait(60, |raw| {
+        let (url, _, _, prompt) = parse(raw, "");
+        !url.is_empty() && prompt
+    });
+    let (url, _, _, prompt) = parse(&screen.raw(), "");
+    assert!(
+        ready,
+        "`agy acp --login` did not show a readable Google link and code prompt within 60 s (link: {}, prompt: {prompt})",
+        !url.is_empty()
+    );
+    assert!(
+        url::Url::parse(&url)
+            .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("accounts.google.com")),
+        "`agy acp --login` did not show an HTTPS link to Google's sign-in"
+    );
+
+    drop(screen);
+    assert!(
+        !plan_home.join(&login.connect_file).exists(),
+        "Antigravity wrote a Connect token before sign-in"
+    );
+}
+
+#[test]
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
 fn a_claude_turn_with_no_login_ends_as_a_refused_sign_in() {
     let home = Home::new();
     let mut argv = strings(&["-p"]);
@@ -771,6 +830,10 @@ fn a_claude_turn_with_no_login_ends_as_a_refused_sign_in() {
         "--setting-sources",
         "",
         "--strict-mcp-config",
+        "--permission-mode",
+        "bypassPermissions",
+        "--disallowedTools",
+        "AskUserQuestion",
         "--tools",
         "",
         "--disable-slash-commands",
@@ -820,7 +883,7 @@ fn a_claude_turn_with_no_login_ends_as_a_refused_sign_in() {
 
 /// The `is_error` answer Switch to API key reads (login.rs `key_works`) for a key the provider refuses.
 #[test]
-#[ignore = "runs the real claude and codex CLIs: scripts/cli_contract.sh"]
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
 fn claude_answers_a_refused_api_key_as_an_error_the_key_check_reads() {
     let home = Home::new();
     let check = manifest("claude-code").capabilities.api_key_check;
@@ -924,7 +987,7 @@ impl Drop for AppServer {
 }
 
 #[test]
-#[ignore = "runs the real claude and codex CLIs: scripts/cli_contract.sh"]
+#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
 fn a_codex_turn_with_no_login_ends_as_a_refused_sign_in() {
     let home = Home::new();
     let mut server = AppServer::start(&home);

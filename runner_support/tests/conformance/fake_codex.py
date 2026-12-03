@@ -22,6 +22,7 @@ import threading
 import time
 
 import credential_use
+import waiting
 
 GRANTED = ("ACME_API_KEY", "HUB_TOKEN", "HUB_API_URL", "HUB_BOT", "TICO_CRED_SOCKET", "HOME", "CODEX_HOME")
 
@@ -99,18 +100,22 @@ def main():
             "Open this link\n  https://auth.openai.com/codex/device \nEnter this one-time code\n   ABCD-1234",
             flush=True,
         )
-        deadline = time.time() + 120
-        while time.time() < deadline:
-            if os.path.exists(os.path.join(home, "deny")):
-                print("Login was not completed")
-                sys.exit(1)
-            if os.path.exists(os.path.join(home, "approve")):
-                with open(os.path.join(home, "auth.json"), "w") as f:
-                    f.write("{}")
-                print("Successfully logged in")
-                return
-            time.sleep(0.05)
-        sys.exit(1)
+        try:
+            waiting.wait_for(
+                lambda: any(os.path.exists(os.path.join(home, answer)) for answer in ("deny", "approve")),
+                "the device login answered",
+                seconds=120,
+                every=0.05,
+            )
+        except AssertionError:
+            sys.exit(1)
+        if os.path.exists(os.path.join(home, "deny")):
+            print("Login was not completed")
+            sys.exit(1)
+        with open(os.path.join(home, "auth.json"), "w") as f:
+            f.write("{}")
+        print("Successfully logged in")
+        return
     if sys.argv[1:3] == ["app-server", "generate-json-schema"]:
         schema(sys.argv[sys.argv.index("--out") + 1])
         return
@@ -245,8 +250,7 @@ def main():
                         "params": {"threadId": thread, "turnId": turn, "delta": "Working on it"},
                     }
                 )
-                while os.getppid() == parent:
-                    time.sleep(0.1)
+                waiting.until_the_runner_goes(parent)
                 return
             if "LIMIT" in text:
                 if "codex" in os.environ.get("FAKE_LIMIT_SPENDS", ""):

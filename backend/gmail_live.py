@@ -2,7 +2,7 @@
 
 Callers check mailbox access before asking for a token. Every token comes from the one door, backend/google_tokens.py:
 the Workspace key or the person's own Connect Google grant. `send` delivers one frozen email the send queue has already
-permitted (backend/email_sending.py `drain`); it never retries. Only the token caches survive a call;
+permitted (backend/modules/channels/mail/email_sending.py `drain`); it never retries. Only the token caches survive a call;
 the connector's pure normalizer supplies the same message fields without loading Google client libraries.
 
 Drafts are found again by the Message-ID Tico gave them (`draft_find`, Gmail's `rfc822msgid:` search over drafts), so a
@@ -18,9 +18,9 @@ import uuid
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
-from . import google_tokens, outbound_http
-from .email_content import MAX_RAW
-from .mail_lib.gmail import normalize
+from . import google_mcp, google_tokens, outbound_http
+from . import channel_hooks
+from .channel_hooks import MAX_RAW_EMAIL as MAX_RAW
 from .store import Problem
 
 BASE = "https://gmail.googleapis.com/gmail/v1/users/"
@@ -36,12 +36,25 @@ SCAN_MAX = 20000  # message ids `all_ids` lists
 HTTP_MAX_BYTES = 8 * 1024 * 1024
 PAGE_MAX_BYTES = 256 * 1024
 OPEN_MAX_BYTES = 2 * 1024 * 1024
+# A list page's fields. resultSizeEstimate is always there, so a search that finds nothing still has a field to send
+# (Gmail answers a mask that leaves nothing with an empty body).
+LIST_PAGE_FIELDS = "messages(id),nextPageToken,resultSizeEstimate"
 METADATA_HEADERS = ("From", "To", "Cc", "Subject", "Date", "List-Id", "List-Unsubscribe")
 MUTABLE_SYSTEM_LABELS = frozenset(("INBOX", "UNREAD", "STARRED", "IMPORTANT"))
 PROTECTED_LABELS = frozenset(("TRASH", "SPAM", "SENT", "DRAFT", "DRAFTS"))
 
 
 ATTACHMENT_MAX_BYTES = 6 * 1024 * 1024  # one attachment read through Tico; a bigger one is opened in Gmail
+
+
+def _use_mcp():
+    """Whether the current mode + monkeypatch state says to try MCP for reads."""
+    return google_mcp.use_mcp("gmail", gmail_call, _ORIGINAL_GMAIL_CALL)
+
+
+def _use_mcp_send():
+    """Whether the current mode + monkeypatch state says to try MCP for sends."""
+    return google_mcp.use_mcp("gmail", send_call, _ORIGINAL_SEND_CALL)
 
 
 def gmail_call(url, *, token, data=None, max_bytes=HTTP_MAX_BYTES, method=None):
@@ -67,7 +80,9 @@ def gmail_call(url, *, token, data=None, max_bytes=HTTP_MAX_BYTES, method=None):
         return reply.status, {}
     if len(reply.content) > max_bytes:
         raise Problem("gmail_size", "This Gmail response is too large; open it in Gmail", 502)
-    if not reply.content and data is not None and reply.status in (200, 204):
+    if not reply.content.strip() and reply.status in (200, 204):
+        # An empty success is an empty object: a search that finds nothing, read with a `fields` mask, comes back as a
+        # 200 with no body at all. Each read checks the fields it needs, so a message or thread missing is refused there.
         return reply.status, {}
     try:
         found = reply.json()
@@ -83,6 +98,10 @@ def gmail_delete_call(url, *, token):
         return outbound_http.send("DELETE", url, headers=headers, timeout=SECONDS, max_bytes=0).status
     except outbound_http.Failed:
         return 0
+
+
+# Saved at module load so _use_mcp() can detect monkeypatching.
+_ORIGINAL_GMAIL_CALL = gmail_call
 
 
 def _call(mailbox, path, token, *, data=None, max_bytes=None, method=None, **query):
@@ -123,7 +142,7 @@ def _token(c, mailbox, write=False):
 def _message(raw):
     if not isinstance(raw, dict) or not raw.get("id") or not raw.get("threadId"):
         raise Problem("gmail_unavailable", "Gmail returned an incomplete message; try again", 502, retryable=True)
-    return normalize(raw)
+    return channel_hooks.mail().normalize(raw)
 
 
 def _bounded(value, cap):
@@ -136,7 +155,7 @@ def list(c, mailbox, q="", page_token="", limit=50):
     """One bounded page of metadata, with Gmail's opaque continuation token."""
     cap = min(LIMIT_MAX, max(1, limit))
     token = _token(c, mailbox)
-    query = {"maxResults": cap, "fields": "messages(id),nextPageToken"}
+    query = {"maxResults": cap, "fields": LIST_PAGE_FIELDS}
     if q:
         query["q"] = q
     if page_token:
@@ -199,7 +218,9 @@ def metadata(c, mailbox, ids):
 
 def first(c, mailbox, q):
     """The newest message the query finds, as {id, threadId}, or None: one list call, no message read."""
-    page = _get(mailbox, "messages", _token(c, mailbox), q=q, maxResults=1, fields="messages(id,threadId)")
+    page = _get(
+        mailbox, "messages", _token(c, mailbox), q=q, maxResults=1, fields="messages(id,threadId),resultSizeEstimate"
+    )
     rows = page.get("messages") or []
     if not isinstance(rows, builtins.list) or any(not isinstance(row, dict) or not row.get("id") for row in rows):
         raise Problem("gmail_unavailable", "Gmail returned an incomplete page; try again", 502, retryable=True)
@@ -207,6 +228,24 @@ def first(c, mailbox, q):
 
 
 def thread(c, mailbox, thread_id):
+    if _use_mcp():
+        try:
+            token = _token(c, mailbox)
+            result = google_mcp.gmail(
+                "get_thread", {"threadId": thread_id, "messageFormat": "FULL_CONTENT"}, token=token, identity=mailbox
+            )
+            msgs = result.get("messages") if isinstance(result, dict) else None
+            if not isinstance(msgs, builtins.list) or not msgs:
+                raise google_mcp.McpFallback()
+            rest_msgs = [google_mcp.mcp_message_to_rest(m) for m in msgs if isinstance(m, dict)]
+            if not rest_msgs:
+                raise google_mcp.McpFallback()
+            return _bounded(
+                sorted((_message(item) for item in rest_msgs), key=lambda item: (item["epoch"], item["id"])),
+                OPEN_MAX_BYTES,
+            )
+        except google_mcp.McpFallback:
+            pass
     raw = _get(mailbox, "threads/" + urllib.parse.quote(thread_id, safe=""), _token(c, mailbox), format="full")
     messages = raw.get("messages")
     if not isinstance(messages, builtins.list) or not messages:
@@ -228,7 +267,22 @@ def _internal_date_ms(raw) -> int | None:
     return ms if -(2**63) <= ms < 2**63 else None
 
 
-def message(c, mailbox, message_id, *, include_provider_time=False):
+def message(c, mailbox, message_id, *, include_provider_time=False, require_original_headers=False):
+    if not require_original_headers and _use_mcp():
+        try:
+            token = _token(c, mailbox)
+            result = google_mcp.gmail(
+                "get_message", {"messageId": message_id, "messageFormat": "FULL_CONTENT"}, token=token, identity=mailbox
+            )
+            if not isinstance(result, dict) or not result.get("id"):
+                raise google_mcp.McpFallback()
+            rest = google_mcp.mcp_message_to_rest(result)
+            found = _message(rest)
+            if include_provider_time:
+                found["provider_timestamp_ms"] = _internal_date_ms(rest)
+            return _bounded(found, OPEN_MAX_BYTES)
+        except google_mcp.McpFallback:
+            pass
     raw = _get(mailbox, "messages/" + urllib.parse.quote(message_id, safe=""), _token(c, mailbox), format="full")
     found = _message(raw)
     if include_provider_time:
@@ -252,7 +306,7 @@ def message_ids(c, mailbox, query, limit=100):
     cap = min(500, max(1, limit))
     token, ids, seen_pages, cursor = _token(c, mailbox), [], set(), ""
     while len(ids) < cap:
-        params = {"q": query, "maxResults": cap - len(ids), "fields": "messages(id),nextPageToken"}
+        params = {"q": query, "maxResults": cap - len(ids), "fields": LIST_PAGE_FIELDS}
         if cursor:
             params["pageToken"] = cursor
         page = _get(mailbox, "messages", token, **params)
@@ -330,7 +384,7 @@ def all_ids(c, mailbox, query, cap=SCAN_MAX):
     """Every message id the query finds, newest first (Gmail's order), paging through: at most `cap`."""
     token, ids, cursor, seen = _token(c, mailbox), [], "", set()
     while len(ids) < cap:
-        params = {"q": query, "maxResults": 500, "fields": "messages(id),nextPageToken"}
+        params = {"q": query, "maxResults": 500, "fields": LIST_PAGE_FIELDS}
         if cursor:
             params["pageToken"] = cursor
         page = _get(mailbox, "messages", token, **params)
@@ -363,6 +417,29 @@ def label_total(c, mailbox, label_id, token=None):
 
 def labels(c, mailbox, token=None):
     """The mailbox's labels. `token` as for label_total."""
+    if _use_mcp():
+        try:
+            tk = token or _token(c, mailbox)
+            result = google_mcp.gmail("list_labels", {}, token=tk, identity=mailbox)
+            mcp_labels = result.get("labels") if isinstance(result, dict) else None
+            if isinstance(mcp_labels, builtins.list):
+                rows = []
+                for lb in mcp_labels:
+                    if not isinstance(lb, dict):
+                        continue
+                    lid = str(lb.get("labelId") or lb.get("id") or "")
+                    lname = str(lb.get("name") or "")
+                    if not lid or not lname:
+                        continue
+                    lb_type = str(lb.get("labelType") or lb.get("type") or "user").lower()
+                    if lb_type not in ("user", "system"):
+                        lb_type = "system" if lid.isupper() else "user"
+                    rows.append({"id": lid, "name": lname, "type": lb_type})
+                if rows:
+                    return rows
+            raise google_mcp.McpFallback()
+        except google_mcp.McpFallback:
+            pass
     rows = _get(mailbox, "labels", token or _token(c, mailbox)).get("labels")
     if not isinstance(rows, builtins.list) or any(
         not isinstance(row, dict)
@@ -406,6 +483,21 @@ def organize(c, mailbox, ids, add=(), remove=()):
         raise Problem("gmail_label", "Tico may only change INBOX, UNREAD, STARRED, IMPORTANT or user labels", 422)
     if not ids:
         return
+    if _use_mcp():
+        try:
+            token = _token(c, mailbox, write=True)
+            add_list = builtins.list(add)
+            remove_list = builtins.list(remove)
+            for mid in ids:
+                args = {"messageId": mid}
+                if add_list:
+                    args["addLabelIds"] = add_list
+                if remove_list:
+                    args["removeLabelIds"] = remove_list
+                google_mcp.gmail("update_message_labels", args, token=token, identity=mailbox)
+            return
+        except google_mcp.McpFallback:
+            pass
     token = _token(c, mailbox, write=True)
     for start in range(0, len(ids), 1000):
         _call(
@@ -423,6 +515,15 @@ def organize(c, mailbox, ids, add=(), remove=()):
 def spam(c, mailbox, ids, restore=False):
     """Report these messages as spam (out of the inbox), or with `restore` bring them back to the inbox. Gmail keeps
     spam 30 days; nothing here deletes."""
+    if _use_mcp():
+        try:
+            token = _token(c, mailbox, write=True)
+            tool = "unmark_message_spam" if restore else "mark_message_spam"
+            for mid in ids:
+                google_mcp.gmail(tool, {"messageId": mid}, token=token, identity=mailbox)
+            return
+        except google_mcp.McpFallback:
+            pass
     for start in range(0, len(ids), 1000):
         _call(
             mailbox,
@@ -441,6 +542,15 @@ def trash(c, mailbox, ids, restore=False):
     keeps a trashed message 30 days; nothing here deletes one for good."""
     if not ids:
         return
+    if _use_mcp():
+        try:
+            token = _token(c, mailbox, write=True)
+            tool = "untrash_message" if restore else "trash_message"
+            for mid in ids:
+                google_mcp.gmail(tool, {"messageId": mid}, token=token, identity=mailbox)
+            return
+        except google_mcp.McpFallback:
+            pass
     token, verb = _token(c, mailbox, write=True), "/untrash" if restore else "/trash"
 
     def one(mid):
@@ -474,6 +584,43 @@ LABEL_COUNTS = ("messagesTotal", "messagesUnread", "threadsTotal", "threadsUnrea
 def labels_counted(c, mailbox):
     """Every label with Gmail's own counts: [{id, name, type, messages_total, messages_unread, threads_total,
     threads_unread}], system labels first."""
+    if _use_mcp():
+        try:
+            tk = _token(c, mailbox)
+            result = google_mcp.gmail("list_labels", {}, token=tk, identity=mailbox)
+            mcp_labels = result.get("labels") if isinstance(result, dict) else None
+            if isinstance(mcp_labels, builtins.list):
+                out = []
+                for lb in mcp_labels:
+                    if not isinstance(lb, dict):
+                        continue
+                    lid = str(lb.get("labelId") or lb.get("id") or "")
+                    lname = str(lb.get("name") or "")
+                    if not lid or not lname:
+                        continue
+                    lb_type = str(lb.get("labelType") or lb.get("type") or "user").lower()
+                    if lb_type not in ("user", "system"):
+                        lb_type = "system" if lid.isupper() else "user"
+                    mt = lb.get("messagesTotal")
+                    mu = lb.get("messagesUnread")
+                    tt = lb.get("threadsTotal")
+                    tu = lb.get("threadsUnread")
+                    out.append(
+                        {
+                            "id": lid,
+                            "name": lname,
+                            "type": lb_type,
+                            "messages_total": mt if isinstance(mt, int) and mt >= 0 else 0,
+                            "messages_unread": mu if isinstance(mu, int) and mu >= 0 else 0,
+                            "threads_total": tt if isinstance(tt, int) and tt >= 0 else 0,
+                            "threads_unread": tu if isinstance(tu, int) and tu >= 0 else 0,
+                        }
+                    )
+                if out:
+                    return sorted(out, key=lambda row: (row["type"] != "system", str(row["name"]).lower()))
+            raise google_mcp.McpFallback()
+        except google_mcp.McpFallback:
+            pass
     rows, token = labels(c, mailbox), _token(c, mailbox)
 
     def one(row):
@@ -513,6 +660,20 @@ def label_create(c, mailbox, name):
             if row["type"] != "user":
                 raise Problem("gmail_label", "This is a Gmail system label; choose another name", 422)
             return {"id": row["id"], "name": row["name"], "type": "user", "created": False}
+    if _use_mcp():
+        try:
+            token = _token(c, mailbox, write=True)
+            result = google_mcp.gmail("create_label", {"displayName": name}, token=token, identity=mailbox)
+            if isinstance(result, dict) and (result.get("labelId") or result.get("id")):
+                return {
+                    "id": str(result.get("labelId") or result["id"]),
+                    "name": str(result.get("name") or name),
+                    "type": "user",
+                    "created": True,
+                }
+            raise google_mcp.McpFallback()
+        except google_mcp.McpFallback:
+            pass
     row = _call(mailbox, "labels", _token(c, mailbox, write=True), data={"name": name})
     if not row.get("id") or row.get("type") != "user":
         raise Problem("gmail_unavailable", "Gmail returned an incomplete label; try again", 502)
@@ -520,6 +681,21 @@ def label_create(c, mailbox, name):
 
 
 def label_rename(c, mailbox, label_id, name):
+    if _use_mcp():
+        try:
+            token = _token(c, mailbox, write=True)
+            result = google_mcp.gmail(
+                "update_label", {"labelId": label_id, "displayName": name}, token=token, identity=mailbox
+            )
+            if isinstance(result, dict) and (result.get("labelId") or result.get("id")):
+                return {
+                    "id": str(result.get("labelId") or result["id"]),
+                    "name": str(result.get("name") or name),
+                    "type": "user",
+                }
+            raise google_mcp.McpFallback()
+        except google_mcp.McpFallback:
+            pass
     row = _call(
         mailbox,
         "labels/" + urllib.parse.quote(label_id, safe=""),
@@ -565,6 +741,106 @@ def send_call(url, *, token, body, content_type, method=None):
     return reply.status, found if isinstance(found, dict) else {}
 
 
+_ORIGINAL_SEND_CALL = send_call
+
+
+_MCP_ATTACHMENT_MAX = 25 * 1024 * 1024  # 25 MB per Gmail
+
+
+def _parse_mime_for_mcp(raw_b64, *, mailbox="", preserve_headers=False):
+    """Parse base64url MIME into MCP send_message / create_draft args.
+
+    Returns a dict of {to, cc, bcc, subject, body, htmlBody, attachments} or raises McpFallback
+    when the MIME uses features MCP cannot express (custom From alias, inline CID references without
+    an attachment). Sends can require the original headers to survive conversion."""
+    import email
+    import email.policy
+    import email.utils
+
+    padded = raw_b64.replace("-", "+").replace("_", "/")
+    try:
+        mime_bytes = base64.b64decode(padded + "=" * (-len(padded) % 4))
+    except (ValueError, TypeError):
+        raise google_mcp.McpFallback() from None
+    msg = email.message_from_bytes(mime_bytes, policy=email.policy.default)
+    if preserve_headers:
+        represented = {
+            "from",
+            "to",
+            "cc",
+            "bcc",
+            "subject",
+            "mime-version",
+            "content-type",
+            "content-transfer-encoding",
+        }
+        if any(name.lower() not in represented for name in msg.keys()):
+            raise google_mcp.McpFallback()
+    if mailbox and msg["From"]:
+        from_pairs = email.utils.getaddresses([str(msg["From"])])
+        if from_pairs:
+            from_addr = from_pairs[0][1].lower()
+            if from_addr and from_addr != mailbox.strip().lower():
+                raise google_mcp.McpFallback()
+    args: dict[str, object] = {}
+
+    def _addrs(header):
+        raw_val = msg[header]
+        if not raw_val:
+            return []
+        pairs = email.utils.getaddresses([str(raw_val)])
+        return [addr for _name, addr in pairs if addr]
+
+    to = _addrs("To")
+    cc = _addrs("Cc")
+    bcc = _addrs("Bcc")
+    if to:
+        args["to"] = to
+    if cc:
+        args["cc"] = cc
+    if bcc:
+        args["bcc"] = bcc
+    if msg["Subject"]:
+        args["subject"] = str(msg["Subject"])
+    plain = msg.get_body(preferencelist=("plain",))
+    html = msg.get_body(preferencelist=("html",))
+    if plain:
+        content = plain.get_content()
+        if isinstance(content, str):
+            args["body"] = content
+    if html:
+        content = html.get_content()
+        if isinstance(content, str):
+            args["htmlBody"] = content
+    attachments: builtins.list[dict[str, object]] = []
+    if msg.is_multipart():
+        for part in msg.walk():
+            cd = str(part.get("Content-Disposition") or "")
+            if "attachment" not in cd and "inline" not in cd:
+                continue
+            payload_bytes = part.get_payload(decode=True)
+            if not isinstance(payload_bytes, bytes):
+                continue
+            if len(payload_bytes) > _MCP_ATTACHMENT_MAX:
+                raise google_mcp.McpFallback()
+            fname = part.get_filename() or "attachment"
+            mime_type = part.get_content_type() or "application/octet-stream"
+            is_inline = "inline" in cd
+            att: dict[str, object] = {
+                "content": base64.b64encode(payload_bytes).decode(),
+                "filename": fname,
+                "mimeType": mime_type,
+            }
+            if is_inline:
+                att["inline"] = True
+            attachments.append(att)
+    if attachments:
+        args["attachments"] = attachments
+    if not args.get("to") and not args.get("cc") and not args.get("bcc"):
+        raise google_mcp.McpFallback()
+    return args
+
+
 def _upload_body(raw, meta):
     """(body, content type) of a Gmail multipart upload: the `meta` JSON, then the MIME of `raw` (base64url)."""
     padded = raw.replace("-", "+").replace("_", "/")
@@ -589,6 +865,28 @@ def _upload_body(raw, meta):
 def send(mailbox, token, raw, thread_id=""):
     """Send frozen MIME once and return (state, Gmail message id, detail, confirmed thread id).
     A provider refusal is failed. Without confirmation, delivery is unknown and is never retried."""
+    if _use_mcp_send():
+        try:
+            args = _parse_mime_for_mcp(raw, mailbox=mailbox, preserve_headers=True)
+            if thread_id:
+                args["replyThreadId"] = thread_id
+            result = google_mcp.gmail(
+                "send_message", args, token=token, identity=mailbox, fallback_on_transport_error=False
+            )
+            message_id = result.get("id") if isinstance(result, dict) else None
+            if isinstance(message_id, str) and message_id.strip():
+                confirmed = result.get("threadId")
+                return (
+                    "sent",
+                    message_id[:200],
+                    "sent",
+                    confirmed if isinstance(confirmed, str) else "",
+                )
+            return "unknown", "", "Gmail did not confirm delivery", ""
+        except Problem:
+            return "unknown", "", "Gmail did not confirm delivery", ""
+        except google_mcp.McpFallback:
+            pass
     path = urllib.parse.quote(mailbox, safe="") + "/messages/send"
     if len(raw) <= INLINE_RAW_MAX:
         body = {"raw": raw, **({"threadId": thread_id} if thread_id else {})}
@@ -623,6 +921,22 @@ def payload(c, mailbox, message_id):
 
 def raw_message(c, mailbox, message_id):
     """The message's own bytes (format raw): what a DKIM check reads."""
+    if _use_mcp():
+        try:
+            token = _token(c, mailbox)
+            result = google_mcp.gmail(
+                "get_message", {"messageId": message_id, "messageFormat": "RAW"}, token=token, identity=mailbox
+            )
+            raw_data = result.get("raw") if isinstance(result, dict) else None
+            if isinstance(raw_data, str) and raw_data:
+                padded = raw_data.replace("-", "+").replace("_", "/")
+                try:
+                    return base64.b64decode(padded + "=" * (-len(padded) % 4))
+                except (ValueError, TypeError):
+                    pass
+            raise google_mcp.McpFallback()
+        except google_mcp.McpFallback:
+            pass
     found = _get(mailbox, "messages/" + urllib.parse.quote(message_id, safe=""), _token(c, mailbox), format="raw").get(
         "raw"
     )
@@ -676,6 +990,23 @@ def signature(c, mailbox):
 def draft_get(c, mailbox, draft_id):
     """The draft with this id as {id, message, thread}, or None when Gmail has no draft by that id (a message id
     Gmail refuses as a draft id included)."""
+    if _use_mcp():
+        try:
+            token = _token(c, mailbox)
+            result = google_mcp.gmail(
+                "get_draft", {"draftId": draft_id, "messageFormat": "MINIMAL"}, token=token, identity=mailbox
+            )
+            if isinstance(result, dict) and result.get("id"):
+                return _draft(google_mcp.mcp_draft_to_rest(result))
+            return None
+        except google_mcp.McpFallback:
+            pass
+        except Problem as missing:
+            # Google refuses a message id as a draft id with INVALID_ARGUMENT; any other tool error is not an answer.
+            refused_id = missing.code == "google_mcp_error" and missing.extra.get("mcp_status") == "INVALID_ARGUMENT"
+            if missing.code in ("not_found", "gmail_query") or refused_id:
+                return None
+            raise
     try:
         found = _get(mailbox, "drafts/" + urllib.parse.quote(draft_id, safe=""), _token(c, mailbox), format="minimal")
     except Problem as missing:
@@ -800,6 +1131,17 @@ def _draft_upload(url, token, raw, meta, method=None):
 def draft_update(c, mailbox, draft_id, raw, thread_id=""):
     """Replace a draft's message with this MIME (base64url), keeping the draft's id: {id, message, thread}. Gmail
     gives the new message its own id."""
+    if _use_mcp_send():
+        try:
+            args = _parse_mime_for_mcp(raw, mailbox=mailbox)
+            args["draftId"] = draft_id
+            token = _token(c, mailbox, write=True)
+            result = google_mcp.gmail("update_draft", args, token=token, identity=mailbox)
+            if isinstance(result, dict) and result.get("id"):
+                return _draft(google_mcp.mcp_draft_to_rest(result))
+            raise google_mcp.McpFallback()
+        except google_mcp.McpFallback:
+            pass
     token = _token(c, mailbox, write=True)
     path = "drafts/" + urllib.parse.quote(draft_id, safe="")
     thread = {"threadId": thread_id} if thread_id else {}
@@ -814,6 +1156,16 @@ def draft_update(c, mailbox, draft_id, raw, thread_id=""):
 def draft_create(c, mailbox, raw, thread_id=""):
     """A new Gmail draft of this MIME (base64url), in `thread_id` when it answers one: {id, message, thread}. A draft
     over INLINE_RAW_MAX (an email with files) goes up as a multipart upload, as a large send does."""
+    if _use_mcp_send() and not thread_id:
+        try:
+            args = _parse_mime_for_mcp(raw, mailbox=mailbox)
+            token = _token(c, mailbox, write=True)
+            result = google_mcp.gmail("create_draft", args, token=token, identity=mailbox)
+            if isinstance(result, dict) and result.get("id"):
+                return _draft(google_mcp.mcp_draft_to_rest(result))
+            raise google_mcp.McpFallback()
+        except google_mcp.McpFallback:
+            pass
     token = _token(c, mailbox, write=True)
     if len(raw) <= INLINE_RAW_MAX:
         message = {"raw": raw, **({"threadId": thread_id} if thread_id else {})}
@@ -828,6 +1180,23 @@ DRAFT_RAW_MAX_BYTES = MAX_RAW * 4 // 3 + 1024 * 1024
 
 def draft_raw(c, mailbox, draft_id):
     """A draft's MIME (base64url), thread and message id, as Gmail holds it now: what a send of the draft freezes."""
+    if _use_mcp():
+        try:
+            token = _token(c, mailbox)
+            result = google_mcp.gmail(
+                "get_draft", {"draftId": draft_id, "messageFormat": "RAW"}, token=token, identity=mailbox
+            )
+            if isinstance(result, dict):
+                raw_data = result.get("raw")
+                if isinstance(raw_data, str) and raw_data:
+                    return {
+                        "raw": raw_data.rstrip("="),
+                        "thread": str(result.get("threadId") or ""),
+                        "message": str(result.get("messageId") or ""),
+                    }
+            raise google_mcp.McpFallback()
+        except google_mcp.McpFallback:
+            pass
     found = _call(
         mailbox,
         "drafts/" + urllib.parse.quote(draft_id, safe=""),

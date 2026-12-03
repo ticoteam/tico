@@ -13,19 +13,21 @@ from . import ask_shape, question_marks
 from . import ask_ingest, strategy_bot
 from . import bot_home_merge
 from . import recipients as recipient_gate
-from . import holds
+from . import connect_cards, holds
 from . import topic_change, usage_limits, bot_to_bot, visuals
 from . import task_privacy as privacy
 from . import models as M
 from . import rooms
 from . import updates
 from .store import encode
-from . import updates_routes
+from . import batch_routes, updates_routes
 from .api_contract import ASK_REFUSED, QUESTION_REFUSED
 from .api_answers.conversations import ChatResult, Message
 import asyncio
 import json
-from typing import Annotated, Literal
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal
 
 from fastapi import Query, Request
 from pydantic import BaseModel, Field
@@ -45,7 +47,10 @@ from . import (
     threads,
 )
 from .store import H, Problem
-from .api_contract import api_v2
+from .api_contract import api_v2, ref
+from . import api_routing
+from .deps import Injected, of as deps_of
+from .media import upload_contract
 
 
 def _timed_json(out):
@@ -64,10 +69,44 @@ def require_message_read(c, auth, who, row):
     reads it. Task privacy first; then a native thread's readers decide (a bot removed from it loses its addressed
     messages too), while a legacy conversation keeps the sender/addressee shortcut for a bot."""
     privacy.require_message(c, who, row)
+    if _room_decides(c, who, row):
+        auth.conversation(c, who, row["conversation_id"])
+
+
+def _room_decides(c, who, row):
+    """Whether the message's room decides whether `who` reads it: always, except a legacy conversation's sender or
+    addressee who is a bot."""
     native = bool((H.conversation(c, row["conversation_id"]) or {}).get("audience"))
     party = row.get("recipient_id") == who.actor or row.get("sender_id") == who.actor
-    if not (who.role == "bot" and party and not native):
-        auth.conversation(c, who, row["conversation_id"])
+    return not (who.role == "bot" and party and not native)
+
+
+def readable_messages(c, auth, who, rows):
+    """The ids among these stored messages that `who` reads, each as require_message_read decides: the tasks, pages
+    and rooms they name read together first, and each room checked once."""
+    privacy.prime_messages(c, rows)
+    rooms = {}
+    out = set()
+    for stored in rows:
+        row = H.message(c, stored["id"])
+        if row is None:
+            continue
+        try:
+            privacy.require_message(c, who, row)
+        except Problem:
+            continue
+        room = row["conversation_id"]
+        if _room_decides(c, who, row):
+            if room not in rooms:
+                try:
+                    auth.conversation(c, who, room)
+                    rooms[room] = True
+                except Problem:
+                    rooms[room] = False
+            if not rooms[room]:
+                continue
+        out.add(row["id"])
+    return out
 
 
 # How a person's message reaches the bot across a bot's Home or a DM with it (backend/delivery.py). Optional: with none
@@ -547,132 +586,148 @@ def _match(c, v, actors):
     return {"threads": [shown[r["id"]] for r in rows], "dm": dm}
 
 
-def install(app, store, auth, mutate, rule_check):
-    from .media import upload_contract
-    from . import bot_home_merge
+def recipients(c, auth, who, thread_id, to):
+    """Who a thread write is for, as the org-rule check reads it (`org_rule_check.thread_people`). The recipient and
+    the thread are authorized first (`auth`: 404 for a caller who may not read them), so no check reads members the
+    caller cannot see and no hold names them. An outside destination is no teammate: its address is the recipient,
+    as `threads.post` writes it, and the check still reads it."""
+    auth.conversation(c, who, thread_id)
+    if str(to or "").startswith(threads.OUTSIDE_PREFIXES):
+        return org_rule_check.thread_people(c, {"thread_id": thread_id, "recipient_id": to})
+    target = H.resolve_actor(c, to) if to else None
+    # Two people already in a thread need no See or Write on each other; anyone else takes the teammate gate.
+    if to and not (target and threads._in_it_together(c, thread_id, who.actor, target)):
+        target = auth.target(c, who, to)
+    return org_rule_check.thread_people(c, {"thread_id": thread_id, "recipient_id": target})
 
-    def recipients(c, who, thread_id, to):
-        """Who a thread write is for, as the org-rule check reads it (`org_rule_check.thread_people`). The recipient and
-        the thread are authorized first (`auth`: 404 for a caller who may not read them), so no check reads members the
-        caller cannot see and no hold names them. An outside destination is no teammate: its address is the recipient,
-        as `threads.post` writes it, and the check still reads it."""
+
+def thread_place(auth, who, thread_id):
+    """A thread write's place, as `where:` reads it (its thread, root, audience and teams). The thread is authorized
+    first, as `recipients` does."""
+
+    def place(c, author, people):
         auth.conversation(c, who, thread_id)
-        if str(to or "").startswith(threads.OUTSIDE_PREFIXES):
-            return org_rule_check.thread_people(c, {"thread_id": thread_id, "recipient_id": to})
-        target = H.resolve_actor(c, to) if to else None
-        # Two people already in a thread need no See or Write on each other; anyone else takes the teammate gate.
-        if to and not (target and threads._in_it_together(c, thread_id, who.actor, target)):
-            target = auth.target(c, who, to)
-        return org_rule_check.thread_people(c, {"thread_id": thread_id, "recipient_id": target})
+        return org_rule_check.place_for(c, author, people, thread_id)
 
-    def thread_place(who, thread_id):
-        """A thread write's place, as `where:` reads it (its thread, root, audience and teams). The thread is authorized
-        first, as `recipients` does."""
+    return place
 
-        def place(c, author, people):
-            auth.conversation(c, who, thread_id)
-            return org_rule_check.place_for(c, author, people, thread_id)
 
-        return place
+def start_place(auth, who, start, parent_message_id=None):
+    """A first message's place: its sub-thread's (its parent's thread), or the new thread's own (`place_for_start`).
+    Nothing is made before the check, so the place reads what the create would make."""
 
-    def start_place(who, start, parent_message_id=None):
-        """A first message's place: its sub-thread's (its parent's thread), or the new thread's own (`place_for_start`).
-        Nothing is made before the check, so the place reads what the create would make."""
+    def place(c, author, people):
+        if parent_message_id:
+            message = H.message(c, parent_message_id) or {}
+            if not message.get("conversation_id"):
+                raise Problem("not_found", "Message not found", 404)
+            auth.conversation(c, who, message["conversation_id"])
+            return org_rule_check.place_for(c, author, people, message["conversation_id"])
+        return org_rule_check.place_for_start(
+            c,
+            author,
+            people,
+            audience=start["audience"],
+            audience_group_id=start["audience_group_id"],
+            members=start["members"],
+        )
 
-        def place(c, author, people):
-            if parent_message_id:
-                message = H.message(c, parent_message_id) or {}
-                if not message.get("conversation_id"):
-                    raise Problem("not_found", "Message not found", 404)
-                auth.conversation(c, who, message["conversation_id"])
-                return org_rule_check.place_for(c, author, people, message["conversation_id"])
-            return org_rule_check.place_for_start(
-                c,
-                author,
-                people,
-                audience=start["audience"],
-                audience_group_id=start["audience_group_id"],
-                members=start["members"],
-            )
+    return place
 
-        return place
 
-    def dm_target(c, who, body):
-        """Where `/threads/dm/messages` (DM_ADDRESS) writes, read only: the poster's member-private DM with exactly `to_dm`
-        (the one the Agent bar reads, `GET /threads/dm?private=true`), or None when there is none yet. Then the message
-        starts it (`dm_start`), made only when the send goes through."""
-        if not body.to_dm:
-            raise Problem("to_dm", "Name who the DM is with in to_dm", 422)
-        resolved = threads._dm_members_for(c, who.actor, [body.to_dm])
-        found = threads._open_dm(c, who.actor, resolved, legacy=False)
-        if not found:
-            # starting one needs what starting any DM needs: an unseen teammate is the same 404 as an unknown one, and
-            # nothing is checked, judged or stored for it (threads.dm)
-            v = threads.viewer(auth, who)
-            for target in resolved:
-                threads._require_write(c, v, target)
-        return found
+def dm_target(c, auth, who, body):
+    """Where `/threads/dm/messages` (DM_ADDRESS) writes, read only: the poster's member-private DM with exactly `to_dm`
+    (the one the Agent bar reads, `GET /threads/dm?private=true`), or None when there is none yet. Then the message
+    starts it (`dm_start`), made only when the send goes through."""
+    if not body.to_dm:
+        raise Problem("to_dm", "Name who the DM is with in to_dm", 422)
+    resolved = threads._dm_members_for(c, who.actor, [body.to_dm])
+    found = threads._open_dm(c, who.actor, resolved, legacy=False)
+    if not found:
+        # starting one needs what starting any DM needs: an unseen teammate is the same 404 as an unknown one, and
+        # nothing is checked, judged or stored for it (threads.dm)
+        v = threads.viewer(auth, who)
+        for target in resolved:
+            threads._require_write(c, v, target)
+    return found
 
-    def dm_still(c, who, body, found):
-        """Inside the write of `/threads/dm/messages`: the DM looked up before the check is still the poster's member-private
-        DM with exactly `to_dm` (its members did not change in between), and when there was none, there is still none
-        (one unarchived or whose membership came back in between has rules of its own, which the check did not read);
-        else a retryable 409 `dm_changed`, and the client sends again, which looks it up and checks it again."""
-        now = threads._open_dm(c, who.actor, threads._dm_members_for(c, who.actor, [body.to_dm]), legacy=False)
-        if now != found:
-            raise Problem(
-                "dm_changed", "Your chat with " + str(body.to_dm) + " changed; send it again", 409, retryable=True
-            )
 
-    def dm_start(who, body):
-        """The first message of the poster's DM with `to_dm`: its start (as `POST /threads/dm` makes one) and its rule
-        check, outside the write, as a first message is checked."""
-        start = {"dm": [body.to_dm], "private": True}
-        with store.read() as c:
-            secret_drop.refuse_start(c, who.actor, start["dm"], body.text)
-        rc = rule_check(
-            who,
-            "threads",
+def dm_still(c, who, body, found):
+    """Inside the write of `/threads/dm/messages`: the DM looked up before the check is still the poster's member-private
+    DM with exactly `to_dm` (its members did not change in between), and when there was none, there is still none
+    (one unarchived or whose membership came back in between has rules of its own, which the check did not read);
+    else a retryable 409 `dm_changed`, and the client sends again, which looks it up and checks it again."""
+    now = threads._open_dm(c, who.actor, threads._dm_members_for(c, who.actor, [body.to_dm]), legacy=False)
+    if now != found:
+        raise Problem(
+            "dm_changed", "Your chat with " + str(body.to_dm) + " changed; send it again", 409, retryable=True
+        )
+
+
+def dm_start(store, rule_check, who, body):
+    """The first message of the poster's DM with `to_dm`: its start (as `POST /threads/dm` makes one) and its rule
+    check, outside the write, as a first message is checked."""
+    start = {"dm": [body.to_dm], "private": True}
+    with store.read() as c:
+        secret_drop.refuse_start(c, who.actor, start["dm"], body.text)
+    rc = rule_check(
+        who,
+        "threads",
+        body.text,
+        lambda c: org_rule_check.thread_people(c, {"start": start}),
+        "",
+        {},
+        place=lambda c, author, people: org_rule_check.place_for_start(
+            c, author, people, audience="personal", members=start["dm"]
+        ),
+    )
+    return start, rc
+
+
+def check(store, auth, rule_check, who, thread_id, body):
+    """The org-rule check of one message, for a person or a bot alike (operation `threads`), outside the write. A
+    bot's post to someone out of its reach is refused first (reach.check_thread), so it spends no judgment; so is a
+    reply to a message the poster can't reply to. A key in a message to the Tools owner is refused before anything
+    reads the text (backend/secret_drop.py)."""
+    with store.read() as c:
+        secret_drop.refuse(
+            c,
+            threads.thread_row(c, thread_id),
+            who.actor,
             body.text,
-            lambda c: org_rule_check.thread_people(c, {"start": start}),
-            "",
-            {},
-            place=lambda c, author, people: org_rule_check.place_for_start(
-                c, author, people, audience="personal", members=start["dm"]
-            ),
+            None,
+            _unmarked(who, body),
+            audit=False,
         )
-        return start, rc
-
-    def check(who, thread_id, body):
-        """The org-rule check of one message, for a person or a bot alike (operation `threads`), outside the write. A
-        bot's post to someone out of its reach is refused first (reach.check_thread), so it spends no judgment; so is a
-        reply to a message the poster can't reply to. A key in a message to the Tools owner is refused before anything
-        reads the text (backend/secret_drop.py)."""
+    if getattr(body, "in_reply_to", None):
         with store.read() as c:
-            secret_drop.refuse(
-                c,
-                threads.thread_row(c, thread_id),
-                who.actor,
-                body.text,
-                None,
-                _unmarked(who, body),
-                audit=False,
-            )
-        if getattr(body, "in_reply_to", None):
-            with store.read() as c:
-                _reply_check(c, auth, who, thread_id, body)
-        reach.precheck(
-            store, who, lambda c: reach.check_thread(c, who, thread_id, body.text, body.to, body.parent_message_id)
-        )
-        return rule_check(
-            who,
-            "threads",
-            body.text,
-            lambda c: recipients(c, who, thread_id, body.to),
-            "",
-            {"thread_id": thread_id},
-            place=thread_place(who, thread_id),
-        )
+            _reply_check(c, auth, who, thread_id, body)
+    reach.precheck(
+        store, who, lambda c: reach.check_thread(c, who, thread_id, body.text, body.to, body.parent_message_id)
+    )
+    return rule_check(
+        who,
+        "threads",
+        body.text,
+        lambda c: recipients(c, auth, who, thread_id, body.to),
+        "",
+        {"thread_id": thread_id},
+        place=thread_place(auth, who, thread_id),
+    )
+
+
+@dataclass(frozen=True)
+class Services:
+    """What the thread routes take beyond Deps, one set per app (`wire`)."""
+
+    rule_check: Callable[..., Any]
+    search_index: Callable[[], None]
+
+
+def wire(app: Any, *, rule_check: Callable[..., Any]) -> None:
+    """The thread routes' services on `app`, where their routes are added in create_app: the org-rule check, Send
+    anyway's replay of a held edit, and the search index, which is marked ready here when it is there."""
+    store, auth = app.state.deps.store, app.state.deps.auth
 
     @org_rule_check.replayer("threads_edit", audience=lambda c, bot, replay: org_rule_check.edit_people(c, replay))
     def replay_edit(c, bot, hold, replay, ingest, gate=None):
@@ -680,923 +735,7 @@ def install(app, store, auth, mutate, rule_check):
         and the reviewer's send are the check)."""
         return _thread_message(threads.edit_message(c, threads.viewer(auth, bot), replay["message_id"], replay["text"]))
 
-    @app.get(
-        "/api/v2/threads",
-        **api_v2(
-            "Threads",
-            "listThreads",
-            "The viewer's sidebar, threads and DMs they may read: needs attention, then unread, then recent, one page (`cursor`); a task's thread is listed only while it has unread for the viewer; a root's row sums its sub-threads for the viewer; with `with=<actor>`, only the threads that teammate is a member of",
-            "ThreadSidebar",
-        ),
-    )
-    def sidebar(
-        request: Request,
-        cursor: str | None = None,
-        limit: int | None = None,
-        with_actor: str | None = Query(None, alias="with"),
-        sort: str | None = None,
-    ):
-        """Needs attention, the threads and the DMs the viewer may read, one page. `sort=recent` lists newest first,
-        `sort=important` by each thread's 1-10 level, then newest, without noise; neither, unread first. With
-        `with=<actor>`, only the threads that teammate is a member of, in the same shape."""
-        v = threads.viewer(auth, request.state.identity)
-        # One snapshot for the whole page: its reads are read_cache's (neutral rows, membership) only inside a
-        # transaction, so a plain read would take each of them again.
-        with store.read_transaction() as c:
-            if with_actor:
-                return _shared(c, v, with_actor, cursor=cursor, limit=limit)
-            return threads.sidebar(c, v, cursor=cursor, limit=limit or 50, sort=sort)
-
-    @app.get(
-        "/api/v2/threads/search",
-        **api_v2(
-            "Threads",
-            "searchThreads",
-            "Messages whose text matches every word of `q`, newest first, only in threads and messages the viewer may read",
-            "ThreadSearch",
-        ),
-    )
-    def search(request: Request, q: str = "", before: str | None = None, limit: int | None = None):
-        """Messages whose text matches every word of `q`, newest first: only in threads and messages the viewer may
-        read (C1, decided for each hit), so a hidden thread's hits and its existence never show."""
-        search_index()
-        with store.read() as c:
-            v = threads.viewer(auth, request.state.identity)
-            return threads.search(c, v, q, limit=limit or 20, before=before)
-
-    @app.get(
-        "/api/v2/threads/rail",
-        **api_v2(
-            "Threads",
-            "listThreadRail",
-            "The threads the viewer is in, by title: `pinned` (at most 200 a page) and `threads`, each going on through `next_cursor` until both are done; `catch_up`, `catch_up_ids`, `unread` (each chat Catch up counts that the rail does not list) and `dms` on the first page. Company, team and members threads and group DMs; never a 1:1 DM, a Home, a task's thread or a meeting",
-            "ThreadRail",
-        ),
-    )
-    def rail(request: Request, cursor: str | None = None, limit: int | None = None):
-        """The threads the viewer is in, by title: `pinned` (first page), then `threads`, paged. Never a 1:1 DM, a Home,
-        a task's thread or a meeting. The first page also has Catch up's count and the unread in each one-teammate DM,
-        and `seq`: the change number it is as of (read first, in the same snapshot), so a live stream that resumes from
-        it (`GET /api/v2/events?after=`) misses nothing since and the page need not read the rail again when it connects."""
-        v = threads.viewer(auth, request.state.identity)
-        with store.read_transaction() as c:
-            seq = None if cursor else events.latest(c)
-            page = thread_rail.rail(c, v, cursor=cursor, limit=limit if limit is not None else thread_rail.RAIL_LIMIT)
-            return page if seq is None else {**page, "seq": seq}
-
-    @app.get(
-        "/api/v2/threads/browse",
-        **api_v2(
-            "Threads",
-            "browseThreads",
-            "Company and team threads the viewer may read and is not in, newest activity first; `q` matches the title. Following one puts it in the rail",
-            "ThreadBrowse",
-        ),
-    )
-    def browse(request: Request, q: str | None = None, cursor: str | None = None, limit: int | None = None):
-        """Company and team threads the viewer may read and is not in, newest activity first, `q` matching the title.
-        Following one (PUT .../follow) puts it in the rail."""
-        v = threads.viewer(auth, request.state.identity)
-        with store.read_transaction() as c:
-            return thread_rail.browse(c, v, q=q, cursor=cursor, limit=limit or thread_rail.BROWSE_LIMIT)
-
-    @app.get(
-        "/api/v2/threads/match",
-        **api_v2(
-            "Threads",
-            "matchThreads",
-            "New message: the open threads the viewer may read whose members, the viewer left out, are exactly the `actor` teammates (human:<id>, bot:<slug>, group:<id>), newest activity first, at most 5; `dm` is the viewer's open DM with the one person or bot named, or null",
-            "ThreadMatch",
-        ),
-    )
-    def match(request: Request, actor: Annotated[list[str], Query()] = []):  # noqa: B006 (FastAPI reads the default)
-        """New message: the open threads the viewer may read whose members, the viewer left out, are exactly these
-        teammates (`actor` once each: human:<id>, bot:<slug>, group:<id>), newest activity first, at most 5; and `dm`,
-        the viewer's open DM with the one person or bot named, or null."""
-        v = threads.viewer(auth, request.state.identity)
-        with store.read_transaction() as c:
-            return _match(c, v, actor)
-
-    @app.get(
-        "/api/v2/threads/archived",
-        **api_v2(
-            "Threads",
-            "listArchivedThreads",
-            "The threads the viewer archived and may still manage, newest first: Browse threads' Archived view. Unarchive is PATCH with `archived` false. A deleted thread is not listed",
-            "ThreadBrowse",
-        ),
-    )
-    def archived(request: Request, cursor: str | None = None, limit: int | None = None):
-        """The threads the viewer archived and may still manage, newest first: Browse threads' Archived view. Unarchive is
-        PATCH with `archived` false."""
-        v = threads.viewer(auth, request.state.identity)
-        with store.read_transaction() as c:
-            return thread_rail.archived(c, v, cursor=cursor, limit=limit)
-
-    @app.get(
-        "/api/v2/threads/catch-up",
-        **api_v2(
-            "Threads",
-            "listThreadCatchUp",
-            "Each thread with something new for the viewer and each open Needs attention item, mentions and asks first, then newest activity, with its new messages in tree order (20 at most, within the page's byte budget, each text cut at 4,000 characters with `clipped`; `more` counts the rest); `count` is the badge",
-            "ThreadCatchUp",
-        ),
-    )
-    def catch_up(request: Request, cursor: str | None = None, limit: int | None = None):
-        """Each thread with something new for the viewer, and each open Needs attention item, mentions first, with its
-        new messages in tree order. `count` (at most 99) is the badge. POST .../read-all reads one."""
-        flight.handler_started()
-        with flight.part("viewer"):
-            v = threads.viewer(auth, request.state.identity)
-        with store.read_transaction() as c:
-            out = thread_rail.catch_up(c, v, cursor=cursor, limit=limit or thread_rail.CATCH_UP_LIMIT)
-        return _timed_json(out)
-
-    @app.get(
-        "/api/v2/threads/catch-up/count",
-        **api_v2(
-            "Threads",
-            "countThreadCatchUp",
-            "Catch up's badge alone: `count`, how many items GET /api/v2/threads/catch-up lists (at most 99), `ids`, their roots, in its order, and `mentions`, the ones that mention the viewer, in the same order, each with its `audience`, `kind`, `task_id` and, for a 1:1 DM, `with` (the other member's actor); no thread views, cards or shown messages",
-            "ThreadCatchUpCount",
-        ),
-    )
-    def catch_up_count(request: Request):
-        """Catch up's `count`, the roots it counts (`ids`) and those that mention the viewer (`mentions`): the menu's
-        badge and asks. It makes the same checks Catch up does to decide which roots count, and builds no thread view or
-        card and reads no message to show."""
-        flight.handler_started()
-        with flight.part("viewer"):
-            v = threads.viewer(auth, request.state.identity)
-        with store.read_transaction() as c:
-            count, ids, mentions = thread_rail.catch_up_count(c, v)
-        return _timed_json({"count": count, "ids": ids, "mentions": mentions})
-
-    @app.get(
-        "/api/v2/threads/home/{actor}",
-        **api_v2(
-            "Threads",
-            "getThreadHome",
-            "A teammate's Home (`actor` in the path: bot:<slug>, human:<id> or group:<id>), made on first use; needs Read on that teammate, else the same 404 whether or not they exist",
-            "ThreadView",
-        ),
-    )
-    def home_thread(request: Request, actor: str):
-        """A teammate's Home (`actor` = bot:<slug>, human:<id> or group:<id>, in the path), made on first use. The viewer
-        needs Read on that teammate; without it, or when the teammate does not exist, the answer is the same 404."""
-        v = threads.viewer(auth, request.state.identity)
-        # An existing Home is read under a snapshot: the writer is taken only to make a missing one, and access and
-        # existence are checked again under it (another request may have made it meanwhile).
-        with store.read_transaction() as c:
-            _read_or_404(c, v, actor)
-            row = threads.home(c, _home_owner(actor), create=False)
-            if row is not None:
-                return threads.get(c, v, row["id"])
-        if getattr(
-            request.state.identity, "view", ""
-        ):  # a bot's read-only view of the app makes nothing (backend/app_view.py)
-            raise Problem("no_home", "This teammate has no Home yet", 404)
-        with store.transaction() as c:
-            _read_or_404(c, v, actor)
-            row = threads.home(c, _home_owner(actor))
-            assert row is not None  # home() makes the Home when create is on
-            return threads.get(c, v, row["id"])
-
-    @app.get(
-        "/api/v2/threads/dm",
-        **api_v2(
-            "Threads",
-            "openThreadDm",
-            "My DM with `with`: the open one with exactly those two, or a new one; needs Write on them (the reply-back rule applies). `create=false` makes nothing and answers 404 `no_dm` when there is none yet",
-            "ThreadView",
-        ),
-    )
-    def dm_thread(request: Request, peer: str = Query(..., alias="with"), create: bool = True, private: bool = False):
-        """My DM with `with`: the open one with exactly us two, or a new one. Only starting one needs Write on them (the
-        reply-back rule applies): 404 when I cannot see them, 403 naming Write when I can see them but may not message
-        them. `create=false` makes nothing: 404 `no_dm` when there is none yet. `private`: only a member-private one (the
-        Agent bar's, as `/threads/dm/messages` writes to it), never an older chat read by its participant list."""
-        v = threads.viewer(auth, request.state.identity)
-        if not create or getattr(
-            request.state.identity, "view", ""
-        ):  # a read-only view never starts a DM (backend/app_view.py)
-            with store.read() as c:
-                return threads.dm(c, v, [peer], make=False, private=private)
-        with store.transaction() as c:
-            return threads.dm(c, v, [peer], private=private)
-
-    @app.get(
-        "/api/v2/threads/{thread_id}",
-        **api_v2(
-            "Threads",
-            "getThread",
-            "A thread as the viewer sees it: its unread count, read mark, what they may do and its first page of members",
-            "ThreadView",
-        ),
-    )
-    def get_thread(request: Request, thread_id: str):
-        """The thread view, with its first page of members under `members` (the members route's shape, capped)."""
-        v = threads.viewer(auth, request.state.identity)
-        # One snapshot from the start, so the view and its members share read_cache's rows (a plain read only began
-        # caching once the first read check opened a transaction).
-        with store.read_transaction() as c:
-            return {**threads.get(c, v, thread_id), "members": threads.members(c, v, thread_id, limit=50)}
-
-    @app.get(
-        "/api/v2/threads/{thread_id}/timeline",
-        **api_v2(
-            "Threads",
-            "getThreadTimeline",
-            "The thread in tree order, a page of its own messages at a time (`cursor` is the seq from next_cursor), each followed by its sub-thread's messages; a long branch has a `collapsed` row with the cursor that reads the rest. With `flat=1`: the thread and every open sub-thread under it the viewer reads, in time order, all at depth 0, paged the same way, with `read_marks`. Each message has `reply_to` and `routed`; the first page has `bot_status`. On a task's thread, `session=<agent>` pages only that agent's session (its stamped messages and those that @mention it) and `comments=true` only the comments (unstamped messages and the stamped answers to them)",
-            "ThreadTimeline",
-        ),
-    )
-    def timeline(
-        request: Request,
-        thread_id: str,
-        cursor: str | None = None,
-        limit: int | None = None,
-        max_bytes: int | None = None,
-        flat: int = 0,
-        session: str | None = None,
-        comments: bool = False,
-    ):
-        """The thread in tree order: a page of its own messages, each followed by its sub-thread's messages, and the
-        breadcrumb; with `flat=1`, the thread and its open sub-threads in time order, every message at depth 0. On a
-        task's thread, `session=<agent>` reads only that agent's session and `comments=true` only the comments.
-        `next_cursor` is the seq to pass as `cursor` for the page above. Each message has `reply_to` and `routed`; the
-        first page has `bot_status`. A person's direct chat with a bot can also have `task_activity` in that seq window."""
-        from . import visuals
-
-        later = []
-        # one snapshot: the page's messages, its `bot_status` and that status's version agree
-        with store.read_transaction() as c:
-            out = threads.timeline(
-                c,
-                threads.viewer(auth, request.state.identity),
-                thread_id,
-                cursor=cursor,
-                limit=limit or 50,
-                max_bytes=max_bytes,
-                flat=bool(flat),
-                session=session,
-                comments=comments,
-            )
-            # Each visual as this reader sees it now, as the live stream and a send's answer give it: history agrees.
-            visuals.for_reader(app, store.settings, c, request.state.identity, out["messages"], later)
-        for settle in later:  # Tico file hosting's checks ask its bucket: never while holding a connection
-            settle()
-        return out
-
-    @app.get(
-        "/api/v2/threads/{thread_id}/bot-status",
-        **api_v2(
-            "Threads",
-            "getThreadBotStatus",
-            "The bots the thread's root waits on, at most 5, oldest wait first: one row per person's message that woke a bot, `up_next` (finishing other work first), `cant_reply` (what stops it, and `fix`), `working` (its current step), or how it ended (`replied`, `no_reply`, `stopped`), with the read's `version`",
-            "ThreadBotStatus",
-        ),
-    )
-    def bot_status(request: Request, thread_id: str):
-        """The bots the thread's root waits on, and why (threads-contract §4.10): `{"bots": [...], "version"}`, five
-        at most, oldest wait first. 404 for a thread the viewer cannot read."""
-        from . import thread_bot_status
-
-        with store.read_transaction() as c:
-            v = threads.viewer(auth, request.state.identity)
-            row = threads.require(c, v, thread_id)
-            root = threads.root_of(c, row)
-            assert root is not None  # a thread's root is always one of its rows
-            if root["id"] != row["id"]:
-                root = threads.require(c, v, root["id"])
-            version = thread_bot_status.version(c, root)
-            return {"bots": thread_bot_status.status(c, v, root), "version": version}
-
-    @app.get(
-        "/api/v2/threads/{thread_id}/reach",
-        **api_v2(
-            "Threads",
-            "getThreadReach",
-            "Who a message would reach, each with its mode, given `text` (its @mentions), `delivery` (steer when none), `defer_for` and `in_reply_to`; `outside` lists @mentions it would not reach, `adds_reader` a private task's new reader. Writes nothing",
-            "ThreadReach",
-        ),
-    )
-    def reach_preview(
-        request: Request,
-        thread_id: str,
-        text: str = "",
-        delivery_: Annotated[Way | None, Query(alias="delivery")] = None,
-        defer_for: str | None = None,
-        in_reply_to: str | None = None,
-    ):
-        """Who a message with `text` (its @mentions) sent this way would reach, each with its mode: steer when no
-        `delivery` is named. Writes nothing; 404 for a thread the viewer cannot read."""
-        if wrong := delivery.check(delivery_, defer_for):
-            raise Problem("delivery", wrong, 422)
-        with store.read() as c:
-            v = threads.viewer(auth, request.state.identity)
-            target = threads.reply_target(c, v, thread_id, in_reply_to)["id"] if in_reply_to else None
-            return threads.reaches(
-                c, v, thread_id, text[:20000], way=delivery_, defer_for=defer_for, in_reply_to=target
-            )
-
-    @app.get(
-        "/api/v2/threads/{thread_id}/members",
-        **api_v2("Threads", "listThreadMembers", "Who a thread is for, a page at a time", "ThreadMembers"),
-    )
-    def members(request: Request, thread_id: str, cursor: str | None = None, limit: int | None = None):
-        with store.read() as c:
-            return threads.members(
-                c, threads.viewer(auth, request.state.identity), thread_id, cursor=cursor, limit=limit or 100
-            )
-
-    @app.post(
-        "/api/v2/threads",
-        **api_v2(
-            "Threads",
-            "createThread",
-            "Start a thread (audience members unless asked otherwise); with `parent_message_id` it is a sub-thread; with `body` its first message is posted too; `pin_for_members` pins it for its starter and every person added. Only a DM with one teammate may have no title (422 `name_required` otherwise)",
-            "ThreadView",
-        ),
-    )
-    def create_thread(request: Request, body: ThreadCreate):
-        """A root thread (audience `members` unless asked otherwise) or, with `parent_message_id`, a sub-thread. With
-        `body`, its first message is posted with it, and a held first message makes neither (core's post checks before
-        it creates, and answers with the hold)."""
-        who = request.state.identity
-        start = {
-            "title": body.title,
-            "audience": body.audience,
-            "audience_group_id": body.audience_group_id,
-            "members": body.members,
-            "task_id": body.task_id,
-            "kind": body.kind,
-            **({"pin_for_members": True} if body.pin_for_members else {}),
-        }
-        if body.body and not body.parent_message_id and body.audience in ("members", "team", "company"):
-            threads.require_name(who.actor, body.audience, body.title, 0)  # before the rule check spends a call
-
-        def audience(c):
-            if body.parent_message_id:
-                thread_id = (H.message(c, body.parent_message_id) or {}).get("conversation_id")
-                if not thread_id:
-                    raise Problem("not_found", "Message not found", 404)
-                auth.conversation(c, who, thread_id)
-                return org_rule_check.thread_people(c, {"thread_id": thread_id})
-            return org_rule_check.thread_people(c, {"start": start})
-
-        rc = (
-            rule_check(
-                who, "threads", body.body, audience, "", {}, place=start_place(who, start, body.parent_message_id)
-            )
-            if body.body
-            else None
-        )
-
-        def work(c):
-            v = threads.viewer(auth, who)
-            if not body.body:
-                return threads.create(
-                    c,
-                    v,
-                    title=body.title,
-                    audience=body.audience,
-                    audience_group_id=body.audience_group_id,
-                    members=body.members,
-                    parent_message_id=body.parent_message_id,
-                    task_id=body.task_id,
-                    kind=body.kind,
-                    pin_for_members=body.pin_for_members,
-                )
-            if body.parent_message_id:
-                # A sub-thread's first message: post makes the sub-thread only once the message goes through.
-                parent = H.message(c, body.parent_message_id)
-                if not parent:
-                    raise Problem("not_found", "Message not found", 404)
-                posted = threads.post(
-                    c,
-                    v,
-                    parent["conversation_id"],
-                    body.body,
-                    parent_message_id=body.parent_message_id,
-                    checked=rc,
-                    reach=True,
-                )
-            else:
-                # A new thread's first message: post makes the thread only once the message goes through, so a held
-                # first message leaves no thread behind.
-                posted = threads.post(c, v, None, body.body, checked=rc, start=start, reach=True)
-            if "id" not in posted:  # held: no thread is made, its first message is the hold
-                return posted
-            return {**threads.get(c, v, posted["conversation_id"]), "message": _thread_message(posted)}
-
-        return mutate(request, body, work)
-
-    # Before PATCH: the API document lists a path's methods in the order they are registered.
-    @app.delete(
-        "/api/v2/threads/{thread_id}",
-        **api_v2(
-            "Threads",
-            "deleteThread",
-            "Delete a thread the viewer manages, when every message in it is deleted and no one else is in it; it leaves every list and reads as not found. Otherwise 409 `not_deletable` with the reason, and nothing is removed",
-            "ThreadDeleted",
-        ),
-    )
-    def delete_thread(request: Request, thread_id: str):
-        """Delete a thread whose messages are all deleted and that no one else is in. Refused with a plain reason (409)
-        otherwise. It leaves every list and reads as not found."""
-        who = request.state.identity
-        return mutate(request, Nothing(), lambda c: threads.delete(c, threads.viewer(auth, who), thread_id))
-
-    @app.patch(
-        "/api/v2/threads/{thread_id}",
-        **api_v2(
-            "Threads",
-            "updateThread",
-            "Rename, archive or unarchive a thread, change who it is for, set how many days a root keeps its messages (`retention_days`, null for good), or pin a root for everyone (`pinned_for_everyone`; never a 1:1 DM, a Home, a task's or a meeting's thread); its managers only",
-            "ThreadView",
-        ),
-    )
-    def patch_thread(request: Request, thread_id: str, body: ThreadPatch):
-        who = request.state.identity
-
-        def work(c):
-            v = threads.viewer(auth, who)
-            if body.title is not None or body.archived is not None:
-                threads.update(c, v, thread_id, title=body.title, archived=body.archived)
-            if body.audience is not None:
-                threads.set_audience(c, v, thread_id, body.audience, audience_group_id=body.audience_group_id)
-            if "retention_days" in body.model_fields_set:
-                threads.set_retention(c, v, thread_id, body.retention_days)
-            if body.pinned_for_everyone is not None:
-                thread_rail.set_pinned_for_everyone(c, v, thread_id, body.pinned_for_everyone)
-            return threads.get(c, v, thread_id)
-
-        return mutate(request, body, work)
-
-    @app.post(
-        "/api/v2/threads/{thread_id}/messages",
-        **api_v2(
-            "Threads",
-            "postThreadMessage",
-            "Post a message in a thread, or in a sub-thread with `parent_message_id`; it passes the org rules first. `in_reply_to` answers a message of the same root's open subtree the poster reads (422 `reply_target_invalid` otherwise): the post stays in this thread, quoting it, and a bot replied to is woken. `ask` (`qmark:<id>`) answers a bot's ❓ to the poster by name, only in their 1:1 chat with that bot and the ❓'s own thread (422 elsewhere): sent only while it is open (409 `answered` after), it clears that ❓ alone",
-            "ThreadMessage",
-        ),
-    )
-    def post_message(request: Request, thread_id: str, body: ThreadPost):
-        """A message in the thread (in its sub-thread with `parent_message_id`). A person's or a bot's message passes the
-        org-rule check first, outside the write; a held one writes nothing but its hold."""
-        who = request.state.identity
-        start = None
-        # the DM a `/threads/dm/messages` post means is looked up read only, outside the write (`dm_target`)
-        target: str | None = thread_id
-        found = None
-        to_dm = thread_id == DM_ADDRESS
-        if to_dm:
-            with store.read() as c:
-                target = found = dm_target(c, who, body)
-        # A room that moved is checked and written as its Home (bot_home_merge.named_home), named before the check.
-        if target:
-            target = bot_home_merge.named_home(store, target)
-        _delivery_words(body)
-        if target and body.to:
-            with store.read() as c:
-                threads.require(c, threads.viewer(auth, who), target, write=True)
-                _no_task_to(c, target, body)
-        if target and body.ask:  # a second tap is refused before the rule check spends any judgment
-            with store.read() as c:
-                # a retry of a sent answer (its key saved) replays that answer: `mutate` answers it from its receipt
-                if not store.saved(c, who, request.url.path, request.headers.get("idempotency-key")):
-                    question_marks.answer_check(c, who.actor, body.ask, threads.thread_row(c, target) or {"id": target})
-        if target:
-            rc = check(who, target, body)
-        else:  # the poster's first message to that agent: the DM is made with it, only if it goes
-            start, rc = dm_start(who, body)
-
-        def work(c):
-            v = threads.viewer(auth, who)
-            if to_dm:
-                dm_still(c, who, body, found)
-            replying = _reply_check(c, auth, who, target, body) if target else None
-            way, marks = _delivery_refs(c, auth, who, body, target) if body.delivery and target else (None, {})
-            shared = shared_files(c, app.state.files, who, body.attachments)
-            message = threads.post(
-                c,
-                v,
-                target,
-                body.text,
-                kind=body.kind,
-                refs={**body.refs, **marks} if marks else body.refs,
-                parent_message_id=body.parent_message_id,
-                to_actor=body.to,
-                checked=rc,
-                reach=True,
-                in_reply_to=replying,
-                unmarked=_unmarked(who, body),
-                attachments=shared or None,
-                ask=body.ask,
-                **({"start": start} if start else {}),
-            )
-            if "id" not in message:  # held: post wrote nothing and answers with the hold
-                return message
-            out = _thread_message(message)
-            out["reply_to"] = threads.reply_quotes(c, v, [out]).get(out["id"])
-            return {**out, "sent_as": _sent_as(c, way, message)} if way else out
-
-        sent = mutate(request, body, work)
-        if body.attachments:
-            app.state.file_metadata.wake.set()  # a shared picture, video or PDF is queued for its preview
-        return sent
-
-    @app.patch(
-        "/api/v2/messages/{message_id}",
-        **api_v2(
-            "Threads",
-            "editMessage",
-            "Edit one's own message in a thread; the search index and the timeline follow",
-            "ThreadMessage",
-        ),
-    )
-    def edit_message(request: Request, message_id: str, body: MessagePatch):
-        """An edit of one's own message. Its new text is checked as `threads_edit` in the message's thread; a held edit
-        changes nothing and Send anyway makes it."""
-        who = request.state.identity
-        viewer = threads.viewer(auth, who)
-        with store.read() as c:
-            # Only one's own message one can read is edited: anything else is the 404/403 before any check, so neither
-            # the reach check nor the rule check reads (or names who reads) a message hidden from the caller.
-            # Writer refusals belong in the mutation transaction; this lookup only checks ownership.
-            thread_id = (
-                threads._own_say(c, *threads._actor_of(viewer), message_id, check_writer=False).get("conversation_id")
-                or ""
-            )
-        if thread_id:  # a key in an edit to the Tools owner is refused before the rule check reads it
-            with store.read() as c:
-                secret_drop.refuse(c, threads.thread_row(c, thread_id), who.actor, body.text, audit=False)
-        # A bot's edit that @mentions someone new out of its reach is refused before the rule check spends judgment.
-        reach.precheck(store, who, lambda c: reach.check_edit(c, who, message_id, body.text, viewer))
-        rc = (
-            rule_check(
-                who,
-                "threads_edit",
-                body.text,
-                lambda c: recipients(c, who, thread_id, None),
-                "",
-                {"message_id": message_id},
-                place=thread_place(who, thread_id),
-            )
-            if thread_id
-            else None
-        )
-
-        def work(c):
-            own = threads._own_say(c, *threads._actor_of(viewer), message_id)
-            if body.text in (own.get("body"), org_rule_check.unwarned(own.get("body") or "")):
-                # Unchanged words (a warned message's own, without its warning line) are no edit: nothing is checked,
-                # saved or asked again, and the message stays as it is.
-                return _pages_as_read(c, auth, who, _thread_message(own))
-            gate = org_rule_check.apply(
-                c,
-                rc,
-                body.text,
-                {"message_id": message_id, "text": body.text},
-                audience_now=recipients(c, who, thread_id, None) if rc else None,
-            )
-            if gate and gate.get("moved"):
-                raise Problem(
-                    "moved", "The thread changed while the edit was checked; send it again", 409, retryable=True
-                )
-            if gate and gate.get("held"):
-                return org_rule_check.held_answer(c, who, gate, auth=auth)
-            reach.check_edit(c, who, message_id, body.text, viewer)
-            edited = threads.edit_message(c, viewer, message_id, body.text)
-            assert edited is not None  # the message just edited
-            rule_breaks.link(c, gate, message=message_id)  # an edit that breaks a Warn rule is asked too
-            return {**_pages_as_read(c, auth, who, _thread_message(edited)), **org_rule_check.answer(gate)}
-
-        return mutate(request, body, work)
-
-    @app.delete(
-        "/api/v2/messages/{message_id}",
-        **api_v2("Threads", "deleteMessage", "Delete one's own message in a thread", "ThreadMessageDeleted"),
-    )
-    def delete_message(request: Request, message_id: str):
-        who = request.state.identity
-        return mutate(request, Nothing(), lambda c: threads.delete_message(c, threads.viewer(auth, who), message_id))
-
-    @app.post(
-        "/api/v2/threads/{thread_id}/read",
-        **api_v2(
-            "Threads",
-            "markThreadRead",
-            "Read up to `seq` in the thread; the highest mark wins, so a device that is ahead keeps its place",
-            "ThreadRead",
-        ),
-    )
-    def read(request: Request, thread_id: str, body: ReadMark):
-        """The viewer has read up to `seq` here. Max wins, so another device that is ahead keeps its mark."""
-        who = request.state.identity
-        return mutate(request, body, lambda c: threads.mark_read(c, threads.viewer(auth, who), thread_id, body.seq))
-
-    @app.post(
-        "/api/v2/threads/{thread_id}/read-all",
-        **api_v2(
-            "Threads",
-            "markThreadAndSubthreadsRead",
-            "Read up to now in the thread and every sub-thread under it",
-            "ThreadReadAll",
-        ),
-    )
-    def read_all(request: Request, thread_id: str, body: ReadAll | None = None):
-        """Read up to now in the thread and every sub-thread under it (`ago_ms`: up to that long ago)."""
-        who = request.state.identity
-        body = body or ReadAll(ago_ms=None)
-        return mutate(
-            request, body, lambda c: threads.mark_all_read(c, threads.viewer(auth, who), thread_id, ago_ms=body.ago_ms)
-        )
-
-    @app.post(
-        "/api/v2/threads/{thread_id}/members",
-        **api_v2(
-            "Threads",
-            "addThreadMember",
-            "Add a member to a thread (its managers); the new member reads up to now, so the backfill is not unread",
-            "ThreadMemberChange",
-        ),
-    )
-    def add_member(request: Request, thread_id: str, body: MemberAdd):
-        who = request.state.identity
-
-        def work(c):
-            threads.add_member(c, threads.viewer(auth, who), thread_id, body.actor, role=body.role)
-            return {"thread_id": thread_id, "actor": body.actor, "role": body.role}
-
-        return mutate(request, body, work)
-
-    @app.delete(
-        "/api/v2/threads/{thread_id}/members/{actor:path}",
-        **api_v2("Threads", "removeThreadMember", "Remove a member from a thread (its managers)", "ThreadMemberChange"),
-    )
-    def remove_member(request: Request, thread_id: str, actor: str):
-        who = request.state.identity
-
-        def work(c):
-            threads.remove_member(c, threads.viewer(auth, who), thread_id, actor)
-            return {"thread_id": thread_id, "actor": actor, "removed": True}
-
-        return mutate(request, Nothing(), work)
-
-    @app.put(
-        "/api/v2/threads/{thread_id}/follow",
-        **api_v2(
-            "Threads",
-            "followThread",
-            "Follow a thread so its messages reach the viewer (`notify`: live or digest)",
-            "ThreadFollow",
-        ),
-    )
-    def follow(request: Request, thread_id: str, body: Follow):
-        who = request.state.identity
-        return mutate(
-            request, body, lambda c: threads.follow(c, threads.viewer(auth, who), thread_id, notify=body.notify)
-        )
-
-    @app.put(
-        "/api/v2/threads/{thread_id}/pin",
-        **api_v2(
-            "Threads",
-            "pinThread",
-            "Pin a root thread for me; reading it is enough (404 otherwise, 422 for a sub-thread)",
-            "ThreadView",
-        ),
-    )
-    def pin(request: Request, thread_id: str):
-        """Pin a root thread for me. Reading it is enough. The answer is the thread view."""
-        who = request.state.identity
-        return mutate(request, Nothing(), lambda c: thread_rail.pin(c, threads.viewer(auth, who), thread_id))
-
-    @app.delete(
-        "/api/v2/threads/{thread_id}/pin",
-        **api_v2(
-            "Threads",
-            "unpinThread",
-            "Unpin a root thread for me, a pin for everyone included (for me alone)",
-            "ThreadView",
-        ),
-    )
-    def unpin(request: Request, thread_id: str):
-        """Unpin a root thread for me, over a pin for everyone too. The answer is the thread view."""
-        who = request.state.identity
-        return mutate(request, Nothing(), lambda c: thread_rail.unpin(c, threads.viewer(auth, who), thread_id))
-
-    @app.delete(
-        "/api/v2/threads/{thread_id}/follow",
-        **api_v2("Threads", "unfollowThread", "Stop following a thread", "ThreadFollow"),
-    )
-    def unfollow(request: Request, thread_id: str):
-        who = request.state.identity
-        return mutate(request, Nothing(), lambda c: threads.unfollow(c, threads.viewer(auth, who), thread_id))
-
-    @app.post(
-        "/api/v2/threads/dm",
-        **api_v2(
-            "Threads",
-            "createThreadDm",
-            "A DM with these teammates (`members`), the open one or a new one, with an optional first message (`body`); needs Write on each of them, and a bot's or person's first message passes the org rules. A new one with two or more others needs a `title` (422 `name_required`)",
-            "ThreadView",
-        ),
-    )
-    def dm_group(request: Request, body: DmCreate):
-        """A DM with these teammates: the open one with exactly these people, or a new one, with the first message when
-        `body` is given. Starting one needs Write on each of them (the reply-back rule applies), as adding them to a
-        thread does."""
-        who = request.state.identity
-        if body.delivery and not body.body:
-            raise Problem("delivery", "delivery goes with a first message (body)", 422)
-        _delivery_words(body)
-        start = {"dm": body.members, "title": body.title}
-        if body.body:  # a first message to the Tools owner holding a key makes no DM and reaches no check
-            with store.read() as c:
-                secret_drop.refuse_start(c, who.actor, body.members, body.body)
-        rc = (
-            rule_check(
-                who,
-                "threads",
-                body.body,
-                lambda c: org_rule_check.thread_people(c, {"start": start}),
-                "",
-                {},
-                place=lambda c, author, people: org_rule_check.place_for_start(
-                    c, author, people, audience="personal", members=body.members
-                ),
-            )
-            if body.body
-            else None
-        )
-
-        def work(c):
-            v = threads.viewer(auth, who)
-            if not body.body:
-                return threads.dm(c, v, body.members, title=body.title)
-            # The open DM with these people gets the message, or a new one is made with it: a held message makes none.
-            way, marks = (None, {})
-            if body.delivery:
-                # The open DM with these people, when there is one: a defer while the bot runs there rides along.
-                actor = v.actor
-                existing = threads._open_dm(c, actor, threads._dm_members_for(c, actor, body.members))
-                way, marks = _delivery_refs(c, auth, who, body, thread_id=existing, members=body.members)
-            posted = threads.post(c, v, None, body.body, refs=marks or None, checked=rc, start=start, reach=True)
-            if "id" not in posted:  # held: no DM is made, its first message is the hold
-                return posted
-            message = _thread_message(posted)
-            if way:
-                message = {**message, "sent_as": _sent_as(c, way, posted)}
-            return {**threads.get(c, v, posted["conversation_id"]), "message": message}
-
-        return mutate(request, body, work)
-
-    @app.put(
-        "/api/v2/messages/{message_id}/reactions/{emoji}",
-        **api_v2(
-            "Threads",
-            "reactToMessage",
-            "Add my reaction to a message I read (the same emoji twice is one); answers the message's reactions",
-            "ThreadReactions",
-        ),
-    )
-    def react(request: Request, message_id: str, emoji: str):
-        """My reaction on a message I read (the same emoji twice is one). Answers the message's reactions."""
-        who = request.state.identity
-        return mutate(request, Nothing(), lambda c: threads.react(c, threads.viewer(auth, who), message_id, emoji))
-
-    @app.delete(
-        "/api/v2/messages/{message_id}/reactions/{emoji}",
-        **api_v2(
-            "Threads",
-            "unreactToMessage",
-            "Remove my reaction from a message (a no-op without one); answers the message's reactions",
-            "ThreadReactions",
-        ),
-    )
-    def unreact(request: Request, message_id: str, emoji: str):
-        """Removes my reaction (a no-op without one). Answers the message's reactions."""
-        who = request.state.identity
-        return mutate(request, Nothing(), lambda c: threads.unreact(c, threads.viewer(auth, who), message_id, emoji))
-
-    @app.post(
-        "/api/v2/threads/{thread_id}/open-earlier",
-        **api_v2(
-            "Threads",
-            "openEarlierMessages",
-            "A manager of a bot opens its Home's earlier shared-room messages to the Home's readers; a bot's Home only (422 otherwise), managers only (403)",
-            "ThreadEarlier",
-        ),
-    )
-    def open_earlier(request: Request, thread_id: str):
-        """A manager of a bot opens its Home's earlier shared-room messages to the Home's readers. Only a bot's Home has
-        them (422 otherwise); a viewer who may not manage the bot gets 403 from the service."""
-        who = request.state.identity
-
-        def work(c):
-            v = threads.viewer(auth, who)
-            row = threads.get(c, v, thread_id)
-            owner = str(row.get("owner_id") or "")
-            if row.get("audience") != "home" or not owner.startswith("bot:"):
-                raise Problem("home", "Only a bot's Home has earlier messages to open", 422)
-            return threads.open_earlier_messages(c, v, owner[4:])
-
-        return mutate(request, Nothing(), work)
-
-    @app.post(
-        "/api/v2/uploads/threads/{thread_id}/messages",
-        **api_v2(
-            "Threads",
-            "uploadThreadMessage",
-            "A person's or a bot's message with files in a thread (multipart: text, titles and the files, `attachments` and `in_reply_to` as a post takes them); each file is linked to the message, under the chat upload limit",
-            "ThreadUploaded",
-            openapi_extra=upload_contract(ThreadUpload),
-        ),
-    )
-    async def thread_upload(request: Request, thread_id: str):
-        """A person's or a bot's message with files in a thread, stored as a chat's files are: each one linked to the
-        message, under the same upload limit. Who may post is checked and the rule check runs before any byte is stored."""
-        from .blobs import register
-        from .media import write_upload
-
-        who = request.state.identity
-        if who.role not in ("owner", "human", "bot"):
-            raise Problem("identity", "A person or a bot posts files to a thread", 403)
-        to_dm = thread_id == DM_ADDRESS
-        # the Home, before the check; a `/threads/dm/messages` upload's DM is looked up read only in `admit`
-        target: str | None = None if to_dm else bot_home_merge.named_home(store, thread_id)
-        checked = {}
-
-        def admit(body):
-            nonlocal target
-            _delivery_words(body)
-            page_owners.check_from({"from_page": body.from_page})
-            if to_dm:
-                # the DM and the right to write in it, read in one snapshot, before any byte is taken
-                with store.read_transaction() as c:
-                    found = checked["found"] = dm_target(c, who, body)
-                    if found:
-                        threads.require(c, threads.viewer(auth, who), found, write=True)
-                target = bot_home_merge.named_home(store, found) if found else None
-                if not target:  # the first message to that agent makes the DM, only if it goes (`dm_start`)
-                    checked["start"], checked["rc"] = dm_start(who, body)
-                    return
-            else:
-                with store.read() as c:
-                    threads.require(c, threads.viewer(auth, who), target, write=True)
-                    _no_task_to(c, target, body)
-            checked["rc"] = check(who, target, body)
-
-        body, uploads = await app.state.uploads.form(request, ThreadUpload, admit)
-        if not body.text.strip() and not uploads and not body.attachments:
-            raise Problem("empty", "A message needs text or a file", 422)
-
-        def work(c):
-            v = threads.viewer(auth, who)
-            if to_dm:
-                dm_still(c, who, body, checked.get("found"))
-            start = checked.get("start")
-            replying = _reply_check(c, auth, who, target, body) if target else None
-            way, marks = _delivery_refs(c, auth, who, body, target) if body.delivery and target else (None, {})
-            items = [register(c, who, **upload) for upload in uploads]
-            for index, item in enumerate(items):
-                caption = body.titles[index] if index < len(body.titles) else ""
-                item["title"] = caption or item["name"]
-            items += shared_files(c, app.state.files, who, body.attachments)
-            posted = threads.post(
-                c,
-                v,
-                target,
-                body.text,
-                kind=body.kind,
-                to_actor=body.to,
-                refs={**marks, **({"from_page": body.from_page} if body.from_page else {})} or None,
-                parent_message_id=body.parent_message_id,
-                checked=checked["rc"],
-                attachments=items or None,
-                in_reply_to=replying,
-                **({"start": start} if start else {}),
-            )
-            if "id" not in posted:  # held: its files are in the hold's replay, linked when it is released
-                return posted
-            message = _thread_message(H.message(c, posted["id"]))
-            assert message is not None  # the message just posted
-            if posted.get("warnings"):
-                message["warnings"] = posted["warnings"]  # the reload keeps what the post told its writer
-            message["reply_to"] = threads.reply_quotes(c, v, [message]).get(message["id"])
-            if way:
-                message = {**message, "sent_as": _sent_as(c, way, posted)}
-            return {"thread": threads.get(c, v, message["conversation_id"]), "message": message}
-
-        sent = await asyncio.to_thread(write_upload, store, request, body, uploads, work)
-        app.state.file_metadata.wake.set()  # its pictures, videos and PDFs are queued for their previews
-        return sent
-
-    # The search index (migration 0047) follows every write through its triggers. Install can run before the schema,
+    # The search index (migration 0047) follows every write through its triggers. Wiring can run before the schema,
     # so the first call that finds the index marks search ready (at boot if it is there, else on the first search).
     ready = []
 
@@ -1606,8 +745,985 @@ def install(app, store, auth, mutate, rule_check):
                 if thread_search.ensure(c):
                     ready.append(True)
 
+    app.state.thread_api_services = Services(rule_check=rule_check, search_index=search_index)
     search_index()
     app.state.thread_index = search_index  # context search asks for the index before it reads
+
+
+def services(request: Request) -> Services:
+    return request.app.state.thread_api_services
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/threads",
+    **api_v2(
+        "Threads",
+        "listThreads",
+        "The viewer's sidebar, threads and DMs they may read: needs attention, then unread, then recent, one page (`cursor`); a task's thread is listed only while it has unread for the viewer; a root's row sums its sub-threads for the viewer; with `with=<actor>`, only the threads that teammate is a member of",
+        "ThreadSidebar",
+    ),
+)
+def sidebar(
+    request: Request,
+    deps: Injected,
+    cursor: str | None = None,
+    limit: int | None = None,
+    with_actor: str | None = Query(None, alias="with"),
+    sort: str | None = None,
+):
+    """Needs attention, the threads and the DMs the viewer may read, one page. `sort=recent` lists newest first,
+    `sort=important` by each thread's 1-10 level, then newest, without noise; neither, unread first. With
+    `with=<actor>`, only the threads that teammate is a member of, in the same shape."""
+    v = threads.viewer(deps.auth, request.state.identity)
+    # One snapshot for the whole page: its reads are read_cache's (neutral rows, membership) only inside a
+    # transaction, so a plain read would take each of them again.
+    with deps.store.read_transaction() as c:
+        if with_actor:
+            return _shared(c, v, with_actor, cursor=cursor, limit=limit)
+        return threads.sidebar(c, v, cursor=cursor, limit=limit or 50, sort=sort)
+
+
+@router.get(
+    "/api/v2/threads/search",
+    **api_v2(
+        "Threads",
+        "searchThreads",
+        "Messages whose text matches every word of `q`, newest first, only in threads and messages the viewer may read",
+        "ThreadSearch",
+    ),
+)
+def search(request: Request, deps: Injected, q: str = "", before: str | None = None, limit: int | None = None):
+    """Messages whose text matches every word of `q`, newest first: only in threads and messages the viewer may
+    read (C1, decided for each hit), so a hidden thread's hits and its existence never show."""
+    services(request).search_index()
+    with deps.store.read() as c:
+        v = threads.viewer(deps.auth, request.state.identity)
+        return threads.search(c, v, q, limit=limit or 20, before=before)
+
+
+@router.get(
+    "/api/v2/threads/rail",
+    **api_v2(
+        "Threads",
+        "listThreadRail",
+        "The threads the viewer is in, by title: `pinned` (at most 200 a page) and `threads`, each going on through `next_cursor` until both are done; `catch_up`, `catch_up_ids`, `unread` (each chat Catch up counts that the rail does not list) and `dms` on the first page. Company, team and members threads and group DMs; never a 1:1 DM, a Home, a task's thread or a meeting",
+        "ThreadRail",
+    ),
+)
+def rail(request: Request, deps: Injected, cursor: str | None = None, limit: int | None = None):
+    """The threads the viewer is in, by title: `pinned` (first page), then `threads`, paged. Never a 1:1 DM, a Home,
+    a task's thread or a meeting. The first page also has Catch up's count and the unread in each one-teammate DM,
+    and `seq`: the change number it is as of (read first, in the same snapshot), so a live stream that resumes from
+    it (`GET /api/v2/events?after=`) misses nothing since and the page need not read the rail again when it connects."""
+    v = threads.viewer(deps.auth, request.state.identity)
+    with deps.store.read_transaction() as c:
+        seq = None if cursor else events.latest(c)
+        page = thread_rail.rail(c, v, cursor=cursor, limit=limit if limit is not None else thread_rail.RAIL_LIMIT)
+        return page if seq is None else {**page, "seq": seq}
+
+
+@router.get(
+    "/api/v2/threads/browse",
+    **api_v2(
+        "Threads",
+        "browseThreads",
+        "Company and team threads the viewer may read and is not in, newest activity first; `q` matches the title. Following one puts it in the rail",
+        "ThreadBrowse",
+    ),
+)
+def browse(request: Request, deps: Injected, q: str | None = None, cursor: str | None = None, limit: int | None = None):
+    """Company and team threads the viewer may read and is not in, newest activity first, `q` matching the title.
+    Following one (PUT .../follow) puts it in the rail."""
+    v = threads.viewer(deps.auth, request.state.identity)
+    with deps.store.read_transaction() as c:
+        return thread_rail.browse(c, v, q=q, cursor=cursor, limit=limit or thread_rail.BROWSE_LIMIT)
+
+
+@router.get(
+    "/api/v2/threads/match",
+    **api_v2(
+        "Threads",
+        "matchThreads",
+        "New message: the open threads the viewer may read whose members, the viewer left out, are exactly the `actor` teammates (human:<id>, bot:<slug>, group:<id>), newest activity first, at most 5; `dm` is the viewer's open DM with the one person or bot named, or null",
+        "ThreadMatch",
+    ),
+)
+def match(request: Request, deps: Injected, actor: Annotated[list[str], Query()] = []):  # noqa: B006 (FastAPI reads the default)
+    """New message: the open threads the viewer may read whose members, the viewer left out, are exactly these
+    teammates (`actor` once each: human:<id>, bot:<slug>, group:<id>), newest activity first, at most 5; and `dm`,
+    the viewer's open DM with the one person or bot named, or null."""
+    v = threads.viewer(deps.auth, request.state.identity)
+    with deps.store.read_transaction() as c:
+        return _match(c, v, actor)
+
+
+@router.get(
+    "/api/v2/threads/archived",
+    **api_v2(
+        "Threads",
+        "listArchivedThreads",
+        "The threads the viewer archived and may still manage, newest first: Browse threads' Archived view. Unarchive is PATCH with `archived` false. A deleted thread is not listed",
+        "ThreadBrowse",
+    ),
+)
+def archived(request: Request, deps: Injected, cursor: str | None = None, limit: int | None = None):
+    """The threads the viewer archived and may still manage, newest first: Browse threads' Archived view. Unarchive is
+    PATCH with `archived` false."""
+    v = threads.viewer(deps.auth, request.state.identity)
+    with deps.store.read_transaction() as c:
+        return thread_rail.archived(c, v, cursor=cursor, limit=limit)
+
+
+@router.get(
+    "/api/v2/threads/catch-up",
+    **api_v2(
+        "Threads",
+        "listThreadCatchUp",
+        "Each thread with something new for the viewer and each open Needs attention item, mentions and asks first, then newest activity, with its new messages in tree order (20 at most, within the page's byte budget, each text cut at 4,000 characters with `clipped`; `more` counts the rest); `count` is the badge",
+        "ThreadCatchUp",
+    ),
+)
+def catch_up(request: Request, deps: Injected, cursor: str | None = None, limit: int | None = None):
+    """Each thread with something new for the viewer, and each open Needs attention item, mentions first, with its
+    new messages in tree order. `count` (at most 99) is the badge. POST .../read-all reads one."""
+    flight.handler_started()
+    with flight.part("viewer"):
+        v = threads.viewer(deps.auth, request.state.identity)
+    with deps.store.read_transaction() as c:
+        out = thread_rail.catch_up(c, v, cursor=cursor, limit=limit or thread_rail.CATCH_UP_LIMIT)
+    return _timed_json(out)
+
+
+@router.get(
+    "/api/v2/threads/catch-up/count",
+    **api_v2(
+        "Threads",
+        "countThreadCatchUp",
+        "Catch up's badge alone: `count`, how many items GET /api/v2/threads/catch-up lists (at most 99), `ids`, their roots, in its order, `mentions`, the ones that mention the viewer, in the same order, each with its `audience`, `kind`, `task_id` and, for a 1:1 DM, `with` (the other member's actor), and `dms`, the viewer's followed DMs whose first other member is a person and that have something unread for them (muted too), each with that member as `with`; no thread views, cards or shown messages",
+        "ThreadCatchUpCount",
+    ),
+)
+def catch_up_count(request: Request, deps: Injected):
+    """Catch up's `count`, the roots it counts (`ids`) and those that mention the viewer (`mentions`): the menu's
+    badge and asks, and the DMs from a person with something unread (`dms`), the menu's other asks. It makes the same
+    checks Catch up does to decide which roots count, and builds no thread view or card and reads no message to show."""
+    flight.handler_started()
+    with flight.part("viewer"):
+        v = threads.viewer(deps.auth, request.state.identity)
+    with deps.store.read_transaction() as c:
+        count, ids, mentions = thread_rail.catch_up_count(c, v)
+        with flight.part("dms"):
+            dms = thread_rail.human_dm_asks(c, v)
+    return _timed_json({"count": count, "ids": ids, "mentions": mentions, "dms": dms})
+
+
+@router.get(
+    "/api/v2/threads/home/{actor}",
+    **api_v2(
+        "Threads",
+        "getThreadHome",
+        "A teammate's Home (`actor` in the path: bot:<slug>, human:<id> or group:<id>), made on first use; needs Read on that teammate, else the same 404 whether or not they exist",
+        "ThreadView",
+    ),
+)
+def home_thread(request: Request, deps: Injected, actor: str):
+    """A teammate's Home (`actor` = bot:<slug>, human:<id> or group:<id>, in the path), made on first use. The viewer
+    needs Read on that teammate; without it, or when the teammate does not exist, the answer is the same 404."""
+    v = threads.viewer(deps.auth, request.state.identity)
+    # An existing Home is read under a snapshot: the writer is taken only to make a missing one, and access and
+    # existence are checked again under it (another request may have made it meanwhile).
+    with deps.store.read_transaction() as c:
+        _read_or_404(c, v, actor)
+        row = threads.home(c, _home_owner(actor), create=False)
+        if row is not None:
+            return threads.get(c, v, row["id"])
+    if getattr(
+        request.state.identity, "view", ""
+    ):  # a bot's read-only view of the app makes nothing (backend/app_view.py)
+        raise Problem("no_home", "This teammate has no Home yet", 404)
+    with deps.store.transaction() as c:
+        _read_or_404(c, v, actor)
+        row = threads.home(c, _home_owner(actor))
+        assert row is not None  # home() makes the Home when create is on
+        return threads.get(c, v, row["id"])
+
+
+@router.get(
+    "/api/v2/threads/dm",
+    **api_v2(
+        "Threads",
+        "openThreadDm",
+        "My DM with `with`: the open one with exactly those two, or a new one; needs Write on them (the reply-back rule applies). `create=false` makes nothing and answers 404 `no_dm` when there is none yet",
+        "ThreadView",
+    ),
+)
+def dm_thread(
+    request: Request, deps: Injected, peer: str = Query(..., alias="with"), create: bool = True, private: bool = False
+):
+    """My DM with `with`: the open one with exactly us two, or a new one. Only starting one needs Write on them (the
+    reply-back rule applies): 404 when I cannot see them, 403 naming Write when I can see them but may not message
+    them. `create=false` makes nothing: 404 `no_dm` when there is none yet. `private`: only a member-private one (the
+    Agent bar's, as `/threads/dm/messages` writes to it), never an older chat read by its participant list."""
+    v = threads.viewer(deps.auth, request.state.identity)
+    if not create or getattr(
+        request.state.identity, "view", ""
+    ):  # a read-only view never starts a DM (backend/app_view.py)
+        with deps.store.read() as c:
+            return threads.dm(c, v, [peer], make=False, private=private)
+    with deps.store.transaction() as c:
+        return threads.dm(c, v, [peer], private=private)
+
+
+@router.get(
+    "/api/v2/threads/{thread_id}",
+    **api_v2(
+        "Threads",
+        "getThread",
+        "A thread as the viewer sees it: its unread count, read mark, what they may do and its first page of members",
+        "ThreadView",
+    ),
+)
+def get_thread(request: Request, deps: Injected, thread_id: str):
+    """The thread view, with its first page of members under `members` (the members route's shape, capped)."""
+    v = threads.viewer(deps.auth, request.state.identity)
+    # One snapshot from the start, so the view and its members share read_cache's rows (a plain read only began
+    # caching once the first read check opened a transaction).
+    with deps.store.read_transaction() as c:
+        return {**threads.get(c, v, thread_id), "members": threads.members(c, v, thread_id, limit=50)}
+
+
+@router.get(
+    "/api/v2/threads/{thread_id}/timeline",
+    **api_v2(
+        "Threads",
+        "getThreadTimeline",
+        "The thread in tree order, a page of its own messages at a time (`cursor` is the seq from next_cursor), each followed by its sub-thread's messages; a long branch has a `collapsed` row with the cursor that reads the rest. With `flat=1`: the thread and every open sub-thread under it the viewer reads, in time order, all at depth 0, paged the same way, with `read_marks`. Each message has `reply_to` and `routed`; the first page has `bot_status`. On a task's thread, `session=<agent>` pages only that agent's session (its stamped messages and those that @mention it) and `comments=true` only the comments (unstamped messages and the stamped answers to them)",
+        "ThreadTimeline",
+    ),
+)
+def timeline(
+    request: Request,
+    deps: Injected,
+    thread_id: str,
+    cursor: str | None = None,
+    limit: int | None = None,
+    max_bytes: int | None = None,
+    flat: int = 0,
+    session: str | None = None,
+    comments: bool = False,
+):
+    """The thread in tree order: a page of its own messages, each followed by its sub-thread's messages, and the
+    breadcrumb; with `flat=1`, the thread and its open sub-threads in time order, every message at depth 0. On a
+    task's thread, `session=<agent>` reads only that agent's session and `comments=true` only the comments.
+    `next_cursor` is the seq to pass as `cursor` for the page above. Each message has `reply_to` and `routed`; the
+    first page has `bot_status`. A person's direct chat with a bot can also have `task_activity` in that seq window."""
+    from . import visuals
+
+    later = []
+    # one snapshot: the page's messages, its `bot_status` and that status's version agree
+    with deps.store.read_transaction() as c:
+        out = threads.timeline(
+            c,
+            threads.viewer(deps.auth, request.state.identity),
+            thread_id,
+            cursor=cursor,
+            limit=limit or 50,
+            max_bytes=max_bytes,
+            flat=bool(flat),
+            session=session,
+            comments=comments,
+        )
+        # Each visual as this reader sees it now, as the live stream and a send's answer give it: history agrees.
+        visuals.for_reader(request.app, deps.store.settings, c, request.state.identity, out["messages"], later)
+    for settle in later:  # Tico file hosting's checks ask its bucket: never while holding a connection
+        settle()
+    return out
+
+
+@router.get(
+    "/api/v2/threads/{thread_id}/bot-status",
+    **api_v2(
+        "Threads",
+        "getThreadBotStatus",
+        "The bots the thread's root waits on, at most 5, oldest wait first: one row per person's message that woke a bot, `up_next` (finishing other work first), `cant_reply` (what stops it, and `fix`), `working` (its current step), or how it ended (`replied`, `no_reply`, `stopped`), with the read's `version`",
+        "ThreadBotStatus",
+    ),
+)
+def bot_status(request: Request, deps: Injected, thread_id: str):
+    """The bots the thread's root waits on, and why (threads-contract §4.10): `{"bots": [...], "version"}`, five
+    at most, oldest wait first. 404 for a thread the viewer cannot read."""
+    from . import thread_bot_status
+
+    with deps.store.read_transaction() as c:
+        v = threads.viewer(deps.auth, request.state.identity)
+        row = threads.require(c, v, thread_id)
+        root = threads.root_of(c, row)
+        assert root is not None  # a thread's root is always one of its rows
+        if root["id"] != row["id"]:
+            root = threads.require(c, v, root["id"])
+        version = thread_bot_status.version(c, root)
+        return {"bots": thread_bot_status.status(c, v, root), "version": version}
+
+
+@router.get(
+    "/api/v2/threads/{thread_id}/reach",
+    **api_v2(
+        "Threads",
+        "getThreadReach",
+        "Who a message would reach, each with its mode, given `text` (its @mentions), `delivery` (steer when none), `defer_for` and `in_reply_to`; `outside` lists @mentions it would not reach, `adds_reader` a private task's new reader. Writes nothing",
+        "ThreadReach",
+    ),
+)
+def reach_preview(
+    request: Request,
+    deps: Injected,
+    thread_id: str,
+    text: str = "",
+    delivery_: Annotated[Way | None, Query(alias="delivery")] = None,
+    defer_for: str | None = None,
+    in_reply_to: str | None = None,
+):
+    """Who a message with `text` (its @mentions) sent this way would reach, each with its mode: steer when no
+    `delivery` is named. Writes nothing; 404 for a thread the viewer cannot read."""
+    if wrong := delivery.check(delivery_, defer_for):
+        raise Problem("delivery", wrong, 422)
+    with deps.store.read() as c:
+        v = threads.viewer(deps.auth, request.state.identity)
+        target = threads.reply_target(c, v, thread_id, in_reply_to)["id"] if in_reply_to else None
+        return threads.reaches(c, v, thread_id, text[:20000], way=delivery_, defer_for=defer_for, in_reply_to=target)
+
+
+@router.get(
+    "/api/v2/threads/{thread_id}/members",
+    **api_v2("Threads", "listThreadMembers", "Who a thread is for, a page at a time", "ThreadMembers"),
+)
+def members(request: Request, deps: Injected, thread_id: str, cursor: str | None = None, limit: int | None = None):
+    with deps.store.read() as c:
+        return threads.members(
+            c, threads.viewer(deps.auth, request.state.identity), thread_id, cursor=cursor, limit=limit or 100
+        )
+
+
+@router.post(
+    "/api/v2/threads",
+    **api_v2(
+        "Threads",
+        "createThread",
+        "Start a thread (audience members unless asked otherwise); with `parent_message_id` it is a sub-thread; with `body` its first message is posted too; `pin_for_members` pins it for its starter and every person added. Only a DM with one teammate may have no title (422 `name_required` otherwise)",
+        "ThreadView",
+    ),
+)
+def create_thread(request: Request, deps: Injected, body: ThreadCreate):
+    """A root thread (audience `members` unless asked otherwise) or, with `parent_message_id`, a sub-thread. With
+    `body`, its first message is posted with it, and a held first message makes neither (core's post checks before
+    it creates, and answers with the hold)."""
+    who = request.state.identity
+    start = {
+        "title": body.title,
+        "audience": body.audience,
+        "audience_group_id": body.audience_group_id,
+        "members": body.members,
+        "task_id": body.task_id,
+        "kind": body.kind,
+        **({"pin_for_members": True} if body.pin_for_members else {}),
+    }
+    if body.body and not body.parent_message_id and body.audience in ("members", "team", "company"):
+        threads.require_name(who.actor, body.audience, body.title, 0)  # before the rule check spends a call
+
+    def audience(c):
+        if body.parent_message_id:
+            thread_id = (H.message(c, body.parent_message_id) or {}).get("conversation_id")
+            if not thread_id:
+                raise Problem("not_found", "Message not found", 404)
+            deps.auth.conversation(c, who, thread_id)
+            return org_rule_check.thread_people(c, {"thread_id": thread_id})
+        return org_rule_check.thread_people(c, {"start": start})
+
+    rc = (
+        services(request).rule_check(
+            who,
+            "threads",
+            body.body,
+            audience,
+            "",
+            {},
+            place=start_place(deps.auth, who, start, body.parent_message_id),
+        )
+        if body.body
+        else None
+    )
+
+    def work(c):
+        v = threads.viewer(deps.auth, who)
+        if not body.body:
+            return threads.create(
+                c,
+                v,
+                title=body.title,
+                audience=body.audience,
+                audience_group_id=body.audience_group_id,
+                members=body.members,
+                parent_message_id=body.parent_message_id,
+                task_id=body.task_id,
+                kind=body.kind,
+                pin_for_members=body.pin_for_members,
+            )
+        if body.parent_message_id:
+            # A sub-thread's first message: post makes the sub-thread only once the message goes through.
+            parent = H.message(c, body.parent_message_id)
+            if not parent:
+                raise Problem("not_found", "Message not found", 404)
+            posted = threads.post(
+                c,
+                v,
+                parent["conversation_id"],
+                body.body,
+                parent_message_id=body.parent_message_id,
+                checked=rc,
+                reach=True,
+            )
+        else:
+            # A new thread's first message: post makes the thread only once the message goes through, so a held
+            # first message leaves no thread behind.
+            posted = threads.post(c, v, None, body.body, checked=rc, start=start, reach=True)
+        if "id" not in posted:  # held: no thread is made, its first message is the hold
+            return posted
+        return {**threads.get(c, v, posted["conversation_id"]), "message": _thread_message(posted)}
+
+    return deps.mutate(request, body, work)
+
+
+# Before PATCH: the API document lists a path's methods in the order they are registered.
+@router.delete(
+    "/api/v2/threads/{thread_id}",
+    **api_v2(
+        "Threads",
+        "deleteThread",
+        "Delete a thread the viewer manages, when every message in it is deleted and no one else is in it; it leaves every list and reads as not found. Otherwise 409 `not_deletable` with the reason, and nothing is removed",
+        "ThreadDeleted",
+    ),
+)
+def delete_thread(request: Request, deps: Injected, thread_id: str):
+    """Delete a thread whose messages are all deleted and that no one else is in. Refused with a plain reason (409)
+    otherwise. It leaves every list and reads as not found."""
+    who = request.state.identity
+    return deps.mutate(request, Nothing(), lambda c: threads.delete(c, threads.viewer(deps.auth, who), thread_id))
+
+
+@router.patch(
+    "/api/v2/threads/{thread_id}",
+    **api_v2(
+        "Threads",
+        "updateThread",
+        "Rename, archive or unarchive a thread, change who it is for, set how many days a root keeps its messages (`retention_days`, null for good), or pin a root for everyone (`pinned_for_everyone`; never a 1:1 DM, a Home, a task's or a meeting's thread); its managers only",
+        "ThreadView",
+    ),
+)
+def patch_thread(request: Request, deps: Injected, thread_id: str, body: ThreadPatch):
+    who = request.state.identity
+
+    def work(c):
+        v = threads.viewer(deps.auth, who)
+        if body.title is not None or body.archived is not None:
+            threads.update(c, v, thread_id, title=body.title, archived=body.archived)
+        if body.audience is not None:
+            threads.set_audience(c, v, thread_id, body.audience, audience_group_id=body.audience_group_id)
+        if "retention_days" in body.model_fields_set:
+            threads.set_retention(c, v, thread_id, body.retention_days)
+        if body.pinned_for_everyone is not None:
+            thread_rail.set_pinned_for_everyone(c, v, thread_id, body.pinned_for_everyone)
+        return threads.get(c, v, thread_id)
+
+    return deps.mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/threads/{thread_id}/messages",
+    **api_v2(
+        "Threads",
+        "postThreadMessage",
+        "Post a message in a thread, or in a sub-thread with `parent_message_id`; it passes the org rules first. `in_reply_to` answers a message of the same root's open subtree the poster reads (422 `reply_target_invalid` otherwise): the post stays in this thread, quoting it, and a bot replied to is woken. `ask` (`qmark:<id>`) answers a bot's ❓ to the poster by name, only in their 1:1 chat with that bot and the ❓'s own thread (422 elsewhere): sent only while it is open (409 `answered` after), it clears that ❓ alone. A message a company rule holds is not posted, and answers `held`",
+        {
+            "description": "OK",
+            "content": {"application/json": {"schema": {"anyOf": [ref("ThreadMessage"), ref("HeldWrite")]}}},
+        },
+    ),
+)
+def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadPost):
+    """A message in the thread (in its sub-thread with `parent_message_id`). A person's or a bot's message passes the
+    org-rule check first, outside the write; a held one writes nothing but its hold."""
+    who = request.state.identity
+    start = None
+    # the DM a `/threads/dm/messages` post means is looked up read only, outside the write (`dm_target`)
+    target: str | None = thread_id
+    found = None
+    to_dm = thread_id == DM_ADDRESS
+    if to_dm:
+        with deps.store.read() as c:
+            target = found = dm_target(c, deps.auth, who, body)
+    # A room that moved is checked and written as its Home (bot_home_merge.named_home), named before the check.
+    if target:
+        target = bot_home_merge.named_home(deps.store, target)
+    _delivery_words(body)
+    if target and body.to:
+        with deps.store.read() as c:
+            threads.require(c, threads.viewer(deps.auth, who), target, write=True)
+            _no_task_to(c, target, body)
+    if target and body.ask:  # a second tap is refused before the rule check spends any judgment
+        with deps.store.read() as c:
+            # a retry of a sent answer (its key saved) replays that answer: `mutate` answers it from its receipt
+            if not deps.store.saved(c, who, request.url.path, request.headers.get("idempotency-key")):
+                question_marks.answer_check(c, who.actor, body.ask, threads.thread_row(c, target) or {"id": target})
+    if target:
+        rc = check(deps.store, deps.auth, services(request).rule_check, who, target, body)
+    else:  # the poster's first message to that agent: the DM is made with it, only if it goes
+        start, rc = dm_start(deps.store, services(request).rule_check, who, body)
+
+    def work(c):
+        v = threads.viewer(deps.auth, who)
+        if to_dm:
+            dm_still(c, who, body, found)
+        replying = _reply_check(c, deps.auth, who, target, body) if target else None
+        way, marks = _delivery_refs(c, deps.auth, who, body, target) if body.delivery and target else (None, {})
+        shared = shared_files(c, request.app.state.files, who, body.attachments)
+        message = threads.post(
+            c,
+            v,
+            target,
+            body.text,
+            kind=body.kind,
+            refs={**body.refs, **marks} if marks else body.refs,
+            parent_message_id=body.parent_message_id,
+            to_actor=body.to,
+            checked=rc,
+            reach=True,
+            in_reply_to=replying,
+            unmarked=_unmarked(who, body),
+            attachments=shared or None,
+            ask=body.ask,
+            **({"start": start} if start else {}),
+        )
+        if "id" not in message:  # held: post wrote nothing and answers with the hold
+            return message
+        out = _thread_message(message)
+        out["reply_to"] = threads.reply_quotes(c, v, [out]).get(out["id"])
+        return {**out, "sent_as": _sent_as(c, way, message)} if way else out
+
+    sent = deps.mutate(request, body, work)
+    if body.attachments:
+        request.app.state.file_metadata.wake.set()  # a shared picture, video or PDF is queued for its preview
+    return sent
+
+
+@router.patch(
+    "/api/v2/messages/{message_id}",
+    **api_v2(
+        "Threads",
+        "editMessage",
+        "Edit one's own message in a thread; the search index and the timeline follow",
+        "ThreadMessage",
+    ),
+)
+def edit_message(request: Request, deps: Injected, message_id: str, body: MessagePatch):
+    """An edit of one's own message. Its new text is checked as `threads_edit` in the message's thread; a held edit
+    changes nothing and Send anyway makes it."""
+    who = request.state.identity
+    viewer = threads.viewer(deps.auth, who)
+    with deps.store.read() as c:
+        # Only one's own message one can read is edited: anything else is the 404/403 before any check, so neither
+        # the reach check nor the rule check reads (or names who reads) a message hidden from the caller.
+        # Writer refusals belong in the mutation transaction; this lookup only checks ownership.
+        thread_id = (
+            threads._own_say(c, *threads._actor_of(viewer), message_id, check_writer=False).get("conversation_id") or ""
+        )
+    if thread_id:  # a key in an edit to the Tools owner is refused before the rule check reads it
+        with deps.store.read() as c:
+            secret_drop.refuse(c, threads.thread_row(c, thread_id), who.actor, body.text, audit=False)
+    # A bot's edit that @mentions someone new out of its reach is refused before the rule check spends judgment.
+    reach.precheck(deps.store, who, lambda c: reach.check_edit(c, who, message_id, body.text, viewer))
+    rc = (
+        services(request).rule_check(
+            who,
+            "threads_edit",
+            body.text,
+            lambda c: recipients(c, deps.auth, who, thread_id, None),
+            "",
+            {"message_id": message_id},
+            place=thread_place(deps.auth, who, thread_id),
+        )
+        if thread_id
+        else None
+    )
+
+    def work(c):
+        own = threads._own_say(c, *threads._actor_of(viewer), message_id)
+        if body.text in (own.get("body"), org_rule_check.unwarned(own.get("body") or "")):
+            # Unchanged words (a warned message's own, without its warning line) are no edit: nothing is checked,
+            # saved or asked again, and the message stays as it is.
+            return _pages_as_read(c, deps.auth, who, _thread_message(own))
+        gate = org_rule_check.apply(
+            c,
+            rc,
+            body.text,
+            {"message_id": message_id, "text": body.text},
+            audience_now=recipients(c, deps.auth, who, thread_id, None) if rc else None,
+        )
+        if gate and gate.get("moved"):
+            raise Problem("moved", "The thread changed while the edit was checked; send it again", 409, retryable=True)
+        if gate and gate.get("held"):
+            return org_rule_check.held_answer(c, who, gate, auth=deps.auth)
+        reach.check_edit(c, who, message_id, body.text, viewer)
+        edited = threads.edit_message(c, viewer, message_id, body.text)
+        assert edited is not None  # the message just edited
+        rule_breaks.link(c, gate, message=message_id)  # an edit that breaks a Warn rule is asked too
+        return {**_pages_as_read(c, deps.auth, who, _thread_message(edited)), **org_rule_check.answer(gate)}
+
+    return deps.mutate(request, body, work)
+
+
+@router.delete(
+    "/api/v2/messages/{message_id}",
+    **api_v2("Threads", "deleteMessage", "Delete one's own message in a thread", "ThreadMessageDeleted"),
+)
+def delete_message(request: Request, deps: Injected, message_id: str):
+    who = request.state.identity
+    return deps.mutate(
+        request, Nothing(), lambda c: threads.delete_message(c, threads.viewer(deps.auth, who), message_id)
+    )
+
+
+@router.post(
+    "/api/v2/threads/{thread_id}/read",
+    **api_v2(
+        "Threads",
+        "markThreadRead",
+        "Read up to `seq` in the thread; the highest mark wins, so a device that is ahead keeps its place",
+        "ThreadRead",
+    ),
+)
+def read(request: Request, deps: Injected, thread_id: str, body: ReadMark):
+    """The viewer has read up to `seq` here. Max wins, so another device that is ahead keeps its mark."""
+    who = request.state.identity
+    return deps.mutate(
+        request, body, lambda c: threads.mark_read(c, threads.viewer(deps.auth, who), thread_id, body.seq)
+    )
+
+
+@router.post(
+    "/api/v2/threads/{thread_id}/read-all",
+    **api_v2(
+        "Threads",
+        "markThreadAndSubthreadsRead",
+        "Read up to now in the thread and every sub-thread under it",
+        "ThreadReadAll",
+    ),
+)
+def read_all(request: Request, deps: Injected, thread_id: str, body: ReadAll | None = None):
+    """Read up to now in the thread and every sub-thread under it (`ago_ms`: up to that long ago)."""
+    who = request.state.identity
+    body = body or ReadAll(ago_ms=None)
+    return deps.mutate(
+        request, body, lambda c: threads.mark_all_read(c, threads.viewer(deps.auth, who), thread_id, ago_ms=body.ago_ms)
+    )
+
+
+@router.post(
+    "/api/v2/threads/{thread_id}/members",
+    **api_v2(
+        "Threads",
+        "addThreadMember",
+        "Add a member to a thread (its managers); the new member reads up to now, so the backfill is not unread",
+        "ThreadMemberChange",
+    ),
+)
+def add_member(request: Request, deps: Injected, thread_id: str, body: MemberAdd):
+    who = request.state.identity
+
+    def work(c):
+        threads.add_member(c, threads.viewer(deps.auth, who), thread_id, body.actor, role=body.role)
+        return {"thread_id": thread_id, "actor": body.actor, "role": body.role}
+
+    return deps.mutate(request, body, work)
+
+
+@router.delete(
+    "/api/v2/threads/{thread_id}/members/{actor:path}",
+    **api_v2("Threads", "removeThreadMember", "Remove a member from a thread (its managers)", "ThreadMemberChange"),
+)
+def remove_member(request: Request, deps: Injected, thread_id: str, actor: str):
+    who = request.state.identity
+
+    def work(c):
+        threads.remove_member(c, threads.viewer(deps.auth, who), thread_id, actor)
+        return {"thread_id": thread_id, "actor": actor, "removed": True}
+
+    return deps.mutate(request, Nothing(), work)
+
+
+@router.put(
+    "/api/v2/threads/{thread_id}/follow",
+    **api_v2(
+        "Threads",
+        "followThread",
+        "Follow a thread so its messages reach the viewer (`notify`: live or digest)",
+        "ThreadFollow",
+    ),
+)
+def follow(request: Request, deps: Injected, thread_id: str, body: Follow):
+    who = request.state.identity
+    return deps.mutate(
+        request, body, lambda c: threads.follow(c, threads.viewer(deps.auth, who), thread_id, notify=body.notify)
+    )
+
+
+@router.put(
+    "/api/v2/threads/{thread_id}/pin",
+    **api_v2(
+        "Threads",
+        "pinThread",
+        "Pin a root thread for me; reading it is enough (404 otherwise, 422 for a sub-thread)",
+        "ThreadView",
+    ),
+)
+def pin(request: Request, deps: Injected, thread_id: str):
+    """Pin a root thread for me. Reading it is enough. The answer is the thread view."""
+    who = request.state.identity
+    return deps.mutate(request, Nothing(), lambda c: thread_rail.pin(c, threads.viewer(deps.auth, who), thread_id))
+
+
+@router.delete(
+    "/api/v2/threads/{thread_id}/pin",
+    **api_v2(
+        "Threads",
+        "unpinThread",
+        "Unpin a root thread for me, a pin for everyone included (for me alone)",
+        "ThreadView",
+    ),
+)
+def unpin(request: Request, deps: Injected, thread_id: str):
+    """Unpin a root thread for me, over a pin for everyone too. The answer is the thread view."""
+    who = request.state.identity
+    return deps.mutate(request, Nothing(), lambda c: thread_rail.unpin(c, threads.viewer(deps.auth, who), thread_id))
+
+
+@router.delete(
+    "/api/v2/threads/{thread_id}/follow",
+    **api_v2("Threads", "unfollowThread", "Stop following a thread", "ThreadFollow"),
+)
+def unfollow(request: Request, deps: Injected, thread_id: str):
+    who = request.state.identity
+    return deps.mutate(request, Nothing(), lambda c: threads.unfollow(c, threads.viewer(deps.auth, who), thread_id))
+
+
+@router.post(
+    "/api/v2/threads/dm",
+    **api_v2(
+        "Threads",
+        "createThreadDm",
+        "A DM with these teammates (`members`), the open one or a new one, with an optional first message (`body`); needs Write on each of them, and a bot's or person's first message passes the org rules. A new one with two or more others needs a `title` (422 `name_required`)",
+        "ThreadView",
+    ),
+)
+def dm_group(request: Request, deps: Injected, body: DmCreate):
+    """A DM with these teammates: the open one with exactly these people, or a new one, with the first message when
+    `body` is given. Starting one needs Write on each of them (the reply-back rule applies), as adding them to a
+    thread does."""
+    who = request.state.identity
+    if body.delivery and not body.body:
+        raise Problem("delivery", "delivery goes with a first message (body)", 422)
+    _delivery_words(body)
+    start = {"dm": body.members, "title": body.title}
+    if body.body:  # a first message to the Tools owner holding a key makes no DM and reaches no check
+        with deps.store.read() as c:
+            secret_drop.refuse_start(c, who.actor, body.members, body.body)
+    rc = (
+        services(request).rule_check(
+            who,
+            "threads",
+            body.body,
+            lambda c: org_rule_check.thread_people(c, {"start": start}),
+            "",
+            {},
+            place=lambda c, author, people: org_rule_check.place_for_start(
+                c, author, people, audience="personal", members=body.members
+            ),
+        )
+        if body.body
+        else None
+    )
+
+    def work(c):
+        v = threads.viewer(deps.auth, who)
+        if not body.body:
+            return threads.dm(c, v, body.members, title=body.title)
+        # The open DM with these people gets the message, or a new one is made with it: a held message makes none.
+        way, marks = (None, {})
+        if body.delivery:
+            # The open DM with these people, when there is one: a defer while the bot runs there rides along.
+            actor = v.actor
+            existing = threads._open_dm(c, actor, threads._dm_members_for(c, actor, body.members))
+            way, marks = _delivery_refs(c, deps.auth, who, body, thread_id=existing, members=body.members)
+        posted = threads.post(c, v, None, body.body, refs=marks or None, checked=rc, start=start, reach=True)
+        if "id" not in posted:  # held: no DM is made, its first message is the hold
+            return posted
+        message = _thread_message(posted)
+        if way:
+            message = {**message, "sent_as": _sent_as(c, way, posted)}
+        return {**threads.get(c, v, posted["conversation_id"]), "message": message}
+
+    return deps.mutate(request, body, work)
+
+
+@router.put(
+    "/api/v2/messages/{message_id}/reactions/{emoji}",
+    **api_v2(
+        "Threads",
+        "reactToMessage",
+        "Add my reaction to a message I read (the same emoji twice is one); answers the message's reactions",
+        "ThreadReactions",
+    ),
+)
+def react(request: Request, deps: Injected, message_id: str, emoji: str):
+    """My reaction on a message I read (the same emoji twice is one). Answers the message's reactions."""
+    who = request.state.identity
+    return deps.mutate(
+        request, Nothing(), lambda c: threads.react(c, threads.viewer(deps.auth, who), message_id, emoji)
+    )
+
+
+@router.delete(
+    "/api/v2/messages/{message_id}/reactions/{emoji}",
+    **api_v2(
+        "Threads",
+        "unreactToMessage",
+        "Remove my reaction from a message (a no-op without one); answers the message's reactions",
+        "ThreadReactions",
+    ),
+)
+def unreact(request: Request, deps: Injected, message_id: str, emoji: str):
+    """Removes my reaction (a no-op without one). Answers the message's reactions."""
+    who = request.state.identity
+    return deps.mutate(
+        request, Nothing(), lambda c: threads.unreact(c, threads.viewer(deps.auth, who), message_id, emoji)
+    )
+
+
+@router.post(
+    "/api/v2/threads/{thread_id}/open-earlier",
+    **api_v2(
+        "Threads",
+        "openEarlierMessages",
+        "A manager of a bot opens its Home's earlier shared-room messages to the Home's readers; a bot's Home only (422 otherwise), managers only (403)",
+        "ThreadEarlier",
+    ),
+)
+def open_earlier(request: Request, deps: Injected, thread_id: str):
+    """A manager of a bot opens its Home's earlier shared-room messages to the Home's readers. Only a bot's Home has
+    them (422 otherwise); a viewer who may not manage the bot gets 403 from the service."""
+    who = request.state.identity
+
+    def work(c):
+        v = threads.viewer(deps.auth, who)
+        row = threads.get(c, v, thread_id)
+        owner = str(row.get("owner_id") or "")
+        if row.get("audience") != "home" or not owner.startswith("bot:"):
+            raise Problem("home", "Only a bot's Home has earlier messages to open", 422)
+        return threads.open_earlier_messages(c, v, owner[4:])
+
+    return deps.mutate(request, Nothing(), work)
+
+
+@router.post(
+    "/api/v2/uploads/threads/{thread_id}/messages",
+    **api_v2(
+        "Threads",
+        "uploadThreadMessage",
+        "A person's or a bot's message with files in a thread (multipart: text, titles and the files, `attachments` and `in_reply_to` as a post takes them); each file is linked to the message, under the chat upload limit",
+        "ThreadUploaded",
+        openapi_extra=upload_contract(ThreadUpload),
+    ),
+)
+async def thread_upload(request: Request, deps: Injected, thread_id: str):
+    """A person's or a bot's message with files in a thread, stored as a chat's files are: each one linked to the
+    message, under the same upload limit. Who may post is checked and the rule check runs before any byte is stored."""
+    from .blobs import register
+    from .media import write_upload
+
+    who = request.state.identity
+    if who.role not in ("owner", "human", "bot"):
+        raise Problem("identity", "A person or a bot posts files to a thread", 403)
+    to_dm = thread_id == DM_ADDRESS
+    # the Home, before the check; a `/threads/dm/messages` upload's DM is looked up read only in `admit`
+    target: str | None = None if to_dm else bot_home_merge.named_home(deps.store, thread_id)
+    checked = {}
+
+    def admit(body):
+        nonlocal target
+        _delivery_words(body)
+        page_owners.check_from({"from_page": body.from_page})
+        if to_dm:
+            # the DM and the right to write in it, read in one snapshot, before any byte is taken
+            with deps.store.read_transaction() as c:
+                found = checked["found"] = dm_target(c, deps.auth, who, body)
+                if found:
+                    threads.require(c, threads.viewer(deps.auth, who), found, write=True)
+            target = bot_home_merge.named_home(deps.store, found) if found else None
+            if not target:  # the first message to that agent makes the DM, only if it goes (`dm_start`)
+                checked["start"], checked["rc"] = dm_start(deps.store, services(request).rule_check, who, body)
+                return
+        else:
+            with deps.store.read() as c:
+                threads.require(c, threads.viewer(deps.auth, who), target, write=True)
+                _no_task_to(c, target, body)
+        checked["rc"] = check(deps.store, deps.auth, services(request).rule_check, who, target, body)
+
+    body, uploads = await request.app.state.uploads.form(request, ThreadUpload, admit)
+    if not body.text.strip() and not uploads and not body.attachments:
+        raise Problem("empty", "A message needs text or a file", 422)
+
+    def work(c):
+        v = threads.viewer(deps.auth, who)
+        if to_dm:
+            dm_still(c, who, body, checked.get("found"))
+        start = checked.get("start")
+        replying = _reply_check(c, deps.auth, who, target, body) if target else None
+        way, marks = _delivery_refs(c, deps.auth, who, body, target) if body.delivery and target else (None, {})
+        items = [register(c, who, **upload) for upload in uploads]
+        for index, item in enumerate(items):
+            caption = body.titles[index] if index < len(body.titles) else ""
+            item["title"] = caption or item["name"]
+        items += shared_files(c, request.app.state.files, who, body.attachments)
+        posted = threads.post(
+            c,
+            v,
+            target,
+            body.text,
+            kind=body.kind,
+            to_actor=body.to,
+            refs={**marks, **({"from_page": body.from_page} if body.from_page else {})} or None,
+            parent_message_id=body.parent_message_id,
+            checked=checked["rc"],
+            attachments=items or None,
+            in_reply_to=replying,
+            **({"start": start} if start else {}),
+        )
+        if "id" not in posted:  # held: its files are in the hold's replay, linked when it is released
+            return posted
+        message = _thread_message(H.message(c, posted["id"]))
+        assert message is not None  # the message just posted
+        if posted.get("warnings"):
+            message["warnings"] = posted["warnings"]  # the reload keeps what the post told its writer
+        message["reply_to"] = threads.reply_quotes(c, v, [message]).get(message["id"])
+        if way:
+            message = {**message, "sent_as": _sent_as(c, way, posted)}
+        return {"thread": threads.get(c, v, message["conversation_id"]), "message": message}
+
+    sent = await asyncio.to_thread(write_upload, deps.store, request, body, uploads, work)
+    request.app.state.file_metadata.wake.set()  # its pictures, videos and PDFs are queued for their previews
+    return sent
 
 
 def message_sender(app, auth, may_reference, routed_message, visual_view):
@@ -1650,6 +1766,9 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                 # the asker typed or picked, never another person's data.
                 if not isinstance(values, dict) or len(json.dumps(values)) > 2000:
                     raise Problem("reference", "automations_filter is a small object", 422)
+            elif kind == "shows":
+                # A Connect card the reader acts on in place (backend/connect_cards.py): only the cards it names.
+                connect_cards.check(values)
             elif kind != "turn_id":
                 raise Problem("reference", f"Unsupported reference kind: {kind}", 422)
 
@@ -1751,7 +1870,232 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
     return named_destination, send
 
 
-def register_messages(
+@dataclass(frozen=True)
+class MessageServices:
+    """What the message routes take beyond Deps, one set per app: the closures `messages` builds and the services
+    create_app passed it."""
+
+    chat_place: Callable[..., Any]
+    chat_question_write: Callable[..., Any]
+    message_checks: Callable[..., Any]
+    message_write: Callable[..., Any]
+    named_destination: Callable[..., Any]
+    rule_message_place: Callable[..., Any]
+    saved_retry: Callable[..., Any]
+    visual_view: Callable[..., Any]
+
+
+def message_services(request: Request) -> MessageServices:
+    return request.app.state.thread_api_messages
+
+
+messages_router = api_routing.router()
+
+
+@messages_router.post(
+    "/api/v2/messages",
+    **api_v2(
+        "Conversations",
+        "sendMessage",
+        "Send a message to a person or bot",
+        Message,
+        responses={"422": ASK_REFUSED},
+    ),
+)
+def say(request: Request, deps: Injected, body: M.MessageCreate):
+    s = message_services(request)
+    who = request.state.identity
+    rc, ingest = s.message_checks(who, body, retry=s.saved_retry(request, who))
+
+    def legacy_body(c, receipt):
+        # Older checks hashed a bot's resolved Home. Use its saved destination:
+        # a retry must not create a Home or follow today's recipient routing.
+        if (
+            (H.is_human(who.actor) and not body.conversation_id)
+            or not isinstance(receipt, dict)
+            or receipt.get("sender_id") != who.actor
+            or not receipt.get("conversation_id")
+        ):
+            return None
+        cid = receipt["conversation_id"]
+        if body.conversation_id and s.named_destination(c, who, body, create=False) != cid:
+            return None
+        return {**body.model_dump(), "conversation_id": cid}
+
+    return ask_ingest.judged(
+        deps.store,
+        ingest,
+        lambda: deps.mutate(request, body, lambda c: s.message_write(c, who, body, rc, ingest), retry_body=legacy_body),
+    )
+
+
+@messages_router.post(
+    "/api/v2/questions",
+    **api_v2(
+        "Conversations",
+        "askInChat",
+        "A bot's ❓ in a direct chat: send `text` to `to` (in `conversation_id`, or the bot's chat with them) and "
+        "mark it as needing their reply, until they reply there. Bots only",
+        responses={"409": QUESTION_REFUSED},
+    ),
+)
+def chat_question(request: Request, deps: Injected, body: M.ChatQuestion):
+    """A bot's ❓ in a direct chat (backend/question_marks.py): its message to `to`, marked as needing their reply,
+    in one step. Checked as any message is, and as a question to a person (the org rules' `kind:ask`). No task is
+    filed and nothing is sent for it beyond the message."""
+    s = message_services(request)
+    who = request.state.identity
+    if who.role != "bot":
+        raise Problem("forbidden", "Only a bot marks a message ❓", 403)
+    if shape := ask_shape.line_refusal(body.text):  # in plain code, before the rule check's call
+        deps.mutate(request, body, lambda c: H.refuse(c, who.actor, "task_ask_shape", shape))
+    sent = M.MessageCreate(
+        to=body.to, text=body.text, conversation_id=body.conversation_id or ask_dm(deps.store, deps.auth, who, body.to)
+    )
+    asking = question_marks.Asking(lambda c, author, recipients: s.rule_message_place(who, sent)(c, author, recipients))
+    # The rules read its suggested answers with its words: a choice is what the person is shown, and sends.
+    judged = sent.model_copy(update={"text": question_marks.with_choices(body.text, body.choices)})
+    rc, ingest = s.message_checks(
+        who, judged, retry=s.saved_retry(request, who), place=asking, operation="chat_question"
+    )
+    return ask_ingest.judged(
+        deps.store,
+        ingest,
+        lambda: deps.mutate(request, body, lambda c: s.chat_question_write(c, who, sent, rc, ingest, body.choices)),
+    )
+
+
+def ask_dm(store, auth, who, to):
+    """Where a ❓ that names no chat goes: the person's member-private DM with the bot when they have one (the one
+    their Agent bar and the bot's page open), never an older chat read by its participant list beside it. None
+    otherwise, and the message goes as any other does; nothing is made here."""
+    with store.read() as c:
+        person = auth.target(c, who, to)
+        return threads._open_dm(c, person, [who.actor], legacy=False) if H.is_human(person) else None
+
+
+@messages_router.post(
+    "/api/v2/questions/{mid}/give",
+    **api_v2("Needs you", "giveQuestion", "Give to: an open ❓ is for `to` now. Its person or the bot that marked it"),
+)
+def question_give(request: Request, deps: Injected, mid: str, body: M.QuestionGive):
+    """Give to: an open ❓ is for someone else now. Its person, or the bot that marked it, may move it."""
+    who = request.state.identity
+
+    def write(c):
+        to = deps.auth.target(c, who, body.to)
+        return {
+            "question": question_marks.public(question_marks.give(c, question_marks.mark_id(mid) or mid, to, who.actor))
+        }
+
+    return deps.mutate(request, body, write)
+
+
+@messages_router.delete(
+    "/api/v2/questions/{mid}",
+    **api_v2(
+        "Needs you",
+        "takeBackQuestion",
+        "Take back: the bot that asked withdraws its open ❓. It leaves the person's Needs you; the message stays. "
+        "`question` is null when it was answered or taken back already",
+    ),
+)
+def question_take_back(request: Request, deps: Injected, mid: str):
+    """Take back an open ❓ (question_marks.take_back): only the bot that marked it."""
+    who = request.state.identity
+    if who.role != "bot":
+        raise Problem("forbidden", "Only the bot that asked takes a ❓ back", 403)
+
+    def write(c):
+        taken = question_marks.take_back(c, question_marks.mark_id(mid) or mid, who.actor)
+        return {"question": question_marks.public(taken) if taken else None}
+
+    return deps.mutate(request, Nothing(), write)
+
+
+@messages_router.get("/api/v2/messages/{mid}", **api_v2("Conversations", "getMessage", "One message", Message))
+def message(request: Request, deps: Injected, mid: str):
+    with deps.store.read() as c:
+        row = H.message(c, mid)
+        if not row or row.get("deleted_at"):
+            raise Problem("not_found", "Message not found", 404)
+        who = request.state.identity
+        require_message_read(c, deps.auth, who, row)
+        from . import channel_hooks
+
+        row["sender_can_approve_send"] = channel_hooks.mail().message_sender_can_approve_send(c, deps.auth, row)
+        return message_services(request).visual_view(c, who, [row])[0]
+
+
+@messages_router.post(
+    "/api/v2/chat/{bot}",
+    **api_v2("Conversations", "chatWithBot", "Send a message to a bot (opens the chat if needed)", ChatResult),
+)
+def chat(request: Request, deps: Injected, bot: str, body: M.ChatCreate):
+    s = message_services(request)
+    who = request.state.identity
+    with deps.store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+    # A person's message in their direct chat: a new topic clears the session first (backend/topic_change.py).
+    topic = topic_check(request, deps, who, bot, body)
+    sent = M.MessageCreate(
+        to="bot:" + bot,
+        text=body.text,
+        refs=body.refs,
+        command=body.command,
+        attachments=body.attachments,
+        delivery=body.delivery,
+        defer_for=body.defer_for,
+    )
+    # A bot's message here is a message like any other: the same checks and write as `/messages`, held or warned
+    # the same way, and replayed by Send anyway as one.
+    rc, ingest = s.message_checks(who, sent, retry=s.saved_retry(request, who), place=s.chat_place(who, bot))
+
+    def work(c):
+        cleared = topic_change.apply(c, deps.settings, who, bot, topic)
+        message = s.message_write(c, who, sent, rc, ingest)
+        if "id" not in message:
+            return message  # held by an org rule: the answer is the hold alone, and nothing was sent
+        # What the checks tell the sender (a warning, ask ingest's word) rides beside the message, not in it.
+        extra = {k: message.pop(k) for k in ("rule_warning", "ingest") if k in message}
+        if cleared:
+            message = topic_change.record(c, who, message, topic)
+            assert message is not None  # the message the topic change recorded
+        request.app.state.onboarding.start_setup(c, who, bot)
+        return {"conversation": H.conversation(c, message["conversation_id"]), "message": message, **extra}
+
+    return ask_ingest.judged(deps.store, ingest, lambda: deps.mutate(request, body, work))
+
+
+def topic_check(request, deps, who, bot, body):
+    """The topic check's outcome for a person's chat message, or None: not a person, a retried request (its first
+    try already decided), a bot whose chat is another's (a shared or the Assistant's), or a send the check never
+    looks at (`topic_change.considered`: a command, a task chat's, or one carrying files)."""
+    if who.role not in ("owner", "human") or who.via:
+        return None
+    key, path = request.headers.get("idempotency-key"), request.url.path
+    if not key:
+        return None
+
+    def admit(c):  # read with the gate, inside the check's time budget
+        from .shared_bots import route
+
+        if c.execute(
+            "SELECT 1 FROM idempotency WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
+            (who.actor, path, key),
+        ).fetchone():
+            return False
+        target = H.actor_id(route(c, who.actor, "bot:" + bot))
+        return (
+            target == bot
+            and bot not in (deps.settings.assistant_bot, strategy_bot.SLUG)
+            and views.may_chat(c, deps.auth, who, bot)
+        )
+
+    return topic_change.check(deps.store, request.app.state.judge, who, bot, body, admit, uploads=())
+
+
+def messages(
     app,
     auth,
     chat_place,
@@ -1771,6 +2115,10 @@ def register_messages(
     task_view,
     visual_view,
 ):
+    """The message routes' services and the closures other routes write a message through (returned, and handed to
+    updates_routes): built once an app, in create_app. Its routes (`messages_router`) are added here, before
+    updates_routes adds its own, where they always were."""
+
     def message_ingest(who, body):
         """Ask ingest judges a task for a person (backend/ask_ingest.py), never a message: a message no longer asks
         anything (step 6c), so there is nothing to judge here."""
@@ -1885,83 +2233,6 @@ def register_messages(
         )
         return rc, (None if org_rule_check.holds(rc) or retry else message_ingest(who, body))
 
-    @app.post(
-        "/api/v2/messages",
-        **api_v2(
-            "Conversations",
-            "sendMessage",
-            "Send a message to a person or bot",
-            Message,
-            responses={"422": ASK_REFUSED},
-        ),
-    )
-    def say(request: Request, body: M.MessageCreate):
-        who = request.state.identity
-        rc, ingest = message_checks(who, body, retry=saved_retry(request, who))
-
-        def legacy_body(c, receipt):
-            # Older checks hashed a bot's resolved Home. Use its saved destination:
-            # a retry must not create a Home or follow today's recipient routing.
-            if (
-                (H.is_human(who.actor) and not body.conversation_id)
-                or not isinstance(receipt, dict)
-                or receipt.get("sender_id") != who.actor
-                or not receipt.get("conversation_id")
-            ):
-                return None
-            cid = receipt["conversation_id"]
-            if body.conversation_id and named_destination(c, who, body, create=False) != cid:
-                return None
-            return {**body.model_dump(), "conversation_id": cid}
-
-        return ask_ingest.judged(
-            store,
-            ingest,
-            lambda: mutate(request, body, lambda c: message_write(c, who, body, rc, ingest), retry_body=legacy_body),
-        )
-
-    @app.post(
-        "/api/v2/questions",
-        **api_v2(
-            "Conversations",
-            "askInChat",
-            "A bot's ❓ in a direct chat: send `text` to `to` (in `conversation_id`, or the bot's chat with them) and "
-            "mark it as needing their reply, until they reply there. Bots only",
-            responses={"409": QUESTION_REFUSED},
-        ),
-    )
-    def chat_question(request: Request, body: M.ChatQuestion):
-        """A bot's ❓ in a direct chat (backend/question_marks.py): its message to `to`, marked as needing their reply,
-        in one step. Checked as any message is, and as a question to a person (the org rules' `kind:ask`). No task is
-        filed and nothing is sent for it beyond the message."""
-        who = request.state.identity
-        if who.role != "bot":
-            raise Problem("forbidden", "Only a bot marks a message ❓", 403)
-        if shape := ask_shape.line_refusal(body.text):  # in plain code, before the rule check's call
-            mutate(request, body, lambda c: H.refuse(c, who.actor, "task_ask_shape", shape))
-        sent = M.MessageCreate(to=body.to, text=body.text, conversation_id=body.conversation_id or ask_dm(who, body.to))
-        asking = question_marks.Asking(
-            lambda c, author, recipients: rule_message_place(who, sent)(c, author, recipients)
-        )
-        # The rules read its suggested answers with its words: a choice is what the person is shown, and sends.
-        judged = sent.model_copy(update={"text": question_marks.with_choices(body.text, body.choices)})
-        rc, ingest = message_checks(
-            who, judged, retry=saved_retry(request, who), place=asking, operation="chat_question"
-        )
-        return ask_ingest.judged(
-            store,
-            ingest,
-            lambda: mutate(request, body, lambda c: chat_question_write(c, who, sent, rc, ingest, body.choices)),
-        )
-
-    def ask_dm(who, to):
-        """Where a ❓ that names no chat goes: the person's member-private DM with the bot when they have one (the one
-        their Agent bar and the bot's page open), never an older chat read by its participant list beside it. None
-        otherwise, and the message goes as any other does; nothing is made here."""
-        with store.read() as c:
-            person = auth.target(c, who, to)
-            return threads._open_dm(c, person, [who.actor], legacy=False) if H.is_human(person) else None
-
     def chat_question_write(c, who, sent, rc, ingest, choices=()):
         """A ❓ in a direct chat, as the route writes it and Send anyway replays it: the message, then its mark, in one
         transaction. A Block or Escalate rule it breaks refuses it back to the bot, nothing written or held
@@ -1976,47 +2247,6 @@ def register_messages(
             return message
         mark = question_marks.mark(c, who.actor, str(message["id"]), sent.to, choices=choices)
         return question_marks.with_warning({**message, "question": question_marks.public(mark)}, mark)
-
-    @app.post(
-        "/api/v2/questions/{mid}/give",
-        **api_v2(
-            "Needs you", "giveQuestion", "Give to: an open ❓ is for `to` now. Its person or the bot that marked it"
-        ),
-    )
-    def question_give(request: Request, mid: str, body: M.QuestionGive):
-        """Give to: an open ❓ is for someone else now. Its person, or the bot that marked it, may move it."""
-        who = request.state.identity
-
-        def write(c):
-            to = auth.target(c, who, body.to)
-            return {
-                "question": question_marks.public(
-                    question_marks.give(c, question_marks.mark_id(mid) or mid, to, who.actor)
-                )
-            }
-
-        return mutate(request, body, write)
-
-    @app.delete(
-        "/api/v2/questions/{mid}",
-        **api_v2(
-            "Needs you",
-            "takeBackQuestion",
-            "Take back: the bot that asked withdraws its open ❓. It leaves the person's Needs you; the message stays. "
-            "`question` is null when it was answered or taken back already",
-        ),
-    )
-    def question_take_back(request: Request, mid: str):
-        """Take back an open ❓ (question_marks.take_back): only the bot that marked it."""
-        who = request.state.identity
-        if who.role != "bot":
-            raise Problem("forbidden", "Only the bot that asked takes a ❓ back", 403)
-
-        def write(c):
-            taken = question_marks.take_back(c, question_marks.mark_id(mid) or mid, who.actor)
-            return {"question": question_marks.public(taken) if taken else None}
-
-        return mutate(request, Nothing(), write)
 
     def rule_prepare_message(store_, bot, replay):
         return message_ingest(bot, M.MessageCreate.model_validate(replay["body"]))
@@ -2092,97 +2322,33 @@ def register_messages(
 
         return mutate(request, body, work)
 
-    @app.get("/api/v2/messages/{mid}", **api_v2("Conversations", "getMessage", "One message", Message))
-    def message(request: Request, mid: str):
-        with store.read() as c:
-            row = H.message(c, mid)
-            if not row or row.get("deleted_at"):
-                raise Problem("not_found", "Message not found", 404)
-            who = request.state.identity
-            require_message_read(c, auth, who, row)
-            from .mail_settings import message_sender_can_approve_send
+    def say_as_called(request, body):
+        """`POST /api/v2/messages` for a route that sends its message as that route does (Slack's `send_message`)."""
+        return say(request, deps_of(request), body)
 
-            row["sender_can_approve_send"] = message_sender_can_approve_send(c, auth, row)
-            return visual_view(c, who, [row])[0]
-
-    @app.post(
-        "/api/v2/chat/{bot}",
-        **api_v2("Conversations", "chatWithBot", "Send a message to a bot (opens the chat if needed)", ChatResult),
+    app.state.thread_api_messages = MessageServices(
+        chat_place=chat_place,
+        chat_question_write=chat_question_write,
+        message_checks=message_checks,
+        message_write=message_write,
+        named_destination=named_destination,
+        rule_message_place=rule_message_place,
+        saved_retry=saved_retry,
+        visual_view=visual_view,
     )
-    def chat(request: Request, bot: str, body: M.ChatCreate):
-        who = request.state.identity
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-        # A person's message in their direct chat: a new topic clears the session first (backend/topic_change.py).
-        topic = topic_check(request, who, bot, body)
-        sent = M.MessageCreate(
-            to="bot:" + bot,
-            text=body.text,
-            refs=body.refs,
-            command=body.command,
-            attachments=body.attachments,
-            delivery=body.delivery,
-            defer_for=body.defer_for,
-        )
-        # A bot's message here is a message like any other: the same checks and write as `/messages`, held or warned
-        # the same way, and replayed by Send anyway as one.
-        rc, ingest = message_checks(who, sent, retry=saved_retry(request, who), place=chat_place(who, bot))
-
-        def work(c):
-            cleared = topic_change.apply(c, settings, who, bot, topic)
-            message = message_write(c, who, sent, rc, ingest)
-            if "id" not in message:
-                return message  # held by an org rule: the answer is the hold alone, and nothing was sent
-            # What the checks tell the sender (a warning, ask ingest's word) rides beside the message, not in it.
-            extra = {k: message.pop(k) for k in ("rule_warning", "ingest") if k in message}
-            if cleared:
-                message = topic_change.record(c, who, message, topic)
-                assert message is not None  # the message the topic change recorded
-            onboarding.start_setup(c, who, bot)
-            return {"conversation": H.conversation(c, message["conversation_id"]), "message": message, **extra}
-
-        return ask_ingest.judged(store, ingest, lambda: mutate(request, body, work))
-
-    def topic_check(request, who, bot, body):
-        """The topic check's outcome for a person's chat message, or None: not a person, a retried request (its first
-        try already decided), a bot whose chat is another's (a shared or the Assistant's), or a send the check never
-        looks at (`topic_change.considered`: a command, a task chat's, or one carrying files)."""
-        if who.role not in ("owner", "human") or who.via:
-            return None
-        key, path = request.headers.get("idempotency-key"), request.url.path
-        if not key:
-            return None
-
-        def admit(c):  # read with the gate, inside the check's time budget
-            from .shared_bots import route
-
-            if c.execute(
-                "SELECT 1 FROM idempotency WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
-                (who.actor, path, key),
-            ).fetchone():
-                return False
-            target = H.actor_id(route(c, who.actor, "bot:" + bot))
-            return (
-                target == bot
-                and bot not in (settings.assistant_bot, strategy_bot.SLUG)
-                and views.may_chat(c, auth, who, bot)
-            )
-
-        return topic_change.check(store, app.state.judge, who, bot, body, admit, uploads=())
-
-    updates_routes.register(
+    api_routing.include(app, messages_router)  # before updates_routes' routes, as they always were
+    updates_routes.wire(
         app,
-        auth,
-        may_edit_routines,
-        message_checks,
-        message_write,
-        mutate,
-        owner_only,
-        rule_check,
-        rule_message_audience,
-        send,
-        settings,
-        store,
-        task_view,
+        may_edit_routines=may_edit_routines,
+        message_checks=message_checks,
+        message_write=message_write,
+        owner_only=owner_only,
+        rule_check=rule_check,
+        rule_message_audience=rule_message_audience,
+        send=send,
     )
-    return chat_upload_checks, chat_upload_write, checked_write, routed_message, say
+    api_routing.include(app, updates_routes.router)
+    batch_routes.wire(app, send=send, task_view=task_view)
+    api_routing.include(app, batch_routes.router)  # between the update routes and a conversation's /messages
+    api_routing.include(app, updates_routes.late_router)
+    return chat_upload_checks, chat_upload_write, checked_write, routed_message, say_as_called

@@ -23,22 +23,24 @@ later 0.6 phase ([Engineering](dev/pipelines-v3.md#engineering)).
 
 ## The release train
 
-Tico's own releases (ticoteam/tico) go out on their own, at any hour, run by `.github/workflows/train.yml` and
-`scripts/release_train.py`. There are no release windows. No one tags by hand, except a new line's first release ([A new line](#a-new-line)).
+Tico's own releases (ticoteam/tico) go out on four daily PT cut windows (07:00, 11:00, 15:00 and 21:00
+`America/Los_Angeles`), run by `.github/workflows/train.yml` and `scripts/release_train.py`. No one tags by hand, except
+a new line's first release ([A new line](#a-new-line)); urgent fixes use `hotfix.yml` at any hour.
 
-- **When.** A candidate is cut whenever main has merged work past the newest release and no candidate is in flight
-  (no validation running, and the newest tag is published). No new commit, no release. Nothing is stored: every run works
-  this out from GitHub, so a missed event costs time, never a wrong release.
-- **Each step** first promotes the canary's release to stable once it is approved and nothing holds it (see
-  [Approval](#approval)). Then it ships a green candidate, or dispatches Release validation (`ci.yml`) for main's head
-  as the next patch.
-- **A green candidate ships, continuously.** The train tags that commit and publishes it (`release.yml`, dispatched on
-  the tag). As soon as it is published, the train validates main's head when main has moved (the next validation
-  compares with it), then updates the canary. Once the canary runs it healthy and it is approved, stable takes it in the
-  same step: an automatically approved release goes from green to stable in one step, with no wait for another event. The release is published as not latest; only once the canary runs it healthy does the train make
-  it the latest GitHub release and move the images' `latest` tags, so new installs, update checks and desktop apps
-  never get a release the canary has not run. Latest never moves backwards, and a marking that failed is retried by the
-  backstop once the canary runs that release healthy.
+- **When.** The first push or tick after 07:00, 11:00, 15:00 or 21:00 PT cuts that window's candidate with full Release
+  validation (`ci.yml`) whenever main has merged work past the newest release and no candidate is in flight (no
+  validation running, and the newest tag is published). Pushes outside a fresh window exit `go=false` on the read-only
+  guard unless a release is waiting for promotion or `latest` catch-up. No new commit, no release. Nothing is stored:
+  every run works this out from GitHub, so a missed event costs time, never a wrong release.
+- **Each step** first promotes the canary's release to stable once it is approved, healthy, past any risky dwell (15
+  minutes for migrations, runner wire contract changes or High risk notes), and nothing holds it (see
+  [Approval](#approval)). Then it ships a green candidate (deferred while a risky canary release is still dwelling so a
+  newer candidate cannot starve it), or dispatches full Release validation (`ci.yml`) for main's head as the next patch.
+- **A green candidate ships and promotes.** The train tags that commit and publishes it (`release.yml`, dispatched on
+  the tag with `latest=false`). Once the canary runs it healthy, is approved, and clears any risky dwell, stable takes
+  it and the train marks it as the latest GitHub release and moves the images' `latest` tags, so new installs, update
+  checks and desktop apps only follow releases stable is running healthy. Latest never moves backwards, and a marking
+  that failed is caught up from stable's running release on the next run.
 - **Notes and approval.** Each candidate the canary takes gets an issue with its release notes (see
   [Approval](#approval)). When a release publishes, the monitoring Release Owner files the Technical Writer's "Release
   notes for vX.Y.Z" task.
@@ -424,7 +426,7 @@ what a slow content sweep reads runs that sweep in the contracts job (rule 7, `C
 `clients/commands/`, `clients/cli_spec.py`, the CLI code or `e2e/cli/` run `test_e2e_cli.py` with every command
 (`TICO_E2E_CLI_ALL=1`, as the release gate runs it), and `templates/` or `clients/catalog.py` run `test_e2e_templates.py`.
 The Rust and desktop checks run on a ready pull request and in the queue when a
-crate or `app/` changed, and the advisory scan when a dependency input changed (see
+crate or `desktop/` changed, and the advisory scan when a dependency input changed (see
 [Advisory scan](../CONTRIBUTING.md#advisory-scan)). A draft pull request runs no checks
 (every job is skipped); marking it ready for review runs the lint checks and the selected tests. A skipped run is not a pass, so the
 ready-for-review run's `checks` must show passing, not skipped. Main has no check run of its own: the queue tests each
@@ -522,6 +524,25 @@ The Release Owner bot on Tico Team owns the release path. CI hands it three thin
   `pr-checks.yml`). A group cancelled from outside names no failed step and is not sent.
 - `queue-flaky`: tests in a queue group passed only on their retry (the group still merged).
 - `validation-red`: a release validation of main went red (the `main-red` job in `ci.yml`).
+
+A `validation-red` also names its break: the newest green validation run before it and when that run ended (the same
+for every red run of one break, the first included), the open `main-red` issue (none yet on a break's first failure;
+an open issue older than that green run is the last break's, not yet closed, and is left out), and the repository,
+ref and version being validated. A lookup that fails leaves its field empty, so not every failure names its green run
+or alarm.
+
+The Release Owner's automation files its task with `reuse` (backend/automation_actions.py), so a break has one task:
+each later failed run adds one comment with its run link there. Once the automation also lists the green run first,
+`through` and `since` (a change to that automation, made by its owner after the release that carries this; until then
+it behaves as before), the task lasts until main is green again: when it was done or closed before main recovered, a
+later failure of the same break reopens it, unless a person closed it. A task filed before the last green run ended,
+or before a later task's newer green run, belongs to an earlier break and is never matched, so the first red run after
+main recovers files a new task, even at the same version, when its green run is read. A late failure of an earlier
+break (a re-run of an old run) names that break's green run, so it adds its link to that break's task without
+reopening it. With no green run read, the alarm (which may still be the last break's) and then the release decide, the
+release for open tasks only: such a run can land on the last break's task, even a closed one that holds the same
+alarm, and closing that task does not stop it. The next failure whose green run is read files the new break's task,
+and from then on the last break's task takes no other break's failures.
 
 The bot decides what it is and acts the same day. A flaky test is fixed at its cause or deleted, never retried,
 quarantined or given a longer wait. A real break is fixed, or sent to the pull request's author with the failing test
@@ -693,8 +714,7 @@ script does what the installer does after its preflight (checksummed bundle, `.e
 release that adds updater or migration behavior, the upgrade step is done by the *previous* updater, so also read the
 rollback step: it runs on the candidate's updater.
 
-**No screenshots.** A release has no before and after pictures. `.github/workflows/release-shots.yml` and train.yml's
-shots jobs still run, and do nothing, until they are removed.
+**No screenshots.** A release has no before and after pictures.
 
 ### Behaviour replay
 
@@ -855,6 +875,6 @@ use the latest-release installer and `latest` demo image by default, with versio
 on Mac. Keep the local install command visible on the home page and continue through model sign-in and a first bot result.
 
 Validate the published copy against this release: server Decision calls and HQ suggestion disclosures, 25 active member bots by default,
-Inbox Manager's single disabled weekday 07:30 Routine and assigned-mailbox access, and the complete KPI colour example in
+and the complete KPI colour example in
 [Goals and KPIs](goals-and-kpis.md#the-colours). Run `npm run screenshots` when local dependencies and browsers are available and publish
 images from the same release as the UI. Preserve inbound links when moving pages; the transcript and old docs-sync pages link to their successors.

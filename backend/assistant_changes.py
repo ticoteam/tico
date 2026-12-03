@@ -14,9 +14,12 @@ Only the caller's own changes are listed or restored; anything else is a 404.
 """
 
 import json
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from fastapi import Request
 
+from . import api_routing
 from . import automations
 from . import hubdb as H
 from . import models as M
@@ -24,6 +27,10 @@ from . import org_rules
 from . import views
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .settings_admin import SettingsAdmin
 
 LIST_DAYS = 30
 LIST_DAYS_MAX = 90
@@ -35,45 +42,69 @@ MOVES = ("move", "reassign")  # the task history kinds an undo puts back
 UNDO_WHY = "Undo of the Assistant's change"
 
 
-def install(app, store, auth, mutate, settings):
-    @app.get(
-        "/api/v2/assistant/changes",
-        **api_v2(
-            "Assistant",
-            "listAssistantChanges",
-            "What your Assistant changed for you in the last `days` (default 30), newest first, each with the words it acted on and whether it can still be undone; paged with `limit` and `before`",
-            "AssistantChangeList",
-        ),
-    )
-    def assistant_changes(request: Request, days: int = LIST_DAYS, limit: int = PAGE, before: str | None = None):
-        """What your Assistant did for you, newest first: each change's `what`, the `words` it acted on, its `object`,
-        and `undoable` with `why_not` when it cannot be taken back. `before` is the `next` of the page before."""
-        who = request.state.identity
-        if who.role not in ("owner", "human"):
-            raise Problem("identity", "This frontend endpoint requires a person", 403)
-        days, limit = max(1, min(int(days), LIST_DAYS_MAX)), max(1, min(int(limit), PAGE_MAX))
-        with store.read_transaction() as c:
-            return listing(c, auth, who, days, limit, before, settings)
+@dataclass(frozen=True)
+class Services:
+    settings_admin: "SettingsAdmin"  # create_app's SettingsAdmin: the settings the listing and a restore read
 
-    @app.post(
-        "/api/v2/assistant/changes/{cid}/restore",
-        **api_v2(
-            "Assistant",
-            "restoreAssistantChange",
-            "Undo one change your Assistant made for you where the record allows it; repeating it answers `already: true`",
-            "AssistantChangeResult",
-        ),
-    )
-    def assistant_restore(request: Request, cid: str, body: M.Empty):
-        """Take one of your Assistant's changes back, as you. Restoring it again changes nothing."""
-        who = request.state.identity
-        if who.role not in ("owner", "human"):
-            raise Problem("identity", "This frontend endpoint requires a person", 403)
 
-        def work(c):
-            return restore(c, auth, who, cid, settings)
+def wire(app: Any, *, settings_admin: "SettingsAdmin") -> None:
+    app.state.assistant_changes_services = Services(settings_admin=settings_admin)
 
-        return mutate(request, body, work)
+
+def _services(request: Request) -> Services:
+    return request.app.state.assistant_changes_services
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/assistant/changes",
+    **api_v2(
+        "Assistant",
+        "listAssistantChanges",
+        "What your Assistant changed for you in the last `days` (default 30), newest first, each with the words it acted on and whether it can still be undone; paged with `limit` and `before`",
+        "AssistantChangeList",
+    ),
+)
+def assistant_changes(
+    request: Request, deps: Injected, days: int = LIST_DAYS, limit: int = PAGE, before: str | None = None
+):
+    """What your Assistant did for you, newest first: each change's `what`, the `words` it acted on, its `object`,
+    and `undoable` with `why_not` when it cannot be taken back. `before` is the `next` of the page before."""
+    store = deps.store
+    auth = deps.auth
+    settings = _services(request).settings_admin
+    who = request.state.identity
+    if who.role not in ("owner", "human"):
+        raise Problem("identity", "This frontend endpoint requires a person", 403)
+    days, limit = max(1, min(int(days), LIST_DAYS_MAX)), max(1, min(int(limit), PAGE_MAX))
+    with store.read_transaction() as c:
+        return listing(c, auth, who, days, limit, before, settings)
+
+
+@router.post(
+    "/api/v2/assistant/changes/{cid}/restore",
+    **api_v2(
+        "Assistant",
+        "restoreAssistantChange",
+        "Undo one change your Assistant made for you where the record allows it; repeating it answers `already: true`",
+        "AssistantChangeResult",
+    ),
+)
+def assistant_restore(request: Request, cid: str, body: M.Empty, deps: Injected):
+    """Take one of your Assistant's changes back, as you. Restoring it again changes nothing."""
+    auth = deps.auth
+    mutate = deps.mutate
+    settings = _services(request).settings_admin
+    who = request.state.identity
+    if who.role not in ("owner", "human"):
+        raise Problem("identity", "This frontend endpoint requires a person", 403)
+
+    def work(c):
+        return restore(c, auth, who, cid, settings)
+
+    return mutate(request, body, work)
 
 
 def listing(c, auth, who, days, limit, before, settings):

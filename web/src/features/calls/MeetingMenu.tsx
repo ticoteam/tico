@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GranolaDevice, GranolaStatus, MeetingImporter, MeetingImporterComputer, MeetingSource } from '@/api/schema';
+import { copyText } from '@/lib/clipboard';
 import { run } from '@/actions';
 import { meQuery, useActors } from '@/data';
 import { Ago } from '@/kit/Ago';
@@ -31,7 +32,7 @@ export function MeetingMenu({ children }: { children?: ReactNode }) {
   // What needs a look (meetings-sources.ts meetSourcesTrouble): a source that errors or lags, or Granola signed out or failing.
   const trouble =
     sources.some((x) => x.status === 'error' || x.status === 'delayed') || !!(granola && (granola.needs_signin || (granola.connected && granola.last_error)));
-  const close = () => setOpen(null);
+  const close = useCallback(() => setOpen(null), []);
   return (
     <>
       <span className={trouble ? 'call-more is-trouble' : 'call-more'} title={trouble ? 'Meeting sources need a look' : undefined}>
@@ -392,6 +393,10 @@ function hostOf(value: string | undefined): string {
 function GranolaSignIn({ done }: { done: () => void }) {
   const [flow, setFlow] = useState<Flow>({ phase: 'starting' });
   const [tries, setTries] = useState(0);
+  const doneRef = useRef(done);
+  useEffect(() => {
+    doneRef.current = done;
+  }, [done]);
 
   useEffect(() => {
     let live = true;
@@ -416,7 +421,7 @@ function GranolaSignIn({ done }: { done: () => void }) {
           toast({ text: 'Granola connected' });
           // The first notes come in at once, as in the old app (meetings-granola.ts granolaPoll).
           void press('calls.syncGranola', {});
-          return done();
+          return doneRef.current();
         }
         if (s.state === 'denied') return fail('Granola access was denied');
         if (s.state === 'needs_signin') return fail('Granola sign-in failed');
@@ -429,7 +434,7 @@ function GranolaSignIn({ done }: { done: () => void }) {
       live = false;
       clearTimeout(timer);
     };
-  }, [tries, done]);
+  }, [tries]);
 
   if (flow.phase === 'starting') return <p className="call-gr-wait">Getting a code</p>;
   if (flow.phase === 'failed')
@@ -474,9 +479,8 @@ function GranolaSignIn({ done }: { done: () => void }) {
             className="btn-sm"
             icon="copy"
             onClick={() =>
-              navigator.clipboard?.writeText(flow.code).then(
-                () => toast({ text: 'Code copied' }),
-                () => toast({ text: "Couldn't copy", kind: 'failed' }),
+              void copyText(flow.code).then((ok) =>
+                ok ? toast({ text: 'Code copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
               )
             }
           >

@@ -333,7 +333,7 @@ function HoldLine({ routine, held, dropped }: { routine: Routine; held: number; 
               variant="primary"
               onClick={() => {
                 setAsking(false);
-                end('drop');
+                void end('drop');
               }}
             >
               Drop

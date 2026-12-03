@@ -79,3 +79,4 @@ shared_files:
   - .claude/skills/defend-a-consumer-claim
   - .claude/skills/review-a-contract
   - .claude/skills/send-a-cease-and-desist
+  - .claude/skills/work-a-team-inbox

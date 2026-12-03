@@ -3,7 +3,7 @@
 import pytest
 from fastapi.routing import APIRoute
 
-from backend import meetings
+from backend.modules.channels.calls import meetings
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import headers, post  # noqa: F401

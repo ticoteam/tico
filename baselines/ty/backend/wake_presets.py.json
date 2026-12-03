@@ -1,0 +1,115 @@
+{
+  "version": 0,
+  "files": {
+    "backend/wake_presets.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 27,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 27,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 27,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 42,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 42,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 42,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 12,
+        "endColumn": 37,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 12,
+        "endColumn": 37,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 12,
+        "endColumn": 37,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 12,
+        "endColumn": 41,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 12,
+        "endColumn": 41,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 12,
+        "endColumn": 41,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 12,
+        "endColumn": 51,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 12,
+        "endColumn": 51,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 12,
+        "endColumn": 51,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 12,
+        "endColumn": 51,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 12,
+        "endColumn": 51,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 12,
+        "endColumn": 51,
+        "lineCount": 1
+      }
+    ]
+  }
+}

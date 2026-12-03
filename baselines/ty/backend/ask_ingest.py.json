@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/ask_ingest.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 24,
+        "endColumn": 44,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 43,
+        "endColumn": 63,
+        "lineCount": 1
+      }
+    ]
+  }
+}

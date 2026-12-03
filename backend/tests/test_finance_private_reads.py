@@ -5,11 +5,11 @@ left out (of lists and of the balance sheet's due-out totals), and a payer whose
 from datetime import date
 
 from backend import hubdb as H
-from backend.finance import actions as FA
-from backend.finance import budgeting, tab
-from backend.finance import reads as FR
-from backend.finance.store import actions as SX
-from backend.finance.context import load
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import budgeting, tab
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.store import actions as SX
+from backend.modules.finance.finance.context import load
 from backend.tests.helpers.finance_fixtures import (
     ACME_ADDRESS,
     AT,
@@ -1112,3 +1112,59 @@ def test_a_hidden_child_budget_is_judged_on_the_true_figures_when_its_owner_appr
         give(c, OWNER, asked[6_000].approval_id)
         fits = FA.approval_decided(c, asked[6_000].approval_id, AT)
         assert fits.status == "committed", fits
+
+
+def test_private_feed_finds_payments_by_request_in_one_read_and_chunks_past_sqlites_variable_limit(books, monkeypatch):
+    """A page of feed rows looked each row's payment up by its request, one read per row, and sent every row id to one
+    IN list: past SQLite's bound-variable limit (999 on some builds) the read failed. The bank side of a payroll
+    payment, found by its request alone, still never shows to a viewer without payroll detail."""
+    import sqlite3
+
+    from backend.modules.finance.finance.store import banking as SK
+
+    fake = FakeMercury()
+    connect(books, fake)
+    rid = _payee(books, fake)
+    with books.transaction() as c:
+        pay = _payroll_line(c)
+        made = {}
+        for name, line, amount in (("payroll", pay, 812_345), ("parts", account(c, "6100"), 9_000)):
+            done = act(
+                c,
+                OWNER,
+                "payment_create",
+                {
+                    "recipient_id": rid,
+                    "amount": amount,
+                    "account_id": line,
+                    "money_account_id": _checking(c),
+                    "memo": name,
+                },
+            )
+            assert done.status == "committed", done
+            made[name] = str(done.result["payment_id"])
+            c.execute("UPDATE fin_payments SET provider_request_id=? WHERE id=?", (f"req-{name}", made[name]))
+    rows = [{"id": f"feed-{i}", "entry_id": None, "request_id": f"req-none-{i}"} for i in range(1_500)]
+    rows += [
+        {"id": "feed-payroll", "entry_id": None, "request_id": "req-payroll"},
+        {"id": "feed-parts", "entry_id": None, "request_id": "req-parts"},
+    ]
+
+    def one_by_one(*_a, **_k):
+        raise AssertionError("a payment was read per row")
+
+    reads = []
+    real = SK.payments_by_requests
+    monkeypatch.setattr(SK, "payment_by_request", one_by_one)
+    monkeypatch.setattr(SK, "payments_by_requests", lambda c, ids: reads.append(len(ids)) or real(c, ids))
+    with books.read() as c:
+        ctx = load(c, AT)
+        was = c.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        try:
+            cut = tab.private_feed(ctx, ctx.view("human:cara"), rows)
+            shown = tab.private_feed(ctx, ctx.view(OWNER), rows)
+        finally:
+            c.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, was)
+    assert cut == {"feed-payroll"}
+    assert shown == set(), "the owner has full detail"
+    assert reads == [1_502], "every row's request in one call (one read per 900 ids inside it)"

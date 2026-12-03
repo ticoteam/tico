@@ -1,11 +1,11 @@
-"""Who may use which mailbox (backend/mailbox_access.py), the one check every mail call goes through.
+"""Who may use which mailbox (backend/modules/channels/mail/mailbox_access.py), the one check every mail call goes through.
 
 The fixture's team (backend/tests/helpers/api_app.py): ana is the owner, ben an admin, cara a member, all at acme.example.
 """
 
 import pytest
 
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend.auth import Identity
 from backend.store import H, Problem
 from backend.tests.helpers.api import get, headers  # noqa: F401
@@ -470,31 +470,8 @@ def setting_a_message_bot_grants_it_and_moving_it_takes_the_old_grant(c):
     assert MA.level(c, "bot:ops", CARA) == "none"
 
 
-def making_a_message_bot_links_only_a_mailbox_its_maker_may_grant(c):
-    """Settings' add from template, a hire, Agent Ops (backend/message_bots.py link): the link gives the bot a grant, so a
-    member gets it only on their own email, and an admin on any."""
-    from backend import bot_settings as BS
-    from backend import message_bots
-
-    for slug in ("ops", "doc-updater", "finance"):
-        BS.write(c, slug, {"name": slug, "template": "inbox-manager"})
-    assert message_bots.link(c, "human:cara", "ops", "human:cara", "Mailbox: ana@acme.example\n") is None
-    assert message_bots.link(c, "human:cara", "ops", "human:cara", "Mailbox: support@acme.example\n") is None
-    assert MA.level(c, "bot:ops", ANA) == "none" and MA._row(c, SUPPORT) is None
-    assert message_bots.link(c, "bot:assistant", "ops", "bot:assistant", "Mailbox: cara@acme.example\n") is None
-    assert message_bots.link(c, "human:cara", "ops", "human:cara", "Mailbox: cara@acme.example\n") == "cara"
-    assert MA.level(c, "bot:ops", CARA) == "read_write"  # the template's read and draft
-    assert message_bots.link(c, "human:ben", "doc-updater", "human:ben", "Mailbox: support@acme.example\n") == "ben"
-    assert MA._row(c, SUPPORT)["kind"] == "shared"
-    assert MA.level(c, "bot:doc-updater", SUPPORT) != "none"
-
-
-def test_a_message_bot_set_or_made_holds_only_what_its_maker_may_grant(api):
-    run_steps(
-        api,
-        setting_a_message_bot_grants_it_and_moving_it_takes_the_old_grant,
-        making_a_message_bot_links_only_a_mailbox_its_maker_may_grant,
-    )
+def test_a_message_bot_set_holds_its_grant_and_loses_it_when_moved(api):
+    run_steps(api, setting_a_message_bot_grants_it_and_moving_it_takes_the_old_grant)
 
 
 # ---------------------------------------------------------------------------------------------- the API's answer

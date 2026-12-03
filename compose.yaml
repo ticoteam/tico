@@ -162,7 +162,7 @@ services:
       AWS_DEFAULT_REGION:
       TICO_EXPECTED_AWS_ACCOUNT:
       TICO_EXPECTED_AWS_ROLE:
-      # Tico Meet (backend/call_media.py): the LiveKit that the meet profile runs. Calls are off unless all four are set.
+      # Tico Meet (backend/modules/channels/calls/call_media.py): the LiveKit that the meet profile runs. Calls are off unless all four are set.
       TICO_MEET_URL:
       TICO_MEET_INTERNAL_URL: ${TICO_MEET_INTERNAL_URL:-http://livekit:7880}
       TICO_MEET_API_KEY:

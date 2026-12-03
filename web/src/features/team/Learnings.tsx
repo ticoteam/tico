@@ -90,7 +90,7 @@ export function DreamSection({ slug, actorId }: { slug: string; actorId: string 
       )}
       {ask &&
         (ask.mine ? (
-          <Questions key={ask.task_id} slug={slug} task={ask.task_id} text={ask.text} />
+          <Questions key={ask.task_id} slug={slug} task={ask.task_id} ask={ask.requirement_id} text={ask.text} />
         ) : (
           <div className="dream-text">
             <Markdown text={ask.text} compact />
@@ -122,7 +122,7 @@ export function DreamSection({ slug, actorId }: { slug: string; actorId: string 
 }
 
 /** Its questions, one box each, sent as one numbered reply on the dream's task. */
-function Questions({ slug, task, text }: { slug: string; task: string; text: string }) {
+function Questions({ slug, task, ask, text }: { slug: string; task: string; ask: string; text: string }) {
   const send = useAction('agents.answerDream');
   const cards = dreamCards(text);
   const [answers, setAnswers] = useState<string[]>(() => cards.map(() => ''));
@@ -132,7 +132,7 @@ function Questions({ slug, task, text }: { slug: string; task: string; text: str
       className="dream-text"
       onSubmit={(e) => {
         e.preventDefault();
-        if (some) void send.run({ slug, task, text: dreamReply(cards, answers) });
+        if (some) void send.run({ slug, task, ask, text: dreamReply(cards, answers) });
       }}
     >
       {cards.map((c, i) => (

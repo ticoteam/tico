@@ -22,9 +22,11 @@ from . import outcome_stats
 from . import pipeline_judges
 from . import assistant_changes, why_here
 from . import tools_delegation
+from . import routine_principal
 from . import setup_failures
 from . import sources as SRC
 from . import ask_ingest, owner_link, setup_handoff
+from . import account_routes, org_routes
 from . import org_rule_check
 from . import cors, roadmaps
 from . import rule_breaks
@@ -67,7 +69,7 @@ from .census import Census
 from .providers import MODEL_BY_ID
 from .settings_admin import SettingsAdmin
 from .readiness import absolute as absolute_link
-from .credential_cards import install_credential_cards
+from . import credential_cards
 from .github import PATH as GITHUB_WEBHOOK_PATH
 from .github_app import CALLBACK_PATH as GITHUB_APP_CALLBACK_PATH
 from .triggers import PATH as TRIGGER_HOOK_PATH
@@ -94,7 +96,8 @@ from . import (
     web_routes,
 )
 from .api_contract import api_v2
-from backend.task_actions_routes import register_core as register_task_routes
+from backend import task_actions_routes
+from backend import task_latest_routes
 
 
 # Gateway image calls in flight per process (each holds a thread up to 130 s); more answer 429 with Retry-After.
@@ -114,6 +117,7 @@ def _vault_start(store, cipher):
 
 def create_app(settings=None):
     settings = settings or Settings.from_env()
+    api_routing.register_modules()  # Support's hooks in Core: sign-in, watchers, the hourly sweep (backend/api_routing.py)
     SRC.set_assistant_name(settings.assistant_name)  # the labels of source lines (backend/sources.py)
     telemetry = Observability(settings)
     from . import flight
@@ -124,6 +128,9 @@ def create_app(settings=None):
     # upgraded one its pending migrations, so install-time code and every commit's hooks find the tables they name, and
     # a database below the floor is refused before anything writes to it. Startup's store.initialize does the rest.
     store.migrate()
+    # How each optional module runs from this start, read before any route is added: a store that boots Finance off
+    # gets none of Finance's routes and only its custody (backend/module_state.py, Store.boot_modules).
+    store.boot_modules()
     census = Census(store, settings)
     releases.CHECKER.bind(census)
     auth = Auth(store)
@@ -146,6 +153,7 @@ def create_app(settings=None):
         openapi_url=None,
     )
     app.state.store, app.state.auth, app.state.execution = store, auth, execution
+    app.state.module_boot = dict(store.module_boot)  # how each optional module runs, read once (Store.boot_modules)
     app.state.onboarding = onboarding  # tests build a picked team as bots
     screen_sessions = _configure_app(
         app,
@@ -191,14 +199,17 @@ def _configure_app(
     # as a stream, hiding its original type: names are added before that wrapping, so file and stream answers stay.
     app.router.route_class = api_routing.TicoRoute
 
-    flight.register_timing(app)
+    api_routing.include(app, flight.timing_router)
 
     mutate = _mutation(auth, store)
-    app.state.deps = deps.Deps(store=store, auth=auth, mutate=mutate)  # route modules' services (backend/deps.py)
+    app.state.deps = deps.Deps(
+        store=store, auth=auth, mutate=mutate, settings=settings
+    )  # route modules' services (backend/deps.py)
 
     mover, task_view, task_views, visible_tasks = task_list_routes.readers(auth)
 
-    visual_view = visuals.register(app, auth, settings, store)
+    visual_view = visuals.wire(app, settings)
+    api_routing.include(app, visuals.router)
 
     named_destination, send = thread_api.message_sender(
         app,
@@ -220,7 +231,8 @@ def _configure_app(
         store,
     )
 
-    providers_routes.register(app, auth, mutate, settings, store, telemetry, updater_only, GATEWAY_IMAGE_SLOTS)
+    providers_routes.wire(app, updater_only=updater_only, gateway_image_slots=GATEWAY_IMAGE_SLOTS)
+    api_routing.include(app, providers_routes.router)
 
     # ------------------------------------------------------------------ people and access
     def owner_only(who, what):
@@ -233,27 +245,38 @@ def _configure_app(
         if not auth.bot_admin(who):
             raise Problem("forbidden", "Only an owner or an admin " + what, 403)
 
-    billing_routes.register(app, admin_only, auth, mutate, settings, store)
+    from .modules.demo import demo_billing
 
-    access_routes.register_people(
-        admin_only,
+    billing_routes.wire(app, admin_only=admin_only, demo_billing=demo_billing)
+    api_routing.include(app, billing_routes.router)
+
+    access_routes.wire(
         app,
-        auth,
-        lambda *args, **kwargs: delegated_identity(*args, **kwargs),
-        mutate,
-        lambda *args, **kwargs: propose_card(*args, **kwargs),
-        lambda *args, **kwargs: risky(*args, **kwargs),
-        settings,
-        store,
+        admin_only=admin_only,
+        owner_only=owner_only,
+        delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs),
+        propose_card=lambda *args, **kwargs: propose_card(*args, **kwargs),
+        risky=lambda *args, **kwargs: risky(*args, **kwargs),
     )
+    api_routing.include(app, access_routes.people_router)
 
-    access_routes.register(
-        app, admin_only, auth, mutate, onboarding, owner_only, recruiter, settings, settings_admin, store
-    )
+    api_routing.include(app, access_routes.router)
+    account_routes.wire(app, owner_only=owner_only, recruiter=recruiter)
+    api_routing.include(app, account_routes.router)
+    api_routing.include(app, oidc.router)
+    owner_link.wire(app)
+    api_routing.include(app, owner_link.router)
+    setup_handoff.wire(app)
+    api_routing.include(app, setup_handoff.router)
+    api_routing.include(app, mcp_oauth.router)
+    api_routing.include(app, account_routes.session_router)
+    org_routes.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, org_routes.router)
 
-    people_routes.register_profile(
-        app, auth, lambda *args, **kwargs: delegated_identity(*args, **kwargs), mutate, settings, store, visual_view
+    people_routes.wire(
+        app, delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs), visual_view=visual_view
     )
+    api_routing.include(app, people_routes.router)
 
     (
         chat_place,
@@ -274,7 +297,7 @@ def _configure_app(
         task_place,
     ) = _rule_checks(app, assistant_mod, auth, lambda *args, **kwargs: routed_message(*args, **kwargs), settings, store)
 
-    chat_upload_checks, chat_upload_write, checked_write, routed_message, say = thread_api.register_messages(
+    chat_upload_checks, chat_upload_write, checked_write, routed_message, say = thread_api.messages(
         app,
         auth,
         chat_place,
@@ -295,7 +318,8 @@ def _configure_app(
         visual_view,
     )
 
-    cap_before_preflight, create_task, handoff_preflight, saved_retry, task_create = register_task_routes(
+    api_routing.include(app, task_latest_routes.router)  # before /api/v2/tasks/{tid} would take "latest" for an id
+    cap_before_preflight, create_task, handoff_preflight, saved_retry, task_create = task_actions_routes.core(
         app,
         assistant_direct,
         assistant_instruction,
@@ -330,18 +354,21 @@ def _configure_app(
         if who.role == "bot" or getattr(who, "via", "") or getattr(who, "task_actor", None):
             raise Problem("forbidden", "Only a person, signed in as themselves, " + doing, 403)
 
-    task_links_routes.register(app, auth, mover, mutate, person_only, settings, store, task_view)
+    task_links_routes.wire(app, mover=mover, person_only=person_only, task_view=task_view)
+    api_routing.include(app, task_links_routes.router)
+    from . import issue_sync_routes
 
-    bot_seats_routes.register_lifecycle(
+    api_routing.include(app, issue_sync_routes.router)  # a task synced with an outside issue, and status maps
+    from . import linear_routes
+
+    api_routing.include(app, linear_routes.router)  # a Linear connection bound to its workspace
+
+    bot_seats_routes.wire(
         app,
-        auth,
-        lambda *args, **kwargs: delegated_identity(*args, **kwargs),
-        mutate,
-        onboarding,
-        settings,
-        settings_admin,
-        store,
+        delegated_identity=lambda *args, **kwargs: delegated_identity(*args, **kwargs),
+        settings_admin=settings_admin,
     )
+    api_routing.include(app, bot_seats_routes.router)
 
     (
         act_for_requester,
@@ -358,22 +385,26 @@ def _configure_app(
         auth, rule_check, rule_task_audience, rule_target, store
     )
     # After delegated_identity: a change Agent Ops makes for a person is made as them.
-    task_moves_routes.register(
+    task_moves_routes.wire(
         app,
-        auth,
-        delegated_identity,
-        handoff_preflight,
-        mover,
-        mutate,
-        task_rules,
-        store,
-        task_view,
+        delegated_identity=delegated_identity,
+        handoff_preflight=handoff_preflight,
+        mover=mover,
+        task_rules=task_rules,
+        task_view=task_view,
     )
-    bot_status_routes.register(app, auth, delegated_identity, mutate, settings_admin, store, reset_bot_sessions)
+    api_routing.include(app, task_moves_routes.router)
+    api_routing.include(app, task_moves_routes.many_router)
+    task_moves_routes.place_many(app)
+    api_routing.include(app, task_moves_routes.late_router)
+    bot_status_routes.wire(
+        app, delegated_identity=delegated_identity, settings_admin=settings_admin, reset_bot_sessions=reset_bot_sessions
+    )
+    api_routing.include(app, bot_status_routes.router)
 
-    computers_routes.register(app, auth, execution, mutate, settings, store, telemetry)
+    api_routing.include(app, computers_routes.router)
 
-    computer_rows, place_now = fleet_runner_routes.register_placement(
+    computer_rows, place_now = fleet_runner_routes.placement(
         admin_only,
         app,
         auth,
@@ -391,18 +422,15 @@ def _configure_app(
         telemetry,
     )
 
-    rule_audiences = fleet_runner_routes.register_completion(
-        app,
+    rule_audiences = fleet_runner_routes.completion(
         auth,
-        execution,
-        mutate,
         rule_message_audience,
         rule_public,
         rule_target,
         rule_task_audience,
         rule_update_audience,
-        store,
     )
+    api_routing.include(app, fleet_runner_routes.completion_router)
 
     MAX_REPORT_BYTES, automations, screen_sessions = _install_features(
         app,
@@ -437,6 +465,20 @@ def _configure_app(
     return screen_sessions
 
 
+def default_pool():
+    """The event loop's default pool for one run of the lifespan (64 threads, see the lifespan). The seam a test uses to
+    hold one call on it, as a busy pool would."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    return ThreadPoolExecutor(max_workers=64, thread_name_prefix="tico")
+
+
+def _forget_loops(app, loops):
+    """The way out of the run that made `loops`: app.state stops naming them, unless a later run's are there."""
+    if getattr(app.state, "loops", None) is loops:
+        app.state.loops = None
+
+
 def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions, settings, store, telemetry):
     async def start(app, workers):
         """Everything the server starts before it serves. Each worker, the stop that ends it and the cleanup after it go
@@ -445,6 +487,8 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         from concurrent.futures import ThreadPoolExecutor
 
         store.initialize()
+        # How each optional module runs from this start (backend/module_state.py).
+        app.state.module_boot = dict(store.module_boot)
         from . import lifespan_workers
 
         lifespan_workers.forget(store)  # every worker starts again below: a death recorded before no longer holds
@@ -456,10 +500,6 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         from . import company_storage
 
         company_storage.startup(store, app.state.vault, app.state.blobs)
-        # Finance seals payees' bank details with this app's vault, timers or not (banking_start registers it again).
-        from .finance import actions as finance_vault
-
-        finance_vault.use_vault(app.state.vault)
         cloud_access.current(store)  # a lock kept from before the restart holds from the first request
         workers.job("auth_warm", auth.warm)  # Cloudflare's keys, before anyone signs in
         workers.job("vault_start", _vault_start, store, app.state.vault.cipher)
@@ -475,12 +515,12 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             from . import company_import
 
             company_import.forget(store)
-        # Finance on every install (backend/finance/setup.py): idempotent, after the migrations, one short transaction.
+        # Finance on every install (backend/modules/finance/finance/setup.py): idempotent, after the migrations, one short transaction.
         try:
-            from .finance import actions as finance
+            from . import area_hooks
 
             with store.transaction() as c:
-                finance.ensure_setup(c, settings.owner_email)
+                area_hooks.finance().ensure_setup(c, settings.owner_email)
         except Exception as exc:
             telemetry.capture("finance_setup", exc)
         # The Assistant's routines it never had, the Finance Owner once Finance is set up and the rest of what completes a
@@ -544,17 +584,22 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             workers.job("start_jobs", start_jobs.run, store, onboarding, telemetry, app.state.vault)
         stop = asyncio.Event()
         workers.on_stop("loops", stop.set)
+        # This run's periodic loops (backend/loops.py): each a worker on `workers`, all ended by `stop`.
+        from . import loops as loops_registry
+
+        loops = loops_registry.Loops(workers, stop)
+        app.state.loops = loops
+        workers.on_exit("loops_state", lambda: _forget_loops(app, loops))
         # Always runs: local 90-day retention must not depend on the inbound key or HQ (sync itself stays off).
-        workers.task("inbound", app.state.inbound.loop(stop))
+        loops.start(app.state.inbound.periodic())
         # Before the relay starts, so a start that fails after it still closes the client (closing twice is harmless: the
         # relay's run closes it too).
         workers.on_exit("screen_sessions", screen_sessions.http.close)
         if settings.screen_relay_url:
             await asyncio.to_thread(screen_sessions.start)
-            workers.task("screen_relay", screen_sessions.run(stop))
-        # The lag probe sleeps half a second at a time; cancel it rather than wait out the sleep.
-        timing_task = workers.task("timing", flight.watch_loop(app.state.timing, stop))
-        workers.on_stop("timing", timing_task.cancel)
+            loops.start(screen_sessions.periodic())
+        # The lag probe rests half a second at a time on the event loop; the stop ends its rest at once.
+        loops.start(flight.watch(app.state.timing))
         recorder_thread = flight.Flight(recorder, store, settings) if recorder else None
         if recorder_thread:
             recorder_thread.start()
@@ -570,7 +615,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         async def schedule_loop():
             from .scheduler import Scheduler
 
-            scheduler = Scheduler(store, execution, onboarding=onboarding, auth=auth, github_app=app.state.github_app)
+            scheduler = Scheduler(store, execution, github_app=app.state.github_app)
             from . import system_routines
 
             def recorded(key, work):
@@ -609,6 +654,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
                 stopping=stop.is_set,
             ).start()
             scheduler.outside = outside
+            scheduler.retention = retention
             try:
                 await run_passes(scheduler)
             finally:
@@ -654,23 +700,12 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
                 except TimeoutError:
                     pass
 
-        async def directory_loop():
-            while not stop.is_set():
-                try:
-                    await workers.offload("directory", app.state.directory.tick, True)
-                except Exception as exc:
-                    telemetry.capture("directory", exc)
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=60)
-                except TimeoutError:
-                    pass
-
         # A rehearsal never runs them, whatever else says so (docs/install.md, "Rehearse a migration").
         timers = settings.scheduler_enabled and not settings.rehearsal
         webhooks_on = timers or settings.rehearsal
         if webhooks_on:
-            # The outbound gate, the webhook deliveries and Finance's workers below, all stopped together on the way
-            # out (backend/background.py).
+            # The outbound gate and the webhook deliveries below, all stopped together on the way out
+            # (backend/background.py).
             from . import background
 
             # Told to stop with the other stops (a join of no time), then joined after the workers end.
@@ -679,49 +714,61 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         if timers:
             # The outbound gate's worker (backend/outbound_actions.py): rung by each commit that queues an action. A
             # rehearsal copy never runs it, and a dev copy empties its table.
-            from . import outbound_actions
+            from . import issue_sync, outbound_actions
 
             outbound_actions.start(store)
+            # Two-way issue sync's engine (backend/issue_sync.py): the change log, the gate's finished writes and the
+            # sweep of every active pair. Its writes go through the outbound gate above.
+            issue_sync.start(store)
         # Outgoing webhooks (backend/webhook_delivery.py): a rehearsal copy runs the workers too, only to mark what is
         # due as withheld, so nothing queued there ever waits for a send that cannot happen.
         if webhooks_on:
             from . import webhook_delivery
 
             webhook_delivery.start(store, app.state.vault, rehearsal=settings.rehearsal)
-            # Finance's Gateway worker (backend/finance/gateway_sync.py): the key's self cap and its usage meter. A
-            # rehearsal copy runs it only to record what it would send as withheld.
-            from .finance import actions as finance
+        # Each module's own background work (backend/module_lifespans.py): Finance's workers and its upkeep
+        # (backend/modules/finance/finance/lifespan.py) decide from this run what they start, rehearsal and demo included.
+        from . import module_lifespans
 
-            finance.gateway_start(store, app.state.vault, settings, rehearsal=settings.rehearsal)
-            # Finance's bank worker (backend/finance/sync.py): Mercury balances, feed, payments and card writes; a
-            # rehearsal copy reads nothing and records its writes as withheld.
-            finance.banking_start(store, app.state.vault, rehearsal=settings.rehearsal)
-            # Finance's books worker (backend/finance/books_sync.py): QuickBooks writes out, backfill and change feed.
-            from .finance import books_sync
-
-            books_sync.start(store, app.state.vault, settings, rehearsal=settings.rehearsal)
-            # Finance's ad spend import (backend/finance/ad_import.py): Google Ads and Meta daily spend every 4 hours;
-            # a rehearsal copy starts none.
-            from .finance import ad_import
-
-            ad_import.start(store, app.state.vault, rehearsal=settings.rehearsal)
+        module_lifespans.start(
+            module_lifespans.Run(
+                app=app,
+                store=store,
+                vault=app.state.vault,
+                settings=settings,
+                workers=workers,
+                loops=loops,
+                onboarding=onboarding,
+                auth=auth,
+                telemetry=telemetry,
+                timers=timers,
+                rehearsal=settings.rehearsal,
+                demo=settings.demo,
+            )
+        )
         if timers:
             # Webhooks waiting at Tico Gateway; the loop does nothing without a relay or a key.
-            workers.task("hook_relay", app.state.hook_relay.loop(stop))
-            # Physical mail (backend/postal_mail.py): reads and routes the letters the relay and the mail-intake inbox kept.
-            workers.task("postal_mail", app.state.postal_mail.loop(stop))
-            workers.task("letters", app.state.letters.loop(stop))
+            loops.start(app.state.hook_relay.periodic())
+            # Physical mail (backend/modules/channels/mail/postal_mail.py): reads and routes the letters the relay and the mail-intake inbox kept.
+            loops.start(app.state.postal_mail.periodic())
+            loops.start(app.state.letters.periodic())
             # Sleep when idle (backend/sleep_idle.py): looks every five minutes (a cell: every minute), and only on a hosted server that asked for it.
-            workers.task("sleep_idle", app.state.sleep_idle.loop(stop))
+            loops.start(app.state.sleep_idle.periodic())
             # Bots' own cloud machines (backend/cloud_machines.py): started for work, stopped when idle; Tico Cloud only.
-            workers.task("cloud_machines", app.state.cloud_machines.loop(stop))
+            loops.start(app.state.cloud_machines.periodic())
+            # Thread retention (backend/thread_retention.py): this run's own worker and cursor; its failures go on the
+            # scheduler's health row, as when the scheduler ran it.
+            from . import thread_retention
+
+            retention = thread_retention.Retention(store)
+            loops.start(retention.periodic())
             workers.task("scheduler", schedule_loop())
-            workers.task("directory", directory_loop())
-            workers.task("granola", app.state.granola.loop(stop))
-        # Its loop closes it too, but not when the loop is cancelled at the deadline (closing twice is harmless).
+            loops.start(app.state.directory.periodic(telemetry))
+            loops.start(app.state.granola.periodic())
+        # Its loop closes it too as it ends (closing twice is harmless); this covers a start that failed before it.
         workers.on_exit("granola", app.state.granola.close)
         if timers and not settings.demo:
-            workers.task("docs", app.state.doc_sources.loop(stop))
+            loops.start(app.state.doc_sources.periodic())
         workers.on_stop("docs", app.state.doc_sources.stop.set)
         # A demo runs no scheduler: nothing fires, and nothing waits for a bot that will never run.
         import threading
@@ -736,7 +783,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             app.state.file_metadata.wake.set()
 
         workers.on_stop("media", media_stop)
-        workers.thread("media", app.state.file_metadata.loop)
+        loops.start(app.state.file_metadata.periodic())
         # History rows' read dependencies, settled beside the server (backend/read_deps.py); a read of a row not
         # settled yet walks its provenance as before.
         from . import read_deps
@@ -744,7 +791,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         reads_stop = threading.Event()
         workers.on_stop("read_deps", reads_stop.set)
         if timers:
-            workers.thread("read_deps", read_deps.loop, store, reads_stop)
+            loops.start(read_deps.periodic(store, reads_stop))
         # Library › Files: search text for files published before it existed, and bytes a hard delete still has to
         # remove from storage (backend/file_library.py).
         from . import file_library
@@ -752,11 +799,11 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         library_stop = threading.Event()
         workers.on_stop("file_library", library_stop.set)
         if timers:
-            workers.thread("file_library", file_library.loop, store, app.state.blobs, library_stop)
+            loops.start(file_library.periodic(store, app.state.blobs, library_stop))
         if settings.demo:
             from .modules.demo import demo
 
-            workers.task("demo", demo.keep_alive(store, stop, app.state.vault))
+            workers.task("demo", demo.keep_alive(store, stop))
         # Sign-in's own threads, one pool per run of the app: an app built and served again and again (a demo build,
         # every test) would otherwise keep 16 idle threads, and the app they hold, for the life of the process.
         # A test can run the same app's lifespan inside another (two clients on one app), so each run keeps its own
@@ -780,8 +827,6 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
     async def lifespan(app):
         # The way out (backend/lifespan_workers.py): every stop first, then every worker under one deadline, then the
         # cleanups. It runs over whatever had started, also when the start fails part way or a worker raised.
-        from concurrent.futures import ThreadPoolExecutor
-
         from . import lifespan_workers
         from .maintenance_steps import check_health
 
@@ -789,7 +834,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         # open chat stream's polls, uploads) filled it, and
         # every request's sign-in queued behind them for seconds. Give the loop a
         # roomier pool, and sign-in its own (app.state.auth_pool, made in the start and shut down on the way out).
-        pool = ThreadPoolExecutor(max_workers=64, thread_name_prefix="tico")
+        pool = default_pool()
         asyncio.get_running_loop().set_default_executor(pool)
         # A worker's death files its own Agent Ops alert at once: the Maintenance run that files the others runs on the
         # scheduler, which may be the worker that died.
@@ -975,6 +1020,7 @@ def _install_request_guard(
 
     app.state.auth_pool = None  # the lifespan's own, while it runs; outside it sign-in uses the loop's default pool
     app.state.needs_lane = None  # the same for Needs you's builds (backend/needs_lane.py)
+    app.state.loops = None  # the running lifespan's periodic loops (backend/loops.py `Loops`)
     app.state.timing = Timing()
     app.state.timing.recorder = recorder
     app.state.flight = recorder
@@ -1016,9 +1062,8 @@ def _install_request_guard(
     def assistant_confirm_hint():
         """What a write the person's Assistant may not make on its own is refused with (`confirm_required`)."""
         return (
-            "The " + settings.assistant_name + " does not make this on its own: it is a credential, sign-in, owner, "
-            "support or deletion change, one of its own switches, or the owner turned off \u201cAssistant acts without "
-            "asking\u201d. Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person "
+            "The " + settings.assistant_name + " does not make this on its own: it sends outside the company or "
+            "spends money, or the owner turned off \u201cAssistant acts without asking\u201d. Propose it with `tico assistant propose` (or POST /api/v2/assistant/actions) and the person "
             "confirms a card in " + settings.app_name + "."
         )
 
@@ -1336,6 +1381,8 @@ def _install_request_guard(
                             raise Problem("too_large", "Request exceeds the upload limit", 413)
                         chunks.append(chunk)
                     request._body = b"".join(chunks)
+                    # The pieces are a second copy of the body, kept for as long as the route runs below this frame.
+                    del chunks
                     # A key in task text is refused before any route reads the body (backend/task_text_keys.py).
                     if task_text_keys.scope(request.method, request.url.path):
                         await asyncio.to_thread(
@@ -1352,6 +1399,12 @@ def _install_request_guard(
                     getattr(request.state, "identity", None)
                     and request.state.identity.via
                     and not request.state.identity.confirmed
+                    # A routine turn's write is one of its few mail routes (backend/routine_principal.py), already
+                    # checked against its person's own mailbox; it cites no chat message, having none.
+                    and not (
+                        request.state.identity.via == routine_principal.VIA
+                        and routine_principal.allowed(request.method, request.url.path)
+                    )
                     and not await asyncio.to_thread(
                         lambda: assistant_writes(
                             request.method,
@@ -1393,25 +1446,16 @@ def _install_request_guard(
                             "A goal change is saved only on the owner's yes to its "
                             "read-back, citing it (`--on-behalf-of turn`)"
                         )
-                    # Every write the turn makes is admitted on its cited words, except what the Assistant may not do as the
-                    # person (`admits_on_turn`).
-                    # A settings route's write that is not exactly one catalogue setting, and a change to an automation that
-                    # sends outside, are cards whatever the rest of the turn may do (backend/assistant.py).
-                    on_turn = request.state.identity.via == "assistant"
-                    unmatched = on_turn and assistant_mod.settings_route_unmatched(
-                        request.method, request.url.path, raw
+                    # Every write the turn makes runs on its cited words as the person, except a send or a spend (a
+                    # Confirm card) and what only the person signed in does (backend/assistant.py `allowed`).
+                    verdict = (
+                        await asyncio.to_thread(assistant_mod.allowed, request.method, request.url.path, raw, store)
+                        if request.state.identity.via == "assistant"
+                        else assistant_mod.CARD_VERDICT
                     )
-                    outside = on_turn and await asyncio.to_thread(
-                        assistant_mod.automation_needs_confirm, store, request.method, request.url.path, raw
-                    )
-                    admitted = (
-                        request.state.identity.via == "assistant"
-                        and assistant_direct()
-                        and not unmatched
-                        and not outside
-                        and assistant_mod.admits_on_turn(request.method, request.url.path, raw)
-                    )
-                    if not goal_yes and not goal_no and not admitted:
+                    if not goal_yes and not goal_no and verdict == assistant_mod.PERSON_VERDICT:
+                        raise Problem("person_only", assistant_mod.PERSON_ONLY_HINT, 403)
+                    if not goal_yes and not goal_no and (verdict != assistant_mod.RUN or not assistant_direct()):
                         raise Problem("confirm_required", assistant_confirm_hint(), 403)
 
                     def cited():
@@ -1680,7 +1724,7 @@ def _routine_permissions(auth, delegated_identity):
         its own. Agent Ops does it as the person whose chat message started its turn, checked with their rights;
         with no such person (a bot built during setup) only for a bot still being built from its template."""
         auth.domain(who)
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         if not H.bot(c, bot):
             raise Problem("not_found", "Unknown bot", 404)
         if who.actor == "bot:" + bot:
@@ -1712,7 +1756,10 @@ def _routine_permissions(auth, delegated_identity):
 
 
 def _mutation(auth, store):
-    def mutate(request, body, fn, check=None, durable=False, retry_body=None, receipt=None):
+    def mutate(request, body, fn, check=None, durable=False, retry_body=None, receipt=None, checked=False):
+        """`checked`: `fn` checked its own answer inside the write (Execution.claim_checked); a replay is checked by
+        Store.mutate. Every other write's answer is checked here, after it commits."""
+
         def current_access(c):
             # Privacy can narrow after middleware preflight, including before a cached retry.
             source = getattr(request.state, "privacy_source", request.state.identity)
@@ -1769,8 +1816,9 @@ def _mutation(auth, store):
                 refusal["status"],
                 extra={**(refusal.get("extra") or {}), "idempotency_refused": True},
             )
-        with store.read() as c:
-            privacy.require_payload(c, (receipt and receipt(result)) or request.state.identity, result)
+        if not checked:
+            with store.read() as c:
+                privacy.require_payload(c, (receipt and receipt(result)) or request.state.identity, result)
         return result
 
     return mutate
@@ -2188,31 +2236,33 @@ def _install_features(
     task_view,
     task_views,
 ):
-    from .tags import install as install_tags
+    from .tags import router as tags_router, wire as wire_tags
 
-    install_tags(app, store, auth, mutate, task_views)
+    wire_tags(app, task_views=task_views)
+    api_routing.include(app, tags_router)
     # One stream of live events for people's pages (backend/events.py).
-    from .events import install as install_events, install_runner as install_runner_events
+    from . import events
 
-    install_events(app, store, auth, task_views, task_view)
+    events.wire(app, store, task_views, task_view)
+    api_routing.include(app, events.router)
     app.state.task_view = task_view  # for the events' read in tests (backend/tests/test_payload_budgets.py)
     # And one for each computer, in place of its polls (runner-rs/src/events.rs).
-    install_runner_events(app, store, execution)
+    events.wire_runner(app, store, execution)
+    api_routing.include(app, events.runner_router)
 
-    from .views import install_views
-    from .roadmaps import install_internal
-
-    install_internal(app, store, auth, mutate, mover)
+    roadmaps.wire(app, mover=mover)
+    api_routing.include(app, roadmaps.internal_router)
     api_routing.include(app, roadmaps.router)
-    from .service_keys import install_service_keys
+    from . import service_keys
 
-    install_service_keys(app, store, auth, mutate)
+    api_routing.include(app, service_keys.router)
     # People's own Claude Code (docs/skills.md, People's Claude Code): the helper's devices, then its marketplace.
     from . import skill_devices, skill_marketplace
 
-    skill_devices.install(app, store, auth, mutate, settings)
-    skill_marketplace.install(app, store, auth, settings)
-    install_views(app, store, auth, mutate, task_view)
+    api_routing.include(app, skill_devices.router)
+    api_routing.include(app, skill_marketplace.router)
+    views.wire(app, task_view=task_view)
+    api_routing.include(app, views.router)
 
     @app.get("/api/v2/attempts/{aid}/goal")
     def attempt_goal(request: Request, aid: str):
@@ -2225,16 +2275,19 @@ def _install_features(
 
     from . import skill_runtime
 
-    skill_runtime.install(app, store, execution, mutate)  # company skills a runner stages, and their use
-    from .chat_goals import install as install_chat_goals
+    api_routing.include(app, skill_runtime.router)  # company skills a runner stages, and their use
+    from . import chat_goals
 
-    install_chat_goals(app, store, auth, mutate, send)
-    from .bot_task_tabs import install as install_bot_task_tabs
+    chat_goals.wire(app, send=send)
+    api_routing.include(app, chat_goals.router)
+    from . import bot_task_tabs
 
-    install_bot_task_tabs(app, store, auth, mutate, settings, task_views)
-    from .cards import install as install_cards
+    bot_task_tabs.wire(app, task_views)
+    api_routing.include(app, bot_task_tabs.router)
+    from . import cards
 
-    install_cards(app, store, auth, mutate, settings, task_view)
+    cards.wire(app, task_view)
+    api_routing.include(app, cards.router)
 
     @app.get("/api/v2/runners/me/memory-tidy-keeps")
     def retired_memory_tidy_keeps(request: Request):
@@ -2244,197 +2297,242 @@ def _install_features(
             raise Problem("identity", "A registered computer is required", 403)
         return {"keeps": []}
 
-    turn_work.install(app, store, auth)
+    api_routing.include(app, turn_work.router)
     from . import run_view
 
-    run_view.install(app, store, auth)
-    from .documents import install_documents
+    api_routing.include(app, run_view.router)
+    from . import documents
 
-    install_documents(app, store, auth, mutate)
-    from .docs import install_docs
+    api_routing.include(app, documents.router)
+    from . import docs
 
-    install_docs(app, store, auth, mutate)
-    from .context_search import install_context_search
+    docs.wire(app, store, auth, mutate)
+    api_routing.include(app, docs.router)
+    from . import context_search
 
-    install_context_search(app, store, auth)
+    api_routing.include(app, context_search.router)
     from . import task_context
 
-    task_context.install(app, store, auth)
-    from .market import install as install_market
+    api_routing.include(app, task_context.router)
+    from .modules.market import market
 
-    install_market(app, store, auth, mutate)
-    from .market_watch import install as install_market_watch
+    api_routing.include(app, market.router)
+    from .modules.market import market_watch
 
-    install_market_watch(app, store, auth, mutate)
-    from .market_briefing import install as install_market_briefing
+    api_routing.include(app, market_watch.router)
+    from .modules.market import market_briefing
 
-    install_market_briefing(app, store, auth, mutate)
-    from .market_spend import install as install_market_spend
+    api_routing.include(app, market_briefing.router)
+    from .modules.market import market_spend
 
-    install_market_spend(app, store, auth, mutate)
-    from .strategy_market import install as install_strategy_market
+    api_routing.include(app, market_spend.router)
+    api_routing.include(app, market_spend.strategy_cards_router())
+    # The Strategy page's market cards install with the spend routes (backend/modules/market/market_strategy.py).
+    from . import strategy
 
-    install_strategy_market(app, store, auth, mutate)
-    from .strategy import install as install_strategy
+    api_routing.include(app, strategy.router)
+    from . import brand
 
-    install_strategy(app, store, auth, mutate)
-    from .brand import install as install_brand
+    api_routing.include(app, brand.router)
+    from .modules.growth import growth, growth_computed, growth_core, growth_customers
+    from .modules.growth import growth_segments as SEG
 
-    install_brand(app, store, auth, mutate)
-    from .modules.growth.growth import install as install_growth
+    # channels, sources, cohorts, unit economics, KPIs; first the routes Growth's own build on
+    api_routing.include(app, growth_customers.router)  # customer facts in: load, delete
+    api_routing.include(app, SEG.router)  # who the team sells to
+    api_routing.include(app, growth_computed.router)  # cohorts computed from them
+    api_routing.include(app, growth_core.router)  # cohort rows, costs and the one read
+    api_routing.include(app, growth.router)
+    from .modules.growth import growth_numbers
 
-    install_growth(app, store, auth, mutate)  # channels, sources, cohorts, unit economics, KPIs
-    from .modules.growth.growth_numbers import install as install_growth_numbers
+    api_routing.include(app, growth_numbers.router)  # the Growth page's numbers and the Growth line
+    from .modules.growth import growth_finance
 
-    install_growth_numbers(app, store, auth, mutate)  # the Growth page's numbers and the Growth line
-    from .modules.growth.growth_finance import install as install_growth_finance
+    growth_finance.wire(app)
+    api_routing.include(app, growth_finance.router)  # Finance ad spend source: the campaign mapping step
+    from . import strategy_setup
 
-    install_growth_finance(app, store, auth)  # Finance ad spend source: the campaign mapping step
-    from .strategy_setup import install as install_strategy_setup
+    api_routing.include(app, strategy_setup.router)
+    from . import lenses
 
-    install_strategy_setup(app, store, auth, mutate)
-    from .lenses import install as install_lenses
+    api_routing.include(app, lenses.router)
+    from . import listening
 
-    install_lenses(app, store, auth, mutate)
-    from .listening import install as install_listening
+    api_routing.include(app, listening.router)
+    from . import archive
 
-    install_listening(app, store, auth, mutate)
-    from .archive import install_archives
+    api_routing.include(app, archive.router)
+    from . import file_details, file_library, file_signings, files, media, page_apps, pages
 
-    install_archives(app, store)
-    from .media import install_media
+    # Blobs, file metadata, files, the library, pages, page apps and signings, made where install_media made them; the
+    # routes in its order: the files' PATCH before the library's DELETE, the library before media's GET /files/{bid}.
+    media.wire(app, store, auth, mutate, task_create, chat_upload_checks, chat_upload_write)
+    api_routing.include(app, files.router)
+    api_routing.include(app, file_library.router)
+    api_routing.include(app, file_details.router)
+    api_routing.include(app, pages.router)
+    api_routing.include(app, page_apps.router)  # the page apps' routes after the pages' own
+    api_routing.include(app, files.late_router)
+    api_routing.include(app, file_signings.router)
+    api_routing.include(app, media.router)
+    from . import downloads
 
-    install_media(app, store, auth, mutate, send, task_create, chat_upload_checks, chat_upload_write)
-    from .downloads import install_downloads
+    downloads.wire(app)
+    api_routing.include(app, downloads.router)
+    from . import team_icon
 
-    install_downloads(app, store)
-    from .team_icon import install_team_icon
+    api_routing.include(app, team_icon.router)
+    from .modules.channels.calls import meeting_items
 
-    install_team_icon(app, store)
-    from .meeting_items import install_meeting_items
-
-    install_meeting_items(app, store, mutate, task_create, auth)
+    meeting_items.wire(app, task_create)
+    api_routing.include(app, meeting_items.router)
     pipeline_judges.install(app, store, mutate, auth)
     from . import stage_rules
 
     stage_rules.install(store)
     from . import presence
 
-    presence.install(app, store, mutate, auth)
+    api_routing.include(app, presence.router)
     from . import screen_actions
 
-    screen_actions.install(app, store)
-    from .meeting_task_links import install as install_meeting_task_links
+    screen_actions.wire(app)
+    api_routing.include(app, screen_actions.router)
+    from .modules.channels.calls import meeting_task_links
 
-    install_meeting_task_links(app, store, auth, mutate)
-    from . import connectors, google_connect
+    api_routing.include(app, meeting_task_links.router)
+    from . import connectors, connectors_floor, google_connect
 
-    google_connect.install(app, store, mutate)
-    connectors.install(app, store, execution, mutate)
-    from .calendar_api import install_calendar
+    google_connect.wire(app)
+    api_routing.include(app, google_connect.router)
+    api_routing.include(app, connectors_floor.router)  # until the floor moves past 0.6's connectors job
+    api_routing.include(app, connectors.router)
+    from .modules.channels.calendar import calendar_api
 
-    install_calendar(app, store, mutate)
-    from .imports import install_imports
+    calendar_api.wire(app)
+    api_routing.include(app, calendar_api.router)
+    from . import imports
 
-    install_imports(app, store, auth, execution, mutate)
-    from .granola_mcp import install_granola
+    imports.wire(app, store=store, auth=auth, execution=execution)
+    api_routing.include(app, imports.router)
+    api_routing.include(app, imports.importer_routes(app))
+    from .modules.channels.calls import granola_mcp
 
-    install_granola(app)
-    from .meeting_review import install_meeting_review
+    granola_mcp.wire(app)
+    api_routing.include(app, granola_mcp.router)
+    from .modules.channels.calls import meeting_review
 
-    install_meeting_review(app, store, auth, mutate)
-    from .credentials import install_credentials
+    api_routing.include(app, meeting_review.router)
+    from . import credentials
 
-    install_credentials(app, store, delegate=delegated_identity, propose=propose_card)
+    credentials.wire(app, store, delegate=delegated_identity, propose=propose_card)
+    api_routing.include(app, credentials.router)
     from . import api_tools
 
-    api_tools.install(app, store, auth, settings)  # Tools: API tools, their keys and levels, and the tool index
+    api_routing.include(app, api_tools.router)  # Tools: API tools, their keys and levels, and the tool index
     from . import access_requests
 
-    access_requests.install(app, store, auth, mutate)  # a bot asks for a level on a tool or a repository
+    api_routing.include(app, access_requests.router)  # a bot asks for a level on a tool or a repository
     from . import website_tools
 
-    website_tools.install(app, store, auth, settings)  # Tools: website tools and their accounts
+    website_tools.wire(app)
+    api_routing.include(app, website_tools.router)  # Tools: website tools and their accounts
     from . import tool_settings, tool_templates
 
-    tool_settings.install(app, store)  # Tools: an API tool's Settings, its non-secret values
-    tool_templates.install(app, store)  # Tools: multi-secret templates, paste to classify, ungroup
+    api_routing.include(app, tool_settings.router)  # Tools: an API tool's Settings, its non-secret values
+    api_routing.include(app, tool_templates.router)  # Tools: multi-secret templates, paste to classify, ungroup
     from . import tool_proxy
 
-    tool_proxy.install(app, store)
+    tool_proxy.wire(app)
+    api_routing.include(app, tool_proxy.router)
     from . import rule_links
 
-    rule_links.install(app, store, auth)  # Rules › Links: each way out and its checked writes
+    api_routing.include(app, rule_links.router)  # Rules › Links: each way out and its checked writes
     from . import mcp_connect
 
-    mcp_connect.install(app, store)  # Tools: remote MCP servers, by token or OAuth sign-in
+    api_routing.include(app, mcp_connect.router)  # Tools: remote MCP servers, by token or OAuth sign-in
     from . import browser_commands
 
-    browser_commands.install(app, store, auth, mutate)  # website tools' browser: bots' verbs, computers, live view
-    from .finance import actions as finance_vault
+    browser_commands.wire(app, store)
+    api_routing.include(app, browser_commands.router)  # website tools' browser: bots' verbs, computers, live view
+    from . import google_workspace
 
-    finance_vault.use_vault(app.state.vault)  # never one an earlier app left behind (the scheduler may be off)
-    from .google_workspace import install as install_google_workspace
-
-    install_google_workspace(app, store)
+    google_workspace.wire(app)
+    api_routing.include(app, google_workspace.router)
     from . import web_push
 
-    web_push.install(app, store)  # after install_credentials: the VAPID key is sealed with the vault
-    from .mailboxes import install as install_mailboxes
+    web_push.wire(app)  # after credentials.wire: the VAPID key is sealed with the vault
+    api_routing.include(app, web_push.router)
+    from .modules.channels.mail import mailboxes
 
-    install_mailboxes(app, store)
-    install_credential_cards(app, store, app.state.vault, auth, AGENT_OPS, delegated_identity, settings_admin._manager)
+    api_routing.include(app, mailboxes.router)
+    credential_cards.wire(app, app.state.vault, AGENT_OPS, delegated_identity, settings_admin._manager)
+    api_routing.include(app, credential_cards.router)
     from . import company_storage
 
-    company_storage.install(app, store, auth)
+    company_storage.wire(app)
+    api_routing.include(app, company_storage.router)
     from . import tico_storage
 
-    tico_storage.install(app, store, auth)
-    from .sql import install_sql
+    tico_storage.wire(app)
+    api_routing.include(app, tico_storage.router)
+    from . import sql
 
-    install_sql(app, store, auth)
-    from .judge import install_judge
+    sql.wire(app, store=store)
+    api_routing.include(app, sql.router)
+    from . import judge
 
-    install_judge(app, store, auth)
-    ask_ingest.install(app, store, auth)
+    judge.wire(app)
+    api_routing.include(app, judge.router)
+    api_routing.include(app, ask_ingest.router)
     from . import thread_catchup
 
-    thread_catchup.install(app, store, auth, mutate)
+    api_routing.include(app, thread_catchup.router)
     from . import flow_opinions
 
-    flow_opinions.install(app, store, auth)
+    api_routing.include(app, flow_opinions.router)
     from . import flow_ping
 
-    flow_ping.install(app, store, auth, mutate)  # Flow's "Ping your bots": bots ask the person their questions
+    api_routing.include(app, flow_ping.router)  # Flow's "Ping your bots": bots ask the person their questions
     from . import setup_gaps
 
-    setup_gaps.install(app, store, auth)  # what of the setup still waits on a person, and which bot asks for it
+    api_routing.include(app, setup_gaps.router)  # what of the setup still waits on a person, and which bot asks for it
     from . import ask_snoozes, needs_order, stage_order
 
-    ask_snoozes.install(app, store, auth, mutate)  # a person's snooze of one ask in their own Needs you
-    needs_order.install(app, store, auth)  # the Needs you page's ask for Tico to sort it
-    stage_order.install(app, store, auth)  # a stage list's ask for Tico to sort it by priority, for its person
+    api_routing.include(app, ask_snoozes.router)  # a person's snooze of one ask in their own Needs you
+    from . import wake_retry
+
+    api_routing.include(app, wake_retry.router)  # a person's Retry of a wake whose run stopped before replying
+    api_routing.include(app, needs_order.router)  # the Needs you page's ask for Tico to sort it
+    api_routing.include(app, stage_order.router)  # a stage list's ask for Tico to sort it by priority, for its person
     from . import maintenance, system_routines
 
-    system_routines.install(app, store, auth, mutate)
-    maintenance.install(app, store, auth, mutate)
+    api_routing.include(app, system_routines.router)
+    api_routing.include(app, maintenance.router)
     from . import heartbeat as heartbeat_screen
 
-    heartbeat_screen.install(app, store, auth, mutate)
+    api_routing.include(app, heartbeat_screen.router)
     from . import rules as wake_rules_api
 
-    wake_rules_api.install(app, store, auth)  # the event catalog; wake rules are automations now
-    turn_budgets.install(app, store, auth, mutate, settings_admin)
-    from . import automations
+    api_routing.include(app, wake_rules_api.router)  # the event catalog; wake rules are automations now
+    turn_budgets.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, turn_budgets.router)
+    from . import automation_overview, automations
 
-    automations.install(app, store, auth, mutate)
+    automations.wire(app, store)
+    api_routing.include(app, automations.router)
+    api_routing.include(app, automation_overview.router)  # /runs and /stats, before /{aid} reads them as ids
+    api_routing.include(app, automations.late_router)
     from . import audit_log
 
-    audit_log.install(app, store, auth)
-    task_caps.install(app, store, auth, mutate)
+    api_routing.include(app, audit_log.router)
+    from . import module_state
+
+    api_routing.include(app, module_state.router)
+    api_routing.include(app, task_caps.router)
     from . import ci_runs
 
-    ci_runs.install(app, store, auth, mutate)  # CI build time: a builder's remote-run permit, a ticket's extension
+    ci_runs.wire(app)
+    api_routing.include(app, ci_runs.router)  # CI build time: a builder's remote-run permit, a ticket's extension
     from . import org_rules
 
     # Org rule checks first: their /api/v2/rules/stats and /check come before org_rules' /api/v2/rules/{rule_id}.
@@ -2443,169 +2541,191 @@ def _install_features(
     org_rule_check.REPLAY["automation"] = replay_step
     org_rule_check.AUDIENCE.update(rule_audiences())
     org_rule_check.AUDIENCE["automation"] = replay_audience
-    org_rule_check.install(app, store, auth, mutate)
+    org_rule_check.wire(app, store=store)
+    api_routing.include(app, org_rule_check.router)
     api_routing.include(app, rule_breaks.router)
-    thread_api.install(
-        app, store, auth, mutate, rule_check
-    )  # thread routes (§3.4); /threads/search before /threads/{id}
+    thread_api.wire(app, rule_check=rule_check)
+    api_routing.include(app, thread_api.router)  # thread routes (§3.4); /threads/search before /threads/{id}
     from . import thread_tasks
 
-    thread_tasks.install(app, store, auth, create_task, settings.public_url or "")  # Make task from a message
-    counsel.install(app, store, auth, mutate)  # before org_rules: /rules/read and /rules/ask come before /rules/{id}
-    org_rules.install(app, store, auth, mutate)
+    thread_tasks.wire(app, create_task=create_task, public_url=settings.public_url or "")
+    api_routing.include(app, thread_tasks.router)  # Make task from a message
+    api_routing.include(app, counsel.router)  # before org_rules: /rules/read and /rules/ask come before /rules/{id}
+    api_routing.include(app, org_rules.router)
     from . import risk
 
-    risk.install(app, store, auth, mutate)  # risks, matters and their links (Risk plan, slice 1)
+    api_routing.include(app, risk.router)  # risks, matters and their links (Risk plan, slice 1)
     from . import stage_rules_api
 
-    stage_rules_api.install(app, store, auth, mutate)  # stage rules: the Rules button, the Rules page's groups
+    api_routing.include(app, stage_rules_api.router)  # stage rules: the Rules button, the Rules page's groups
     from . import pipeline_notes_api
 
-    pipeline_notes_api.install(app, store, auth, mutate)  # pipeline and stage notes, served to a bot's first turn
-    why_here.install(app, store, auth)  # GET /api/v2/origins/{ref}: why an item is on the list
-    assistant_changes.install(app, store, auth, mutate, settings_admin)  # the Assistant's changes, and undoing one
+    api_routing.include(app, pipeline_notes_api.router)  # pipeline and stage notes, served to a bot's first turn
+    api_routing.include(app, why_here.router)  # GET /api/v2/origins/{ref}: why an item is on the list
+    assistant_changes.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, assistant_changes.router)  # the Assistant's changes, and undoing one
     from . import page_history
 
-    page_history.install(app, store, mutate)  # the pages a person opened, kept for Tico (backend/page_history.py)
-    reach.install(app, store, auth, mutate)  # Rules › Internal: who reaches whom (docs/reach.md)
+    api_routing.include(app, page_history.router)  # the pages a person opened, kept for Tico (backend/page_history.py)
+    api_routing.include(app, reach.router)  # Rules › Internal: who reaches whom (docs/reach.md)
     from .modules.feedback import feedback
 
-    feedback.install(app, store, auth, mutate)  # 👍/👎 on bot and person work (backend/modules/feedback/feedback.py)
-    profiles.install(app, store, auth, mutate, settings_admin)
+    api_routing.include(app, feedback.router)  # 👍/👎 on bot and person work (backend/modules/feedback/feedback.py)
+    profiles.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, profiles.router)
     from . import screening
 
-    screening.install(app, store, auth, mutate)  # prompt-injection screening at webhooks, mail, ideas and watchers
-    from . import finance_routes
+    screening.wire(app, store=store, auth=auth)  # prompt-injection screening at webhooks, mail, ideas and watchers
+    api_routing.include(app, screening.router)
+    from .modules.finance import registration as finance_module
 
-    finance_routes.install(app, store, auth, mutate)  # Finance: budgets, P&L, expenses, actions (backend/finance)
+    # Finance: budgets, P&L, expenses and actions, ad spend import settings on ad tools' pages, and the bills address
+    # (emailed bills become draft bills), all under /api/v2/finance/ (backend/modules/finance/registration.py). None of
+    # them when the store boots Finance off: the served OpenAPI document then lists no /api/v2/finance path.
+    if store.module_boot.get("finance") != "off":
+        finance_module.mount(app)
     from .entities import routes as entity_routes
 
-    entity_routes.install(app, store, auth, mutate)  # Contacts: `tico contacts` (backend/entities/routes.py)
+    api_routing.include(app, entity_routes.router)  # Contacts: `tico contacts` (backend/entities/routes.py)
     from . import products
 
-    products.install(app, store, auth, mutate)  # Company › Products: `tico products` (backend/products.py)
-    from . import finance_ads_routes
+    api_routing.include(app, products.router)  # Company › Products: `tico products` (backend/products.py)
+    api_routing.include(app, outcome_stats.router)
+    from .modules.channels.calls import live_meetings
 
-    finance_ads_routes.install(app, store, auth, mutate)  # Finance: ad spend import settings on ad tools' pages
-    from . import bills_address
+    live_meetings.wire(app)
+    api_routing.include(app, live_meetings.router)
+    from .modules.channels.calls import call_follow_ups, calls
 
-    bills_address.install(app, store, auth)  # the bills address: emailed bills become draft bills
-    outcome_stats.install(app, store, auth)
-    from .live_meetings import install_live_meetings
+    calls.wire(app)  # Tico Meet calls in threads (backend/modules/channels/calls/calls.py)
+    api_routing.include(app, call_follow_ups.router)
+    api_routing.include(app, calls.router)
+    from .modules.channels.calls import call_notes
 
-    install_live_meetings(app, store, auth, mutate)
-    from .calls import install_calls
+    api_routing.include(
+        app, call_notes.router
+    )  # the meeting window's notes and ringing (backend/modules/channels/calls/call_notes.py)
+    from .modules.channels.mail import mail
 
-    install_calls(app, store, auth, mutate)  # Tico Meet calls in threads (backend/calls.py)
-    from .call_notes import install_call_notes
+    api_routing.include(app, mail.router)
+    from . import messaging
 
-    install_call_notes(app, store, auth, mutate)  # the meeting window's notes and ringing (backend/call_notes.py)
-    from .mail import install_mail
+    api_routing.include(app, messaging.router)
+    from . import integrations
 
-    install_mail(app, store, auth)
-    from .messaging import install_messaging
+    integrations.wire(app, store)
+    api_routing.include(app, integrations.router)
+    from . import memory_history
+    from .memory_history import MAX_REPORT_BYTES
 
-    install_messaging(app, store, auth)
-    from .integrations import install_integrations
-
-    install_integrations(app, store, auth, mutate)
-    from .memory_history import MAX_REPORT_BYTES, install_memory_history
-
-    install_memory_history(app, store, auth, mutate)
+    api_routing.include(app, memory_history.router)
     from . import template_refresh
 
-    template_refresh.install(app, store, auth, mutate)  # a bot follows its template (docs/updates.md)
+    api_routing.include(app, template_refresh.router)  # a bot follows its template (docs/updates.md)
     from . import dream
 
-    dream.install(app, store, auth, mutate, task_create, cap_before_preflight)  # a bot's Dream (docs/learnings.md)
-    from .learnings import install as install_learnings
+    dream.wire(app, task_create, cap_before_preflight)
+    api_routing.include(app, dream.router)  # a bot's Dream (docs/learnings.md)
+    from . import learnings
 
-    install_learnings(app, store, auth, mutate)
-    from .learned import install as install_learned
+    api_routing.include(app, learnings.router)
+    from . import learned
 
-    install_learned(app, store, auth, mutate)
+    api_routing.include(app, learned.router)
     from . import assistant_share
 
-    assistant_share.install(
-        app, store, auth, mutate
-    )  # bots a person lets view their Assistant chat (docs/assistant.md)
+    api_routing.include(app, assistant_share.router)  # bots a person lets view their Assistant chat (docs/assistant.md)
     from . import assistant_oks
 
     api_routing.include(app, assistant_oks.router)  # a person lets their Assistant give OKs on their word
-    from .mcp import install_mcp
+    from . import mcp
 
-    install_mcp(app, settings)
-    from .github import install_github
+    mcp.wire(app)
+    api_routing.include(app, mcp.router)
+    from . import github
 
-    install_github(app, settings, store)
+    api_routing.include(app, github.router)
     from . import triggers
 
-    triggers.install(app, settings, store, auth, mutate)
+    triggers.wire(app)
+    api_routing.include(app, triggers.router)
     from . import webhooks
 
-    webhooks.install(app, settings, store, auth, mutate)
+    webhooks.wire(app)
+    api_routing.include(app, webhooks.router)
     from . import outbound_actions
 
-    outbound_actions.install(app, store, auth, mutate)
+    outbound_actions.wire(app)
+    api_routing.include(app, outbound_actions.router)
     # GitHub App per company: manifest setup, installation tokens for runners (docs/github-app.md).
-    from .github_app import install_github_app
+    from . import github_app
 
-    install_github_app(app, settings, store)
+    github_app.wire(app, settings=settings, store=store)
+    api_routing.include(app, github_app.router)
     from . import worktrees
 
-    worktrees.install(app, store, auth, mutate)
+    api_routing.include(app, worktrees.router)
     # Slack tokens for the gateway container/process: sealed here, opened only there (docs/slack.md).
-    from .slack_app import install_slack_app
+    from .modules.channels.slack import slack_app
 
-    install_slack_app(app, settings, store)
-    from .slack_channels import install as install_slack_channels
+    api_routing.include(app, slack_app.router)
+    from .modules.channels.slack import slack_channels
 
-    install_slack_channels(app, settings, store, auth)
+    api_routing.include(app, slack_channels.router)
     # Bots read and post in Slack through the gateway, never with a token of their own (connectors/slack.py).
-    from .slack_bots import install as install_slack_bots
+    from .modules.channels.slack import slack_bots
 
-    install_slack_bots(app, settings, store, auth, checked_write, say)
-    from .slack_threads import install as install_slack_threads
+    slack_bots.wire(app, checked_write, say)
+    api_routing.include(app, slack_bots.router)
+    from .modules.channels.slack import slack_threads
 
-    install_slack_threads(app, settings, store, auth)
-    from .directory import install_directory
+    api_routing.include(app, slack_threads.router)
+    from . import directory
 
-    install_directory(app, settings, store, mutate)
-    from .scim import install_scim
+    directory.wire(app)
+    api_routing.include(app, directory.router)
+    from . import scim
 
-    install_scim(app, settings, store)
-    from .getting_started import install as install_getting_started
+    scim.wire(app)
+    api_routing.include(app, scim.router)
+    from . import getting_started
 
-    install_getting_started(app, store, auth, mutate, settings)
-    from .health import install as install_health
+    api_routing.include(app, getting_started.router)
+    from . import health
 
-    install_health(app, store, auth, settings)
-    flight.install(app, store, auth)
-    from .assistant import install as install_assistant
+    api_routing.include(app, health.router)
+    flight.wire(app)
+    api_routing.include(app, flight.router)
+    from . import assistant
 
-    install_assistant(app, store, auth, mutate, onboarding)
-    from .librarian import install as install_librarian
+    assistant.wire(app, onboarding)
+    api_routing.include(app, assistant.router)
+    from . import tico_feed_routes
 
-    install_librarian(app, store, auth, mutate, onboarding)
-    from .librarian_setup import install as install_librarian_setup
+    api_routing.include(
+        app, tico_feed_routes.router
+    )  # what Tico's chat draws beside its messages (backend/tico_feed.py)
+    from . import librarian, librarian_setup
 
-    install_librarian_setup(app, store, auth, mutate)
-    from .goal_routes import install as install_goal_routes
+    api_routing.include(app, librarian.router)
+    api_routing.include(app, librarian_setup.router)
+    from . import goal_routes
 
-    install_goal_routes(app, store, auth, mutate, settings)
-    from .replay import install as install_replay
+    api_routing.include(app, goal_routes.router)
+    from . import replay
 
-    install_replay(app, store, auth)
+    api_routing.include(app, replay.router)
     from . import history_log
 
-    history_log.install(app, store, auth)
-    from .bot_hours import install as install_bot_hours
+    api_routing.include(app, history_log.router)
+    from . import bot_hours
 
-    install_bot_hours(app, store, auth)
-    from .usage import install as install_usage
+    bot_hours.wire(app)
+    api_routing.include(app, bot_hours.router)
+    from .usage import router as usage_router
 
-    install_usage(app, store, auth, mutate, settings)
-    from .bot_tools import install as install_bot_tools
+    api_routing.include(app, usage_router)
+    from . import bot_tools
 
     def as_requester(c, who):
         """Agent Ops with no `X-Tico-On-Behalf-Of` header is still doing a person's errand in a turn their chat message
@@ -2617,115 +2737,141 @@ def _install_features(
         except Problem:
             return who
 
-    install_bot_tools(app, store, auth, mutate, settings_admin, as_requester)
+    bot_tools.wire(app, as_requester)
+    api_routing.include(app, bot_tools.router)
     from . import tool_guides
 
-    tool_guides.install(app, store, auth, mutate, as_requester)  # the Tools registry
-    from .mail_settings import install as install_mail_settings
+    tool_guides.wire(app, as_requester)
+    api_routing.include(app, tool_guides.router)  # the Tools registry
+    from .modules.channels.mail import mail_settings
 
-    install_mail_settings(app, store, auth, mutate)
-    from .email_sending import install as install_email_sending
+    api_routing.include(app, mail_settings.router)
+    from .modules.channels.mail import email_sending
 
-    install_email_sending(app, store, auth, mutate)
+    email_sending.wire(app)
+    api_routing.include(app, email_sending.router)
     from . import personal_alerts
 
-    personal_alerts.install(app, store, settings, auth, mutate)
-    from .shared_bots import install as install_branches
+    personal_alerts.wire(app, store=store, settings=settings, auth=auth)
+    api_routing.include(app, personal_alerts.router)
+    from . import shared_bots
 
-    install_branches(app, store, auth, mutate, settings_admin, execution)
-    from .bot_copy import install as install_bot_copy
+    shared_bots.wire(app, settings_admin=settings_admin)
+    api_routing.include(app, shared_bots.router)
+    from . import bot_copy
 
-    install_bot_copy(app, store, auth, mutate, settings_admin, place_now)
+    bot_copy.wire(app, settings_admin=settings_admin, place_now=place_now)
+    api_routing.include(app, bot_copy.router)
     # Usage reads and suggestions first: `skills/usage`, `skills/installed`, `skills/install-targets` and
     # `skills/suggestions` are not skill names.
-    from .skill_usage import install as install_skill_usage
+    from . import skill_usage
 
-    install_skill_usage(app, store, auth)
-    from .skill_suggestions import install as install_skill_suggestions
+    api_routing.include(app, skill_usage.router)
+    from . import skill_suggestions
 
-    install_skill_suggestions(app, store, auth, mutate)
-    from .skills import install as install_skills
+    api_routing.include(app, skill_suggestions.router)
+    from . import skills
 
-    install_skills(app, store, auth, mutate)
-    from .subscriptions import install as install_subscriptions
+    api_routing.include(app, skills.router)
+    from . import subscription_identity, subscription_refresh, subscriptions
 
-    install_subscriptions(app, store, auth, mutate, settings, computer_rows)
-    from .model_subscriptions import install as install_model_subscriptions
+    # A plan's weekly read on its computer, a subscription's name, then the subscriptions themselves.
+    api_routing.include(app, subscription_refresh.router)
+    api_routing.include(app, subscription_identity.router)
+    subscriptions.wire(app, computer_rows=computer_rows)
+    api_routing.include(app, subscriptions.router)
+    from . import claude_login, model_subscriptions, plan_exits
 
-    install_model_subscriptions(app, store, auth, mutate, settings)
-    from .groups import install as install_groups
+    model_subscriptions.wire(app)
+    api_routing.include(app, plan_exits.router)
+    api_routing.include(app, model_subscriptions.router)
+    api_routing.include(app, claude_login.router)
+    from . import groups
 
-    install_groups(app, store, auth, mutate, settings)
-    from .team_build import install as install_team_build
+    api_routing.include(app, groups.router)
+    from .team_build import router as team_build_router
 
-    install_team_build(app, store, auth, mutate, onboarding)
+    api_routing.include(app, team_build_router)
     from . import report_order
 
     api_routing.include(app, report_order.router)
-    from .settings_catalog import install as install_settings_catalog
+    api_routing.include(app, settings_catalog.router)
+    from .modules.support import support
 
-    install_settings_catalog(app, store, auth, settings)
-    from .modules.support.support import install as install_support
+    support.wire(app, census)
+    api_routing.include(app, support.router)
+    from . import cloud_agents
 
-    install_support(app, store, settings, census)
-    from .cloud_agents import install as install_cloud_agents
+    cloud_agents.wire(app, settings_admin)
+    api_routing.include(app, cloud_agents.router)
+    from . import inbound
 
-    install_cloud_agents(app, store, auth, settings, mutate, settings_admin, onboarding)
-    from .inbound import install as install_inbound
+    inbound.wire(app)
+    api_routing.include(app, inbound.router)
+    from . import hook_relay
 
-    install_inbound(app, store, settings, auth)
-    from .hook_relay import install as install_hook_relay
+    hook_relay.wire(app)
+    api_routing.include(app, hook_relay.router)
+    from .modules.channels.mail import postal_mail
 
-    install_hook_relay(app, settings, store, auth)
-    from .postal_mail import install as install_postal_mail
+    postal_mail.wire(app)
+    api_routing.include(app, postal_mail.router)
+    from .modules.channels.mail import letters
 
-    install_postal_mail(app, settings, store, auth)
-    from .letters import install as install_letters
+    letters.wire(app)
+    api_routing.include(app, letters.router)
+    from . import sleep_idle
 
-    install_letters(app, settings, store, auth, mutate)
-    from .sleep_idle import install as install_sleep_idle
+    sleep_idle.wire(app, settings=settings, store=store, auth=auth)
+    api_routing.include(app, sleep_idle.router)
+    from . import cloud_machines
 
-    install_sleep_idle(app, settings, store, auth)
-    from .cloud_machines import install as install_cloud_machines
-
-    install_cloud_machines(app, settings, store, auth, execution, mutate)
+    cloud_machines.wire(app, settings, store, execution)
+    api_routing.include(app, cloud_machines.router)
     from . import compute_pool
 
-    compute_pool.install(app, store, auth, mutate)
-    company_server.install(app, store, settings, auth)
-    from .modules.support.support_access import install as install_support_access
+    api_routing.include(app, compute_pool.router)
+    api_routing.include(app, company_server.router)
+    from .modules.support import support_access
 
-    install_support_access(app, store, settings, auth)
-    from .watchers import install as install_watchers
+    support_access.wire(app)
+    api_routing.include(app, support_access.router)
+    from . import watchers
 
-    install_watchers(app, store, auth, execution, mutate)
-    from .maintenance_health import install as install_health
+    api_routing.include(app, watchers.router)
+    from . import maintenance_health
 
-    install_health(app, store, auth, mutate, settings)
-    from .general_manager import install as install_general_manager
+    api_routing.include(app, maintenance_health.router)
+    from . import general_manager
 
-    install_general_manager(app, store, auth, mutate, onboarding, settings_admin, settings)
+    general_manager.wire(app, onboarding=onboarding, settings_admin=settings_admin)
+    api_routing.include(app, general_manager.router)
     # A computer's screen in the app (backend/screen.py); its websockets go before the static mounts below.
-    from .screen import install as install_screen
+    from . import screen, screen_relay
 
-    screen_sessions = install_screen(app, store, auth, mutate, execution, settings)
-    from .performance import install as install_performance
+    screen.wire(app)
+    api_routing.include(app, screen_relay.router)  # the relay's private policy route, before the screen's own
+    api_routing.include(app, screen.router)
+    screen_sessions = screen.registry(store)
+    from . import performance
 
-    install_performance(app, store, auth, mutate, execution)
+    api_routing.include(app, performance.router)
     # A bot's read-only view of the app, for its own screenshots (backend/app_view.py).
-    app_view.install(app, store, auth)
+    api_routing.include(app, app_view.router)
     # A bot's browser through another computer's internet (backend/browser_exit.py); the same relay as the screen.
-    from .browser_exit import install as install_browser_exit
+    from . import browser_exit
 
-    install_browser_exit(app, store, auth, mutate, execution, screen_sessions, app.state.vault)
+    browser_exit.wire(app, execution=execution, sessions=screen_sessions, vault=app.state.vault)
+    api_routing.include(app, browser_exit.router)
 
-    web_routes.register(app, settings)  # /next before anything else could answer it (backend/web_routes.py)
-    brand_icons.register(app)
+    api_routing.include(app, web_routes.router)  # /next before anything else could answer it (backend/web_routes.py)
+    api_routing.include(app, brand_icons.router)
+    app.mount("/assets", brand_icons.files(), name="assets")
     if settings.demo:
         from .modules.demo import demo
 
         demo.install(app, auth, settings)
-    web_routes.register_page(app, settings)  # last: every address nothing above answered is the web app's page
+    api_routing.include(app, web_routes.page_router)  # last: every address nothing above answered is the web app's page
     from . import cors
 
     cors.install(app, settings)  # last, so it is outermost: a preflight is answered before sign-in

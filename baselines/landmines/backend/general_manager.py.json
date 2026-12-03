@@ -1,5 +1,5 @@
 {
   "backend/general_manager.py": {
-    "no-install-closure": 1
+    "no-wide-select-star": 3
   }
 }

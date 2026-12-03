@@ -21,14 +21,7 @@ import { Mark, NameOf } from './parts';
 
 /** A row of the task read's `events` (backend/task_history.py): the contract names `source` and `delegation`; the
     row's other fields come as the history writes them. */
-export type HistoryEvent = TaskDetailEvent & {
-  id?: string;
-  field?: string;
-  new?: string | null;
-  actor?: string;
-  via?: string | null;
-  created_at?: string;
-};
+export type HistoryEvent = TaskDetailEvent;
 
 const given = (events: readonly HistoryEvent[]) => events.filter((e) => e.field === 'answer' && e.new === 'ok' && e.delegation);
 

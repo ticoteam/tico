@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
 import { queryClient } from '@/data';
+import { connectionChanged } from '@/data/held';
 import type { TicoDesktop } from '@/desktop';
 import { installNotices, noticesSettled, resetNotices } from './notices';
-import { dispatch } from './patch';
+import { dispatch, resetPatchState } from './patch';
 
 // System notifications (platforms.md 4.7): a new ask and a ring, only while the page is out of sight, once each.
 // No real Notification: a stand-in records what would show.
@@ -75,6 +76,60 @@ describe('asks', () => {
     expect(FakeNote.shown).toHaveLength(1);
   });
 
+  it('seeds from Flow\'s list this tab holds, even an empty one, with no list read of its own', async () => {
+    const reads = () => vi.mocked(api.get).mock.calls.map(([p]) => String(p)).filter((p) => p.includes('limit='));
+    list = [ask('old'), ask('a1')];
+    queryClient.setQueryData(['flow'], { count: 1, items: [], requests: [], itemIds: ['old'] });
+    await needs('a1');
+    expect(titles()).toEqual(['Needs you']);
+    // what already waited stays quiet when it moves
+    await needs('old');
+    expect(titles()).toEqual(['Needs you']);
+    expect(reads()).toEqual([]);
+    // read and empty: nothing waited, still no read
+    resetNotices();
+    localStorage.clear();
+    queryClient.setQueryData(['flow'], { count: 0, items: [], requests: [], itemIds: [] });
+    list = [ask('b1')];
+    await needs('b1');
+    expect(titles()).toEqual(['Needs you', 'Needs you']);
+    expect(reads()).toEqual([]);
+  });
+
+  it('reads no list while another tab\'s seed is fresh; seeds again once it is old', async () => {
+    const reads = () => vi.mocked(api.get).mock.calls.map(([p]) => String(p)).filter((p) => p.includes('limit='));
+    list = [ask('a1')];
+    localStorage.setItem('tico.notified.seed.p1', String(Date.now() - 60_000));
+    await needs('a1');
+    expect(titles()).toEqual(['Needs you']);
+    expect(reads()).toEqual([]);
+    resetNotices();
+    localStorage.setItem('tico.notified.seed.p1', String(Date.now() - 31 * 60_000));
+    list = [ask('a2')];
+    await needs('a2');
+    expect(reads()).toHaveLength(1);
+    // this tab's own seed is now the fresh one
+    expect(Number(localStorage.getItem('tico.notified.seed.p1'))).toBeGreaterThan(Date.now() - 60_000);
+  });
+
+  it('drops a batch that was queued before sign-out, so it never notifies after it', async () => {
+    list = [ask('a1'), ask('b1')];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const get = vi.mocked(api.get).getMockImplementation()!;
+    vi.mocked(api.get).mockImplementation(async (path) => {
+      await gate;
+      return get(path);
+    });
+    dispatch('needs', [{ changed: ['a1'] }]);
+    dispatch('needs', [{ changed: ['b1'] }]);
+    const before = noticesSettled();
+    connectionChanged('signed-out');
+    release();
+    await before;
+    expect(FakeNote.shown).toHaveLength(0);
+  });
+
   it('stays quiet while the page is in front, and that item never notifies later', async () => {
     hidden = false;
     list = [ask('a1')];
@@ -101,6 +156,22 @@ describe('asks', () => {
     FakeNote.shown[0]!.onclick!();
     await vi.waitFor(() => expect(go).toHaveBeenCalledWith('shell.goTo', { to: '/task/12' }, { via: 'click' }));
   });
+
+  it('continues persisting remembered ids after localStorage reaches the 200-item cap', async () => {
+    const existing = Array.from({ length: 200 }, (_, i) => `old-${i}`);
+    localStorage.setItem('tico.notified.p1', JSON.stringify(existing));
+    list = [ask('new-201')];
+    await needs('new-201');
+    expect(FakeNote.shown).toHaveLength(1);
+    const stored = JSON.parse(localStorage.getItem('tico.notified.p1') || '[]') as string[];
+    expect(stored).toHaveLength(200);
+    expect(stored).toContain('new-201');
+    expect(stored).not.toContain('old-0');
+
+    // Receiving the same 201st ask again must not duplicate-notify
+    await needs('new-201');
+    expect(FakeNote.shown).toHaveLength(1);
+  });
 });
 
 describe('rings', () => {
@@ -114,6 +185,50 @@ describe('rings', () => {
     expect(FakeNote.shown).toHaveLength(1);
     queryClient.setQueryData(['calls', 'ringing'], { calls: [] });
     expect(FakeNote.shown[0]!.close).toHaveBeenCalled();
+  });
+
+  it('never shows a call ring when sign-out lands while the desktop app is asked which company this is', async () => {
+    let answer!: (v: unknown[]) => void;
+    (window as { tico?: TicoDesktop }).tico = {
+      companies: { list: () => new Promise((r) => (answer = r)), switchTo: async () => undefined },
+    } as unknown as TicoDesktop;
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c1')] });
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+    connectionChanged('signed-out');
+    answer([{ id: 'co1', name: 'Fernhill', self: true }]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(FakeNote.shown).toHaveLength(0);
+  });
+
+  it('a ring lookup from before sign-out does not take over the newer ring notice, so it closes when the ring stops', async () => {
+    const answers: ((v: unknown[]) => void)[] = [];
+    (window as { tico?: TicoDesktop }).tico = {
+      companies: { list: () => new Promise((r) => answers.push(r)), switchTo: async () => undefined },
+    } as unknown as TicoDesktop;
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c1')] });
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    connectionChanged('signed-out');
+    // Still ringing after the reset: a new notice starts under the new generation.
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [{ ...call('c1') }] });
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]!([]);
+    await vi.waitFor(() => expect(FakeNote.shown).toHaveLength(1));
+    answers[0]!([]);
+    await new Promise((r) => setTimeout(r, 0));
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [] });
+    expect(FakeNote.shown[0]!.close).toHaveBeenCalled();
+  });
+
+  it('closes open call-ring notifications on signed-out and stopLive / resetPatchState', async () => {
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c1')] });
+    await vi.waitFor(() => expect(FakeNote.shown).toHaveLength(1));
+    connectionChanged('signed-out');
+    expect(FakeNote.shown[0]!.close).toHaveBeenCalledTimes(1);
+
+    queryClient.setQueryData(['calls', 'ringing'], { calls: [call('c2')] });
+    await vi.waitFor(() => expect(FakeNote.shown).toHaveLength(2));
+    resetPatchState();
+    expect(FakeNote.shown[1]!.close).toHaveBeenCalledTimes(1);
   });
 
   it('nothing without permission', async () => {
@@ -145,6 +260,21 @@ describe('in the desktop app', () => {
     expect(titles()).toEqual(['Fernhill · Needs you']);
     FakeNote.shown[0]!.onclick!();
     await vi.waitFor(() => expect(order).toEqual(['switch co1', 'go /task/12']));
+  });
+
+  it('shows nothing when sign-out lands while the desktop app is asked which company this is', async () => {
+    let answer!: (v: unknown[]) => void;
+    (window as { tico?: TicoDesktop }).tico = {
+      companies: { list: () => new Promise((r) => (answer = r)), switchTo: async () => undefined },
+    } as unknown as TicoDesktop;
+    list = [ask('a1')];
+    dispatch('needs', [{ changed: ['a1'] }]);
+    const before = noticesSettled();
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+    connectionChanged('signed-out');
+    answer([{ id: 'co1', name: 'Fernhill', self: true }]);
+    await before;
+    expect(FakeNote.shown).toHaveLength(0);
   });
 
   it('one company: the title alone', async () => {

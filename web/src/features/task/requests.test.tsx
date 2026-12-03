@@ -22,6 +22,7 @@ const ACCESS: FlowRequest = {
   id: 'access:r1',
   line: 'Growth Manager asks for Meta Ads · Read and write',
   since: '2026-11-20T09:00:00Z',
+  snoozable: true,
   from_id: 'bot:growth',
   access: { id: 'r1', state: 'open', subject: 'bot:growth', subject_name: 'Growth Manager', resource_type: 'tool', resource_name: 'Meta Ads', level: 'read_write', why: 'Pause 2 ad sets' },
 };
@@ -30,6 +31,7 @@ const KEY: FlowRequest = {
   id: 'key:k1',
   line: 'Tools Owner needs a new Stripe key',
   since: '2026-11-20T09:01:00Z',
+  snoozable: true,
   from_id: 'bot:tools',
   key: { id: 'k1', title: 'Tools Owner needs a new Stripe key', label: 'a new Stripe key', env: 'STRIPE_KEY', format: '', help_url: '', kind: 'api_key' },
 };
@@ -38,6 +40,7 @@ const DROP: FlowRequest = {
   id: 'key_drop:m1',
   line: 'Grant JIRA_LOGIN to Jira; CLOSE_KEY to Close CRM',
   since: '2026-11-20T09:02:00Z',
+  snoozable: true,
   from_id: 'bot:tools',
   key_drop: {
     message_id: 'm1',

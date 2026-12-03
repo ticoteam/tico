@@ -112,6 +112,19 @@ export function pickable<M extends PickModel, H extends PickHarness>(
 }
 
 /**
+ * The effort a model pick starts at: the agent's saved effort when it picks its saved model back, else the model's
+ * default from GET /api/v2/models (a Codex plan's own default there), else Default.
+ */
+export function startEffort(
+  m: { id: string; efforts?: readonly string[]; default_effort?: string } | undefined,
+  saved: { model?: string; effort?: string | null } = {},
+): string {
+  const takes = m?.efforts ?? [];
+  if (m && m.id === saved.model && saved.effort && takes.includes(saved.effort)) return saved.effort;
+  return m?.default_effort && takes.includes(m.default_effort) ? m.default_effort : '';
+}
+
+/**
  * The harness a model pick sends for an agent on `own` (its harness; older rows: its runtime): none when the model
  * runs there (the agent stays put), else the model's first harness still offered, else its first.
  */

@@ -182,7 +182,7 @@ SCHEMAS.update(
         "CallBotNotes": obj({"text": "s"}),
         "CallBotNoteWritten": obj({"ok": "b"}),
         "CallFollowUp": obj({"task_id": "s"}),
-        # The meeting window's notes and ringing (backend/call_notes.py).
+        # The meeting window's notes and ringing (backend/modules/channels/calls/call_notes.py).
         "CallNotes": obj(
             {
                 "pending": {"type": "boolean", "description": "The call still owes its notes"},

@@ -4,33 +4,46 @@
 from ..api_contract import ref
 from ._base import SCHEMAS, items, merge, obj
 
+_DIRECTORY_COUNTS = obj({"adds": "i", "updates": "i", "restores": "i", "leaves": "i", "protected": "i", "skipped": "i"})
+
 # What a pull would do (directory.plan, described): the people it adds, updates, restores and marks left.
 _DIRECTORY_PLAN = obj(
     {
         "plan": obj(
             {
-                "adds": "a",
-                "updates": "a",
-                "restores": "a",
-                "leaves": "a",
-                "protected": "a",
-                "skipped": "a",
+                "adds": items(obj({"email": "s", "name": "s", "title": "s", "manager": "s", "external_id": "s"})),
+                "updates": items(
+                    obj(
+                        {
+                            "id": "s",
+                            "email": "s",
+                            "changes": obj(
+                                {
+                                    "name": items("s"),
+                                    "title": items("s"),
+                                    "external_id": items("s"),
+                                    "manager": {"type": "string", "description": "The manager's email, as sent"},
+                                },
+                                required=[],
+                            )
+                            | {
+                                "description": "Each field that changes: [before, after]; `manager` the new one's email"
+                            },
+                        }
+                    )
+                ),
+                "restores": items(obj({"id": "s", "email": "s"})),
+                "leaves": items(obj({"id": "s", "email": "s", "name": "s", "reason": "s"})),
+                "protected": items(obj({"email": "s", "reason": "s"}))
+                | {"description": "The owner, never marked left"},
+                "skipped": items(obj({"email": "s", "reason": "s"})),
                 "hash": {
                     "type": "string",
                     "description": "This exact plan; send it as plan_hash to confirm a held sync",
                 },
             }
         ),
-        "counts": obj(
-            {
-                "adds": "i",
-                "updates": "i",
-                "restores": "i",
-                "leaves": "i",
-                "protected": "i",
-                "skipped": "i",
-            }
-        ),
+        "counts": _DIRECTORY_COUNTS,
         "needs_confirmation": obj(
             {
                 "first": {"type": "boolean", "description": "A first sync of this source and filter"},
@@ -91,6 +104,13 @@ SCHEMAS.update(
                     "additionalProperties": {"type": "string"},
                     "description": "Signed-in callers: bucket -> https base an s3://bucket/key opens at "
                     "(base + '/' + key, each segment URL-encoded; TICO_S3_VIEW_URLS)",
+                },
+                "task_stale_hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 168,
+                    "description": "Signed-in callers: hours without an update before an open task's status dot "
+                    "shows it stale (team rule, default 6)",
                 },
             },
             required=[
@@ -157,9 +177,24 @@ SCHEMAS.update(
                     "description": "Whether the owner confirmed a first sync of this source and filter",
                 },
                 "revision": {"type": "integer", "description": "Send it back as expected_revision to save"},
-                "last": {
-                    "type": "object",
-                    "description": "The last sync: at, ok, auto, held, counts, applied, or error; empty before one",
+                "last": obj(
+                    {
+                        "at": "s",
+                        "ok": {"type": "boolean", "description": "False: the sync failed (`error` says why)"},
+                        "auto": {"type": "boolean", "description": "Run by the schedule (or a SCIM push), not a press"},
+                        "held": {"type": "boolean", "description": "Waiting for the owner's confirmation"},
+                        "held_hash": "s",
+                        "counts": _DIRECTORY_COUNTS,
+                        "applied": obj({"adds": "i", "updates": "i", "restores": "i", "leaves": "i"}),
+                        "error": "s",
+                        "source": "s",
+                    },
+                    required=[],
+                )
+                | {
+                    "description": "The last sync, empty before one: held (at, ok, auto, held, held_hash, counts), "
+                    "applied (at, ok, auto, held, counts, applied), failed (at, source, ok false, error, auto) or a "
+                    "SCIM push (at, ok, auto, source, held)"
                 },
                 "credentials": obj({"google": ref("DirectoryCredentialHint"), "entra": ref("DirectoryCredentialHint")}),
                 "scim": obj(

@@ -3,7 +3,7 @@
 Docs: https://docs.slack.dev/authentication/tokens, https://docs.slack.dev/ai/slack-mcp-server/, https://docs.slack.dev/authentication/verifying-requests-from-slack; Tico: docs/slack.md (checked 2026-11-16)
 
 ## Credential
-- Tico already has its own Slack connection: Tools > Slack takes a bot token (`xoxb-`) and an app-level token (`xapp-`, scope `connections:write`) from an app made with the manifest Tools > Slack hands out; DM Tico or `@Tico`. Do not make a second API tool for chat. See docs/slack.md.
+- Tico already has its own Slack connection: Library > Tools > Slack (`/library/tools?tool=slack`) takes a bot token (`xoxb-`) and an app-level token (`xapp-`, scope `connections:write`) from an app made with the manifest that page hands out; DM Tico or `@Tico`. Do not make a second API tool for chat. See docs/slack.md.
 - Where (other uses): api.slack.com/apps > your app > Install App (Bot User OAuth Token); Basic Information > App-Level Tokens > Generate.
 - Kinds: bot `xoxb-` (not tied to a person), user `xoxp-` (acts as that member), app-level `xapp-` (Socket Mode; no expiry unless rotation is on), configuration tokens (manifest APIs).
 - Read-only: scopes picked on the app (for example `channels:history`, `channels:read`); reinstall after adding a scope.

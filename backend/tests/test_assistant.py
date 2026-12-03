@@ -356,7 +356,8 @@ def test_real_assistant_lease_keeps_actual_bot_private_boundaries_and_revocation
         json={'sql': 'SELECT id,body FROM tasks WHERE id=?', 'params': [private['id']]},
         headers=headers(token),
     )
-    assert sql.status_code == 403 and sql.json()['error']['code'] == 'confirm_required', sql.text
+    # Raw SQL is the person's own, signed in; the database boundary below still keeps the private task out.
+    assert sql.status_code == 403 and sql.json()['error']['code'] == 'person_only', sql.text
     assert 'Confidential' not in sql.text
     from backend.sql import connect, run
 
@@ -535,7 +536,7 @@ def test_the_assistants_tools_cite_the_message_for_it(api):
     assert "tico_task_close" in {t["name"] for t in hubtools.listing(kind="assistant")}
 
 
-def test_a_cited_message_must_be_the_persons_own_recent_words_in_their_assistant_chat(api):
+def test_a_cited_message_must_be_the_persons_own_words_in_their_assistant_chat(api):
     with api.app.state.store.transaction() as c:
         mine = H.task_create(c, "human:ben", "Plan the launch", "For ops.", "bot:ops")
     r, attempt = assistant_turn(api, "ben-test", "Close the launch task")
@@ -585,12 +586,11 @@ def test_a_cited_message_must_be_the_persons_own_recent_words_in_their_assistant
         == "confirm_required"
     )
     assert api.put("/api/v2/access/rules", json={"assistant_direct": True}, headers=headers()).status_code == 200
-    # Too old: they have to ask again.
+    # However long the turn waited in the queue, the message that started it still says what they asked.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE messages SET created_at=? WHERE id=?", (H.shift(H.now(), hours=-2), said))
-    refused = asked(api, path, body, token, "turn", expected=403)
-    assert refused["error"]["code"] == "on_behalf_of" and "minutes old" in refused["error"]["detail"]
-    assert get(api, f"tasks/{mine['id']}", "ben-test")["task"]["status"] != "closed"
+    asked(api, path, body, token, "turn")
+    assert get(api, f"tasks/{mine['id']}", "ben-test")["task"]["status"] == "closed"
 
 
 def test_the_person_asking_never_lends_more_than_their_own_rights(api):
@@ -801,3 +801,35 @@ def test_a_question_the_old_lookups_answered_starts_a_bot_turn(api, text):
     said = say(api, text)
     assert "reply" not in said and "fast" not in said
     assert post(api, "jobs/claim", {}, token=r["token"])["attempt"] is not None
+
+
+def test_the_assistant_routes_keep_the_settings_they_were_set_up_with(api):
+    """The Assistant's routes read the store's settings once, where their routes were added, as the old install's
+    closure did: settings swapped on the store later are not the ones they answer with."""
+    from dataclasses import replace
+
+    store = api.app.state.store
+    kept = store.settings
+    store.settings = replace(kept, assistant_name='Other')
+    try:
+        answer = api.get('/api/v2/assistant', headers=headers())
+    finally:
+        store.settings = kept
+    assert answer.status_code == 200, answer.text
+    assert answer.json()['name'] == kept.assistant_name
+
+
+def test_the_assistant_info_opens_the_same_room_without_reading_the_chat(api):
+    """The app's start reads GET /api/v2/assistant/info: the room it opens is the one the full chat shows, and an
+    Assistant that is off opens none."""
+    first = get(api, "assistant/info", "ben-test")  # Ben's first read of either opens his room
+    assert first["available"] and first["room_id"] and "messages" not in first
+    say(api, "Plan my week", "ben-test")
+    full = room(api, "ben-test")
+    assert {k: full[k] for k in first} == first
+    assert get(api, "assistant/info", "ben-test") == first  # read again, never a second room
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='planned' WHERE id=?", (first["bot"],))
+    off = get(api, "assistant/info", "cara-test")
+    assert (off["available"], off["state"], off["room_id"]) == (False, "planned", None)
+    assert get(api, "assistant/info", "ben-test")["room_id"] == first["room_id"]  # a room already open stays named

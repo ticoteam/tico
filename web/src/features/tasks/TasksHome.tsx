@@ -1,87 +1,87 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { useLocation } from '@tanstack/react-router';
+import { useState } from 'react';
 import { Empty } from '@/kit/Empty';
-import { Row } from '@/kit/Row';
+import { IconButton } from '@/kit/IconButton';
 import { useFollow } from '@/live/follow';
-import { List, ReadFault, Section } from '@/pagekinds';
+import { List, ReadFault, type PageTab } from '@/pagekinds';
+import { usePref } from '@/prefs';
+import { AskSheet, useAskSheet } from './AskSheet';
+import { forYouCount } from './needs';
 import { NeedsYouList } from './NeedsYouList';
-import { useNeedsYouSorting } from './NeedsYouPage';
-import { NEEDS_YOU_VIEWS } from './NeedsYouViews';
-import { Face } from './parts';
-import { flowQuery, pipelinesQuery } from './queries';
+import { NeedsYouSnoozedAsks, useNeedsYouSorting } from './NeedsYouPage';
+import { NewTask } from './NewTask';
+import { flowQuery, flowSnoozedAsksQuery, pipelinesQuery } from './queries';
+import { LAST_PREF } from './search';
 import './tasks.css';
 
-/** Tasks: what waits on you on top (Needs you, the list that is also beside a task opened from it), then the pipelines.
-    On a phone the same stack, Needs you first. Needs you's head links its other views: All, Snoozed, Done. The
-    pipelines show at once; Needs you's section fills as its read comes, and a read that fails says so there alone. */
+/** The pill Tasks has open, from its address (`?pill=snoozed`); For you without one. */
+type HomePill = 'for-you' | 'snoozed';
+
+/**
+ * Tasks: a row of pills over one list. For you (what waits on you, one row per item, the list that is also beside a
+ * task opened from it) is open first; Snoozed, the asks the person snoozed, shows while there are any; then one pill
+ * per pipeline, each opening its pipeline. Counts live only in the pills, each the rows of its own list. Done is a
+ * pipeline's own pill (and Search's), never here. The pipelines show at once; For you fills as its read comes, and a
+ * read that fails says so there alone. The head is one crumb line with ＋ as its only button: a new task goes to the
+ * pipeline last open.
+ */
 export function TasksHome() {
   useFollow({ allTasks: true });
   const pipes = useSuspenseQuery(pipelinesQuery).data;
+  const pill: HomePill = useLocation({ select: (l) => ((l.search as { pill?: unknown }).pill === 'snoozed' ? 'snoozed' : 'for-you') });
   const flow = useQuery(flowQuery);
-  const count = flow.data?.count;
-  // Needs you here is the Needs you page: it asks Tico to sort it, as the page does (never the list beside a task)
+  const snoozed = useQuery(flowSnoozedAsksQuery).data?.items.length ?? 0;
+  // For you here is the Needs you page: it asks Tico to sort it, as the page does (never the list beside a task)
   const sorting = useNeedsYouSorting(true);
-  return (
-    <List
-      title="Tasks"
-      path="/tasks"
-      className="tasks-page tasks-home"
-      // always the sections: Needs you's head links Snoozed and Done, which may hold tasks on no pipeline
-      state="ready"
-      sections={
-        <>
-          <Section name="Needs you" count={count || undefined} target="tasks:needs-you" actions={<Views sorting={sorting} />}>
-            {flow.data ? (
-              flow.data.count > 0 ? (
-                <NeedsYouList sorting={sorting} />
-              ) : (
-                <p className="flow-shelf-state">Nothing needs you</p>
-              )
-            ) : flow.isError ? (
-              <p className="flow-shelf-state">
-                <ReadFault what="Needs you" reads={[flow]} inline />
-              </p>
-            ) : (
-              <p className="flow-shelf-state" role="status">
-                Loading
-              </p>
-            )}
-          </Section>
-          {pipes.length > 0 ? (
-            <Section name="Pipelines" count={pipes.length} target="tasks:pipelines">
-              {pipes.map((p) => (
-                <Row key={p.id} className="pipe" title={p.name} href={`/tasks/${encodeURIComponent(p.id)}`} target={`pipeline:${p.id}`}>
-                  <span className="row-mark" />
-                  <span className="row-title">{p.name}</span>
-                  {p.manager || p.owner ? <Face actor={p.manager ?? p.owner} /> : <span className="av-gap" />}
-                </Row>
-              ))}
-            </Section>
-          ) : (
-            <Empty title="No pipelines yet" />
-          )}
-        </>
-      }
-    />
-  );
-}
-
-/** All · Snoozed · Done, quiet in Needs you's head, after "Tico is sorting…" while it sorts (always there, the same
-    height either way, so the rows never shift when it clears). */
-function Views({ sorting }: { sorting: boolean }) {
+  const rows = flow.data ? forYouCount(flow.data) : 0;
+  // an ask with no task opens its sheet over For you (`?ask=`), from its row or from a link
+  const asking = useAskSheet(pill === 'for-you');
+  const tabs: PageTab[] = [
+    { label: 'For you', to: '/tasks', count: rows || undefined, target: 'tasks:for-you' },
+    // while it is the open pill it stays, so the last Unsnooze does not take the page out from under the person
+    ...(snoozed > 0 || pill === 'snoozed' ? [{ label: 'Snoozed', to: '/tasks', search: { pill: 'snoozed' }, count: snoozed || undefined, target: 'tasks:snoozed' }] : []),
+    ...pipes.map((p) => ({ label: p.name, to: `/tasks/${encodeURIComponent(p.id)}`, target: `pipeline:${p.id}` })),
+  ];
+  const [last] = usePref<string | null>(LAST_PREF, null);
+  const into = pipes.find((p) => p.id === last) ?? pipes[0];
+  const [adding, setAdding] = useState(false);
   return (
     <>
-      <span className="flow-sorting" role="status">{sorting ? 'Tico is sorting…' : ''}</span>
-      <nav className="ny-views" aria-label="Needs you views">
-        {NEEDS_YOU_VIEWS.map((v, i) => (
-          <span key={v.view}>
-            {i > 0 && <span aria-hidden="true"> · </span>}
-            <Link to="/needs-you" search={{ view: v.view }}>
-              {v.name}
-            </Link>
-          </span>
-        ))}
-      </nav>
+      <List
+        title="Tasks"
+        path="/tasks"
+        crumb
+        actions={into && <IconButton icon="plus" label="New task" onClick={() => setAdding(true)} data-target="tasks:new" data-phone="" />}
+        className="tasks-page tasks-home"
+        tabs={tabs}
+        // always there on For you, the same height either way, so the rows never shift when it clears
+        tabsAfter={pill === 'for-you' ? <span className="flow-sorting" role="status">{sorting ? 'Tico is sorting…' : ''}</span> : undefined}
+        state="ready"
+        sections={
+          <>
+            {pill === 'snoozed' ? (
+            <NeedsYouSnoozedAsks bare />
+          ) : flow.data ? (
+            rows > 0 ? (
+              <NeedsYouList sorting={sorting} />
+            ) : (
+              <Empty title="Nothing waits on you" />
+            )
+          ) : flow.isError ? (
+            <p className="flow-shelf-state">
+              <ReadFault what="For you" reads={[flow]} inline />
+            </p>
+          ) : (
+            <p className="flow-shelf-state" role="status">
+              Loading
+            </p>
+            )}
+            {pill === 'for-you' && <AskSheet it={asking.it} onClose={asking.close} />}
+          </>
+        }
+      />
+      {adding && into && <NewTask open onOpenChange={setAdding} pipelines={pipes} pipeline={into.id} owner={null} />}
     </>
   );
 }

@@ -1,33 +1,33 @@
-import { useInfiniteQuery, useMutation, useQuery, useSuspenseQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useLocation } from '@tanstack/react-router';
-import { useEffect, useRef, useSyncExternalStore, type SyntheticEvent } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react';
 import { hearPlaces, heldRow, holdRow } from '@/lib';
-import { QuestionCard, RequestCard } from '@/features/task/exports';
+import { QuestionCard, questionLine } from '@/features/task/exports';
 import { Button, FillContext } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
-import { FlowMark } from '@/kit/FlowMark';
+import { IconButton } from '@/kit/IconButton';
 import { Popover, useCards } from '@/kit/Popover';
 import { TaskRow } from '@/kit/Row';
+import { Swipe, useSwipeGuard, type SwipeSide } from '@/kit/Swipe';
 import { useFollow } from '@/live/follow';
 import { List, ReadFault, Section } from '@/pagekinds';
+import { AskRow } from './AskSheet';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
-import { useNeedsYouDrawn } from './needs';
+import { forYouRows, useForYouDrawn, useNeedsYouDrawn, type ForYouRow } from './needs';
 import { Blocks, Face } from './parts';
-import { flowListParams, flowListQuery, flowOriginQuery, flowQuery, flowSnoozedAsksQuery, flowTask, unsnoozeFlowAsk, useContactNames, useNeedsYouSort, type Flow, type FlowItem, type FlowRequest } from './queries';
+import { snoozeSide, unsnoozeAskSide } from './swipe';
+import { flowListParams, flowListQuery, flowOriginQuery, flowQuery, flowSnoozedAsksQuery, flowTask, useContactNames, useNeedsYouSort, type Flow, type FlowEntry, type FlowItem, type FlowQuestion } from './queries';
 import './tasks.css';
 
 /** How many rows stay live while Tico sorts the list (backend/needs_order.py); the rest wait for the new order. */
 const LIVE = 5;
 
-/** A row of Mine: a request's card or a task's row. */
-type MineRow = { id: string; request: FlowRequest; task?: undefined } | { id: string; task: FlowItem; request?: undefined };
-
-/** Mine as one list in Tico's order, the rows down to the one the person is on kept in place: the last one they
-    clicked or focused, until they pick another, click or focus anything outside the rows (a row's own popover is
-    inside it, as React passes its events up), or it leaves the list; the task open from it, beside it (the shell).
-    The order is useNeedsYouDrawn's, the same the list beside a task draws and an answer goes on down. `on(id)` goes on
-    each row. */
-function useTicoOrder(flow: Flow) {
+/** Mine's order, the rows down to the one the person is on kept in place: the last one they clicked or focused, until
+    they pick another, click or focus anything outside the rows (a row's own popover is inside it, as React passes its
+    events up), or it leaves the list; the task open from it, beside it (the shell). The order is useNeedsYouDrawn's,
+    the same the list beside a task draws and an answer goes on down; each place in it (a request, a task) draws as
+    For you's rows (forYouRows: one per item that waits), `pipeline`'s alone when named. `on(id)` goes on each row. */
+function useTicoOrder(flow: Flow, pipeline?: string) {
   const held = useSyncExternalStore(hearPlaces, heldRow);
   const inside = useRef<Event | null>(null);
   useEffect(() => {
@@ -43,15 +43,14 @@ function useTicoOrder(flow: Flow) {
     inside.current = e.nativeEvent;
     holdRow(id);
   };
-  const order = useNeedsYouDrawn(flow);
-  const byId = new Map<string, MineRow>([
-    ...(flow.requests ?? []).map((it) => [it.id, { id: it.id, request: it }] as const),
-    ...flow.items.map((it) => [it.id, { id: it.id, task: it }] as const),
-  ]);
-  return { rows: order.flatMap((id) => byId.get(id) ?? []), on, held };
+  // Needs you's task order, held the same way, for the list beside a task and the task an answer goes on to
+  useNeedsYouDrawn(flow);
+  return { rows: forYouRows(flow, useForYouDrawn(flow), pipeline), on, held };
 }
 
-function OriginDetails({ it }: { it: FlowItem }) {
+/** Why a row is here: what it asks (`reason`: a For you row's own item, else the task's line), then where the task
+    came from. */
+function OriginDetails({ it, reason }: { it: FlowItem; reason: string | undefined }) {
   const origin = useQuery(flowOriginQuery(it.id));
   const cause = origin.data?.cause;
   const madeBy = origin.data?.made_by?.name;
@@ -61,7 +60,7 @@ function OriginDetails({ it }: { it: FlowItem }) {
     : null;
   return (
     <>
-      {it.reason && <p>{it.reason}</p>}
+      {reason && <p>{reason}</p>}
       {typeof detail === 'string' && detail && <p>{detail}</p>}
       {typeof madeBy === 'string' && madeBy && <p>Filed by {madeBy}</p>}
       {origin.isPending && <p role="status">Loading</p>}
@@ -70,35 +69,43 @@ function OriginDetails({ it }: { it: FlowItem }) {
   );
 }
 
-/** Whether a task's row is answered in place, by a card under it: an open ❓ on it. An approval is not: what it
-    approves (a page, a file, an email, a payment) is shown on the task, where Approve opens the next one. */
-const answersHere = (it: FlowItem): boolean => !!it.questions?.length;
+/** Whether a row is answered in place, by a card under it: a ❓'s. A request is answered in its sheet (AskSheet), and
+    an approval on its task: what it approves (a page, a file, an email, a payment) is shown there, where Approve opens
+    the next one. */
+const answersHere = (row: ForYouRow): boolean => !!row.entry?.question;
 
-/** The card under a task's row (answersHere): its first ❓, whole, with the answers the agent offers and a reply box.
-    Answered, it leaves the row, and the next ❓ there shows; the last takes the row out of Needs you. */
-function RowCard({ it }: { it: FlowItem }) {
-  const q = it.questions?.[0];
-  return q ? <QuestionCard key={q.id} id={q.id} task={it.id} line={q.line} detail={q.detail} choices={q.choices} who={q.by} /> : null;
+/** The card under a ❓'s row: the row's title is its question, so the card (slim) holds the rest: its numbered
+    lines, the answers the agent offers and a reply box. Answered, its row leaves For you; the
+    task's other items keep theirs. */
+function RowCard({ it, q }: { it: FlowItem; q: FlowQuestion }) {
+  return <QuestionCard key={q.id} id={q.id} task={it.id} line={q.line} detail={q.detail} choices={q.choices} who={q.by} slim />;
 }
 
-function FlowRow({ it, mine, contact }: { it: FlowItem; mine: boolean; contact?: string }) {
-  const title = it.about || it.title;
-  // a ❓'s card under the row asks it: the row does not say it again
-  const reason = it.questions?.some((q) => q.line === it.reason) ? undefined : it.reason;
+/** A task's row, with no mark: a list that is all yours needs none. In For you (`entry`), one item that waits
+    there, all of it its own: named by its line (a ❓'s without its mark), else the task's title, and beside it what
+    that item is about when the server says (a page's title, a payment); never another item's. Elsewhere (All), the
+    task. */
+function FlowRow({ it, entry, contact, snooze }: { it: FlowItem; entry?: FlowEntry; contact?: string; snooze?: SwipeSide }) {
+  const title = entry ? questionLine(entry.line) || it.title : it.about || it.title;
+  // a ❓'s card under a task's row asks it: the row does not say it again
+  const reason = entry ? entry.about : it.questions?.some((q) => q.line === it.reason) ? undefined : it.reason;
+  const row = (
+    <TaskRow
+      title={title}
+      href={`/task/${it.number ?? encodeURIComponent(it.id)}`}
+      target={`task:${it.number ?? it.id}`}
+      late={it.late}
+      pills={<>{reason && reason !== title && <span className="flow-reason" title={reason}>{reason}</span>}{contact && <span className="pill flow-contact" title={contact}>{contact}</span>}<Blocks t={it} /></>}
+      avatar={<Face actor={it.owner_id} />}
+      at={it.since}
+    />
+  );
   return (
-    <div className="flow-row">
-      <TaskRow
-        title={title}
-        href={`/task/${it.number ?? encodeURIComponent(it.id)}`}
-        target={`task:${it.number ?? it.id}`}
-        mark={mine && <FlowMark />}
-        late={it.late}
-        pills={<>{reason && reason !== title && <span className="flow-reason" title={reason}>{reason}</span>}{contact && <span className="pill flow-contact" title={contact}>{contact}</span>}<Blocks t={it} /></>}
-        avatar={<Face actor={it.owner_id} />}
-        at={it.since}
-      />
-      <Popover trigger={<Button variant="quiet" aria-label={`Why here for ${title}`}>Why here</Button>} className="flow-why" label="Why here" align="end">
-        <OriginDetails it={it} />
+    // a ❓'s row is its question's one place (its card under it does not say it again): it says it whole
+    <div className={entry?.question ? 'flow-row is-q' : 'flow-row'}>
+      {snooze ? <Swipe left={snooze}>{row}</Swipe> : row}
+      <Popover trigger={<IconButton icon="info" label={`Why here for ${title}`} size="sm" quiet className="flow-why-btn" />} className="flow-why" label="Why here" align="end">
+        <OriginDetails it={it} reason={entry ? entry.line : it.reason} />
       </Popover>
     </div>
   );
@@ -117,7 +124,7 @@ function TaskRows({ items, pages }: { items: readonly FlowItem[]; pages: readonl
         height={cards ? PHONE_ROW_H : ROW_H}
         measure={cards}
         more={undefined}
-        draw={(it) => <FlowRow key={it.id} it={it} mine={false} contact={it.entity_id ? names.get(it.entity_id) : undefined} />}
+        draw={(it) => <FlowRow key={it.id} it={it} contact={it.entity_id ? names.get(it.entity_id) : undefined} />}
         moreRow={(n, open) => <RowMore key="more" n={n} onClick={open} />}
       />
     </Section>
@@ -155,17 +162,23 @@ function FlowShelf({ owner, shelf }: { owner?: string; shelf: 'snoozed' | 'done'
 }
 
 function SnoozedAsk({ id, title, href, until }: { id: string; title: string; href?: string; until: string }) {
-  const wake = useMutation({ mutationFn: () => unsnoozeFlowAsk(id) });
+  // a swipe right and its own Unsnooze are the one change, one at a time (one guard), each with the Undo bar once the
+  // server has taken it
+  const unsnooze = unsnoozeAskSide(id, until);
+  const guard = useSwipeGuard();
   return (
     <div className="flow-row">
-      <TaskRow title={title} href={href} at={until} />
-      <Button variant="quiet" disabled={wake.isPending} onClick={() => wake.mutate()}>Unsnooze</Button>
-      {wake.isError && <p role="alert">Couldn’t unsnooze the ask.</p>}
+      <Swipe right={unsnooze} buttons={false} guard={guard}>
+        <TaskRow title={title} href={href} at={until} />
+      </Swipe>
+      <Button variant="quiet" disabled={guard.busy} onClick={() => guard.go(unsnooze.run)}>Unsnooze</Button>
     </div>
   );
 }
 
-function SnoozedAsks() {
+/** The asks the person snoozed, each with Unsnooze. `bare`: the rows alone, as Tasks' Snoozed pill draws them, its
+    count in the pill. */
+function SnoozedAsks({ bare = false }: { bare?: boolean }) {
   const read = useQuery(flowSnoozedAsksQuery);
   if (read.isPending) return <p className="flow-shelf-state" role="status">Loading asks</p>;
   if (read.isError)
@@ -174,47 +187,56 @@ function SnoozedAsks() {
         <ReadFault what="Asks" reads={[read]} inline />
       </p>
     );
-  if (!read.data.items.length) return null;
+  if (!read.data.items.length) return bare ? <p className="flow-shelf-state">Nothing snoozed</p> : null;
+  const rows = read.data.items.map((it) => (
+    <SnoozedAsk key={it.id} id={it.id} title={it.about || it.line || it.task?.title || 'Ask'}
+      href={it.href ?? (it.task ? `/task/${it.task.number ?? encodeURIComponent(it.task.id)}` : undefined)}
+      until={it.snoozed_until} />
+  ));
+  if (bare) return rows;
   return (
     <Section name="Asks" count={read.data.items.length}>
-      {read.data.items.map((it) => (
-        <SnoozedAsk key={it.id} id={it.id} title={it.about || it.line || it.task?.title || 'Ask'}
-          href={it.href ?? (it.task ? `/task/${it.task.number ?? encodeURIComponent(it.task.id)}` : undefined)}
-          until={it.snoozed_until} />
-      ))}
+      {rows}
     </Section>
   );
 }
 
-/** What waits on you, as one list in Tico's order: requests' cards and tasks' rows, each task with its relationship's
-    name, and under a task's row the card for its ❓ when it has one (answersHere). The first card has the filled
-    button. While Tico sorts it, rows past the top LIVE wait, dimmed. */
-function Mine({ sorting, bare = false }: { sorting: boolean; bare?: boolean }) {
+/** What waits on you, as one list in Tico's order: a row for each request, which opens its sheet (AskSheet), and one
+    for each item that waits on a task (forYouRows), each with its relationship's name, and under a ❓'s row its card.
+    The first card has the filled button. While Tico sorts it, rows past the top LIVE wait, dimmed. `pipeline`: that
+    pipeline's rows alone (its For you pill), with `none` drawn when it has none. */
+function Mine({ sorting, bare = false, pipeline, none }: { sorting: boolean; bare?: boolean; pipeline?: string; none?: ReactNode }) {
   const flow = useSuspenseQuery(flowQuery).data;
-  const { rows, on, held } = useTicoOrder(flow);
+  const { rows, on, held } = useTicoOrder(flow, pipeline);
   const names = useContactNames([flow.items]);
   const cards = useCards();
-  const at = new Map(rows.map((row, i) => [row.id, i] as const));
-  const firstCard = rows.find((row) => row.request || answersHere(row.task))?.id;
-  const shownTo = held ? (at.get(held) ?? -1) + 1 : 0; // the rows down to the one the person is on stay drawn
-  const draw = (row: MineRow) => (
-    <div key={row.id} className={sorting && rows.length > LIVE && (at.get(row.id) ?? 0) >= LIVE ? 'flow-item flow-wait' : 'flow-item'}
+  // a place in Tico's order (a request, a task) is what waits while it sorts, and what the person is on
+  const places = [...new Set(rows.map((row) => row.id))];
+  const at = new Map(places.map((id, i) => [id, i] as const));
+  const firstCard = rows.find(answersHere)?.key;
+  // For you swipes left to snooze; a pipeline's For you pill does not swipe (P10)
+  const swipes = pipeline === undefined;
+  const heldAt = held ? rows.findLastIndex((row) => row.id === held) : -1;
+  const shownTo = heldAt + 1; // the rows down to the one the person is on stay drawn
+  const draw = (row: ForYouRow) => (
+    <div key={row.key} className={sorting && places.length > LIVE && (at.get(row.id) ?? 0) >= LIVE ? 'flow-item flow-wait' : 'flow-item'}
       onPointerDownCapture={on(row.id)} onFocusCapture={on(row.id)}>
-      <FillContext value={row.id === firstCard}>
+      <FillContext value={row.key === firstCard}>
         {row.request
-          ? <div className="flow-request"><RequestCard it={row.request} /></div>
+          ? <AskRow it={row.request} snooze={swipes ? snoozeSide(row) : undefined} />
           : <>
-            <FlowRow it={row.task} mine contact={row.task.entity_id ? names.get(row.task.entity_id) : undefined} />
-            {answersHere(row.task) && <div className="flow-card"><RowCard it={row.task} /></div>}
+            <FlowRow it={row.task} entry={row.entry} contact={row.task.entity_id ? names.get(row.task.entity_id) : undefined} snooze={swipes ? snoozeSide(row) : undefined} />
+            {row.entry.question && <div className="flow-card"><RowCard it={row.task} q={row.entry.question} /></div>}
           </>}
       </FillContext>
     </div>
   );
-  // `bare`: inside a section of its own (Tasks' Needs you), with its head
+  // `bare`: inside a list of its own (Tasks' For you pill), its count in the pill
   const list = (
-    <Capped list={rows} cap={Math.max(LIST_CAP, shownTo)} show={Math.max(LIST_SHOW, shownTo)} height={cards ? PHONE_ROW_H : ROW_H} measure more={undefined} draw={draw}
+    <Capped list={rows} keyOf={(row) => row.key} cap={Math.max(LIST_CAP, shownTo)} show={Math.max(LIST_SHOW, shownTo)} height={cards ? PHONE_ROW_H : ROW_H} measure more={undefined} draw={draw}
       moreRow={(n, open) => <RowMore key="more" n={n} onClick={open} />} />
   );
+  if (!rows.length && none) return none;
   return (
     <>
       {rows.length > 0 && (bare ? list : (

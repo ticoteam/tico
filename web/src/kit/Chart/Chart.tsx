@@ -55,14 +55,20 @@ export function BarChart({ points, width: W, height: H = 136, max, ticks, fmt, x
   const T = 16;
   const B = 22;
   const n = points.length;
-  const step = (W - L) / n;
+  if (n === 0) return null;
+  const safeMax = Number.isFinite(max) && max > 0 ? max : 1;
+  const step = Math.max(0, (W - L) / n);
   const bw = Math.max(3, Math.min(34, step * 0.66));
-  const y = (v: number) => T + (1 - v / max) * (H - T - B);
+  const baseY = H - B;
+  const y = (v: number) => T + (1 - v / safeMax) * (H - T - B);
   const cx = (i: number) => L + i * step + step / 2;
   const endLabel = (i: number) => !each && i === n - 1;
   // An unnamed run ends in one label: lift it clear of the bars it overhangs.
-  const labelY = (v: number) =>
-    each ? y(v) : y(Math.max(...points.slice(-Math.ceil((fmt(v).length * 7.5) / step) - 1).map(total)));
+  const labelY = (v: number) => {
+    if (each) return y(Math.max(0, v));
+    const span = step > 0 ? Math.ceil((fmt(v).length * 7.5) / step) + 1 : n;
+    return y(Math.max(0, ...points.slice(-span).map(total)));
+  };
   return (
     <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={label}>
       {ticks.map((t) => (
@@ -73,18 +79,20 @@ export function BarChart({ points, width: W, height: H = 136, max, ticks, fmt, x
           </text>
         </g>
       ))}
-      <line className="base" x1={L} x2={W} y1={H - B + 0.5} y2={H - B + 0.5} />
+      <line className="base" x1={L} x2={W} y1={baseY + 0.5} y2={baseY + 0.5} />
       {points.map((p, i) => {
         const v = total(p);
+        const top = Math.min(y(Math.max(0, v)), baseY);
+        const barH = Math.max(0, baseY - top);
         return (
           <g key={i}>
             {typeof p === 'number' ? (
               <rect
                 className={i === n - 1 ? 'cbar is-now' : 'cbar'}
                 x={f1(cx(i) - bw / 2)}
-                y={f1(y(v))}
+                y={f1(top)}
                 width={f1(bw)}
-                height={f1(H - B - y(v))}
+                height={f1(barH)}
                 rx={f1(Math.min(3, bw / 3))}
               />
             ) : (
@@ -123,9 +131,10 @@ export function BarChart({ points, width: W, height: H = 136, max, ticks, fmt, x
 function Stack({ parts, x, w, y }: { parts: readonly number[]; x: number; w: number; y: (v: number) => number }) {
   let under = 0;
   return parts.map((part, k) => {
-    const top = y(under + part);
+    const pos = Math.max(0, part);
+    const top = y(under + pos);
     const h = y(under) - top - (k < parts.length - 1 ? 1 : 0);
-    under += part;
+    under += pos;
     return <rect key={k} className={`c${Math.min(k + 1, 3)}`} x={f1(x)} y={f1(top)} width={f1(w)} height={f1(Math.max(0, h))} rx="1.5" />;
   });
 }

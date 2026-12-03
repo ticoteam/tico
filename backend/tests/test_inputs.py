@@ -858,3 +858,30 @@ def test_a_late_reply_keeps_what_a_private_task_its_turn_read_out_of_a_room_that
         ).fetchall()
     assert len(rows) == 1
     assert "4.2M" not in rows[0]["body"] and "Send the figures" not in rows[0]["body"]
+
+
+def test_a_follow_up_another_run_claimed_after_the_poll_read_it_is_left_to_that_run(api, monkeypatch):
+    # FV-9 (formal/ExecutionSteerAndClaim.tla, NoLiveJobClobber): the poll reads queued follow-ups, then writes each
+    # one's job into its own run. A job some other run claimed in between belongs to that run and is never rewritten.
+    from backend import threads
+
+    r, _, active = setup_attempt(api)
+    post(api, f"attempts/{active['id']}/started", {"thread_id": "thread"}, r["token"])
+    follow_up = post(api, "chat/ops", {"text": "And the March numbers"})
+    addressed, reads = threads.still_addressed, []
+
+    def claimed_meanwhile(c, message, who):
+        reads.append(message["id"])
+        if len(reads) == 2:  # the first read is the poll's idle check, which writes nothing; the second is its write
+            c.execute("UPDATE jobs SET state='running',attempt_id='other-run' WHERE message_id=?", (follow_up["id"],))
+        return addressed(c, message, who)
+
+    monkeypatch.setattr(threads, "still_addressed", claimed_meanwhile)
+    assert post(api, f"attempts/{active['id']}/inputs", {}, r["token"])["messages"] == []
+    assert reads == [follow_up["id"], follow_up["id"]]
+    with api.app.state.store.read() as c:
+        job = c.execute("SELECT state,attempt_id FROM jobs WHERE message_id=?", (follow_up["id"],)).fetchone()
+        assert tuple(job) == ("running", "other-run")
+        assert not c.execute(
+            "SELECT 1 FROM attempt_inputs WHERE attempt_id=? AND message_id=?", (active["id"], follow_up["id"])
+        ).fetchone()

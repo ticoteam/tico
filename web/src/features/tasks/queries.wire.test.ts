@@ -11,6 +11,8 @@ import {
   pipelineTasksQuery,
   removeRequester,
   requestersQuery,
+  shelfCountQuery,
+  stagePriorityQuery,
   tagsQuery,
   taskHitsQuery,
   unsnoozeFlowAsk,
@@ -46,13 +48,27 @@ describe('task reads by operation', () => {
   it('reads a pipeline list with its params as the query, in their order', async () => {
     answer = () => page;
     await queryClient.fetchQuery(pipelineTasksQuery('p 1', { owner: 'human:ana', q: 'a b' }));
-    expect(urls()).toEqual(['GET /api/v2/tasks?pipeline=p+1&status=open&limit=500&counts=stage&brief=true&owner=human%3Aana&search=a+b']);
+    expect(urls()).toEqual(['GET /api/v2/tasks?pipeline=p+1&status=open&per_stage_limit=50&counts=stage&brief=true&owner=human%3Aana&search=a+b']);
   });
 
-  it('searches by words and by the number a board shows', async () => {
+  it('reads a shelf pill as one row and a stage by priority alone, never with the board’s per-stage page', async () => {
+    answer = () => page;
+    await queryClient.fetchQuery(shelfCountQuery('p1', 'done', {}));
+    await queryClient.fetchQuery(stagePriorityQuery('p1', 's1', {}));
+    const [count, stage] = sent.map((s) => new URL(s.url, 'http://x').searchParams);
+    expect(count?.get('limit')).toBe('1');
+    expect(count?.get('status')).toBe('done');
+    expect(count?.has('per_stage_limit')).toBe(false);
+    expect(stage?.get('sort')).toBe('priority');
+    expect(stage?.get('stage')).toBe('s1');
+    expect(stage?.has('per_stage_limit')).toBe(false);
+    expect(stage?.has('counts')).toBe(false);
+  });
+
+  it('searches by words in the server’s search ranking, and by the number a board shows', async () => {
     answer = () => page;
     await queryClient.fetchQuery(taskHitsQuery('E-12', 5));
-    expect(urls()).toEqual(['GET /api/v2/tasks?search=E-12&limit=5&brief=true', 'GET /api/v2/tasks?search=12&limit=5&brief=true']);
+    expect(urls()).toEqual(['GET /api/v2/tasks?search=E-12&limit=5&brief=true&rank=search', 'GET /api/v2/tasks?number=12&limit=1&brief=true']);
   });
 
   it('reads requesters without an offset on the first page and with it after', async () => {
@@ -77,9 +93,9 @@ describe('task reads by operation', () => {
     expect(sent.every((s) => s.key === null)).toBe(true);
   });
 
-  it('reads the Flow count, and refuses an answer that is not the counts', async () => {
+  it('reads the count of every item (not flow_count, one per task), and refuses an answer that is not the counts', async () => {
     answer = () => ({ actor: 'human:ana', count: 3, flow_count: 2, snooze_refresh_in_ms: null });
-    await expect(queryClient.fetchQuery(flowCountQuery)).resolves.toEqual({ count: 2, wakeAt: null });
+    await expect(queryClient.fetchQuery(flowCountQuery)).resolves.toEqual({ count: 3, wakeAt: null });
     expect(urls()).toEqual(['GET /api/v2/needs-you?count=true']);
     queryClient.clear();
     answer = () => ({ actor: 'human:ana', items: [] });
@@ -92,7 +108,7 @@ describe('a task list key', () => {
   // pages, the stream's patches and Flow's refetch on an availability change still find them.
   it('keeps the string values the lists were cached under', () => {
     expect(pipelineTasksQuery('ops', { late: true }).queryKey).toEqual([
-      'tasks', 'list', { pipeline: 'ops', status: 'open', limit: 500, counts: 'stage', brief: 'true', late: 'true' },
+      'tasks', 'list', { pipeline: 'ops', status: 'open', per_stage_limit: 50, counts: 'stage', brief: 'true', late: 'true' },
     ]);
     expect(taskHitsQuery('E-12', 5).queryKey).toEqual(['tasks', 'list', { search: 'E-12', limit: 5, brief: 'true', hits: 'true' }]);
     expect(flowListQuery(flowListParams(undefined, 'open')).queryKey).toEqual([
@@ -106,8 +122,8 @@ describe('a task list key', () => {
   it('sends the typed params on the wire while the cache keeps the written ones', async () => {
     answer = () => page;
     await queryClient.fetchQuery(pipelineTasksQuery('ops', {}));
-    expect(urls()).toEqual(['GET /api/v2/tasks?pipeline=ops&status=open&limit=500&counts=stage&brief=true']);
-    expect(queryClient.getQueryData(['tasks', 'list', { pipeline: 'ops', status: 'open', limit: 500, counts: 'stage', brief: 'true' }])).toEqual(page);
+    expect(urls()).toEqual(['GET /api/v2/tasks?pipeline=ops&status=open&per_stage_limit=50&counts=stage&brief=true']);
+    expect(queryClient.getQueryData(['tasks', 'list', { pipeline: 'ops', status: 'open', per_stage_limit: 50, counts: 'stage', brief: 'true' }])).toEqual(page);
   });
 });
 

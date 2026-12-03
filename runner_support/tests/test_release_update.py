@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import threading
 import time
 from types import SimpleNamespace
 
@@ -59,7 +58,7 @@ def test_a_drain_that_never_finishes_defers_before_doing_any_checkout_work(tmp_p
     monkeypatch.setattr(ru, "_sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
     monkeypatch.setattr(ru, "in_flight", lambda directory: True)
     monkeypatch.setattr(ru, "apply", lambda *a, **kw: pytest.fail("drain timeout must not start Git work"))
-    args = SimpleNamespace(state_dir=str(tmp_path), version="0.3.45")
+    args = SimpleNamespace(state_dir=str(tmp_path), version="0.3.45", pid=1234)
     for attempt in range(1, ru.MAX_DEFERRALS + 1):
         assert ru.run_update(args) == 1
         status = ru.read_status(tmp_path)
@@ -1088,6 +1087,84 @@ def test_rollback_when_the_new_release_does_not_come_back(repos):
     assert ru.read_status(state)["state"] == "rolled_back"
 
 
+def test_launchd_restarts_the_replacement_when_the_new_release_is_rejected(repos, monkeypatch):
+    public, checkout, state = repos
+    before = head(checkout)
+    target = sh(public, "git", "rev-parse", "v0.2.0")
+    label = "team.tico.tico.acme.bot"
+    env = {"TICO_RUNNER_KIND": "mac", "XPC_SERVICE_NAME": label}
+    restarts, signals = [], []
+
+    def launchctl(cmd, **kw):
+        assert cmd == ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"]
+        restarts.append(head(checkout))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def kill(pid, sig):
+        signals.append((pid, sig))
+        if len(signals) == 1:
+            assert sig == ru.signal.SIGTERM
+            restarts.append(head(checkout))
+            return
+        raise ProcessLookupError
+
+    monkeypatch.setattr(ru.os, "kill", kill)
+    calls = Calls()
+    calls.restart = lambda: ru.restart_runner(4242, env=env, run=launchctl)
+    calls.healthy = lambda commit, since: bool(restarts) and restarts[-1] == commit == before
+    result, _ = run_apply(checkout, state, calls=calls)
+    assert result["state"] == "rolled_back"
+    assert restarts == [target, before] and not signals
+
+
+def test_a_failed_rollback_checkout_skips_the_dependency_restore_and_restart(repos):
+    public, checkout, state = repos
+    before = head(checkout)
+    target = sh(public, "git", "rev-parse", "v0.2.0")
+
+    def run(cmd, **kw):
+        if cmd[3:] == ["checkout", "--quiet", "main"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "checkout refused")
+        return subprocess.run(cmd, **kw)
+
+    result, calls = run_apply(checkout, state, run=run, calls=Calls(healthy=(False,)))
+    assert result["state"] == "failed" and "Could not restore the previous checkout" in result["error"]
+    assert head(checkout) == target
+    assert calls.installs == [(before, target)] and calls.restarts == 1 and calls.checks == [target]
+
+
+@pytest.mark.parametrize(
+    ("error_type", "restore_fails"),
+    [(subprocess.TimeoutExpired, False), (OSError, False), (subprocess.TimeoutExpired, True)],
+)
+def test_install_process_errors_roll_back_the_checkout_and_dependencies(repos, error_type, restore_fails):
+    public, checkout, state = repos
+    before = head(checkout)
+    target = sh(public, "git", "rev-parse", "v0.2.0")
+    installed = []
+    calls = Calls()
+
+    def run(cmd, **kw):
+        if cmd[0] == "git":
+            return subprocess.run(cmd, **kw)
+        assert cmd[:4] == [sys.executable, "-m", "pip", "install"]
+        installed.append(head(checkout))
+        if len(installed) == 1 or restore_fails:
+            if error_type is subprocess.TimeoutExpired:
+                raise error_type(cmd, kw["timeout"])
+            raise error_type("pip could not start")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    calls.install = lambda root, old, new: ru.pip_install(root, old, new, run=run)
+    result, _ = run_apply(checkout, state, calls=calls)
+    assert result["state"] == ("failed" if restore_fails else "rolled_back")
+    assert error_type.__name__ in result["error"]
+    if restore_fails:
+        assert "Could not restore the previous dependencies" in result["error"]
+    assert installed == [target, before] and not calls.prepared
+    assert head(checkout) == before and calls.restarts == 1 and calls.checks == [before]
+
+
 def test_a_release_whose_rust_runner_cannot_be_had_goes_back_before_any_restart(repos):
     public, checkout, state = repos
     before = head(checkout)
@@ -1288,7 +1365,7 @@ def test_an_unresolved_update_lock_exits_with_retryable_status(tmp_path, monkeyp
     assert "cannot read Git metadata" in status["error"] and status["cause_count"] == 1
 
 
-def test_an_update_of_a_shared_checkout_waits_for_another_under_way(repos):
+def test_an_update_of_a_shared_checkout_waits_for_another_under_way(repos, monkeypatch):
     public, checkout, state = repos
     before = head(checkout)
     held = hold(checkout)  # another environment's update holds the checkout
@@ -1296,12 +1373,16 @@ def test_an_update_of_a_shared_checkout_waits_for_another_under_way(repos):
     assert result["state"] == "idle" and ru.read_status(state)["state"] == "idle"
     assert head(checkout) == before and calls.restarts == 0 and calls.installs == []
 
-    def release():
-        time.sleep(1.5)
+    # The other update finishes while this one waits for the lock: at its first pause, having said it is updating.
+    waits = []
+
+    def other_update_finishes(seconds):
+        waits.append(ru.read_status(state)["state"])
         held.close()
 
-    threading.Thread(target=release).start()
+    monkeypatch.setattr(ru, "_sleep", other_update_finishes)
     result, calls = run_apply(checkout, state, lock_wait=30)
+    assert waits and waits[0] == "updating"
     assert result["state"] == "healthy" and ru.checkout_release(checkout) == "0.2.0" and calls.restarts == 1
 
 
@@ -1888,3 +1969,31 @@ def test_old_lock_command_quotes_shell_paths(tmp_path):
     note = git_locks.report(root, "error: could not lock config file .git/config: File exists", metadata)
     assert shlex.split(note.split("run: ", 1)[1]) == ["rm", "--", str(lock)]
     assert lock.read_text() == "old"
+
+
+def test_first_boot_catch_up_succeeds_without_runner_sqlite(repos, monkeypatch, capsys):
+    """Cloud machine first-boot calls `release_update --version ... --state-dir <empty>` (pid=0) before any runner
+    exists, so there is no runner.sqlite in state_dir; run_update must dispatch directly to catch_up without calling
+    in_flight()."""
+    _, checkout, state = repos
+    assert not (state / "runner.sqlite").exists()
+    original_apply = ru.apply
+    monkeypatch.setattr(
+        ru,
+        "apply",
+        lambda *a, **kw: original_apply(*a, install=lambda *_, **__: "", prepare=lambda *_, **__: "", **kw),
+    )
+
+    exit_code = ru.main(["--root", str(checkout), "--version", "0.2.0", "--state-dir", str(state)])
+    assert exit_code == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    result = json.loads(lines[-1])
+    assert result["state"] == "healthy"
+    assert result["target"] == "0.2.0"
+    assert sh(checkout, "git", "rev-parse", "HEAD") == sh(checkout, "git", "rev-parse", "v0.2.0")
+
+    # Running again when already at the release (explicit --pid 0) also succeeds without runner.sqlite.
+    exit_code = ru.main(["--root", str(checkout), "--version", "0.2.0", "--state-dir", str(state), "--pid", "0"])
+    assert exit_code == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert json.loads(lines[-1])["state"] == "healthy"

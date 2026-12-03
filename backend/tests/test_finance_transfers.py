@@ -1,5 +1,5 @@
 """Internal transfers (spec §5, §9): a payment_create with method "internal" moves money between two of the company's own
-bank accounts through Mercury's transfer endpoint (backend/finance/transfers.py). Covers the payment gates (over $1,000
+bank accounts through Mercury's transfer endpoint (backend/modules/finance/finance/transfers.py). Covers the payment gates (over $1,000
 asks the owner; the new-recipient rule never applies), approval, posting that nets to zero on P&L and settles the
 transfer, a leg that comes back canceled, an unknown or refused result never sent again, replay, and validation. The
 fake Mercury stands in for the bank; synthetic fixtures."""
@@ -7,8 +7,8 @@ fake Mercury stands in for the bank; synthetic fixtures."""
 import pytest
 
 from backend import hubdb as H
-from backend.finance import actions as FA
-from backend.finance.mercury import Answer
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance.mercury import Answer
 from backend.tests.helpers.finance_fixtures import (
     AT,
     MERCURY,
@@ -310,7 +310,7 @@ def test_a_replayed_transfer_is_the_same_transfer_and_goes_to_mercury_once(books
 
 
 def test_a_transfer_is_claimed_in_a_fully_synced_commit_before_mercury_is_called(books, monkeypatch):
-    from backend.finance import sync
+    from backend.modules.finance.finance import sync
 
     fake = FakeMercury()
     src, dst = _two(books, fake)
@@ -871,7 +871,7 @@ def test_an_unknown_transfer_is_searched_by_its_note_in_its_account_before_all_t
 
 
 def test_the_transfers_read_lists_moves_between_accounts_the_viewer_sees_both_of_newest_first(books):
-    from backend.finance import reads as FR
+    from backend.modules.finance.finance import reads as FR
 
     fake = FakeMercury()
     src, dst = _two(books, fake)
@@ -901,3 +901,44 @@ def test_the_transfers_read_lists_moves_between_accounts_the_viewer_sees_both_of
         assert FR.transfers(c, "human:cara")["transfers"] == []
         act(c, "human:ben", "payment_cancel", {"transfer_id": tid})
         assert FR.transfers(c, "human:ben")["transfers"][0]["status"] == "canceled"
+
+
+def test_a_409_transfer_response_is_unknown_and_keeps_spend_limit_counters(books):
+    """HTTP 409 Conflict on Mercury transfer_create may mean the transfer already landed: mark it unknown,
+    preserve spend limit counters, ask a finance admin to check Mercury, and never send it again."""
+    fake = FakeMercury()
+    src, dst = _two(books, fake)
+    with books.transaction() as c:
+        rule_id = str(
+            act(
+                c,
+                OWNER,
+                "rule_create",
+                {
+                    "name": "Moves per month",
+                    "when": {"kind": "payment_create", "method": "internal"},
+                    "outcome": {"outcome": "limit", "limit": 50_000, "per": "month"},
+                    "examples": [
+                        {"input": {"kind": "payment_create", "method": "internal", "amount": 10}, "expect": "limit"}
+                    ],
+                },
+            ).result["rule_id"]
+        )
+        assert act(c, OWNER, "payment_create", _payload(src, dst, 10_000)).status == "committed"
+    fake.queue["create_transfer"] = [Answer(409, {"message": "duplicate idempotency key"})]
+    sync_once(books, fake)
+    sync_once(books, fake, LATER)
+    assert len(fake.sent("create_transfer")) == 1
+    with books.read() as c:
+        assert c.execute("SELECT status FROM fin_transfers").fetchone()[0] == "unknown"
+        assert c.execute("SELECT status FROM fin_outbox WHERE op='transfer_create'").fetchone()[0] == "failed"
+        assert c.execute("SELECT count(*) FROM tasks WHERE title LIKE 'Check Mercury for transfer%'").fetchone()[0] == 1
+        assert c.execute("SELECT count(*) FROM tasks WHERE title LIKE 'Mercury refused transfer%'").fetchone()[0] == 0
+        assert tuple(
+            c.execute("SELECT sum(amount), sum(count) FROM fin_rule_counters WHERE rule_id=?", (rule_id,)).fetchone()
+        ) == (10_000, 1)
+    # If its legs arrive later, the unknown transfer settles to posted without resending.
+    _arrive(fake, src[1], dst[1], 100.0)
+    sync_once(books, fake, POLL)
+    assert _rows(books, "SELECT status FROM fin_transfers")[0][0] == "posted"
+    assert len(fake.sent("create_transfer")) == 1

@@ -28,7 +28,7 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 | Store a Credential and grant it | Tools → Add → Key; then open it under the Keys filter → Access → Grant access |
 | Connect or review a Tool | Tools; Slack channels are under Tools → Slack channels |
 | Add or manage people and member rules | Settings → People |
-| Connect your Google account, or the whole Workspace (admins) | Tools > Settings > Email: pick One account at a time or Whole Workspace |
+| Connect your Google account, or the whole Workspace (admins) | Library → Tools → Email (`/library/tools?tool=mailbox`): **Connect Google** on Your account, or **Connect Workspace** for the whole Workspace; ⋯ > Google OAuth app sets the company's own sign-in app |
 | See and manage every mailbox, Tico address, number and mailing address | Tools |
 | Add plans and API keys | Settings → Providers |
 | Choose the default model | Settings → Agents → Defaults |
@@ -53,7 +53,7 @@ All four system bots appear as **Built-in** in Settings > Bots. Neither Assistan
 (the sidebar's bottom row, ⌘J; **Assistant**, the phone's middle tab) opens your Assistant over any page except the Assistant page and setup, even while the signed-out banner shows, `#/assistant`
 opens it full page, and the Assistant hands Agent Ops what needs Agent Ops;
 the Strategy Owner is on Goals and proposes Strategy, and Ask the Librarian is on Docs and on Strategy's Market tab. The Strategy Owner is at the top of the team chart; the other three stay out of it.
-Inbox Manager and other repeating message work appear under **Message bots**.
+Repeating message work appears under **Message bots**.
 An older app may show Instructions under the bot's Docs tab; the action is still **Edit Instructions**.
 Removing a Computer revokes its registration and leaves its local files and bots in place.
 See [Using Tico](using-tico.md), [Credentials](credential-vault.md) and [Updates](updates.md).

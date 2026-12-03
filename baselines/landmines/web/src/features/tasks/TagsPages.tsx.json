@@ -1,0 +1,5 @@
+{
+  "web/src/features/tasks/TagsPages.tsx": {
+    "no-volatile-use-actor": 2
+  }
+}

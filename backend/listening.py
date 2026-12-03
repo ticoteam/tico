@@ -34,12 +34,17 @@ import time
 from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from typing import cast
+import sqlite3
+from contextlib import AbstractContextManager
 
 from fastapi import Request
 from pydantic import Field
 
 from clients import judge as J
 
+from . import api_routing
+from . import area_hooks
 from . import automation_engine as E
 from . import automation_flow as F
 from . import decide_groups as DG
@@ -48,6 +53,7 @@ from . import listening_github as LG
 from . import listening_text as LT
 from .models import Contract
 from .store import Problem
+from .deps import Injected
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +96,7 @@ RECENT_TEXT = 240
 LIST_MAX = 500  # items in one answer; a longer list goes on with its next_cursor
 DEFAULT_AT = "08:00"
 
-# The Page source's reader: `backend.market_watch.read`, or a test's own.
+# The Page source's reader: Market's (`area_hooks.market().read_page`, the market watch's read), or a test's own.
 READER = None
 
 
@@ -494,9 +500,7 @@ def _reader(settings):
     # As the market watch: a rehearsal or a test server reads no page.
     if getattr(settings, "rehearsal", False) or getattr(settings, "test_identities", False):
         return None
-    from . import market_watch
-
-    return market_watch.read
+    return area_hooks.market().read_page
 
 
 def _budget(seconds=PASS_SECONDS):
@@ -509,8 +513,6 @@ def read_pages(store, aid, now, left=None):
     """The server reads each Page source once a day. The first read is what later ones are compared with; after it, a
     page that changed enough (the market watch's measure) saves one item: its title the first changed line, its text
     what was added and removed."""
-    from . import market_watch as MW
-
     reader = _reader(store.settings)
     if reader is None:
         return
@@ -532,19 +534,20 @@ def read_pages(store, aid, now, left=None):
         result = reader(row["target"])
         items, text = [], None
         if result.get("status") == "ok":
-            text = MW.normalize(result.get("text") or "")[: MW.TEXT_MAX]
-            if row["snapshot"] is not None:
-                removed, added = MW.changes(row["snapshot"], text)
-                if MW.size_of(removed, added) >= MW.MIN_CHANGE:
-                    items.append(
-                        {
-                            "native_id": "page:" + hashlib.sha256(text.encode()).hexdigest()[:24],
-                            "url": row["target"],
-                            "title": normalize((added or removed)[0])[:TITLE_MAX],
-                            "text": MW.excerpt(removed, added),
-                            "posted_at": now,
-                        }
-                    )
+            market = area_hooks.market()
+            text = market.page_text(result.get("text") or "")
+            change = market.page_change(row["snapshot"], text) if row["snapshot"] is not None else None
+            if change is not None:
+                first, excerpt = change
+                items.append(
+                    {
+                        "native_id": "page:" + hashlib.sha256(text.encode()).hexdigest()[:24],
+                        "url": row["target"],
+                        "title": normalize(first)[:TITLE_MAX],
+                        "text": excerpt,
+                        "posted_at": now,
+                    }
+                )
         with store.transaction() as c:
             try:
                 source = _source(c, row["id"])
@@ -1315,121 +1318,143 @@ class ListeningSave(Contract):
     items: list[ListeningItem] = Field(default_factory=list, max_length=MAX_ITEMS)
 
 
-def install(app, store, auth, mutate):
+def _may_feed(c, who, source):
+    """Who saves what a source read: any bot (the one that reads sites signed in), the top of the org, and whoever
+    may change the listening."""
     from . import automations as A
 
-    def may_feed(c, who, source):
-        """Who saves what a source read: any bot (the one that reads sites signed in), the top of the org, and whoever
-        may change the listening."""
-        return who.role in ("owner", "bot") or A.may_change(c, who, json.loads(source["flow"]))
+    return who.role in ("owner", "bot") or A.may_change(c, who, json.loads(source["flow"]))
 
-    @app.get("/api/v2/listening/sources")
-    def sources_list(request: Request, due: int = 0, automation: str = "", limit: int = LIST_MAX):
-        """The sources the caller may read. With `due=1`: the Search sources of the listenings that are on that were
-        not read in the last day, the longest unread first."""
-        who = request.state.identity
+
+router = api_routing.router()
+
+
+@router.get("/api/v2/listening/sources")
+def sources_list(request: Request, deps: Injected, due: int = 0, automation: str = "", limit: int = LIST_MAX):
+    """The sources the caller may read. With `due=1`: the Search sources of the listenings that are on that were
+    not read in the last day, the longest unread first."""
+    store = deps.store
+    auth = deps.auth
+    from . import automations as A
+
+    who = request.state.identity
+    auth.domain(who)
+    now = H.now()
+    with store.read() as c:
+        rows = c.execute(
+            "SELECT s.*, a.name, a.enabled, a.flow FROM listening_sources s JOIN automations a "
+            "ON a.id=s.automation_id WHERE s.deleted_at IS NULL AND a.deleted_at IS NULL "
+            "AND a.trigger_type='listening'"
+            + (" AND a.id=?" if automation else "")
+            + (" AND a.enabled=1 AND s.kind='search' AND (s.last_read_at IS NULL OR s.last_read_at<?)" if due else "")
+            + " ORDER BY s.last_read_at IS NOT NULL, s.last_read_at, s.created_at, s.key",
+            (*((automation,) if automation else ()), *((H.shift(now, hours=-SEARCH_DUE_HOURS),) if due else ())),
+        ).fetchall()
+        out = [
+            {**source_view(r, now), "automation": r["name"]}
+            for r in rows
+            if (who.role in ("owner", "bot") or A.may_see(c, who, json.loads(r["flow"])))
+            and not (due and _ended(r, now))
+        ]
+    return {"sources": out[: max(1, min(int(limit), LIST_MAX))]}
+
+
+@router.post("/api/v2/listening/sources/{source_id}/items")
+def source_save(request: Request, source_id: str, body: ListeningSave, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
         auth.domain(who)
-        now = H.now()
-        with store.read() as c:
-            rows = c.execute(
-                "SELECT s.*, a.name, a.enabled, a.flow FROM listening_sources s JOIN automations a "
-                "ON a.id=s.automation_id WHERE s.deleted_at IS NULL AND a.deleted_at IS NULL "
-                "AND a.trigger_type='listening'"
-                + (" AND a.id=?" if automation else "")
-                + (
-                    " AND a.enabled=1 AND s.kind='search' AND (s.last_read_at IS NULL OR s.last_read_at<?)"
-                    if due
-                    else ""
-                )
-                + " ORDER BY s.last_read_at IS NOT NULL, s.last_read_at, s.created_at, s.key",
-                (*((automation,) if automation else ()), *((H.shift(now, hours=-SEARCH_DUE_HOURS),) if due else ())),
-            ).fetchall()
-            out = [
-                {**source_view(r, now), "automation": r["name"]}
-                for r in rows
-                if (who.role in ("owner", "bot") or A.may_see(c, who, json.loads(r["flow"])))
-                and not (due and _ended(r, now))
-            ]
-        return {"sources": out[: max(1, min(int(limit), LIST_MAX))]}
+        source = _source(c, source_id)
+        if not _may_feed(c, who, source):
+            raise Problem("forbidden", "Only a bot or whoever may change this listening saves what it read", 403)
+        return save(c, source, body.status, [i.model_dump() for i in body.items], error=body.error)
 
-    @app.post("/api/v2/listening/sources/{source_id}/items")
-    def source_save(request: Request, source_id: str, body: ListeningSave):
-        who = request.state.identity
+    return mutate(request, body, work)
 
-        def work(c):
-            auth.domain(who)
-            source = _source(c, source_id)
-            if not may_feed(c, who, source):
-                raise Problem("forbidden", "Only a bot or whoever may change this listening saves what it read", 403)
-            return save(c, source, body.status, [i.model_dump() for i in body.items], error=body.error)
 
-        return mutate(request, body, work)
+@router.post("/api/v2/listening/sources/{source_id}/address")
+def source_address(request: Request, source_id: str, body: Contract, deps: Injected):
+    """A new address for a push source. The old one stops working; the new one is shown this once."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    from . import automations as A
 
-    @app.post("/api/v2/listening/sources/{source_id}/address")
-    def source_address(request: Request, source_id: str, body: Contract):
-        """A new address for a push source. The old one stops working; the new one is shown this once."""
-        who = request.state.identity
+    who = request.state.identity
 
-        def work(c):
-            auth.domain(who)
-            source = _source(c, source_id)
-            if not A.may_change(c, who, json.loads(source["flow"])):
-                raise Problem("forbidden", "Only whoever may change this listening gives it a new address", 403)
-            if source["kind"] != "push":
-                raise Problem("validation", "Only a push source has an address", 422)
-            address = _new_address(c, store.settings, source["id"])
-            return {"source": source["key"], "source_id": source["id"], "push_address": address}
-
-        # The address is shown once: the idempotency record keeps the answer without it (store.SHOWN_ONCE).
-        out = dict(mutate(request, body, work))
-        if "push_address" in out:
-            out["address"] = out.pop("push_address")
-        return out
-
-    @app.post(PUSH_PATH + "{token}")
-    def push(token: str, body: ListeningSave):
-        """A push source's address: no sign-in, the token is the right. The body is Save's."""
-        with store.transaction() as c:
-            found = c.execute("SELECT id FROM listening_sources WHERE token_hash=?", (_digest(token),)).fetchone()
-            if not found:
-                raise Problem("not_found", "No such address", 404)
-            source = _source(c, found["id"])
-            if not _push_allowed(source["id"]):
-                raise Problem("rate_limited", f"At most {PUSH_PER_MINUTE} calls a minute", 429)
-            out = save(c, source, body.status, [i.model_dump() for i in body.items], error=body.error)
-            return {"seen": out["seen"], "saved": out["saved"]}
-
-    @app.get("/api/v2/listening/items")
-    def items_list(
-        request: Request,
-        automation: str,
-        status: str = "",
-        run: str = "",
-        source: str = "",
-        since: str = "",
-        until: str = "",
-        cursor: str = "",
-        limit: int = 100,
-    ):
-        """A listening's items, newest gathered first, for its run page and for looking into what it did: at most
-        LIST_MAX a page, with the total, the counts by status and the cursor of the next page (null on the last)."""
-        who = request.state.identity
+    def work(c):
         auth.domain(who)
-        if status and status not in ITEM_STATUSES:
-            raise Problem("validation", f"status is one of {', '.join(ITEM_STATUSES)}", 422, extra={"param": "status"})
-        with store.read() as c:
-            row = A._row(c, automation)
-            if not row or not A.may_see(c, who, A.flow_of(row)):
-                raise Problem("not_found", "No such listening", 404)
-            sources = {
-                r["id"]: dict(r)
-                for r in c.execute("SELECT * FROM listening_sources WHERE automation_id=?", (automation,))
-            }
-            return list_items(c, automation, sources, status, run, source, since, until, cursor, limit)
+        source = _source(c, source_id)
+        if not A.may_change(c, who, json.loads(source["flow"])):
+            raise Problem("forbidden", "Only whoever may change this listening gives it a new address", 403)
+        if source["kind"] != "push":
+            raise Problem("validation", "Only a push source has an address", 422)
+        address = _new_address(c, store.settings, source["id"])
+        return {"source": source["key"], "source_id": source["id"], "push_address": address}
 
-    @app.get("/api/v2/listening/stats")
-    def stats_route(request: Request, since: str | None = None):
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return stats(c, who, since)
+    # The address is shown once: the idempotency record keeps the answer without it (store.SHOWN_ONCE).
+    out = dict(mutate(request, body, work))
+    if "push_address" in out:
+        out["address"] = out.pop("push_address")
+    return out
+
+
+@router.post(PUSH_PATH + "{token}")
+def push(token: str, body: ListeningSave, deps: Injected):
+    """A push source's address: no sign-in, the token is the right. The body is Save's."""
+    store = deps.store
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        found = c.execute("SELECT id FROM listening_sources WHERE token_hash=?", (_digest(token),)).fetchone()
+        if not found:
+            raise Problem("not_found", "No such address", 404)
+        source = _source(c, found["id"])
+        if not _push_allowed(source["id"]):
+            raise Problem("rate_limited", f"At most {PUSH_PER_MINUTE} calls a minute", 429)
+        out = save(c, source, body.status, [i.model_dump() for i in body.items], error=body.error)
+        return {"seen": out["seen"], "saved": out["saved"]}
+
+
+@router.get("/api/v2/listening/items")
+def items_list(
+    request: Request,
+    automation: str,
+    deps: Injected,
+    status: str = "",
+    run: str = "",
+    source: str = "",
+    since: str = "",
+    until: str = "",
+    cursor: str = "",
+    limit: int = 100,
+):
+    """A listening's items, newest gathered first, for its run page and for looking into what it did: at most
+    LIST_MAX a page, with the total, the counts by status and the cursor of the next page (null on the last)."""
+    store = deps.store
+    auth = deps.auth
+    from . import automations as A
+
+    who = request.state.identity
+    auth.domain(who)
+    if status and status not in ITEM_STATUSES:
+        raise Problem("validation", f"status is one of {', '.join(ITEM_STATUSES)}", 422, extra={"param": "status"})
+    with store.read() as c:
+        row = A._row(c, automation)
+        if not row or not A.may_see(c, who, A.flow_of(row)):
+            raise Problem("not_found", "No such listening", 404)
+        sources = {
+            r["id"]: dict(r) for r in c.execute("SELECT * FROM listening_sources WHERE automation_id=?", (automation,))
+        }
+        return list_items(c, automation, sources, status, run, source, since, until, cursor, limit)
+
+
+@router.get("/api/v2/listening/stats")
+def stats_route(request: Request, deps: Injected, since: str | None = None):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return stats(c, who, since)

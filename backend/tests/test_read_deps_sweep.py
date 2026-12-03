@@ -9,6 +9,7 @@ import types
 
 from backend import read_deps
 from backend.store import H, encode
+from backend.tests.helpers.loops import Script, run
 
 
 def backlog(store, n):
@@ -153,48 +154,29 @@ def test_a_walk_built_under_the_write_lock_checks_no_private_tasks_readers(api, 
     assert checked == []
 
 
-class _Stop:
-    """`loop`'s stop with no clock: each wait is recorded and returns at once; the test's pass sets it."""
-
-    def __init__(self):
-        self.events, self._set = [], False
-
-    def is_set(self):
-        return self._set
-
-    def set(self):
-        self._set = True
-
-    def wait(self, timeout):
-        self.events.append(("wait", timeout))
-        return self._set
-
-
 def test_the_loop_waits_before_its_first_pass_and_the_first_wait_is_sixty_seconds(api, monkeypatch):
     """A server that has just started has every runner replaying its queued writes at once, so the first pass waits."""
-    assert inspect.signature(read_deps.loop).parameters["first_wait"].default == 60
-    stop = _Stop()
+    assert inspect.signature(read_deps.periodic).parameters["first_wait"].default == 60
+    events = []
 
     def one_pass(conn, stop, gate=None, searched=None):
-        stop.events.append(("sweep",))
-        stop.set()
+        events.append(("sweep",))
         return 0
 
     monkeypatch.setattr(read_deps, "sweep", one_pass)
-    read_deps.loop(api.app.state.store, stop, seconds=10, first_wait=7)
-    assert stop.events == [("wait", 7), ("sweep",), ("wait", 10)]
+    periodic = read_deps.periodic(api.app.state.store, threading.Event(), seconds=10, first_wait=7)
+    periodic.rest = Script(events, stop_at=2)
+    run(periodic)
+    assert events == [("rest", 7), ("sweep",), ("rest", 10)]
 
 
 def test_a_stop_during_the_first_wait_ends_the_loop_at_once_without_a_pass(api, monkeypatch):
-    passes = []
+    passes, events = [], []
     monkeypatch.setattr(read_deps, "sweep", lambda *a, **k: passes.append(1) or 0)
-    stop = threading.Event()
-    timer = threading.Timer(0.05, stop.set)
-    timer.start()
-    started = time.monotonic()
-    read_deps.loop(api.app.state.store, stop, first_wait=60)
-    timer.join()
-    assert time.monotonic() - started < 10  # the wait is 60 s: a stop that waited it out would fail here
+    periodic = read_deps.periodic(api.app.state.store, threading.Event(), first_wait=60)
+    periodic.rest = Script(events, stop_at=1)  # the stop comes while the loop waits
+    run(periodic)
+    assert events == [("rest", 60)]  # the first wait only: no pass, and no wait after it
     assert passes == []
 
 

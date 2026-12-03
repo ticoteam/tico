@@ -15,6 +15,7 @@ import { running } from './model';
 import { Face, press, useNameOf, useSmallWindow } from './parts';
 import { callQuery, followTranscript, transcriptQuery } from './queries';
 import { useCall } from './session';
+import './threadCall.css';
 import './calls.css';
 
 type Tab = 'chat' | 'transcript' | 'people';

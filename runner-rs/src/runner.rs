@@ -138,6 +138,48 @@ pub fn platform() -> &'static str {
 }
 
 /// The value without its volatile keys, with object keys sorted, as `json.dumps(steady(v), sort_keys=True)`.
+/// The hub refuses a request body over 2,000,000 bytes (413, backend/app.py); a heartbeat or an events upload stays
+/// under this, with room for what the client adds.
+pub const HUB_BODY_BYTES: usize = 1_800_000;
+
+/// How many of `rows`, from the first, fit in an `{"events": [...]}` body of `limit` bytes; at least one.
+fn fitting(rows: &[Value], limit: usize) -> usize {
+    let mut size = r#"{"events":[]}"#.len();
+    for (n, row) in rows.iter().enumerate() {
+        size += serde_json::to_vec(row).map_or(0, |b| b.len()) + usize::from(n > 0);
+        if size > limit {
+            return n.max(1);
+        }
+    }
+    rows.len()
+}
+
+/// A heartbeat the hub refused as too large, made smaller: half the AGENT.md files it carried, else no Mail
+/// instructions this time (both are sent again). False when neither is left to drop.
+fn shrink_instructions(body: &mut Value) -> bool {
+    if let Some(files) = body["agent_instructions"]
+        .as_object_mut()
+        .filter(|m| !m.is_empty())
+    {
+        let keep = files.len() / 2;
+        let rest: Vec<String> = files.keys().skip(keep).cloned().collect();
+        for bot in rest {
+            files.remove(&bot);
+        }
+        return true;
+    }
+    match body["mail_agent_instructions"]
+        .as_object_mut()
+        .filter(|m| !m.is_empty())
+    {
+        Some(mail) => {
+            mail.clear();
+            true
+        }
+        None => false,
+    }
+}
+
 fn steady(v: &Value) -> Value {
     match v {
         Value::Object(m) => {
@@ -399,7 +441,8 @@ impl Runner {
         }
     }
 
-    /// Send the attempt's unacknowledged events, 100 at a time, keyed on their seq range so a retry is one write.
+    /// Send the attempt's unacknowledged events, 100 and at most HUB_BODY_BYTES at a time, keyed on their seq range so
+    /// a retry is one write.
     /// Only the events recorded when it starts (once it holds the attempt's flush lock): one recorded during an
     /// upload waits for the next flush, which its append's wake asks for, so a slow server does not turn one flush
     /// into back-to-back uploads of a few deltas each (crate::upload_pace paces those).
@@ -425,6 +468,8 @@ impl Runner {
         } else {
             i64::MAX
         };
+        // A server that refused a prefix as too large (413) takes it in halves.
+        let mut cap = usize::MAX;
         loop {
             let acked = match held.as_mut() {
                 Some(guard) => guard,
@@ -447,6 +492,7 @@ impl Runner {
             if batch.is_empty() {
                 return Ok(());
             }
+            batch.truncate(fitting(&batch, HUB_BODY_BYTES).min(cap));
             let key = format!(
                 "events:{aid}:{}:{}",
                 batch[0]["seq"],
@@ -456,9 +502,16 @@ impl Runner {
                 .iter()
                 .any(|e| e["kind"] == "delta" || e["kind"] == "message");
             let began = Instant::now();
+            let sent = batch.len();
             let result = self.post_events(aid, batch, &key).await;
             self.upload_load.observe(began.elapsed());
-            let result = result?;
+            let result = match result {
+                Err(e) if e.status == 413 && sent > 1 => {
+                    cap = sent / 2;
+                    continue;
+                }
+                other => other?,
+            };
             if had_text && self.first_posted.lock().unwrap().insert(aid.to_string()) {
                 mark("first_delta_posted", aid);
             }
@@ -781,9 +834,6 @@ impl Runner {
             .filter(|e| text_of(&e["runner_id"]) == self.config.runner_id())
             .map(|e| text_of(&e["bot"]))
             .collect();
-        let published = self.published.lock().unwrap().clone();
-        let (agent_instructions, versions) =
-            readiness::changed_agent_instructions(&self.config, &assignments, &published);
         let mut readiness_doc = readiness::document(&runtimes, &checks, &self.state.directory);
         // Every advertised capability, less what an older server refused in the last ten minutes (lanes.rs).
         let mut capabilities = crate::lanes::capabilities(computer_logins);
@@ -839,7 +889,7 @@ impl Runner {
             "capacity": self.capacity,
             "readiness": readiness_doc,
             "mail_agent_instructions": readiness::mail_agent_instructions(&self.config, &assignments),
-            "agent_instructions": agent_instructions,
+            "agent_instructions": {},
         });
         crate::device_id::report(&mut body);
         crate::readiness_extra::extend(
@@ -867,7 +917,10 @@ impl Runner {
                 self.events.ask(&["sync", "claim"]);
             }
             let restarting = self.restart.lock().unwrap().is_some();
-            follower.follow_main(restarting).await;
+            // In the background: this heartbeat carries the last check's checkout, and the one asked for when this
+            // check ends carries its own (follow.rs follow_main_soon).
+            let events = self.events.clone();
+            follower.follow_main_soon(restarting, move || events.ask(&["heartbeat"]));
             follower.fields(&mut body);
             if crate::follow::feature("runner_drain") && (restarting || follower.draining()) {
                 self.drain.begin_update(
@@ -918,9 +971,18 @@ impl Runner {
         // What an older server refused in the last ten minutes stays out (service.py _report_heartbeat).
         crate::lanes::drop_held(&mut body);
         crate::readiness_extra::drop_held(&mut body);
+        // Instructions last, in what the rest of the body leaves of the hub's limit: the heartbeat itself always fits,
+        // and files that do not go on the next one.
+        let published = self.published.lock().unwrap().clone();
+        let room = HUB_BODY_BYTES.saturating_sub(serde_json::to_vec(&body).map_or(0, |b| b.len()));
+        let (agent_instructions, mut versions, more) =
+            readiness::changed_agent_instructions(&self.config, &assignments, &published, room);
+        let instructing = !agent_instructions.is_empty();
+        body["agent_instructions"] = Value::Object(agent_instructions);
         let quiet = {
             let beat = self.beat.lock().unwrap();
-            !full
+            !instructing
+                && !full
                 && !forced
                 && self.events.live()
                 && beat.as_ref().is_some_and(|(p, at)| {
@@ -947,6 +1009,14 @@ impl Runner {
                 }
             }
             *self.beat.lock().unwrap() = Some((printed, Instant::now()));
+            // Only what the hub took: a body it refused as too large went again with fewer (post_heartbeat).
+            let offered = versions.len();
+            let sent = body["agent_instructions"].as_object();
+            versions.retain(|(bot, _)| sent.is_some_and(|m| m.contains_key(bot)));
+            // More waiting: the next heartbeat comes at once, as long as each one takes some.
+            if !versions.is_empty() && (more || versions.len() < offered) {
+                self.events.ask(&["heartbeat"]);
+            }
             self.published.lock().unwrap().extend(versions);
             let actions = beat.worktree_actions.unwrap_or_default();
             note_skipped_actions(beat.worktree_actions_skipped.unwrap_or(0));
@@ -1035,9 +1105,21 @@ impl Runner {
         let beat = loop {
             tries += 1;
             let e = match self.client.post("runners/heartbeat", body, None).await {
-                Err(e) if e.status == 422 && tries < crate::lanes::MAX_HEARTBEAT_POSTS => e,
+                Err(e)
+                    if (e.status == 422 || e.status == 413)
+                        && tries < crate::lanes::MAX_HEARTBEAT_POSTS =>
+                {
+                    e
+                }
                 other => break other,
             };
+            if e.status == 413 {
+                // Too large for the hub: the instructions go in halves, the rest on later heartbeats.
+                if shrink_instructions(body) {
+                    continue;
+                }
+                break Err(e);
+            }
             if crate::lanes::hold_refused(&e.detail, body) {
                 continue;
             }
@@ -1454,6 +1536,8 @@ impl Runner {
             };
             let shutdown = *self.shutdown.lock().unwrap();
             let idle = workers.is_empty() && !self.has_unanswered_claim();
+            // A check of main in the background may be mid-preparation or rollback: a restart waits for it to end.
+            let may_restart = idle && !crate::follow::shared().is_some_and(|f| f.main_busy());
             if shutdown.is_some() && idle {
                 log("Tico runner: no turn running; stopping");
                 break;
@@ -1462,11 +1546,11 @@ impl Runner {
                 log("Tico runner: turns still running at the stop deadline; interrupting them");
                 break;
             }
-            if self.restart.lock().unwrap().is_some() && idle {
+            if self.restart.lock().unwrap().is_some() && may_restart {
                 log("Tico runner: no turn running; exiting so the supervisor starts the runner again");
                 break;
             }
-            if crate::follow::shared().is_some_and(|f| f.restart_due()) && idle {
+            if crate::follow::shared().is_some_and(|f| f.restart_due()) && may_restart {
                 log("Tico runner: no turn running; exiting so the supervisor starts the updated runner");
                 break;
             }
@@ -1696,6 +1780,58 @@ mod tests {
 
     // What a server from before `isolated` (main 95cbeb29) answers a check-in that carries it, word for word.
     const BEFORE_ISOLATED: &str = r#"{"error": {"code": "validation", "retryable": false, "detail": "body.readiness.StructuredReadiness.isolated: Extra inputs are not permitted; body.readiness.dict[constrained-str,bool].runtimes: Input should be a valid boolean; body.readiness.dict[constrained-str,bool].bots: Input should be a valid boolean"}}"#;
+
+    #[tokio::test]
+    async fn a_heartbeat_too_large_for_the_hub_goes_again_with_half_its_instructions() {
+        let too_large =
+            r#"{"error":{"code":"too_large","detail":"Request exceeds the upload limit"}}"#;
+        let (url, seen) = crate::client::tests::serve(vec![
+            (413, too_large),
+            (413, too_large),
+            (200, r#"{"ok": true}"#),
+        ])
+        .await;
+        let dir = std::env::temp_dir().join(format!("tico-413-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("projects")).unwrap();
+        let path = dir.join("runner.json");
+        std::fs::write(&path, json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": dir.join("projects")}).to_string()).unwrap();
+        let config = Config::load(&path).unwrap();
+        let client = Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let runner = Runner::new(config, client, State::open(&dir.join("state")).unwrap());
+        let mut body = json!({"version": "test", "platform": "linux", "readiness": {"schema_version": 1},
+                              "mail_agent_instructions": {"inbox": "# Inbox"},
+                              "agent_instructions": {"a": "# A", "b": "# B", "c": "# C", "d": "# D"}});
+        let (beat, tries) = runner.post_heartbeat(&mut body).await;
+        assert_eq!((beat.is_ok(), tries), (true, 3));
+        assert_eq!(body["agent_instructions"], json!({"a": "# A"}));
+        assert_eq!(body["mail_agent_instructions"], json!({"inbox": "# Inbox"}));
+        assert!(seen.lock().unwrap()[1].contains(r##""b":"# B""##));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_too_large_heartbeat_sheds_instructions_then_mail_then_gives_up() {
+        let mut body = json!({"agent_instructions": {"a": "", "b": ""}, "mail_agent_instructions": {"m": "x"}});
+        assert!(shrink_instructions(&mut body));
+        assert_eq!(body["agent_instructions"], json!({"a": ""}));
+        assert!(shrink_instructions(&mut body));
+        assert_eq!(body["agent_instructions"], json!({}));
+        assert!(shrink_instructions(&mut body));
+        assert_eq!(body["mail_agent_instructions"], json!({}));
+        assert!(!shrink_instructions(&mut body));
+    }
+
+    #[test]
+    fn an_events_batch_stops_before_the_row_that_would_pass_the_limit_but_always_takes_one() {
+        let row =
+            |n: usize| json!({"seq": n, "kind": "delta", "payload": {"text": "x".repeat(1000)}});
+        let rows: Vec<Value> = (1..=10).map(row).collect();
+        let one = serde_json::to_vec(&rows[0]).unwrap().len();
+        assert_eq!(fitting(&rows, 13 + 3 * one + 2), 3);
+        assert_eq!(fitting(&rows, 13 + 3 * one + 1), 2);
+        assert_eq!(fitting(&rows, 10), 1);
+        assert_eq!(fitting(&rows, usize::MAX), 10);
+    }
 
     #[tokio::test]
     async fn a_new_runner_checks_in_with_a_server_from_before_isolation_reports_and_still_claims_work(

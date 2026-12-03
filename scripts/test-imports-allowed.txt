@@ -14,3 +14,4 @@ backend/tests/test_visual_specs.py -> backend.tests.test_files
 backend/tests/test_visual_specs.py -> backend.tests.test_roadmaps
 backend/tests/test_visual_specs.py -> backend.tests.test_tasks_board
 backend/tests/test_thread_archive_closed.py -> backend.tests.test_thread_rail
+backend/tests/test_fv17_file_signings.py -> backend.tests.test_file_signings

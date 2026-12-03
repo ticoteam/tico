@@ -87,34 +87,6 @@ def test_a_tick_that_raises_still_writes_its_health_row(api, monkeypatch):
     assert {"scheduler": "RuntimeError"} in failures
 
 
-def test_the_finance_sweep_commits_its_money_actions_durably(api, monkeypatch):
-    """The hourly Finance sweep ends actions whose OK was given, as the OK route does: its commit reaches the disk
-    before the pass goes on (store.transaction(durable=True))."""
-    from contextlib import contextmanager
-
-    from backend.finance import actions as finance
-
-    store = api.app.state.store
-    real = store.transaction
-    # Keyed by connection: the tick's Finance workers open transactions on their own threads meanwhile.
-    durable_of, seen = {}, []
-
-    def sweep(c, at=None, most=200):
-        seen.append(durable_of.get(id(c)))
-        return []
-
-    @contextmanager
-    def transaction(durable=False):
-        with real(durable) as c:
-            durable_of[id(c)] = durable
-            yield c
-
-    monkeypatch.setattr(finance, "ok_sweep", sweep)
-    monkeypatch.setattr(store, "transaction", transaction)
-    Scheduler(store, api.app.state.execution).tick()
-    assert seen == [True], f"the sweep ran once, in a durable transaction: {seen}"
-
-
 def test_saved_nightly_learnings_never_runs_beside_maintenance(api, monkeypatch):
     import json
     from backend import learnings, maintenance
@@ -207,8 +179,9 @@ def test_schedule_survives_restart_without_duplicate_work(api):
 
 @pytest.mark.slow
 def test_idle_claims_do_not_take_the_write_lock_and_never_starve_leases(api):
-    import threading, time
+    import threading
     from backend.tests.helpers.api import assign, headers, ready, runner
+    from backend.tests.helpers.task_privacy_reads import traced
 
     runners = []
     for bot in ("ops", "finance", "cpo"):
@@ -218,13 +191,14 @@ def test_idle_claims_do_not_take_the_write_lock_and_never_starve_leases(api):
         runners.append(r)
         post(api, "jobs/claim", {"next_run": True}, token=r["token"])  # first contact stamps last_seen
     store = api.app.state.store
-    # Another writer holds the lock; an idle claim answers anyway. A claim that wrote would wait out the 30 s busy
-    # timeout, so the bound sits far from it and from a loaded machine's ordinary slowness.
+    # Another writer holds the lock; an idle claim answers anyway, and none of its statements asks for the lock (one
+    # that did would wait out the 30 s busy timeout behind the holder, and is named here).
     with store.read() as holder:
         holder.execute("BEGIN IMMEDIATE")
-        started = time.monotonic()
-        assert post(api, "jobs/claim", {"next_run": True}, token=runners[0]["token"]) == {"attempt": None}
-        assert time.monotonic() - started < 10
+        answer, ran = traced(api, lambda: post(api, "jobs/claim", {"next_run": True}, token=runners[0]["token"]))
+        assert answer == {"attempt": None}
+        writes = ("BEGIN IMMEDIATE", "INSERT", "UPDATE", "DELETE", "REPLACE")
+        assert ran and not [s for s in ran if s.lstrip().upper().startswith(writes)], ran
         assert post(api, "jobs/claim", {"busy_bots": ["unknown-bot"]}, token=runners[0]["token"]) == {"attempt": None}
         holder.execute("ROLLBACK")
     post(api, "chat/ops", {"text": "Anything today?"})

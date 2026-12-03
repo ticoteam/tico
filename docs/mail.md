@@ -3,7 +3,7 @@
 > **Beta**: message bots (mail and calendar) work today and may still change. See [Beta features](support.md#beta-features).
 
 In the web app, each connected mailbox and Slack channel is listed in the Team sidebar under the bot that covers it:
-an Inbox Manager's under **Message bots**, a team bot's under that bot. Open one to see that bot's instructions and routines on the
+a message bot's under **Message bots**, a team bot's under that bot. Open one to see that bot's instructions and routines on the
 left and example messages on the right. Whole Workspace email threads are read and organized live in Gmail.
 A messaging icon beside a human in the team chart opens their message bot.
 The old `#/mail` route remains available for existing deep links.
@@ -22,7 +22,9 @@ keeps no copy of mail. Opening a message or thread checks access and records `ma
 ## How Tico hears new mail
 
 The server watches every active mailbox its Workspace key or a person's own Connect Google grant covers
-(`backend/gmail_watch.py`, a drain worker): about
+(`backend/gmail_watch.py`, a drain worker), with no message bot needed: connecting Google makes the person's mailbox,
+and so does a working Workspace key for each team member on its domain (someone who joins later included). A mailbox
+awaiting its person, or one stopped in Tico, is never watched. About
 every 90 seconds it asks Gmail for the history since the mailbox's last check, reads each new message once, runs the
 mailbox's message automations, notes bounces and feeds the Directory, then saves its cursor. Drafts are not
 heard. A mailbox's first check starts its watch a day back. Catch-up lists at most 20,000 messages and processes those
@@ -51,6 +53,27 @@ owner. They resume when the inbox has an eligible owner and go to triage if over
 
 When Gmail confirms a send on an existing outside thread and the mailbox feeds the Directory, Tico stores a receipt
 in that thread with Gmail's message ID and, when available, its timestamp.
+
+## Google Workspace MCP
+
+Google's official Workspace MCP servers (`gmailmcp.googleapis.com` and `calendarmcp.googleapis.com`) give per-user
+MCP access to Gmail and Calendar through an OAuth client with the **"Use this client for an AI-powered agent"** flag.
+
+- **Whole Workspace (domain-wide delegation)**: the Cloud Shell setup script (`scripts/google-setup.sh`) enables the
+  MCP APIs alongside the core APIs. If the organization restricts them, the script prints a note and continues; the
+  admin must allow `gmailmcp.googleapis.com` and `calendarmcp.googleapis.com` before Feb 1, 2027 (Workspace AI Tools
+  Addendum).
+- **Per-user Connect Google**: the person's OAuth client needs the AI-powered-agent flag checked when creating the
+  Web application client under Google Cloud > Auth platform > Clients.
+- **`TICO_GOOGLE_MCP`**: controls whether Tico uses the Workspace MCP servers. `auto` (default) enables them when
+  the MCP APIs are reachable; `on` requires them (fails if unreachable); `off` disables them and uses only the
+  built-in connection.
+- **When an MCP call fails**: in `auto`, a disabled API, an unflagged client or a missing endpoint switches that
+  mailbox to the built-in connection for ten minutes. A timeout, a Google outage or another tool error retries only
+  that call there (never a send), so tools that work stay on MCP. A Workspace policy block
+  (`google_mcp_policy_blocked`, check Admin console > Agents and Rules/DLP), an approval Tico cannot give
+  (`google_mcp_approval_required`), a missing item and quota end the call with no retry elsewhere. Each failure logs one `tico.google_mcp` warning naming the service, tool, statuses, Google's
+  status and reason words and the classification, never message content, ids or addresses.
 
 ## Organizing live
 
@@ -123,7 +146,7 @@ tico automation recent-runs --trigger message --range 24h   # what it did to new
 Its rules run on the server on every new message, before any model. Marketing, notification senders and the
 senders the person has settled are filed and never opened by a bot. Each person's inbox has its own.
 
-Who may use a mailbox is Tico's answer, never the run's (backend/mailbox_access.py; Tools > Settings > Email):
+Who may use a mailbox is Tico's answer, never the run's (backend/modules/channels/mail/mailbox_access.py; Library > Tools > Email):
 - a person has Read and write on their own mailbox, and admins on a shared inbox;
 - a person's Assistant has exactly that person's access;
 - everyone else, bots included, needs a grant: Read, or Read and write (organize, draft, send). Only the mailbox's
@@ -138,8 +161,6 @@ only sets the level it starts with when it becomes a person's message bot: Read 
 longer does anything: the upgrade (migration 0092) turned each `org_read: true` into Read grants on the mailboxes
 below, so nobody lost access, and a manager's view of reports' mail is now a grant their reports give. This boundary
 applies to Gmail; [calendar Tools](#calendar) have separate access rules.
-The Inbox Manager starts with one disabled weekday 07:30 Routine in America/Los_Angeles; Setup
-switches it on. Change its time zone on its automation in **Automations**.
 
 And the record:
 
@@ -387,8 +408,7 @@ mailbox. It runs on every new message as it arrives, before a bot reads anything
 example, legal risk words and money-owed words like past due or final notice are left for the person (`hub/needs-owner`) and never
 archived; receipts and the senders Ana has settled are archived; marketing is archived or unsubscribed; machine
 senders are labelled. Rules cost no tokens, so everything they settle is free. Its decide step sorts what the rules
-leave with a few questions a small model answers (a message bot's template carries them as
-`questions/mail-triage.json`), and its actions archive, label, leave for you, draft, send, forward or unsubscribe.
+leave with a few questions a small model answers (`questions/mail-triage.json`), and its actions archive, label, leave for you, draft, send, forward or unsubscribe.
 `backend/automation_templates/founder.json` is a worked example, and [Inbox templates](routines.md#inbox-templates)
 lists the others.
 
@@ -452,14 +472,24 @@ Mail and calendar run on the Tico server: it reads Gmail and Google Calendar liv
 mail actions and books calendars. The Google key and each person's grant stay sealed on the server, so no computer
 needs Google access or a mail job, and a bot on any computer, Mac or Linux, works the same.
 
+### Connect from a chat
+
+Ask the Tools Owner to connect your Google mail and calendar and it puts the Connect card in your chat (`tico message
+send <person> "<line>" --show connect:google`). The card reads your own state, as Library > Tools > Email does, and
+shows only what works for you: **Connect Google** once an OAuth app is set up; for an admin, **Set up** (the OAuth app)
+and **Connect Workspace**, or **Continue setup** while a Workspace key waits; for anyone else, a line to ask an admin.
+Once connected it says so. When you finish connecting (your own sign-in, or the Workspace key's first passing check),
+the bot that showed you the card in the last hour is told once, in that chat, and checks the connection with live reads
+without being asked again (`backend/connect_cards.py`).
+
 ### Set up Google in Settings
 
-Tools > Settings > Email first asks an admin **How do you want to connect Google?**, until one way is set up:
+Library > Tools > Email first asks an admin **How do you want to connect Google?**, until one way is set up:
 
 - **One account at a time**: each person signs in with Google, starting with you.
 - **Whole Workspace**: a Google admin connects every mailbox in the domain at once.
 
-Only the way picked shows; **Use the other way** switches. Once a way is set up, Tools > Settings > Email opens on it, and
+Only the way picked shows; **Use the other way** switches. Once a way is set up, Library > Tools > Email opens on it, and
 **Also set up …** adds the other. With both set up, Whole Workspace shows first, since it covers the mailboxes. Someone
 who isn't an admin never sees the question or the setup: only **Connect your account**, or, before an admin has set
 Google up, a line asking them to.
@@ -503,9 +533,9 @@ bot cannot work around them.
 
 **Whole Workspace** lets Tico read the mailboxes of your Google Workspace through one service account. A Workspace admin does this once:
 
-1. **Run one command in Cloud Shell.** Click **New command**, click **Open Cloud Shell**, and paste the command there (or click **Make prompt** to hand the same command to your agent, with what to do after it). If you belong to more than one organization, Cloud Shell asks which one to use. The command makes a service account in a Google Cloud project for Tico, turns on Gmail and Calendar for it, and sends its key to Tico. It never shows the key. If an organization policy blocks service account keys, the command turns that rule off for that project only. A setup command works once and expires after 30 minutes; each New command or Make prompt makes a new one, and an older one stops working. **Or upload a key file** takes a key you made yourself.
-2. **Authorize in Google Admin.** Back in Tico, click **Open Google Admin**. Add the client ID and scopes shown in Tico, then click **Authorize**. An admin clicks this themselves; an agent can't.
-3. **Check.** Under **Mailbox to check**, enter one covered mailbox and click **Check**. When Google accepts the key, Tico shows the mailbox as connected. If Google hasn't accepted it yet, Tico lists what to check and keeps checking every 20 seconds for 10 minutes.
+1. **Run one command in Cloud Shell.** Click **Connect Workspace** (the domain comes filled in from your own address), then **Make command**, click **Cloud Shell**, and paste the command there, signed in as your Google Workspace admin. If you belong to more than one organization, Cloud Shell asks which one to use. The command makes a service account in a Google Cloud project for Tico, turns on Gmail and Calendar for it, and sends its key to Tico. It never shows the key. If an organization policy blocks service account keys, the command turns that rule off for that project only. A setup command works once and expires after 30 minutes; a new one stops an older one working. **Upload key** takes a key you made yourself. Tico watches for the key and moves on to step 2 when it lands.
+2. **Authorize in Google Admin.** Click **Google Admin**: it opens with the client ID and scopes filled in, so you click **Authorize**. An admin clicks this themselves; an agent can't. Closed the dialog in between? **Continue setup** on the Workspace line opens it here.
+3. **Check.** Click **Check connection**. Tico asks Google about your own mailbox when the domain covers it, else the one it checked last or the first covered one. When Google accepts the key, the dialog closes and Email shows the domain as connected; **Your account** then reads Covered by Workspace. If Google hasn't accepted it yet, Tico shows Google's answer; Google can take a few minutes, so check again. A failing key shows **Check** on its line.
 
 To change the key later, click **Replace key**. **Disconnect** stops Tico reading every covered mailbox.
 
@@ -515,15 +545,15 @@ To change the key later, click **Replace key**. **Disconnect** stops Tico readin
    1. Enter the Google Cloud project ID (a project under your Google organization, for the Internal audience), then turn on the **Gmail API** and the **Google Calendar API** in it. Without them, Google's calls fail.
    2. Open **Auth overview** and fill in the app name, support email and audience.
    3. Open **Create a client**, choose Web application, and add the redirect URI that Tico shows.
-   4. Copy the client ID and client secret from the dialog Google shows after Create (it shows the secret only once), paste them, then click **Save**.
+   4. Copy the client ID and client secret from the dialog Google shows after Create (it shows the secret only once), paste them in Library > Tools > Email, ⋯ > **Google OAuth app** (it shows the redirect URI to add), then click **Save**.
 2. **Connect your account**: **Connect Google** for your own mailbox.
-3. **Your team**: everyone else with a mailbox, as Connected, Not connected, Connecting, Failing or Covered by Workspace. **Copy link** copies the link to Tools > Settings > Email to send them yourself; Tico sends nothing. Each person connects their own mailbox.
+3. **Your team**: everyone else with a mailbox, as Connected, Not connected, Connecting, Failing or Covered by Workspace. **Copy link** copies the link to Library > Tools > Email to send them yourself; Tico sends nothing. Each person connects their own mailbox.
 
 Choose the audience in step 1:
 - **Internal**: only accounts in your domain. Gmail needs no Google verification. It needs a project in your organization.
 - **External**: any Google account, but Gmail is a restricted scope, so Google's verification applies.
 
-**Remove Google app** turns it off for everyone. A server's Google app can also come from its environment; see [Manual or self-hosted](#manual-or-self-hosted).
+**Remove** in the same dialog turns it off for everyone. A server's Google app can also come from its environment; see [Manual or self-hosted](#manual-or-self-hosted).
 
 ### Which mailbox a message bot uses
 
@@ -550,9 +580,9 @@ the account that signed in and cannot reach anyone else in the Workspace.
 
 ![Google tab showing the demo’s unconnected Google account card](images/settings-stage1/settings-my-google-account.png)
 
-*Synthetic Acme example with Google not configured. Your personal Google connection is in Tools > Settings > Email.*
+*Synthetic Acme example with Google not configured. Your personal Google connection is in Library > Tools > Email.*
 
-1. In Tico, the person opens **Tools > Settings > Email** and chooses **Connect Google**. Tico names the mailbox it will connect:
+1. In Tico, the person opens **Library > Tools > Email** and chooses **Connect Google**. Tico names the mailbox it will connect:
    the one their message bot manages.
 2. Google asks them to sign in as that mailbox and to allow Tico to read their mail and calendar. With Tico's shared app,
    nothing that writes or sends is asked for. With the company's own Google app, see below.
@@ -570,7 +600,7 @@ read-only grant cannot do those at Google, so Tico refuses them before calling G
 read-only at Google"). Sending stays off ([Turning sending on](#turning-sending-on)). Tico never asks Google for more on
 its own.
 
-**With the company's own Google app.** An admin can set the company's own Google app in Tools > Settings > Email (its OAuth client
+**With the company's own Google app.** An admin can set the company's own Google app in Library > Tools > Email (its OAuth client
 ID and secret, with the redirect address Settings shows). Then Connect Google also asks Google for `gmail.modify`, which
 labels, archives and drafts mail, and for `calendar.events`, which adds calendar events. Google shows them on the same
 consent screen, and the grant keeps only what Google gave. A person whose grant is read only is offered the upgrade in
@@ -589,7 +619,7 @@ Reconnect and revoke:
 - If the person removes Tico at myaccount.google.com/permissions, changes their password, or the admin blocks the app
   later, the next check fails and Settings > General > Health > Details says to reconnect (or names the admin policy). Tico never falls back
   to a service account for that mailbox. **Connect Google** again replaces the grant.
-- **Disconnect** in Tools > Settings > Email deletes the grant from the server at once and revokes it at Google. If
+- **Disconnect** in Library > Tools > Email deletes the grant from the server at once and revokes it at Google. If
   Google cannot be reached, Settings says so and points to myaccount.google.com/permissions to remove Tico there.
 - Grants used to be kept on a computer. Since they moved to the server, each such connection shows **Connect Google
   again** once; the copy left on the computer is no longer used.
@@ -637,18 +667,14 @@ that blocks apps usually blocks IMAP as well.
 
 ### Where the key lives
 
-The key can act as any mailbox in the team, so bots must not be able to read it. A key set in Tools > Settings > Email
+The key can act as any mailbox in the team, so bots must not be able to read it. A key set in Library > Tools > Email
 is sealed on the Tico server, and so is each person's grant. No computer gets either, or a token from them: bots and
 people act through the server's routes at their own level.
 
 A bot is a message bot to the server when it is its person's `inbox_bot`, which is what the server checks before it
-gives the bot its grant on a mailbox. Making a bot from the `inbox-manager` template does that itself: adding it in
-Settings, in the team builder, or through Agent Ops records the bot as the `inbox_bot` of the person the `Mailbox:` line
-names (by their roster email; for a bot Agent Ops registers in a DM, the person who asked), and writes that address as its
-`gmail` identity, or the person's own email when there is no line. A bot made before this is linked when the server
-starts, if it is unambiguous: a message-bot template, a mailbox in its instructions or its `gmail` identity, and the
-person whose email it is (or the only person on the roster). Changing it later is an owner's or admin's call, or
-Agent Ops's as the requester (an ask for their OK):
+gives the bot its grant on a mailbox. No template makes one any more: a person's own inbox is their Assistant's work with
+the inbox's Message automation. A message bot from the retired Inbox Manager template keeps its link, its grant and its
+mailbox's watch until someone changes it. Changing it is an owner's or admin's call, or Agent Ops's as the requester (an ask for their OK):
 `tico api POST access/humans/<person> '{"inbox_bot": "<bot>", "mailbox": "ana@acme.example"}'`. Without the link the
 bot has no mailbox, and its Tools list shows a problem.
 
@@ -669,13 +695,13 @@ Use these instead of the Settings steps above when you make the Google key yours
 
 1. Create the Google service account with domain-wide delegation once, and download its JSON key.
    Without delegation, each person connects their own account instead ([Connect your Google account](#connect-your-google-account)).
-2. In Tools > Settings > Email > Whole Workspace, choose **Or upload a key file**. The server seals the key; no
+2. In Library > Tools > Email > Whole Workspace, choose **Or upload a key file**. The server seals the key; no
    computer gets it ([Where the key lives](#where-the-key-lives)).
 3. Authorize its client ID and the scopes Tico shows in Google Admin, then click **Check**.
 
 **Tico's Google app on a server you run**
 
-The server's operator can set Tico's OAuth client in its environment, `TICO_GOOGLE_OAUTH_CLIENT_ID` and `TICO_GOOGLE_OAUTH_CLIENT_SECRET`, as a Web application client whose redirect URI is `<TICO_PUBLIC_URL>/api/v2/mail/google/callback`. Tools > Settings > Email can set the same client under **One account at a time**. When the environment sets it, the card says Set on the server and can't change it. Until one of them is set, Connect Google isn't set up on this server. A self-hosted team may use its own client the same way.
+The server's operator can set Tico's OAuth client in its environment, `TICO_GOOGLE_OAUTH_CLIENT_ID` and `TICO_GOOGLE_OAUTH_CLIENT_SECRET`, as a Web application client whose redirect URI is `<TICO_PUBLIC_URL>/api/v2/mail/google/callback`. Library > Tools > Email can set the same client under **One account at a time**. When the environment sets it, the card says Set on the server and can't change it. Until one of them is set, Connect Google isn't set up on this server. A self-hosted team may use its own client the same way.
 
 ## Turning sending on
 
@@ -735,8 +761,8 @@ An older daily cap stays as the bot's cap. A retired `registry/mail-policy.yaml`
 inbox policies (blocked recipients, owner-handled addresses, sending off, paused inboxes, caps) and never again.
 The older `tico bot mail` / `/bots/{bot}/mail-settings` controls remain
 compatible: their switch sets the bot's mode, and forward addresses are refused. `bot.yaml` carries no sending
-setting, and Tico reads no `registry/mail-policy.yaml`. The message
-bot's template also carries `questions/mail-triage.json`, so the decision questions are in the bot's own repository wherever it runs.
+setting, and Tico reads no `registry/mail-policy.yaml`. A message bot made from the retired Inbox Manager template
+carries `questions/mail-triage.json` in its own repository, so its decision questions are there wherever it runs.
 
 **The decision model.** A Message automation's decide step and the spam and injection check (`tico classify`) ask the
 server's decision model. It asks the Tico AI Gateway first, with the gateway key in the server's `.env`

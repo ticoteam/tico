@@ -209,6 +209,7 @@ export function PictureViewer({ pictures, at, onAtChange, local = false }: Pictu
     }
     if (g.type === 'mouse') {
       if (g.onImg) setZ((was) => toggle(was, actual(), pt.x, pt.y, box()));
+      else if (isFit(z)) onAtChange(null);
       return;
     }
     const tap = lastTap.current;

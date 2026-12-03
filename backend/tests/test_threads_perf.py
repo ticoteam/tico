@@ -455,3 +455,26 @@ def test_a_page_access_change_resets_a_round_stream_reading_across_it_as_a_lone_
     got = round_of(api, (ben, after, {}, lambda: None), (ben, moved, {}, lambda: None))
     assert [result[2] for result in got] == [True, False]  # (events, cursor, reset, more)
     assert [lone_read(api, ben, at)[2] for at in (after, moved)] == [True, False]
+
+
+def test_the_shared_message_store_drops_its_oldest_past_its_byte_bound(monkeypatch):
+    """A few long messages hold no more than the byte bound, whatever the entry count: the oldest go first."""
+    monkeypatch.setattr(E.Hydrated, "BYTES", 3 * (E.Hydrated.ENTRY_BYTES + 1010))
+    shared = E.Hydrated()
+    long = lambda n: ({"id": f"m{n}", "body": "x" * 1000}, {})
+    for n in range(5):
+        shared.put({(f"m{n}", n): long(n)})
+    assert set(shared.get({(f"m{n}", n) for n in range(5)})) == {("m2", 2), ("m3", 3), ("m4", 4)}
+    built = []
+
+    def build(n):
+        data = E._Data({"n": n})
+        data.encoded = "y" * 700
+        built.append(n)
+        return data
+
+    for n in range(5):
+        shared.event(n, lambda n=n: build(n))
+    shared.event(4, lambda: build(99))
+    shared.event(0, lambda: build(0))
+    assert built == [0, 1, 2, 3, 4, 0], "the newest is kept, the oldest built again"

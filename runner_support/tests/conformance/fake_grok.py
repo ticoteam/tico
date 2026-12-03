@@ -10,8 +10,9 @@ containing HANG streams one chunk and then waits, once per $FAKE_LOG, until its 
 import json
 import os
 import sys
-import time
 import uuid
+
+import waiting
 
 GRANTED = (
     "XAI_API_KEY",
@@ -134,8 +135,7 @@ def main():
             if "HANG" in text and not os.path.exists(marker):
                 open(marker, "w").close()
                 chunk(session, "Working on it")
-                while os.getppid() == parent:
-                    time.sleep(0.1)
+                waiting.until_the_runner_goes(parent)
                 return
             if "PUBLISH" in text and cwd.get(session):  # a deliverable the runner publishes as a Tico file
                 os.makedirs(os.path.join(cwd[session], "reports"), exist_ok=True)

@@ -293,6 +293,7 @@ CAPTURES = [
     ("bot_files", "bots/ops/files", {}),
     ("pages", "pages", {}),
     ("automations", "automations", {}),
+    ("assistant_feed", "assistant/feed", {"tz": "UTC"}),
 ]
 
 

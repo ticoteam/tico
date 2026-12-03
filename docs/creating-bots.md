@@ -190,26 +190,14 @@ skill of that name is left alone unless you say to replace it. Nothing stays lin
 
 ## Message bots
 
-A message bot is assigned to one human on the roster. **Settings → Bots → Add from template** (and
-the Finish setup cards) show a human picker when the template is `inbox-manager`. The chosen address is
-appended to the instructions as `Mailbox: <email>`, and Agent Ops fills `{{mailbox}}` in
-`bot.yaml` from that line. The bot is created `planned`, with its gmail Tool at `read` and `draft`, one
-routine, the weekday 07:30 email brief in America/Los_Angeles (change its time zone on its automation in Automations),
-declared off and switched on when its setup starts, and gmail `read`/`draft` plus calendar `read` on that mailbox. It reads only that mailbox,
-through the grant it gets as its person's message bot (Tools); another mailbox is that mailbox's
-person's grant to give. It starts with filing off (no labels, no archive) and shows what it would do.
+There is no message bot template to add. A person's own inbox is their Assistant's work: ask it to "set up my inbox".
+The inbox has a Message automation on the server that files and sorts each new message as it arrives (its rules, then
+its decide step), and the Assistant briefs the person on what it did (`tico automation recent-runs --trigger message`)
+and what is still in the inbox (`tico email inbox <address>`). What still needs a human is labelled `hub/needs-owner`
+once filing is on. Nothing is sent. See [Message bots](mail.md) and [Routines](routines.md).
 
-There is no per-user OAuth. One Google service account acts as every mailbox; the `tools:` block
-names the address, never a personal login. Mail-local calendar commands can read and create events on every address in `registry/people.yaml`,
-whether or not the manifest includes that mailbox and even when Gmail is read-only. Tico's MCP/API
-calendar tools instead allow a bot only the team owner's and its operator's calendars
-([calendar paths](mail.md#calendar)). After the first message bot, pick
-another human to create another (`<id>-inbox`).
-
-The person's inbox has a Message automation on the server that files and sorts each new message as it arrives (its
-rules, then its decide step). A brief reads what it did (`tico automation recent-runs --trigger message`) and what is
-still in the inbox (`tico email inbox <address>`). What still needs a human is labelled `hub/needs-owner` once filing
-is on. Nothing is sent. See [Message bots](mail.md) and [Routines](routines.md).
+A bot made from the retired Inbox Manager template is still its person's message bot (their `inbox_bot`) and keeps
+reading only that mailbox, through the grant it holds on it (Tools), until someone moves the person off it.
 
 ## 1. What a bot is here
 

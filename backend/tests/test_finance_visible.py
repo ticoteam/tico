@@ -1,4 +1,4 @@
-"""The one view rule for records (backend/finance/visible.py), on a vendor: what each reader sees of it. Three vendors
+"""The one view rule for records (backend/modules/finance/finance/visible.py), on a vendor: what each reader sees of it. Three vendors
 share one month. Acme Cloud has a spending bot's line, a person's line and an untagged line. Mixed Co has a visible
 line and a line on payroll (a private account). Payroll Co has only payroll. Readers: the owner; Cara, who leads Web (her
 default view covers Web and the people under her); Ben, who leads Engineering (Web is under it); a spending bot with its
@@ -9,9 +9,9 @@ without full detail. Unattributed is the reader's slice of the lines with no tea
 
 import pytest
 
-from backend.finance import reads as FR
-from backend.finance import tab_ap
-from backend.finance.core.errors import FinanceError
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance import tab_ap
+from backend.modules.finance.finance.core.errors import FinanceError
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, spend, store
 
 CODER, SELLER = "bot:coder", "bot:seller"

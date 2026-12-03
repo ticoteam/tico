@@ -118,6 +118,10 @@ export function coldPage(cold: { task: string; pipeline?: string; words: TaskWor
   return { to: p ? `/tasks/${encodeURIComponent(p)}` : '/tasks', search: withOpen(page, { task: cold.task, ...(p && { list: p }), words: cold.words }) };
 }
 
+/** The message a link to a task names in its hash (`#msg-<id>`, the router's hash with or without its `#`): its
+    Comments open on it. */
+export const messageOfHash = (hash: string | null | undefined): string | null => /^#?msg-(.+)$/.exec(hash ?? '')?.[1] ?? null;
+
 /** A search update (`navigate({ to: '.', search })`) that changes the open task's words, the page's kept. */
 export const changeWords =
   (change: (words: TaskWords) => TaskWords) =>

@@ -67,6 +67,19 @@ export const holdQuery = (id: string) =>
     queryFn: ({ signal }) => api.get<Hold>(`/api/v2/rule-holds/${enc(id)}`, { signal }),
   });
 
+/** Its author takes a held write back (POST /api/v2/rule-holds/{id}/withdraw): kept, and nothing is sent. Shown once the
+    server took it; a refusal rejects with its words. */
+export function withdrawHold(id: string): Promise<Hold> {
+  const kept = (h: Hold): Hold => ({ ...h, state: 'kept', can_send: false, can_withdraw: false, nonce: undefined });
+  return write<Hold>({
+    key: holdQuery(id).queryKey,
+    wait: true,
+    optimistic: (cur: Hold | undefined) => cur && kept(cur),
+    send: (idempotencyKey) => api.post<Hold>(`/api/v2/rule-holds/${enc(id)}/withdraw`, {}, { idempotencyKey }),
+    settle: (cur: Hold | undefined, answer: Hold) => (answer && typeof answer.id === 'string' ? answer : cur),
+  });
+}
+
 /** Whether another hold on the task still waits, besides `id`, from what is read. */
 export const othersHeld = (task: string, id: string): boolean =>
   (queryClient.getQueryData(taskHoldsQuery(task).queryKey) ?? []).some((h) => h.id !== id && h.state === 'held');

@@ -1,0 +1,19 @@
+{
+  "build": "../build/web",
+  "base": "/next/",
+  "entry": "index.html",
+  "js": { "raw": 1650000, "gzip": 600000 },
+  "css": { "raw": 175000, "gzip": 43000 },
+  "stylesheets": 32,
+  "forbidden": [
+    { "what": "marked (Markdown parser)", "chunk": "^marked[.-]", "module": "node_modules/marked/", "text": "marked(): input parameter is undefined or null" },
+    { "what": "livekit-client (calls)", "chunk": "^livekit-client[.-]", "module": "node_modules/livekit-client/", "text": "livekit.VideoLayer" },
+    { "what": "pdfjs-dist (PDF reader)", "chunk": "^pdf(\\.worker)?(\\.min)?-", "module": "node_modules/pdfjs-dist/", "text": "pdfjs_internal_id_" },
+    { "what": "KaTeX (math)", "chunk": "^katex-", "module": "node_modules/katex/", "text": "KaTeX parse error: " },
+    { "what": "Mermaid (diagrams)", "chunk": "^mermaid", "module": "node_modules/mermaid/", "text": "No diagram type detected matching given configuration for text: " },
+    { "what": "ELK (diagram layout)", "chunk": "^elk-", "module": "node_modules/elkjs/" },
+    { "what": "Cytoscape (diagram graphs)", "chunk": "^cytoscape", "module": "node_modules/cytoscape/" },
+    { "what": "Shiki (code highlighting)", "chunk": "^shiki", "module": "node_modules/shiki/", "text": "Shiki instance has been disposed" },
+    { "what": "noVNC (a computer's screen)", "chunk": "^rfb-", "module": "node_modules/@novnc/" }
+  ]
+}

@@ -1,34 +1,34 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { activityQuery, agentWords, dropRun, liveQuery, markRead, rowsOf, seedRun, timelineQuery, useReplying, type LiveRun, type TimelineView } from '@/conversation';
+import { activityQuery, agentWords, dropRun, liveQuery, markRead, rowsOf, seedRun, timelineQuery, useReplying, type LiveRun } from '@/conversation';
 import { keys, useActor } from '@/data';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
-import { type FailedRead, ReadFault, Section } from '@/pagekinds';
+import { type FailedRead, ReadFault } from '@/pagekinds';
 import { threadQuery } from '@/features/threads/exports';
 import { CHAT, tabAddress } from './model';
 import { Face } from './parts';
 import { useTaskWords } from './routing';
-import { sessionRunQuery, type SessionRun as RunSnapshot, type TaskData, type TaskSession } from './queries';
+import { ownThreadHint, sessionRunQuery, type SessionRun as RunSnapshot, type TaskData, type TaskSession } from './queries';
 
 /* Each agent on a task has its own session view on the task's one thread (its stamped messages and those that
-   @mention it); the comments are the rest, a log that reaches only whom they name. One read mark per task: the page
-   keeps the mark it had when it opened, then marks the task read, and the Sessions list marks each session with newer
-   messages than the kept mark. */
-
-/** The comments of a task's thread: what the task's chat shows when no agent's session is open. */
-export const COMMENTS: TimelineView = { comments: true };
+   @mention it). Comments is the whole thread: the comments and every agent's session, one conversation, each message
+   through the server's own check for its reader. One read mark per task: the page keeps the mark it had when it
+   opened, then marks the task read, and the Sessions list marks each session with newer messages than the kept mark. */
 
 /** Whether the task's conversation is its own thread (`task_id` is the task), or undefined until that is read. A task
     filed in its owner's main chat has no comments or sessions of its own: its chat is that chat. */
-export function useOwnThread(t: Pick<TaskData, 'id' | 'conversation_id'> | undefined): boolean | undefined {
+export function useOwnThread(t: Pick<TaskData, 'id' | 'conversation_id' | 'own_thread' | 'own_thread_of'> | undefined): boolean | undefined {
   return useThreadRead(t).own;
 }
 
 /** `useOwnThread`, and whether the thread's read failed (with nothing held), with a way to read it again. */
-export function useThreadRead(t: Pick<TaskData, 'id' | 'conversation_id'> | undefined) {
+export function useThreadRead(t: Pick<TaskData, 'id' | 'conversation_id' | 'own_thread' | 'own_thread_of'> | undefined) {
   const room = useQuery({ ...threadQuery(t?.conversation_id ?? ''), enabled: !!t?.conversation_id });
-  return { own: room.data ? room.data.task_id === t?.id : undefined, failed: room.isError && !room.data, room };
+  // The thread's read says whose it is. Until it lands, the task read's word for that same conversation stands in, so
+  // the chat opens its timeline beside the thread's read, not after it; a copy without that word waits for the thread.
+  const own = room.data ? room.data.task_id === t?.id : ownThreadHint(t);
+  return { own, failed: room.isError && !room.data, room };
 }
 
 /** In place of a task's chat whose thread did not read: says why. */
@@ -52,12 +52,12 @@ export function useOpenedMark(thread: string | null | undefined): number | null 
   return useSyncExternalStore(watch, () => (thread ? (opened.get(thread) ?? null) : null));
 }
 
-/** The task's page, once, on entry: keeps the read mark the comments' first read brings (before anything marks it), then
+/** The task's page, once, on entry: keeps the read mark Comments' first read brings (before anything marks it), then
     marks the task read up to its newest message (a comment's, or any session's `last_seq`). A view of the thread never
     marks it by itself. */
 export function useTaskReadMark(t: Pick<TaskData, 'conversation_id' | 'sessions'>, own: boolean | undefined) {
   const thread = own ? t.conversation_id : null;
-  const { data } = useInfiniteQuery({ ...timelineQuery(thread ?? '', COMMENTS), enabled: !!thread });
+  const { data } = useInfiniteQuery({ ...timelineQuery(thread ?? ''), enabled: !!thread });
   const marks = data?.pages[0]?.read_marks;
   useEffect(() => {
     if (!thread || !marks || opened.has(thread)) return;
@@ -100,6 +100,17 @@ export function useTaskLive(t: Pick<TaskData, 'id' | 'conversation_id'>, own: bo
   const client = useQueryClient();
   const moved = data ? data.messages + Object.values(data.runs).reduce((a, b) => a + b, 0) : 0;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seen = useRef<Record<string, number>>({});
+  // Reset debounce timer and per-agent run counts whenever the open task changes (TaskModal) or unmounts.
+  useEffect(() => {
+    seen.current = {};
+    return () => {
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+      }
+    };
+  }, [task]);
   useEffect(() => {
     if (!moved || timer.current) return;
     timer.current = setTimeout(() => {
@@ -107,8 +118,6 @@ export function useTaskLive(t: Pick<TaskData, 'id' | 'conversation_id'>, own: bo
       void client.invalidateQueries({ queryKey: keys.tasks.detail(task), exact: true });
     }, SESSIONS_WAIT_MS);
   }, [moved, client, task]);
-  useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
-  const seen = useRef<Record<string, number>>({});
   const runs = data?.runs;
   useEffect(() => {
     if (!runs) return;
@@ -133,7 +142,7 @@ function sessionsOf(t: TaskData, runs: { bot: string; ended: boolean }[]): TaskS
 function SessionRow({ agent, href, unread, selected }: { agent: string; href: string; unread: boolean; selected: boolean }) {
   const name = useActor(agent)?.name ?? agentWords(agent);
   return (
-    <Row className="who" title={name} href={href} unread={unread} selected={selected} target={`task-session:${agent}`}>
+    <Row className="who dt-sess" title={name} href={href} unread={unread} selected={selected} target={`task-session:${agent}`}>
       <Face id={agent} decorative />
       <span className="row-title">{name}</span>
     </Row>
@@ -148,8 +157,9 @@ const withSession = (search: Record<string, unknown>, agent: string): string => 
   return out.toString();
 };
 
-/** Sessions: one row per agent on the task, each opening its session view in the task's chat (a phone's chat card). New
-    when it has messages past the mark the page opened with. A task filed in its owner's main chat has none. */
+/** Sessions: one per agent on the task, each opening its session view in the task's chat (a phone's chat card). New
+    when it has messages past the mark the page opened with. A task filed in its owner's main chat has none. One
+    property of Details' grid: the agents a wrapping line of pills. */
 export function Sessions({ t }: { t: TaskData }) {
   const own = useOwnThread(t);
   const thread = own ? t.conversation_id : null;
@@ -161,17 +171,20 @@ export function Sessions({ t }: { t: TaskData }) {
   if (!rows.length) return null;
   const to = tabAddress(t, cards ? CHAT : tab);
   return (
-    <Section name="Sessions" count={rows.length} target={`task-sessions:${t.id}`}>
-      {rows.map((s) => (
-        <SessionRow
-          key={s.agent}
-          agent={s.agent}
-          href={`${to}?${withSession(search, s.agent)}`}
-          unread={old !== null && (s.last_seq ?? 0) > old}
-          selected={search.session === s.agent}
-        />
-      ))}
-    </Section>
+    <section className="dt-kv is-wide dt-sessions" aria-label="Sessions" data-target={`task-sessions:${t.id}`}>
+      <span className="dt-k">Sessions</span>
+      <span className="dt-v">
+        {rows.map((s) => (
+    <SessionRow
+      key={s.agent}
+      agent={s.agent}
+      href={`${to}?${withSession(search, s.agent)}`}
+      unread={old !== null && (s.last_seq ?? 0) > old}
+      selected={search.session === s.agent}
+    />
+        ))}
+      </span>
+    </section>
   );
 }
 
@@ -187,9 +200,11 @@ export function snapshotRun(run: RunSnapshot, agent: string): LiveRun {
   const pieces = run.parts ?? (run.text?.trim() ? [{ kind: 'reply', text: run.text }] : []);
   const texts = pieces.filter((p) => p.kind !== 'tool').map((p) => p.text);
   const last = pieces.at(-1);
-  if (!last) return { run: id, bot: agent, parts: [], typing: null, doing: 'think', ended: false };
-  if (last.kind === 'tool') return { run: id, bot: agent, parts: texts, typing: null, doing: 'work', label: last.text, ended: false };
-  return { run: id, bot: agent, parts: texts.slice(0, -1), typing: last.text, doing: 'type', ended: false };
+  // its start, so its working line counts its minutes ("Working… 3 min")
+  const since = run.started_at ? { since: run.started_at } : {};
+  if (!last) return { run: id, bot: agent, parts: [], typing: null, doing: 'think', ended: false, ...since };
+  if (last.kind === 'tool') return { run: id, bot: agent, parts: texts, typing: null, doing: 'work', label: last.text, ended: false, ...since };
+  return { run: id, bot: agent, parts: texts.slice(0, -1), typing: last.text, doing: 'type', ended: false, ...since };
 }
 
 /** An agent's run on the task as its session shows it (GET .../execution?agent=), read on opening and again on each

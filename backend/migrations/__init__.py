@@ -58,12 +58,18 @@ CUTOVER_PREREQUISITES = {
     "20261123191939_messages_session_agent": ("20261122133157_outside_intake.sql",),
     # An index on question_marks: on a company at the floor, run newest first, the table is made first.
     "20261124054917_question_marks_cleared_message": ("20261117033356_question_marks.sql",),
+    # Needs you's indexes, one on question_marks: the same.
+    "20261201155248_needs_you_perf_indexes": ("20261117033356_question_marks.sql",),
     # `bot_file_versions` columns in one order whichever runs first: preview_html_blob_ids adds its column before this.
     "20261125055503_page_kit": ("20261124213459_preview_html_blob_ids.sql",),
     # The same for page_apps' `app` column: after page_kit's (which brings preview_html_blob_ids' before its own).
     "20261125055536_page_apps": ("20261125055503_page_kit.sql",),
     # flight_slow_parts alters a table this drops: on a company at the floor, run newest first, the ALTER runs first.
     "20261127053651_drop_hub_flight_tables": ("20261126013526_flight_slow_parts.sql",),
+    # Relationship core adds the earlier tasks columns before the routine flag is appended.
+    "20261130232612_task_routine": ("20261122122620_relationship_core.py",),
+    # An index on outbound_actions: on a company at the floor, run newest first, the table is made first.
+    "20261201155301_undo_botstatus_perf_indexes": ("20261122001930_outbound_actions.sql",),
 }
 RETIRED_LIST = "retired.txt"
 # Older releases recorded their pre-file history as `legacy_user_version_<N>` and `legacy_cloud_<N>` rows with this
@@ -205,13 +211,14 @@ def _at_floor(conn, tables, directory=None):
 @contextmanager
 def read_only(path):
     """A connection that reads the database as it is, with what its write-ahead log holds, and changes no byte of it,
-    of its -wal or of its -shm, and makes no file next to it. A read-write connection would merge the log into the
+    of its -wal or of its -shm. A read-write connection would merge the log into the
     file when it closes; a plain read-only one still writes the -shm index and makes a missing -wal and -shm.
     - No log (a clean stop): the file alone is the database, read as immutable (no locks, no -shm, no -wal).
     - A log and its index (a running server, or one that stopped without closing): the index is opened read-only, and
       SQLite reads the log itself where the index cannot be trusted.
     - A log without its index (copied without it): the file and its log are read from a copy, since SQLite reads a log
-      only through an index it can write."""
+      only through an index it can write. The copy is as large as the database, so it goes in an owner-only directory
+      beside the file, on the same disk, removed after: never /tmp, which a container keeps in memory."""
     wal, shm = Path(f"{path}-wal"), Path(f"{path}-shm")
     uri = path.resolve().as_uri()
     if not wal.is_file() or wal.stat().st_size == 0:
@@ -221,7 +228,7 @@ def read_only(path):
         with closing(sqlite3.connect(f"{uri}?mode=ro&readonly_shm=1", uri=True)) as conn:
             yield conn
     else:
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix=f".{path.name}-preflight-") as scratch:
             copy = Path(scratch) / path.name
             shutil.copyfile(path, copy)
             shutil.copyfile(wal, f"{copy}-wal")

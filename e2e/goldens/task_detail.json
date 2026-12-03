@@ -79,16 +79,21 @@
         "actor_name": "Ana",
         "created_at": "<time>",
         "field": "move",
+        "from_kind": null,
         "id": "<id3>",
+        "move": "new",
         "new": "general-todo",
         "note": "",
         "old": null,
+        "owner": "human:ana",
+        "owner_name": "Ana",
         "source": {
           "kind": "person",
           "link": null,
           "name": "Ana"
         },
         "task_id": "<task>",
+        "to_kind": "work",
         "via": null
       },
       {
@@ -167,17 +172,23 @@
         "actor": "keeper",
         "created_at": "<time>",
         "field": "move",
+        "from_kind": "work",
         "id": "<id8>",
+        "move": "done",
         "new": "general-done",
         "note": "",
         "old": "general-todo",
+        "owner": "bot:ops",
+        "owner_name": "ops",
         "source": {
           "kind": "system",
           "link": null,
           "name": ""
         },
         "task_id": "<task>",
-        "via": null
+        "to_kind": "done",
+        "via": null,
+        "was_owner": "bot:ops"
       }
     ],
     "execution": {
@@ -255,6 +266,7 @@
     ],
     "mover": true,
     "next_before": "<volatile>",
+    "own_thread": true,
     "parent": null,
     "run_model": null,
     "runs": [],

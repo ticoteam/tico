@@ -8,6 +8,7 @@ import type * as conversations from '@/conversation';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { forgetPlaces, notePlace, openOf, openTasksOver } from '@/lib';
+import { pressRow } from '@/test/pressRow';
 import type { TaskData } from './queries';
 import { TaskChat, TaskPage } from './TaskPage';
 
@@ -15,7 +16,13 @@ import { TaskChat, TaskPage } from './TaskPage';
 function OnTask() {
   // the task over the page while the address names it, as the task modal draws it
   const open = useLocation({ select: (l) => openOf(l.search as Record<string, unknown>)?.task });
-  return open === '12' ? <TaskPage task="12" /> : null;
+  // Comments beside the page, as the task modal draws them: what waits on the person is answered there
+  return open === '12' ? (
+    <>
+      <TaskPage task="12" />
+      <TaskChat task="12" />
+    </>
+  ) : null;
 }
 
 /* A stopped agent's notice (backend/bot_stops.py): the task read names the agent when the person may release it, and
@@ -59,8 +66,9 @@ let released = false;
 function base(url: string): Reply {
   if (url.includes('/api/v2/tasks/%2312') || url.endsWith('/api/v2/tasks/t1'))
     return { body: { task: task(released ? { stopped_agent: null, status: 'closed' } : {}), runs: [], children: [], can_comment: true, mover: true, stopped_agent: released ? null : task().stopped_agent } };
-  if (url.endsWith('/files?all=1')) return { body: { files: [] } };
-  if (url.includes('/needs-you')) return { body: { items: [{ task: { id: 't1', number: 12, pipeline_id: 'p1' } }] } };
+  if (url.endsWith('/files?all=true')) return { body: { files: [] } };
+  // released, the notice is closed: Needs you no longer lists it
+  if (url.includes('/needs-you')) return { body: { items: released ? [] : [{ task: { id: 't1', number: 12, pipeline_id: 'p1' } }] } };
   if (url.includes('/api/v2/pipelines')) return { body: { pipelines: [] } };
   return { body: {} };
 }
@@ -145,7 +153,7 @@ describe("a stopped agent's notice", () => {
     const row = { id: 't1', number: 12, pipeline_id: 'p1', title: 'Sales Owner stopped after 5 failed runs in a row' };
     queryClient.setQueryData(['flow'], { count: 1, items: [row], requests: [], task_ids: ['t1'], order: ['t1'], waits: { t1: ['n1'] } } as never);
     const router = show(<OnTask />, '/needs-you?view=all');
-    await act(() => router.navigate({ href: '/tasks/p1/12' }));
+    await act(() => pressRow(() => router.navigate({ href: '/tasks/p1/12' })));
     fireEvent.click(within(await decision()).getByRole('button', { name: 'Release' }));
     await waitFor(() => expect(router.state.location.href).toBe('/needs-you?view=all'));
     expect((queryClient.getQueryData(['flow']) as { task_ids: string[] } | undefined)?.task_ids ?? []).toEqual([]);

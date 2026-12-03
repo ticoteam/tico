@@ -68,7 +68,21 @@ def is_limit(text, now=None):
     text = str(text or "")
     if not text or gateway.run_code(text) or login_holds.capacity(text):
         return False
-    return bool(LIMIT_RE.search(text) or login_holds.payment(text) or login_holds.reset_from_text(text, now or H.now()))
+    return bool(
+        LIMIT_RE.search(text)
+        or login_holds.payment(text)
+        or login_holds.credit_refusal(text)
+        or login_holds.reset_from_text(text, now or H.now())
+    )
+
+
+def credit_refusal(body, errors):
+    """An explicit billing refusal, from the runner's typed failure or the provider's own notice."""
+    failure = getattr(body, 'failure', None)
+    return bool(failure and failure.code == 'api_error_402') or any(
+        gateway.out_of_credit(text) or login_holds.credit_refusal(text) or login_holds.payment(text)
+        for text in (*errors, body.text)
+    )
 
 
 def error_class(text):
@@ -119,7 +133,8 @@ def classify(c, aid, body, now=None):
     elif body.primary_limited:
         return None
     found = [t for t in candidates if is_limit(t, now)]
-    if found:
+    typed = getattr(body, 'failure', None)
+    if found or (typed and typed.code == 'api_error_402'):
         body.limited = True
         if not body.limit_resets_at:
             for text in found:
@@ -245,11 +260,19 @@ def is_held(hold):
     return bool(hold) and hold["until_at"] is None
 
 
-def probe(c, bot, job_id):
-    """Called by the claim, in its write transaction, with the job it is about to hand out: True when it must pass the
-    job over because the bot is held and this is not its try (holds.take_probe)."""
+def refuses(c, bot):
+    """Whether the claim must pass the bot's job over: the bot is held and its try is not due. Reads only: the try is
+    spent by `take_probe` once the job is really handed out, never by a job the claim then drops or puts back."""
     hold = get(c, bot)
-    return is_held(hold) and not holds.take_probe(c, hold, job_id)
+    return is_held(hold) and not holds.probe_due(c, hold)
+
+
+def take_probe(c, bot, job_id):
+    """The job the claim hands out is a held bot's try (`refuses` let it through earlier in the same transaction, before
+    the job's own run counted as one of the bot's live runs)."""
+    hold = get(c, bot)
+    if is_held(hold):
+        holds.mark_probe(c, hold, job_id)
 
 
 def _since_failure(c, bot):

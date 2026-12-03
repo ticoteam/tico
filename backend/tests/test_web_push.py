@@ -11,7 +11,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from backend import call_ring, web_push as W
+from backend import web_push as W
+from backend.modules.channels.calls import call_ring
 from backend.auth import Identity
 from backend.tests.helpers.api import headers  # noqa: F401  (the api fixture)
 from backend.tests.helpers.tasks_board import bot_token

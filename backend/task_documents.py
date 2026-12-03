@@ -119,6 +119,9 @@ def record(c: Any, task_id: str, name: str, file_id: str, by: str | None = None)
         from .files import list_again
 
         list_again(c, file_id)  # back from its page's archive on each task it is on
+    from . import issue_sync
+
+    issue_sync.page_published(c, file_id)  # a Counsel read of this file is a page copy now: its sync ends here
     if by is None:
         row = c.execute("SELECT bot_id FROM bot_files WHERE id=?", (file_id,)).fetchone()
         by = f"bot:{row['bot_id']}"

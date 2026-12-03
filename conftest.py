@@ -277,12 +277,18 @@ def inside_one_half_hour():
     """Spend windows and daily caps are real half hours, days, weeks and months, each read from the real clock where
     it is used. A test that spends and then reads its window must do both inside one: this starts it clear of the
     next edge (every longer window ends on a half hour), waiting out the few seconds before one."""
-    import time
     from datetime import datetime, timezone
 
-    left = 1800 - datetime.now(timezone.utc).timestamp() % 1800
+    from backend.tests.helpers.wait import wait_for
+
+    def left_in_this_half_hour():
+        return 1800 - datetime.now(timezone.utc).timestamp() % 1800
+
+    left = left_in_this_half_hour()
     if left < 20:
-        time.sleep(left + 0.05)
+        wait_for(
+            lambda: left_in_this_half_hour() >= 20, "the clock past the next half hour", seconds=left + 5, every=0.05
+        )
 
 
 @pytest.fixture(scope="session")
@@ -331,6 +337,21 @@ def api_database(tmp_path_factory, request):
             source.backup(target)
     snapshot.with_suffix(".building").replace(snapshot)
     return snapshot
+
+
+@pytest.fixture(scope="session")
+def modules_registered():
+    """Support's hooks in Core (backend/modules/support/registration.py), as every server process has them from
+    create_app: a backend test that calls Core directly, with no app, meets the same Support as the server."""
+    from backend import api_routing
+
+    api_routing.register_modules()
+
+
+@pytest.fixture(autouse=True)
+def backend_modules_registered(request):
+    if "backend" in request.node.path.relative_to(Path(__file__).resolve().parent).parts[:1]:
+        request.getfixturevalue("modules_registered")
 
 
 @pytest.fixture(scope="session")

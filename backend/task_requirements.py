@@ -73,11 +73,12 @@ def active_person(conn: "sqlite3.Connection", actor: object) -> bool:
     return text[len("human:") :] in read_cache.value(conn, ("active_people",), lambda: _active_ids(conn), shared=True)
 
 
-# The people who are here and can act (`active_person`).
+# The people who are here and can act (`active_person`). The roster's people who cannot act are one list, built once
+# per statement: a NOT EXISTS naming h.id walked the whole roster again for every person.
 ACTIVE_PEOPLE_SQL = (
-    "SELECT h.id FROM humans h WHERE NOT EXISTS (SELECT 1 FROM registry_metadata m, "
+    "SELECT h.id FROM humans h WHERE h.id NOT IN (SELECT json_extract(p.value, '$.id') FROM registry_metadata m, "
     "json_each(CASE WHEN json_valid(m.value) THEN m.value ELSE '{}' END, '$.people') p "
-    "WHERE m.key='people' AND json_extract(p.value, '$.id') = h.id "
+    "WHERE m.key='people' AND json_extract(p.value, '$.id') IS NOT NULL "
     "AND (json_extract(p.value, '$.hidden') OR json_extract(p.value, '$.directory_left') "
     "OR json_extract(p.value, '$.sign_in') = 0))"
 )
@@ -233,6 +234,17 @@ def prime(conn: "sqlite3.Connection", tasks: Iterable[Row]) -> None:
             values.setdefault((what, key), rows)
     _prime_pages(conn, tasks)
     _prime_linked_done(conn, tasks)
+
+
+def prime_stages(conn: "sqlite3.Connection", stage_ids: Iterable[str]) -> None:
+    """Read the requirements of many stages together, for the `on_stage` reads that follow in this snapshot (a list of
+    pipeline records). Nothing outside a snapshot."""
+    values = read_cache.cache(conn)
+    if values is None:
+        return
+    unread = sorted({str(s) for s in stage_ids if s and ("requirements_on_stage", str(s)) not in values})
+    for key, rows in _by(conn, STAGE_SQL, "stage_id", unread).items():
+        values.setdefault(("requirements_on_stage", key), rows)
 
 
 def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row]) -> None:

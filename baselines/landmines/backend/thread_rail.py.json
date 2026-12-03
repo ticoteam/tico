@@ -1,0 +1,5 @@
+{
+  "backend/thread_rail.py": {
+    "no-wide-select-star": 3
+  }
+}

@@ -1292,6 +1292,9 @@ def decide(conn, actor, proposal_id, decision, note="", why=None, option=None, m
             proposal_id,
         ),
     )
+    from . import goal_asks
+
+    goal_asks.decided(conn, row)  # its `goal` item leaves the Needs you it stood in
     if row["goal_id"]:
         _event(
             conn,

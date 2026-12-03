@@ -1,6 +1,7 @@
-"""The three `runner` entry points kept until every installed unit has moved to runner_support: units written before
-it run `python -m runner` (runner/__main__.py), cloud machine images saved before it run `python -m runner.cloud_machine
-boot` (runner/cloud_machine.py), and runner/__init__.py is the package."""
+"""What is left of the legacy `runner` package. `python -m runner` (runner/__main__.py) is deleted: every in-service
+computer starts through runner_support, and the server holds a checkout that does not (runner_versions.held). The
+`python -m runner.cloud_machine boot` forwarder (runner/cloud_machine.py) stays: a cloud image saved before v0.6.315
+boots it, and its first boot can move the checkout to the newest release before the boot unit is moved."""
 
 import importlib
 import subprocess
@@ -14,18 +15,16 @@ def run(*args):
     return subprocess.run([sys.executable, *args], cwd=ROOT, capture_output=True, text=True, timeout=60)
 
 
-def test_runner_package_holds_only_the_three_entry_points():
+def test_runner_package_holds_only_the_cloud_boot_forwarder():
     kept = sorted(p.name for p in (ROOT / "runner").iterdir() if not p.name.startswith((".", "__pycache__")))
-    assert kept == ["__init__.py", "__main__.py", "cloud_machine.py"]
+    assert kept == ["__init__.py", "cloud_machine.py"]
     runner = importlib.import_module("runner")
     assert Path(runner.__file__).resolve() == (ROOT / "runner" / "__init__.py").resolve()
 
 
-def test_python_dash_m_runner_still_parses_unit_commands():
+def test_python_dash_m_runner_no_longer_starts():
     said = run("-m", "runner", "--help")
-    assert said.returncode == 0, said.stderr
-    for command in ("run", "connectors", "close-calls", "importers", "catalog"):
-        assert command in said.stdout
+    assert said.returncode != 0 and "cannot be directly executed" in said.stderr
 
 
 def test_runner_cloud_machine_is_runner_support_cloud_machine():
@@ -84,10 +83,6 @@ def started_with(monkeypatch, module, *, shim_env=None):
     assert "TICO_RUNNER_SHIM" not in os.environ  # never handed on: a process the runner starts is not "through runner/"
     assert moved == [True]  # a cloud machine's boot unit moves at every runner start (cloud_machine.move_at_start)
     return seen
-
-
-def test_python_dash_m_runner_tells_the_rust_runner_it_started_through_the_old_package(monkeypatch):
-    assert started_with(monkeypatch, "runner")["TICO_RUNNER_ENTRY"] == "runner"
 
 
 def test_python_dash_m_runner_support_tells_the_rust_runner_it_started_through_runner_support(monkeypatch):

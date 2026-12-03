@@ -2,13 +2,15 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{The change, in the words of the people who use it}}</title>
 <style>
+:root{--sans:system-ui,-apple-system,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--t-sm:13px;--t-base:15px;--t-md:16px;--t-lg:20px;--t-xl:28px;--bg:#191b1a;--surface:#222524;--surface2:#2b2f2e;--line:#363b39;--ink:#e8eae9;--muted:#9aa29f;--accent:#6ea8fe;--on-accent:#101010;--ok:#4ade80;--wait:#fbbf24;--fail:#f87171}
+html{color-scheme:dark;background:var(--bg);color:var(--ink)}
 .pg{max-width:1000px;margin:0 auto;padding:16px;font:var(--t-base)/1.55 var(--sans,system-ui,sans-serif);color:var(--ink)}
 .pg h1{font-size:var(--t-xl,28px);line-height:1.2;margin:8px 0 6px}
 .desc{font-size:var(--t-md);color:var(--muted);margin:0 0 16px;max-width:68ch}
 .toc{border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:10px 0;margin:0 0 8px}
 .toc b{font-size:var(--t-sm);color:var(--muted)}
 .toc ol{margin:4px 0 0;padding-left:22px}
-.pg a{color:var(--accent,#2f5fd0)}.toc a{color:var(--ink)}
+.pg a{color:var(--accent,#6ea8fe)}.toc a{color:var(--ink)}
 .pg h2{font-size:var(--t-lg);margin:32px 0 8px}
 .pg h3{font-size:var(--t-md);margin:20px 0 6px}
 .pg p,.pg li{max-width:72ch}
@@ -16,11 +18,12 @@
 .pair{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
 .pair>*{flex:1 1 300px;min-width:0}
 figure{margin:0 0 12px;max-width:100%}
+img{max-width:100%;height:auto}
 figure.shot svg{display:block;max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px}
 figcaption{color:var(--muted);margin-top:6px}
 /* A chart: one labelled bar per number, its value inside, readable without a legend. */
 .bars{display:grid;grid-template-columns:max-content 1fr;gap:6px 10px;align-items:center;max-width:640px}
-.bars i{display:block;min-width:2.5em;padding:2px 8px;border-radius:4px;background:var(--accent,#2f5fd0);color:var(--on-accent,#fff);font-style:normal;font-size:var(--t-sm);white-space:nowrap}
+.bars i{display:block;min-width:2.5em;padding:2px 8px;border-radius:4px;background:var(--accent,#6ea8fe);color:var(--on-accent,#101010);font-style:normal;font-size:var(--t-sm);white-space:nowrap}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface2);padding:8px;border-radius:6px;font:var(--t-sm) var(--mono)}
 code{font-family:var(--mono);overflow-wrap:anywhere}
 </style></head><body><main class="pg">

@@ -1,6 +1,5 @@
 {
   "backend/counsel.py": {
-    "core-imports-app": 1,
-    "no-install-closure": 1
+    "no-wide-select-star": 5
   }
 }

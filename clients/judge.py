@@ -1001,7 +1001,7 @@ def from_env(env=None):
 # ----------------------------------------------------------------------------- question sets
 def question_dirs(env=None, cwd=None):
     """Where else a question set may be: `TICO_QUESTIONS_DIR`, the checkout a turn names in `HUB_DIR`, and the `questions/`
-    folder in the bot's own repository (a message bot's template ships `questions/mail-triage.json`), which a computer
+    folder in the bot's own repository (an old message bot's repository has `questions/mail-triage.json`), which a computer
     without this checkout's folder layout still has."""
     env = os.environ if env is None else env
     found = [

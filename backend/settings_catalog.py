@@ -28,7 +28,13 @@ Settings card writes to a route no entry covers.
 import json
 import re
 from dataclasses import dataclass, field as _field
+from functools import partial
 
+from fastapi import Request
+
+from . import api_routing
+from . import models as M
+from .deps import Injected
 from .store import Problem
 
 CLASSES = ("direct", "confirm", "person")
@@ -40,6 +46,7 @@ WHO = {
     "bot": "the bot's owners, its operator, the people above it, an admin or the owner",
     "self": "each person, for themselves",
     "creator": "the person who made it, an admin or the owner",
+    "maker": "the person who made it",
     "operator": "the computer's operator, an admin or the owner",
     "provider": "the provider's owner or an admin",
     "scope": "the people who manage the rule's scope (for a team rule, the owner or an admin)",
@@ -319,6 +326,11 @@ def may(c, auth, who, e, target=None):
 
         sid = (target or {}).get("id")
         return model_subscriptions._may_manage_provider(auth, who, model_subscriptions.row(c, sid) or {"owner_id": ""})
+    if (
+        e.who == "maker"
+    ):  # an outgoing webhook sends what its maker may read: not even the owner edits another's (FV-16)
+        made = _whose(c, e, target)
+        return who.role in ("owner", "human") and (made is None or made == who.actor)
     if who.role == "owner":
         return True
     if e.who == "anyone":
@@ -437,14 +449,12 @@ def plan(
         kind = e.when_held if tried[0] else "direct"
     # The plan is never what a card runs (the card runs the route itself), so Agent Ops acting for a person always gets
     # the card here, and with no way to make one it gets nothing it could run.
-    # A turn's direct change runs only where the gate would admit the run itself (the Assistant's own switches, a credential,
-    # SQL, token or support grant, a sign-in or a removal are the person's own tap): those stay Confirm cards.
+    # A turn's direct change runs only where the gate would run it itself (backend/assistant.py `allowed`): a send, a
+    # spend or a person-only route stays a Confirm card.
     if direct_ok:
-        from .assistant import admits_on_turn, needs_persons_tap
+        from .assistant import admits_on_turn
 
-        direct_ok = admits_on_turn(e.method, "/api/v2/" + request["path"], body) and not needs_persons_tap(
-            e.method, "/api/v2/" + request["path"]
-        )
+        direct_ok = admits_on_turn(e.method, "/api/v2/" + request["path"], body)
         card_direct = not direct_ok
     needs_card = kind == "confirm" or (kind == "direct" and card_direct)
     if direct_ok and not (tried and tried[0]):
@@ -563,107 +573,120 @@ def stored_class(c, method, path, body, trial=None):
     return e, target, "direct" if trial and not trial(e, target, body) else e.when_held
 
 
-def install(app, store, auth, settings):
-    from fastapi import Request
+router = api_routing.router()
 
-    from . import models as M
 
-    @app.get("/api/v2/settings/catalog")
-    def settings_find(request: Request, q: str = "", limit: int = 20):
-        """Settings that write, found by their words (all of them with none): key, name, place, who may change it, class,
-        route and body shape, and the link to the card."""
-        from . import model_subscriptions
+@router.get("/api/v2/settings/catalog")
+def settings_find(request: Request, deps: Injected, q: str = "", limit: int = 20):
+    """Settings that write, found by their words (all of them with none): key, name, place, who may change it, class,
+    route and body shape, and the link to the card."""
+    from . import model_subscriptions
 
-        auth.domain(request.state.identity)
-        extra = {}
-        if q.strip():
-            with store.read() as c:
-                extra["models.agent_subscription"] = " ".join(model_subscriptions.owner_names(c))
-        rows = find(q[:200], max(1, min(int(limit), 200)), extra)
-        return {"settings": [public(e, settings.public_url) for e in rows]}
-
-    @app.get("/api/v2/settings/catalog/{key}")
-    def settings_show(request: Request, key: str, bot: str = "", computer: str = "", person: str = "", id: str = ""):
-        """One entry, whether this caller may change it, and where its current value is read."""
-        who = request.state.identity
-        auth.domain(who)
-        e = entry(key)
-        target = {"bot": bot, "computer": computer, "person": person, "id": id}
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    auth.domain(request.state.identity)
+    extra = {}
+    if q.strip():
         with store.read() as c:
-            allowed = may(c, auth, who, e, target) and not (e.kind == "person" and who.via in ACTING_FOR)
-        read = None
-        if e.read and (not e.target or target.get(e.target)):
-            route, _, pointer = e.read.partition("#")
-            read = {"path": path_for(e, target, route), "pointer": path_for(e, target, pointer)}
-        return {"setting": public(e, settings.public_url, target), "you_may": allowed, "read": read}
+            extra["models.agent_subscription"] = " ".join(model_subscriptions.owner_names(c))
+    rows = find(q[:200], max(1, min(int(limit), 200)), extra)
+    return {"settings": [public(e, settings.public_url) for e in rows]}
 
-    def words(c, auth, who, e, body, target):
-        if e.key == "bot.repositories":
-            from . import repositories
 
-            return repositories.card_words(c, settings, auth, who, target["bot"], body)
-        return None
+@router.get("/api/v2/settings/catalog/{key}")
+def settings_show(
+    request: Request, deps: Injected, key: str, bot: str = "", computer: str = "", person: str = "", id: str = ""
+):
+    """One entry, whether this caller may change it, and where its current value is read."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    auth.domain(who)
+    e = entry(key)
+    target = {"bot": bot, "computer": computer, "person": person, "id": id}
+    with store.read() as c:
+        allowed = may(c, auth, who, e, target) and not (e.kind == "person" and who.via in ACTING_FOR)
+    read = None
+    if e.read and (not e.target or target.get(e.target)):
+        route, _, pointer = e.read.partition("#")
+        read = {"path": path_for(e, target, route), "pointer": path_for(e, target, pointer)}
+    return {"setting": public(e, settings.public_url, target), "you_may": allowed, "read": read}
 
-    @app.post("/api/v2/settings/catalog/{key}/plan")
-    def settings_plan(request: Request, key: str, body: M.SettingsPlan):
-        """The request that sets this entry, checked against the caller first: `run` (make it with your rights), a Confirm
-        card for Agent Ops or the Assistant acting for a person on a confirm entry, or a refusal that names who may change
-        it. The Assistant's direct change runs only on the person's cited words while "Assistant acts without asking" is
-        on (the same check its write then meets); otherwise it is a card in their chat."""
-        from .assistant import valid_operation
 
-        who = request.state.identity
-        auth.domain(who)
-        e = entry(key)
-        target = {
-            "bot": body.bot or "",
-            "computer": body.computer or "",
-            "person": body.person or "",
-            "id": body.id or "",
-        }
-        assistant = who.via == "assistant" and not who.confirmed
-        asked = request.headers.get("x-tico-on-behalf-of")
+def _words(settings, c, auth, who, e, body, target):
+    if e.key == "bot.repositories":
+        from . import repositories
+
+        return repositories.card_words(c, settings, auth, who, target["bot"], body)
+    return None
+
+
+@router.post("/api/v2/settings/catalog/{key}/plan")
+def settings_plan(request: Request, deps: Injected, key: str, body: M.SettingsPlan):
+    """The request that sets this entry, checked against the caller first: `run` (make it with your rights), a Confirm
+    card for Agent Ops or the Assistant acting for a person on a confirm entry, or a refusal that names who may change
+    it. The Assistant's direct change runs only on the person's cited words while "Assistant acts without asking" is
+    on (the same check its write then meets); otherwise it is a card in their chat."""
+    from .assistant import valid_operation
+
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    app = request.app
+    who = request.state.identity
+    auth.domain(who)
+    e = entry(key)
+    target = {
+        "bot": body.bot or "",
+        "computer": body.computer or "",
+        "person": body.person or "",
+        "id": body.id or "",
+    }
+    assistant = who.via == "assistant" and not who.confirmed
+    asked = request.headers.get("x-tico-on-behalf-of")
+    if assistant:
+        made = getattr(app.state, "assistant_propose", None)
+        propose = made and (
+            lambda c, who, method, path, data, summary, what=None: made(
+                c, who, method, path, data, summary[:300], asked, what=what
+            )
+        )
+    else:
+        made = getattr(app.state, "agent_ops_propose", None)
+        propose = made and (
+            lambda c, who, method, path, data, summary, what=None: made(
+                c, who, method, path, data, summary[:300], what=what
+            )
+        )
+    with store.transaction() as c:
+        card_direct = False
+        direct_ok = False
         if assistant:
-            made = getattr(app.state, "assistant_propose", None)
-            propose = made and (
-                lambda c, who, method, path, data, summary, what=None: made(
-                    c, who, method, path, data, summary[:300], asked, what=what
-                )
-            )
-        else:
-            made = getattr(app.state, "agent_ops_propose", None)
-            propose = made and (
-                lambda c, who, method, path, data, summary, what=None: made(
-                    c, who, method, path, data, summary[:300], what=what
-                )
-            )
-        with store.transaction() as c:
-            card_direct = False
-            direct_ok = False
-            if assistant:
-                from . import assistant as assistant_mod, team_rules
+            from . import assistant as assistant_mod, team_rules
 
-                # The turn that asked is the citation when no header names one: a person's own turn cites its message.
-                try:
-                    cited = bool(assistant_mod.instruction(c, who, asked or "turn"))
-                except Problem:
-                    cited = False
-                direct_ok = cited and bool(team_rules.load(c)["assistant_direct"])
-                card_direct = not direct_ok
+            # The turn that asked is the citation when no header names one: a person's own turn cites its message.
+            try:
+                cited = bool(assistant_mod.instruction(c, who, asked or "turn"))
+            except Problem:
+                cited = False
+            direct_ok = cited and bool(team_rules.load(c)["assistant_direct"])
+            card_direct = not direct_ok
 
-            return plan(
-                c,
-                auth,
-                who,
-                e,
-                body.value,
-                target,
-                settings.public_url,
-                propose=propose,
-                card_direct=card_direct,
-                direct_ok=direct_ok,
-                can_card=lambda method, path: valid_operation(
-                    method, path, settings, "assistant" if assistant else "botops"
-                ),
-                card_words=words,
-            )
+        return plan(
+            c,
+            auth,
+            who,
+            e,
+            body.value,
+            target,
+            settings.public_url,
+            propose=propose,
+            card_direct=card_direct,
+            direct_ok=direct_ok,
+            can_card=lambda method, path: valid_operation(
+                method, path, settings, "assistant" if assistant else "botops"
+            ),
+            card_words=partial(_words, settings),
+        )

@@ -1,6 +1,7 @@
 // Lint rules, including the import boundaries from architecture.md 2. A folder imports another folder only through
 // what that folder exports; anything else is a lint error, not a review comment.
 import js from '@eslint/js';
+import tanstackQuery from '@tanstack/eslint-plugin-query';
 import { defineConfig } from 'eslint/config';
 import reactHooks from 'eslint-plugin-react-hooks';
 import globals from 'globals';
@@ -13,14 +14,35 @@ const SERVER_FILES = ['src/api/**', 'src/data/**', 'src/live/**', 'src/*/queries
 const SHARED = [
   { regex: '^\\.\\./', message: 'Import through the @/ alias, not ../' },
   // routing.ts: what loads before a page's code (address checks, first reads, the shell's counts), never a component;
-  // exports.ts: the rest. The first load carries only the routing files, so a page's code comes with its route.
-  { regex: '^@/features/[^/]+/(?!exports$|routing$)', message: 'Use a feature only through its exports.ts or routing.ts' },
+  // exports.ts: the rest; pages.ts: a feature's pages kept apart from the exports the first load needs (calls). The
+  // first load carries only the routing files, so a page's code comes with its route.
+  { regex: '^@/features/[^/]+/(?!exports$|routing$|pages$)', message: 'Use a feature only through its exports.ts, routing.ts or pages.ts' },
 ];
 const ban = (...rules) => ({
   'no-restricted-imports': ['error', { patterns: [...SHARED, ...rules.map(([regex, message]) => ({ regex, message }))] }],
 });
 
 const NO = (area, why) => [`^@/${area}(/|$)`, why];
+
+// Shared UI/data guardrails spread into every block that sets no-restricted-syntax/properties (flat config replaces per block).
+const SHARED_SYNTAX = [
+  {
+    selector:
+      "LogicalExpression[operator='&&'] > JSXElement[openingElement.name.name=/^(Dialog|Popover|Menu)$/]:has(> JSXOpeningElement > JSXAttribute[name.name='open']):not(:has(> JSXOpeningElement > JSXAttribute[name.name='trigger']))",
+    message: 'Pass `open={cond}` to Dialog/Popover/Menu instead of conditional unmount (`cond && <Dialog open .../>`) so exit transitions and focus restore work',
+  },
+  {
+    selector: "CallExpression[callee.property.name='resetQueries'][arguments.length=0]",
+    message: 'Do not call argument-less queryClient.resetQueries() (wipes the entire cache); invalidate specific keys or pass { queryKey, exact: true }',
+  },
+];
+const SHARED_PROPS = [
+  {
+    object: 'navigator',
+    property: 'clipboard',
+    message: 'Use copyText from @/lib/clipboard so unavailable or refused clipboard writes never throw',
+  },
+];
 
 export default defineConfig(
   { ignores: ['node_modules/', 'dist/', '.tanstack/', 'src/routeTree.gen.ts', 'src/api/schema.d.ts'] },
@@ -35,6 +57,52 @@ export default defineConfig(
       ...ban(),
     },
   },
+  // Type-aware async and runtime bug rules on production TypeScript.
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.ts', '**/*.test.tsx', 'src/test/**'],
+    plugins: {
+      '@tanstack/query': tanstackQuery,
+    },
+    languageOptions: {
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      '@tanstack/query/exhaustive-deps': 'error',
+      '@typescript-eslint/await-thenable': 'error',
+      '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/no-for-in-array': 'error',
+      '@typescript-eslint/no-implied-eval': 'error',
+      '@typescript-eslint/no-misused-promises': ['error', { checksVoidReturn: { attributes: false } }],
+      '@typescript-eslint/restrict-plus-operands': 'error',
+      '@typescript-eslint/return-await': ['error', 'error-handling-correctness-only'],
+    },
+  },
+  // Type-aware async bug rules on TypeScript tests.
+  {
+    files: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'src/test/**/*.{ts,tsx}'],
+    languageOptions: {
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      '@typescript-eslint/await-thenable': 'error',
+      '@typescript-eslint/no-floating-promises': 'error',
+    },
+  },
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.*'],
+    rules: {
+      'no-restricted-properties': ['error', ...SHARED_PROPS],
+      'no-restricted-syntax': ['error', ...SHARED_SYNTAX],
+    },
+  },
   { files: ['scripts/**', 'vite.config.ts', '*.config.js', 'e2e/**', 'parity/**'], languageOptions: { globals: globals.node } },
   { files: ['public/boot.js'], languageOptions: { sourceType: 'script' } },
   { files: ['public/sw.js'], languageOptions: { sourceType: 'script', globals: globals.serviceworker } },
@@ -42,16 +110,18 @@ export default defineConfig(
   // No fetch and no inline query outside the server files.
   {
     files: ['src/**/*.{ts,tsx}'],
-    ignores: SERVER_FILES,
+    ignores: [...SERVER_FILES, '**/*.test.*'],
     rules: {
       'no-restricted-globals': ['error', { name: 'fetch', message: 'Call the server from src/api or a feature’s queries.ts' }],
       'no-restricted-properties': [
         'error',
+        ...SHARED_PROPS,
         { object: 'window', property: 'fetch', message: 'Call the server from src/api or a feature’s queries.ts' },
         { object: 'globalThis', property: 'fetch', message: 'Call the server from src/api or a feature’s queries.ts' },
       ],
       'no-restricted-syntax': [
         'error',
+        ...SHARED_SYNTAX,
         {
           selector:
             'CallExpression[callee.name=/^use(Suspense)?(Infinite)?Query$/] > ObjectExpression.arguments:first-child > Property[key.name=/^query(Key|Fn)$/]',

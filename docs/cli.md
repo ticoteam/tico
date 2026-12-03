@@ -44,7 +44,7 @@ tico token create --label "release script" --days 30    # a signed-in browser se
 tico token list --all        # everyone's (owner and admins, signed-in browser only)
 ```
 
-A token lists and revokes its person's own tokens. Making a token takes a signed-in browser (**Settings > Computers >
+A token lists and revokes its person's own tokens. Making a token takes a signed-in browser (**Settings > Account >
 API tokens**, or **Connect an external agent**), so a leaked token cannot extend its own life; from a token,
 `tico token create` prints that refusal. A token made there is shown once; give it to `tico auth add --with-token`
 or save it to a 600 file for `--token-file`.
@@ -115,8 +115,8 @@ again (tico browser read app.example.com)." Exit codes are the ones below.
 ## Comments and @mentions
 
 `tico task comment <task> "..."` reaches only whom its text @mentions: a plain comment wakes and notifies nobody,
-except that it answers your open ❓s on the task, which reaches each agent that asked. `--reply-to <comment id>`
-makes it a Reply, `--to <agent>` a message in that agent's session, and `--ask qmark:<id>` your answer to one agent's
+and answers none of your open ❓s. `--reply-to <comment id>` makes it a Reply (to a ❓'s own message, your answer to
+that ❓), `--to <agent>` a message in that agent's session, and `--ask qmark:<id>` your answer to one agent's
 ❓, as [Reach someone](connect-an-agent.md#reach-someone-mentions-replies-and-sessions) shows.
 
 ## Exit codes

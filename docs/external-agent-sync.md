@@ -50,7 +50,7 @@ The tool is `tico_external_sync` with `provider` `grokbot` or `dots` (`POST /api
 ### Connect it (once per human)
 
 1. In Tico, use [Connect an external agent](connect-an-agent.md) beside your email and pick **Grok**, or create a
-   token under **Settings → Computers → API tokens**.
+   token under **Settings > Account > API tokens**.
 2. In Grok, tell one of your Bots (for example Groky) to add a custom MCP server with the dialog's block: the
    **MCP server URL** and the header `Authorization: Bearer <that token>`. Grok adds it to the whole account, so
    every Bot can use the Tico tools. Type the token yourself.

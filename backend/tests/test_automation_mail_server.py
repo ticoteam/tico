@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from backend import automation_actions as A, automations as M, gmail_live as G, google_workspace as W, mailbox_access
+from backend import automation_actions as A, automations as M, gmail_live as G, google_workspace as W
+from backend.modules.channels.mail import mailbox_access
 from backend.store import H
 from backend.tests.helpers.api import post, runner  # noqa: F401
 from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401
@@ -15,7 +16,7 @@ from backend.tests.helpers.google_workspace import personal
 from backend.tests.helpers.google_workspace_authz import place, workspace_key  # noqa: F401
 from backend.tests.helpers.mail_api import seed_org
 from backend.tests.helpers.mail_targets import declare
-from backend.mail_lib.labels import NEEDS_OWNER, label_name
+from backend.modules.channels.mail.mail_lib.labels import NEEDS_OWNER, label_name
 
 SHARED = "legal@acme.example"
 ARCHIVE = {"do": "archive"}

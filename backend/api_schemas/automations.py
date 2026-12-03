@@ -64,9 +64,17 @@ SCHEMAS.update(
                 },
                 "spend_cap": {"type": ["object", "null"]},
                 "batch": {"type": ["object", "null"]},
+                "sweep": {
+                    "type": ["object", "null"],
+                    "description": "Scheduled sweep on a message automation (times, tz, optional weekend_times, steps)",
+                },
                 "last_run": {"type": ["object", "null"]},
                 "counts": obj({"today": obj({"runs": "i", "dropped": "i"})}),
                 "next_run": {"type": ["string", "null"]},
+                "next_sweep": {
+                    "type": ["string", "null"],
+                    "description": "When a message automation's next scheduled sweep runs (UTC)",
+                },
                 "next_due_at": {
                     "type": ["string", "null"],
                     "description": "A due-date trigger's next due day (YYYY-MM-DD); next_run is when its run starts",
@@ -106,7 +114,13 @@ SCHEMAS.update(
         "AutomationList": obj({"automations": items(ref("Automation")), "next": {"type": ["integer", "null"]}}),
         "AutomationDeleted": obj({"id": "s", "deleted": "b"}),
         "AutomationRun": _RUN,
-        "AutomationRunNow": obj({"run": ref("AutomationRun")}),
+        "AutomationRunNow": obj(
+            {
+                "run": {"oneOf": [ref("AutomationRun"), {"type": "null"}]},
+                "dropped": {"type": "boolean", "description": "The sample failed its filters: no run was made"},
+            },
+            required=["run"],
+        ),
         "AutomationRuns": obj(
             {
                 "runs": items(ref("AutomationRun")),
@@ -220,7 +234,12 @@ SCHEMAS.update(
                 "trigger": "o",
                 "steps": items({"type": "object"}),
                 "destinations": items({"type": "object"}),
-            }
+                "sweep": {
+                    "type": ["object", "null"],
+                    "description": "Scheduled sweep on a mail template (times, tz, optional weekend_times, steps)",
+                },
+            },
+            required=["name", "owner", "enabled", "trigger", "steps", "destinations"],
         ),
         "InboxSwitch": obj({"inbox": "s", "send": "b"}),
         "PersonAssistant": obj({"bot": {"type": ["string", "null"]}}),

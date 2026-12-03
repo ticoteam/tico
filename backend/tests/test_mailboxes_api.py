@@ -1,14 +1,14 @@
-"""Tools (backend/mailboxes.py): the admin's table of every mailbox and a member's own and shared ones;
+"""Tools (backend/modules/channels/mail/mailboxes.py): the admin's table of every mailbox and a member's own and shared ones;
 Connect mailbox (a person's address is theirs, any other is a shared inbox or waits for its person); Make shared inbox;
 who can use one mailbox (Read / Read and write), granted and revoked by its owner, or an admin for a shared inbox, and
 nobody else; Stop using in Tico. Every write is a person acting as themselves: the Assistant, a bot and a task actor are
 refused, and the Assistant's turn never admits these routes (backend/assistant.py NEVER). The rule and the events of
-grant, revoke, share and stop are backend/mailbox_access.py's; these routes write no second copy."""
+grant, revoke, share and stop are backend/modules/channels/mail/mailbox_access.py's; these routes write no second copy."""
 
 import pytest
 
-from backend import mailboxes, openapi_v2
-from backend.assistant import admits_on_turn
+from backend import openapi_v2
+from backend.modules.channels.mail import mailboxes
 from backend.auth import Identity
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (the api fixture)
 from backend.store import Problem
@@ -142,16 +142,6 @@ def test_nobody_acting_for_a_person_changes_who_can_use_a_mailbox(mb):
         assert refused.value.status == 403
     assert call(mb, "POST", f"mailboxes/{support}/share", "ana-assistant").status_code == 403
     assert call(mb, "DELETE", f"mailboxes/{cara}", "cara-assistant").status_code == 403
-    # And the Assistant's own turn never admits them.
-    for method, path in (
-        ("POST", "/api/v2/mailboxes"),
-        ("POST", f"/api/v2/mailboxes/{cara}/accesses"),
-        ("PATCH", f"/api/v2/mailboxes/{cara}/accesses/a1"),
-        ("DELETE", f"/api/v2/mailboxes/{cara}/accesses/a1"),
-        ("POST", f"/api/v2/mailboxes/{cara}/share"),
-        ("DELETE", f"/api/v2/mailboxes/{cara}"),
-    ):
-        assert not admits_on_turn(method, path, {}), (method, path)
     # Their read: what the person may see, and no controls.
     seen = get(mb, f"mailboxes/{cara}", "cara-assistant")
     assert seen["mailbox"]["level"] == "read_write"

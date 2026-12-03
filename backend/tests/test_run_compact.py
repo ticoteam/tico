@@ -227,3 +227,20 @@ def test_a_compact_tool_step_says_what_the_run_is_doing_in_plain_words_and_never
     assert got[1]["label"] == "Filing a task" and "payload" not in got[1], got[1]
     assert [seq for seq, step in got.items() if "label" in step] == [1], got
     assert "Acme" not in json.dumps(got)
+
+
+def test_a_round_sizes_a_compact_step_once_for_every_stream_it_serves(api):
+    """The size a round's snapshot read for the byte budget is the size each compact stream is sent: no stream encodes
+    the stored payload again to count it."""
+    r, msg, aid, after = started_run(api)
+    write(api, r, aid, (1, "tool", {"output": "é" * 1000}))
+    with api.app.state.store.read() as c:
+        step = str(c.execute("SELECT id FROM attempt_events WHERE attempt_id=? AND seq=1", (aid,)).fetchone()[0])
+
+    def sized(c):
+        snapshot = E._Snapshot(c, [E._Poll(None, None, after, ())])
+        snapshot.step_sizes[step] = 7  # as the round measured it
+        return snapshot
+
+    events, _, _ = read_once(api, "ana-test", after, True, sized, E.BATCH)
+    assert [d["output"]["bytes"] for _, d, _ in events if "output" in d] == [7]

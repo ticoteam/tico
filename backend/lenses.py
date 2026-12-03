@@ -25,11 +25,14 @@ from datetime import date
 from pathlib import Path
 
 import yaml
+from fastapi import Request
 
+from . import api_routing
 from . import hubdb as H
 from . import models as M
 from . import strategy as S
 from .store import Problem
+from .deps import Injected
 
 log = logging.getLogger("tico.lenses")
 
@@ -487,9 +490,9 @@ def _market_input(c, the, bets):
 
 
 def _spend_input(c, the):
-    """For a market lens (or one with `market_spend: true`), the market's definition and its segments' sizes (backend/market_spend.py), compact: what the
+    """For a market lens (or one with `market_spend: true`), the market's definition and its segments' sizes (backend/modules/market/market_spend.py), compact: what the
     market is and what each part is worth, how sure, and which one is ours. None when nothing is defined."""
-    from . import market_spend as MS
+    from .modules.market import market_spend as MS
 
     if not the.get("market_spend", the.get("applies_to") == "market"):
         return None
@@ -974,60 +977,78 @@ def sharpen(c, auth, who, run_id, i):
 
 
 # ----------------------------------------------------------------------------- HTTP
-def install(app, store, auth, mutate):
-    from fastapi import Request
+def _reader(auth, who):
+    auth.domain(who)
 
-    def reader(who):
-        auth.domain(who)
 
-    @app.get("/api/v2/lenses")
-    def lenses_list(request: Request, applies_to: str = ""):
-        """The listed lenses, strategy first then market: id, name, description, minutes, steps, output and what would
-        sharpen each. `?applies_to=strategy|market` narrows them."""
-        reader(request.state.identity)
-        if applies_to and applies_to not in APPLIES:
-            raise Problem("validation", f"applies_to is {'|'.join(APPLIES)}", 422)
-        return {"lenses": listed(applies_to or None)}
+router = api_routing.router()
 
-    @app.get("/api/v2/lenses/runs")
-    def lens_runs(request: Request, lens: str = "", limit: int = LIMIT):
-        """Runs, newest first: only the ones the caller may see (a draft run is the owner's). Each carries the
-        summary only; GET /lenses/runs/{id} has the whole run."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            return {"runs": runs(c, who, lens or None, limit)}
 
-    @app.get("/api/v2/lenses/runs/{run_id}")
-    def lens_run_show(request: Request, run_id: str):
-        """One run: its answers, state and result. A run on the draft is the owner's: 404 for anyone else."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            return view(read(c, who, run_id))
+@router.get("/api/v2/lenses")
+def lenses_list(request: Request, deps: Injected, applies_to: str = ""):
+    """The listed lenses, strategy first then market: id, name, description, minutes, steps, output and what would
+    sharpen each. `?applies_to=strategy|market` narrows them."""
+    auth = deps.auth
+    _reader(auth, request.state.identity)
+    if applies_to and applies_to not in APPLIES:
+        raise Problem("validation", f"applies_to is {'|'.join(APPLIES)}", 422)
+    return {"lenses": listed(applies_to or None)}
 
-    @app.post("/api/v2/lenses/{lens_id}/runs", status_code=202)
-    def lens_run_start(request: Request, lens_id: str, body: M.LensRun):
-        """The owner, the Strategy Owner and, for a market lens, the Librarian start a run. `on: draft` is the owner's.
-        Answers at once with the run (`running`; `no_model` when no model provider is set up, the answers saved)."""
-        who = request.state.identity
-        reader(who)
-        found = mutate(request, body, lambda c: start(c, who, store.settings, store, lens_id, body.answers, body.on))
-        if found.get("status") == "running":
-            spawn(lambda: run(store, found["id"]))
-        return found
 
-    @app.post("/api/v2/lenses/runs/{run_id}/apply")
-    def lens_run_apply(request: Request, run_id: str, body: M.LensApply):
-        """Owner only: add one of a run's changes to the draft. `revision` is the draft's as read: another answers 409.
-        A change already added answers 409 `applied`."""
-        who = request.state.identity
-        reader(who)
-        return mutate(request, body, lambda c: apply(c, auth, who, run_id, body.index, body.revision))
+@router.get("/api/v2/lenses/runs")
+def lens_runs(request: Request, deps: Injected, lens: str = "", limit: int = LIMIT):
+    """Runs, newest first: only the ones the caller may see (a draft run is the owner's). Each carries the
+    summary only; GET /lenses/runs/{id} has the whole run."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        return {"runs": runs(c, who, lens or None, limit)}
 
-    @app.post("/api/v2/lenses/runs/{run_id}/sharpen/{i}")
-    def lens_run_sharpen(request: Request, run_id: str, i: int, body: M.Empty):
-        """Owner only: file the Librarian research task for one thing that would sharpen the run. Filed once."""
-        who = request.state.identity
-        reader(who)
-        return mutate(request, body, lambda c: sharpen(c, auth, who, run_id, i))
+
+@router.get("/api/v2/lenses/runs/{run_id}")
+def lens_run_show(request: Request, run_id: str, deps: Injected):
+    """One run: its answers, state and result. A run on the draft is the owner's: 404 for anyone else."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        return view(read(c, who, run_id))
+
+
+@router.post("/api/v2/lenses/{lens_id}/runs", status_code=202)
+def lens_run_start(request: Request, lens_id: str, body: M.LensRun, deps: Injected):
+    """The owner, the Strategy Owner and, for a market lens, the Librarian start a run. `on: draft` is the owner's.
+    Answers at once with the run (`running`; `no_model` when no model provider is set up, the answers saved)."""
+    store = deps.store
+    mutate = deps.mutate
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    found = mutate(request, body, lambda c: start(c, who, store.settings, store, lens_id, body.answers, body.on))
+    if found.get("status") == "running":
+        spawn(lambda: run(store, found["id"]))
+    return found
+
+
+@router.post("/api/v2/lenses/runs/{run_id}/apply")
+def lens_run_apply(request: Request, run_id: str, body: M.LensApply, deps: Injected):
+    """Owner only: add one of a run's changes to the draft. `revision` is the draft's as read: another answers 409.
+    A change already added answers 409 `applied`."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    _reader(auth, who)
+    return mutate(request, body, lambda c: apply(c, auth, who, run_id, body.index, body.revision))
+
+
+@router.post("/api/v2/lenses/runs/{run_id}/sharpen/{i}")
+def lens_run_sharpen(request: Request, run_id: str, i: int, body: M.Empty, deps: Injected):
+    """Owner only: file the Librarian research task for one thing that would sharpen the run. Filed once."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    _reader(auth, who)
+    return mutate(request, body, lambda c: sharpen(c, auth, who, run_id, i))

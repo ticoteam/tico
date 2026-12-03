@@ -2,7 +2,7 @@
 
 The Maintenance run's step (backend/maintenance_steps/check_health.py) reads these checks, plus the production invariants
 and the Health page's own checks, and files each problem as a finding: one Agent Ops task per problem, a count on repeats,
-and a cleared comment when it passes (docs/health-monitor.md). This module holds the checks themselves, the record of
+and the task closed when it passes (docs/health-monitor.md). This module holds the checks themselves, the record of
 busy processes a runner reports, and the Tico bug report path: `health_findings` -> `health_reports` dedupe -> a support
 ticket to the Tico team, or a support approval a person reads first when the team rule `health_monitor_reports` is off.
 
@@ -23,6 +23,7 @@ from fastapi import Request
 from pydantic import Field
 
 from . import (
+    api_routing,
     diagnostics,
     login_holds,
     models_preset,
@@ -37,6 +38,7 @@ from .models import Contract
 from .store import H, Problem
 from . import bot_settings as BS
 from .api_contract import api_v2
+from .deps import Injected
 
 log = logging.getLogger("tico.maintenance_health")
 
@@ -393,7 +395,7 @@ def _login(c, settings, bot, result, configs):
     if usage.get("runtime"):
         return str(usage["runtime"]), str(usage.get("harness") or "")
     if bot not in configs:
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         configs[bot] = json.loads(row[0] or "{}") if row else {}
     return providers.bot_choice(c, settings, configs[bot])[0], resolve_harness(configs[bot])
 
@@ -639,7 +641,7 @@ def _bot_checks(c, settings=None):
     company = providers.default_fallbacks(record)
     for bot, n in sorted(limited.items()):
         label = (H.bot(c, bot) or {}).get("slug", bot)
-        config = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        config = BS.one(c, bot)
         declared = json.loads(config["config"] or "{}") if config and config["config"] else {}
         # The Gateway row counts only where the bot's computer can run it (a Mac skips it: runner-rs/src/fallback.rs).
         computer = models_preset.computer_of(c, bot)
@@ -1103,13 +1105,12 @@ def report(c_factory, support, auth, settings, who, key):
     """File the finding `key` as a Tico bug: a ticket, a message on its ticket, or an OK asked of the owner. `c_factory` is the
     store; HQ is called outside any transaction."""
     from . import task_asks
-    from .modules.support.support import SOURCE_COPY, from_source
 
     store = c_factory
-    if H.is_bot(who.actor) and from_source():
+    if H.is_bot(who.actor) and support.from_source():
         # Only the owner's own click reports from a copy run from source (support.from_source).
         raise Problem(
-            SOURCE_COPY, "A copy run from source sends no automatic report; set TICO_HQ_URL to send them.", 409
+            support.SOURCE_COPY, "A copy run from source sends no automatic report; set TICO_HQ_URL to send them.", 409
         )
     with store.read() as c:
         row = c.execute(
@@ -1171,8 +1172,6 @@ def report(c_factory, support, auth, settings, who, key):
         return {"signature": row["signature"], "approval": filed["approval_id"], "again": True}
     if not allowed:
         # The owner reads the report first: an OK bound to exactly this message (support.ask_report), on a task.
-        from .modules.support.support import ask_report
-
         text = message.strip()
         payload = {
             "message": text,
@@ -1181,7 +1180,7 @@ def report(c_factory, support, auth, settings, who, key):
         }
         now = H.now()
         with store.transaction() as c:
-            asked = ask_report(c, who.actor, payload, person=owner.actor)
+            asked = support.ask_report(c, who.actor, payload, person=owner.actor)
             approval_id = asked["requirement_id"]
             c.execute(
                 "INSERT INTO health_reports(signature,approval_id,created_at,reported_occurrences,reported_at) "
@@ -1191,15 +1190,13 @@ def report(c_factory, support, auth, settings, who, key):
         return {"signature": row["signature"], "approval": approval_id}
     if today >= REPORTS_PER_DAY:
         raise Problem("support_busy", f"The Health Monitor files at most {REPORTS_PER_DAY} new reports a day.", 429)
-    from .modules.support.support import SupportTicket
-
     bundle = diagnostics.build(store, settings, auth, owner, support.census)
     attachment = support.previews.keep(owner.actor, bundle)
     from . import rule_links
 
     ticket = support.file(
         owner,
-        SupportTicket(message=message, include_ids=True, diagnostics=attachment),
+        support.ticket(message=message, include_ids=True, diagnostics=attachment),
         "health:" + row["signature"],
         source="health_monitor",
         asker=rule_links.agent_of(store, who),  # Agent Ops's own report: checked on the support link at its delivery
@@ -1231,15 +1228,13 @@ def file_reports(store, auth, settings, support, signatures):
     approved since the last run are sent (`_send_approved`). With support off (TICO_SUPPORT, a demo or a rehearsal copy)
     nothing leaves for HQ and nothing is asked. A copy run from source (support.from_source) sends nothing either, and
     says so in a `health_monitor.not_reported` event. Returns {signature: answer}."""
-    from .modules.support.support import SOURCE_COPY, from_source, require_on
-
     if support is None:
         return {}
     try:
-        require_on(settings)
+        support.require_on(settings)
     except Problem:
         return {signature: {"signature": signature, "deferred": "support_off"} for signature in signatures}
-    if from_source():
+    if support.from_source():
         if signatures:
             log.info("Health reports not sent: this copy runs from source and sets no TICO_HQ_URL")
             with store.transaction() as c:
@@ -1247,10 +1242,10 @@ def file_reports(store, auth, settings, support, signatures):
                     c,
                     "bot:" + AGENT_OPS,
                     "health_monitor.not_reported",
-                    SOURCE_COPY,
-                    {"reason": SOURCE_COPY, "signatures": list(signatures)[:20]},
+                    support.SOURCE_COPY,
+                    {"reason": support.SOURCE_COPY, "signatures": list(signatures)[:20]},
                 )
-        return {signature: {"signature": signature, "deferred": SOURCE_COPY} for signature in signatures}
+        return {signature: {"signature": signature, "deferred": support.SOURCE_COPY} for signature in signatures}
     answers = _send_approved(store, support)
     for signature in signatures:
         if signature in answers:
@@ -1271,7 +1266,6 @@ def _send_approved(store, support):
     HQ answers a retry with the first ticket. A Health Monitor report keeps its ticket and current occurrence baseline
     on its health report. Returns {signature or OK id: answer}."""
     from . import task_asks
-    from .modules.support import support as support_module
 
     with store.read() as c:
         reports, unrecorded = {}, []
@@ -1281,7 +1275,7 @@ def _send_approved(store, support):
             reports[r["approval_id"]] = r["signature"]
             if r["ticket_id"] is None:
                 unrecorded.append(r["approval_id"])
-        waiting = support_module.claimed(c)
+        waiting = support.claimed(c)
         queued = {row["requirement_id"] for row in waiting}
         # A Health Monitor report whose ticket was kept but not yet recorded on it (a crash in between): file_approved
         # answers with the kept ticket, and it is recorded below.
@@ -1351,49 +1345,57 @@ def findings_view(c):
     return {"findings": rows, "botops": agent_ops, "reports_without_asking": team_rules.load(c)[RULE]}
 
 
-def install(app, store, auth, mutate, settings):
-    @app.get(
-        "/api/v2/health/findings",
-        **api_v2(
-            "Health",
-            "getHealthFindings",
-            "What Check health found on this install: each open problem with its count, last seen time and Tico-bug report, plus `botops` (whether Agent Ops is there to take findings) and reports_without_asking (the team rule)",
-        ),
-    )
-    def health_findings(request: Request):
-        who = request.state.identity
-        if who.role not in ("owner", "human") and who.actor != "bot:" + AGENT_OPS:
-            raise Problem("forbidden", "People and Agent Ops read the health findings", 403)
-        with store.read() as c:
-            if who.role == "human" and not auth.bot_admin(who):
-                raise Problem("forbidden", "Owners and admins read the health findings", 403)
-            return findings_view(c)
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/health/findings/{key}/report",
-        **api_v2(
-            "Health",
-            "reportHealthFinding",
-            "People and Agent Ops: report a finding (key or signature) as a Tico bug: one ticket per problem with the redacted diagnostics, a message on it when it comes back, or a support approval when the team rule is off",
-        ),
-    )
-    def report_finding(request: Request, key: str, body: M.Empty):
-        who = request.state.identity
-        if who.actor != "bot:" + AGENT_OPS and who.role != "owner":
-            raise Problem("forbidden", "Only Agent Ops or the owner reports a finding", 403)
-        support = getattr(app.state, "support", None)
-        if support is None:
-            raise Problem("support_off", "Contact support is not available here.", 409)
-        from .modules.support.support import require_on
 
-        require_on(settings)
-        return report(store, support, auth, settings, who, key)
+@router.get(
+    "/api/v2/health/findings",
+    **api_v2(
+        "Health",
+        "getHealthFindings",
+        "What Check health found on this install: each open problem with its count, last seen time and Tico-bug report, plus `botops` (whether Agent Ops is there to take findings) and reports_without_asking (the team rule)",
+    ),
+)
+def health_findings(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    if who.role not in ("owner", "human") and who.actor != "bot:" + AGENT_OPS:
+        raise Problem("forbidden", "People and Agent Ops read the health findings", 403)
+    with store.read() as c:
+        if who.role == "human" and not auth.bot_admin(who):
+            raise Problem("forbidden", "Owners and admins read the health findings", 403)
+        return findings_view(c)
 
-    @app.post("/api/v2/runners/idle-load")
-    def idle_load(request: Request, body: IdleLoad):
-        """The runner's hourly busy list (runner-rs idle sampler). Optional: an old server has no such route, and an old
-        runner never calls it. Off the heartbeat path, so a failed post never holds a heartbeat or a claim."""
-        who = request.state.identity
-        if who.role != "runner" or not getattr(who, "runner_id", None):
-            raise Problem("forbidden", "Only a computer running Tico reports its busy processes", 403)
-        return mutate(request, body, lambda c: {"busy": record_idle(c, who.runner_id, body)})
+
+@router.post(
+    "/api/v2/health/findings/{key}/report",
+    **api_v2(
+        "Health",
+        "reportHealthFinding",
+        "People and Agent Ops: report a finding (key or signature) as a Tico bug: one ticket per problem with the redacted diagnostics, a message on it when it comes back, or a support approval when the team rule is off",
+    ),
+)
+def report_finding(request: Request, key: str, body: M.Empty, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    if who.actor != "bot:" + AGENT_OPS and who.role != "owner":
+        raise Problem("forbidden", "Only Agent Ops or the owner reports a finding", 403)
+    support = getattr(request.app.state, "support", None)
+    if support is None:
+        raise Problem("support_off", "Contact support is not available here.", 409)
+    support.require_on(settings)
+    return report(store, support, auth, settings, who, key)
+
+
+@router.post("/api/v2/runners/idle-load")
+def idle_load(request: Request, body: IdleLoad, deps: Injected):
+    """The runner's hourly busy list (runner-rs idle sampler). Optional: an old server has no such route, and an old
+    runner never calls it. Off the heartbeat path, so a failed post never holds a heartbeat or a claim."""
+    mutate = deps.mutate
+    who = request.state.identity
+    if who.role != "runner" or not getattr(who, "runner_id", None):
+        raise Problem("forbidden", "Only a computer running Tico reports its busy processes", 403)
+    return mutate(request, body, lambda c: {"busy": record_idle(c, who.runner_id, body)})

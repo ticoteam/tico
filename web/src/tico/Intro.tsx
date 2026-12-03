@@ -1,27 +1,20 @@
 import { useQuery } from '@tanstack/react-query';
 import { useLocation, useRouterState } from '@tanstack/react-router';
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { run } from '@/actions';
-import { sendToDm, ticoRoomQuery } from '@/conversation';
-import { configQuery, directoryQuery, meQuery, pageOwnersQuery, useActor, type Actor } from '@/data';
-import { providerReady, subscriptionsQuery } from '@/features/settings/routing';
+import { ticoRoomQuery } from '@/conversation';
+import { configQuery, meQuery, useActor } from '@/data';
 import { needsSetup } from '@/features/start/routing';
-import { Button } from '@/kit/Button';
-import { Pill } from '@/kit/Pill';
-import { fromPage, pageAt } from '@/shell/pageOwner';
 import { useAnswering } from './Chips';
-import { INTROS, introKey, isPhone, nextBeat, nowBeat, nowShown, play, replayCount, setHere, setWhere, sheetsNow, spot, stop, subscribe, teamWho, whereFor } from './intros';
+import { chatInView, INTROS, introKey, isPhone, nextBeat, nowBeat, nowSaid, nowShown, play, replayCount, reset, setHere, sheetsNow, stop, subscribe, teamWho } from './intros';
 import { introsSeenQuery, markIntroSeen, ticoPowerQuery } from './queries';
 import './intro.css';
 
 /* A page's first-visit intro (intros.ts), mounted once beside the frame. It waits for a quiet moment (the address
-   settled, setup not owed or open, Tico not answering, and somewhere to show it), then plays the page's line as a card
-   pinned over Tico's box (`IntroPin`, outside the scrolling chat, so it is in view while it shows) with its spotlights
-   over the page. On a phone with its page up the card sits over the page's foot instead, and the page makes room for
-   it; a phone has no spotlights. With Tico folded or off on a computer, or a phone's agent chat or menu up, it waits.
-   The page is marked seen once the card has drawn. Never a dialog, and it never sends anything by itself: "Got it"
-   puts it away. Agents never get one. */
+   settled, setup not owed or open, Tico not answering, and Tico's chat in view: its sheet open on a computer, its card
+   up on a phone), then Tico says the page's line as a plain message in its chat (TicoSheet draws `useIntroLines` among
+   its messages) and, on a computer, its spotlights point at the page. The page is marked seen as it is said. Nothing
+   is drawn over Tico's box or the page, nothing in it is a button, and it never sends anything. Agents never get one. */
 
 /** How long a spotlight stays on its element. */
 export const SPOT_MS = 1800;
@@ -31,6 +24,9 @@ const FIND_MS = 1000;
 const useShown = () => useSyncExternalStore(subscribe, nowShown, nowShown);
 const useBeat = () => useSyncExternalStore(subscribe, nowBeat, nowBeat);
 const useReplays = () => useSyncExternalStore(subscribe, replayCount, replayCount);
+
+/** What the intros said on this page's life, as Tico's messages for its chat. */
+export const useIntroLines = () => useSyncExternalStore(subscribe, nowSaid, nowSaid);
 
 /* The frame marks a tucked sheet's place `data-shut`, a phone the card that is up (`data-card`), and the window's
    layout on the root: what covers the page, kept current. */
@@ -42,17 +38,13 @@ function watchSheets(fn: () => void) {
 }
 const useSheets = () => useSyncExternalStore(watchSheets, sheetsNow, () => 'shut');
 
-/** An agent that is set up and on the team: never a planned, paused or archived one. */
-const live = (a: Actor | undefined): a is Actor => a?.kind === 'agent' && a.lifecycle !== 'planned' && a.lifecycle !== 'paused' && a.lifecycle !== 'archived';
-
-/** Pages whose card drew this session: a seen mark the server refused never plays one again and again. */
+/** Pages whose intro was said this session: a seen mark the server refused never plays one again and again. */
 const played = new Set<string>();
 
 /** For tests: a fresh session. */
 export function resetIntros(): void {
   played.clear();
-  setHere(null);
-  stop();
+  reset();
 }
 
 /** The open page's intro key for this person: a teammate's page is an agent's or a person's (never your own). */
@@ -82,41 +74,40 @@ export function PageIntro() {
   const busy = useAnswering(on ? room : null);
   const shown = useShown();
   const replays = useReplays();
-  const where = whereFor(useSheets(), on && !!room);
+  const inView = chatInView(useSheets(), on && !!room);
   const quiet = person && settled && !busy && !setup && !owed;
 
   useEffect(() => setHere(person ? key : null), [person, key]);
 
-  // leaving the page puts its intro away (read from the store: this page's own may have started in this commit)
+  // leaving the page ends its spotlights (read from the store: this page's own may have started in this commit)
   useEffect(() => {
     const now = nowShown();
     if (now && now.key !== key) stop();
   }, [shown, key]);
 
-  useEffect(() => setWhere(where), [where, shown]);
-
-  // first visit: once the page and Tico are quiet
-  const fresh = !!key && quiet && where !== 'none' && !!seen.data && !seen.data[key] && !played.has(key) && shown?.key !== key;
+  // first visit: once the page and Tico are quiet and Tico's chat is in view
+  const fresh = !!key && quiet && inView && !!seen.data && !seen.data[key] && !played.has(key);
   useEffect(() => {
-    if (!fresh || !key) return;
-    play(key, false, where);
-  }, [fresh, key, where]);
+    if (!fresh || !key || played.has(key)) return;
+    played.add(key);
+    play(key);
+    void markIntroSeen(key).catch(() => undefined);
+  }, [fresh, key]);
 
   // "Show me how this works": the open page's again, now
   const asked = useRef(replays);
   useEffect(() => {
     if (replays === asked.current) return;
     asked.current = replays;
-    if (key && person) play(key, true, where);
-  }, [replays, key, person, where]);
+    if (!key || !person) return;
+    // a replay before the first visit's is the first: said once, and seen
+    if (!played.has(key)) void markIntroSeen(key).catch(() => undefined);
+    played.add(key);
+    play(key);
+  }, [replays, key, person]);
 
-  if (!shown || shown.key !== key) return null;
-  return (
-    <>
-      {!isPhone() && <Spotlight key={shown.at} page={shown.key} />}
-      {shown.where === 'float' && createPortal(<FloatCard />, document.body)}
-    </>
-  );
+  if (!shown || shown.key !== key || isPhone()) return null;
+  return <Spotlight key={shown.at} page={shown.key} />;
 }
 
 interface Box {
@@ -141,8 +132,8 @@ const same = (a: Box | null, b: Box | null) => a === b || (!!a && !!b && a.top =
 
 /** The spotlight on the beat now: a ring around its element with the beat's words, over the page, never in the way. */
 function Spotlight({ page }: { page: string }) {
-  const at = useBeat();
-  const beat = at.n >= 0 ? INTROS[page]?.beats?.[at.n] : undefined;
+  const n = useBeat();
+  const beat = n >= 0 ? INTROS[page]?.beats?.[n] : undefined;
   const [box, setBox] = useState<Box | null>(null);
   useEffect(() => {
     if (!beat) return;
@@ -179,7 +170,7 @@ function Spotlight({ page }: { page: string }) {
       window.removeEventListener('scroll', measure, true);
       setBox(null);
     };
-  }, [beat, at]);
+  }, [beat]);
   if (!beat || !box) return null;
   const pad = 4;
   // the words stay on screen: inside the ring's foot when there is no room under it, flush right near the right edge
@@ -192,126 +183,5 @@ function Spotlight({ page }: { page: string }) {
       </span>
     </div>,
     document.body,
-  );
-}
-
-/** Over a phone's page foot: the page makes room for it (`--intro-room`), so nothing under it is out of reach. */
-function FloatCard() {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    const root = document.documentElement.style;
-    const room = () => root.setProperty('--intro-room', `${el?.offsetHeight ?? 0}px`);
-    room();
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(room);
-    if (el) ro?.observe(el);
-    return () => {
-      ro?.disconnect();
-      root.removeProperty('--intro-room');
-    };
-  }, []);
-  return (
-    <div className="intro-float" ref={ref}>
-      <IntroCard />
-    </div>
-  );
-}
-
-/** The page's owner agent, when it can run: a connected plan, and its own owner (not the General Manager standing in)
-    set up and on the team. */
-function useOwner(page: string, on: boolean): Actor | undefined {
-  const subs = useQuery({ ...subscriptionsQuery, enabled: on, refetchInterval: false });
-  const owners = useQuery({ ...pageOwnersQuery, enabled: on });
-  const dir = useQuery({ ...directoryQuery, enabled: on });
-  if (!on || subs.data?.subscriptions.some(providerReady) !== true) return undefined;
-  const row = owners.data?.pages[page];
-  const bot = row?.own && row.bot ? (row.bot.includes(':') ? row.bot : `bot:${row.bot}`) : undefined;
-  const agent = bot ? dir.data?.byId[bot] : undefined;
-  return live(agent) ? agent : undefined;
-}
-
-/** The intro as Tico says it: the pill, the line, the beats (each shows its spotlight again), chips, and Got it. */
-export function IntroCard() {
-  const shown = useShown();
-  const at = useBeat();
-  // the page as its owner and its messages name it (Goals is not Strategy's, though its intro is)
-  const [path, search] = useLocation({ select: (l) => `${l.pathname}\n${l.searchStr}` }).split('\n');
-  const here = pageAt(path ?? '/', search);
-  const intro = shown ? INTROS[shown.key] : undefined;
-  const owner = useOwner(here.page, !!intro?.owner);
-  // drawn: this person has had it, and it does not play here again on its own
-  const first = shown && !shown.replay ? shown.key : null;
-  useEffect(() => {
-    if (!first) return;
-    played.add(first);
-    void markIntroSeen(first).catch(() => undefined);
-  }, [first]);
-  if (!shown || !intro) return null;
-  const phone = isPhone();
-  const gotIt = () => {
-    void markIntroSeen(shown.key).catch(() => undefined);
-    stop();
-  };
-  return (
-    <div className="intro" data-target="tico:intro">
-      <Pill>{shown.replay ? intro.name : `First visit · ${intro.name}`}</Pill>
-      <p className="intro-line">{intro.line}</p>
-      {!!intro.beats?.length && (
-        <ol className="intro-beats">
-          {intro.beats.map((b, i) => (
-            <li key={b.sel}>
-              {phone ? (
-                b.label
-              ) : (
-                <button type="button" aria-pressed={at.n === i} onClick={() => spot(i)}>
-                  {b.label}
-                </button>
-              )}
-            </li>
-          ))}
-        </ol>
-      )}
-      <div className="intro-acts">
-        {intro.chips?.map((c) => (
-          <button
-            key={c.label}
-            type="button"
-            className="qchip"
-            onClick={() => {
-              gotIt();
-              void run(c.action, c.input, { via: 'click' });
-            }}
-          >
-            {c.label}
-          </button>
-        ))}
-        {owner && (
-          // the person's own press: the one way an intro writes to an agent
-          <button
-            type="button"
-            className="qchip"
-            onClick={() => {
-              gotIt();
-              const text = 'Propose one real addition to this page: one ask, with up to 3 choices.';
-              void sendToDm(owner.id, text, fromPage(here)).catch(() => undefined);
-            }}
-          >
-            {`Ask ${owner.name} for one idea`}
-          </button>
-        )}
-        <Button onClick={gotIt}>Got it</Button>
-      </div>
-    </div>
-  );
-}
-
-/** In Tico's sheet, over its box: the intro while it shows there (outside the chat's scrolling list). */
-export function IntroPin() {
-  const shown = useShown();
-  if (shown?.where !== 'chat') return null;
-  return (
-    <div className="intro-pin">
-      <IntroCard />
-    </div>
   );
 }

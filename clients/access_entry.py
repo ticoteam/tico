@@ -290,7 +290,7 @@ def clean(entry):
     can = entry.get("can")
     can = [can] if isinstance(can, str) else can
     if service == "slack" and can in (None, []):
-        can = []  # a Slack entry may leave `can` out: it reads and posts (backend/slack_bots.py need)
+        can = []  # a Slack entry may leave `can` out: it reads and posts (backend/modules/channels/slack/slack_bots.py need)
     elif not isinstance(can, list) or not can:
         raise EntryError("can lists what the bot may do, at least one verb: read, draft, post, act, use, send, write")
     verbs = []

@@ -13,13 +13,13 @@ import pytest
 
 from backend import hubdb as H
 from backend import rules as TR
-from backend.finance import actions as FA
-from backend.finance import reads as FR
-from backend.finance import context as FC
-from backend.finance.store import ledger as SL
-from backend.finance.store import tico as FT
-from backend.finance.actions import FinanceError
-from backend.finance.mercury import Answer
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance import context as FC
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import tico as FT
+from backend.modules.finance.finance.actions import FinanceError
+from backend.modules.finance.finance.mercury import Answer
 from backend.tests.helpers.finance_fixtures import (
     open_views,
     ACME_ADDRESS,
@@ -977,7 +977,7 @@ def test_the_read_back_takes_every_page_by_offset_until_the_total_and_searches_b
     """Item 1: a payment's read back is the account's transactions from its creation day, taken page by page (offset)
     until Mercury's `total`, and searched by `tico:<key>`. Two rows a page and five matches: all five, in three pages.
     A read that stops at the first page would decide nothing wrongly; it must read the rest."""
-    from backend.finance import sync
+    from backend.modules.finance.finance import sync
 
     fake = FakeMercury()
     connect(books, fake)
@@ -1006,7 +1006,7 @@ def test_the_read_back_takes_every_page_by_offset_until_the_total_and_searches_b
 def test_a_request_known_by_its_id_is_read_back_by_that_id_and_not_by_the_key(books):
     """Item 1: once a payment's request id is known, its read back is by that requestId (no key search): a second
     transaction carrying the same key but another request is not this payment's."""
-    from backend.finance import sync
+    from backend.modules.finance.finance import sync
 
     fake = FakeMercury()
     connect(books, fake)
@@ -1031,7 +1031,7 @@ def test_a_request_known_by_its_id_is_read_back_by_that_id_and_not_by_the_key(bo
 
 def test_mercury_users_are_read_by_their_user_id_and_organization_role(books):
     """Mercury's user list carries userId and organizationRole (not id or role): the card holder picker reads them."""
-    from backend.finance import sync
+    from backend.modules.finance.finance import sync
 
     rows = {r["email"]: r for r in sync.user_rows(FakeMercury().users())}
     assert rows["ben@acme.example"] == {
@@ -1068,7 +1068,7 @@ def test_a_409_with_the_request_is_accepted_and_a_cut_off_send_is_unknown(books)
     ]
     with books.transaction() as c:
         # The second is claimed by a worker that then stops before recording anything.
-        from backend.finance.store import banking as SK
+        from backend.modules.finance.finance.store import banking as SK
 
         assert SK.payment_claim(c, str(two.result["payment_id"]), HOURS[0], HOURS[0])
         assert act(c, OWNER, "payment_cancel", {"payment_id": two.result["payment_id"]}).code == "conflict"
@@ -1316,7 +1316,7 @@ def test_stale_bank_data_asks_instead_of_allowing(books):
 def test_a_stale_input_never_dismisses_a_rule():
     """L: a deny on a low balance can't be skipped because a stale balance looked high; it asks instead."""
     from datetime import date
-    from backend.finance.core import gates as G
+    from backend.modules.finance.finance.core import gates as G
 
     low = G.rule_of("r1", "Low balance", {"kind": "payment_create", "balance": {"lt": 100_000}}, {"outcome": "deny"})
     day = date(2026, 10, 15)
@@ -1534,9 +1534,7 @@ def _sealed_rows(c) -> int:
 
 def test_bank_numbers_live_only_in_the_vault_through_create_approve_send(api):
     store = api.app.state.store
-    FA.use_vault(api.app.state.vault)  # this app's vault: the api fixture starts no bank worker
     FA.banking_stop()  # this test drives the worker itself, with a fake Mercury
-    FA.use_vault(api.app.state.vault)  # the app registers it only when its timers start
     fake = FakeMercury()
     with store.transaction() as c:
         FA.setup(c, OWNER, AT)
@@ -1581,9 +1579,7 @@ def test_bank_numbers_live_only_in_the_vault_through_create_approve_send(api):
 
 def test_a_denied_or_declined_payee_leaves_no_bank_numbers_and_no_vault_row(api):
     store = api.app.state.store
-    FA.use_vault(api.app.state.vault)
     FA.banking_stop()
-    FA.use_vault(api.app.state.vault)
     fake = FakeMercury()
     with store.transaction() as c:
         FA.setup(c, OWNER, AT)
@@ -2245,16 +2241,21 @@ def test_a_debit_carrying_a_lost_sends_key_is_the_payment_when_it_arrives(books)
 
 
 @pytest.fixture
-def stale_vault():
-    """What an earlier app (or a test) left registered: a vault that is not set up for this one."""
+def stale_vault(tmp_path_factory):
+    """Another store in this process (an earlier app, a test) bound to a vault that is not set up."""
     from types import SimpleNamespace
 
-    FA.use_vault(SimpleNamespace(configured=False))
+    from backend.store import Store
+    from backend.tests.helpers.api import api_settings
+
+    other = Store(api_settings(tmp_path_factory.mktemp("other-app")))
+    FA.bind_vault(other, SimpleNamespace(configured=False, cipher=None))
+    return other
 
 
 def test_payee_and_payment_actions_work_on_an_app_with_timers_off(stale_vault, api):  # noqa: F811
-    """The app registers its own vault at startup, so an app with the scheduler off (a demo, this fixture) never seals
-    bank details with whatever an earlier registration left behind."""
+    """The app's store is bound to its own vault when the app is built, so an app with the scheduler off (a demo, this
+    fixture) never seals bank details with a vault another store in the process was bound to."""
     store = api.app.state.store
     assert not api.app.state.store.settings.scheduler_enabled
     fake = FakeMercury()
@@ -2650,9 +2651,7 @@ def test_approving_a_finance_action_commits_synced(api, monkeypatch):
     """Approving a pending finance action applies it in the decision's transaction, so that commit is synchronous=FULL
     too: a power cut after the 200 cannot lose the approved payee or payment."""
     store = api.app.state.store
-    FA.use_vault(api.app.state.vault)
     FA.banking_stop()
-    FA.use_vault(api.app.state.vault)
     with store.transaction() as c:
         FA.setup(c, OWNER, AT)
         open_views(c)
@@ -2734,7 +2733,7 @@ def test_a_finance_action_whose_wal_sync_fails_is_not_answered_as_done(api, monk
 def _finance_owner_pays(c):
     """The built-in Finance Owner as an install gives it: its default rights, an Everything view and the seeded
     "a bot pays on its own up to $1,000" rule (bookkeeper.ensure)."""
-    from backend import bookkeeper as BK
+    from backend.modules.finance import bookkeeper as BK
 
     FA.grant_defaults(c, BK.ACTOR, at=AT)
     assert act(c, OWNER, "view_grant", {"subject": BK.ACTOR, "what": "everything"}).status == "committed"

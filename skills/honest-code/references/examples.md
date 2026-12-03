@@ -139,6 +139,27 @@ Keep a pause the code under test needs, with its reason: the stall test in `back
 writes that record before you wait on it: `runner_support/tests/test_threads_e2e_turns.py` first waited for a delivery
 row the server never writes for a bot that does not follow the thread.
 
+### Background work at teardown (L44)
+
+Bad: the provider test returns after checking the voiced call while voice warmup can still hold a pooled read.
+
+```python
+with_bot = start_call(meet, cid, bots=["ops"])
+assert with_bot["voice"]["bots"] == [{"slug": "ops", "state": "listening", "caption": None}]
+```
+
+Good: wait for the service's tracked work before the fixture checks for open connections.
+Keep the provider and voice assertions.
+
+```python
+with_bot = start_call(meet, cid, bots=["ops"])
+assert with_bot["voice"]["bots"] == [{"slug": "ops", "state": "listening", "caption": None}]
+assert meet.app.state.calls.settle(), "Call work still running at teardown"
+```
+
+For a lifespan test that starts real workers, let the real shutdown join them. A recorder that replaces shutdown
+can leave a worker using the store during teardown.
+
 ## Waiting in the browser
 
 Bad: a fixed wait, then a check that is also true while the page is still loading.
@@ -216,7 +237,7 @@ Good: a seam for anything else the process shares. `_run`, `_which` and `_platfo
 file between its check and its open (`test_registry_file_swap_to_an_outside_symlink_is_refused`); `_free_bytes` in
 `backend/operations.py` wraps `shutil.disk_usage`.
 
-Good: pass the function in. `resolve_op_refs(env, run=None)` (`runner_support/op.py:24`) takes the runner, so the
+Good: pass the function in. `resolve_op_refs(env, run=None)` (`clients/op_refs.py:26`) takes the runner, so the
 test hands it a fake `op` with no patch at all.
 
 Allowed with a reason on the line: forcing a failure in our own code that cannot be produced from outside.
@@ -228,7 +249,7 @@ A patch that is never reached checks nothing. Two `advance` patches in
 patched path once and watch the test fail through it.
 
 Bad: a fake shaped like the code under test instead of the contract. The fake judge answered `value`, as
-`backend/email_sending.py` `classify` read it; the judge answers `choice` (`clients/judge.py` `_project`). The test
+`backend/modules/channels/mail/email_sending.py` `classify` read it; the judge answers `choice` (`clients/judge.py` `_project`). The test
 passed while every real email was held for a person (L07).
 
 Allowed: a spy that wraps the real function and still calls it (`backend/tests/test_billing_check.py:174`).
@@ -277,7 +298,7 @@ Put a `# double:` reason on its own line above a `with mock.patch...(` that span
 the end of the first line onto the closing parenthesis.
 
 Fake drift to watch: the `EMPTY` table in `ui/tests/support/mailboxes-fake.cts` copies the response shapes of
-`backend/postal_mail.py` by hand. No check compares them (L07).
+`backend/modules/channels/mail/postal_mail.py` by hand. No check compares them (L07).
 
 ## Assertions
 
@@ -337,7 +358,7 @@ container that will not start or a database that never answers fails with the st
 Good: `<tool comment> - <reason>`, where the reason names the case.
 
 - `backend/api_tools.py:978`: `except Exception as exc:  # noqa: BLE001 - every network failure is one answer: the check failed`
-- `backend/mail_lib/gmail.py:64`: `# pragma: no cover - latin-1 decodes every byte, so the loop always returns`
+- `backend/modules/channels/mail/mail_lib/gmail.py:64`: `# pragma: no cover - latin-1 decodes every byte, so the loop always returns`
 - `runner-rs/src/client.rs:227`: `#[allow(dead_code)] // the status and doctor reads with a query come in step 2`
 
 Bad: no reason.
@@ -367,6 +388,40 @@ Delete or rewrite:
 - A restatement of the next line: `backend/tests/test_assistant_routines.py:151` ("Saving Draft remains possible while
   sending is disabled.").
 - A banner: `backend/access.py:198` (`# ------... per-bot access`).
+
+## A throttle test and the commands it leaves
+
+L45. #5535: the frame test read wall time across the one-second throttle. In the merge queue the second read
+crossed the boundary, the frame issued a second screenshot, nothing answered it, and it settled during the next
+test's app startup (`test_health_says_when_chrome_is_missing_and_a_removed_host_is_forgotten` failed).
+
+Bad: the throttle decides on the wall clock, and the test closes its app with a command still pending.
+`backend/tests/test_browser_commands.py`, before #5535
+
+```python
+report(s, s.host, cmds[0], image=base64.b64encode(JPEG).decode(), url="https://acme.example/home")
+again = s.api.get(f"/api/v2/{ACCOUNT}/frame", headers=headers())
+assert again.status_code == 200 and again.content == JPEG
+assert collect(s, s.host, wait=0) == []  # within the second: the picture it has
+```
+
+Good: the test owns the throttle's clock (the module's own `time`, never the process's), checks both sides of the
+boundary, answers the one command the boundary issues, and settles anything left on the loop that owns it.
+`backend/tests/test_browser_commands.py::test_the_frame_takes_at_most_one_screenshot_a_second`
+
+```python
+monkeypatch.setattr(bc, "time", types.SimpleNamespace(monotonic=lambda: now, perf_counter=time.perf_counter))
+...
+now = issued_at + 0.999
+assert_cached_frame()
+now = issued_at + 1
+refreshed = start_watcher()
+...
+finally:
+    s.api.portal.call(bc.MAILBOX.reset)  # settle first: a watcher waiting on it then returns
+    for w in watchers:
+        w.join(20)
+```
 
 ## A deletion record
 

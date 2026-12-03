@@ -265,7 +265,7 @@ server cannot tell one is connected. One list in `backend/beta.py` drives all of
 
 - Windows computers through WSL 2: [install](install.md#windows-pc-wsl-2)
 - Chat goals: [chat-goals](chat-goals.md)
-- Message bots: mail and calendar: [messaging](messaging.md), [mail](mail.md), [mail-service](mail-service.md)
+- Mail and calendar: [messaging](messaging.md), [mail](mail.md), [mail-service](mail-service.md)
 - Slack gateway: [slack-gateway](slack-gateway.md)
 - Listening: [listening](listening.md)
 - Live Meetings API: [live-meetings-api](live-meetings-api.md)

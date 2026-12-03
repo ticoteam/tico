@@ -1,15 +1,15 @@
 import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { liveText, stepRun } from '@/conversation/queries';
+import { liveText, seedRun, stepRun } from '@/conversation/queries';
 import { keys, queryClient } from '@/data';
 import { CardsContext } from '@/kit/Popover';
 // eslint-disable-next-line no-restricted-imports -- the test hands the page stream frames, as the shell's startLive does
 import { dispatch, installPatchers } from '@/live/patch';
 import { sessionRunQuery, type TaskData } from './queries';
-import { Sessions, SessionRun, snapshotRun, useTaskLive, useTaskReadMark } from './sessions';
+import { Sessions, SessionRun, snapshotRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
 
 /* The Sessions list on a task's Details, the read mark it counts new from, and an agent's run over its session box. */
 
@@ -29,7 +29,8 @@ const t = {
 
 /* A thread's read mark is sent once per page load (conversation markRead): a test that marks one reads its own thread. */
 const on = (thread: string) => ({ ...t, conversation_id: thread }) as TaskData;
-const commentsOf = (thread: string) => ['thread', thread, 'timeline', { comments: true }];
+// Comments reads the task's whole thread: its plain timeline
+const commentsOf = (thread: string) => ['thread', thread, 'timeline'];
 const comments = commentsOf('c7');
 const page = (mark: number, seqs: number[] = [], thread = 'c7') => ({
   pages: [{ messages: seqs.map((seq) => ({ id: `m${seq}`, seq, thread_id: thread, sender_id: 'human:ana', body: 'x' })), next_cursor: null, read_marks: { [thread]: mark } }],
@@ -78,12 +79,15 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Sessions', () => {
-  it('lists one row per agent, each opening its session with the address’s other words kept, new past the mark the page opened with', async () => {
+  it('lists one pill per agent, each opening its session with the address’s other words kept, new past the mark the page opened with', async () => {
     queryClient.setQueryData(comments, page(5));
     show(<Page t={t} />, '/tasks/p1?task=12&list=p1&task.tab=details&task.ask=qmark%3Ak1');
     const list = await screen.findByRole('region', { name: 'Sessions' });
+    // one property of Details' grid: its label, then the agents as pills
+    expect(list.querySelector(':scope > .dt-k')?.textContent).toBe('Sessions');
     const builder = within(list).getByRole('link', { name: 'Birch Builder' });
     const reviewer = within(list).getByRole('link', { name: 'Rowan Reviewer' });
+    expect([builder, reviewer].map((x) => x.closest('.dt-v') === list.querySelector('.dt-v') && x.classList.contains('dt-sess'))).toEqual([true, true]);
     expect(builder.getAttribute('href')).toBe('/tasks/p1/12/details?ask=qmark%3Ak1&session=bot%3Aa1');
     // a1's newest (4) is older than the mark (5); r2's (9) is past it
     expect(builder.className).not.toContain('is-unread');
@@ -144,8 +148,63 @@ describe('Sessions', () => {
       act(() => dispatch('messages', [{ id: 'm21', conversation_id: 'c7', message: { id: 'm21', seq: 21, thread_id: 'c7', body: 'y' } }]));
       const reads = () => spy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail));
       expect(reads()).toHaveLength(0);
-      act(() => vi.advanceTimersByTime(1000));
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
       expect(reads()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resets debounce timer and seen run counts when switching tasks without unmounting', async () => {
+    const t2 = { ...t, id: 't2', conversation_id: 'c20' } as unknown as TaskData;
+    const detail1 = keys.tasks.detail('t1');
+    const detail2 = keys.tasks.detail('t2');
+    queryClient.setQueryData(detail1, t);
+    queryClient.setQueryData(detail2, t2);
+    function Switchable() {
+      const [cur, setCur] = useState<TaskData>(t);
+      return (
+        <>
+          <Live t={cur} />
+          <button type="button" onClick={() => setCur(t2)}>
+            Switch task
+          </button>
+        </>
+      );
+    }
+    show(<Switchable />, '/tasks/p1/12/spec');
+    await act(async () => {});
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      const removeSpy = vi.spyOn(queryClient, 'removeQueries');
+
+      // Activity on Task 1 starts debounce timer and records seen['bot:r2'] = 1
+      act(() => {
+        dispatch('runs', [{ run_id: 'r-t1', conversation_id: 'c7', bot_id: 'r2', state: 'running' }]);
+      });
+      // Switch to Task 2 BEFORE Task 1's 1000ms debounce timer fires
+      fireEvent.click(screen.getByRole('button', { name: 'Switch task' }));
+      invalidateSpy.mockClear();
+      removeSpy.mockClear();
+
+      // Advance 1000ms: Task 1's cancelled timer must NOT fire
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(invalidateSpy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail1))).toHaveLength(0);
+
+      // Activity on Task 2 with the same agent count (1) must invalidate BOTH Task 2 detail and Task 2's sessionRunQuery
+      act(() => {
+        dispatch('runs', [{ run_id: 'r-t2', conversation_id: 'c20', bot_id: 'r2', state: 'running' }]);
+      });
+      expect(removeSpy.mock.calls.some(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(sessionRunQuery('t2', 'bot:r2').queryKey))).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(invalidateSpy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail2))).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
@@ -170,6 +229,23 @@ const Page = ({ t }: { t: TaskData }) => (
     <Sessions t={t} />
   </>
 );
+
+describe('whether a task’s chat is its own thread', () => {
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+
+  it('takes the thread’s own read over the task read’s word once it lands: a task since moved into its own room', async () => {
+    room = { id: 'c2', task_id: 't1' };
+    const { result } = renderHook(() => useThreadRead({ id: 't1', conversation_id: 'c2', own_thread: false, own_thread_of: 'c2' }), { wrapper });
+    expect(result.current.own).toBe(false);
+    await waitFor(() => expect(result.current.own).toBe(true));
+  });
+
+  it('holds no word from a task read said of another conversation: it waits for the thread', async () => {
+    const { result } = renderHook(() => useThreadRead({ id: 't1', conversation_id: 'c2', own_thread: false, own_thread_of: 'c1' }), { wrapper });
+    expect(result.current.own).toBeUndefined();
+    await waitFor(() => expect(result.current.own).toBe(true));
+  });
+});
 
 describe('one read mark per task', () => {
   it('marks the task read up to its newest message, a comment’s or a session’s, once it kept the mark it opened with', async () => {
@@ -269,6 +345,22 @@ describe("an agent's run over its session box", () => {
     expect(snapshotRun({ state: 'running', label: 'Working', bot_id: 'r2', attempt_id: 'a9', parts: [{ kind: 'tool', text: 'Reading Finance' }] }, 'bot:r2')).toEqual(
       expect.objectContaining({ parts: [], typing: null, doing: 'work', label: 'Reading Finance' }),
     );
+  });
+
+  it('counts a run from its start, from its snapshot or its `running` change, a run the stream already drew included', () => {
+    const started = '2026-11-30T10:00:00.000Z';
+    expect(snapshotRun({ state: 'running', label: 'Working', bot_id: 'r2', attempt_id: 'a9', started_at: started }, 'bot:r2').since).toBe(started);
+    // the stream's own `running` change: its time is the start
+    const drawn = stepRun([], { run_id: 'a9', bot_id: 'r2', state: 'running', at: started });
+    expect(drawn[0]?.since).toBe(started);
+    // a run the stream drew from a `leased` change has no start yet; its `running` change gives it one
+    const leased = stepRun([], { run_id: 'a9', bot_id: 'r2', state: 'leased', at: '2026-11-30T09:59:00.000Z' });
+    expect(leased[0]?.since).toBeUndefined();
+    expect(stepRun(leased, { run_id: 'a9', state: 'running', at: started })[0]?.since).toBe(started);
+    // seeded after the stream drew it: the stream's row stays and takes the snapshot's start
+    queryClient.setQueryData(['thread', 'c9', 'live'], leased);
+    seedRun('c9', snapshotRun({ state: 'running', label: 'Working', bot_id: 'r2', attempt_id: 'a9', started_at: started }, 'bot:r2'));
+    expect(queryClient.getQueryData<{ since?: string }[]>(['thread', 'c9', 'live'])?.map((r) => r.since)).toEqual([started]);
   });
 
   it('never brings back a run that ended while its session was closed', async () => {

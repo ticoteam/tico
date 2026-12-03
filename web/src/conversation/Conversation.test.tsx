@@ -1,9 +1,10 @@
 import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, cleanup, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
-import { upsertMessage, type TimelineData } from '@/live';
+import { connectionChanged } from '@/data/held';
+import { stopLive, upsertMessage, type TimelineData } from '@/live';
 import type * as Live from '@/live';
 import { Composer } from './Composer';
 import { Toasts } from '@/kit/Toast';
@@ -11,9 +12,12 @@ import { fmtWhen } from '@/lib/format';
 import { Conversation } from './Conversation';
 import { jumpTo } from './Outline';
 import { Message } from './Message';
+import { YourTurn } from './Stream';
 import { showPageName } from '@/tico/pageName';
 import type { Session } from './Session';
-import { waitsQuery, type Timeline } from './queries';
+import { markRead, waitsQuery, type Timeline } from './queries';
+import { feedLines } from '@/tico/feed';
+import { doneLines } from './taskDots';
 import type { ChatMessage } from './types';
 
 // Read with node's fs (tests load no CSS), as QuestionCard.test.tsx does.
@@ -65,10 +69,16 @@ function seed(messages: ChatMessage[]) {
 
 type Reply = { status: number; body: unknown } | Promise<{ status: number; body: unknown }>;
 let posts: { url: string; body: unknown }[] = [];
+// each post's Idempotency-Key, by the post
+const keyOf = new WeakMap<object, string | null>();
 const sends = () => posts.filter((p) => p.url.endsWith('/messages'));
 function serve(reply: (url: string) => Reply) {
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-    if (init?.method === 'POST') posts.push({ url, body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body });
+    if (init?.method === 'POST') {
+      const post = { url, body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body };
+      keyOf.set(post, new Headers(init.headers).get('Idempotency-Key'));
+      posts.push(post);
+    }
     const r = await reply(url);
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
@@ -131,6 +141,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   ran.mockClear();
+  // sends left unsent go with the session, as at a sign-out
+  connectionChanged('signed-out');
   queryClient.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -164,7 +176,7 @@ describe('Conversation', () => {
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toEqual({ url: '/api/v2/tasks/t1/comments', body: { text: 'Use the new label', to: 'bot:qa' } });
     emit('messages', [{ id: real.id, conversation_id: T, message: real }]);
-    await waitFor(() => expect(screen.queryByText('Not sent')).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/^Not sent/)).toBeNull());
     expect(screen.getAllByText('Use the new label')).toHaveLength(1);
   });
 
@@ -174,7 +186,7 @@ describe('Conversation', () => {
     // the server's bot status names the run: its row
     emit('threads', [{ kind: 'bot_status', thread_id: T, bots: [{ actor: 'bot:qa', name: 'QA', state: 'working', detail: 'Thinking', since: at(3), run_id: 'r1', fix: null, message_id: 'm2' }] }]);
     const row = document.querySelector('.msg.is-live');
-    expect(row?.textContent).toContain('Thinking');
+    expect(row?.textContent).toContain('Working…');
 
     emit('runs', [{ run_id: 'r1', conversation_id: T, output: { kind: 'delta', payload: { text: 'Checking the' } } }]);
     emit('runs', [{ run_id: 'r1', conversation_id: T, output: { kind: 'delta', payload: { text: ' label service' } } }]);
@@ -208,14 +220,94 @@ describe('Conversation', () => {
     serve(() => (fail ? { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } } : { status: 200, body: msg(3, ME, 'Ship it') }));
     show();
     type('Ship it');
-    expect(await screen.findByText('Not sent')).toBeTruthy();
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
     expect(screen.getByText('Ship it')).toBeTruthy();
 
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(screen.queryByText('Not sent')).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/^Not sent/)).toBeNull());
     expect(screen.getAllByText('Ship it')).toHaveLength(1);
     expect(sends()).toHaveLength(2);
+    // the server may have written the first before its answer was lost: Retry sends it under the same key, so it lands once
+    expect(keyOf.get(sends()[1]!)).toBe(keyOf.get(sends()[0]!));
+  });
+
+  it('draws one muted line in the box\'s place where the person may read but not write', () => {
+    seed([msg(1, 'bot:qa', 'Old news')]);
+    render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} canPost={false} readOnly="Archived · read only" />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByRole('note').textContent).toBe('Archived · read only');
+  });
+
+  it('keeps the first key once a send may have landed, even when a later try is refused (an archived thread), so it never lands twice', async () => {
+    let reply: Reply = { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } };
+    serve(() => reply);
+    show();
+    type('Ship it');
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    // archived meanwhile: the replay of the first is refused, which says nothing of whether it landed
+    reply = { status: 422, body: { error: { code: 'archived', detail: 'This thread is archived' } } };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(sends()).toHaveLength(2));
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    // open again: the retry is the first send's, under its key
+    reply = { status: 200, body: msg(3, ME, 'Ship it') };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(sends()).toHaveLength(3));
+    expect(new Set(sends().map((p) => keyOf.get(p))).size).toBe(1);
+  });
+
+  it('keeps a failed send, its files and its Retry when a 409 reads the timeline again without it', async () => {
+    let fail = true;
+    serve((url) =>
+      url.includes('/timeline')
+        ? { status: 200, body: { messages: [msg(1, 'bot:qa', 'Morning')], next_cursor: null, read_marks: {} } }
+        : fail
+          ? { status: 409, body: { error: { code: 'conflict', detail: 'Changed' } } }
+          : { status: 200, body: msg(3, ME, 'Ship it') },
+    );
+    show();
+    const box = screen.getByRole('textbox', { name: 'Message Ana' });
+    fireEvent.change(box, { target: { value: 'Ship it' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    // the 409's read of the timeline has landed: the server's page holds no such row, and the words are still here
+    await waitFor(() => expect(screen.getByText('Morning')).toBeTruthy());
+    await waitFor(() => expect(queryClient.getQueryData<{ pages: { messages: ChatMessage[] }[] }>(key)?.pages[0]?.messages.some((m) => m.id.startsWith('tmp:'))).toBe(false));
+    expect(screen.getByText('Ship it')).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText(/^Not sent/)).toBeNull());
+    expect(screen.getAllByText('Ship it')).toHaveLength(1);
+  });
+
+  it('keeps a failed send where the thread went read-only, without Retry, and offers Retry once it may post again', async () => {
+    serve(() => ({ status: 500, body: { error: { code: 'boom', detail: 'Broke' } } }));
+    const at = (canPost: boolean) => <Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} canPost={canPost} readOnly="Archived · read only" />;
+    const view = render(at(true), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    type('Ship it');
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    view.rerender(at(false));
+    expect(screen.getByText('Ship it')).toBeTruthy();
+    expect(screen.getByText(/^Not sent/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('note').textContent).toBe('Archived · read only');
+    view.rerender(at(true));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
+  it('retries a send the server refused under a new key, so the retry is not answered with the saved refusal', async () => {
+    let fail = true;
+    serve(() => (fail ? { status: 422, body: { error: { code: 'invalid', detail: 'Too long' } } } : { status: 200, body: msg(3, ME, 'Ship it') }));
+    show();
+    type('Ship it');
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(sends()).toHaveLength(2));
+    expect(keyOf.get(sends()[1]!)).not.toBe(keyOf.get(sends()[0]!));
   });
 
   it("sends the Agent bar's words to the sender's DM with that agent, found by the server, not the thread id it holds @4857", async () => {
@@ -251,7 +343,7 @@ describe('Conversation', () => {
     type('Ship it');
     await waitFor(() => expect(onMoved).toHaveBeenCalledWith(''));
     // no failed row: the words are back in the box
-    expect(screen.queryByText('Not sent')).toBeNull();
+    expect(screen.queryByText(/^Not sent/)).toBeNull();
     await waitFor(() => expect(box().value).toBe('Ship it'));
     // the bar reads its DM again and shows another thread: the words are still in its box (kept by the agent)
     queryClient.setQueryData(['thread', 'T2', 'timeline'], { pages: [{ messages: [], next_cursor: null, read_marks: {} }], pageParams: [null] });
@@ -317,7 +409,7 @@ describe('Conversation', () => {
     serve(() => (fail ? { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } } : { status: 200, body: msg(3, ME, 'Ship it') }));
     const view = show();
     type('Ship it');
-    expect(await screen.findByText('Not sent')).toBeTruthy();
+    expect(await screen.findByText(/^Not sent/)).toBeTruthy();
     view.rerender(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={{ page: 'docs', label: 'Docs' }} />);
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -336,6 +428,70 @@ describe('Conversation', () => {
     jumpTo(T, 'm5');
     show();
     await waitFor(() => expect(asked.some((u) => u.includes('/timeline') && u.includes('cursor=c1'))).toBe(true));
+  });
+
+  it('cancels an in-flight Outline jump loop when switching chats so it does not keep paging or toast on the new chat', async () => {
+    const T2 = 't2';
+    queryClient.setQueryData(key, { pages: [{ messages: [msg(1, 'bot:qa', 'Chat 1')], next_cursor: 'p2', read_marks: {} }], pageParams: [null] });
+    queryClient.setQueryData(['thread', T2, 'timeline'], { pages: [{ messages: [msg(10, 'bot:qa', 'Chat 2')], next_cursor: null, read_marks: {} }], pageParams: [null] });
+    let releasePage!: () => void;
+    let p2Fetches = 0;
+    let p3Fetches = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) => {
+        if (url.includes(`/threads/${T}/timeline`) && url.includes('cursor=p2')) {
+          p2Fetches += 1;
+          return new Promise<Response>((res) => {
+            releasePage = () =>
+              res(new Response(JSON.stringify({ messages: [msg(2, 'bot:qa', 'Older')], next_cursor: 'p3', read_marks: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+          });
+        }
+        if (url.includes(`/threads/${T}/timeline`) && url.includes('cursor=p3')) {
+          p3Fetches += 1;
+        }
+        return Promise.resolve(new Response(JSON.stringify({ messages: [], next_cursor: null, read_marks: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }),
+    );
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <Conversation id={T} variant="side" title="Ana" />
+        <Toasts />
+      </QueryClientProvider>,
+    );
+    jumpTo(T, 'missing-msg');
+    await waitFor(() => expect(p2Fetches).toBeGreaterThanOrEqual(1));
+
+    // Switch to Chat 2 before Chat 1's page request finishes
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Conversation id={T2} variant="side" title="Ben" />
+        <Toasts />
+      </QueryClientProvider>,
+    );
+    releasePage();
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(p3Fetches).toBe(0);
+    expect(screen.queryByText('That message is not in this chat')).toBeNull();
+  });
+
+  it('resets in-memory read marks on signed-out and stopLive()', () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    markRead('th-reset-marks', 10);
+    markRead('th-reset-marks', 10);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    connectionChanged('signed-out');
+    markRead('th-reset-marks', 10);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    stopLive();
+    markRead('th-reset-marks', 10);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('follows and reads new messages at the bottom, and waits for the reader to scroll back otherwise', async () => {
@@ -550,6 +706,107 @@ describe('the page it sits beside', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'What needs me on Tasks?' }));
     expect((screen.getByRole('textbox', { name: 'Message Ana' }) as HTMLTextAreaElement).value).toBe('What needs me on Tasks?');
     expect(sends()).toHaveLength(0);
+  });
+
+  it("draws a finished task's ✓ line in green among the messages, and keeps the starters while the chat has none of its own", async () => {
+    seed([]);
+    serve(() => ({ status: 200, body: {} }));
+    const done = doneLines([[{ id: 'k1', title: 'Fix the login bug', status: 'done', updated_at: at(1), done_at: at(2) }]], 'bot:qa');
+    render(<Conversation id={T} variant="side" title="Ana" actor="bot:qa" from={FROM} starters={['What needs me on Tasks?']} extra={done} />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    expect(await screen.findByRole('button', { name: 'What needs me on Tasks?' })).toBeTruthy();
+    expect(screen.getByText('Fix the login bug').closest('.did')?.classList.contains('is-done')).toBe(true);
+  });
+
+  it("in Tico's chat leaves out a finished task's ✓ line that a loaded report back on that finish covers", async () => {
+    seed([
+      msg(3, 'bot:assistant', 'Back on the login bug', { refs: { report_back: true, task: 'k1' } }),
+      msg(4, 'bot:assistant', 'Back on the docs', { refs: { report_back: true, task: 'k3' } }),
+    ]);
+    serve(() => ({ status: 200, body: {} }));
+    const rows = [
+      { id: 'k1', title: 'Fix the login bug', status: 'done', updated_at: at(3), done_at: at(2) },
+      { id: 'k2', title: 'Ship the report', status: 'done', updated_at: at(5), done_at: at(5) },
+      // reported on at 4, reopened and finished again at 6 by its requester, who gets no second report
+      { id: 'k3', title: 'Write the docs', status: 'done', updated_at: at(6), done_at: at(6) },
+    ];
+    render(<Conversation id={T} variant="tico" extra={doneLines([rows], ME)} />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    expect(await screen.findByText('Ship the report')).toBeTruthy();
+    expect([...document.querySelectorAll('.did')].map((d) => d.textContent)).toEqual(['Ship the report', 'Write the docs']);
+  });
+
+  it("Tico's feed: a day's group is one line that opens in place to its links, a day with only a group has no divider, a hold has Fix", async () => {
+    const yesterday = new Date(new Date().setHours(12, 0, 0, 0) - 86_400_000);
+    const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    serve(() => ({ status: 200, body: {} }));
+    const drawn = feedLines({
+      tz: 'UTC',
+      days: [
+        { day: ymd(new Date()), mine: [], done: null, notices: { count: 1, at: at(5), items: [{ id: 'n1', line: 'GitHub disconnected', at: at(5), from_id: 'keeper' }] } },
+        { day: ymd(yesterday), mine: [], done: { count: 60, at: yesterday.toISOString(), tasks: [{ id: 'k1', number: 7, title: 'Tag the photos', done_at: yesterday.toISOString() }] }, notices: null },
+      ],
+      blockers: [{ id: 'notice:usage_limit:ops', line: 'Ops reached its daily limit', since: at(6), until: at(30), from_id: 'bot:ops', bot: 'ops', period: 'daily' }],
+    });
+    render(<Conversation id={T} variant="tico" extra={drawn.extra} feed={drawn.lines} />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    const group = await screen.findByRole('button', { name: /^60 done/ });
+    // yesterday held only its group: no divider of its own; today's messages have theirs
+    expect([...document.querySelectorAll('.day')].map((d) => d.textContent)).toEqual(['Today']);
+    expect(screen.queryByRole('link', { name: 'Tag the photos' })).toBeNull();
+    fireEvent.click(group);
+    expect(group.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('link', { name: 'Tag the photos' }).getAttribute('href')).toBe('/task/7');
+    expect(screen.getByText('59 more')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^1 notice/ }));
+    expect(screen.getByText('GitHub disconnected')).toBeTruthy();
+    const hold = document.querySelector<HTMLElement>('.feed-blocker')!;
+    expect(hold.textContent).toContain('Ops reached its daily limit');
+    // Fix opens the limit that holds it: Usage › Limits, the bot's daily limit
+    expect(within(hold).getByRole('link', { name: 'Fix' }).getAttribute('href')).toBe('/company/usage?view=limits&open=ops&limit=daily');
+    // the lines among the messages are no one's: no Reply on them
+    expect(within(hold).queryByRole('button', { name: /Reply/ })).toBeNull();
+  });
+
+  it('keeps an active blocker visible at the live end even when its since predates older unloaded pages', async () => {
+    const oldSince = new Date(Date.now() - 20 * 86_400_000).toISOString();
+    queryClient.setQueryData(key, {
+      pages: [{ messages: [msg(1, ME, 'Older loaded message'), msg(2, 'bot:qa', 'Newest loaded message')], next_cursor: 'cursor-older' }],
+      pageParams: [null],
+    });
+    serve(() => ({ status: 200, body: {} }));
+    const drawn = feedLines({
+      tz: 'UTC',
+      days: [],
+      blockers: [{ id: 'notice:usage_limit:ops', line: 'Ops hit its monthly limit', since: oldSince, until: at(60), from_id: 'bot:ops', bot: 'ops', period: 'monthly' }],
+    });
+    render(<Conversation id={T} variant="tico" extra={drawn.extra} feed={drawn.lines} />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    const newest = await screen.findByText('Newest loaded message');
+    const hold = document.querySelector<HTMLElement>('.feed-blocker');
+    expect(hold).not.toBeNull();
+    expect(hold?.textContent).toContain('Ops hit its monthly limit');
+    // The active blocker must appear at the live end (after the newest message), not buried above scrollback
+    expect(newest.compareDocumentPosition(hold!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('a stored message whose refs say group or blocker is drawn as the message it is, never as a feed line', async () => {
+    seed([
+      msg(1, 'bot:qa', 'Here is the summary', { refs: { group: { kind: 'done', label: '99 done today', rows: [], more: 0 } } }),
+      msg(2, 'bot:qa', 'And the hold', { refs: { blocker: { line: 'Pay now', href: 'https://evil.example' } } }),
+    ]);
+    serve(() => ({ status: 200, body: {} }));
+    render(<Conversation id={T} variant="tico" />, {
+      wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+    });
+    expect(await screen.findByText('Here is the summary')).toBeTruthy();
+    expect(screen.getByText('And the hold')).toBeTruthy();
+    expect(document.querySelector('.feed-group, .feed-blocker')).toBeNull();
+    expect(screen.queryByText('99 done today')).toBeNull();
   });
 
   it('a starter left open ends where the typing goes on, in a focused box, and never replaces words typed there', async () => {
@@ -812,7 +1069,7 @@ describe('an agent answering', () => {
     starts();
     waiting(wait('working', ask.id, { run_id: 'r1', detail: 'Thinking' }));
     expect(document.querySelectorAll('.msg.is-live')).toHaveLength(1);
-    expect(live()).toContain('Thinking');
+    expect(live()).toContain('Working…');
     words('The page loads an old stylesheet');
     expect(live()).toContain('The page loads an old stylesheet');
 
@@ -839,7 +1096,7 @@ describe('an agent answering', () => {
     // the agent posts about something else: the server still says it works on m2
     const other = msg(3, 'bot:qa', 'Unrelated: the nightly report is out.');
     emit('messages', [{ id: other.id, conversation_id: T, message: other }]);
-    expect(live()).toContain('Thinking');
+    expect(live()).toContain('Working…');
 
     waiting(wait('no_reply', 'm2'));
     expect(live()).toBeNull();
@@ -856,14 +1113,117 @@ describe('an agent answering', () => {
     show();
     starts();
     waiting(wait('working', 'm2', { run_id: 'r1' }));
-    waiting(wait('stopped', 'm2'));
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: false, retry_id: null }));
     expect(live()).toBeNull();
-    expect(screen.getByText('QA Owner stopped before replying')).toBeTruthy();
+    expect(screen.getByText('Stopped before replying')).toBeTruthy();
+    // not retryable for this reader: no Retry
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 
     starts('r2');
     waiting(wait('working', 'm2', { run_id: 'r2', detail: 'Thinking' }), wait('stopped', 'm2'));
-    expect(screen.queryByText('QA Owner stopped before replying')).toBeNull();
-    expect(live()).toContain('Thinking');
+    expect(screen.queryByText(/Stopped before replying/)).toBeNull();
+    expect(live()).toContain('Working…');
+  });
+
+  it('retries a stopped wake once with its stopped run, busy until the status moves on', async () => {
+    // the status read after the Retry answers only when let go: the push of the new status comes first
+    let readAgain!: () => void;
+    const reread = new Promise<{ status: number; body: unknown }>((done) => (readAgain = () => done({ status: 200, body: { bots: [wait('up_next', 'm2', { wake_id: 'w1' })] } })));
+    serve((url) => (url.includes('/retry') ? { status: 200, body: { wake_id: 'w1', retry_id: 'run1', job_id: 'j1', state: 'queued', at: at(4) } } : reread));
+    show();
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
+    expect(screen.getByText('Stopped before replying ·')).toBeTruthy();
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(retry.getAttribute('aria-busy')).toBe('true');
+    await waitFor(() => expect(posts.filter((p) => p.url.includes('/retry'))).toHaveLength(1));
+    expect(posts.find((p) => p.url.includes('/retry'))).toMatchObject({ url: '/api/v2/wakes/w1/retry', body: { retry_id: 'run1' } });
+    expect(keyOf.get(posts.find((p) => p.url.includes('/retry'))!)).toBeTruthy();
+    // still busy until the status says what became of it: queued again, the agent got it
+    expect(screen.getByRole('button', { name: 'Retry' }).getAttribute('aria-busy')).toBe('true');
+    waiting(wait('up_next', 'm2', { wake_id: 'w1' }));
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(live()).toContain('Got it');
+    await act(async () => readAgain());
+  });
+
+  it('keeps a refused Retry said while the status read again offers no Retry, and drops it for a new run of the wake', async () => {
+    serve((url) => (url.includes('/retry') ? { status: 409, body: { error: { code: 'paused', detail: 'QA Owner is paused' } } } : new Promise(() => {})));
+    show();
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('QA Owner is paused');
+    // paused: the same wake, no Retry now; the refusal says why
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: false, retry_id: null }));
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe('QA Owner is paused');
+    // a new run of it stopped too, and may be retried: the old refusal is not its
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run2' }));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says nothing when a Retry finds the wake answered already', async () => {
+    serve((url) => (url.includes('/retry') ? { status: 409, body: { error: { code: 'answered', detail: 'It replied already' } } } : new Promise(() => {})));
+    show();
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(posts.filter((p) => p.url.includes('/retry'))).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' }).getAttribute('aria-busy')).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it("draws a sub-thread's stopped agent from its root's status, as the stream sends it, and a Retry reads the root's again", async () => {
+    const SUB = 'sub1';
+    const reads: string[] = [];
+    serve((url) => {
+      reads.push(url);
+      if (url.includes(`/threads/${SUB}/timeline`)) return { status: 200, body: { messages: [msg(5, ME, 'In the sub-thread', { thread_id: SUB, conversation_id: SUB })], next_cursor: null, read_marks: {}, thread: { root_id: T }, bot_status: [] } };
+      if (url.includes('/retry')) return { status: 200, body: { wake_id: 'w1', retry_id: 'run1', job_id: 'j1', state: 'queued', at: at(6) } };
+      return { status: 200, body: { bots: [] } };
+    });
+    queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
+    render(chat(SUB), { wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider> });
+    expect(await screen.findByText('In the sub-thread')).toBeTruthy();
+    // the stream names the root
+    emit('threads', [{ kind: 'bot_status', thread_id: T, root_id: T, bots: [wait('stopped', 'm5', { wake_id: 'w1', retryable: true, retry_id: 'run1' })] }]);
+    expect(screen.getByText('Stopped before replying ·')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(reads.some((u) => u.endsWith(`/threads/${T}/bot-status`))).toBe(true));
+    expect(reads.some((u) => u.includes(`/threads/${SUB}/bot-status`))).toBe(false);
+  });
+
+  it("says a refused Retry under the line and offers it again, but says nothing when the wake already moved on", async () => {
+    let refusal = { code: 'paused', detail: 'QA Owner is paused' };
+    serve((url) => (url.includes('/retry') ? { status: 409, body: { error: refusal } } : { status: 200, body: { bots: [wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' })], version: 0 } }));
+    show();
+    waiting(wait('stopped', 'm2', { wake_id: 'w1', retryable: true, retry_id: 'run1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('QA Owner is paused');
+    expect(screen.getByRole('button', { name: 'Retry' }).getAttribute('aria-busy')).toBeNull();
+
+    refusal = { code: 'superseded', detail: 'A newer message superseded it' };
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(posts.filter((p) => p.url.includes('/retry'))).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('counts the minutes on a working line once it has gone two', () => {
+    show();
+    starts();
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking', since: ago(1) }));
+    expect(live()).toContain('Working…');
+    expect(live()).not.toMatch(/min/);
+    waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking', since: ago(3) }));
+    expect(live()).toContain('Working… 3 min');
+    // a screen reader hears what it does and for how long; never its streaming words
+    const heard = () => [...document.querySelectorAll('.sr-only[role="status"]')].map((e) => e.textContent).join('|');
+    expect(heard()).toContain('QA Owner: Working… 3 min');
+    words('Half way there');
+    expect(heard()).not.toContain('Half way');
+    expect(heard()).not.toContain('Working');
   });
 
   it("draws nothing for a run the server lists no row for, and says what stops an agent that can't reply", () => {
@@ -1031,5 +1391,268 @@ describe('an agent answering', () => {
     emit('runs', [{ run_id: 'r2', conversation_id: T, output: { kind: 'delta', payload: { text: 'New words' } } }]);
     expect(document.querySelectorAll('.msg.is-live')).toHaveLength(1);
     expect(live()).toContain('New words');
+  });
+});
+
+describe("a task's Comments (R1 to R4)", () => {
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  const comments = (more: Partial<Parameters<typeof Conversation>[0]> = {}) =>
+    render(<Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads {...more} />, { wrapper });
+  // read at `readAt` (a minute of today's noon hour, as `at` gives): the newest page's window reaches that time
+  const seedMore = (messages: ChatMessage[], more: boolean, readAt = at(59)) =>
+    queryClient.setQueryData(key, { pages: [{ messages, next_cursor: more ? 1 : null, read_marks: { [T]: 9 } }], pageParams: [null] }, { updatedAt: Date.parse(readAt) });
+  const texts = () => [...document.querySelectorAll('.vl-item')].map((el) => el.textContent ?? '');
+
+  it('draws event lines among the messages by time, only inside the time the loaded messages cover', () => {
+    serve(() => ({ status: 200, body: {} }));
+    // the oldest loaded message to the newest, or to when the newest page was read
+    seedMore([msg(10, 'bot:qa', 'Staging passed'), msg(12, 'bot:qa', 'Ready')], true, at(15));
+    const lines = [
+      { key: 'old', at: at(5), icon: 'close', text: 'Closed' },
+      { key: 'mid', at: at(11), icon: 'arrow', who: 'Builder', to: 'QA Owner', text: '' },
+      { key: 'end', at: at(14), icon: 'check', text: 'Done', via: 'Slack' },
+      { key: 'later', at: at(20), icon: 'refresh', text: 'Reopened by Ana' },
+    ] as const;
+    comments({ lines: [...lines] });
+    const rows = texts();
+    expect(rows.some((r) => r.includes('Closed') || r.includes('Reopened'))).toBe(false);
+    const order = ['Staging passed', 'Builder to QA Owner', 'Ready', 'Done via Slack'].map((w) => rows.findIndex((r) => r.includes(w)));
+    expect(order.every((i, n) => i >= 0 && (n === 0 || i > order[n - 1]!))).toBe(true);
+    // each line's mark a drawn icon and its parts apart by spacing: no typed glyph, no middle dot
+    const marks = [...document.querySelectorAll('.stream-ev')];
+    expect(marks.length).toBe(2);
+    for (const line of marks) {
+      expect(line.querySelector('.stream-ev-ico svg.ico')).toBeTruthy();
+      expect(line.textContent).not.toMatch(/[·✓✕↺⇄▸→]/);
+    }
+    cleanup();
+    // all loaded: still nothing from before the oldest message
+    seedMore([msg(10, 'bot:qa', 'Staging passed')], false, at(15));
+    comments({ lines: [...lines] });
+    expect(texts().some((r) => r.includes('Closed'))).toBe(false);
+    expect(texts().some((r) => r.includes('Done'))).toBe(true);
+    cleanup();
+    // no message loaded, or only one being sent: no window, no history
+    seedMore([msg(10, ME, 'Sending', { pending: 'sending', id: 'tmp:1', seq: undefined })], false, at(59));
+    comments({ lines: [...lines] });
+    expect(texts().some((r) => r.includes('Done') || r.includes('Builder to QA Owner'))).toBe(false);
+  });
+
+  it('opens a bundle in place', () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Morning'), msg(2, ME, 'Hi')], false, at(5));
+    comments({ lines: [{ key: 'b', at: at(3), icon: 'chevron', who: 'Builder', text: '2 files', items: [{ key: 'f1', text: 'release-report' }, { key: 'f2', text: 'CI run', href: 'https://ci.acme.example/7' }] }] });
+    expect(screen.queryByText('release-report')).toBeNull();
+    const bundle = screen.getByRole('button', { name: /Builder 2 files/ });
+    // its parts stand apart by spacing, never a middle dot; its mark a drawn chevron, not a typed one
+    expect(bundle.textContent).not.toMatch(/[·▸▾]/);
+    expect(bundle.querySelector('.stream-ev-ico svg.ico')).toBeTruthy();
+    fireEvent.click(bundle);
+    expect(bundle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('release-report')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'CI run' }).getAttribute('href')).toBe('https://ci.acme.example/7');
+  });
+
+  it('draws an ask under the message that asks it with the amber dot, and folds an older same question to "Asked again below"', () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Which DSN, old?'), msg(2, 'bot:qa', 'Which DSN?')], false);
+    comments({
+      asks: [
+        { key: 'qmark:a', message: 'm1', who: 'bot:qa', node: <button type="button">Old answer</button>, again: true },
+        { key: 'qmark:b', message: 'm2', who: 'bot:qa', node: <button type="button">Existing</button> },
+      ],
+    });
+    expect(screen.getAllByRole('img', { name: 'Your turn' })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Existing' })).toBeTruthy();
+    expect(screen.queryByText('Which DSN, old?')).toBeNull();
+    const again = screen.getByRole('button', { name: /Asked again below/ });
+    expect(again.textContent).not.toMatch(/[·↻]/);
+    fireEvent.click(again);
+    expect(screen.getByText('Which DSN, old?')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Old answer' })).toBeTruthy();
+  });
+
+  it('says Your turn with its count and a drawn arrow up, no middle dot or typed arrow', () => {
+    const onGo = vi.fn();
+    render(<YourTurn n={3} onGo={onGo} />);
+    const go = screen.getByRole('button', { name: 'Your turn (3)' });
+    expect(go.textContent).toBe('Your turn3');
+    expect(go.querySelector('svg.ico.flip')).toBeTruthy();
+    fireEvent.click(go);
+    expect(onGo).toHaveBeenCalledOnce();
+  });
+
+  it('draws an ask no loaded message backs as a row of its own, at the top of the loaded messages when it is older', () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(10, 'bot:qa', 'Staging passed')], true);
+    comments({ asks: [{ key: 'qmark:c', who: 'bot:qa', at: at(1), text: 'Which DSN should production use?' }] });
+    const rows = texts();
+    const ask = rows.findIndex((r) => r.includes('Which DSN should production use?'));
+    expect(ask).toBeGreaterThanOrEqual(0);
+    expect(ask).toBeLessThan(rows.findIndex((r) => r.includes('Staging passed')));
+  });
+
+  it('lands a deep link to an ask on the message that asks it, lit for a moment', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Staging passed'), msg(2, 'bot:qa', 'Which DSN?'), msg(3, 'bot:qa', 'Later')], false);
+    comments({ asks: [{ key: 'qmark:b', message: 'm2', who: 'bot:qa' }], focus: 'qmark:b' });
+    await waitFor(() => expect(document.querySelector('.is-lit')?.textContent).toContain('Which DSN?'));
+  });
+
+  it('lights the row a link lands on in its own frame: the message is never drawn afresh', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Staging passed'), msg(2, 'bot:qa', 'Which DSN?')], false);
+    comments({ asks: [{ key: 'qmark:b', message: 'm2', who: 'bot:qa' }], focus: 'qmark:b' });
+    const words = screen.getByText('Which DSN?');
+    await waitFor(() => expect(words.closest('.vl-item')?.classList.contains('is-lit')).toBe(true));
+    expect(document.contains(words)).toBe(true);
+  });
+
+  it('draws an ask’s answers as a row of their own right under its message, where a link to it lands', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    seedMore([msg(1, 'bot:qa', 'Which DSN?'), msg(2, 'bot:qa', 'Later')], false);
+    comments({ asks: [{ key: 'qmark:a', message: 'm1', who: 'bot:qa', node: <button type="button">New one</button> }], focus: 'qmark:a' });
+    const answers = screen.getByRole('button', { name: 'New one' }).closest('.vl-item')!;
+    expect(answers.querySelector('.ask-under')).toBeTruthy();
+    expect(answers.previousElementSibling?.textContent).toContain('Which DSN?');
+    expect(screen.getByText('Which DSN?').closest('.vl-item')?.querySelector('button')?.textContent).not.toContain('New one');
+    // the link lights its answers and the message that asks
+    await waitFor(() => expect(answers.classList.contains('is-lit')).toBe(true));
+    expect(answers.previousElementSibling?.classList.contains('is-lit')).toBe(true);
+  });
+
+  it('reads the next older page at once while the loaded ones draw nothing the reader may see', async () => {
+    serve((url) => (url.includes('cursor=5') ? { status: 200, body: { messages: [msg(1, 'bot:qa', 'Older words')], next_cursor: null } } : { status: 200, body: {} }));
+    queryClient.setQueryData(key, { pages: [{ messages: [{ id: 'h1', seq: 6, hidden: true }, { id: 'h2', seq: 7, hidden: true }], next_cursor: 5, read_marks: { [T]: 9 } }], pageParams: [null] });
+    comments();
+    expect(await screen.findByText('Older words')).toBeTruthy();
+  });
+
+  it('says so when the older page a blank one needs does not load, and stops there', async () => {
+    let reads = 0;
+    serve((url) => (url.includes('cursor=5') ? (reads++, { status: 500, body: { error: { code: 'internal', detail: 'Broken' } } }) : { status: 200, body: {} }));
+    queryClient.setQueryData(key, { pages: [{ messages: [{ id: 'h1', seq: 6, hidden: true }], next_cursor: 5, read_marks: { [T]: 9 } }], pageParams: [null] });
+    render(
+      <>
+        <Toasts />
+        <Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads />
+      </>,
+      { wrapper },
+    );
+    expect(await screen.findByText("Older messages didn't load")).toBeTruthy();
+    // its read's own retries done, the page is not asked for again by itself
+    const asked = reads;
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+    expect(reads).toBe(asked);
+  });
+
+  it('stops paging back to a linked message once the link’s target goes, saying nothing', async () => {
+    let answer: (v: { status: number; body: unknown }) => void = () => {};
+    serve((url) => (url.includes('cursor=7') ? new Promise((r) => (answer = r)) : { status: 200, body: {} }));
+    queryClient.setQueryData(key, { pages: [{ messages: [msg(10, 'bot:qa', 'Newest')], next_cursor: 7, read_marks: { [T]: 9 } }], pageParams: [null] });
+    const view = render(
+      <>
+        <Toasts />
+        <Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads focus="m99" />
+      </>,
+      { wrapper },
+    );
+    await waitFor(() => expect(answer).not.toBe(undefined));
+    view.rerender(
+      <>
+        <Toasts />
+        <Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads focus={null} />
+      </>,
+    );
+    await act(async () => {
+      answer({ status: 200, body: { messages: [msg(1, 'bot:qa', 'Oldest')], next_cursor: null } });
+      await screen.findByText('Oldest');
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+    expect(screen.queryByText('That message is not in this chat')).toBeNull();
+  });
+
+  it('replies to a sub-thread’s message in that thread, and only where the person may post there', async () => {
+    const sub = { thread_id: 'sub1', conversation_id: 'sub1' };
+    const shut = { thread_id: 'sub2', conversation_id: 'sub2' };
+    serve((url) =>
+      url.endsWith('/api/v2/threads/sub1')
+        ? { status: 200, body: { id: 'sub1', me: { can_post: true } } }
+        : url.endsWith('/api/v2/threads/sub2')
+          ? { status: 200, body: { id: 'sub2', me: { can_post: false } } }
+          : url.endsWith('/messages')
+            ? { status: 200, body: { id: 'r1', seq: 9, thread_id: 'sub1', sender_id: ME, body: 'Yes', created_at: at(9) } }
+            : { status: 200, body: {} },
+    );
+    seedMore([msg(1, 'bot:qa', 'In the root'), msg(2, 'bot:qa', 'Under it', sub), msg(3, 'bot:qa', 'Closed to me', shut)], false);
+    comments();
+    const replyOn = (words: string) => screen.getByText(words).closest('.msg')?.querySelector<HTMLButtonElement>('button[aria-label="Reply"]') ?? null;
+    await waitFor(() => expect(replyOn('Under it')).toBeTruthy());
+    expect(replyOn('Closed to me')).toBeNull();
+    fireEvent.click(replyOn('Under it')!);
+    const box = screen.getByRole('textbox', { name: /Message|comment/i });
+    fireEvent.change(box, { target: { value: 'Yes' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(posts.map((p) => [p.url, (p.body as { in_reply_to?: string }).in_reply_to])).toEqual([['/api/v2/threads/sub1/messages', 'm2']]));
+  });
+
+  it('puts ↩ beside the time of every message, which quotes it over the box', () => {
+    serve(() => ({ status: 200, body: {} }));
+    comments();
+    const replies = screen.getAllByRole('button', { name: 'Reply' });
+    expect(replies).toHaveLength(2);
+    expect(replies.every((b) => b.closest('.msg-meta'))).toBe(true);
+    fireEvent.click(replies[0]!);
+    expect(screen.getByRole('group', { name: 'Replying to' }).textContent).toContain('Morning');
+  });
+
+  it('folds a message drawn past forty lines, measured as drawn, never measuring one too short to; Read all opens it whole', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    // as drawn: the long one is 41 lines of 20px, the medium one 31 (stays open), the short one 3, a long single line of words wraps to 2
+    const drawn = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')!;
+    const real = window.getComputedStyle.bind(window);
+    const style = vi
+      .spyOn(window, 'getComputedStyle')
+      .mockImplementation((el, pseudo) => (el.classList.contains('msg-body') ? ({ lineHeight: '20px', fontSize: '14px' } as CSSStyleDeclaration) : real(el, pseudo)));
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.classList.contains('msg-body')) return drawn.get!.call(this);
+        if (this.textContent?.includes('Step 45')) return 820;
+        if (this.textContent?.includes('Mid 30')) return 620;
+        return this.textContent?.includes('Short') ? 60 : 40;
+      },
+    });
+    try {
+      const long = Array.from({ length: 45 }, (_, i) => `Step ${i + 1}`).join('\n\n');
+      const medium = Array.from({ length: 30 }, (_, i) => `Mid ${i + 1}`).join('\n\n');
+      seedMore([msg(1, 'bot:qa', long), msg(2, 'bot:qa', medium), msg(3, 'bot:qa', 'Short\n\nstill\n\nshort'), msg(4, 'bot:qa', 'Wide '.repeat(400))], false);
+      comments();
+      expect(screen.getAllByRole('button', { name: 'Read all ›' })).toHaveLength(1);
+      // the short one is never measured: no style read of its frame
+      const read = style.mock.calls.map(([el]) => el as Element).filter((el) => el.classList.contains('msg-body'));
+      expect(read.some((el) => el.textContent?.includes('Step 45'))).toBe(true);
+      expect(read.some((el) => el.textContent?.includes('Mid 30'))).toBe(true);
+      expect(read.some((el) => el.textContent?.includes('Short'))).toBe(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Read all ›' }));
+      expect((await screen.findByRole('dialog', { name: 'Qa' })).textContent).toContain('Step 45');
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'scrollHeight', drawn);
+      style.mockRestore();
+    }
+  });
+
+  it('marks nothing read itself: its page keeps one read mark per task', async () => {
+    serve(() => ({ status: 200, body: {} }));
+    const own = { thread_id: 'task-own', conversation_id: 'task-own' };
+    queryClient.setQueryData(['thread', 'task-own', 'timeline'], { pages: [{ messages: [msg(1, 'bot:qa', 'Unread', own)], next_cursor: null, read_marks: { 'task-own': 0 } }], pageParams: [null] });
+    render(<Conversation id="task-own" variant="task" title="Builder" task={{ id: 'task1' }} pageReads />, { wrapper });
+    // another chat, not a task's own thread, drawn after it, marks what it shows read as it always did: once its read
+    // is sent, Comments' would have been too
+    queryClient.setQueryData(['thread', 'side-read', 'timeline'], { pages: [{ messages: [msg(1, 'bot:qa', 'Hello', { thread_id: 'side-read', conversation_id: 'side-read' })], next_cursor: null, read_marks: { 'side-read': 0 } }], pageParams: [null] });
+    render(<Conversation id="side-read" variant="side" title="Ana" actor="bot:qa" />, { wrapper });
+    await waitFor(() => expect(posts.filter((p) => p.url.endsWith('/read')).map((p) => p.url)).toEqual(['/api/v2/threads/side-read/read']));
   });
 });

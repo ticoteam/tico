@@ -3,9 +3,9 @@ them, and watch raises each renewal stage once per renewal date."""
 
 from datetime import date
 
-from backend.finance import actions as FA
-from backend.finance import reads as FR
-from backend.finance.core import ap as AP
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.core import ap as AP
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 
 

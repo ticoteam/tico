@@ -373,6 +373,7 @@ def test_every_filter_the_list_takes_still_answers(api):
         "lane": "company",
         "label": "area-a",
         "limit": "10",
+        "per_stage_limit": f"10&pipeline={made.get('pipeline_id') or 'engineering'}",
         "offset": "0",
         "sort": "queue",
         "number": "1",
@@ -402,6 +403,7 @@ def test_every_filter_the_list_takes_still_answers(api):
         "link": "github:pr:acme/app%231",
         "entity": "acme.example",
         "claimable": "true",
+        "rank": "search&search=agenda",
         "on_behalf_of": "default",
     }
     assert set(values) == task_list_routes.LIST_FILTERS | {"on_behalf_of"}
@@ -486,7 +488,8 @@ def test_claimable_pages_include_team_and_unstaffed_support_only(api):
 
 
 def test_task_lists_briefs_and_events_keep_relationship_ids_without_names(api):
-    from backend import mailbox_access, task_list_routes
+    from backend import task_list_routes
+    from backend.modules.channels.mail import mailbox_access
     from backend.entities import store as entities
 
     store, auth = api.app.state.store, api.app.state.auth
@@ -519,7 +522,7 @@ def test_task_lists_briefs_and_events_keep_relationship_ids_without_names(api):
 
 
 def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
-    from backend import mailbox_access
+    from backend.modules.channels.mail import mailbox_access
     from backend.entities import store as entities
     from backend.tests.helpers.mcp import call
 
@@ -555,8 +558,8 @@ def test_contacts_names_reads_current_visibility_and_caps_the_batch(api):
 
 
 def test_contacts_names_rechecks_an_expiring_finance_grant(api, time_machine):
-    from backend.finance import actions as finance
-    from backend.finance.store import contacts, ledger
+    from backend.modules.finance.finance import actions as finance
+    from backend.modules.finance.finance.store import contacts, ledger
     from backend.tests.helpers.finance_fixtures import AT, OWNER, act, spend
 
     time_machine.move_to(AT, tick=False)
@@ -791,3 +794,42 @@ def test_an_agent_assignee_is_not_told_a_hidden_teammate_a_person_assignee_would
         person = TA.Known(c, api.app.state.store.settings.test_identities["cara-test"], auth)
         assert "human:ben" in person.people
         assert person.task({**row, "assignee_id": "human:cara"})["requester_id"] == "human:ben"
+
+
+def test_per_stage_limit_caps_each_stage_independently_so_busy_stages_never_hide_quieter_ones(api):
+    """A board read with `per_stage_limit` returns up to N tasks per stage in the chosen sort plus exact stage counts,
+    rather than letting one large stage exhaust a global limit and hide later stages."""
+    pipeline, _ = stage_board(api)
+    with api.app.state.store.read() as c:
+        stages = [
+            r[0]
+            for r in c.execute(
+                "SELECT id FROM stages WHERE pipeline_id=? AND kind='work' ORDER BY position", (pipeline,)
+            ).fetchall()
+        ]
+    plan, build, check = stages
+    for i in range(4):
+        post(api, "tasks", {"owner": "ben", "title": f"Extra plan task {i}", "pipeline": pipeline})
+    # Plan has 5 open tasks (1 unsnoozed from stage_board + 4 new), Build has 2, Check has 1 open.
+    res = tasks(api, f"pipeline={pipeline}&status=open&per_stage_limit=2&counts=stage")
+    by_stage: dict[str, list[dict]] = {}
+    for row in res["tasks"]:
+        by_stage.setdefault(row["stage_id"], []).append(row)
+    assert len(by_stage[plan]) == 2
+    assert len(by_stage[build]) == 2
+    assert len(by_stage[check]) == 1
+    assert res["counts"] == {"total": 8, "stage": {build: 2, check: 1, plan: 5}}
+    assert res["next_after"] is None and res["next_offset"] is None
+
+    # Refuses out-of-range limits and combinations with global paging or delta reads.
+    cursor = res["cursor"]
+    for bad in (
+        "per_stage_limit=10",
+        f"pipeline={pipeline}&per_stage_limit=0",
+        f"pipeline={pipeline}&per_stage_limit=201",
+        f"pipeline={pipeline}&per_stage_limit=10&offset=1",
+        f"pipeline={pipeline}&per_stage_limit=10&changed_after={cursor}",
+        f"pipeline={pipeline}&stage={plan}&sort=priority&per_stage_limit=10",
+    ):
+        r = api.get(f"/api/v2/tasks?{bad}", headers=headers())
+        assert r.status_code == 422 and r.json()["error"]["code"] == "per_stage_limit", (bad, r.text)

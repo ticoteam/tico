@@ -19,6 +19,7 @@ on:
       - scripts/playwright-system-packages.json
       - scripts/rust_checks.sh
       - scripts/pinned_tool.sh
+      - scripts/check_formal.py
       - '**/Cargo.lock'
       - '**/Cargo.toml'
       - .github/workflows/pr-cache.yml
@@ -107,6 +108,21 @@ jobs:
         run: |
           bash scripts/pinned_tool.sh shellcheck --version && bash scripts/pinned_tool.sh actionlint -version
           bash scripts/pinned_tool.sh osv-scanner --version
+      - id: everystate
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/tico/everystate
+          key: everystate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/check_formal.py') }}
+          lookup-only: true
+      - if: steps.everystate.outputs.cache-hit != 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.3'
+      - if: steps.everystate.outputs.cache-hit != 'true'
+        run: |
+          ver=$(python3 -c "import importlib.util; s=importlib.util.spec_from_file_location('cf','scripts/check_formal.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.VERSION)")
+          mkdir -p "$HOME/.cache/tico/everystate"
+          npm --prefix "$HOME/.cache/tico/everystate" install --no-save --no-audit --no-fund "everystate@${ver}"
 
   rust-lint:
     runs-on: ubuntu-24.04

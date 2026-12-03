@@ -79,15 +79,15 @@ missing question once, naming the person, while it works. A Release Owner withou
 still builds, checks and writes up the candidate; only the rollout waits. Do the same pass over `bot.yaml`: the display name, the labels,
 and a schedule only if the owner asked for one.
 
-If the instructions include a `Mailbox: <email>` line (message bots), replace every `{{mailbox}}` in
-`bot.yaml` with that address. That is the mailbox this bot is assigned; do not invent one.
+A person's own inbox is never a bot to set up: their Assistant works it with the inbox's Message automation
+("<Name>'s inbox", trigger `message` on the mailbox). If a setup task asks for a bot that sorts, drafts or briefs one
+person's mail, say so on the task, point them to their Assistant ("set up my inbox"), and stop.
 
-The server has already named the bot as that person's message bot and recorded the mailbox when the bot was
-added (the person is the one whose email on the roster is that address). If `tico health check` still says the
-bot's Gmail tool has no message bot, name it yourself as the person who asked:
-`tico api POST access/people/<person id> '{"inbox_bot": "<slug>", "mailbox": "<the Mailbox: address>"}'`
-(a card for their click). That link is the one thing that lets its runs on a Docker computer read the mailbox.
-Changing a message bot's mailbox later is the same call with the new address.
+A bot made before this that is still someone's message bot keeps working. If its instructions include a
+`Mailbox: <email>` line, replace every `{{mailbox}}` in `bot.yaml` with that address; do not invent one. Changing its
+mailbox is, as the person who asked,
+`tico api POST access/people/<person id> '{"inbox_bot": "<slug>", "mailbox": "<the new address>"}'` (a card for
+their click).
 
 The instructions a new bot starts with already say how it publishes what it makes (the "Publishing
 your work" section that comes with every template): reports and exports in `reports/` or

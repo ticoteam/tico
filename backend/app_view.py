@@ -21,8 +21,12 @@ import sqlite3
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
-from . import audit_log
+from fastapi import Request
+
+from . import api_routing, audit_log
+from . import models as M
 from . import store as _store_untyped
+from .deps import Injected
 from .store import Problem
 from .api_contract import api_v2
 
@@ -157,67 +161,77 @@ def gate(path: str, method: str | None) -> None:
         raise Problem(CODE, "Read-only view: this is not shown in it.", 403)
 
 
-def install(app: Any, store: Any, auth: Any) -> None:
-    from fastapi import Request
+def bot_id(c: sqlite3.Connection, auth: Any, who: "Identity", slug: str) -> str:
+    auth.require_see(c, who, slug)
+    row: Any = H.resolve_bot(c, slug)
+    if not row:
+        raise Problem("not_found", "Bot not found", 404)
+    return row["id"]
 
-    from . import models as M
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/bots/{bot}/app-view",
+    **api_v2(
+        "Bots",
+        "getBotAppView",
+        "Whether the bot may view the app read only, for its own screenshots, and who turned that on",
+    ),
+)
+def app_view_setting(request: Request, bot: str, deps: Injected) -> dict[str, Any]:
+    """Whether this bot may view the app, read only, and who turned it on."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who: Identity = request.state.identity
+    with store.read() as c:
+        return setting(c, bot_id(c, auth, who, bot))
+
+
+@router.post(
+    "/api/v2/bots/{bot}/app-view",
+    **api_v2(
+        "Bots",
+        "setBotAppView",
+        "Turn Can view the app (read only) on or off for a bot: an owner or admin, as themselves. Off ends its open views",
+    ),
+)
+def app_view_turn(request: Request, bot: str, body: M.BotAppView, deps: Injected) -> dict[str, Any]:
+    """Turn “Can view the app (read only)” on or off for a bot. An owner or admin only, as themselves."""
+    store: Any = deps.store
+    auth: Any = deps.auth
     from . import views as _views_untyped
 
     views: Any = _views_untyped
-
-    def bot_id(c: sqlite3.Connection, who: "Identity", slug: str) -> str:
-        auth.require_see(c, who, slug)
-        row: Any = H.resolve_bot(c, slug)
-        if not row:
-            raise Problem("not_found", "Bot not found", 404)
-        return row["id"]
-
-    @app.get(
-        "/api/v2/bots/{bot}/app-view",
-        **api_v2(
-            "Bots",
-            "getBotAppView",
-            "Whether the bot may view the app read only, for its own screenshots, and who turned that on",
-        ),
-    )
-    def app_view_setting(request: Request, bot: str) -> dict[str, Any]:
-        """Whether this bot may view the app, read only, and who turned it on."""
-        who: Identity = request.state.identity
-        with store.read() as c:
-            return setting(c, bot_id(c, who, bot))
-
-    @app.post(
-        "/api/v2/bots/{bot}/app-view",
-        **api_v2(
-            "Bots",
-            "setBotAppView",
-            "Turn Can view the app (read only) on or off for a bot: an owner or admin, as themselves. Off ends its open views",
-        ),
-    )
-    def app_view_turn(request: Request, bot: str, body: M.BotAppView) -> dict[str, Any]:
-        """Turn “Can view the app (read only)” on or off for a bot. An owner or admin only, as themselves."""
-        who: Identity = request.state.identity
-        views.human_only(who)
-        if not auth.bot_admin(who) or who.support or (who.via and not who.confirmed):
+    who: Identity = request.state.identity
+    views.human_only(who)
+    if not auth.bot_admin(who) or who.support or (who.via and not who.confirmed):
+        raise Problem("forbidden", "Only an owner or an admin lets a bot view the app", 403)
+    with store.transaction() as c:
+        bot_row = bot_id(c, auth, who, bot)
+        # Again under the write's lock, on the role and the Admins as stored now: a demotion since the request began.
+        if not auth.bot_admin(auth.fresh_identity(c, who)):
             raise Problem("forbidden", "Only an owner or an admin lets a bot view the app", 403)
-        with store.transaction() as c:
-            return turn(c, who, bot_id(c, who, bot), body.on)
+        return turn(c, who, bot_row, body.on)
 
-    @app.post(
-        "/api/v2/app-view",
-        **api_v2(
-            "Bots",
-            "openAppView",
-            "A bot, from inside its run, opens a read-only view of the app: a token for 15 minutes that reads as the bot and is refused every write",
-        ),
-    )
-    def app_view_open(request: Request) -> dict[str, Any]:
-        """Open a read-only view of the app for this bot, from inside its run. The token is shown once."""
-        who: Identity = request.state.identity
-        from . import auth as _auth_untyped
 
-        auth_module: Any = _auth_untyped
+@router.post(
+    "/api/v2/app-view",
+    **api_v2(
+        "Bots",
+        "openAppView",
+        "A bot, from inside its run, opens a read-only view of the app: a token for 15 minutes that reads as the bot and is refused every write",
+    ),
+)
+def app_view_open(request: Request, deps: Injected) -> dict[str, Any]:
+    """Open a read-only view of the app for this bot, from inside its run. The token is shown once."""
+    store: Any = deps.store
+    who: Identity = request.state.identity
+    from . import auth as _auth_untyped
 
-        with store.transaction() as c:
-            auth_module.validate_identity(c, who)  # the run is still this bot's, under the write's lock
-            return open_view(c, who)
+    auth_module: Any = _auth_untyped
+
+    with store.transaction() as c:
+        auth_module.validate_identity(c, who)  # the run is still this bot's, under the write's lock
+        return open_view(c, who)

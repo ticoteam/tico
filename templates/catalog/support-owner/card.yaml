@@ -67,3 +67,4 @@ shared_files:
   - .claude/skills/answer-a-customer
   - .claude/skills/recover-a-bad-experience
   - .claude/skills/answer-a-demand-or-complaint
+  - .claude/skills/work-a-team-inbox

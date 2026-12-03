@@ -1,0 +1,5 @@
+{
+  "backend/thread_digest.py": {
+    "no-wide-select-star": 1
+  }
+}

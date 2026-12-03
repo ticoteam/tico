@@ -24,7 +24,6 @@ Retention: minutes for two days, then hours; requests, browser timings, slow req
 database and events 90 days (`sweep`, run by the scheduler's hourly sweep).
 """
 
-import asyncio
 import bisect
 import collections
 import contextlib
@@ -42,7 +41,11 @@ import time
 import traceback
 from pathlib import Path
 
-from . import background, hubdb
+from fastapi import Request
+
+from . import api_routing, background, hubdb
+from .deps import Injected
+from .store import Problem
 
 
 def _now():
@@ -89,14 +92,15 @@ BIG = {
 # Histogram bucket edges in milliseconds: 25% apart from 0.05 ms to about a minute. A percentile is its bucket's upper
 # edge, so it reads at most a quarter high and never low.
 EDGES = [0.05 * 1.25**i for i in range(64)]
-# What people's browsers measure (ui/observability.ts, `vitals`): first-load LCP and the slowest interaction (INP) per
-# screen visit, per screen template. A reading is only its metric, screen and histogram bucket in the minute it came;
-# never who, which device, the URL or the element. `dropped` counts readings over a person's per-minute allowance.
+# What people's browsers measure (web/src/data/vitals.ts): first-load LCP and the slowest interaction (INP) per screen
+# visit, per screen template. A reading is only its metric, screen and histogram bucket in the minute it came; never
+# who, which device, the URL or the element. `dropped` counts readings over a person's per-minute allowance.
 WEB_METRICS = ("lcp", "inp")
-# The app's screens (ui/observability.ts SCREENS, from ui/app/router.ts): `/<screen>`, or `/<screen>/<placeholder>` for
-# its pages, never with an id.
+# The app's screens (web/src/data/vitals.ts screenOf, from the router's route templates): `/<screen>`, or
+# `/<screen>/<placeholder>` for its pages, never with an id. Older screens stay so their kept readings still name one.
 WEB_SCREENS = (
-    "assistant automations bot calendar changelog chat company-page computers credentials decide docs file finance getting-started "
+    "assistant automations bot calendar call changelog chat company company-page computers credentials decide docs file "
+    "finance flow getting-started learned needs-you "
     "goals growth health help home inbox integrations learnings library listening mail market meetings messaging notes "
     "overview page person recordings replay repositories roadmap rules runs seat settings skills sql strategy style-guide "
     "subscriptions tag tags task tasks team thread threads tools triggers updates usage webhooks welcome"
@@ -384,19 +388,32 @@ class Timing:
             }
 
 
-async def watch_loop(timing, stop, every=0.5):
-    """How late the event loop wakes from a short sleep: anything blocking it shows here."""
-    try:
-        while not stop.is_set():
-            started = time.perf_counter()
-            await asyncio.sleep(every)
-            lag = (time.perf_counter() - started - every) * 1000
-            timing.lag.append(lag)
-            if timing.recorder is not None:
-                timing.recorder.tick(lag)
-    finally:
+def watch(timing, every=0.5):
+    """The lag probe's loop (backend/loops.py): how late the event loop wakes from a short rest, anything blocking it
+    shows here. It rests first, then records that rest's lag, on the event loop itself, never a thread; the stop ends a
+    rest at once. A failure ends it, as before. As it ends, the recorder stops calling the loop stalled."""
+    from . import loops
+
+    late = [0.0]
+
+    async def rest(stop, seconds):
+        started = time.perf_counter()
+        stopped = await loops.rest(stop, seconds)
+        late[0] = (time.perf_counter() - started - seconds) * 1000
+        return stopped
+
+    def record():
+        timing.lag.append(late[0])
+        if timing.recorder is not None:
+            timing.recorder.tick(late[0])
+
+    def finish():
         if timing.recorder is not None:
             timing.recorder.beat = None  # a probe that stopped is not a stalled loop
+
+    return loops.Periodic(
+        "timing", record, every=every, wait_first=True, rest=rest, catches=(), on_loop=True, finish=finish
+    )
 
 
 def install_middleware(app, recorder):
@@ -456,18 +473,17 @@ def install_middleware(app, recorder):
                 request_finished(cost_token)
 
 
-def register_timing(app):
-    from fastapi import Request
+# The request timings' route, added right after the app's route class is set (backend/app.py).
+timing_router = api_routing.router()
 
-    from .store import Problem
 
-    @app.get("/api/v2/operations/timing")
-    def request_timings(request: Request):
-        """Where requests spend their time (`Timing`): the owner, or Agent Ops."""
-        who = request.state.identity
-        if who.role != "owner" and who.actor != "bot:botops":
-            raise Problem("forbidden", "Request timings are for the owner and Agent Ops", 403)
-        return app.state.timing.summary()
+@timing_router.get("/api/v2/operations/timing")
+def request_timings(request: Request):
+    """Where requests spend their time (`Timing`): the owner, or Agent Ops."""
+    who = request.state.identity
+    if who.role != "owner" and who.actor != "bot:botops":
+        raise Problem("forbidden", "Request timings are for the owner and Agent Ops", 403)
+    return request.app.state.timing.summary()
 
 
 class Recorder:
@@ -563,7 +579,7 @@ class Recorder:
         self.samples.append(("e", int(time.time()), kind, detail))
 
     def tick(self, lag_ms):
-        """The event loop woke `lag_ms` late (`watch_loop`)."""
+        """The event loop woke `lag_ms` late (`watch`)."""
         self.beat = time.monotonic()
         if self.loop_thread is None:
             self.loop_thread = threading.get_ident()
@@ -2355,126 +2371,130 @@ def _view(c, minutes, sections, now, since, until, routes, caller):
     return out
 
 
-def install(app, store, auth):
-    from fastapi import Request
+def wire(app):
+    """The browser timings' allowance, one per app (`WebAllowance`)."""
+    # On app.state so a test can hold the minute still (backend/tests/test_web_timings.py).
+    app.state.web_allowance = WebAllowance()
 
-    from .store import Problem
 
-    @app.get("/api/v2/system/metrics")
-    def system_metrics(
-        request: Request,
-        minutes: int = 60,
-        section: str = "all",
-        since: int | None = None,
-        until: int | None = None,
-        routes: int = 25,
-        caller: str | None = None,
-    ):
-        """The flight recorder (backend/flight.py): owners, admins and the team's bots. `since` and `until` (epoch
-        seconds) read one window instead of the last `minutes`, and `routes` how many routes to list (1 to 500): the
-        load gate (bench/load_gate) reads its steady window this way. `caller` (human, bot, runner, service or
-        anonymous) keeps the requests to that kind of caller, ranked by its requests."""
-        who = request.state.identity
-        auth.domain(who)
-        if not auth.bot_admin(who) and who.role != "bot":
-            raise Problem("forbidden", "Only an owner, an admin or a bot reads the server's metrics", 403)
-        wanted = SECTIONS if section == "all" else tuple(s for s in section.split(",") if s in SECTIONS)
-        if not wanted:
-            raise Problem("section", "section is all or a list of: " + ", ".join(SECTIONS), 422)
-        if since is not None and until is not None and until <= since:
-            raise Problem("window", "until must be after since", 422)
-        if caller is not None and caller not in CALLERS:
-            raise Problem("caller", "caller is one of: " + ", ".join(CALLERS), 422)
-        with store.read() as c:
-            out = view(
-                c,
-                max(1, min(int(minutes), SHORT_DAYS * 1440)),
-                wanted,
-                since=since,
-                until=until,
-                routes=max(1, min(int(routes), 500)),
-                caller=caller or None,
-            )
-        if who.role == "bot":
-            # A slow request's actor names the person or bot who made it; a bot doing performance work needs the
-            # route and timing, not who was waiting.
-            for row in out.get("slow") or []:
-                row.pop("actor", None)
+router = api_routing.router()
+
+
+@router.get("/api/v2/system/metrics")
+def system_metrics(
+    request: Request,
+    deps: Injected,
+    minutes: int = 60,
+    section: str = "all",
+    since: int | None = None,
+    until: int | None = None,
+    routes: int = 25,
+    caller: str | None = None,
+):
+    """The flight recorder (backend/flight.py): owners, admins and the team's bots. `since` and `until` (epoch
+    seconds) read one window instead of the last `minutes`, and `routes` how many routes to list (1 to 500): the
+    load gate (bench/load_gate) reads its steady window this way. `caller` (human, bot, runner, service or
+    anonymous) keeps the requests to that kind of caller, ranked by its requests."""
+    who = request.state.identity
+    deps.auth.domain(who)
+    if not deps.auth.bot_admin(who) and who.role != "bot":
+        raise Problem("forbidden", "Only an owner, an admin or a bot reads the server's metrics", 403)
+    wanted = SECTIONS if section == "all" else tuple(s for s in section.split(",") if s in SECTIONS)
+    if not wanted:
+        raise Problem("section", "section is all or a list of: " + ", ".join(SECTIONS), 422)
+    if since is not None and until is not None and until <= since:
+        raise Problem("window", "until must be after since", 422)
+    if caller is not None and caller not in CALLERS:
+        raise Problem("caller", "caller is one of: " + ", ".join(CALLERS), 422)
+    with deps.store.read() as c:
+        out = view(
+            c,
+            max(1, min(int(minutes), SHORT_DAYS * 1440)),
+            wanted,
+            since=since,
+            until=until,
+            routes=max(1, min(int(routes), 500)),
+            caller=caller or None,
+        )
+    if who.role == "bot":
+        # A slow request's actor names the person or bot who made it; a bot doing performance work needs the
+        # route and timing, not who was waiting.
+        for row in out.get("slow") or []:
+            row.pop("actor", None)
+    return out
+
+
+@router.get(SPEED_PATH)
+def update_speed(request: Request, deps: Injected, base: str | None = None):
+    """How this server's routes answer since it took its release, against the last hour it ran `base` (`speed`):
+    an `update` service key (the release train, docs/service-keys.md), the owner and the admins."""
+    from . import releases
+
+    who = request.state.identity
+    if not (who.role == "service" and who.scope == "update"):
+        deps.auth.domain(who)
+        if not deps.auth.bot_admin(who) or who.role not in ("owner", "human"):
+            raise Problem("forbidden", "Only an owner, an admin or an update key reads the release's speed", 403)
+    now = int(time.time())
+    with deps.store.read() as c:
+        found = speed_windows(releases.history(c), base.strip().removeprefix("v") if base else None)
+        if found is None:  # no release ran before this one here (or not `base`): nothing to compare against
+            out = {"release": releases.version(), "since": None, "now": now, "base": None, "routes": []}
+            return {**out, "baseline": "empty"}
+        since, end, ran = found
+        routes = speed(c, since, end, now)
+        out = {"release": releases.version(), "since": since, "now": now, "base": ran, "routes": routes}
+        # Nothing recorded for the hour before: say so, rather than let every route read as new.
+        if not any(r["before"]["n"] for r in routes):
+            out["baseline"] = "empty"
+        if (found_state := state(c)) != "ok":
+            out["flight_db"] = found_state
         return out
 
-    @app.get(SPEED_PATH)
-    def update_speed(request: Request, base: str | None = None):
-        """How this server's routes answer since it took its release, against the last hour it ran `base` (`speed`):
-        an `update` service key (the release train, docs/service-keys.md), the owner and the admins."""
-        from . import releases
 
-        who = request.state.identity
-        if not (who.role == "service" and who.scope == "update"):
-            auth.domain(who)
-            if not auth.bot_admin(who) or who.role not in ("owner", "human"):
-                raise Problem("forbidden", "Only an owner, an admin or an update key reads the release's speed", 403)
-        now = int(time.time())
-        with store.read() as c:
-            found = speed_windows(releases.history(c), base.strip().removeprefix("v") if base else None)
-            if found is None:  # no release ran before this one here (or not `base`): nothing to compare against
-                out = {"release": releases.version(), "since": None, "now": now, "base": None, "routes": []}
-                return {**out, "baseline": "empty"}
-            since, end, ran = found
-            routes = speed(c, since, end, now)
-            out = {"release": releases.version(), "since": since, "now": now, "base": ran, "routes": routes}
-            # Nothing recorded for the hour before: say so, rather than let every route read as new.
-            if not any(r["before"]["n"] for r in routes):
-                out["baseline"] = "empty"
-            if (found_state := state(c)) != "ok":
-                out["flight_db"] = found_state
-            return out
-
-    # On app.state so a test can hold the minute still (backend/tests/test_web_timings.py).
-    allowance = app.state.web_allowance = WebAllowance()
-
-    @app.post("/api/v2/web-timings", status_code=202)
-    async def web_timings(request: Request):
-        """People's browsers send their own speed here (ui/observability.ts, `vitals`): {"timings": [{metric, route,
-        ms}]}, at most WEB_BATCH. Only people: a bot's or runner's token is refused. A metric other than WEB_METRICS, a
-        screen outside WEB_ROUTES or a value outside 0 to WEB_MAX_MS refuses the whole request, and nothing is kept.
-        Each reading goes to the recorder's memory (no write on this path) as its bucket; nothing else of the request
-        is kept. Over WEB_PER_MINUTE readings a minute from one person, the rest are dropped and counted."""
-        who = request.state.identity
-        auth.domain(who)
-        if caller_kind(who) != "human":
-            raise Problem("forbidden", "Only a person's browser sends its speed", 403)
-        try:
-            body = await request.json()
-        except ValueError:
-            raise Problem("timings", "The body is JSON: {\"timings\": [{metric, route, ms}]}", 422) from None
-        readings = body.get("timings") if isinstance(body, dict) else None
-        if not isinstance(readings, list) or not readings or len(readings) > WEB_BATCH:
-            raise Problem("timings", f"timings is a list of 1 to {WEB_BATCH} readings", 422)
-        clean = []
-        for item in readings:
-            ms = item.get("ms") if isinstance(item, dict) else None
-            if (
-                not isinstance(item, dict)
-                or item.get("metric") not in WEB_METRICS
-                or item.get("route") not in WEB_ROUTES
-                or isinstance(ms, bool)
-                or not isinstance(ms, (int, float))
-                or not 0 <= ms <= WEB_MAX_MS
-            ):
-                raise Problem(
-                    "timing",
-                    "Each reading is {metric: lcp or inp, route: a screen template, ms: 0 to 60000}",
-                    422,
-                )
-            clean.append((item["metric"], item["route"], float(ms)))
-        kept = allowance.take(getattr(who, "actor", "") or "", len(clean))
-        recorder = getattr(store, "recorder", None)
-        if recorder is not None:
-            for metric, route, ms in clean[:kept]:
-                recorder.web_timing(metric, route, ms)
-            if kept < len(clean):
-                recorder.web_drop(len(clean) - kept)
-        return {"kept": kept if recorder is not None else 0, "dropped": len(clean) - kept}
+@router.post("/api/v2/web-timings", status_code=202)
+async def web_timings(request: Request, deps: Injected):
+    """People's browsers send their own speed here (web/src/data/vitals.ts): {"timings": [{metric, route,
+    ms}]}, at most WEB_BATCH. Only people: a bot's or runner's token is refused. A metric other than WEB_METRICS, a
+    screen outside WEB_ROUTES or a value outside 0 to WEB_MAX_MS refuses the whole request, and nothing is kept.
+    Each reading goes to the recorder's memory (no write on this path) as its bucket; nothing else of the request
+    is kept. Over WEB_PER_MINUTE readings a minute from one person, the rest are dropped and counted."""
+    who = request.state.identity
+    deps.auth.domain(who)
+    if caller_kind(who) != "human":
+        raise Problem("forbidden", "Only a person's browser sends its speed", 403)
+    try:
+        body = await request.json()
+    except ValueError:
+        raise Problem("timings", "The body is JSON: {\"timings\": [{metric, route, ms}]}", 422) from None
+    readings = body.get("timings") if isinstance(body, dict) else None
+    if not isinstance(readings, list) or not readings or len(readings) > WEB_BATCH:
+        raise Problem("timings", f"timings is a list of 1 to {WEB_BATCH} readings", 422)
+    clean = []
+    for item in readings:
+        ms = item.get("ms") if isinstance(item, dict) else None
+        if (
+            not isinstance(item, dict)
+            or item.get("metric") not in WEB_METRICS
+            or item.get("route") not in WEB_ROUTES
+            or isinstance(ms, bool)
+            or not isinstance(ms, (int, float))
+            or not 0 <= ms <= WEB_MAX_MS
+        ):
+            raise Problem(
+                "timing",
+                "Each reading is {metric: lcp or inp, route: a screen template, ms: 0 to 60000}",
+                422,
+            )
+        clean.append((item["metric"], item["route"], float(ms)))
+    kept = request.app.state.web_allowance.take(getattr(who, "actor", "") or "", len(clean))
+    recorder = getattr(deps.store, "recorder", None)
+    if recorder is not None:
+        for metric, route, ms in clean[:kept]:
+            recorder.web_timing(metric, route, ms)
+        if kept < len(clean):
+            recorder.web_drop(len(clean) - kept)
+    return {"kept": kept if recorder is not None else 0, "dropped": len(clean) - kept}
 
 
 class WebAllowance:

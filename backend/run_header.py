@@ -61,6 +61,9 @@ log = logging.getLogger(__name__)
 MAX_CHARS = 2000
 BUDGET_SECONDS = 0.3
 TOP = 5  # the Needs you items shown; every other list is cut by MAX_CHARS alone
+ORG_RULES_MAX = 8  # bounded JIT inform slice (~400 tokens) so task context stays intact
+ORG_RULES_MAX_CHARS = 1600
+_RULE_RANK = {"escalate": 0, "block": 0, "warn": 1}
 TITLE_MAX = 120
 REFS = ("page:", "file:")  # the refs an approval names a version by
 HEAD = "Run header, read as this run starts (newer than anything earlier in this conversation):"
@@ -126,7 +129,8 @@ def _build(store: Any, auth: Any, attempt: Row, runner_id: str | None, deadline:
     if time.monotonic() > deadline:  # its claim was answered already
         return None
     with store.read_transaction() as c:
-        # A query still running at the deadline is interrupted (the connection is then not reused: Store taints it).
+        # A query still running at the deadline is interrupted. The handler is cleared before the connection goes back
+        # to the pool; one left on it closes the connection instead (backend/store.py _pooled).
         c.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
         try:
             if not c.execute(LIVE_SQL, (attempt["id"], runner_id, H.now())).fetchone():
@@ -276,10 +280,38 @@ def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = 
         f"{r['name']}: {r['reason']}" if r.get("reason") else str(r["name"])
         for r in stage_rules.applying(c, row.get("pipeline_id"), row.get("stage_id"))
     ]
-    # The org rules it follows, as its Rules tab lists them (org_rules.bot_rules): every teammate reads them.
-    rules += [str(r["text"]) for r in org_rules.applies_to(c, bot[len("bot:") :], org_rules._active(c))]
+    # Bounded, Who-only org rules this bot itself follows (includes Directory toward_scope rules, excludes With-only hits).
+    rules += _org_rule_lines(c, bot[len("bot:") :])
     out += _listed("Rules on this stage:", rules)
     return out
+
+
+def _org_rule_lines(c: Any, bot_slug: str) -> list[str]:
+    """Stable-ordered, version-deduped Who-only org rules for `bot_slug`, capped to ORG_RULES_MAX / ORG_RULES_MAX_CHARS."""
+    raw: list[Row] = list(org_rules.followed_by(c, bot_slug, org_rules._active(c)))
+    seen: set[tuple[str, int]] = set()
+    unique: list[Row] = []
+    for r in raw:
+        key = (str(r.get("id") or ""), int(r.get("version") or 0))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(r)
+    unique.sort(key=lambda r: (_RULE_RANK.get(str(r.get("if_broken") or "warn"), 1), str(r.get("id") or "")))
+    shown: list[str] = []
+    used_chars = 0
+    for r in unique:
+        text = str(r.get("text") or "").strip()
+        if not text:
+            continue
+        if len(shown) >= ORG_RULES_MAX or (shown and used_chars + len(text) > ORG_RULES_MAX_CHARS):
+            break
+        shown.append(text)
+        used_chars += len(text)
+    omitted = len(unique) - len(shown)
+    if omitted > 0:
+        shown.append(f"(+{omitted} more; broader list: tico rules list --mine)")
+    return shown
 
 
 def _view(c: Any, auth: Any, who: Any, task_id: str) -> Row:

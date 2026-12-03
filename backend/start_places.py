@@ -291,14 +291,14 @@ def bot_limit(config):
 
 def at_turn_limit(c, bot):
     """Whether the bot already holds as many turns as its "Turns at once" allows, on every computer together."""
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     limit = bot_limit(H._json(row[0], {}) if row else {})
     return limit is not None and bot_held(c, bot) >= limit
 
 
 def held_counts(c, bots):
     """{bot: the turns it holds on every computer} for every bot in `bots`, in set queries: bot_held's predicate,
-    grouped by bot."""
+    grouped by bot, its redundant IN included."""
     from .hubdb import chunks
 
     now = H.now()
@@ -306,7 +306,8 @@ def held_counts(c, bots):
     for part in chunks(bots):
         for bot, count in c.execute(
             "SELECT a.bot_id,count(*) FROM attempts a WHERE a.bot_id IN (" + ",".join("?" * len(part)) + ") "
-            "AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) GROUP BY a.bot_id",
+            "AND a.state IN ('leased','running') AND (a.state='running' OR (a.state='leased' AND a.lease_until>?)) "
+            "GROUP BY a.bot_id",
             (*part, now),
         ):
             counts[bot] = count
@@ -326,7 +327,7 @@ def over_limits(c):
     its turns ran (they end and nothing new starts) or a start got past the check: Health's "Turn limit" warning."""
     out = []
     for bot, count in c.execute(BOT_HELD_TOTALS_SQL, (H.now(),)).fetchall():
-        row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+        row = BS.one(c, bot)
         limit = bot_limit(H._json(row[0], {}) if row else {})
         if limit is not None and count > limit:
             out.append((bot, count, limit))
@@ -336,10 +337,11 @@ def over_limits(c):
 def bot_held(c, bot, exclude=None):
     """Turns the bot holds on every computer together: what its "Turns at once" is checked against. A turn holds its
     place from its claim until it ends, whether it is starting, parked on a wait or running: a parked turn still
-    belongs to the bot, so the bot's next one cannot start beside it. `exclude` leaves out one attempt."""
+    belongs to the bot, so the bot's next one cannot start beside it. `exclude` leaves out one attempt. The redundant
+    IN lets the read seek the bot's live attempts (attempts_bot_state), not walk every attempt it ever ran."""
     return c.execute(
-        "SELECT count(*) FROM attempts a WHERE a.bot_id=? AND a.id IS NOT ? AND (a.state='running' "
-        "OR (a.state='leased' AND a.lease_until>?))",
+        "SELECT count(*) FROM attempts a WHERE a.bot_id=? AND a.id IS NOT ? AND a.state IN ('leased','running') "
+        "AND (a.state='running' OR (a.state='leased' AND a.lease_until>?))",
         (bot, exclude, H.now()),
     ).fetchone()[0]
 
@@ -427,6 +429,27 @@ def person_queued(c, runner_id):
     )
 
 
+def stopped(c, aid, settings):
+    """Whether the company stop holds this turn. Admission is claim's job: a turn already counted in the company's
+    in-use total (waiting with its place kept, or an unmanaged live lease) takes its place without raising the count,
+    so waiters cannot freeze a stopped company. Any other turn passes the stop before a wait is recorded for it: a
+    wait reason counts the turn, so recording one for a turn that never passed the stop let it past once the wait
+    cleared (#5418)."""
+    from . import org_turns
+
+    return (
+        bool(settings) and not org_turns.counted(c, aid) and org_turns.observe(c, settings, detailed=False)['at_stop']
+    )
+
+
+def reported_wait(c, aid, reason, settings):
+    """A wait the runner reports for an unstarted turn (its own memory hold, a login, its preparation). At the company
+    stop, a turn not yet counted keeps the stop's reason, as a hold found here does in `reserve`."""
+    from . import org_turns
+
+    waiting(c, aid, org_turns.REASON if stopped(c, aid, settings) else reason)
+
+
 def reserve(c, attempt, settings=None, *, harness_allocated=False):
     """Called inside the API writer transaction; two contenders cannot win the last place."""
     aid, rid = attempt['id'], attempt['runner_id']
@@ -438,25 +461,23 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     runner = c.execute("SELECT * FROM runners_with_state WHERE id=?", (rid,)).fetchone()
     person = from_person(c, attempt['job_id'])
     hold = computer_hold(c, rid, row=runner, person=person, harness_allocated=harness_allocated)
+    from . import org_turns
+
     if hold:
+        if stopped(c, aid, settings):
+            waiting(c, aid, org_turns.REASON)
+            return {'reserved': False, 'waiting': org_turns.REASON}
         waiting(c, aid, hold[0])
         return {"reserved": False, "waiting": hold[1]}
     if place and place['start_until']:
         return {"reserved": place['start_until'] > H.now(), "start_until": place['start_until']}
-    from . import org_turns
-
-    # Admission is claim's job: a turn already counted in the company's in-use total (waiting, or an unmanaged
-    # live lease) takes its place without raising the count, so waiters cannot freeze a stopped company.
-    counted = (place and place['wait_reason']) or (
-        attempt['lease_until'] > H.now() and not (place and place['managed'])
-    )
-    if settings and not counted and org_turns.observe(c, settings, detailed=False)['at_stop']:
+    if stopped(c, aid, settings):
         waiting(c, aid, org_turns.REASON)
         return {'reserved': False, 'waiting': org_turns.REASON}
     # The bot's own limit is checked before the computer's: a turn held by its bot waits for the bot's turns, not for
     # a place, so it is not "computer busy" and does not hold the computer's other starts. This turn is already one of
     # the bot's turns (bot_held counts it), so the grant checks the others.
-    bot_config = c.execute(BS.ONE_SQL, (attempt['bot_id'],)).fetchone()
+    bot_config = BS.one(c, attempt['bot_id'])
     bot_cap = bot_limit(H._json(bot_config[0], {}) if bot_config else {})
     if bot_cap is not None and bot_held(c, attempt['bot_id'], exclude=aid) >= bot_cap:
         waiting(c, aid, BOT_WAIT)

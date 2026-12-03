@@ -16,6 +16,7 @@ HARNESS_CATALOG = (
     {"id": "grok", "label": "Grok Build (xAI)", "runtime": "grok"},
     {"id": "pi", "label": "pi (openrouter)", "runtime": "pi"},
     {"id": "cursor", "label": "Cursor Agent", "runtime": "cursor", "offered": False},
+    {"id": "copilot", "label": "GitHub Copilot", "runtime": "copilot"},
     {"id": "musecode", "label": "Muse Code (Meta)", "runtime": "musecode"},
     # An external agent: it runs somewhere Tico does not manage, holds its own model and
     # provider, and reaches the hub with a bot credential over MCP or the `tico` CLI. No
@@ -141,7 +142,7 @@ def normalize_fallback(value):
     return out
 
 
-# Claude Code's built-in output styles, its `outputStyle` setting (backend/models.py OutputStyle); none saved is its own
+# Claude Code's built-in output styles, its `outputStyle` setting (backend/models_tasks.py OutputStyle); none saved is its own
 # Default. Codex's `model_verbosity` levels; none saved is the model's own. A bot keeps either on any harness, and the
 # runner passes each only to its own harness (runner-rs/src/hosts/claude.rs and codex.rs).
 OUTPUT_STYLES = ("Concise", "Explanatory", "Learning", "Proactive")

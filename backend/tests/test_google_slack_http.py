@@ -6,7 +6,9 @@ import json
 import httpx
 import pytest
 
-from backend import gcal_live, gmail_live, google_connect, google_meet, google_workspace, outbound_http, slack_gateway
+from backend import gmail_live, google_connect, google_meet, google_workspace, outbound_http
+from backend.modules.channels.calendar import gcal_live
+from backend.modules.channels.slack import slack_gateway
 
 
 @pytest.fixture

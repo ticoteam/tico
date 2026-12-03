@@ -7,7 +7,7 @@ The shared contract for the tracks building Google Meet calls, the New message p
 ## What Chris approved (Nov 9-10)
 
 - A thread's header has one call button (phone icon). One tap makes a Google Meet, opens it in a new tab and posts a
-  call card in the thread. Google Meet is the default; Tico Meet (LiveKit, `backend/calls.py`) stays for later.
+  call card in the thread. Google Meet is the default; Tico Meet (LiveKit, `backend/modules/channels/calls/calls.py`) stays for later.
 - Join links carry `?authuser=<the viewer's Google address>` so Meet opens on the right Google account, as Granola does.
 - People in a DM or a thread of up to 8 people are rung: a popup on any Tico page (desktop), a bottom sheet (phone), a
   notification when Tico is hidden or closed. Everyone else in the thread only sees a green phone mark on the thread's
@@ -102,7 +102,7 @@ meeting has chunks; action items as today. No "(no speech was transcribed)" post
 
 `ring` = the thread's human members (thread_members, people only, who can read the thread) other than the caller,
 when the thread has at most 8 human members; otherwise empty. Bots are never rung. At start the server calls
-`backend/call_ring.py` `ring(app, call_id, actors, payload)`, a hook list (`HOOKS`) that the push track fills; with no
+`backend/modules/channels/calls/call_ring.py` `ring(app, call_id, actors, payload)`, a hook list (`HOOKS`) that the push track fills; with no
 hook it does nothing. `payload` = `{"title": "<caller name>", "body": "# <thread title>", "url": "<thread path>?call=<id>",
 "tag": "call-<id>"}`.
 
@@ -114,7 +114,7 @@ hook it does nothing. `payload` = `{"title": "<caller name>", "body": "# <thread
 - `POST /api/v2/threads/{thread_id}/calls` with `starts_at` and `ends_at` (truncated to the minute) stores a Tico Meet
   call `scheduled`, its live meeting `paused`, its card and its bots, with no participant and an empty `ring`. The call
   id is a uuid5 of (actor, thread, idempotency key), and the bots are checked, before anything is written. Then one
-  private event is written as the caller (backend/calendar_api.py `plan_call_event`, the one exception to calendar
+  private event is written as the caller (backend/modules/channels/calendar/calendar_api.py `plan_call_event`, the one exception to calendar
   decision 13): their Google calendar when connected (event id = the call id without dashes,
   `extendedProperties.private.tico_call`), else their Tico calendar, in the write. Attendees are the thread's people
   who can read it. A Google 409, or a retryable failure, reads the event back (`gcal_live.own_event`)
@@ -137,7 +137,7 @@ hook it does nothing. `payload` = `{"title": "<caller name>", "body": "# <thread
   in the thread is `409 call_in_progress`.
 - Calendar changes Tico hears (`calendar_events.emit` for a non-create on a linked event: the Google watcher, a Tico
   calendar write) run `Prep.follow` after the commit, on its own thread (the commit hook still holds the writer).
-- The heartbeat's `call_prep` step (backend/call_prep.py, every minute) is the fallback: calls due within 30 minutes
+- The heartbeat's `call_prep` step (backend/modules/channels/calls/call_prep.py, every minute) is the fallback: calls due within 30 minutes
   and not prepped, or an hour past their end, unprepped first, 50 at most and 20 s at most a pass (`deferred` counts
   the rest). Each re-reads the event (`calendar_api.read_call_event`): moved moves the times (a start more than 30
   minutes out clears `prepped_at`), cancelled or gone ends the call `calendar_cancelled`, all-day is ignored,
@@ -180,7 +180,7 @@ people's subscriptions. iPhone push works once Tico is added to the home screen.
 
 | Track | Branch | Owns |
 | --- | --- | --- |
-| Server | `chris/meet-calls-server` | backend/calls.py, backend/google_meet.py (new), backend/call_ring.py (new), backend/google_workspace.py (Meet scope only), backend/live_meetings.py (`_connector` only), thread row `live_call` (backend/thread_rail.py, backend/threads.py row builder), backend/openapi_v2.py call entries, the migration, docs/meet.md, scripts/meet-live-check.py (new), backend tests |
+| Server | `chris/meet-calls-server` | backend/modules/channels/calls/calls.py, backend/google_meet.py (new), backend/modules/channels/calls/call_ring.py (new), backend/google_workspace.py (Meet scope only), backend/modules/channels/calls/live_meetings.py (`_connector` only), thread row `live_call` (backend/thread_rail.py, backend/threads.py row builder), backend/openapi_v2.py call entries, the migration, docs/meet.md, scripts/meet-live-check.py (new), backend tests |
 | Calls UI | `chris/meet-calls-ui` | the call card, the rail mark (row render only) and the ring popup/sheet in the old web app (`ui/`, since removed; the web app's are in `web/src/features/calls/`), styles, ui tests |
 | New message | `chris/meet-calls-newmsg` | rail + button and New message pane in the old web app (`ui/`, since removed; the web app's are in `web/src/features/threads/`), `GET /api/v2/threads/match` (backend/thread_api.py), ui + api tests |
 | Push | `chris/meet-calls-push` | backend/web_push.py (new), its migration, the service worker (now web/public/sw.js), the switch in the person's notification settings, docs/push.md (new), tests |

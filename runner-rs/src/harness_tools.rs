@@ -33,16 +33,7 @@ const POLICIES: &[&str] = &["latest", "pinned"];
 const AUTH_METHODS: &[&str] = &["device-code", "subscription", "api-key"];
 const ACTIONS: &[&str] = &["update", "pin", "unpin"];
 /// The adapters hosts/mod.rs has (a manifest's `host` must name one, unless it runs on the generic ACP host).
-const HOSTS: &[&str] = &[
-    "antigravity",
-    "claude",
-    "codex",
-    "cursor",
-    "gemini",
-    "musecode",
-    "pi",
-    "fake",
-];
+const HOSTS: &[&str] = &["antigravity", "claude", "codex", "musecode", "pi", "fake"];
 const VERSION_TIMEOUT_S: u64 = 60;
 pub const CHECK_EVERY_S: f64 = 24.0 * 3600.0;
 const RETRY_AFTER_S: f64 = 30.0 * 60.0;
@@ -60,6 +51,7 @@ const BUILT_IN: &[(&str, &str)] = &[
         include_str!("../harnesses/claude-code.toml"),
     ),
     ("codex.toml", include_str!("../harnesses/codex.toml")),
+    ("copilot.toml", include_str!("../harnesses/copilot.toml")),
     (
         "cursor-agent.toml",
         include_str!("../harnesses/cursor-agent.toml"),
@@ -709,6 +701,9 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
             let mut spec = crate::hosts::acp_host::AcpSpec::parse(raw, executable, &at)?;
             // Which `authenticate` method a session asks for depends on whether an API key signs the turn in.
             spec.api_key_env = keys.clone();
+            // `load_minimum` reads the version as the manifest says the CLI tells it.
+            spec.version_args = version_args.clone();
+            spec.version_pattern = pattern.clone();
             Some(spec)
         }
         _ => None,
@@ -994,6 +989,14 @@ pub fn login_command(runtime: &str) -> Option<Login> {
 
 fn manifest_for(runtime: &str) -> Option<&'static Manifest> {
     manifests().values().find(|m| m.runtime == runtime)
+}
+
+/// The oldest supported and the known-broken releases of `runtime`'s CLI (`[version]`), none for a runtime with no
+/// manifest.
+pub fn compat_for(runtime: &str) -> crate::cli_compat::Compat {
+    manifest_for(runtime)
+        .map(|m| m.compat.clone())
+        .unwrap_or_default()
 }
 
 /// How the generic ACP host runs `runtime`, when its manifest says `protocol = "acp"`.
@@ -2177,27 +2180,7 @@ fn stage(m: &Manifest, version: &str, tools: &Path) -> Result<Value, String> {
 /// them): a new copy's first start comes before it is made read-only, and must not update it. Every check of an
 /// installed copy asks the same way. Empty when it does not answer.
 fn version_of(m: &Manifest, path: &Path, timeout_s: u64) -> String {
-    let mut env = m.env.clone();
-    // agy unpacks its runtime on this start too: in a scratch folder of the runner's own, which goes when the check
-    // ends, however it ends, or at the next runner start.
-    let _scratch = if m.host == "antigravity" {
-        match crate::hosts::antigravity::scratch("check") {
-            Ok(tmp) => {
-                env.push(("TMPDIR".into(), tmp.path().display().to_string()));
-                Some(tmp)
-            }
-            Err(e) => {
-                log(&format!(
-                    "Tico runner: {} has no scratch folder for its version check ({e})",
-                    m.name
-                ));
-                return String::new();
-            }
-        }
-    } else {
-        None
-    };
-    run(path.as_os_str(), &m.version_args, &env, timeout_s)
+    run(path.as_os_str(), &m.version_args, &m.env, timeout_s)
         .ok()
         .filter(|(c, _)| *c == 0)
         .and_then(|(_, out)| {
@@ -2523,7 +2506,16 @@ pub fn turn_done(aid: &str) {
         .lock()
         .unwrap()
         .remove(aid);
-    turn_seen(&hosts.unwrap_or_else(|| HOSTS.iter().map(|h| h.to_string()).collect()));
+    turn_seen(&hosts.unwrap_or_else(every_host));
+}
+
+/// Every host a turn can run on: the adapters and each manifest's (the generic ACP host's CLIs among them).
+fn every_host() -> Vec<String> {
+    let mut all: Vec<String> = HOSTS.iter().map(|h| h.to_string()).collect();
+    all.extend(manifests().values().map(|m| m.host.clone()));
+    all.sort();
+    all.dedup();
+    all
 }
 
 /// Host names running turns use; with turns active but none registered, every host (never switch mid-turn).
@@ -2533,7 +2525,7 @@ pub fn busy(active: &HashSet<String>) -> HashSet<String> {
     for aid in active {
         match turns.get(aid) {
             Some(r) => busy.extend(r.iter().cloned()),
-            None => busy.extend(HOSTS.iter().map(|h| h.to_string())),
+            None => busy.extend(every_host()),
         }
     }
     busy
@@ -2705,15 +2697,19 @@ default_model = "acme-1"
             ["acme", "--acp", "--model", "acme-1"]
         );
         assert_eq!(spec.label, "acme");
-        // Grok Build is one: its manifest, not a Rust host, says how it runs.
+        // GitHub Copilot, Grok Build, the Gemini CLI and Cursor's agent are four: their manifests, not Rust hosts, say how they run.
         let all = built_in();
         let acp: Vec<&str> = all
             .iter()
             .filter(|(_, m)| m.acp.is_some())
             .map(|(id, _)| id.as_str())
             .collect();
-        assert_eq!(acp, ["grok"]);
+        assert_eq!(acp, ["copilot", "cursor-agent", "gemini-cli", "grok"]);
+        assert_eq!(acp_spec("copilot"), all["copilot"].acp);
+        assert_eq!(executable_for("copilot"), "copilot");
         assert_eq!(acp_spec("grok"), all["grok"].acp);
+        assert_eq!(acp_spec("gemini"), all["gemini-cli"].acp);
+        assert_eq!(acp_spec("cursor"), all["cursor-agent"].acp);
         assert_eq!(
             acp_spec("pi"),
             None,
@@ -2749,12 +2745,21 @@ default_model = "acme-1"
         assert!(acp_manifest(&native)
             .unwrap_err()
             .contains("host 'acme' is not an adapter"));
-        let grok = BUILT_IN.iter().find(|(n, _)| *n == "grok.toml").unwrap().1;
-        let (before, after) = grok.split_once("\n[acp]").unwrap();
-        let rest = &after[after.find("# What Tico does differently").unwrap()..];
-        let native_grok = format!("{}\n{rest}", before.replace("protocol = \"acp\"\n", ""));
-        let got = parse(&toml::from_str(&native_grok).unwrap(), "grok.toml").unwrap_err();
-        assert!(got.contains("host 'grok' is not an adapter"), "{got}");
+        // Nor do the Gemini CLI and Cursor's agent since they moved onto the generic host.
+        for (file, host) in [
+            ("grok.toml", "grok"),
+            ("gemini-cli.toml", "gemini"),
+            ("cursor-agent.toml", "cursor"),
+        ] {
+            let text = BUILT_IN.iter().find(|(n, _)| *n == file).unwrap().1;
+            let mut native: toml::Table = toml::from_str(text).unwrap();
+            assert!(native.remove("protocol").is_some() && native.remove("acp").is_some());
+            let got = parse(&native, file).unwrap_err();
+            assert!(
+                got.contains(&format!("host '{host}' is not an adapter")),
+                "{got}"
+            );
+        }
         // Two ACP CLIs are two hosts: each claims its own name.
         let other = ACP_CLI
             .replace("acme-agent", "beta-agent")
@@ -2768,9 +2773,25 @@ default_model = "acme-1"
     }
 
     #[test]
+    fn a_turn_not_yet_registered_holds_back_every_hosts_update_acp_clis_included() {
+        let aid = format!("unregistered-{}", uuid::Uuid::new_v4().simple());
+        let held = busy(&HashSet::from([aid]));
+        for host in ["claude", "codex", "gemini", "cursor", "grok"] {
+            assert!(
+                held.contains(host),
+                "{host} could update under a running turn: {held:?}"
+            );
+        }
+        assert!(
+            busy(&HashSet::new()).is_empty(),
+            "no turn holds nothing back"
+        );
+    }
+
+    #[test]
     fn shipped_manifests_parse_and_claim_once() {
         let all = built_in();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 9);
         let claude = &all["claude-code"];
         assert_eq!(
             (
@@ -2811,14 +2832,17 @@ default_model = "acme-1"
                 && all["codex"].capabilities.goal_runs_across_turns
                 && all["codex"].capabilities.persistent_session
         );
-        // Steering is declared, never inferred from a name: only Claude Code, Codex, Grok Build and pi take input
-        // mid-turn.
+        // Steering is declared, never inferred from a name: only Antigravity, Claude Code, Codex, Grok Build and pi take
+        // input mid-turn.
         let steers: Vec<&str> = all
             .iter()
             .filter(|(_, m)| m.capabilities.steer)
             .map(|(id, _)| id.as_str())
             .collect();
-        assert_eq!(steers, vec!["claude-code", "codex", "grok", "pi"]);
+        assert_eq!(
+            steers,
+            vec!["antigravity", "claude-code", "codex", "grok", "pi"]
+        );
         assert!(all["pi"].capabilities.persistent_session && all["pi"].capabilities.compaction);
         // Antigravity is a runtime of its own, kept between turns, installed by its script from Google's updater.
         let agy = &all["antigravity"];
@@ -3200,9 +3224,9 @@ default_model = "acme-1"
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         // An agy that would update itself on this start unless told not to.
         let seen = dir.join("tmpdir");
-        // ...and unpacks its runtime in TMPDIR, as agy does on every start.
+        // ...and says which temp folder it was given.
         let script = format!(
-            "#!/bin/sh\necho \"$TMPDIR\" > {}\n[ -d \"$TMPDIR\" ] && [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] && echo 1.5.16 || echo updating\n",
+            "#!/bin/sh\necho \"$TMPDIR\" > {}\n[ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = true ] && echo 1.5.16 || echo updating\n",
             seen.display()
         );
         place_download(&exe, script.as_bytes()).unwrap();
@@ -3215,12 +3239,11 @@ default_model = "acme-1"
             h.detect(&agy, &exe, VERSION_TIMEOUT_S),
         ] {
             assert_eq!(found, "1.5.16");
-            let tmp = PathBuf::from(std::fs::read_to_string(&seen).unwrap().trim());
+            // The computer's own temp folder, as T3 Code's agy keeps (no folder of the runner's own).
             assert_eq!(
-                tmp.parent(),
-                Some(crate::hosts::antigravity::scratch_root().as_path())
+                std::fs::read_to_string(&seen).unwrap().trim(),
+                std::env::var("TMPDIR").unwrap_or_default()
             );
-            assert!(!tmp.exists(), "{tmp:?} stayed");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

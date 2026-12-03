@@ -1,40 +1,29 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
-import { api, ApiError } from '@/api/client';
+import { api, ApiError, operation, type OperationInput } from '@/api/client';
 import type {
   AgentSubscriptionList,
   BotToolGuideList,
-  BotToolGuideListed,
   BotToolGuideRow,
   BotDreamView,
   BotSidebar,
+  Group as ApiGroup,
+  RuleView,
   BotRepositories,
   BotFileList,
-  BrowserControl,
-  BrowserControlState,
   BrowserInput,
-  BrowserInputDone,
-  BrowserOpen,
-  BrowserOpened,
   CloudAgent,
   CloudAgentAdd,
   CloudAgentAdded,
-  CloudAgentList,
   CloudAgentRequest,
-  ComputerScreen,
   Problem,
-  RepositoryList,
-  ScreenMode,
   ScreenSession,
-  ScreenSessionStart,
   Seat as ChartSeat,
   SeatAgent,
   SeatCanceled,
-  SeatList,
   SetBotSubscriptionsBody,
   Place,
   Task,
   TeammateAccessView,
-  ToolGuideList,
   ToolGuideRow,
 } from '@/api/schema';
 import { keys, queryClient, quietRoot, write } from '@/data';
@@ -46,6 +35,11 @@ quietRoot('team');
 const q = (params: Record<string, string | number>) =>
   new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString();
 const at = (s: string) => encodeURIComponent(s);
+/* Typed by operation (src/api/client.ts) wherever the route is in the v2 contract. Outside it, so on `api`: the roster
+   (/api/employees, /api/humans, /api/runs), an agent's memory, settings history, status line, own tool guides, task
+   tab lists, branches and copies, its definition, transitions, compact-at, control, archive, owners and credential;
+   the add-agent and access-humans writes, the computers list, performance, restarts and logins; templates, Access and
+   a person's Slack threads (no api_v2 mark on their routes). A browser frame is an image, read by fetch. */
 
 /* ---------------------------------------------------------------- agents */
 
@@ -94,11 +88,10 @@ export const agentsQuery = queryOptions({
   queryFn: ({ signal }) => api.get<AgentRow[]>('/api/employees', { signal }),
 });
 
-const paidByPath = (bot: string) => `/api/v2/bots/${at(bot)}/subscriptions` as const;
 export const paidByQuery = (bot: string, lastTurn = false) =>
   queryOptions<AgentSubscriptionList>({
     queryKey: [...keys.team.paidBy(), bot, lastTurn] as const,
-    queryFn: ({ signal }) => api.get<AgentSubscriptionList>(`${paidByPath(bot)}${lastTurn ? '?last_turn=true' : ''}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}/subscriptions', { path: { bot }, query: { last_turn: lastTurn || undefined } }, { signal }),
     ...(lastTurn && {
       staleTime: 0,
       refetchInterval: ({ state }) => {
@@ -126,7 +119,7 @@ export const setPaidBy = (bot: string, runtime: string, pick: PayerPick) =>
       else delete subscriptions[runtime];
       return { ...current, subscriptions };
     },
-    send: (idempotencyKey) => api.put<AgentSubscriptionList>(paidByPath(bot), { subscriptions: { [runtime]: pick } }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/bots/{bot}/subscriptions', { path: { bot }, body: { subscriptions: { [runtime]: pick } } }, { idempotencyKey }),
   }).then(() => {
     void queryClient.invalidateQueries({ queryKey: ['settings', 'subscriptions'] });
     void queryClient.invalidateQueries({ queryKey: paidByQuery(bot, true).queryKey }, { cancelRefetch: false });
@@ -152,7 +145,7 @@ export interface AgentDetail {
 export const agentQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'agent', slug] as const,
-    queryFn: ({ signal }) => api.get<AgentDetail>(`/api/v2/bots/${at(slug)}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}', { path: { bot: slug } }, { signal }),
   });
 
 export interface PauseState {
@@ -164,7 +157,7 @@ export interface PauseState {
 export const pauseQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'pause', slug] as const,
-    queryFn: ({ signal }) => api.get<PauseState>(`/api/v2/bots/${at(slug)}/pause-state`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}/pause-state', { path: { bot: slug } }, { signal }),
   });
 
 export interface Instructions {
@@ -176,22 +169,11 @@ export interface Instructions {
 export const instructionsQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'instructions', slug] as const,
-    queryFn: ({ signal }) => api.get<Instructions>(`/api/v2/bots/${at(slug)}/instructions`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}/instructions', { path: { bot: slug } }, { signal }),
   });
 
-export interface Rule {
-  id: string;
-  kind: 'internal' | 'external';
-  text: string;
-  status?: string;
-  source?: { name?: string } | null;
-  due?: { due_on?: string }[];
-}
-interface RulesAnswer {
-  settings?: { text: string }[];
-  internal?: { rules: Rule[] };
-  external?: { rules: Rule[] };
-}
+/** A company or outside rule as the agent's rules list it: `source` is who an outside rule is from, null on its own. */
+export type Rule = RuleView;
 export interface RuleLine {
   key: string;
   text: string;
@@ -206,7 +188,7 @@ export const rulesQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'rules', slug] as const,
     queryFn: async ({ signal }): Promise<RuleLine[]> => {
-      const r = await api.get<RulesAnswer>(`/api/v2/bots/${at(slug)}/rules`, { signal });
+      const r = await operation('GET /api/v2/bots/{bot}/rules', { path: { bot: slug } }, { signal });
       const line = (x: Rule, how: RuleLine['how']): RuleLine => ({
         key: x.id,
         text: x.text,
@@ -282,7 +264,7 @@ export const dreamQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'dream', slug] as const,
     queryFn: async ({ signal }): Promise<Dream | null> => {
-      const d = (await api.get<Partial<BotDreamView>>(`/api/v2/bots/${at(slug)}/dream`, { signal })).dream ?? null;
+      const d = (await operation('GET /api/v2/bots/{bot}/dream', { path: { bot: slug } }, { signal })).dream ?? null;
       return d && woken.has(d.task) ? null : d;
     },
   });
@@ -299,16 +281,17 @@ export function startDream(slug: string) {
       cur && dreamOpen(cur)
         ? cur
         : { auto: false, closed_at: null, doing: null, questions: null, reason: null, started_at: now, state: 'starting', status: 'open', summary: null, task: '' },
-    send: (idempotencyKey) => api.post<Partial<BotDreamView>>(`/api/v2/bots/${at(slug)}/dream`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/bots/{bot}/dream', { path: { bot: slug }, body: {} }, { idempotencyKey }),
   });
 }
 
-/** The answers, as one reply on the dream's task: it clears the question and wakes the agent, which dreams on. */
-export function answerDream(slug: string, task: string, text: string) {
+/** The answers, as one reply on the dream's task to its ❓ (`ask`): it clears that question and wakes the agent, which
+    dreams on. */
+export function answerDream(slug: string, task: string, text: string, ask?: string) {
   return write({
     key: dreamQuery(slug).queryKey,
     optimistic: (cur: Dream | null | undefined) => (cur ? { ...cur, state: 'dreaming', questions: null } : cur),
-    send: (idempotencyKey) => api.post(`/api/v2/tasks/${at(task)}/comments`, { text }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/tasks/{tid}/comments', { path: { tid: task }, body: { text, ...(ask && { ask }) } }, { idempotencyKey }),
   });
 }
 
@@ -317,7 +300,7 @@ export function stopDream(slug: string, task: string) {
   return write({
     key: dreamQuery(slug).queryKey,
     optimistic: (cur: Dream | null | undefined) => (cur ? { ...cur, state: 'stopped' } : cur),
-    send: (idempotencyKey) => api.post(`/api/v2/tasks/${at(task)}/move`, { to: 'closed' }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/tasks/{tid}/move', { path: { tid: task }, body: { to: 'closed' } }, { idempotencyKey }),
   });
 }
 
@@ -355,7 +338,7 @@ export const latestUpdateQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'update', slug] as const,
     queryFn: async ({ signal }) =>
-      (await api.get<{ updates?: Update[] }>(`/api/v2/updates?${q({ bot: slug, limit: 1 })}`, { signal })).updates?.[0] ?? null,
+      (await operation('GET /api/v2/updates', { query: { bot: slug, limit: 1 } }, { signal })).updates?.[0] ?? null,
   });
 
 /* ---------------------------------------------------------------- models */
@@ -389,7 +372,7 @@ export interface Models {
 
 export const modelsQuery = queryOptions({
   queryKey: ['team', 'models'] as const,
-  queryFn: ({ signal }) => api.get<Models>('/api/v2/models', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/models', {}, { signal }),
 });
 
 /* ---------------------------------------------------------------- people, teams, access */
@@ -432,22 +415,14 @@ export const peopleQuery = queryOptions({
 });
 
 /** A team (GET /api/v2/groups): its members, the team it sits in, and its lead when one is set. */
-export interface Group {
-  id: string;
-  name: string;
-  parent: string;
-  /** `bot:<bot id>` or `person:<id>`; "" when none is set. */
-  lead?: string;
-  people: string[];
-  /** Bot ids (a uuid for newer agents; `bot_slugs` has the slugs). */
-  bots: string[];
-  order?: number;
-}
+/** A team (GET /api/v2/groups). `lead` is `bot:<bot id>` or `person:<id>`, "" when none is set; `bots` are bot ids (a
+    uuid for newer agents) and `bot_slugs` their slugs. */
+export type Group = ApiGroup;
 
 export const groupsQuery = queryOptions({
   queryKey: keys.team.groups(),
   // A teammate's page loader shares this request with a team's thread and Add teammate, even while they unmount: no signal.
-  queryFn: () => api.get<Group[]>('/api/v2/groups'),
+  queryFn: () => operation('GET /api/v2/groups'),
 });
 
 export interface AccessPerson {
@@ -509,8 +484,9 @@ export interface Computer {
   may_manage?: boolean;
   gateway_fallback?: boolean;
   cloud_machine?: { size?: string; placement?: string; shared?: boolean } | null;
-  /** How its runner starts (backend/runner_versions.py STARTS): absent from a server from before it, so not reported. */
-  update?: { starts?: Starts; starts_label?: string } | null;
+  /** How its runner starts (backend/runner_versions.py STARTS): absent from a server from before it, so not reported.
+   * `through` is the transitional release it updates to first (TRANSITIONAL_RUNNER_RELEASE), and `label` then says so. */
+  update?: { starts?: Starts; starts_label?: string; label?: string; through?: string } | null;
   readiness?: {
     disk?: { free_bytes?: number; total_bytes?: number };
     /** Each AI tool on it, as it last reported: installed, signed in ('ready'), and this week's use. */
@@ -562,7 +538,7 @@ export const performanceQuery = (id: string) =>
 export const dmQuery = (actor: string) =>
   queryOptions({
     queryKey: ['team', 'dm', actor] as const,
-    queryFn: async ({ signal }) => (await api.get<{ id: string }>(`/api/v2/threads/dm?${q({ with: actor })}`, { signal })).id,
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/threads/dm', { query: { with: actor } }, { signal })).id,
     staleTime: Infinity,
   });
 
@@ -577,19 +553,32 @@ export interface OwnTasks {
 /** How many pages a list reads before it leaves the rest. */
 const PAGES = 50;
 
+type TaskQuery = NonNullable<OperationInput<'GET /api/v2/tasks'>['query']>;
+/** One page of a teammate's tasks: `brief` rows, which carry the fields OwnTask reads. */
+const readTasks = (query: TaskQuery, signal: AbortSignal) => operation('GET /api/v2/tasks', { query }, { signal }).then((r) => r as OwnTasks);
+
 /**
  * Every page of a task list (GET /api/v2/tasks: a page names the next with `next_after`, passed back as `after`), in one
  * cache entry, so the counts and folds see all of it and the stream patches it as it does one page. The first page's
  * `cursor` stays: the stream's changes after it apply again, which is harmless.
  */
-async function allPages(params: Record<string, string | number>, signal: AbortSignal): Promise<OwnTasks> {
-  const first = await api.get<OwnTasks>(`/api/v2/tasks?${q(params)}`, { signal });
-  let tasks = first.tasks;
+async function allPages(params: TaskQuery, signal: AbortSignal): Promise<OwnTasks> {
+  const first = await readTasks(params, signal);
+  // One list and one set of ids for every page: each page adds its own rows, never copying the ones before.
+  const tasks: OwnTasks['tasks'] = [];
+  const seen = new Set<string>();
+  const append = (rows: OwnTasks['tasks']) => {
+    for (const t of rows) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      tasks.push(t);
+    }
+  };
+  append(first.tasks);
   let after = first.next_after;
   for (let read = 1; after && read < PAGES; read++) {
-    const page = await api.get<OwnTasks>(`/api/v2/tasks?${q({ ...params, after })}`, { signal });
-    const seen = new Set(tasks.map((t) => t.id));
-    tasks = [...tasks, ...page.tasks.filter((t) => !seen.has(t.id))];
+    const page = await readTasks({ ...params, after }, signal);
+    append(page.tasks);
     after = page.next_after;
   }
   return { ...first, tasks, next_after: null };
@@ -597,7 +586,7 @@ async function allPages(params: Record<string, string | number>, signal: AbortSi
 
 /** A teammate's open tasks, under the tasks root so the stream patches them (`owner` is an actor id). */
 export const openTasksQuery = (actor: string) => {
-  const params = { owner: actor, status: 'open', brief: 'true', limit: 200 };
+  const params = { owner: actor, status: 'open', brief: true, limit: 200 };
   return queryOptions({
     queryKey: keys.tasks.list(params),
     queryFn: ({ signal }) => allPages(params, signal),
@@ -607,16 +596,16 @@ export const openTasksQuery = (actor: string) => {
 /** A teammate's open tasks as the list beside a task opened from their page reads them: one page, its owner exact (one
     not on the roster is refused, never read as no filter at all). */
 export const ownerListQuery = (actor: string) => {
-  const params = { owner: actor, status: 'open', brief: 'true', exact: 'true', limit: 200 };
+  const params = { owner: actor, status: 'open', brief: true, exact: true, limit: 200 };
   return queryOptions({
     queryKey: keys.tasks.list(params),
-    queryFn: ({ signal }) => api.get<OwnTasks>(`/api/v2/tasks?${q(params)}`, { signal }),
+    queryFn: ({ signal }) => readTasks(params, signal),
   });
 };
 
 /** What they finished since `since` (an ISO day): the figures and the Done fold. */
 export const doneTasksQuery = (actor: string, since: string) => {
-  const params = { owner: actor, status: 'done', brief: 'true', updated_since: since, limit: 500 };
+  const params = { owner: actor, status: 'done', brief: true, updated_since: since, limit: 500 };
   return queryOptions({
     queryKey: keys.tasks.list(params),
     queryFn: ({ signal }) => allPages(params, signal),
@@ -639,7 +628,7 @@ export type SidebarWidget = BotSidebar['widgets'][number];
 export const taskTabsQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'tabs', slug] as const,
-    queryFn: ({ signal }) => api.get<TaskTabs>(`/api/v2/bots/${at(slug)}/task-tabs`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}/task-tabs', { path: { bot: slug } }, { signal }),
   });
 
 /** Every 5 minutes while the page is in sight, and on coming back to it: a sidebar counting tasks reads again. */
@@ -655,7 +644,7 @@ export const countsTasks = (place: Place | undefined) => !!place?.pins?.some((p)
 export const sidebarPinsQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'pins', slug] as const,
-    queryFn: ({ signal }) => api.get<Place>(`/api/v2/places/${at(`bot:${slug}`)}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/places/{place}', { path: { place: `bot:${slug}` } }, { signal }),
     refetchInterval: (q) => (countsTasks(q.state.data) ? TASK_COUNTS_EVERY : false),
     refetchOnWindowFocus: (q) => (countsTasks(q.state.data) ? 'always' : false),
   });
@@ -746,14 +735,7 @@ export const agentFilesQuery = (slug: string, find = '') =>
   infiniteQueryOptions({
     queryKey: find ? (['team', 'files', slug, { q: find }] as const) : (['team', 'files', slug] as const),
     queryFn: ({ signal, pageParam }) =>
-      api.get<BotFileList>(
-        `/api/v2/bots/${at(slug)}/files?${q({
-          limit: FILE_PAGE,
-          ...(pageParam ? { cursor: pageParam } : {}),
-          ...(find ? { q: find } : {}),
-        })}`,
-        { signal },
-      ),
+      operation('GET /api/v2/bots/{bot}/files', { path: { bot: slug }, query: { limit: FILE_PAGE, cursor: pageParam || undefined, q: find || undefined } }, { signal }),
     initialPageParam: '',
     getNextPageParam: (last) => (last.has_more && last.next_cursor) || undefined,
   });
@@ -768,7 +750,7 @@ export const agentToolsQuery = (slug: string) =>
   infiniteQueryOptions({
     queryKey: ['team', 'tools', slug] as const,
     queryFn: ({ signal, pageParam }) =>
-      api.get<Partial<BotToolGuideList>>(`/api/v2/bots/${at(slug)}/tool-guides${pageParam ? `?${q({ cursor: pageParam })}` : ''}`, { signal }),
+      operation('GET /api/v2/bots/{bot}/tool-guides', { path: { bot: slug }, query: { cursor: pageParam || undefined } }, { signal }),
     initialPageParam: '',
     getNextPageParam: (last) => last.next || undefined,
   });
@@ -781,7 +763,7 @@ export const findToolsQuery = (words: string) =>
   infiniteQueryOptions({
     queryKey: ['team', 'tool-find', words] as const,
     queryFn: ({ signal, pageParam }) =>
-      api.get<Partial<ToolGuideList>>(`/api/v2/tool-guides?${q({ q: words, limit: 20, ...(pageParam ? { cursor: pageParam } : {}) })}`, { signal }),
+      operation('GET /api/v2/tool-guides', { query: { q: words, limit: 20, cursor: pageParam || undefined } }, { signal }),
     initialPageParam: '',
     getNextPageParam: (last) => last.next || undefined,
   });
@@ -797,7 +779,7 @@ export const listTool = (slug: string, tool: string, note: string) =>
     key: agentToolsQuery(slug).queryKey,
     wait: true,
     optimistic: (cur: unknown) => cur,
-    send: (idempotencyKey) => api.put<BotToolGuideListed>(`/api/v2/bots/${at(slug)}/tool-guides/${at(tool)}`, note ? { note } : {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/bots/{bot}/tool-guides/{slug}', { path: { bot: slug, slug: tool }, body: note ? { note } : {} }, { idempotencyKey }),
   }).then(async (r) => {
     await registryChanged();
     return r;
@@ -809,7 +791,7 @@ export const unlistTool = (slug: string, tool: string) =>
     key: agentToolsQuery(slug).queryKey,
     wait: true,
     optimistic: (cur: unknown) => cur,
-    send: (idempotencyKey) => api.delete<BotToolGuideListed>(`/api/v2/bots/${at(slug)}/tool-guides/${at(tool)}`, { idempotencyKey }),
+    send: (idempotencyKey) => operation('DELETE /api/v2/bots/{bot}/tool-guides/{slug}', { path: { bot: slug, slug: tool } }, { idempotencyKey }),
   }).then(async (r) => {
     await registryChanged();
     return r;
@@ -818,13 +800,13 @@ export const unlistTool = (slug: string, tool: string) =>
 /** How many pictures and videos Made recently shows. */
 export const MADE = 6;
 
-/** Its newest stored pictures and videos on tasks (`media=1`), Made recently on its page: the same checks as its files,
+/** Its newest stored pictures and videos on tasks (`media=true`), Made recently on its page: the same checks as its files,
     so a reader sees only those of tasks they may read, read newest first until there are enough (uncounted). Under its
     files' key, so whatever refreshes them refreshes these; a task's file changing refreshes these alone (live/patch). */
 export const agentMediaQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'files', slug, { media: true }] as const,
-    queryFn: ({ signal }) => api.get<BotFileList>(`/api/v2/bots/${at(slug)}/files?${q({ media: 1, limit: MADE })}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}/files', { path: { bot: slug }, query: { media: true, limit: MADE } }, { signal }),
   });
 
 /* ---------------------------------------------------------------- its last run */
@@ -860,13 +842,13 @@ export const lastStopAgain = (slug: string) => void queryClient.invalidateQuerie
 export const agentReposQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'repos', slug] as const,
-    queryFn: ({ signal }) => api.get<BotRepositories>(`/api/v2/bots/${at(slug)}/repositories`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/bots/{bot}/repositories', { path: { bot: slug } }, { signal }),
   });
 
 /** The team's repositories, of which the ticked ones are what an agent may be given. */
 export const teamReposQuery = queryOptions({
   queryKey: ['team', 'repositories'] as const,
-  queryFn: ({ signal }) => api.get<RepositoryList>('/api/v2/repositories', { signal }),
+  queryFn: ({ signal }) => operation('GET /api/v2/repositories', {}, { signal }),
 });
 
 export interface ReposChange {
@@ -882,7 +864,7 @@ export const setAgentRepos = (slug: string, change: ReposChange) =>
     key: agentReposQuery(slug).queryKey,
     wait: true,
     optimistic: (cur: BotRepositories | undefined) => cur && { ...cur, ...change, chosen: change.chosen ?? cur.chosen },
-    send: (idempotencyKey) => api.put<unknown>(`/api/v2/bots/${at(slug)}/repositories`, change, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/bots/{bot}/repositories', { path: { bot: slug }, body: change }, { idempotencyKey }),
   });
 
 /* ---------------------------------------------------------------- changes */
@@ -999,7 +981,7 @@ export async function moveToTeam(kind: 'agent' | 'person', id: string, team: str
         const rest = g[field].filter((x) => x !== id);
         return { ...g, [field]: g.id === team ? [...rest, id] : rest };
       }),
-    send: (idempotencyKey) => api.patch(`/api/v2/groups/${at(team)}`, { add: { [field]: [id] } }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/groups/{gid}', { path: { gid: team }, body: { add: { [field]: [id] } } }, { idempotencyKey }),
   });
   directoryAgain();
   void queryClient.invalidateQueries({ queryKey: agentsQuery.queryKey });
@@ -1024,7 +1006,7 @@ export async function addAgent(a: NewAgent): Promise<{ slug: string }> {
     ...(a.template ? { template: a.template } : {}),
     ...(a.computer ? { runner_id: a.computer } : {}),
   });
-  if (a.team && made.slug) await api.patch(`/api/v2/groups/${at(a.team)}`, { add: { bots: [made.slug] } });
+  if (a.team && made.slug) await operation('PATCH /api/v2/groups/{gid}', { path: { gid: a.team }, body: { add: { bots: [made.slug] } } });
   directoryAgain();
   void queryClient.invalidateQueries({ queryKey: ['team'] });
   return made;
@@ -1060,7 +1042,7 @@ export async function setPersonTitle(person: string, title: string) {
     key: peopleQuery.queryKey,
     optimistic: (roster: PeopleRoster | undefined) =>
       roster && { ...roster, people: roster.people.map((p) => (p.id === person ? { ...p, title } : p)) },
-    send: (idempotencyKey) => api.post(`/api/v2/humans/${at(person)}`, { title }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/humans/{pid}', { path: { pid: person }, body: { title } }, { idempotencyKey }),
   });
   directoryAgain();
   return out;
@@ -1072,7 +1054,7 @@ export async function setPersonFields(person: string, fields: Pick<PersonRow, 'r
     key: peopleQuery.queryKey,
     optimistic: (roster: PeopleRoster | undefined) =>
       roster && { ...roster, people: roster.people.map((p) => (p.id === person ? { ...p, ...fields } : p)) },
-    send: (idempotencyKey) => api.post(`/api/v2/humans/${at(person)}`, fields, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/humans/{pid}', { path: { pid: person }, body: fields }, { idempotencyKey }),
   });
   directoryAgain();
   return out;
@@ -1096,7 +1078,7 @@ export async function removePerson(person: string) {
     key: peopleQuery.queryKey,
     wait: true,
     optimistic: (roster: PeopleRoster | undefined) => roster && { ...roster, people: roster.people.filter((p) => p.id !== person) },
-    send: (idempotencyKey) => api.post(`/api/v2/humans/${at(person)}`, { left: true }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/humans/{pid}', { path: { pid: person }, body: { left: true } }, { idempotencyKey }),
   });
   directoryAgain();
   return out;
@@ -1153,21 +1135,22 @@ export async function giveTask(actor: string, title: string, message?: string) {
   return write<{ task?: OwnTask }>({
     key: openTasksQuery(actor).queryKey,
     optimistic: (cur: OwnTasks | undefined) => (cur ? { ...cur, tasks: [row, ...cur.tasks] } : cur),
-    send: (idempotencyKey) => api.post(`/api/v2/tasks`, { title, owner: actor, ...(message ? { message } : {}) }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/tasks', { body: { title, owner: actor, ...(message ? { message } : {}) } }, { idempotencyKey }),
   });
 }
 
 /** Who may see, read and write to a person or a team. Refused (null) to anyone who does not manage them. */
 export type AccessView = Pick<TeammateAccessView, 'see' | 'read' | 'write' | 'revision' | 'you'>;
 export type Levels = Pick<AccessView, 'see' | 'read' | 'write'>;
-const accessPath = (kind: 'person' | 'team', id: string): `/api/${string}` => `/api/v2/${kind === 'person' ? 'humans' : 'groups'}/${at(id)}/access`;
 
 export const teammateAccessQuery = (kind: 'person' | 'team', id: string) =>
   queryOptions({
     queryKey: ['team', 'access', kind, id] as const,
     queryFn: async ({ signal }): Promise<AccessView | null> => {
       try {
-        return await api.get<AccessView>(accessPath(kind, id), { signal });
+        return kind === 'person'
+          ? await operation('GET /api/v2/humans/{pid}/access', { path: { pid: id } }, { signal })
+          : await operation('GET /api/v2/groups/{gid}/access', { path: { gid: id } }, { signal });
       } catch (e) {
         if (e instanceof ApiError && (e.status === 403 || e.status === 401 || e.status === 404)) return null;
         throw e;
@@ -1184,7 +1167,10 @@ export function setTeammateAccess(kind: 'person' | 'team', id: string, levels: L
   return write({
     key,
     optimistic: (cur: AccessView | null | undefined) => (cur ? { ...cur, ...levels } : cur),
-    send: (idempotencyKey) => api.put(accessPath(kind, id), { ...levels, revision }, { idempotencyKey }),
+    send: (idempotencyKey) =>
+      kind === 'person'
+        ? operation('PUT /api/v2/humans/{pid}/access', { path: { pid: id }, body: { ...levels, revision } }, { idempotencyKey })
+        : operation('PUT /api/v2/groups/{gid}/access', { path: { gid: id }, body: { ...levels, revision } }, { idempotencyKey }),
   });
 }
 
@@ -1294,15 +1280,16 @@ export interface Profile {
 
 export const profilesQuery = queryOptions({
   queryKey: ['team', 'profiles'] as const,
-  queryFn: async ({ signal }) => (await api.get<{ profiles?: Profile[] }>('/api/v2/profiles', { signal })).profiles ?? [],
+  queryFn: async ({ signal }) => (await operation('GET /api/v2/profiles', {}, { signal })).profiles ?? [],
 });
 
 /** How it takes work. Leaving Custom deletes the wake rules it copied: refused (409 conflict) unless `dropRules`. */
-export async function setProfile(slug: string, profile: string, dropRules?: boolean) {
-  const out = await api.post<{ revision?: number }>(`/api/v2/bots/${at(slug)}/profile`, {
-    profile,
-    expected_revision: revisionOf(slug),
-    ...(dropRules ? { confirm_drop_rules: true } : {}),
+type ProfileName = NonNullable<OperationInput<'POST /api/v2/bots/{bot}/profile'>['body']>['profile'];
+
+export async function setProfile(slug: string, profile: ProfileName, dropRules?: boolean) {
+  const out = await operation('POST /api/v2/bots/{bot}/profile', {
+    path: { bot: slug },
+    body: { profile, expected_revision: revisionOf(slug), ...(dropRules ? { confirm_drop_rules: true } : {}) },
   });
   copiesAgain();
   return out;
@@ -1317,14 +1304,14 @@ export type { ScreenSession };
 
 /** The computer's operator or an admin, in person: the server refuses the Assistant and API tokens. */
 export const openScreenSession = (rid: string, control: boolean) =>
-  api.post<ScreenSession>(`/api/v2/computers/${at(rid)}/screen/sessions`, { control } satisfies ScreenSessionStart);
+  operation('POST /api/v2/computers/{rid}/screen/sessions', { path: { rid }, body: { control } });
 
 /** Who may open the screen: off, view or control. Off closes open sessions; view closes the ones in control. */
 export function setScreenMode(rid: string, mode: 'off' | 'view' | 'control') {
   return write({
     key: computersQuery.queryKey,
     optimistic: (rows: Computer[] | undefined) => rows?.map((c) => (c.id === rid ? { ...c, screen: mode } : c)),
-    send: (idempotencyKey) => api.post<ComputerScreen>(`/api/v2/computers/${at(rid)}/screen`, { mode } satisfies ScreenMode, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/computers/{rid}/screen', { path: { rid }, body: { mode } }, { idempotencyKey }),
   });
 }
 
@@ -1341,15 +1328,16 @@ export function screenSocket(path: string): WebSocket {
 const browser = (tool: string, account: string) => `/api/v2/website-tools/${at(tool)}/accounts/${at(account)}/browser` as const;
 
 /** Open, or wake, the website account's browser for a person's live view. */
-export const openBrowser = (tool: string, account: string) => api.post<BrowserOpened>(browser(tool, account), {} satisfies BrowserOpen);
+export const openBrowser = (tool: string, account: string) =>
+  operation('POST /api/v2/website-tools/{tool_id}/accounts/{account_id}/browser', { path: { tool_id: tool, account_id: account }, body: {} });
 
 /** Take control (agents wait until it is given back, or 5 idle minutes), or give it back. */
 export const setBrowserControl = (tool: string, account: string, take: boolean) =>
-  api.post<BrowserControlState>(`${browser(tool, account)}/control`, { take } satisfies BrowserControl);
+  operation('POST /api/v2/website-tools/{tool_id}/accounts/{account_id}/browser/control', { path: { tool_id: tool, account_id: account }, body: { take } });
 
 /** A click (page pixels), typed text, a key or a scroll, from the person in control. */
 export const sendBrowserInput = (tool: string, account: string, input: BrowserInput) =>
-  api.post<BrowserInputDone>(`${browser(tool, account)}/input`, input);
+  operation('POST /api/v2/website-tools/{tool_id}/accounts/{account_id}/browser/input', { path: { tool_id: tool, account_id: account }, body: input });
 
 export interface BrowserFrame {
   image: Blob;
@@ -1411,21 +1399,21 @@ export const slackQuery = (person: string) =>
 /** The server keeps no route that writes an agent's instructions: its computer publishes AGENTS.md. A change is a
     message to Tico (POST /api/v2/assistant/messages, at most 8000 characters), which makes it there (ui bot-details.ts). */
 export const TICO_TEXT_MAX = 8000;
-export const tellTico = (text: string) => api.post<unknown>('/api/v2/assistant/messages', { text });
+export const tellTico = (text: string) => operation('POST /api/v2/assistant/messages', { body: { text } });
 
 /* ---------------------------------------------------------------- cloud agents */
 
 /** The cloud coding agents (GET /api/v2/cloud-agents): a fixed list; the supported ones are added, the rest requested. */
 export const cloudAgentsQuery = queryOptions({
   queryKey: ['team', 'cloud-agents'] as const,
-  queryFn: async ({ signal }): Promise<CloudAgent[]> => (await api.get<CloudAgentList>('/api/v2/cloud-agents', { signal })).agents,
+  queryFn: async ({ signal }): Promise<CloudAgent[]> => (await operation('GET /api/v2/cloud-agents', {}, { signal })).agents,
   staleTime: Infinity,
 });
 
 /** The open seats with their cloud agent request (GET /api/v2/seats): `agent` and `request_state` say what is asked. */
 export const seatsQuery = queryOptions({
   queryKey: ['team', 'seats'] as const,
-  queryFn: async ({ signal }): Promise<ChartSeat[]> => (await api.get<SeatList>('/api/v2/seats', { signal })).seats,
+  queryFn: async ({ signal }): Promise<ChartSeat[]> => (await operation('GET /api/v2/seats', {}, { signal })).seats,
 });
 
 /** A requested seat's Connecting page (GET /api/v2/seats/{id}/request): the agent, where the request stands, and the
@@ -1433,7 +1421,7 @@ export const seatsQuery = queryOptions({
 export const seatAgentQuery = (seat: string) =>
   queryOptions({
     queryKey: ['team', 'seat-agent', seat] as const,
-    queryFn: ({ signal }): Promise<SeatAgent> => api.get<SeatAgent>(`/api/v2/seats/${at(seat)}/request`, { signal }),
+    queryFn: ({ signal }): Promise<SeatAgent> => operation('GET /api/v2/seats/{seat_id}/request', { path: { seat_id: seat } }, { signal }),
     retry: (n, e) => !(e instanceof ApiError && e.status === 404) && n < 2,
   });
 
@@ -1443,7 +1431,7 @@ export const isOpenRequest = (seat: Pick<ChartSeat, 'agent' | 'request_state'>) 
 
 /** Add a supported agent as a Tico agent on its harness, under `reports_to` in `team` (POST /api/v2/cloud-agents/{id}/add). */
 export async function addCloudAgent(agent: string, body: CloudAgentAdd): Promise<CloudAgentAdded & { slug: string }> {
-  const made = await api.post<CloudAgentAdded & { slug: string }>(`/api/v2/cloud-agents/${at(agent)}/add`, body);
+  const made = await operation('POST /api/v2/cloud-agents/{agent_id}/add', { path: { agent_id: agent }, body });
   directoryAgain();
   void queryClient.invalidateQueries({ queryKey: ['team'] });
   return made;
@@ -1451,7 +1439,7 @@ export async function addCloudAgent(agent: string, body: CloudAgentAdd): Promise
 
 /** Request an agent Tico does not connect yet: a Recruiting seat holds its place and Tico support hears of it. */
 export async function requestCloudAgent(agent: string, body: CloudAgentRequest): Promise<ChartSeat> {
-  const seat = await api.post<ChartSeat>(`/api/v2/cloud-agents/${at(agent)}/request`, body);
+  const seat = await operation('POST /api/v2/cloud-agents/{agent_id}/request', { path: { agent_id: agent }, body });
   queryClient.setQueryData(seatsQuery.queryKey, (seats: ChartSeat[] | undefined) => seats && [...seats.filter((x) => x.id !== seat.id), seat]);
   void queryClient.invalidateQueries({ queryKey: ['team'] });
   return seat;
@@ -1463,7 +1451,7 @@ export async function cancelCloudRequest(seat: string): Promise<SeatCanceled> {
     key: seatsQuery.queryKey,
     wait: true,
     optimistic: (seats: ChartSeat[] | undefined) => seats?.filter((x) => x.id !== seat),
-    send: (idempotencyKey) => api.post<SeatCanceled>(`/api/v2/seats/${at(seat)}/cancel-request`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/seats/{seat_id}/cancel-request', { path: { seat_id: seat } }, { idempotencyKey }),
   });
   void queryClient.invalidateQueries({ queryKey: ['team'] });
   return out;

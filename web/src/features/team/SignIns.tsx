@@ -100,30 +100,35 @@ function SignInButton({ c, tool, onStarted }: { c: Computer; tool: Tool; onStart
 /** Add a sign-in: which tool, then the provider's sign-in. An API key is set in Tools, not here. */
 function AddSignIn({ open, onOpenChange, c, tools, onStarted }: { open: boolean; onOpenChange: (o: boolean) => void; c: Computer; tools: Tool[]; onStarted: Started }) {
   const [pick, setPick] = useState('');
-  const signIn = useSignIn(c, (s) => {
+  const selected = tools.some((t) => t.runtime === pick) ? pick : (tools[0]?.runtime ?? '');
+  const close = () => {
+    setPick('');
     onOpenChange(false);
+  };
+  const signIn = useSignIn(c, (s) => {
+    close();
     onStarted(s);
   });
-  const tool = tools.find((t) => t.runtime === pick);
+  const tool = tools.find((t) => t.runtime === selected);
   return (
     <Dialog
       open={open}
       onOpenChange={(o) => {
-        if (o) setPick(tools[0]?.runtime ?? '');
+        if (!o) setPick('');
         onOpenChange(o);
       }}
       title="Add a sign-in"
       description={`Every agent on ${c.label} uses it.`}
       actions={
         <>
-          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button onClick={close}>Cancel</Button>
           <Button variant="primary" disabled={!tool} busy={signIn.pending} onClick={() => tool && void signIn.run(tool)}>
             Sign in
           </Button>
         </>
       }
     >
-      <Select label="AI tool" options={tools.map((t) => ({ value: t.runtime, label: t.name }))} value={pick || null} onValueChange={setPick} />
+      <Select label="AI tool" options={tools.map((t) => ({ value: t.runtime, label: t.name }))} value={selected || null} onValueChange={setPick} />
     </Dialog>
   );
 }

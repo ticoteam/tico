@@ -1392,7 +1392,7 @@
   },
   "MailRequest": {
    "additionalProperties": false,
-   "description": "What a bot's bot.yaml says of its mail, as its computer still reports it (runner-rs/src/declared_access.rs\n`mail_request`). Accepted and ignored: sending is the server's sending policy alone (backend/email_sending.py).",
+   "description": "What a bot's bot.yaml says of its mail, as its computer still reports it (runner-rs/src/declared_access.rs\n`mail_request`). Accepted and ignored: sending is the server's sending policy alone (backend/modules/channels/mail/email_sending.py).",
    "properties": {
     "forward_to": {
      "items": {

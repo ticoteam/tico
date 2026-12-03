@@ -1,72 +1,71 @@
 import { infiniteQueryOptions, keepPreviousData, queryOptions, type InfiniteData } from '@tanstack/react-query';
-import { api } from '@/api/client';
+import { api, operation } from '@/api/client';
 import type {
   AccessAudience,
+  EmailPolicyEffective,
+  EmailPolicySaved,
+  InboundPhoneRequest,
   ApiTool,
   BotFile,
   DocSourceList,
-  DocSourceResult,
-  EmailSendList,
-  EmailSendingPolicy,
-  ExternalDocResult,
-  FileLibrary,
-  FileSearch,
   FileTags,
-  GitHubApp,
-  Group,
   InboundCompanyConnection,
-  InboundInboxes,
-  InboundPhoneRequests,
-  InboundMessages,
+  InboundInboxRow,
+  InboundMessage,
   InternalDoc,
   InternalDocList,
   InternalDocResult,
   InternalDocRow,
-  InternalDocVersionResult,
-  InternalDocVersions,
   LetterOutPage,
-  LettersSettings,
   LibraryFile,
   MailboxDetail,
-  PageList,
-  PagePublished,
-  PageShown,
+  MySignature,
   PolicyUpdate,
   PostalMailGrants,
-  PostalMailSettings,
   SetLettersSettingsBody,
+  SkillActor as SkillActorAnswer,
+  SkillDetail as SkillDetailAnswer,
+  SkillFileText,
+  SkillInstallTargets,
+  SkillInstallView,
   SkillPropose,
+  SkillProposal,
+  SkillProposalDetail,
+  SkillRow as SkillRowAnswer,
+  SkillUsageDetail,
+  SkillUsageOverview,
+  SkillVersion as SkillVersionAnswer,
   SourceCreate,
-  SourceDocumentList,
   SourceEdit,
   ToolGuide as ToolGuideSaved,
   ToolGuideArchived,
   ToolGuideDetail,
-  ToolGuideList,
   ToolGuideNeed,
   ToolGuideRow,
   ToolIndex,
   ToolIndexRow,
-  WebsiteAccountAccessSet,
   WebsiteAccountCreate,
   WebsiteAccountUpdate,
   WebsiteTool,
   WebsiteToolCreate,
-  WebsiteToolCreated,
-  EventTypeList,
   WebhookCreate,
-  WebhookCreated,
   WebhookSends,
   WebhookShown,
   WebhookUpdate,
 } from '@/api/schema';
 import { keys, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
-import type { Mark, Signed, Signing } from './signing';
+import { sessionEpoch } from '@/data/held';
+import type { Mark, Signed } from './signing';
 import type { DocsSearchResults } from '@/api/schema';
 
 /* Every Library call. Docs, files, skills, tools and contacts have no live topic (backend/events.py): they are read
    again after the person's own writes, on reconnect, and when a page opens on data older than a minute. Letters have
-   the `letters` topic; the Tools page follows it while a mailing address is open. */
+   the `letters` topic; the Tools page follows it while a mailing address is open.
+   A call whose route is in the v2 contract goes through `operation` (src/api/client.ts), typed by it. Outside the
+   contract, so on `api` and typed here: keys, credentials and their grants, access and access requests (kept internal
+   on purpose, test_openapi_v2), API and MCP tool setup, tool templates, the Tools list, contacts (entities), Google and
+   Gmail settings, the postal addresses, orders, intake and letters in, the mail list, and the skills helper's device
+   codes. A file's bytes and a task's file upload (a form) stay on their own reads too. */
 quietRoot('docs');
 quietRoot('files');
 quietRoot('pages');
@@ -92,7 +91,7 @@ const docsPage = (archived: boolean) =>
   infiniteQueryOptions({
     queryKey: ['docs', archived ? 'archived' : 'list'],
     queryFn: ({ pageParam, signal }) =>
-      api.get<InternalDocList>(`/api/v2/docs${q({ archived: archived || undefined, limit: 200, cursor: pageParam })}`, { signal }),
+      operation('GET /api/v2/docs', { query: { archived: archived || undefined, limit: 200, cursor: pageParam || undefined } }, { signal }),
     initialPageParam: '',
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
@@ -109,19 +108,19 @@ function mapDocRows(cur: DocPages, change: (docs: DocRow[]) => DocRow[]): DocPag
 export const docQuery = (id: string) =>
   queryOptions({
     queryKey: ['docs', 'detail', id],
-    queryFn: () => api.get<InternalDocResult>(`/api/v2/docs/${enc(id)}`).then((r) => r.doc),
+    queryFn: () => operation('GET /api/v2/docs/{doc_id}', { path: { doc_id: id } }).then((r) => r.doc),
   });
 
 export const docVersionsQuery = (id: string) =>
   queryOptions({
     queryKey: ['docs', 'versions', id],
-    queryFn: () => api.get<InternalDocVersions>(`/api/v2/docs/${enc(id)}/versions`).then((r) => r.versions),
+    queryFn: () => operation('GET /api/v2/docs/{doc_id}/versions', { path: { doc_id: id } }).then((r) => r.versions),
   });
 
 export const docVersionQuery = (id: string, n: number) =>
   queryOptions({
     queryKey: ['docs', 'version', id, n],
-    queryFn: () => api.get<InternalDocVersionResult>(`/api/v2/docs/${enc(id)}/versions/${n}`).then((r) => r.version),
+    queryFn: () => operation('GET /api/v2/docs/{doc_id}/versions/{number}', { path: { doc_id: id, number: n } }).then((r) => r.version),
     enabled: n > 0,
     // a past version never changes
     staleTime: Infinity,
@@ -129,13 +128,13 @@ export const docVersionQuery = (id: string, n: number) =>
 
 export const sourcesQuery = queryOptions({
   queryKey: ['docs', 'sources'],
-  queryFn: () => api.get<DocSourceList>('/api/v2/doc-sources?limit=100'),
+  queryFn: () => operation('GET /api/v2/doc-sources', { query: { limit: 100 } }),
 });
 
 export const sourceDocsQuery = (id: string) =>
   infiniteQueryOptions({
     queryKey: ['docs', 'source', id],
-    queryFn: ({ pageParam, signal }) => api.get<SourceDocumentList>(`/api/v2/doc-sources/${enc(id)}/documents${q({ limit: 200, cursor: pageParam })}`, { signal }),
+    queryFn: ({ pageParam, signal }) => operation('GET /api/v2/doc-sources/{source_id}/documents', { path: { source_id: id }, query: { limit: 200, cursor: pageParam || undefined } }, { signal }),
     initialPageParam: '',
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
@@ -143,7 +142,7 @@ export const sourceDocsQuery = (id: string) =>
 export const externalDocQuery = (id: string) =>
   queryOptions({
     queryKey: ['docs', 'external', id],
-    queryFn: () => api.get<ExternalDocResult>(`/api/v2/docs/external/${enc(id)}`).then((r) => r.doc),
+    queryFn: () => operation('GET /api/v2/docs/external/{document_id}', { path: { document_id: id } }).then((r) => r.doc),
   });
 
 export function createDoc(input: { title: string; body: string; path?: string }) {
@@ -165,36 +164,85 @@ export function createDoc(input: { title: string; body: string; path?: string })
             : p,
         ),
       },
-    send: (idempotencyKey) => api.post<InternalDocResult>('/api/v2/docs', { title: input.title, body: input.body, path: input.path || null }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/docs', { body: { title: input.title, body: input.body, path: input.path || null } }, { idempotencyKey }),
     settle: (cur: DocPages | undefined, answer) =>
       cur && mapDocRows(cur, (docs) => docs.map((d) => (d.id === tmp ? { ...d, id: answer.doc.id, version: answer.doc.version } : d))),
   });
 }
 
+type DocChange = { version: number; body?: string; title?: string; path?: string };
+
+/* Saves of one doc, one at a time (FV-17): `tail` settles when the last save asked has; `moved` maps a version our own
+   save went out on to the version the server answered, so a save made on a version only our own saves moved past
+   goes on the newest one (someone else's change still makes it stale: 409); `pending` is what is asked and not yet
+   answered, in order, so an earlier answer never covers a later edit. It goes once nothing is pending. */
+interface DocSaves {
+  tail: Promise<unknown>;
+  moved: Map<number, number>;
+  pending: { n: number; change: DocChange }[];
+}
+const docSaves = new Map<string, DocSaves>();
+let docSaveCount = 0;
+
+const editOf = ({ version: _version, ...rest }: DocChange) => rest;
+
 /** Save a doc's text or title. `version` is the one the person was editing: the server refuses a stale one (409). */
-export function saveDoc(id: string, change: { version: number; body?: string; title?: string; path?: string }) {
+export function saveDoc(id: string, change: DocChange) {
   const at = new Date().toISOString();
-  // The open doc and its row in the list both change at once.
+  // one queue per doc and session: a save made after a sign-out never waits behind, or goes on a version from, the
+  // signed-out person's saves
+  const epoch = sessionEpoch();
+  const queue = `${epoch}:${id}`;
+  const saves = docSaves.get(queue) ?? { tail: Promise.resolve(), moved: new Map<number, number>(), pending: [] };
+  docSaves.set(queue, saves);
+  const n = ++docSaveCount;
+  saves.pending.push({ n, change });
+  const before = saves.tail;
+  let done!: () => void;
+  saves.tail = new Promise<void>((r) => (done = r));
+  // The open doc and its row in the list both change at once; the version shown stays the server's.
   const show = (cur: Doc | DocPages | undefined) => {
     if (!cur) return cur;
     if ('pages' in cur)
       return mapDocRows(cur, (docs) => docs.map((d) => (d.id === id ? { ...d, title: change.title ?? d.title, path: change.path ?? d.path, updated_at: at } : d)));
-    return { ...cur, ...change, version: change.version + 1, updated_at: at };
+    return { ...cur, ...editOf(change), updated_at: at };
   };
-  return write<InternalDocResult>({
-    key: [['docs', 'detail', id], docsListQuery.queryKey],
-    optimistic: show,
-    send: (idempotencyKey) => api.patch<InternalDocResult>(`/api/v2/docs/${enc(id)}`, change, { idempotencyKey }),
-    settle: (cur: Doc | DocPages | undefined, answer) => (cur && !('pages' in cur) ? answer.doc : cur),
+  const send = async (idempotencyKey: string) => {
+    await before;
+    // signed out (or in as someone else) while it waited: never send it under the session there is now
+    if (sessionEpoch() !== epoch) throw new Error('Signed out before this save was sent');
+    let version = change.version;
+    while (saves.moved.has(version)) version = saves.moved.get(version) as number;
+    const answer = await operation('PATCH /api/v2/docs/{doc_id}', { path: { doc_id: id }, body: { ...change, version } }, { idempotencyKey });
+    if (answer.doc.version > version) saves.moved.set(version, answer.doc.version);
+    return answer;
+  };
+  const settle = (cur: Doc | DocPages | undefined, answer: InternalDocResult) => {
+    if (!cur || 'pages' in cur) return cur;
+    // something newer is already here (the stream, a read): keep it
+    if (cur.version > answer.doc.version) return cur;
+    const later = saves.pending.filter((p) => p.n > n).map((p) => editOf(p.change));
+    return Object.assign({ ...answer.doc }, ...later) as Doc;
+  };
+  return write<InternalDocResult>({ key: [['docs', 'detail', id], docsListQuery.queryKey], optimistic: show, send, settle }).finally(() => {
+    saves.pending = saves.pending.filter((p) => p.n !== n);
+    // nothing queued: a later save is made on what the doc shows then, and is sent as it is
+    if (!saves.pending.length && docSaves.get(queue) === saves) docSaves.delete(queue);
+    // a save refused before its turn (offline) still lets the next one go only after the one before it
+    void before.then(done);
+    if (sessionEpoch() === epoch) void queryClient.invalidateQueries({ queryKey: docVersionsQuery(id).queryKey });
   });
 }
 
 export function restoreDoc(id: string, version: number) {
+  const epoch = sessionEpoch();
   return write<InternalDocResult>({
     key: ['docs', 'detail', id],
     optimistic: (cur: Doc | undefined) => cur,
-    send: (idempotencyKey) => api.post<InternalDocResult>(`/api/v2/docs/${enc(id)}/restore`, { version }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/docs/{doc_id}/restore', { path: { doc_id: id }, body: { version } }, { idempotencyKey }),
     settle: (_cur: Doc | undefined, answer) => answer.doc,
+  }).finally(() => {
+    if (sessionEpoch() === epoch) void queryClient.invalidateQueries({ queryKey: docVersionsQuery(id).queryKey });
   });
 }
 
@@ -203,7 +251,7 @@ export function refreshSource(id: string) {
     key: sourcesQuery.queryKey,
     optimistic: (cur: DocSourceList | undefined) =>
       cur && { ...cur, sources: cur.sources.map((s) => (s.id === id ? { ...s, status: 'updating' as const } : s)) },
-    send: (idempotencyKey) => api.post(`/api/v2/doc-sources/${enc(id)}/refresh`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/doc-sources/{source_id}/refresh', { path: { source_id: id }, body: {} }, { idempotencyKey }),
   });
 }
 
@@ -214,7 +262,7 @@ export function archiveDoc(id: string, version: number, archived: boolean) {
     key: from,
     wait: true,
     optimistic: (cur: DocPages | undefined) => cur && mapDocRows(cur, (docs) => docs.filter((d) => d.id !== id)),
-    send: (idempotencyKey) => api.patch<InternalDocResult>(`/api/v2/docs/${enc(id)}`, { version, archived }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/docs/{doc_id}', { path: { doc_id: id }, body: { version, archived } }, { idempotencyKey }),
   }).then(async (r) => {
     // the list it moved to shows it on its next read
     await queryClient.invalidateQueries({ queryKey: archived ? archivedDocsQuery.queryKey : docsListQuery.queryKey });
@@ -227,7 +275,7 @@ export function lockDoc(id: string, version: number, locked: boolean) {
   return write<InternalDocResult>({
     key: ['docs', 'detail', id],
     optimistic: (cur: Doc | undefined) => cur && { ...cur, locked },
-    send: (idempotencyKey) => api.patch<InternalDocResult>(`/api/v2/docs/${enc(id)}`, { version, locked }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/docs/{doc_id}', { path: { doc_id: id }, body: { version, locked } }, { idempotencyKey }),
     settle: (_cur: Doc | undefined, answer) => answer.doc,
   }).then(async (r) => {
     // the list marks a locked doc
@@ -246,7 +294,7 @@ export function importDoc(file: File, fields: { title?: string; path?: string } 
   fd.append('file', file, file.name);
   if (fields.title) fd.append('title', fields.title);
   if (fields.path) fd.append('path', fields.path);
-  return api.post<InternalDocResult>('/api/v2/docs/import', fd, { idempotencyKey: crypto.randomUUID() }).then(async (r) => {
+  return operation('POST /api/v2/docs/import', { body: fd }, { idempotencyKey: crypto.randomUUID() }).then(async (r) => {
     await queryClient.invalidateQueries({ queryKey: docsListQuery.queryKey });
     return r.doc;
   });
@@ -254,7 +302,7 @@ export function importDoc(file: File, fields: { title?: string; path?: string } 
 
 /** Link an outside source: an address, and what to call it. The server reads it in the background. */
 export const addSource = (body: SourceCreate) =>
-  api.post<DocSourceResult>('/api/v2/doc-sources', body, { idempotencyKey: crypto.randomUUID() }).then(async (r) => {
+  operation('POST /api/v2/doc-sources', { body }, { idempotencyKey: crypto.randomUUID() }).then(async (r) => {
     await queryClient.invalidateQueries({ queryKey: sourcesQuery.queryKey });
     return r.source;
   });
@@ -270,7 +318,7 @@ export function editSource(id: string, change: SourceEdit) {
         ...cur,
         sources: change.archived ? cur.sources.filter((x) => x.id !== id) : cur.sources.map((x) => (x.id === id ? { ...x, ...keep } : x)),
       },
-    send: (idempotencyKey) => api.patch(`/api/v2/doc-sources/${enc(id)}`, change, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/doc-sources/{source_id}', { path: { source_id: id }, body: change }, { idempotencyKey }),
   });
 }
 
@@ -294,7 +342,7 @@ export interface FileVersion {
 export const filesQuery = (kind: string, tag = '') =>
   infiniteQueryOptions({
     queryKey: ['files', 'list', kind, tag],
-    queryFn: ({ pageParam }) => api.get<FileLibrary>(`/api/v2/files${q({ limit: 100, kind, tag, cursor: pageParam })}`),
+    queryFn: ({ pageParam }) => operation('GET /api/v2/files', { query: { limit: 100, kind: kind || undefined, tag: tag || undefined, cursor: pageParam || undefined } }),
     initialPageParam: '',
     getNextPageParam: (last) => (last.has_more && last.next_cursor ? last.next_cursor : undefined),
   });
@@ -302,20 +350,20 @@ export const filesQuery = (kind: string, tag = '') =>
 export const fileSearchQuery = (text: string, kind = '', tag = '') =>
   queryOptions({
     queryKey: ['files', 'search', text, kind, tag],
-    queryFn: ({ signal }) => api.get<{ results: Array<{ id: string; title: string; updated_at?: string }> }>(`/api/v2/files/search${q({ q: text, limit: 50, kind, tag })}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/files/search', { query: { q: text, limit: 50, kind: kind || undefined, tag: tag || undefined } }, { signal }),
     enabled: text.trim().length > 1,
   });
 
 export const fileQuery = (id: string) =>
   queryOptions({
     queryKey: ['files', 'info', id],
-    queryFn: () => api.get<{ file: BotFile }>(`/api/v2/files/${enc(id)}/info`).then((r) => r.file),
+    queryFn: () => operation('GET /api/v2/files/{fid}/info', { path: { fid: id } }).then((r) => r.file),
   });
 
 export const fileVersionsQuery = (id: string) =>
   queryOptions({
     queryKey: ['files', 'versions', id],
-    queryFn: () => api.get<{ versions: FileVersion[] }>(`/api/v2/files/${enc(id)}/versions`).then((r) => r.versions),
+    queryFn: () => operation('GET /api/v2/files/{fid}/versions', { path: { fid: id } }).then((r): FileVersion[] => r.versions),
   });
 
 /** A text file's words, for the preview. */
@@ -336,7 +384,7 @@ export function tagFile(id: string, key: string, on: boolean) {
     optimistic: (cur: BotFile | undefined) =>
       cur && { ...cur, tags: on ? [...(cur.tags ?? []), { id: key, key, label: key }] : (cur.tags ?? []).filter((t) => t.key !== key) },
     settle: (cur: BotFile | undefined, answer) => cur && { ...cur, tags: answer.tags },
-    send: (idempotencyKey) => api.post(`/api/v2/files/${enc(id)}/tags`, on ? { add: [key] } : { remove: [key] }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/files/{fid}/tags', { path: { fid: id }, body: on ? { add: [key] } : { remove: [key] } }, { idempotencyKey }),
   }).then(async (r) => {
     await Promise.all([queryClient.invalidateQueries({ queryKey: ['files', 'list'] }), queryClient.invalidateQueries({ queryKey: ['files', 'search'] })]);
     return r;
@@ -347,10 +395,11 @@ export function tagFile(id: string, key: string, on: boolean) {
 export function uploadFile(task: string, file: File) {
   const fd = new FormData();
   fd.append('file', file, file.name);
-  return write<unknown>({
+  return write({
     key: ['files', 'list'],
     optimistic: (cur: unknown) => cur,
-    send: (idempotencyKey) => api.post(`/api/v2/tasks/${enc(task)}/files`, fd, { idempotencyKey }),
+    // The route takes a JSON link or a form with the file; this sends the form.
+    send: (idempotencyKey) => operation('POST /api/v2/tasks/{tid}/files', { path: { tid: task }, body: fd }, { idempotencyKey }),
   });
 }
 
@@ -360,7 +409,7 @@ const SIGNATURE_KEY = ['me', 'signature'] as const;
 
 export const signatureQuery = queryOptions({
   queryKey: SIGNATURE_KEY,
-  queryFn: () => api.get<{ signature: { image: string; updated_at: string } | null }>('/api/v2/me/signature').then((r) => r.signature),
+  queryFn: () => operation('GET /api/v2/me/signature').then((r) => r.signature),
 });
 
 /** Save the person's signature (a PNG data URL), in place of any before it. */
@@ -369,8 +418,8 @@ export function saveSignature(image: string) {
     key: SIGNATURE_KEY,
     optimistic: (cur: unknown) => cur,
     wait: true,
-    settle: (_cur: unknown, answer: { signature: { image: string; updated_at: string } }) => answer.signature,
-    send: (idempotencyKey) => api.put<{ signature: { image: string; updated_at: string } }>('/api/v2/me/signature', { image }, { idempotencyKey }),
+    settle: (_cur: unknown, answer: MySignature) => answer.signature,
+    send: (idempotencyKey) => operation('PUT /api/v2/me/signature', { body: { image } }, { idempotencyKey }),
   });
 }
 
@@ -388,10 +437,11 @@ export async function signFile(file: string, version: number, name: string, sign
   fd.append('marks', JSON.stringify(marks.map((m) => ({ kind: m.kind, page: m.page }))));
   fd.append('file', new Blob([signed as BlobPart], { type: 'application/pdf' }), name);
   const answer = await write({
-    key: ['files', 'versions', file],
+    // a refusal (409: the file changed meanwhile) reads the file's own view again too
+    key: [fileVersionsQuery(file).queryKey, fileQuery(file).queryKey],
     optimistic: (cur: unknown) => cur,
     wait: true,
-    send: (idempotencyKey) => api.post<{ file_id: string; version: number; signing: Signing }>(`/api/v2/files/${enc(file)}/signings`, fd, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/files/{fid}/signings', { path: { fid: file }, body: fd }, { idempotencyKey }),
   });
   void queryClient.invalidateQueries({ queryKey: ['files'] });
   if (answer.signing.task_id) void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(answer.signing.task_id) });
@@ -400,109 +450,49 @@ export async function signFile(file: string, version: number, name: string, sign
 
 // ---------------------------------------------------------------- skills
 
-export interface SkillActor {
-  type: 'Bot' | 'Human';
-  id: string;
-  name: string | null;
-}
-export interface SkillVersion {
-  number: number;
-  sha256: string;
-  description?: string;
-  approved_at: string | null;
-  /** Null: Tico approved it (its library's version, backend/skill_library.py). */
-  approved_by_id?: string | null;
-}
+/* The Skills answers as the contract declares them (backend/api_schemas/skills.py, from backend/skills.py and
+   backend/skill_usage.py). A name of a bot or person is null when its row is gone. */
+export type SkillActor = SkillActorAnswer;
+/** One approved version. `approved_by_id` is null when Tico approved it (its library's, backend/skill_library.py). */
+export type SkillVersion = SkillVersionAnswer;
 /** One row per name (backend/skills.py skills_list). A skill only Tico ships has no id (`source: 'tico'`) and is on
    the agents made from its roles: `on_count` counts them, `installs_count` stays 0. A directory skill Tico also ships
-   is on its installs and those agents. `from_tico`: Tico's own (its library's, installable). */
-export interface SkillRow {
-  id: string | null;
-  name: string;
-  description: string;
-  source?: 'directory' | 'tico';
-  from_tico?: boolean;
-  /** The job function its SKILL.md names (`legal`...); any value, or none. */
-  function?: string | null;
-  latest: SkillVersion | null;
-  installs_count: number;
-  on_count?: number;
-  on: SkillActor[];
-}
-export interface Proposal {
-  id: string;
-  name: string;
-  status: string;
-  screen_status?: string;
-  description: string;
-  note: string | null;
-  base_version: number | null;
-  version: number | null;
-  proposed_by: { type: string; id: string };
-  task_id: string | null;
-  decline_reason?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-export interface SkillUse {
-  name: string;
-  uses: number;
-  last_used_at: string | null;
-}
-export interface SkillInstall {
-  id: string;
-  target: SkillActor;
-}
-export interface SkillDetail {
-  skill: { id: string | null; name: string; description: string; latest: SkillVersion | null; from_tico?: boolean };
-  versions: SkillVersion[];
-  installs: SkillInstall[];
-  shipped?: { files?: SkillFile[]; bots: SkillActor[] };
-}
-export interface SkillFile {
-  path: string;
-  content: string;
-}
-export interface ProposalDetail {
-  proposal: Proposal;
-  files: SkillFile[];
-  diff: string;
-  stale: boolean;
-  screening: { verdict: string; risk: string; summary: string } | null;
-}
-export interface SkillRecent {
-  actor: SkillActor;
-  trigger: string;
-  used_at: string;
-  task_id: string | null;
-  thread_id: string | null;
-}
+   is on its installs and those agents. `from_tico`: Tico's own (its library's, installable). `function`: the job
+   function its SKILL.md names (`legal`...); any value, or none. Its `latest` is only the number, hash and date. */
+export type SkillRow = SkillRowAnswer;
+export type Proposal = SkillProposal;
+export type SkillUse = SkillUsageOverview['skills'][number];
+export type SkillInstall = SkillInstallView;
+export type SkillDetail = SkillDetailAnswer;
+export type SkillFile = SkillFileText;
+export type ProposalDetail = SkillProposalDetail;
+export type SkillRecent = SkillUsageDetail['recent'][number];
 
 export const skillsQuery = queryOptions({
   queryKey: ['skills', 'list'],
-  queryFn: () => api.get<{ skills: SkillRow[] }>('/api/v2/skills').then((r) => r.skills),
+  queryFn: () => operation('GET /api/v2/skills').then((r) => r.skills),
 });
 
 export const proposalsQuery = queryOptions({
   queryKey: ['skills', 'proposals'],
-  queryFn: () => api.get<{ proposals: Proposal[] }>('/api/v2/skills/proposals?status=pending').then((r) => r.proposals),
+  queryFn: () => operation('GET /api/v2/skills/proposals', { query: { status: 'pending' } }).then((r) => r.proposals),
 });
 
 export const skillUsageQuery = queryOptions({
   queryKey: ['skills', 'usage'],
-  queryFn: () => api.get<{ skills: SkillUse[] }>('/api/v2/skills/usage?days=7').then((r) => r.skills),
+  queryFn: () => operation('GET /api/v2/skills/usage', { query: { days: 7 } }).then((r) => r.skills),
 });
 
 export const skillQuery = (name: string) =>
   queryOptions({
     queryKey: ['skills', 'detail', name],
-    queryFn: () => api.get<SkillDetail>(`/api/v2/skills/${enc(name)}`),
+    queryFn: () => operation('GET /api/v2/skills/{name}', { path: { name } }),
   });
 
 export const skillTextQuery = (name: string, n: number) =>
   queryOptions({
     queryKey: ['skills', 'version', name, n],
-    queryFn: () => api.get<{ version: SkillVersion & { files: SkillFile[] } }>(`/api/v2/skills/${enc(name)}/versions/${n}`).then((r) => r.version),
+    queryFn: () => operation('GET /api/v2/skills/{name}/versions/{number}', { path: { name, number: n } }).then((r) => r.version),
     enabled: n > 0,
     staleTime: Infinity,
   });
@@ -523,7 +513,7 @@ export const accessRoleQuery = queryOptions({
 export const proposalQuery = (id: string) =>
   queryOptions({
     queryKey: ['skills', 'proposal', id],
-    queryFn: () => api.get<ProposalDetail>(`/api/v2/skills/proposals/${enc(id)}`),
+    queryFn: () => operation('GET /api/v2/skills/proposals/{pid}', { path: { pid: id } }),
   });
 
 const dropProposal = (id: string) => (cur: Proposal[] | undefined) => cur?.filter((p) => p.id !== id);
@@ -533,36 +523,31 @@ export function approveProposal(id: string, acknowledged = false) {
     key: proposalsQuery.queryKey,
     wait: true,
     optimistic: dropProposal(id),
-    send: (idempotencyKey) => api.post(`/api/v2/skills/proposals/${enc(id)}/approve`, acknowledged ? { acknowledged: true } : {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/skills/proposals/{pid}/approve', { path: { pid: id }, body: acknowledged ? { acknowledged: true } : {} }, { idempotencyKey }),
   });
 }
 
 /** Who a skill may go to: the reader, agents, people, and teams (each team as its current members). */
-export interface InstallTargets {
-  me?: { type?: string; id: string } | null;
-  bots: Array<{ id: string; name: string }>;
-  people: Array<{ id: string; name: string }>;
-  teams: Array<{ id: string; name: string; targets: Array<{ target_type: 'Bot' | 'Human'; target_id: string }> }>;
-}
+export type InstallTargets = SkillInstallTargets;
 
 /** Who may get this skill: the agents whose role already ships it are left out (they have it as a file). */
 export const installTargetsQuery = (skill: string) =>
   queryOptions({
     queryKey: ['skills', 'install-targets', skill],
-    queryFn: () => api.get<InstallTargets>(`/api/v2/skills/install-targets?skill=${enc(skill)}`),
+    queryFn: () => operation('GET /api/v2/skills/install-targets', { query: { skill } }),
   });
 
 export type InstallFor = Array<{ target_type: 'Bot' | 'Human'; target_id: string }>;
 
 /** Install for one teammate, or for several at once (a team). `version` pins one; none follows the latest. */
 export function installSkill(name: string, targets: InstallFor, version?: number) {
-  const policy = version ? { version_policy: 'pinned', pinned_version: version } : { version_policy: 'latest' };
+  const policy = version ? { version_policy: 'pinned' as const, pinned_version: version } : { version_policy: 'latest' as const };
   const one = targets.length === 1 && targets[0];
-  return api
-    .post<unknown>(`/api/v2/skills/${enc(name)}/installs${one ? '' : '/bulk'}`, one ? { ...one, ...policy } : { targets, ...policy }, {
-      idempotencyKey: crypto.randomUUID(),
-    })
-    .then(() => queryClient.invalidateQueries({ queryKey: ['skills'] }));
+  const opts = { idempotencyKey: crypto.randomUUID() };
+  const sent = one
+    ? operation('POST /api/v2/skills/{name}/installs', { path: { name }, body: { ...one, ...policy } }, opts)
+    : operation('POST /api/v2/skills/{name}/installs/bulk', { path: { name }, body: { targets, ...policy } }, opts);
+  return sent.then(() => queryClient.invalidateQueries({ queryKey: ['skills'] }));
 }
 
 /** Connect Claude Code: the computer waiting on the code its skills helper shows (backend/skill_devices.py). Not a
@@ -590,7 +575,7 @@ export function proposeSkill(input: { name: string; text: string; note?: string;
     key: proposalsQuery.queryKey,
     // nothing to show before the server names it
     optimistic: (cur: Proposal[] | undefined) => cur,
-    send: (idempotencyKey) => api.post<{ proposal: Proposal }>('/api/v2/skills/proposals', body, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/skills/proposals', { body }, { idempotencyKey }),
     // the server withdraws the proposer's earlier pending one for the name
     settle: (cur: Proposal[] | undefined, answer) => cur && [answer.proposal, ...cur.filter((p) => p.name !== answer.proposal.name)],
   }).then((r) => r.proposal);
@@ -608,23 +593,15 @@ export function declineProposal(id: string, reason: string) {
     key: proposalsQuery.queryKey,
     wait: true,
     optimistic: dropProposal(id),
-    send: (idempotencyKey) => api.post(`/api/v2/skills/proposals/${enc(id)}/decline`, { reason }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/skills/proposals/{pid}/decline', { path: { pid: id }, body: { reason } }, { idempotencyKey }),
   });
 }
 
 // ---------------------------------------------------------------- tools
 
 export type ToolRow = ToolIndexRow;
-export interface Inbox {
-  inbox_id: string;
-  kind: string;
-  name: string;
-  address: string;
-  state: string;
-  audience?: string;
-  group_id?: string | null;
-  used_for?: string | null;
-}
+/** One Tico address or number as the inboxes list reads it. */
+export type Inbox = InboundInboxRow;
 export interface MailItem {
   id: string;
   kind: string;
@@ -638,11 +615,11 @@ export interface MailItem {
 export const toolsQuery = queryOptions({
   queryKey: ['tools', 'index'],
   queryFn: async (): Promise<ToolIndex> => {
-    const first = await api.get<ToolIndex>('/api/v2/tool-index?limit=200');
+    const first = await operation('GET /api/v2/tool-index', { query: { limit: 200 } });
     let rows = first.rows;
     let next = first.next;
     for (let page = 0; next && page < INDEX_PAGES; page++) {
-      const more = await api.get<ToolIndex>(`/api/v2/tool-index?limit=200&cursor=${enc(String(next))}`);
+      const more = await operation('GET /api/v2/tool-index', { query: { limit: 200, cursor: String(next) } });
       rows = [...rows, ...more.rows];
       next = more.next;
     }
@@ -658,12 +635,12 @@ export async function rereadTools(): Promise<ToolIndex> {
 }
 
 /** After GitHub's sign-in return: the App as the server reads it now, whose `authorized` says the sign-in held. */
-export const readGithubApp = () => api.get<GitHubApp>('/api/v2/github/app');
+export const readGithubApp = () => operation('GET /api/v2/github/app');
 
 export const apiToolQuery = (id: string) =>
   queryOptions({
     queryKey: ['tools', 'api', id],
-    queryFn: () => api.get<ApiTool>(`/api/v2/api-tools/${enc(id)}`),
+    queryFn: () => operation('GET /api/v2/api-tools/{tool_id}', { path: { tool_id: id } }),
   });
 
 /** A connection on a vendor's page (GET /api/v2/tool-vendors/{vendor}), a summary: an API tool's comes with who can
@@ -677,7 +654,7 @@ export type VendorRow = ToolIndexRow & {
 export const vendorQuery = (vendor: string) =>
   queryOptions({
     queryKey: ['tools', 'index', 'vendor', vendor],
-    queryFn: () => api.get<{ vendor: string; name: string; rows: VendorRow[] }>(`/api/v2/tool-vendors/${enc(vendor)}`),
+    queryFn: () => operation('GET /api/v2/tool-vendors/{vendor}', { path: { vendor } }),
   });
 
 /** A service Find or connect offers (backend/tool_services.py `catalog`): how a pasted key goes on a call, the site a
@@ -707,14 +684,13 @@ export type ToolGuide = ToolGuideDetail;
 /** What a write changes (PUT /api/v2/tool-guides/<slug>, ToolGuideWrite): only what is sent. */
 export type ToolGuideChange = Partial<Pick<ToolGuideSaved, 'name' | 'origin' | 'category' | 'summary' | 'instructions' | 'guidance' | 'source' | 'needs' | 'commands'>>;
 
-type GuidePage = Partial<ToolGuideList>;
 export const toolGuidesQuery = queryOptions({
   queryKey: ['tools', 'guides'],
   queryFn: async (): Promise<ToolGuideRow[]> => {
-    let page = await api.get<GuidePage>('/api/v2/tool-guides');
+    let page = await operation('GET /api/v2/tool-guides');
     let rows = page.tool_guides ?? [];
     for (let n = 0; page.next && n < INDEX_PAGES; n++) {
-      page = await api.get<GuidePage>(`/api/v2/tool-guides?cursor=${enc(page.next)}`);
+      page = await operation('GET /api/v2/tool-guides', { query: { cursor: page.next } });
       rows = [...rows, ...(page.tool_guides ?? [])];
     }
     return rows;
@@ -723,7 +699,7 @@ export const toolGuidesQuery = queryOptions({
 export const toolGuideQuery = (slug: string) =>
   queryOptions({
     queryKey: ['tools', 'guide', slug],
-    queryFn: () => api.get<ToolGuideDetail>(`/api/v2/tool-guides/${enc(slug)}`),
+    queryFn: () => operation('GET /api/v2/tool-guides/{slug}', { path: { slug } }),
   });
 
 /** What a guide's write or archive changes elsewhere: the list, every tool page (one read by an alias, `gh`, holds the
@@ -743,7 +719,7 @@ export const saveToolGuide = (slug: string, change: ToolGuideChange) =>
     key: ['tools', 'guide', slug],
     wait: true,
     optimistic: (cur: ToolGuideDetail | undefined) => cur && { ...cur, ...change },
-    send: (idempotencyKey) => api.put<ToolGuideSaved>(`/api/v2/tool-guides/${enc(slug)}`, change, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/tool-guides/{slug}', { path: { slug }, body: change }, { idempotencyKey }),
   }).then(async (saved) => {
     await guideChanged();
     return saved;
@@ -756,7 +732,7 @@ export async function archiveToolGuide(slug: string) {
     key: toolGuidesQuery.queryKey,
     wait: true,
     optimistic: (cur: ToolGuideRow[] | undefined) => cur?.filter((r) => r.slug !== slug),
-    send: (idempotencyKey) => api.delete<ToolGuideArchived>(`/api/v2/tool-guides/${enc(slug)}`, { idempotencyKey }),
+    send: (idempotencyKey) => operation('DELETE /api/v2/tool-guides/{slug}', { path: { slug } }, { idempotencyKey }),
   });
   queryClient.removeQueries({ queryKey: toolGuideQuery(slug).queryKey });
   await guideChanged();
@@ -766,7 +742,7 @@ export async function archiveToolGuide(slug: string) {
     writes over one: the PUT would change it in place. */
 export async function guideTaken(slug: string): Promise<boolean> {
   try {
-    await api.get<ToolGuideDetail>(`/api/v2/tool-guides/${enc(slug)}`);
+    await operation('GET /api/v2/tool-guides/{slug}', { path: { slug } });
     return true;
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) return false;
@@ -810,30 +786,30 @@ export const requestAccess = (body: { resource: string; level: 'read' | 'read_wr
 export const websiteToolQuery = (id: string) =>
   queryOptions({
     queryKey: ['tools', 'website', id],
-    queryFn: () => api.get<WebsiteTool>(`/api/v2/website-tools/${enc(id)}`),
+    queryFn: () => operation('GET /api/v2/website-tools/{tool_id}', { path: { tool_id: id } }),
   });
 
 export const mailboxQuery = (id: string) =>
   queryOptions({
     queryKey: ['tools', 'mailbox', id],
-    queryFn: () => api.get<MailboxDetail>(`/api/v2/mailboxes/${enc(id)}`),
+    queryFn: () => operation('GET /api/v2/mailboxes/{mid}', { path: { mid: id } }),
   });
 
 export const inboxesQuery = queryOptions({
   queryKey: ['tools', 'inboxes'],
-  queryFn: () => api.get<InboundInboxes>('/api/v2/inbound/inboxes').then((r) => r.inboxes as unknown as Inbox[]),
+  queryFn: () => operation('GET /api/v2/inbound/inboxes').then((r) => r.inboxes),
 });
 
 export const inboxMessagesQuery = (inbox: string) =>
   queryOptions({
     queryKey: ['tools', 'messages', inbox],
-    queryFn: () => api.get<InboundMessages>(`/api/v2/inbound/messages${q({ inbox_ids: inbox, limit: 20 })}`).then((r) => r.messages),
+    queryFn: () => operation('GET /api/v2/inbound/messages', { query: { inbox_ids: inbox, limit: 20 } }).then((r) => r.messages),
   });
 
 /** Letters out: the `letters` topic feeds this key while the page follows it. */
 export const lettersQuery = queryOptions({
   queryKey: ['letters'],
-  queryFn: () => api.get<LetterOutPage>('/api/v2/letters?limit=20').then((r) => r.items),
+  queryFn: () => operation('GET /api/v2/letters', { query: { limit: 20 } }).then((r) => r.items),
   staleTime: QUIET_STALE_MS,
 });
 
@@ -928,13 +904,13 @@ export interface LoginAdd {
   holder?: string;
   all_bots?: boolean;
 }
-export const addWebsite = (site: string) => made(api.post<WebsiteToolCreated>('/api/v2/website-tools', { sites: [site] } satisfies WebsiteToolCreate));
+export const addWebsite = (site: string) => made(operation('POST /api/v2/website-tools', { body: { sites: [site] } satisfies WebsiteToolCreate }));
 export const addAccount = (tool: string, login: LoginAdd) =>
-  made(api.post<{ id: string }>(`/api/v2/website-tools/${enc(tool)}/accounts`, login satisfies WebsiteAccountCreate), [['tools', 'website', tool]]);
+  made(operation('POST /api/v2/website-tools/{tool_id}/accounts', { path: { tool_id: tool }, body: login satisfies WebsiteAccountCreate }), [['tools', 'website', tool]]);
 /** Only what changed is sent; `totp: null` takes the authenticator off. */
 export const replaceLogin = (tool: string, account: string, change: WebsiteAccountUpdate) =>
   made(
-    api.patch<unknown>(`/api/v2/website-tools/${enc(tool)}/accounts/${enc(account)}`, change).then(() => ({ id: account })),
+    operation('PATCH /api/v2/website-tools/{tool_id}/accounts/{account_id}', { path: { tool_id: tool, account_id: account }, body: change }).then(() => ({ id: account })),
     [['tools', 'website', tool]],
   );
 
@@ -977,7 +953,7 @@ export function editApiTool(tool: string, change: ApiToolChange) {
     write<unknown>({
       key: ['tools', 'api', tool],
       optimistic: (cur: ApiTool | undefined) => cur && { ...cur, tool: { ...cur.tool, ...change } },
-      send: (idempotencyKey) => api.patch(`/api/v2/api-tools/${enc(tool)}`, change, { idempotencyKey }),
+      send: (idempotencyKey) => operation('PATCH /api/v2/api-tools/{tool_id}', { path: { tool_id: tool }, body: change }, { idempotencyKey }),
     }),
   );
 }
@@ -993,7 +969,7 @@ export function setOnlyReads(tool: string, name: string, on: boolean) {
       const rest = cur.mcp.only_reads.filter((m) => m.name !== name);
       return { ...cur, mcp: { ...cur.mcp, only_reads: on ? [...rest, { name, by: '', at: '', listed: true, active: true }] : rest } };
     },
-    send: (idempotencyKey) => api.patch(`/api/v2/api-tools/${enc(tool)}`, on ? { only_reads_on: [name] } : { only_reads_off: [name] }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PATCH /api/v2/api-tools/{tool_id}', { path: { tool_id: tool }, body: on ? { only_reads_on: [name] } : { only_reads_off: [name] } }, { idempotencyKey }),
   });
 }
 
@@ -1063,46 +1039,46 @@ export function editWebsite(tool: string, change: WebsiteChange) {
     write<unknown>({
       key: ['tools', 'website', tool],
       optimistic: (cur: WebsiteTool | undefined) => cur && { ...cur, tool: { ...cur.tool, ...change } },
-      send: (idempotencyKey) => api.patch(`/api/v2/website-tools/${enc(tool)}`, change, { idempotencyKey }),
+      send: (idempotencyKey) => operation('PATCH /api/v2/website-tools/{tool_id}', { path: { tool_id: tool }, body: change }, { idempotencyKey }),
     }),
   );
 }
 
 /** The sign-in code the account's authenticator shows now. Not cached: it changes every half minute. */
 export const signInCode = (tool: string, account: string) =>
-  api.get<{ code: string; expires_in?: number }>(`/api/v2/website-tools/${enc(tool)}/accounts/${enc(account)}/code`);
+  operation('GET /api/v2/website-tools/{tool_id}/accounts/{account_id}/code', { path: { tool_id: tool, account_id: account } });
 
 /** One message that came in, a page of its text at a time (it is untrusted: shown as text, never as a page). */
 export const readMessage = (message: string, offset = 0) =>
-  api.get<{ text: string; next_offset?: number | null }>(`/api/v2/inbound/messages/${enc(message)}${q({ offset: offset || undefined })}`);
+  operation('GET /api/v2/inbound/messages/{ident}', { path: { ident: message }, query: { offset: offset || undefined } });
 
 const inboxesChanged = () => toolChanged(inboxesQuery.queryKey);
 
 export const addTicoAddress = (name: string) =>
-  api.post<{ inbox_id?: string; inbox?: { inbox_id: string } }>('/api/v2/inbound/inboxes', { kind: 'email', name }).then(async (r) => {
+  operation('POST /api/v2/inbound/inboxes', { body: { kind: 'email', name } }).then(async (r) => {
     await inboxesChanged();
-    return r.inbox_id ?? r.inbox?.inbox_id ?? null;
+    return r.inbox_id;
   });
 
 /** Asks for a monthly US mobile number. No purchase: a quote comes back for a person to accept. */
-export const requestNumber = (name: string) => api.post<unknown>('/api/v2/inbound/phone-requests', { name }).then(inboxesChanged);
+export const requestNumber = (name: string) => operation('POST /api/v2/inbound/phone-requests', { body: { name } }).then(inboxesChanged);
 
 export function editInbox(inbox: string, change: { name: string; used_for?: string | null }) {
   return andList(
     write<unknown>({
       key: inboxesQuery.queryKey,
       optimistic: (cur: Inbox[] | undefined) => cur?.map((b) => (b.inbox_id === inbox ? { ...b, ...change } : b)),
-      send: (idempotencyKey) => api.patch(`/api/v2/inbound/inboxes/${enc(inbox)}`, change, { idempotencyKey }),
+      send: (idempotencyKey) => operation('PATCH /api/v2/inbound/inboxes/{ident}', { path: { ident: inbox }, body: change }, { idempotencyKey }),
     }),
   );
 }
 
 /** Retires an address, or stops renewing a number. `confirm`: the address typed back when something depends on it. */
 export const releaseInbox = (inbox: string, confirm: string) =>
-  api.post<unknown>(`/api/v2/inbound/inboxes/${enc(inbox)}/release`, { confirm }).then(inboxesChanged);
+  operation('POST /api/v2/inbound/inboxes/{ident}/release', { path: { ident: inbox }, body: { confirm } }).then(inboxesChanged);
 
 export const connectMailbox = (address: string, shared: boolean) =>
-  made(api.post<{ mailbox: { id: string } }>('/api/v2/mailboxes', { address, shared }).then((r) => ({ id: r.mailbox.id })));
+  made(operation('POST /api/v2/mailboxes', { body: { address, shared } }).then((r) => ({ id: r.mailbox.id })));
 
 /** A mailing address, shared or private, in one state. Paid monthly: the person's own order. */
 export const orderAddress = (body: { kind: 'shared' | 'private'; state: string; company_name: string }) =>
@@ -1113,13 +1089,13 @@ export const orderAddress = (body: { kind: 'shared' | 'private'; state: string; 
 export const webhookQuery = (id: string) =>
   queryOptions({
     queryKey: ['tools', 'webhook', id],
-    queryFn: () => api.get<WebhookShown>(`/api/v2/webhooks/${enc(id)}`),
+    queryFn: () => operation('GET /api/v2/webhooks/{hook_id}', { path: { hook_id: id } }),
   });
 
 export const webhookSendsQuery = (id: string) =>
   queryOptions({
     queryKey: ['tools', 'webhook', id, 'sends'],
-    queryFn: () => api.get<WebhookSends>(`/api/v2/webhooks/${enc(id)}/sends${q({ limit: 20 })}`).then((r) => r.items),
+    queryFn: () => operation('GET /api/v2/webhooks/{hook_id}/sends', { path: { hook_id: id }, query: { limit: 20 } }).then((r) => r.items),
   });
 
 /** Pause or send again. */
@@ -1128,14 +1104,17 @@ export function setWebhookOn(id: string, on: boolean) {
     write<unknown>({
       key: ['tools', 'webhook', id],
       optimistic: (cur: WebhookShown | undefined) => cur && { ...cur, webhook: { ...cur.webhook, paused_reason: on ? '' : 'Paused' } },
-      send: (idempotencyKey) => api.post(`/api/v2/webhooks/${enc(id)}/${on ? 'resume' : 'pause'}`, {}, { idempotencyKey }),
+      send: (idempotencyKey) =>
+        on
+          ? operation('POST /api/v2/webhooks/{hook_id}/resume', { path: { hook_id: id }, body: {} }, { idempotencyKey })
+          : operation('POST /api/v2/webhooks/{hook_id}/pause', { path: { hook_id: id }, body: {} }, { idempotencyKey }),
     }),
   );
 }
 
 /** A made-up event to the endpoint, to see that it answers. */
 export const sendTestEvent = (id: string) =>
-  api.post<unknown>(`/api/v2/webhooks/${enc(id)}/send`, { type: 'custom.test', subject: 'Test' }).then(() =>
+  operation('POST /api/v2/webhooks/{hook_id}/send', { path: { hook_id: id }, body: { type: 'custom.test', subject: 'Test' } }).then(() =>
     queryClient.invalidateQueries({ queryKey: ['tools', 'webhook', id] }),
   );
 
@@ -1143,7 +1122,7 @@ export function cancelLetter(id: string) {
   return write<unknown>({
     key: lettersQuery.queryKey,
     optimistic: (cur: LetterOutPage['items'] | undefined) => cur?.map((l) => (l.id === id ? { ...l, status: 'canceled', can_cancel: false } : l)),
-    send: (idempotencyKey) => api.post(`/api/v2/letters/${enc(id)}/cancel`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/letters/{letter_id}/cancel', { path: { letter_id: id } }, { idempotencyKey }),
   });
 }
 
@@ -1268,7 +1247,7 @@ export function keysOf(s: Service, keys: StoredKey[]): StoredKey[] {
 /** The teams Tools narrows by, and an address's readers pick from. */
 export const teamsQuery = queryOptions({
   queryKey: ['tools', 'groups'],
-  queryFn: () => api.get<Group[] | { groups?: Group[] }>('/api/v2/groups').then((r) => (Array.isArray(r) ? r : (r.groups ?? []))),
+  queryFn: () => operation('GET /api/v2/groups'),
 });
 
 /* A mailbox: each write answers the mailbox as it is now, which takes the place of what was shown. */
@@ -1277,7 +1256,6 @@ type Access = MailboxDetail['accesses'][number];
 const onMailbox = (mailbox: string, f: (d: MailboxDetail) => MailboxDetail, send: (idempotencyKey: string) => Promise<MailboxDetail>) =>
   andList(write<MailboxDetail>({ key: mailboxQuery(mailbox).queryKey, optimistic: (cur?: MailboxDetail) => cur && f(cur), send, settle: (_cur, d) => d }));
 const onAccesses = (f: (a: Access[]) => Access[]) => (d: MailboxDetail) => ({ ...d, accesses: f(d.accesses) });
-const mb = (mailbox: string) => `/api/v2/mailboxes/${enc(mailbox)}` as const;
 
 export const addMailboxAccess = (mailbox: string, grantee_type: 'person' | 'bot', grantee_id: string, level: 'read' | 'read_write') =>
   onMailbox(
@@ -1286,17 +1264,21 @@ export const addMailboxAccess = (mailbox: string, grantee_type: 'person' | 'bot'
       const name = d.candidates.find((c) => c.id === grantee_id)?.name ?? grantee_id;
       return { ...onAccesses((a) => [...a, { id: `tmp:${grantee_id}`, grantee_type, grantee_id, level, name, implicit: false } as Access])(d), candidates: d.candidates.filter((c) => c.id !== grantee_id) };
     },
-    (idempotencyKey) => api.post<MailboxDetail>(`${mb(mailbox)}/accesses`, { grantee_type, grantee_id, level }, { idempotencyKey }),
+    (idempotencyKey) => operation('POST /api/v2/mailboxes/{mid}/accesses', { path: { mid: mailbox }, body: { grantee_type, grantee_id, level } }, { idempotencyKey }),
   );
 export const setMailboxLevel = (mailbox: string, access: string, level: 'read' | 'read_write') =>
   onMailbox(mailbox, onAccesses((a) => a.map((x) => (x.id === access ? { ...x, level } : x))), (idempotencyKey) =>
-    api.patch<MailboxDetail>(`${mb(mailbox)}/accesses/${enc(access)}`, { level }, { idempotencyKey }),
+    operation('PATCH /api/v2/mailboxes/{mid}/accesses/{access_id}', { path: { mid: mailbox, access_id: access }, body: { level } }, { idempotencyKey }),
   );
 export const removeMailboxAccess = (mailbox: string, access: string) =>
-  onMailbox(mailbox, onAccesses((a) => a.filter((x) => x.id !== access)), (idempotencyKey) => api.delete<MailboxDetail>(`${mb(mailbox)}/accesses/${enc(access)}`, { idempotencyKey }));
+  onMailbox(mailbox, onAccesses((a) => a.filter((x) => x.id !== access)), (idempotencyKey) =>
+    operation('DELETE /api/v2/mailboxes/{mid}/accesses/{access_id}', { path: { mid: mailbox, access_id: access } }, { idempotencyKey }),
+  );
 export const shareMailbox = (mailbox: string) =>
-  onMailbox(mailbox, (d) => ({ ...d, mailbox: { ...d.mailbox, kind: 'shared' } }), (idempotencyKey) => api.post<MailboxDetail>(`${mb(mailbox)}/share`, {}, { idempotencyKey }));
-export const stopMailbox = (mailbox: string) => andList(api.delete<unknown>(mb(mailbox)));
+  onMailbox(mailbox, (d) => ({ ...d, mailbox: { ...d.mailbox, kind: 'shared' } }), (idempotencyKey) =>
+    operation('POST /api/v2/mailboxes/{mid}/share', { path: { mid: mailbox } }, { idempotencyKey }),
+  );
+export const stopMailbox = (mailbox: string) => andList(operation('DELETE /api/v2/mailboxes/{mid}', { path: { mid: mailbox } }));
 
 /** Google asked first when the company's key reads it (an admin's check); then the mailbox is read again. */
 export async function checkMailbox(mailbox: string): Promise<{ ok: boolean; text: string }> {
@@ -1325,7 +1307,7 @@ export const mailboxMailQuery = (address: string) =>
 export const mailboxSendsQuery = (address: string) =>
   infiniteQueryOptions({
     queryKey: ['tools', 'mailbox-sends', address],
-    queryFn: ({ pageParam }) => api.get<EmailSendList>(`/api/v2/email/sends?mailbox=${enc(address)}${pageParam ? `&cursor=${enc(pageParam)}` : ''}`),
+    queryFn: ({ pageParam }) => operation('GET /api/v2/email/sends', { query: { mailbox: address, cursor: pageParam || undefined } }),
     initialPageParam: '',
     getNextPageParam: (last) => last.next_cursor || undefined,
   });
@@ -1336,13 +1318,13 @@ export const setInboxReaders = (inbox: string, audience: 'company' | 'team', gro
     key: inboxesQuery.queryKey,
     optimistic: (cur: Inbox[] | undefined) => cur?.map((b) => (b.inbox_id === inbox ? { ...b, audience, group_id: group } : b)),
     send: (idempotencyKey) =>
-      api.put(`/api/v2/inbound/inboxes/${enc(inbox)}/audience`, audience === 'team' ? { audience, group_id: group } : { audience }, { idempotencyKey }),
+      operation('PUT /api/v2/inbound/inboxes/{ident}/audience', { path: { ident: inbox }, body: audience === 'team' ? { audience, group_id: group } : { audience } }, { idempotencyKey }),
   });
 
 /** The inbound connection read again: whether it is set up, its last sync and any error. */
 export async function checkInboxes(): Promise<{ ok: boolean; text: string }> {
-  const r = await api.get<InboundInboxes>('/api/v2/inbound/inboxes');
-  queryClient.setQueryData(inboxesQuery.queryKey, r.inboxes as unknown as Inbox[]);
+  const r = await operation('GET /api/v2/inbound/inboxes');
+  queryClient.setQueryData(inboxesQuery.queryKey, r.inboxes);
   if (!r.configured) return { ok: false, text: 'Not set up' };
   return r.error ? { ok: false, text: r.error } : { ok: true, text: 'Connected' };
 }
@@ -1352,11 +1334,12 @@ export async function checkInboxes(): Promise<{ ok: boolean; text: string }> {
 type Account = WebsiteTool['accounts'][number];
 const onAccounts = (tool: string, f: (a: Account[]) => Account[], send: (idempotencyKey: string) => Promise<unknown>) =>
   write<unknown>({ key: websiteToolQuery(tool).queryKey, optimistic: (cur?: WebsiteTool) => cur && { ...cur, accounts: f(cur.accounts) }, send });
-const site = (tool: string) => `/api/v2/website-tools/${enc(tool)}` as const;
 
 export const removeAccount = (tool: string, account: string) =>
-  onAccounts(tool, (list) => list.filter((a) => a.id !== account), (idempotencyKey) => api.delete(`${site(tool)}/accounts/${enc(account)}`, { idempotencyKey }));
-export const deleteWebsite = (tool: string) => andList(api.delete<unknown>(site(tool)));
+  onAccounts(tool, (list) => list.filter((a) => a.id !== account), (idempotencyKey) =>
+    operation('DELETE /api/v2/website-tools/{tool_id}/accounts/{account_id}', { path: { tool_id: tool, account_id: account } }, { idempotencyKey }),
+  );
+export const deleteWebsite = (tool: string) => andList(operation('DELETE /api/v2/website-tools/{tool_id}', { path: { tool_id: tool } }));
 /** One shared account given to a person, an agent, a team, or every agent (`bots`), or taken away. A grant shows once the
     server names it; a removal at once. */
 export const setAccountAccess = (tool: string, account: string, subject: string, on: boolean) =>
@@ -1366,7 +1349,12 @@ export const setAccountAccess = (tool: string, account: string, subject: string,
       list.map((a) =>
         a.id !== account ? a : subject === 'bots' ? { ...a, all_bots: on } : on ? a : { ...a, access: a.access.filter((p) => p.subject !== subject) },
       ),
-    (idempotencyKey) => api.put<WebsiteAccountAccessSet>(`${site(tool)}/accounts/${enc(account)}/access/${enc(subject)}`, { on }, { idempotencyKey }),
+    (idempotencyKey) =>
+      operation(
+        'PUT /api/v2/website-tools/{tool_id}/accounts/{account_id}/access/{subject}',
+        { path: { tool_id: tool, account_id: account, subject }, body: { on } },
+        { idempotencyKey },
+      ),
   ).finally(whoChanged);
 
 /* An outgoing webhook. */
@@ -1374,13 +1362,13 @@ export const setAccountAccess = (tool: string, account: string, subject: string,
 /** The events a webhook may send: the catalog less the ones only rules see. */
 export const eventTypesQuery = queryOptions({
   queryKey: ['tools', 'event-types'],
-  queryFn: () => api.get<EventTypeList>('/api/v2/event-types').then((r) => r.items.filter((t) => t.outbound !== false)),
+  queryFn: () => operation('GET /api/v2/event-types').then((r) => r.items.filter((t) => t.outbound !== false)),
   staleTime: 60 * 60_000,
 });
 /** A new webhook. Its signing secret is in the answer once and goes back to the caller only (the dialog's state). An
     agent's call files an approval instead. */
 export async function addWebhook(body: WebhookCreate): Promise<{ id?: string; secret?: string; approval?: boolean }> {
-  const r = await andList(api.post<WebhookCreated & { webhook?: { id: string; secret?: string } }>('/api/v2/webhooks', body, { idempotencyKey: crypto.randomUUID() }));
+  const r = await andList(operation('POST /api/v2/webhooks', { body }, { idempotencyKey: crypto.randomUUID() }));
   return r.webhook ? { id: r.webhook.id, secret: r.webhook.secret } : { approval: !!r.approval };
 }
 /** Its name, address or events; the revision it was read at, so a change made meanwhile is refused, not overwritten. */
@@ -1391,18 +1379,18 @@ export const editWebhook = (id: string, change: WebhookUpdate) =>
       optimistic: (cur: WebhookShown | undefined) =>
         cur && { ...cur, webhook: { ...cur.webhook, ...Object.fromEntries(Object.entries({ name: change.name, url: change.url, events: change.events }).filter(([, v]) => v != null)) } },
       send: (idempotencyKey) =>
-        api.post(`/api/v2/webhooks/${enc(id)}/update`, { ...change, expected_revision: queryClient.getQueryData(webhookQuery(id).queryKey)?.webhook.revision }, { idempotencyKey }),
+        operation('POST /api/v2/webhooks/{hook_id}/update', { path: { hook_id: id }, body: { ...change, expected_revision: queryClient.getQueryData(webhookQuery(id).queryKey)?.webhook.revision } }, { idempotencyKey }),
     }),
   );
 
 /** For good: nothing more is sent, and what waits is canceled. */
 export async function deleteWebhook(id: string) {
-  await andList(api.post<unknown>(`/api/v2/webhooks/${enc(id)}/delete`, {}));
+  await andList(operation('POST /api/v2/webhooks/{hook_id}/delete', { path: { hook_id: id }, body: {} }));
   queryClient.removeQueries({ queryKey: webhookQuery(id).queryKey });
 }
 /** A new signing secret, handed back once (the old one signs beside it for a day). A replay answers without one: refused. */
 export async function rotateWebhookSecret(id: string): Promise<string> {
-  const r = await api.post<{ webhook?: { secret?: string } }>(`/api/v2/webhooks/${enc(id)}/rotate`, {});
+  const r = await operation('POST /api/v2/webhooks/{hook_id}/rotate', { path: { hook_id: id }, body: {} });
   void queryClient.invalidateQueries({ queryKey: webhookQuery(id).queryKey, exact: true });
   const secret = r.webhook?.secret;
   if (!secret) throw new Error('The new secret was lost on the way');
@@ -1412,7 +1400,7 @@ export const retryWebhookSend = (id: string, send: string) =>
   write<unknown>({
     key: webhookSendsQuery(id).queryKey,
     optimistic: (cur: WebhookSends['items'] | undefined) => cur?.map((x) => (x.id === send ? { ...x, state: 'ready' } : x)),
-    send: (idempotencyKey) => api.post(`/api/v2/webhooks/${enc(id)}/sends/${enc(send)}/retry`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/webhooks/{hook_id}/sends/{send_id}/retry', { path: { hook_id: id, send_id: send }, body: {} }, { idempotencyKey }),
   });
 
 /* Letters in, and who may read one address's letters. */
@@ -1442,17 +1430,20 @@ export const retryLetterIn = (item: string) =>
 export const addressGrantsQuery = (scope: string) =>
   queryOptions({
     queryKey: ['tools', 'postal', 'grants', 'one', scope],
-    queryFn: () => api.get<PostalMailGrants>(`/api/v2/postal/addresses/${enc(scope)}/grants?limit=50`).then((r) => r.grants),
+    queryFn: () => operation('GET /api/v2/postal/addresses/{address_id}/grants', { path: { address_id: scope }, query: { limit: 50 } }).then((r) => r.grants),
   });
 export function setAddressGrant(scope: string, type: 'person' | 'bot', who: string, on: boolean) {
-  const path = `/api/v2/postal/addresses/${enc(scope)}/grants/${type}/${enc(who)}` as const;
+  const path = { address_id: scope, grantee_type: type, grantee_id: who };
   return write<unknown>({
     key: addressGrantsQuery(scope).queryKey,
     optimistic: (cur: PostalMailGrants['grants'] | undefined) =>
       on
         ? [...(cur ?? []), { id: `tmp:${who}`, address_id: scope, grantee_type: type, grantee_id: who, level: 'read' }]
         : cur?.filter((g) => !(g.grantee_type === type && g.grantee_id === who)),
-    send: (idempotencyKey) => (on ? api.put(path, { level: 'read' }, { idempotencyKey }) : api.delete(path, { idempotencyKey })),
+    send: (idempotencyKey) =>
+      on
+        ? operation('PUT /api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}', { path, body: { level: 'read' } }, { idempotencyKey })
+        : operation('DELETE /api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}', { path }, { idempotencyKey }),
   });
 }
 /** The addresses read again now, as the Gateway has them. */
@@ -1462,7 +1453,7 @@ export const checkAddresses = () => queryClient.fetchQuery({ ...postalAddressesQ
 export const olderLettersQuery = (before: string) =>
   infiniteQueryOptions({
     queryKey: ['letters', 'older', before],
-    queryFn: ({ pageParam }) => api.get<LetterOutPage>(`/api/v2/letters${q({ limit: 20, before: pageParam })}`),
+    queryFn: ({ pageParam }) => operation('GET /api/v2/letters', { query: { limit: 20, before: pageParam } }),
     initialPageParam: before,
     getNextPageParam: (p) => p.next_before ?? undefined,
     staleTime: QUIET_STALE_MS,
@@ -1477,40 +1468,30 @@ export interface MessageFilter {
   has_code?: boolean;
   spam?: boolean;
 }
-/** One message as the list gives it: never its whole text, never its code. */
-export interface InMessage {
-  message_id: string;
-  inbox_id: string;
-  from?: string;
-  subject?: string;
-  preview?: string;
-  received_at: number;
-  has_code?: boolean;
-  spam?: boolean;
-  retention_removed?: boolean;
-}
+/** One message as the list gives it: never its whole text, never its code. Its flags are SQLite's 1 or 0. */
+export type InMessage = InboundMessage;
 export const allMessagesQuery = (f: MessageFilter) =>
   infiniteQueryOptions({
     queryKey: ['tools', 'messages', 'all', f],
     queryFn: ({ pageParam }) =>
-      api.get<{ messages: InMessage[]; next: number | null }>(
-        `/api/v2/inbound/messages${q({
+      operation('GET /api/v2/inbound/messages', {
+        query: {
           limit: 50,
           inbox_ids: f.inboxes?.length ? f.inboxes.join(',') : undefined,
           kind: f.kind,
-          q: f.q?.trim(),
-          has_code: f.has_code ? 'true' : undefined,
-          spam: f.spam ? 'true' : undefined,
+          q: f.q?.trim() || undefined,
+          has_code: f.has_code || undefined,
+          spam: f.spam || undefined,
           before: pageParam || undefined,
-        })}`,
-      ),
+        },
+      }),
     initialPageParam: 0,
     getNextPageParam: (p) => p.next ?? undefined,
     // a new filter keeps the last list on screen until its own read lands
     placeholderData: keepPreviousData,
   });
 /** The code a message carries, read for the person who asked. Not a query: a code is a secret, never cached. */
-export const readCode = (message: string) => api.get<{ code?: string | null }>(`/api/v2/inbound/messages/${enc(message)}/code`).then((r) => r.code ?? '');
+export const readCode = (message: string) => operation('GET /api/v2/inbound/messages/{ident}/code', { path: { ident: message } }).then((r) => r.code ?? '');
 
 /** From the cache only (the server still decides): what an action's tighten-only check compares with. */
 export const was = {
@@ -1630,7 +1611,7 @@ export const contactThreadsQuery = (words: string) =>
   queryOptions({
     queryKey: ['contacts', 'threads', words],
     queryFn: async () => {
-      const r = await api.get<{ hits: ContactThread[] }>(`/api/v2/threads/search${q({ q: words, limit: 20 })}`);
+      const r = await operation('GET /api/v2/threads/search', { query: { q: words || undefined, limit: 20 } });
       const seen = new Set<string>();
       return r.hits.filter((h) => !seen.has(h.thread_id) && seen.add(h.thread_id));
     },
@@ -1700,6 +1681,14 @@ export interface GoogleState {
   pending: GoogleKey | null;
   me: { mailbox: string; covered_by_workspace: boolean } | null;
   permissions: MailMay;
+  /** The OAuth app Connect Google signs in with: the server's environment (`env`, fixed) or one an admin saved here. */
+  oauth?: GoogleOAuthApp;
+}
+export interface GoogleOAuthApp {
+  configured: boolean;
+  source: 'env' | 'settings' | null;
+  redirect_uri: string;
+  client_id: string | null;
 }
 /** GET /api/v2/mail/google: the person's own Google sign-in. */
 export interface MyGoogle {
@@ -1739,47 +1728,42 @@ export const uploadGoogleKey = (domain: string, key: Record<string, unknown>) =>
 
 export const disconnectGoogle = () => api.delete<unknown>('/api/v2/google/workspace').then(googleChanged);
 
+/** The OAuth app for Connect Google, its secret sealed on the server. A new app asks people signed in with another to
+    sign in again: `googleChanged` reads their own state (`['tools', 'google', 'me']`) again too. */
+export const setGoogleOAuthApp = (client_id: string, client_secret: string) =>
+  api.put<{ oauth: GoogleOAuthApp }>('/api/v2/google/oauth-client', { client_id, client_secret }).then(async (r) => {
+    await googleChanged();
+    return r;
+  });
+export const removeGoogleOAuthApp = () => api.delete<{ oauth: GoogleOAuthApp }>('/api/v2/google/oauth-client').then(googleChanged);
+
 /** The person's own Google sign-in: Google's page to go to. */
 export const connectMyGoogle = () => api.post<{ auth_url: string }>('/api/v2/mail/google/connect', {});
 export const disconnectMyGoogle = () => api.post<unknown>('/api/v2/mail/google/disconnect', {}).then(() => toolChanged(myGoogleQuery.queryKey));
 
-/** A sending policy, effective or as stored: what agents may send and when they ask first (backend/email_sending.py). */
-export interface SendPolicy {
-  mode?: string | null;
-  what?: string;
-  to?: string;
-  daily_cap?: number;
-  mailbox_daily_cap?: number;
-  company_daily_cap?: number;
-  undo_seconds?: number;
-  max_outside_recipients?: number;
-  blocked_recipients?: string[];
-  ask_new_address?: boolean;
-  ask_legal_money?: boolean;
-  ask_attachments?: boolean;
-  ask_many_recipients?: boolean;
-  ask_outside_cc?: boolean;
-}
+/** A sending policy as a layer saved it (only what it sets) or as it applies, every setting filled in: what agents may
+    send and when they ask first (backend/modules/channels/mail/email_sending.py). */
+export type SendPolicy = EmailPolicySaved;
 export interface SendPolicies {
-  effective: SendPolicy;
-  company: SendPolicy;
+  effective: EmailPolicyEffective;
+  company: EmailPolicySaved;
 }
 
 export const sendingQuery = queryOptions({
   queryKey: ['tools', 'sending'],
-  queryFn: () => api.get<EmailSendingPolicy>('/api/v2/email/sending-policy').then((r) => ({ effective: r.effective as SendPolicy, company: r.company as SendPolicy })),
+  queryFn: () => operation('GET /api/v2/email/sending-policy').then((r): SendPolicies => ({ effective: r.effective, company: r.company })),
 });
 export const agentSendingQuery = (bot: string) =>
   queryOptions({
     queryKey: ['tools', 'sending', 'agent', bot],
-    queryFn: () => api.get<EmailSendingPolicy>(`/api/v2/bots/${enc(bot)}/email-sending-policy`).then((r) => ({ mode: (r.bot.mode as string | null | undefined) ?? null })),
+    queryFn: () => operation('GET /api/v2/bots/{bot}/email-sending-policy', { path: { bot } }).then((r) => ({ mode: r.bot.mode ?? null })),
   });
 
 export const setSending = (change: PolicyUpdate) =>
   write<unknown>({
     key: sendingQuery.queryKey,
     optimistic: (cur: SendPolicies | undefined) => cur && { effective: { ...cur.effective, ...change } as SendPolicy, company: { ...cur.company, ...change } as SendPolicy },
-    send: (idempotencyKey) => api.put('/api/v2/email/sending-policy', change, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/email/sending-policy', { body: change }, { idempotencyKey }),
   });
 
 /** One agent's own mode, or `null`: the company's. */
@@ -1787,33 +1771,27 @@ export const setAgentSending = (bot: string, mode: string | null) =>
   write<unknown>({
     key: agentSendingQuery(bot).queryKey,
     optimistic: () => ({ mode }),
-    send: (idempotencyKey) => api.put(`/api/v2/bots/${enc(bot)}/email-sending-policy`, mode ? { mode } : { inherit: true }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/bots/{bot}/email-sending-policy', { path: { bot }, body: mode ? { mode } : { inherit: true } }, { idempotencyKey }),
   });
 
 /** Joining the company's shared Inbox with a connection code from the customer portal. `preview` names the company. */
 export type SharedInbox = InboundCompanyConnection & { company: { name?: string } };
 export const sharedInbox = (action: 'preview' | 'connect', code: string) =>
-  api.post<SharedInbox>('/api/v2/inbound/company-connection', { action, code }).then(async (r) => {
+  operation('POST /api/v2/inbound/company-connection', { body: { action, code } }).then(async (r) => {
     if (action === 'connect') await toolChanged(inboxesQuery.queryKey);
     return r;
   });
 
 /** A phone number asked for: priced by Tico, then accepted by a person. */
-export interface NumberRequest {
-  request_id: string;
-  name: string;
-  state: string;
-  price_micros?: number | null;
-  quoted_until?: number | string | null;
-}
+export type NumberRequest = InboundPhoneRequest;
 export const numberRequestsQuery = queryOptions({
   queryKey: ['tools', 'phone-requests'],
-  queryFn: () => api.get<InboundPhoneRequests>('/api/v2/inbound/phone-requests').then((r) => r.phone_requests as unknown as NumberRequest[]),
+  queryFn: () => operation('GET /api/v2/inbound/phone-requests').then((r) => r.phone_requests),
 });
 const requestsChanged = () => Promise.all([toolChanged(numberRequestsQuery.queryKey), queryClient.invalidateQueries({ queryKey: inboxesQuery.queryKey })]);
 export const acceptQuote = (request: string, price_micros: number) =>
-  api.post<unknown>(`/api/v2/inbound/phone-requests/${enc(request)}/accept`, { price_micros }, { idempotencyKey: crypto.randomUUID() }).then(requestsChanged);
-export const cancelNumberRequest = (request: string) => api.post<unknown>(`/api/v2/inbound/phone-requests/${enc(request)}/cancel`, {}).then(requestsChanged);
+  operation('POST /api/v2/inbound/phone-requests/{ident}/accept', { path: { ident: request }, body: { price_micros } }, { idempotencyKey: crypto.randomUUID() }).then(requestsChanged);
+export const cancelNumberRequest = (request: string) => operation('POST /api/v2/inbound/phone-requests/{ident}/cancel', { path: { ident: request } }).then(requestsChanged);
 
 /** A mailing address or an open order for one (GET /api/v2/postal/addresses). 409 `gateway` while the Gateway is off. */
 export interface PostalAddress {
@@ -1856,33 +1834,37 @@ export const setIntake = (inbox_id: string | null, senders: string[]) =>
 /** Read on every address: who may read every letter and scan, private ones included. */
 export const letterGrantsQuery = queryOptions({
   queryKey: ['tools', 'postal', 'grants'],
-  queryFn: () => api.get<PostalMailGrants>('/api/v2/postal/addresses/all/grants?limit=50').then((r) => r.grants),
+  queryFn: () => operation('GET /api/v2/postal/addresses/{address_id}/grants', { path: { address_id: 'all' }, query: { limit: 50 } }).then((r) => r.grants),
 });
 export const setLetterGrant = (type: 'person' | 'bot', who: string, on: boolean) => {
-  const path = `/api/v2/postal/addresses/all/grants/${type}/${enc(who)}` as const;
-  return (on ? api.put<unknown>(path, { level: 'read' }) : api.delete<unknown>(path)).then(() => toolChanged(letterGrantsQuery.queryKey));
+  const path = { address_id: 'all', grantee_type: type, grantee_id: who };
+  return (
+    on
+      ? operation('PUT /api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}', { path, body: { level: 'read' } })
+      : operation('DELETE /api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}', { path })
+  ).then(() => toolChanged(letterGrantsQuery.queryKey));
 };
 
 export const legalMailQuery = queryOptions({
   queryKey: ['tools', 'postal', 'settings'],
-  queryFn: () => api.get<PostalMailSettings>('/api/v2/postal/settings').then((r) => r.settings.legal_bot_id),
+  queryFn: () => operation('GET /api/v2/postal/settings').then((r) => r.settings.legal_bot_id),
 });
 export const setLegalMail = (legal_bot_id: string | null) =>
   write<unknown>({
     key: legalMailQuery.queryKey,
     optimistic: () => legal_bot_id,
-    send: (idempotencyKey) => api.put('/api/v2/postal/settings', { legal_bot_id }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/postal/settings', { body: { legal_bot_id } }, { idempotencyKey }),
   });
 
 export const lettersSettingsQuery = queryOptions({
   queryKey: ['tools', 'letters', 'settings'],
-  queryFn: () => api.get<LettersSettings>('/api/v2/letters/settings'),
+  queryFn: () => operation('GET /api/v2/letters/settings'),
 });
 export const setLettersOut = (change: SetLettersSettingsBody) =>
-  api.put<LettersSettings>('/api/v2/letters/settings', change).then((r) => queryClient.setQueryData(lettersSettingsQuery.queryKey, r));
+  operation('PUT /api/v2/letters/settings', { body: change }).then((r) => queryClient.setQueryData(lettersSettingsQuery.queryKey, r));
 /** Asks the Gateway whether letters can go out now; the answer is the settings, checked. */
 export const checkLetters = () =>
-  api.get<LettersSettings>('/api/v2/letters/settings?check=true').then((r) => {
+  operation('GET /api/v2/letters/settings', { query: { check: true } }).then((r) => {
     queryClient.setQueryData(lettersSettingsQuery.queryKey, r);
     return r;
   });
@@ -1897,7 +1879,7 @@ export type DocHit = DocsSearchResults['results'][number];
 export const docsSearchQuery = (words: string) =>
   queryOptions({
     queryKey: ['docs', 'search', words],
-    queryFn: ({ signal }) => api.get<DocsSearchResults>(`/api/v2/docs/search${q({ q: words, limit: 30 })}`, { signal }).then((r) => r.results),
+    queryFn: ({ signal }) => operation('GET /api/v2/docs/search', { query: { q: words, limit: 30 } }, { signal }).then((r) => r.results),
     enabled: /\w/.test(words),
   });
 
@@ -1943,22 +1925,13 @@ export type CardLink = Card['links'][number] & { link_key?: string; from_entity_
 
 /** An install as one skill's usage reads it (backend/skill_usage.py coverage): its uses in 30 days, and whether the
     reader may take it off (`removable`: the rights of installing it). */
-export interface SkillCoverage {
-  id: string;
-  target: SkillActor;
-  uses_30d: number;
-  coverage: string;
-  pinned_version: number | null;
-  removable: boolean;
-}
+export type SkillCoverage = SkillUsageDetail['installs'][number];
 /** One skill's last 30 days: its recent runs and its installs' coverage, in one read. */
 export const skillDetailUsageQuery = (name: string) =>
   queryOptions({
     queryKey: ['skills', 'skill-usage', name],
     queryFn: () =>
-      api
-        .get<{ recent?: SkillRecent[]; installs?: SkillCoverage[] }>(`/api/v2/skills/${enc(name)}/usage?days=30`)
-        .then((r) => ({ recent: r.recent ?? [], installs: r.installs ?? [] })),
+      operation('GET /api/v2/skills/{name}/usage', { path: { name }, query: { days: 30 } }).then((r) => ({ recent: r.recent, installs: r.installs })),
   });
 
 /** Take a skill off a teammate: the same rights as installing it (DELETE /api/v2/skills/installs/<id>). */
@@ -1967,7 +1940,7 @@ export function removeInstall(name: string, install: string) {
     key: [skillQuery(name).queryKey, skillDetailUsageQuery(name).queryKey],
     wait: true,
     optimistic: (cur: { installs?: Array<{ id: string }> } | undefined) => cur && { ...cur, installs: cur.installs?.filter((i) => i.id !== install) },
-    send: (idempotencyKey) => api.delete(`/api/v2/skills/installs/${enc(install)}`, { idempotencyKey }),
+    send: (idempotencyKey) => operation('DELETE /api/v2/skills/installs/{iid}', { path: { iid: install } }, { idempotencyKey }),
   });
 }
 
@@ -1977,14 +1950,14 @@ export function withdrawProposal(id: string) {
     key: proposalsQuery.queryKey,
     wait: true,
     optimistic: dropProposal(id),
-    send: (idempotencyKey) => api.post(`/api/v2/skills/proposals/${enc(id)}/withdraw`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/skills/proposals/{pid}/withdraw', { path: { pid: id }, body: {} }, { idempotencyKey }),
   });
 }
 export function rescreenProposal(id: string) {
   return write<unknown>({
     key: proposalQuery(id).queryKey,
     optimistic: (cur: ProposalDetail | undefined) => cur && { ...cur, proposal: { ...cur.proposal, screen_status: 'pending' } },
-    send: (idempotencyKey) => api.post(`/api/v2/skills/proposals/${enc(id)}/rescreen`, {}, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/skills/proposals/{pid}/rescreen', { path: { pid: id }, body: {} }, { idempotencyKey }),
   });
 }
 
@@ -1992,7 +1965,7 @@ export function rescreenProposal(id: string) {
 export const externalDocAtQuery = (id: string, revision: string) =>
   queryOptions({
     queryKey: ['docs', 'external', id, revision],
-    queryFn: () => api.get<ExternalDocResult>(`/api/v2/docs/external/${enc(id)}${q({ revision })}`).then((r) => r.doc),
+    queryFn: () => operation('GET /api/v2/docs/external/{document_id}', { path: { document_id: id }, query: { revision: revision || undefined } }).then((r) => r.doc),
     // a commit's text never changes
     staleTime: Infinity,
   });
@@ -2001,20 +1974,27 @@ export const externalDocAtQuery = (id: string, revision: string) =>
 
 import { answered, ApiError, toError } from '@/api/client';
 
+/** How long bytes read for a preview stay held once no viewer shows them. */
+const HELD_GC_MS = 5 * 60_000;
+
 /** Bytes the server sends only as a download (an email's frozen attachment), read once and held as `mime` so the
-    viewer can show them: an address for a picture, a video, a sound or a PDF, else the words. A frozen file never
-    changes, so what is held is kept for the visit. */
+    viewer can show them: the bytes for a picture, a video, a sound or a PDF (each viewer makes its own address for
+    them, and lets it go, useBlobUrl), else the words. A frozen file never changes, so what is held is never read
+    again while shown, and let go a few minutes after the last viewer closes. */
 export const heldFileQuery = (url: string, mime: string, asText: boolean) =>
   queryOptions({
     queryKey: ['files', 'held', url, mime, asText],
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal }): Promise<{ blob: Blob | null; text: string }> => {
       // failed as `api`'s own reads fail: no answer, a stopped company, the server's Problem
       const res = await answered(fetch(url, { credentials: 'same-origin', signal }), signal);
       if (!res.ok) throw await toError(res);
-      const blob = new Blob([await answered(res.arrayBuffer(), signal)], { type: mime });
-      return asText ? { src: '', text: await blob.text() } : { src: URL.createObjectURL(blob), text: '' };
+      const read = await answered(res.blob(), signal);
+      // shown as `mime` whatever the download says it is; the same bytes, not a copy
+      const blob = read.type === mime ? read : new Blob([read], { type: mime });
+      return asText ? { blob: null, text: await blob.text() } : { blob, text: '' };
     },
     staleTime: Infinity,
+    gcTime: HELD_GC_MS,
   });
 
 /** Pages share the Files text index and version reads. */
@@ -2025,27 +2005,22 @@ export type PagesSearch = PageFilters & { file?: string; v?: number; vs?: number
 
 const REFRESH_PAGES_MS = 5 * 60_000;
 
-function params(filters: PageFilters) {
-  const query = new URLSearchParams();
-  if (filters.writer) query.set('writer', filters.writer);
-  if (filters.linked) query.set('linked', filters.linked);
-  if (filters.kind) query.set('page_kind', filters.kind);
-  if (filters.stale) query.set('stale', 'true');
-  if (filters.tag) query.set('tag', filters.tag);
-  return query;
-}
+/** The filters both page reads take, each left out when unset (in this order on the wire). */
+const params = (filters: PageFilters) => ({
+  writer: filters.writer || undefined,
+  linked: filters.linked || undefined,
+  page_kind: filters.kind || undefined,
+  stale: filters.stale || undefined,
+  tag: filters.tag || undefined,
+});
 
 export const pagesListQuery = (filters: PageFilters) =>
   infiniteQueryOptions({
     queryKey: ['pages', 'list', filters],
     initialPageParam: '',
     refetchInterval: REFRESH_PAGES_MS,
-    queryFn: ({ signal, pageParam }) => {
-      const query = params(filters);
-      if (filters.archived) query.set('archived', 'true');
-      if (pageParam) query.set('cursor', pageParam);
-      return api.get<PageList>(`/api/v2/pages?${query}`, { signal });
-    },
+    queryFn: ({ signal, pageParam }) =>
+      operation('GET /api/v2/pages', { query: { ...params(filters), archived: filters.archived || undefined, cursor: pageParam || undefined } }, { signal }),
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
 
@@ -2055,11 +2030,8 @@ export const pagesSearchQuery = (filters: PageFilters) =>
     refetchInterval: REFRESH_PAGES_MS,
     enabled: !filters.archived && !!filters.q && filters.q.trim().length > 1,
     queryFn: async ({ signal }) => {
-      const query = params(filters);
-      query.set('q', filters.q ?? '');
-      query.set('kind', 'page');
-      query.set('limit', '50');
-      const { results } = await api.get<FileSearch>(`/api/v2/files/search?${query}`, { signal });
+      const query = { ...params(filters), q: filters.q ?? '', kind: 'page', limit: 50 };
+      const { results } = await operation('GET /api/v2/files/search', { query }, { signal });
       return results.map((result) => ({
         file_id: result.id,
         title: result.title,
@@ -2079,7 +2051,7 @@ export const libraryPageQuery = (id: string) =>
     staleTime: REFRESH_PAGES_MS,
     refetchInterval: REFRESH_PAGES_MS,
     refetchOnWindowFocus: true,
-    queryFn: ({ signal }) => api.get<PageShown>(`/api/v2/pages/${enc(id)}`, { signal }),
+    queryFn: ({ signal }) => operation('GET /api/v2/pages/{fid}', { path: { fid: id } }, { signal }),
   });
 
 export function pageHref({ file, v, vs, ...filters }: PagesSearch) {
@@ -2087,7 +2059,7 @@ export function pageHref({ file, v, vs, ...filters }: PagesSearch) {
   for (const [key, value] of Object.entries({ ...filters, file, v, vs })) {
     if (value) query.set(key, String(value));
   }
-  return `/library/pages${query.size ? '?' + query : ''}`;
+  return `/library/pages${query.size ? '?' + query.toString() : ''}`;
 }
 
 export function refreshPages(id: string) {
@@ -2103,18 +2075,18 @@ export function refreshPages(id: string) {
 }
 
 export function duplicatePage(id: string, title: string, idempotencyKey: string) {
-  return api.post<PagePublished>(`/api/v2/pages/${enc(id)}/duplicate`, { title }, { idempotencyKey });
+  return operation('POST /api/v2/pages/{fid}/duplicate', { path: { fid: id }, body: { title } }, { idempotencyKey });
 }
 
 export function changePage(id: string, change: { archived: boolean } | { audience: AccessAudience | null }) {
-  return api.patch<PageShown>(`/api/v2/pages/${enc(id)}`, change, { idempotencyKey: crypto.randomUUID() });
+  return operation('PATCH /api/v2/pages/{fid}', { path: { fid: id }, body: change }, { idempotencyKey: crypto.randomUUID() });
 }
 
 export function deleteLibraryPage(id: string) {
-  return api.delete(`/api/v2/files/${enc(id)}`, { idempotencyKey: crypto.randomUUID() });
+  return operation('DELETE /api/v2/files/{fid}', { path: { fid: id } }, { idempotencyKey: crypto.randomUUID() });
 }
 
 export function changePagePin(id: string, place: string, pinId?: string) {
   const options = { idempotencyKey: crypto.randomUUID() };
-  return pinId ? api.delete(`/api/v2/pins/${enc(pinId)}`, options) : api.post('/api/v2/pins', { place, item: `page:${id}`, size: 'small' }, options);
+  return pinId ? operation('DELETE /api/v2/pins/{pid}', { path: { pid: pinId } }, options) : operation('POST /api/v2/pins', { body: { place, item: `page:${id}`, size: 'small' } }, options);
 }

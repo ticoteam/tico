@@ -4,6 +4,49 @@
 from ..api_contract import ref
 from ._base import SCHEMAS, items, obj, scalar
 
+# The capabilities a harness may declare (backend/harnesses.py HARNESS_CATALOG), by the type of their value.
+_HARNESS_FLAGS = (
+    "api_key_check",
+    "api_key_in_turn",
+    "api_key_login",
+    "browser_sign_in",
+    "compaction",
+    "compaction_events",
+    "goal_runs_across_turns",
+    "isolated_user",
+    "own_compaction",
+    "own_config_home",
+    "paste_code",
+    "persistent_session",
+    "readiness",
+    "repo_commands",
+    "repo_permission_lint",
+    "resume_after_interrupt",
+    "serial_cold_start",
+    "sign_out",
+    "skill_events",
+    "steer",
+    "subscription_connect",
+    "subscription_profiles",
+    "tool_events",
+    "voice_session",
+)
+_HARNESS_WORDS = (
+    "account",
+    "api_keys",
+    "container_login",
+    "mcp_unsupported",
+    "model_list",
+    "profile_home",
+    "resume_command",
+    "sign_in_status",
+    "subscription_marker",
+    "terminal_login",
+    "voice_session_runner",
+    "weekly_usage",
+)
+_HARNESS_LISTS = ("api_key_env", "mcp_transports", "profile_home_overrides", "switch_unavailable_on")
+
 SCHEMAS.update(
     {
         "TaskFlow": obj({"going": "i", "waiting": "i"}, required=["going", "waiting"]),
@@ -20,6 +63,30 @@ SCHEMAS.update(
                 },
             }
         ),
+        # Whether a bot's computer can run a runtime and model now (backend/readiness.py can_run, task_models.readiness).
+        "ModelReadiness": obj(
+            {
+                "can_run": {"type": ["boolean", "null"], "description": "null: not known yet (offline, no report)"},
+                "applicable": {"type": "boolean", "description": "false for a bot an external agent runs"},
+                "computer": {"anyOf": [obj({"id": "s", "label": "n"}), {"type": "null"}]},
+                "runtime": "n",
+                "online": "b",
+                "bot_ready": "b",
+                "bot_problems": items("s"),
+                "reported": {
+                    "type": "boolean",
+                    "description": "The computer reports this runtime and model for the bot",
+                },
+                "problem": {"type": "string", "description": "Why it cannot run, or cannot be told yet"},
+                "fix": {"type": "string", "description": "With can_run false: what a person does"},
+                "link": {"type": "string", "description": "With can_run false: where they do it"},
+                "sign_in": {"type": "boolean", "description": "The model has no working sign-in on this computer"},
+                "until": {"type": "string", "description": "When the provider's hold on its payer ends"},
+                "warning": {"type": "string", "description": "A sign-in that works now but needs attention"},
+                "gateway": {"type": "string", "description": "Its turns run on the Tico Gateway until it is signed in"},
+            },
+            required=["can_run", "applicable", "computer", "runtime"],
+        ),
         "BotTaskModelSaved": obj(
             {
                 "bot": {"type": "string", "description": "The bot's id"},
@@ -27,7 +94,7 @@ SCHEMAS.update(
                 | {"description": "What its tasks run on now; null: the same as the bot"},
                 "revision": {"type": "integer", "description": "The bot's configuration revision after the save"},
                 "readiness": {
-                    "type": ["object", "null"],
+                    "anyOf": [ref("ModelReadiness"), {"type": "null"}],
                     "description": "With a task model: whether the bot's computer can run it now (its tasks run on the "
                     "bot's own model until it can); else null",
                 },
@@ -42,11 +109,12 @@ SCHEMAS.update(
             {
                 "id": {
                     "type": "string",
-                    "description": "The bot's stable id (its slug for a bot made before ids, else a UUIDv7); the slug is a renameable label",
+                    "description": "The bot's stable id (its slug for a bot made before ids, else a UUIDv7); the slug is a renameable label. "
+                    "Absent on a bot the caller may only see: match that one by its slug",
                 },
                 "slug": "s",
                 "display_name": "s",
-                "state": "s",
+                "state": {"enum": ["active", "paused", "planned", "quarantined", "archived"]},
                 "online": "b",
                 "queued": "i",
                 "description": "s",
@@ -57,7 +125,62 @@ SCHEMAS.update(
                 "reports_to": "n",
                 "team": "n",
                 "owner_id": "n",
-                "owners": "a",
+                "owners": {
+                    **items(
+                        obj(
+                            {"id": "s", "name": "s", "email": "s", "photo": "s", "photo_url": "s"},
+                            required=["id", "name", "email"],
+                        )
+                    ),
+                    "description": "The people it works for (its primary users)",
+                },
+                "bot_owners": {
+                    **items(obj({"id": "s", "name": "s"})),
+                    "description": "Its creator and co-owners, who may manage it",
+                },
+                "created_at": "n",
+                "last_turn_at": "n",
+                "revision": {
+                    "type": ["integer", "null"],
+                    "description": "Its settings' revision; null with none saved",
+                },
+                "model": "s",
+                "runtime": "s",
+                "host": "s",
+                "effort": "n",
+                "harness": "s",
+                "repo": "s",
+                "repo_url": "s",
+                "bot_contact": "s",
+                "private_tasks_default": "b",
+                "template": "s",
+                "template_version": "s",
+                "update_subscriptions": items("s"),
+                "shared": "b",
+                "shared_from": {"type": "string", "description": "The bot this one is a shared copy of, else empty"},
+                "session": {
+                    "type": ["object", "null"],
+                    "description": "On a shared copy: the original's session settings",
+                },
+                "fallback": {"type": ["object", "null"], "description": "On a shared copy: the original's fallback"},
+                "temp": "b",
+                "output_style": {"enum": ["Concise", "Explanatory", "Learning", "Proactive", None]},
+                "verbosity": {"enum": ["low", "medium", "high", None]},
+                "task_model_warning": "s",
+                "manages_reports": "b",
+                "wake": {"type": "object", "description": "Its waits (backend/wake_presets.py waits)"},
+                "profile": {
+                    "type": "object",
+                    "description": "Its profile and the values it runs on (backend/profiles.py)",
+                },
+                "thread_mode": "s",
+                "draining": "b",
+                "claim_scoped": {"type": "boolean", "description": "Its claims are limited to one task"},
+                "claim_task": {"type": ["string", "null"], "description": "That task, when the caller may read it"},
+                "assignment": {"type": ["object", "null"], "description": "The computer it is on, or null"},
+                "notes": "i",
+                "agent": {"type": ["object", "null"], "description": "An external agent's presence, or null"},
+                "goal_active": "b",
                 "status": {"type": ["object", "null"]},
                 "turns_at_once": {"type": ["integer", "null"]},
                 "task_model": {"oneOf": [ref("TaskModelSetting"), {"type": "null"}]}
@@ -86,7 +209,7 @@ SCHEMAS.update(
                     "description": "While onboarding: the bot's \"I'm ready\" ({at, summary}), or null",
                 },
             },
-            required=["id", "slug", "display_name", "state", "owners", "access"],
+            required=["slug", "display_name", "state", "owners", "access"],
         ),
         "BotDetail": obj(
             {
@@ -109,6 +232,14 @@ SCHEMAS.update(
                 "owners": "a",
                 "goals": "s",
                 "turns_at_once": {"type": ["integer", "null"]},
+                "revision": {
+                    "type": ["integer", "null"],
+                    "description": "Its settings' revision (null with none saved): a definition write sends it back",
+                },
+                "compact_at": {
+                    "type": ["integer", "null"],
+                    "description": "For a caller who can read it: where its conversation compacts, in tokens",
+                },
                 "task_flow": ref("TaskFlow"),
                 "routines": {
                     "type": "array",
@@ -207,13 +338,17 @@ SCHEMAS.update(
                 "write": ref("Audience"),
                 "revision": "i",
                 "you": ref("Access"),
-                "teams": items({"type": "object"}),
+                "teams": {
+                    **items(obj({"id": "s", "name": "s"})),
+                    "description": "On a read: the teams an Access editor may name (the ones the caller may see)",
+                },
             },
             required=["bot", "see", "read", "write", "revision"],
         ),
         "BotList": {
             **items(ref("Bot")),
-            "description": "Each bot as Bot; with ?fields=, each row holds only the named fields it has, none required",
+            "description": "Each bot as Bot; with ?fields=, each row holds only the named fields it has, none required. A bot "
+            "the caller may only see has its profile fields only (id, slug, names, team, owners, access, stage)",
         },
         "BotInstructions": obj({"bot": "s", "content": "s", "published": "b", "updated_at": "n", "source": "s"}),
         "BotOnboarded": obj(
@@ -474,5 +609,118 @@ SCHEMAS["BotSidebar"] = obj(
         "can_edit": "b",
         "updated_at": "n",
         "updated_by": "n",
+    }
+)
+
+SCHEMAS.update(
+    {
+        # backend/bot_settings_routes.py bot_pause_state: the pause banner, without billing amounts.
+        "BotPauseState": obj(
+            {
+                "state": "s",
+                "revision": {
+                    "type": ["integer", "null"],
+                    "description": "Its settings' revision (null with none saved): a pause or resume sends it back",
+                },
+                "can_control": "b",
+                "owner_id": {"type": "string", "description": "Its operator's name (or id) for the banner"},
+                "paused_by": {
+                    "type": ["object", "null"],
+                    "properties": {"name": {"type": "string"}, "at": {"type": "string"}},
+                    "description": "The person who paused it and when, or null",
+                },
+                "open_tasks": "i",
+                "company_paused": "b",
+            },
+            required=["state", "revision", "can_control", "open_tasks", "company_paused"],
+        ),
+        # backend/people_routes.py models: the model catalog (providers.MODEL_CATALOG with harnesses attached) and the
+        # harnesses (harnesses.HARNESS_CATALOG).
+        "ModelChoice": obj(
+            {
+                "id": "s",
+                "label": "s",
+                "runtime": "s",
+                "provider": "s",
+                "context_tokens": "i",
+                "efforts": items("s"),
+                "default_effort": "s",
+                "deprecated": "b",
+                "recommended": "b",
+                "harnesses": items("s"),
+                "compact_default": {"type": ["integer", "null"]},
+                "maker": "s",
+                "description": "s",
+                "meeting": {"type": "boolean", "description": "Meetings may reply on it"},
+                "tier": {
+                    **obj({"level": "n", "fast": "b", "version": "s", "auto": "b"}),
+                    "description": "A Tico Gateway tier's version: its level (gateway.levels), fast or not",
+                },
+            },
+            required=["id", "label"],
+        ),
+        "ModelHarness": obj(
+            {
+                "id": "s",
+                "label": "s",
+                "name": "s",
+                "runtime": "s",
+                "offered": "b",
+                "external": "b",
+                "capabilities": {
+                    **obj(
+                        {
+                            **{flag: "b" for flag in _HARNESS_FLAGS},
+                            **{word: "s" for word in _HARNESS_WORDS},
+                            **{name: items("s") for name in _HARNESS_LISTS},
+                        },
+                        required=[],
+                    ),
+                    "description": "What the harness can do (backend/harnesses.py): each set only where it applies",
+                },
+            },
+            required=["id", "name"],
+        ),
+        "ModelChoices": obj(
+            {
+                "models": items(ref("ModelChoice")),
+                "harnesses": items(ref("ModelHarness")),
+                "gateway": obj(
+                    {
+                        "as_of": "s",
+                        "levels": items(obj({"id": "s", "name": "s"})),
+                        "tiers": {
+                            "type": "object",
+                            "description": "Each Tico Gateway tier by id",
+                            "additionalProperties": obj(
+                                {
+                                    "name": "s",
+                                    "level": "s",
+                                    "fast": "b",
+                                    "current": "s",
+                                    "versions": items(
+                                        obj(
+                                            {
+                                                "version": "s",
+                                                "id": "s",
+                                                "model": "s",
+                                                "price": obj(
+                                                    {"input": "f", "output": "f", "cached_input": "f"}, required=[]
+                                                ),
+                                                "context": "i",
+                                            },
+                                            required=["version", "id", "model", "price"],
+                                        )
+                                    ),
+                                }
+                            ),
+                        },
+                    }
+                ),
+                "enabled_providers": items("s"),
+                "default": obj({"runtime": "n", "model": "n"}, required=[]),
+            },
+            required=["models", "harnesses", "enabled_providers", "default"],
+        ),
     }
 )

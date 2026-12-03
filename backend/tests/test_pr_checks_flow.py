@@ -81,7 +81,9 @@ def test_finished_checks_after_the_person_answers_wake_again(api):
     with api.app.state.store.transaction() as c:
         task = asked(c, plain_task(c))
         assert woke(c, sent(c, task)) == (False, True)
-        H.task_comment(c, "human:ana", task["id"], "Blue.")  # her reply clears the ❓
+        [mark] = question_marks.on_task(c, task["id"])
+        with question_marks.answering(mark["id"]):  # her answer to the ❓ by name clears it
+            H.task_comment(c, "human:ana", task["id"], "Blue.")
         assert question_marks.on_task(c, task["id"]) == []
         c.execute("DELETE FROM jobs")
         assert woke(c, sent(c, H.task(c, task["id"]), head="b" * 40)) == (True, False)

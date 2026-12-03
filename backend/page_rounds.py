@@ -146,18 +146,19 @@ def rounds(conn: "sqlite3.Connection", task_id: str, requirement_id: str) -> lis
         return []
     events = _rows(
         conn,
-        "SELECT data FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='page_attached' "
+        "SELECT data, created_at FROM history_events WHERE subject_type='task' AND subject_id=? AND kind='page_attached' "
         "ORDER BY created_at, id",
         (task_id,),
     )
-    saying: dict[tuple[str, int], Row] = {}
+    saying: dict[tuple[str, int], list[tuple[str, Row]]] = {}  # each attach's words, oldest first
     for event in events:
         try:
             data: Row = json.loads(event["data"] or "{}")
         except ValueError:
             continue
         if data.get("requirement") == requirement_id and data.get("file_id"):
-            saying[(str(data["file_id"]), int(data.get("version") or 0))] = data
+            key = (str(data["file_id"]), int(data.get("version") or 0))
+            saying.setdefault(key, []).append((str(event["created_at"]), data))
     answers = _rows(
         conn,
         "SELECT a.id, a.requirement_id, a.by_id, a.answer, a.notes, a.page_version, a.created_at, a.visit_id FROM answers a "
@@ -166,17 +167,15 @@ def rounds(conn: "sqlite3.Connection", task_id: str, requirement_id: str) -> lis
         (task_id, requirement_id),
     )
     snapshots = {a["id"]: P.answer_pages(conn, task_id, a) for a in answers}
-    # The same version attached again (a new commit to judge it against) is one round: from its first attach, with
-    # its newest verdict.
+    # The same version attached again right after itself (a new commit to judge it against) is one round: from its
+    # first attach, with its newest verdict. Attached again after any other attach (another version, another page),
+    # it is a new round.
     runs: list[tuple[str, Row]] = []
-    positions: dict[tuple[str, int], int] = {}
     for page in pages:
-        key = (str(page["file_id"]), int(page["version"]))
-        if key in positions:
-            index = positions[key]
-            runs[index] = (runs[index][0], page)
+        fid, version = str(page["file_id"]), int(page["version"])
+        if runs and str(runs[-1][1]["file_id"]) == fid and int(runs[-1][1]["version"]) == version:
+            runs[-1] = (runs[-1][0], page)
         else:
-            positions[key] = len(runs)
             runs.append((str(page["created_at"]), page))
     out: list[Row] = []
     for index, (start, page) in enumerate(runs):
@@ -189,7 +188,9 @@ def rounds(conn: "sqlite3.Connection", task_id: str, requirement_id: str) -> lis
             and str(a["created_at"]) >= start
             and (end is None or str(a["created_at"]) < end)
         ]
-        data = saying.get((str(page["file_id"]), version)) or {}
+        # the words of this run's newest attach: a version attached again later is another run with its own
+        said = [d for at, d in saying.get((str(page["file_id"]), version), []) if end is None or at < end]
+        data = said[-1] if said else {}
         verdict = V.get(conn, page["file_id"], version, page.get("rubric_hash") or "")
         out.append(
             {

@@ -14,6 +14,7 @@ from . import team_rules, usage_limits
 from .auth import Identity
 from .onboarding import AGENT_OPS
 from . import rooms
+from .message_via import is_delegated
 from . import settings_catalog
 from clients import gateway as gateway_client
 from . import gateway_connection
@@ -249,7 +250,7 @@ def lend_lapsed(c, task):
     comment = c.execute(
         "SELECT max(m.created_at) FROM message_refs m WHERE m.ref_task_id=? "
         "AND m.sender_id=? AND json_extract(m.refs,'$.comment') IS NOT NULL "
-        "AND json_extract(m.refs,'$.via') IS NULL AND json_extract(m.refs,'$.assistant') IS NULL",
+        "AND coalesce(json_extract(m.refs,'$.via'),'') IN ('','token') AND json_extract(m.refs,'$.assistant') IS NULL",
         (task["id"], requester),
     ).fetchone()[0]
     if comment:
@@ -388,7 +389,7 @@ DO = _routes(
     ("POST", r"slack/channels"),
     ("POST", r"slack/channels/remove"),
     # Linking a thread to a Slack channel, taking the link away and checking a suspended one again: an owner's or an
-    # admin's call, which the route checks (backend/slack_threads.py).
+    # admin's call, which the route checks (backend/modules/channels/slack/slack_threads.py).
     ("POST", r"slack/links"),
     ("DELETE", rf"slack/links/{_S}"),
     ("POST", rf"slack/links/{_S}/resume"),
@@ -999,7 +1000,7 @@ def fix(path, code, status, acting, names, base=""):
     elif status != 403:
         return None
     elif slug and re.fullmatch(API + rf"bots/{_S}/mail-settings", normalize(path) or ""):
-        # Mail sending is a person's switch (backend/mail_settings.py): no request lends it to Agent Ops, so "go ahead"
+        # Mail sending is a person's switch (backend/modules/channels/mail/mail_settings.py): no request lends it to Agent Ops, so "go ahead"
         # in chat would not help. Say who sets it and where.
         text = mail_settings_hint(bot, slug)
         link = "#/settings"
@@ -1174,7 +1175,7 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             others_comment = False
             if task and task_id and initial:
                 refs = initial.get("refs") or {}
-                relayed = any(refs.get(key) for key in ("via", "assistant", "slack", "routing"))
+                relayed = is_delegated(refs) or any(refs.get(key) for key in ("assistant", "slack", "routing"))
                 if (
                     refs.get("comment")
                     and not relayed
@@ -1330,8 +1331,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         ):
             raise Problem("on_behalf_of", f"Cite a message a person sent {named} asking for this change", 403)
         refs = msg.get("refs") or {}
-        if refs.get("via") or refs.get("assistant"):
-            # The Assistant wrote this for the person: its writes never carry the person's authority on.
+        if is_delegated(refs) or refs.get("assistant"):
+            # A bot wrote this for the person (their own token is their own words): it never carries their authority on.
             raise Problem("on_behalf_of", "That message was written by the Assistant; ask the person to send it", 403)
         conversation = H.conversation(c, msg["conversation_id"]) or {}
         if conversation.get("task_id") or conversation.get("scope") == "task" or refs.get("task"):
@@ -1408,7 +1409,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                 start
                 and H.is_human(start["sender_id"])
                 and start["recipient_id"] == who.actor
-                and not any(refs.get(k) for k in ("via", "assistant", "routing"))
+                and not is_delegated(refs)
+                and not any(refs.get(k) for k in ("assistant", "routing"))
                 and (not refs.get("slack") or slack.get("kind") == "im")
             ):
                 return {
@@ -1437,7 +1439,7 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         own_dm = slack.get("kind") == "im" and not slack.get("recorded_only")
         if msg["recipient_id"] != who.actor or msg["kind"] not in ("say", "answer"):
             why = "That message was not sent to you"
-        elif refs.get("via") or refs.get("assistant"):
+        elif is_delegated(refs) or refs.get("assistant"):
             why = "The Assistant wrote that message"
         elif refs.get("routing") or (refs.get("slack") and not own_dm):
             why = "That message came from a channel others write in"
@@ -1534,7 +1536,8 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                 and said.get("comment")
                 and start
                 and H.is_human(start["sender_id"])
-                and not any(said.get(k) for k in ("via", "assistant", "slack", "routing"))
+                and not is_delegated(said)
+                and not any(said.get(k) for k in ("assistant", "slack", "routing"))
             )
             # The person whose comment started this run asked, ahead of whoever the bot's hand-off named.
             found = (

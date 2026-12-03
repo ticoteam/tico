@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { CallPage } from '@/features/calls/exports';
+import { CallPage } from '@/features/calls/pages';
 import { callQuery } from '@/features/calls/routing';
 
 /** One call's window. Nothing joins until the person presses Join; leaving the page keeps the call on in the bar. */

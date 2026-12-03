@@ -38,6 +38,7 @@ from pydantic import Field
 
 from clients import doc_fetch
 
+from . import api_routing
 from . import credentials as C
 from . import file_library
 from .entities import store as ES
@@ -52,6 +53,7 @@ from .blobs import register
 from .models import Contract
 from .store import Problem, encode
 from .api_contract import api_v2
+from .deps import Injected
 
 SLUG = H.RULES_OWNER
 NAME = "Rules Owner"
@@ -528,10 +530,12 @@ REMOVED_PAGE = "A page you can no longer open was removed"
 
 
 def page_copies(c):
-    """Read copied-page provenance once, without loading document text into the authorization snapshot."""
-    from . import read_cache
+    """Read copied-page provenance once, without loading document text into the authorization snapshot. Shared
+    between requests until a rule read, its file, whether that file is a page, or its task changes (row_clock), as
+    every privacy-checked request asks for it; callers must not change it."""
+    from . import read_cache, row_clock
 
-    def build():
+    def build(conn):
         import sqlite3
 
         try:
@@ -544,7 +548,7 @@ def page_copies(c):
                     "removed": r["copy_removed"],
                     "page": dict(r),
                 }
-                for r in c.execute(
+                for r in conn.execute(
                     "SELECT r.task_id AS read_task,r.requested_by,r.version,t.body=? AS copy_removed,f.* "
                     "FROM rule_reads r JOIN bot_files f ON f.id=r.file_id LEFT JOIN pages p ON p.file_id=f.id "
                     "JOIN tasks t ON t.id=r.task_id WHERE p.file_id IS NOT NULL "
@@ -557,7 +561,7 @@ def page_copies(c):
                 raise
             return {}  # standalone hubdb and pre-the Rules Owner migration databases
 
-    return read_cache.value(c, ("counsel_page_copies",), build, shared=True)
+    return read_cache.value(c, ("counsel_page_copies",), lambda: row_clock.page_copies(c, build), shared=True)
 
 
 def page_copy_readable(c, read, viewer=None, auth=None):
@@ -634,6 +638,9 @@ def scrub_page_task(c, tid):
         "UPDATE tasks SET title=?,body=?,note=?,checkpoint=NULL,acceptance='[]',updated_at=? WHERE id=?",
         (REMOVED_PAGE, REMOVED_PAGE, REMOVED_PAGE, H.now(), tid),
     )
+    from . import issue_sync
+
+    issue_sync.detach_task(c, tid, "counsel_scrub")  # in this transaction: nothing syncs the scrubbed task out
     # Workflow changes keep their old/new identities; free text and arbitrary notes/data cannot keep page copies.
     c.execute(
         "UPDATE history_events SET old=CASE WHEN kind IN ('body','title','note','checkpoint','resume','acceptance') "
@@ -724,7 +731,7 @@ def postal_task(c, who, letter):
 
 def postal_scan(c, auth, who, ident, rest, query):
     """Only bytes that are a readable letter's scan, at the exact requested file version."""
-    from . import postal_mail
+    from . import channel_hooks
 
     file = c.execute("SELECT current_version FROM bot_files WHERE id=?", (ident,)).fetchone()
     if file:
@@ -740,7 +747,7 @@ def postal_scan(c, auth, who, ident, rest, query):
         ident = version[0] if version else ""
     elif rest:
         return False
-    return postal_mail.scan_access(c, auth, who, ident) is True
+    return channel_hooks.mail().scan_access(c, auth, who, ident) is True
 
 
 # Every call the Rules Owner may make, as (methods, path under /api/v2/), and nothing else: an allowlist, so a transport added
@@ -960,38 +967,47 @@ def ask(c, auth, who, question):
     return {"task_id": task["id"], "matches": matches, "disclaimer": NOT_ADVICE}
 
 
-def install(app, store, auth, mutate):
-    @app.post(
-        "/api/v2/rules/read",
-        **api_v2(
-            "Rules",
-            "readRuleDocument",
-            "Add a document for the Rules Owner to read: a file you can read, or a public link (saved as a file version); the Rules Owner suggests the rules in it",
-        ),
-    )
-    def rules_read_document(request: Request, body: RuleRead):
-        """Add a document for the Rules Owner to read: a file you can read, or a public link (fetched now, with no credential,
-        saved as a file version). The Rules Owner suggests the obligations in it as rules, each with its quote, for a person to add
-        or skip. The Idempotency-Key is checked before the fetch: a replay returns the saved answer and fetches nothing."""
-        who = request.state.identity
-        key = request.headers.get("idempotency-key")
-        if not key or len(key) > 200:
-            raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
-        files, blobs = request.app.state.files, request.app.state.blobs
-        with store.read() as c:
-            replayed = store.saved(c, who, request.url.path, key)
-        found = None if replayed else prepare(store, auth, who, blobs, body)
-        return mutate(request, body, lambda c: read(c, auth, who, files, blobs, body, found))
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/rules/ask",
-        **api_v2(
-            "Rules",
-            "askRules",
-            "A can-I question: the active rules that share words with it, cited, and the Rules Owner's answer on a task",
-        ),
-    )
-    def rules_ask(request: Request, body: RuleAsk):
-        """A "can I...?" question: the rules that apply, cited, and the Rules Owner's answer as a task."""
-        who = request.state.identity
-        return mutate(request, body, lambda c: ask(c, auth, who, body.question))
+
+@router.post(
+    "/api/v2/rules/read",
+    **api_v2(
+        "Rules",
+        "readRuleDocument",
+        "Add a document for the Rules Owner to read: a file you can read, or a public link (saved as a file version); the Rules Owner suggests the rules in it",
+        "RuleDocumentRead",
+    ),
+)
+def rules_read_document(request: Request, deps: Injected, body: RuleRead):
+    """Add a document for the Rules Owner to read: a file you can read, or a public link (fetched now, with no credential,
+    saved as a file version). The Rules Owner suggests the obligations in it as rules, each with its quote, for a person to add
+    or skip. The Idempotency-Key is checked before the fetch: a replay returns the saved answer and fetches nothing."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    key = request.headers.get("idempotency-key")
+    if not key or len(key) > 200:
+        raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
+    files, blobs = request.app.state.files, request.app.state.blobs
+    with store.read() as c:
+        replayed = store.saved(c, who, request.url.path, key)
+    found = None if replayed else prepare(store, auth, who, blobs, body)
+    return mutate(request, body, lambda c: read(c, auth, who, files, blobs, body, found))
+
+
+@router.post(
+    "/api/v2/rules/ask",
+    **api_v2(
+        "Rules",
+        "askRules",
+        "A can-I question: the active rules that share words with it, cited, and the Rules Owner's answer on a task",
+    ),
+)
+def rules_ask(request: Request, deps: Injected, body: RuleAsk):
+    """A "can I...?" question: the rules that apply, cited, and the Rules Owner's answer as a task."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    return mutate(request, body, lambda c: ask(c, auth, who, body.question))

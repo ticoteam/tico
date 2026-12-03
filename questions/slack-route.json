@@ -2,7 +2,7 @@
   "id": "slack-route",
   "version": 1,
   "owner": "ana",
-  "summary": "One Slack message to Tico (a DM or an @Tico): does it ask for anything, is it a reply to the bot that last asked in the thread, does it name a bot. The gateway adds one noul per active bot ('should this go to <bot>?') from the roster at run time (backend/slack_gateway.py); the thresholds are the gateway's settings (TICO_SLACK_ROUTE_THRESHOLD, TICO_SLACK_ASK_THRESHOLD, TICO_SLACK_MAX_RECIPIENTS).",
+  "summary": "One Slack message to Tico (a DM or an @Tico): does it ask for anything, is it a reply to the bot that last asked in the thread, does it name a bot. The gateway adds one noul per active bot ('should this go to <bot>?') from the roster at run time (backend/modules/channels/slack/slack_gateway.py); the thresholds are the gateway's settings (TICO_SLACK_ROUTE_THRESHOLD, TICO_SLACK_ASK_THRESHOLD, TICO_SLACK_MAX_RECIPIENTS).",
   "state": ["message", "thread", "previous_routing", "roster"],
   "questions": {
     "reply_to_last": {

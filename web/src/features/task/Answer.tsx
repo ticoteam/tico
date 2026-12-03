@@ -2,10 +2,11 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { run, useAction } from '@/actions';
 import type { TaskRequirement } from '@/api/schema';
-import { clock } from '@/conversation';
+import { clock, useAimBox } from '@/conversation';
 import { meQuery } from '@/data';
 import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
+import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
@@ -21,8 +22,8 @@ import { Facts, LabelValue } from '@/kit/LabelValue';
 import { ReadFault } from '@/pagekinds';
 
 /* The decision (plan/approvals.html): one box wherever a request waits on the person. It names the thing, who asks and
-   what Approve does; Request changes opens one line in it; Approve is the one filled button, bound to exactly what was
-   shown. On a computer it sits at the foot of the task's chat; on a phone it holds the bottom of every tab. */
+   what Approve does; Request changes opens one line in it (in a task's Comments, the box below takes the note: "↩ RO:
+   changes to Release report"); Approve is the one filled button, bound to exactly what was shown. On a computer it sits at the foot of the task's chat; on a phone it holds the bottom of every tab. */
 
 export interface DecisionProps {
   t: TaskData;
@@ -35,12 +36,14 @@ export interface DecisionProps {
   email?: string | null;
   /** The ask the address names (`?ask=`, a card opened it): that requirement is the decision, off an email tab. */
   requirement?: string;
+  /** Under the page or file it decides, whose crumb names it (a computer's preview): one row of buttons, no head. */
+  slim?: boolean;
 }
 
 /** The decision while something waits on the person, or "Changes asked" once they asked for changes. An answer is shown
     first, which takes the request away; the box is held through the send, and after a refusal until the task's truth
     is back, so it can still say why. */
-export function Decision({ t, dock = false, onAsking, email, requirement }: DecisionProps) {
+export function Decision({ t, dock = false, onAsking, email, requirement, slim = false }: DecisionProps) {
   const me = useQuery(meQuery).data?.id;
   const [held, setHeld] = useState<{ r: TaskRequirement; sending: boolean } | null>(null);
   const live = requirement && !email ? askOf(t, requirement) : decisionOf(t, email);
@@ -57,7 +60,7 @@ export function Decision({ t, dock = false, onAsking, email, requirement }: Deci
     return t.stopped_agent && t.status === 'open' ? <StoppedDecision t={t} dock={dock} /> : null;
   }
   const box = r ? (
-    <Answer key={`${t.id}:${r.requirement_id}`} t={t} r={r} onAsking={onAsking} hold={(x, sending = false) => setHeld(x && { r: x, sending })} />
+    <Answer key={`${t.id}:${r.requirement_id}`} t={t} r={r} onAsking={onAsking} slim={slim} hold={(x, sending = false) => setHeld(x && { r: x, sending })} />
   ) : (
     <Asked t={t} r={asked as TaskRequirement} />
   );
@@ -110,13 +113,16 @@ interface AnswerProps {
   onAsking?: (asking: boolean) => void;
   /** Told which requirement is being answered (`sending` while it is sent), and null once the answer is taken. */
   hold?: (r: TaskRequirement | null, sending?: boolean) => void;
+  /** One row under the thing it decides (DecisionProps.slim). */
+  slim?: boolean;
 }
 
 /** Snooze's choices as the toast says them: a day for the first two, a stretch for the others. */
 const SNOOZED: Record<string, string> = { Tomorrow: 'until tomorrow', 'Next week': 'until next week', 'In two weeks': 'for two weeks', 'In a month': 'for a month' };
 
-/** The decision itself: the thing's name, who asks, what Approve does, then Snooze, Close, Request changes and Approve. */
-export function Answer({ t, r, onAsking, hold }: AnswerProps) {
+/** The decision itself: the thing's name, who asks, what Approve does, then Snooze, Close, Request changes and Approve.
+    Slim: the row alone, Snooze and Close as icons at its start, saying only Changed. */
+export function Answer({ t, r, onAsking, hold, slim = false }: AnswerProps) {
   const approve = useAction('task.approve');
   const request = useAction('task.requestChanges');
   const closing = useAction('task.move');
@@ -128,11 +134,17 @@ export function Answer({ t, r, onAsking, hold }: AnswerProps) {
   const asking = open === 'changes';
   const setAsking = (on: boolean) => setOpen(on ? 'changes' : null);
   const [why, setWhy] = useState('');
+  const closeAsk = () => {
+    setWhy('');
+    setOpen('close');
+  };
   const [snoozing, setSnoozing] = useState(false);
   const [note, setNote] = useState('');
   const [askedOn, setAskedOn] = useState<AnswerKey | undefined>(undefined);
   const may = (v: 'ok' | 'no') => r.may.includes(v);
   const busy = approve.pending || request.pending || closing.pending || snoozing;
+  // in a task's Comments: Request changes aims the box below at the note
+  const aimBox = useAimBox();
 
   // What Approve binds to, and what the person first saw: when it moves while the box is open, it says Changed.
   const preview = shown.data;
@@ -184,15 +196,24 @@ export function Answer({ t, r, onAsking, hold }: AnswerProps) {
     moveOn();
   };
 
-  const onSend = async () => {
+  // the note, asked on the version and visit shown when Request changes was pressed (`on`): whether it was taken
+  const askChanges = async (text: string, on: AnswerKey | undefined): Promise<boolean> => {
     start(t.id, r.requirement_id);
     hold?.(r, true);
-    const res = await request.run({ task: t.id, requirement: r.requirement_id, note, ...(askedOn && { key: askedOn }) });
+    const res = await request.run({ task: t.id, requirement: r.requirement_id, note: text, ...(on && { key: on }) });
     hold?.(res.ok ? null : r);
-    if (!res.ok) return refused(res);
+    if (!res.ok) {
+      refused(res);
+      return false;
+    }
+    moveOn();
+    return true;
+  };
+
+  const onSend = async () => {
+    if (!(await askChanges(note, askedOn))) return;
     setAsking(false);
     setNote('');
-    moveOn();
   };
 
   // Close: the task ends here, with the person's note when they gave one. No answer is sent, so its owner is asked to
@@ -236,6 +257,7 @@ export function Answer({ t, r, onAsking, hold }: AnswerProps) {
     <AskCard
       name={name}
       note={!fault && (changed ? 'Changed' : effect)}
+      slim={slim}
       who={askerOf(t, r)}
       pill={<ReviewPill t={t} />}
       asking={!!open}
@@ -265,9 +287,13 @@ export function Answer({ t, r, onAsking, hold }: AnswerProps) {
               <Menu
                 align="start"
                 trigger={
-                  <Button variant="quiet" disabled={busy}>
-                    Snooze
-                  </Button>
+                  slim ? (
+                    <IconButton icon="clock" label="Snooze" quiet className="askcard-icon" disabled={busy} />
+                  ) : (
+                    <Button variant="quiet" disabled={busy}>
+                      Snooze
+                    </Button>
+                  )
                 }
               >
                 {snoozeChoices().map(([label, at]) => (
@@ -275,23 +301,40 @@ export function Answer({ t, r, onAsking, hold }: AnswerProps) {
                 ))}
               </Menu>
             )}
-            {closable && (
-              <Button
-                variant="quiet"
-                disabled={busy}
-                onClick={() => {
-                  setWhy('');
-                  setOpen('close');
-                }}
-              >
-                Close
-              </Button>
+            {closable &&
+              (slim ? (
+                <IconButton icon="close" label="Close" quiet className="askcard-icon" disabled={busy} onClick={closeAsk} />
+              ) : (
+                <Button variant="quiet" disabled={busy} onClick={closeAsk}>
+                  Close
+                </Button>
+              ))}
+            {slim && (
+              <>
+                <span className="grow" />
+                {/* the crumb over it names the thing and its version: only Changed is said here */}
+                {!fault && changed && <span className="askcard-note">Changed</span>}
+                <ReviewPill t={t} />
+              </>
             )}
             {may('no') && (
               <Button
                 disabled={busy}
                 onClick={() => {
-                  setAskedOn(answerKey(r, t.visit_id));
+                  const on = answerKey(r, t.visit_id);
+                  if (aimBox)
+                    return aimBox(
+                      {
+                        key: `changes:${r.requirement_id}`,
+                        who: askerOf(t, r) ?? '',
+                        words: `changes to ${name}`,
+                        label: 'What should change?',
+                        // its note's draft is this approval's as shown now: a newer version or visit starts a new one
+                        changes: { requirement: r.requirement_id, ...(on && { on }), pin: on ? `${on.page_version}/${on.visit_id ?? ''}` : (t.visit_id ?? '') },
+                      },
+                      (text) => askChanges(text, on),
+                    );
+                  setAskedOn(on);
                   setAsking(true);
                 }}
               >
@@ -423,7 +466,7 @@ function ActionShown({ action }: { action: BoundAction }) {
 }
 
 /** Changes asked: the request waits on the agent's new version, and is out of the person's Needs you until then. */
-function Asked({ t, r }: { t: TaskData; r: TaskRequirement }) {
+export function Asked({ t, r }: { t: TaskData; r: TaskRequirement }) {
   const { name } = useNamed(t, r);
   const at = clock(r.answer?.at);
   return <AskCard name={name} note={at ? `Changes asked, ${at}` : 'Changes asked'} who={askerOf(t, r)} asked target={`task-answer:${t.id}`} />;

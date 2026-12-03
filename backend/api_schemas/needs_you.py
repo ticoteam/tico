@@ -18,23 +18,30 @@ NEEDS_ITEM = obj(
         "id": "s",
         "kind": {
             "type": "string",
-            "enum": ["task", "ask", "paused", "question", "access", "key", "key_drop"],
+            "enum": ["task", "ask", "paused", "question", "access", "key", "key_drop", "goal", "tico_ok", "notice"],
             "description": "task: a private task they must let someone see (`task.turn.share`); ask: a requirement "
             "with their name (its fields in "
             "`ask`); paused: a bot that cannot run, which they can fix; question: a bot's ❓ on its message for "
             "them, until they reply in that chat; access: an access request they can grant (`access`); key: a key "
-            "card they can fill (`key`); key_drop: the Tools owner's key proposal they can grant (`key_drop`). An @ "
-            "alone is not here: it is in the threads sidebar",
+            "card they can fill (`key`); key_drop: the Tools owner's key proposal they can grant (`key_drop`); goal: a "
+            "Goals decision filed for them (`goal`), in place of the ask on its Strategy Owner task (`task`); tico_ok: "
+            "a Confirm card of theirs that may still run (`tico_ok`), until `expires_at`; notice: a bot of theirs held "
+            "by its own spending limit (`notice`), until `until`. Only what is the caller's own to act on: an ask that "
+            "waits on a teammate is theirs. An @ alone is not here: it is in the threads sidebar",
+        },
+        "snoozable": {
+            "type": "boolean",
+            "description": "Whether the caller may snooze this row for themselves (POST /api/v2/needs-you/snooze)",
         },
         "line": "s",
         "since": "n",
         "task": {"oneOf": [ref("TaskBrief"), {"type": "null"}], "description": "The brief task it is about"},
     },
-    required=["id", "kind", "line", "since"],
+    required=["id", "kind", "line", "since", "snoozable"],
     ask={"oneOf": [ref("TaskRequirement"), {"type": "null"}]},
     task_id={"type": ["string", "null"]},
     requirement_id={"type": ["string", "null"]},
-    message_id={"type": "string", "description": "A ❓'s message"},
+    message_id={"type": "string", "description": "A ❓'s message, or a Confirm card's (`tico_ok`) in its chat"},
     mark_id={"type": "string", "description": "A ❓'s mark (POST /api/v2/questions/{mid}/give)"},
     choices={
         "type": "array",
@@ -104,7 +111,56 @@ NEEDS_ITEM = obj(
         '`positions: "original"` (keep names places on the card as proposed: without it, a card with a row gone '
         "answers 409) and `seen` (`losses`, the loss preview shown: 409 when it moved)",
     ),
-    conversation_id={"type": "string", "description": "The thread a ❓ was written in"},
+    goal={
+        **obj(
+            {
+                "kind": {"type": "string", "enum": ["proposal", "recovery", "why"]},
+                "ref": {"type": "string", "description": "The proposal's id; `goals` for the Why lines asked together"},
+                "mark_id": {
+                    "type": ["string", "null"],
+                    "description": "The ❓ on its task it was filed with, which this row stands in place of",
+                },
+                "proposals": items("s"),
+            },
+            required=["kind", "ref", "mark_id"],
+        ),
+        "description": "A Goals decision (backend/goal_asks.py asked_of): a proposal or recovery is decided with POST "
+        "/api/v2/proposals/{ref}/decide; the Why lines (`proposals`, the pending Why proposals of theirs it bundles) "
+        "on the Goals page",
+    },
+    tico_ok=described(
+        {
+            "id": "s",
+            "summary": "s",
+            "description": "s",
+            "proposer": "s",
+            "conversation_id": {"type": ["string", "null"]},
+            "message_id": {"type": ["string", "null"], "description": "The card's message in its chat"},
+            "created_at": "s",
+            "expires_at": "s",
+            "asks": {
+                "oneOf": [items(items("s")), {"type": "null"}],
+                "description": "[task id, requirement id] of each step when every step settles an ask on a task",
+            },
+        },
+        "A Confirm card (backend/assistant.py needs_cards): POST /api/v2/assistant/actions/{id}/confirm, by the "
+        "person's own click, or /cancel",
+    ),
+    notice=described(
+        {
+            "cause": {"type": "string", "enum": ["usage_limit"]},
+            "bot": "s",
+            "period": "s",
+            "spent": "f",
+            "limit": "f",
+            "until": "s",
+        },
+        "What holds a bot of theirs (backend/views_needs.py notice_items): it clears by itself at `until`, or when "
+        "they raise the bot's limit",
+    ),
+    expires_at={"type": "string", "description": "A Confirm card's end: it never runs after it"},
+    until={"type": "string", "description": "When a notice's limit resets, and it clears"},
+    conversation_id={"type": "string", "description": "The thread a ❓ was written in, or a Confirm card's chat"},
     root_id={"type": "string", "description": "A ❓'s root thread: the rail row it moves"},
     href={"type": "string", "description": "A paused cause a person fixes in the app: where (Connect GitHub)"},
     snoozed_until={
@@ -122,6 +178,8 @@ NEEDS_ITEM = obj(
 
 SCHEMAS.update(
     {
+        # POST /api/v2/needs-you/snooze (backend/ask_snoozes.py snooze).
+        "AskSnoozed": obj({"id": "s", "snoozed_until": "s"}),
         "NeedsYouItem": NEEDS_ITEM,
         "NeedsYou": {
             "anyOf": [
@@ -158,6 +216,10 @@ SCHEMAS.update(
                         "description": "When the first ask the caller snoozed for themselves comes back: read the list again "
                         "then (POST /api/v2/needs-you/snooze)",
                     },
+                    snooze_refresh_in_ms={
+                        "type": ["integer", "null"],
+                        "description": "Milliseconds from this answer until `snoozed_until`, by the server's clock, or null",
+                    },
                     sorting={
                         "type": "boolean",
                         "description": "Tico is sorting the list in the background: a `needs` event follows with its order",
@@ -171,6 +233,12 @@ SCHEMAS.update(
                 obj(
                     {"actor": "s", "count": "i"},
                     flow_count={"type": "integer", "description": "Distinct task rows plus requests in Flow"},
+                    task_ids={
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Every task an item names (its own, and each one a paused item names), once "
+                        "each, in the items' order: the Dot",
+                    },
                     snooze_refresh_in_ms={
                         "type": ["integer", "null"],
                         "description": "Server-calculated milliseconds until the next snoozed ask returns, or null",
@@ -255,6 +323,10 @@ SCHEMAS.update(
                 "owner_id": "n",
                 "assignee_id": "n",
                 "requester_id": "n",
+                "routine": {
+                    "type": "boolean",
+                    "description": "Present and true only on server-set housekeeping a bot was given that nobody asked for (an auto dream, a routine's own turn)",
+                },
                 "entity_id": "s",
                 "due_at": "n",
                 "turn": {"oneOf": [ref("TaskWait"), {"type": "null"}]},

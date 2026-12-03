@@ -10,6 +10,9 @@
 .vw[data-covered]>.vw-bar{visibility:hidden}
 .vw-bar{display:flex;align-items:center;gap:var(--s-2);min-width:0;height:var(--s-10);color:var(--on-scrim);position:relative}
 .vw-bar .ib{color:var(--on-scrim)}
+/* on the dim the sheet's own hover would flash a light block; the phone's bar sits on its own ground and keeps it */
+:where(html:not([data-layout="cards"])) .vw-bar .ib:hover{background:var(--scrim-hover);color:var(--on-scrim)}
+:where(html:not([data-layout="cards"])) .vw-bar .ib:active{background:var(--scrim-active);color:var(--on-scrim)}
 .vw-bar .grow{flex:1}
 .vw-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--t-md);font-weight:var(--w-title)}
 .vw-meta{flex:none;font-size:var(--t-sm);color:var(--on-scrim);opacity:.66;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -26,8 +29,9 @@
 
 :where(html[data-layout="cards"]){
   .vw-viewport{padding:0}
-  /* the whole screen: its own ground, so nothing of the sheets under it shows through the bar */
-  .vw{gap:0;padding-top:calc(env(safe-area-inset-top));background:var(--surface-tico);color:var(--ink)}
+  /* the whole screen: its own ground, so nothing of the sheets under it shows through the bar. It clears the notch
+     itself, so a page head inside it (--page-top, pagekinds.css) does not clear it again. */
+  .vw{--page-top:0px;gap:0;padding-top:calc(env(safe-area-inset-top));background:var(--surface-tico);color:var(--ink)}
   .vw-bar,.vw-bar .ib{color:var(--ink)}
   .vw-meta{color:var(--muted);opacity:1}
   .vw-grab{background:var(--ink);opacity:.25}

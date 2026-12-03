@@ -529,7 +529,7 @@ def test_a_send_waiting_for_a_far_retry_does_not_keep_the_server_up_but_sets_the
 
 def test_a_queued_email_keeps_the_server_up_when_due_and_wakes_it_when_held_for_a_later_day(api, hq):
     """An email queued for its undo window let the server sleep before it went, and one held until its matter's not
-    before (backend/email_sending.py `not_before`) waited until someone came back. One due within the next 15 minutes
+    before (backend/modules/channels/mail/email_sending.py `not_before`) waited until someone came back. One due within the next 15 minutes
     keeps the server up; one due later sets the wake time to when it may go."""
     at = hq.clock[0]
     later = datetime.fromtimestamp(at + 3 * 86400, timezone.utc).strftime("%Y-%m-%d")
@@ -550,7 +550,7 @@ def test_a_queued_email_keeps_the_server_up_when_due_and_wakes_it_when_held_for_
             "VALUES('md_1',?,'Records produced',?,'human:ana',?,'human:ana',?)",
             (task, later, sleep_idle.stamp(at), sleep_idle.stamp(at)),
         )
-    from backend import email_sending
+    from backend.modules.channels.mail import email_sending
 
     with api.app.state.store.read() as c:
         assert sleep_idle.busy(c, at) == ""

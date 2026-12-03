@@ -125,7 +125,7 @@ every attachment is taken daily and restore-tested), behind Cloudflare Access. I
 run and
 bot setting, serves the web app (`web/`, built into `build/web`), and runs the scheduler that turns due routines into
 tasks. It never runs a bot. It runs from the Docker image ([install.md](install.md)). Beside it
-on the same host, the Slack gateway (`backend/slack_gateway.py`, its own unit) turns a DM to
+on the same host, the Slack gateway (`backend/modules/channels/slack/slack_gateway.py`, its own unit) turns a DM to
 Tico or an `@Tico` in a channel into a message for the bot the decision model routes it to, posts the
 reply back under that bot's name, and stores everything else said in the channels Tico is
 in; a channel bots read comes into a read-only thread they catch up on within the hour (`docs/slack-gateway.md`).
@@ -150,7 +150,7 @@ one `SELECT` at a time, each caller seeing only what the JSON API would show it,
 **Your Mac's runner** — the Rust runner `tico-runner` (`runner-rs/`), with Python helpers in `runner_support/` for the side
 jobs, registered once with **Add computer** in **Settings → Computers** (`scripts/setup-runner.sh`, credential in
 `~/.config/tico/runner.json`). Three launchd jobs, installed and managed with `scripts/tico-computer`. Their plists name
-`runner`, which forwards to `runner_support/` (runner/__init__.py):
+`runner_support`:
 
 | Job | Command | What it does |
 |---|---|---|
@@ -680,7 +680,7 @@ a Responder with tasks, and a Doer whose runs for a week all did nothing.
 A human is normally the browser sign-in (Cloudflare Access). A **personal API token** is the
 same human from a script, a cron job or another computer, with no browser: any human (the owner may
 limit it to admins, Settings > People) opens **Connect an external agent** beside their email
-(or **Settings → Computers → API tokens**), gives the
+(or **Settings > Account > API tokens**), gives the
 token a label and a life (90 days unless changed, a year at most), and copies it once; it is
 not shown again and only its hash is kept. Then:
 

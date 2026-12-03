@@ -1,3 +1,4 @@
+import { newAddressFor } from '@/oldAddress/map';
 import type { HealthFix } from './queries';
 
 /* A health check's fix names an old-app address (backend/health.py `_fix`). Here it becomes the new app's address,
@@ -10,25 +11,30 @@ const SETTINGS_TAB: Record<string, string> = {
   models: '/settings/providers',
   providers: '/settings/providers',
   subscriptions: '/settings/providers',
+  runs: '/settings/history',
+  billing: '/settings/billing',
+  cloud: '/library/tools',
 };
 
-const OLD: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]> = [
+const OLD: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string | null]> = [
   [/^#\/tasks\/?$/, () => '/tasks'],
-  [/^#\/tasks\/(\d+)$/, (m) => `/task/${m[1]}`],
+  [/^#\/tasks\/([^/?#]+)$/, (m) => `/task/${m[1]}`],
   [/^#\/usage$/, () => '/company/usage'],
   [/^#\/listening$/, () => '/company/listening'],
   [/^#\/changelog$/, () => '/settings/changelog'],
   // Settings › General's Repositories card, landed on (SettingsPage `open`): Health's "Choose a repository".
   [/^#\/settings\/general\/set-repos$/, () => '/settings/general?open=set-repos'],
+  [/^#\/tools\/webhooks(\/.*)?$/, (m) => newAddressFor(m[0])],
   [/^#\/tools(\/.*)?$/, () => '/library/tools'],
   [/^#\/settings\/(?:models|providers|subscriptions)(\/.*)?$/, () => '/settings/providers'],
   [/^#\/bot\/([^/?#]+)\/computer$/, (m) => `/team/${m[1]}?tab=computer`],
+  [/^#\/bot\/([^/?#]+)\/settings$/, (m) => `/team/${m[1]}?tab=settings`],
   [/^#\/bot\/([^/?#]+)(\/.*)?$/, (m) => `/team/${m[1]}`],
   [/^#\/computers\/([^/?#]+)(\/.*)?$/, (m) => `/settings/computers?open=${m[1]}`],
 ];
 
 /** Where a fix goes in this app, an outside page, or null for words only. */
-export function fixHref(f: HealthFix): string | null {
+export function fixHref(f: Partial<HealthFix>): string | null {
   if (f.click === '#new-version') return '/settings/general?open=tico-version';
   const href = f.href ?? '';
   if (/^https:\/\//.test(href)) return href;
@@ -37,5 +43,5 @@ export function fixHref(f: HealthFix): string | null {
     const m = re.exec(href);
     if (m) return to(m);
   }
-  return null;
+  return href.startsWith('#/') ? newAddressFor(href) : null;
 }

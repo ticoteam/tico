@@ -8,7 +8,7 @@
 .askcard-note{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
 /* on a computer, what answering does sits at the left of the buttons' row (AskCard.tsx); a long one shortens, wherever it is */
 .askcard .an-row .askcard-note{margin-right:auto}
-.askcard-top>.pill{flex:none}
+.askcard-top>.pill,.askcard-top>.btn{flex:none}
 .askcard.is-asked{padding:var(--s-2h) var(--s-2) var(--s-2h) var(--s-3h)}
 .askcard.is-asked .hollow{flex:none;margin:0 var(--s-0)}
 .askcard.is-asked .askcard-note{margin-left:var(--s-1)}
@@ -44,6 +44,11 @@
 .askcard-rule .fact-t{overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .askcard-values{margin:var(--s-1) 0 0;padding-left:var(--s-3)}
 .askcard-text{white-space:pre-wrap}
+/* no head line (AskCard headless): what comes first starts the card */
+.askcard.is-headless>:first-child{margin-top:0}
+/* and a held reply says so before its reason, the two apart by a gap */
+.askcard-held{display:flex;flex-wrap:wrap;column-gap:var(--s-2)}
+.askcard-held>:first-child{color:var(--muted)}
 .askcard-rule .facts .fact{align-items:start;padding-top:var(--s-1);padding-bottom:var(--s-1)}
 .askcard-files{display:flex;flex-wrap:wrap;gap:var(--s-1h);margin-top:var(--s-1h)}
 .askcard-files .file{height:28px;margin-top:0;min-width:0;max-width:100%;padding:0 var(--s-2h);border-radius:var(--r-chip);font-size:var(--t-sm);color:var(--ink-2)}
@@ -89,3 +94,14 @@
 .askcard .an-row:has(.askcard-reply){flex-wrap:wrap}
 /* a suggested answer (up to 60 characters) wraps inside the card rather than run past its edge in a narrow chat */
 .askcard .an-row .btn.askcard-choice{height:auto;min-height:var(--ctl);max-width:100%;padding-block:var(--s-1);line-height:var(--lh-read);white-space:normal;overflow-wrap:anywhere;text-align:start}
+
+/* Snooze and Close are icons (Answer.tsx). Slim, under the thing it decides (a computer's preview), the row is the
+   whole card: the two icons at its start, Request changes and Approve at its end, on one line */
+.askcard .an-row>.askcard-icon{flex:none}
+.answer.askcard.is-slim{padding:0;background:none;box-shadow:none}
+.askcard.is-slim .an-row{flex-wrap:nowrap;justify-content:flex-start;margin-top:0}
+.askcard.is-slim .an-row>.grow{flex:1 1 0;min-width:var(--s-2)}
+.askcard.is-slim .an-row>.askcard-note{flex:0 1 auto;margin-right:0}
+/* the thing it asks about is open beside it (a computer's preview): flat in place, the same size, saying so quietly */
+.answer.askcard.is-current{background:var(--selected);box-shadow:inset 0 0 0 1px var(--line-strong)}
+.askcard-reviewing{display:inline-flex;align-items:center;height:var(--ctl);padding:0 var(--s-3);font-size:var(--t-sm);color:var(--muted)}

@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/browser_exit.py": [
+      {
+        "rule": "not-iterable",
+        "startColumn": 28,
+        "endColumn": 37,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -19,12 +19,18 @@ and no one's access, and a tab shows only tasks the viewer could already read.
 
 import json
 import re
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Any, cast
 
 from fastapi import Request
 
+from . import api_routing
 from . import models as M
 from .api_contract import api_v2
+from .deps import Injected
 from .store import H, Problem
 
 ACTIVE = ["open"]
@@ -519,182 +525,217 @@ BRIEF = (
 )
 
 
-def install(app, store, auth, mutate, settings, task_views=None):
+@dataclass(frozen=True)
+class Services:
+    task_views: Callable[..., Any] | None
+
+
+def wire(app: Any, task_views: Callable[..., Any] | None = None) -> None:
+    app.state.bot_task_tabs_services = Services(task_views=task_views)
+
+
+def services(request: Request) -> Services:
+    return request.app.state.bot_task_tabs_services
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/bots/{bot}/task-tabs",
+    **api_v2(
+        "Bots",
+        "getBotSidebar",
+        "A bot's sidebar: its widgets (built-ins, pinned pages and cards) and task tabs in order, as the caller sees it",
+        "BotSidebar",
+    ),
+)
+def task_tabs(request: Request, bot: str, deps: Injected):
+    """The bot's sidebar: its widgets in order and its task tabs in order (the defaults until someone saves a
+    layout), and whether the caller may change them. The Assistant's are the caller's own. One who may see the bot
+    but not read it gets the defaults: none of its saved lists, pages or cards (as GET /api/v2/bots/{bot})."""
     from .cards import Ctx
 
-    @app.get(
-        "/api/v2/bots/{bot}/task-tabs",
-        **api_v2(
-            "Bots",
-            "getBotSidebar",
-            "A bot's sidebar: its widgets (built-ins, pinned pages and cards) and task tabs in order, as the caller sees it",
-            "BotSidebar",
-        ),
-    )
-    def task_tabs(request: Request, bot: str):
-        """The bot's sidebar: its widgets in order and its task tabs in order (the defaults until someone saves a
-        layout), and whether the caller may change them. The Assistant's are the caller's own. One who may see the bot
-        but not read it gets the defaults: none of its saved lists, pages or cards (as GET /api/v2/bots/{bot})."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    auth.domain(who)
+    with store.read_transaction() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        if not H.bot(c, bot):
+            raise Problem("not_found", "Bot not found", 404)
+        out, readable = layout(c, auth, settings, who, bot, Ctx(c, auth, who, settings))
+        return {**out, "can_edit": readable and may_edit(c, auth, settings, who, bot)}
+
+
+@router.get("/api/v2/bots/{bot}/task-tabs/tasks")
+def task_tabs_tasks(request: Request, bot: str, deps: Injected, tab: str = "", before: str = "", match_ids: str = ""):
+    """What each filter tab shows the caller: its count and its newest tasks, among the tasks the bot holds or
+    asked for that the caller may read, with `next` when it has more. `tab` (a key, c0, c1…) reads that tab alone
+    and `before` (a tab's `next`) its next page. Default filters use their stable built-in keys;
+    Done recently is drawn by the page from its own reads. `match_ids` optionally checks supplemental
+    question IDs against Needs you, so its count can deduplicate even beyond the current page."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    task_views = services(request).task_views
+    who = request.state.identity
+    auth.domain(who)
+    after = before.rsplit("|", 1) if before else None
+    if after is not None and (not tab or len(after) != 2):
+        raise bad("before needs its tab and is a tab's next")
+    with store.read_transaction() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+        if not H.bot(c, bot):
+            raise Problem("not_found", "Bot not found", 404)
+        tabs = layout(c, auth, settings, who, bot)[0]["tabs"]  # one who only sees the bot: the default lists
+        visible = auth.task_sql(c, who)
+        out, ids = [], []
+        for at, layout_tab in enumerate(tabs):
+            key = layout_tab.get("builtin") or "c" + str(at)
+            if key == "done" or tab and tab != key:
+                continue
+            where, args = tab_sql(c, layout_tab, bot, who.actor)
+            where = f"({visible}) AND {where}"
+            count = cast(sqlite3.Row, c.execute(f"SELECT count(*) FROM tasks WHERE {where}", args).fetchone())[0]
+            page, page_args = where, list(args)
+            if after:
+                page += " AND (created_at<? OR created_at=? AND id<?)"
+                page_args += [after[0], after[0], after[1]]
+            found = c.execute(
+                f"SELECT id, created_at FROM tasks WHERE {page} ORDER BY created_at DESC, id DESC LIMIT ?",
+                (*page_args, ROWS + 1),
+            ).fetchall()
+            more = len(found) > ROWS
+            found = found[:ROWS]
+            matched = []
+            if key == "needs" and match_ids:
+                matched = [
+                    r[0]
+                    for r in c.execute(
+                        f"SELECT id FROM tasks WHERE {where} AND id IN (SELECT value FROM json_each(?))",
+                        (*args, json.dumps(match_ids.split(","))),
+                    )
+                ]
+            out.append(
+                {
+                    "key": key,
+                    "name": layout_tab["name"],
+                    "count": count,
+                    "ids": [r[0] for r in found],
+                    "next": f"{found[-1][1]}|{found[-1][0]}" if more else None,
+                    **({"matched_ids": matched} if key == "needs" else {}),
+                }
+            )
+            ids += [r[0] for r in found]
+        unique = list(dict.fromkeys(ids))
+        rows = H.tasks(c, ids=unique, limit=max(1, len(unique)), visible=visible) if unique else []
+        rows = task_views(rows, c, who, visible) if task_views else rows
+        for row in rows:
+            for field in BRIEF:
+                row.pop(field, None)
+        return {"bot": bot, "tabs": out, "tasks": rows}
+
+
+@router.put("/api/v2/bots/{bot}/task-tabs")
+def task_tabs_save(request: Request, bot: str, body: M.BotTaskTabs, deps: Injected):
+    """Save the bot's sidebar: the whole tab list in order and, when sent, the widgets in order. `tabs: null` goes
+    back to the defaults, widgets and all; leaving `widgets` out keeps the saved ones."""
+    from .cards import Ctx
+
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    settings = deps.settings
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+
+    def work(c):
         who = request.state.identity
-        auth.domain(who)
-        with store.read_transaction() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            if not H.bot(c, bot):
-                raise Problem("not_found", "Bot not found", 404)
-            out, readable = layout(c, auth, settings, who, bot, Ctx(c, auth, who, settings))
-            return {**out, "can_edit": readable and may_edit(c, auth, settings, who, bot)}
-
-    @app.get("/api/v2/bots/{bot}/task-tabs/tasks")
-    def task_tabs_tasks(request: Request, bot: str, tab: str = "", before: str = "", match_ids: str = ""):
-        """What each filter tab shows the caller: its count and its newest tasks, among the tasks the bot holds or
-        asked for that the caller may read, with `next` when it has more. `tab` (a key, c0, c1…) reads that tab alone
-        and `before` (a tab's `next`) its next page. Default filters use their stable built-in keys;
-        Done recently is drawn by the page from its own reads. `match_ids` optionally checks supplemental
-        question IDs against Needs you, so its count can deduplicate even beyond the current page."""
-        who = request.state.identity
-        auth.domain(who)
-        after = before.rsplit("|", 1) if before else None
-        if after is not None and (not tab or len(after) != 2):
-            raise bad("before needs its tab and is a tab's next")
-        with store.read_transaction() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-            if not H.bot(c, bot):
-                raise Problem("not_found", "Bot not found", 404)
-            tabs = layout(c, auth, settings, who, bot)[0]["tabs"]  # one who only sees the bot: the default lists
-            visible = auth.task_sql(c, who)
-            out, ids = [], []
-            for at, layout_tab in enumerate(tabs):
-                key = layout_tab.get("builtin") or "c" + str(at)
-                if key == "done" or tab and tab != key:
-                    continue
-                where, args = tab_sql(c, layout_tab, bot, who.actor)
-                where = f"({visible}) AND {where}"
-                count = c.execute(f"SELECT count(*) FROM tasks WHERE {where}", args).fetchone()[0]
-                page, page_args = where, list(args)
-                if after:
-                    page += " AND (created_at<? OR created_at=? AND id<?)"
-                    page_args += [after[0], after[0], after[1]]
-                found = c.execute(
-                    f"SELECT id, created_at FROM tasks WHERE {page} ORDER BY created_at DESC, id DESC LIMIT ?",
-                    (*page_args, ROWS + 1),
-                ).fetchall()
-                more = len(found) > ROWS
-                found = found[:ROWS]
-                matched = []
-                if key == "needs" and match_ids:
-                    matched = [
-                        r[0]
-                        for r in c.execute(
-                            f"SELECT id FROM tasks WHERE {where} AND id IN (SELECT value FROM json_each(?))",
-                            (*args, json.dumps(match_ids.split(","))),
-                        )
-                    ]
-                out.append(
-                    {
-                        "key": key,
-                        "name": layout_tab["name"],
-                        "count": count,
-                        "ids": [r[0] for r in found],
-                        "next": f"{found[-1][1]}|{found[-1][0]}" if more else None,
-                        **({"matched_ids": matched} if key == "needs" else {}),
-                    }
-                )
-                ids += [r[0] for r in found]
-            unique = list(dict.fromkeys(ids))
-            rows = H.tasks(c, ids=unique, limit=max(1, len(unique)), visible=visible) if unique else []
-            rows = task_views(rows, c, who, visible) if task_views else rows
-            for row in rows:
-                for field in BRIEF:
-                    row.pop(field, None)
-            return {"bot": bot, "tabs": out, "tasks": rows}
-
-    @app.put("/api/v2/bots/{bot}/task-tabs")
-    def task_tabs_save(request: Request, bot: str, body: M.BotTaskTabs):
-        """Save the bot's sidebar: the whole tab list in order and, when sent, the widgets in order. `tabs: null` goes
-        back to the defaults, widgets and all; leaving `widgets` out keeps the saved ones."""
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-
-        def work(c):
-            who = request.state.identity
-            if not H.bot(c, bot):
-                raise Problem("not_found", "Bot not found", 404)
-            auth.require_see(c, who, bot)
-            if not may_edit(c, auth, settings, who, bot):
-                raise Problem("forbidden", "Only the bot or a person who manages it changes its sidebar", 403)
-            viewer = viewer_key(settings, who, bot)
-            ctx = Ctx(c, auth, who, settings)
-            if body.tabs is None:
-                c.execute("DELETE FROM bot_task_tabs WHERE bot=? AND viewer=?", (bot, viewer))
-                if not viewer:
-                    from . import cards
-
-                    from . import events
-
-                    cards.sync_bot(ctx, bot, DEFAULT_WIDGETS)
-                    events.sidebar_moved(c, bot)
-            else:
-                if not body.tabs:
-                    raise bad("Keep at least one tab")
-                was = stored(c, settings, who, bot)
-                tabs = json.dumps(clean(c, body.tabs))
-                c.execute(
-                    "INSERT INTO bot_task_tabs(bot,viewer,tabs,widgets,updated_at,updated_by) "
-                    "VALUES(?,?,?,?,?,?) ON CONFLICT(bot,viewer) DO UPDATE SET tabs=excluded.tabs,"
-                    "updated_at=excluded.updated_at,updated_by=excluded.updated_by",
-                    (bot, viewer, tabs, was["widgets"] if was else None, H.now(), who.actor),
-                )
-                if "widgets" in body.model_fields_set:
-                    if body.widgets is None:
-                        write_widgets(ctx, bot, keep_unread(ctx, saved_widgets(ctx, bot), list(DEFAULT_WIDGETS)))
-                        if not any(ITEM.fullmatch(w["id"]) for w in saved_widgets(ctx, bot)):
-                            c.execute("UPDATE bot_task_tabs SET widgets=NULL WHERE bot=? AND viewer=?", (bot, viewer))
-                    else:
-                        widgets = keep_unread(ctx, saved_widgets(ctx, bot), clean_widgets(body.widgets))
-                        # Built-ins left out come back, and pages its writer may not read stay: the whole list is what
-                        # positions count, so it never runs past the furthest position a pin may be moved to.
-                        if len(widgets) > M.SIDEBAR_WIDGETS:
-                            raise bad(f"A sidebar holds {M.SIDEBAR_WIDGETS} widgets, its built-in sections among them")
-                        write_widgets(ctx, bot, widgets)
+        if not H.bot(c, bot):
+            raise Problem("not_found", "Bot not found", 404)
+        auth.require_see(c, who, bot)
+        if not may_edit(c, auth, settings, who, bot):
+            raise Problem("forbidden", "Only the bot or a person who manages it changes its sidebar", 403)
+        viewer = viewer_key(settings, who, bot)
+        ctx = Ctx(c, auth, who, settings)
+        if body.tabs is None:
+            c.execute("DELETE FROM bot_task_tabs WHERE bot=? AND viewer=?", (bot, viewer))
             if not viewer:
-                H.event(
-                    c, who.actor, "bot.task_tabs_changed", bot, {"tabs": None if body.tabs is None else len(body.tabs)}
-                )
-            return {**read(c, settings, who, bot, ctx), "can_edit": True}
+                from . import cards
 
-        return mutate(request, body, work)
+                from . import events
 
-    @app.patch(
-        "/api/v2/bots/{bot}/task-tabs/widgets/{widget}",
-        **api_v2(
-            "Bots",
-            "updateBotSidebarWidget",
-            "Hide, show or move one thing on a bot's sidebar (updates, tasks, files, tools, page:<id> or card:<id>); "
-            "a position counts everything there, 0 the top",
-            "BotSidebar",
-        ),
-    )
-    def task_tabs_widget(request: Request, bot: str, widget: str, body: M.BotSidebarWidgetEdit):
-        """One widget hidden, shown or moved in the same write that reads the list, so a pin or a tab saved meanwhile
-        stays."""
-        with store.read() as c:
-            bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+                cards.sync_bot(ctx, bot, DEFAULT_WIDGETS)
+                events.sidebar_moved(c, bot)
+        else:
+            if not body.tabs:
+                raise bad("Keep at least one tab")
+            was = stored(c, settings, who, bot)
+            tabs = json.dumps(clean(c, body.tabs))
+            c.execute(
+                "INSERT INTO bot_task_tabs(bot,viewer,tabs,widgets,updated_at,updated_by) "
+                "VALUES(?,?,?,?,?,?) ON CONFLICT(bot,viewer) DO UPDATE SET tabs=excluded.tabs,"
+                "updated_at=excluded.updated_at,updated_by=excluded.updated_by",
+                (bot, viewer, tabs, was["widgets"] if was else None, H.now(), who.actor),
+            )
+            if "widgets" in body.model_fields_set:
+                if body.widgets is None:
+                    write_widgets(ctx, bot, keep_unread(ctx, saved_widgets(ctx, bot), list(DEFAULT_WIDGETS)))
+                    if not any(ITEM.fullmatch(w["id"]) for w in saved_widgets(ctx, bot)):
+                        c.execute("UPDATE bot_task_tabs SET widgets=NULL WHERE bot=? AND viewer=?", (bot, viewer))
+                else:
+                    widgets = keep_unread(ctx, saved_widgets(ctx, bot), clean_widgets(body.widgets))
+                    # Built-ins left out come back, and pages its writer may not read stay: the whole list is what
+                    # positions count, so it never runs past the furthest position a pin may be moved to.
+                    if len(widgets) > M.SIDEBAR_WIDGETS:
+                        raise bad(f"A sidebar holds {M.SIDEBAR_WIDGETS} widgets, its built-in sections among them")
+                    write_widgets(ctx, bot, widgets)
+        if not viewer:
+            H.event(c, who.actor, "bot.task_tabs_changed", bot, {"tabs": None if body.tabs is None else len(body.tabs)})
+        return {**read(c, settings, who, bot, ctx), "can_edit": True}
 
-        def work(c):
-            who = request.state.identity
-            if not H.bot(c, bot):
-                raise Problem("not_found", "Bot not found", 404)
-            auth.require_see(c, who, bot)
-            if not may_edit(c, auth, settings, who, bot):
-                raise Problem("forbidden", "Only the bot or a person who manages it changes its sidebar", 403)
-            from . import cards
+    return mutate(request, body, work)
 
-            ctx = Ctx(c, auth, who, settings)
-            if not cards.readable_item(ctx, widget):
-                raise Problem("not_found", "Not on this sidebar", 404)
-            edit_widget(ctx, bot, widget, body.hidden, body.position)
-            if not viewer_key(settings, who, bot):
-                H.event(c, who.actor, "bot.task_tabs_changed", bot, {"widget": widget})
-            return {**read(c, settings, who, bot, ctx), "can_edit": True}
 
-        return mutate(request, body, work)
+@router.patch(
+    "/api/v2/bots/{bot}/task-tabs/widgets/{widget}",
+    **api_v2(
+        "Bots",
+        "updateBotSidebarWidget",
+        "Hide, show or move one thing on a bot's sidebar (updates, tasks, files, tools, page:<id> or card:<id>); "
+        "a position counts everything there, 0 the top",
+        "BotSidebar",
+    ),
+)
+def task_tabs_widget(request: Request, bot: str, widget: str, body: M.BotSidebarWidgetEdit, deps: Injected):
+    """One widget hidden, shown or moved in the same write that reads the list, so a pin or a tab saved meanwhile
+    stays."""
+    from .cards import Ctx
+
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    settings = deps.settings
+    with store.read() as c:
+        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
+
+    def work(c):
+        who = request.state.identity
+        if not H.bot(c, bot):
+            raise Problem("not_found", "Bot not found", 404)
+        auth.require_see(c, who, bot)
+        if not may_edit(c, auth, settings, who, bot):
+            raise Problem("forbidden", "Only the bot or a person who manages it changes its sidebar", 403)
+        from . import cards
+
+        ctx = Ctx(c, auth, who, settings)
+        if not cards.readable_item(ctx, widget):
+            raise Problem("not_found", "Not on this sidebar", 404)
+        edit_widget(ctx, bot, widget, body.hidden, body.position)
+        if not viewer_key(settings, who, bot):
+            H.event(c, who.actor, "bot.task_tabs_changed", bot, {"widget": widget})
+        return {**read(c, settings, who, bot, ctx), "can_edit": True}
+
+    return mutate(request, body, work)

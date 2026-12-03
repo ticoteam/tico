@@ -1,4 +1,4 @@
-"""Vendor identity (backend/finance/vendors.py): a bank row's vendor key is the merchant key of its text
+"""Vendor identity (backend/modules/finance/finance/vendors.py): a bank row's vendor key is the merchant key of its text
 (core/merchant.py); a row reads under the vendor it resolves to, so an alias added later applies to rows already
 synced. vendor_merge folds names and contacts into one vendor: spend by vendor and budgets count the merged vendor as one,
 a native book archives the merged contacts, and a mirrored book changes only aliases. vendor_unmerge takes the merge back
@@ -6,12 +6,12 @@ exactly. Watch groups charges by vendor, not by their text."""
 
 import pytest
 
-from backend.finance import actions as FA
-from backend.finance import reads as FR
-from backend.finance.core import watch as W
-from backend.finance.core.errors import CONFLICT, DENIED, INVALID, NOT_FOUND
-from backend.finance.core.merchant import merchant_key
-from backend.finance.store import ap as SAP
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.core import watch as W
+from backend.modules.finance.finance.core.errors import CONFLICT, DENIED, INVALID, NOT_FOUND
+from backend.modules.finance.finance.core.merchant import merchant_key
+from backend.modules.finance.finance.store import ap as SAP
 from backend.tests.helpers.finance_fixtures import (
     AT,
     MERCURY,

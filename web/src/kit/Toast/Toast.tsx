@@ -11,8 +11,8 @@ export type ToastInput = {
   name?: string;
   /** `done` shows a check, `failed` the alert mark (in ink; no amber), `sending` the send mark. */
   kind?: 'done' | 'failed' | 'sending';
-  /** One word at the right: "Undo" or "Retry". */
-  action?: { label: string; run: () => void };
+  /** One word at the right: "Undo" or "Retry". A mark alone ("›") says what it does in `aria`. */
+  action?: { label: string; run: () => void; aria?: string };
   /** How long it stays, in ms; 0 keeps it until it is changed or dismissed. */
   timeout?: number;
   /** A close mark at the right, for a toast that stays. */
@@ -32,6 +32,7 @@ const options = (id: () => string, { text, name, kind = 'done', action, timeout,
   actionProps: action
     ? {
         children: action.label,
+        ...(action.aria && { 'aria-label': action.aria }),
         onClick: () => {
           manager.close(id());
           action.run();

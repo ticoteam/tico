@@ -1,6 +1,6 @@
 # pyright: strict
 """Growth's Finance ad spend source (spec "Growth fills its own numbers", part 3): the spend Finance already imports
-from Google Ads and Meta (backend/finance/ad_import.py, fin_ad_spends), added up per channel and month for Growth's
+from Google Ads and Meta (backend/modules/finance/finance/ad_import.py, fin_ad_spends), added up per channel and month for Growth's
 cohort rows. The sync engine (backend/modules/growth/growth_sync.py) owns the source, its runs, the months window, who wins and
 health; this module only answers what a run of kind `finance_ad_spend` writes.
 
@@ -18,6 +18,9 @@ health; this module only answers what a run of kind `finance_ad_spend` writes.
   it, and so does `refresh`, which the app hangs on Finance's import (ad_import.AFTER_RUN): a restated day reaches
   Growth within one refresh. A channel-month the source filled before that gets no spend now (a campaign remapped
   away, Finance's import off, the channel retired) is set to 0, so Growth's month total keeps equal to Finance's.
+- Finance is reached through its store-scoped hook (backend/area_hooks.py `ad_spend`), never imported. Where the
+  company runs Finance off the hook answers UNAVAILABLE: a run is a failed run marked `unavailable`, and every spend
+  figure the source wrote before stays as it was. An empty feed from Finance off is never read as "no spend".
 """
 
 import sqlite3
@@ -26,20 +29,37 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, cast
 
-from ...finance.context import load as finance_load
-from ...finance.core import rights as finance_rights
-from ...finance.core.errors import FinanceError
-from ...finance.store import ads as SA
+from fastapi import Request
+
+from ... import api_routing, area_hooks
+from ...deps import Injected
 from ...store import Problem
 
 KIND = "finance_ad_spend"
 FILLS = ("spend",)
 UNKNOWN = "unknown"
 MISSING_TEXT = "Connecting Finance ad spend needs someone who sees every ad account in Finance"
+NOT_SET_UP = "Finance is not set up, so it has no ad spend to read"
+OFF_TEXT = "Finance is off for this company, so its ad spend cannot be read"
 
 
 class Failing(Exception):
     """The run cannot read Finance's spend; the message is the source's reason, shown as it is."""
+
+
+class Unavailable(Failing):
+    """Finance is off for this company: its spend is not there to read, which is not the same as no spend."""
+
+
+def _spend(c: sqlite3.Connection) -> area_hooks.AdSpend:
+    """Finance's ad spend in this transaction, through the store's Finance; Failing while it is not set up, Unavailable
+    where it is off."""
+    found = area_hooks.finance().ad_spend(c)
+    if isinstance(found, area_hooks.Unavailable):
+        raise Unavailable(OFF_TEXT)
+    if found is None:
+        raise Failing(NOT_SET_UP)
+    return found
 
 
 @dataclass(frozen=True)
@@ -56,30 +76,23 @@ def campaign_key(platform: str, account_external_id: str, campaign_external_id: 
     return f"{platform}:{account_external_id}:{campaign_external_id}"
 
 
-def _label(platform: str, account_external_id: str) -> str:
-    return f"{SA.LABEL.get(platform, platform)} {SA.account_label(platform, account_external_id)}"
-
-
-def _book_currency(c: sqlite3.Connection) -> str:
-    try:
-        return finance_load(c).book.base_currency
-    except FinanceError:
-        raise Failing("Finance is not set up, so it has no ad spend to read") from None
+def _label(spend: area_hooks.AdSpend, platform: str, account_external_id: str) -> str:
+    return f"{spend.platform_label(platform)} {spend.account_label(platform, account_external_id)}"
 
 
 def may_connect(c: sqlite3.Connection, actor: str) -> None:
     """Refused (403) unless the actor sees every connected ad account in Finance; also refused (409) when Finance has
-    no ad account to read. Growth's own owner-or-admin rule is the engine's."""
+    no ad account to read, is not set up or is off. Growth's own owner-or-admin rule is the engine's."""
     try:
-        ctx = finance_load(c)
-    except FinanceError:
-        raise Problem("conflict", "Finance is not set up, so it has no ad spend to read", 409) from None
-    accounts = SA.counting_accounts(c)
+        spend = _spend(c)
+    except Failing as failed:
+        raise Problem("conflict", str(failed), 409) from None
+    accounts = spend.accounts()
     if not accounts:
         raise Problem("conflict", "Finance has no Google Ads or Meta ad spend import connected", 409)
-    if finance_rights.is_admin(ctx.org, actor, ctx.rights(actor)) or ctx.view(actor).everything:
+    if spend.sees_all(actor):
         return
-    platforms = sorted({SA.LABEL.get(a.platform, a.platform) for a in accounts})
+    platforms = sorted({spend.platform_label(a.platform) for a in accounts})
     raise Problem(
         "forbidden",
         f"{MISSING_TEXT}: you do not see the {len(accounts)} connected ad account"
@@ -92,9 +105,10 @@ def campaigns(c: sqlite3.Connection, actor: str, start: str, end: str) -> dict[s
     """The mapping step: the connected ad accounts and each campaign with spend over the days [start, end], newest month's
     spend first. Only for someone who may connect (may_connect)."""
     may_connect(c, actor)
-    accounts = SA.counting_accounts(c)
+    spend = _spend(c)
+    accounts = spend.accounts()
     totals: dict[str, dict[str, Any]] = {}
-    for r in SA.campaign_months(c, start, end):
+    for r in spend.campaign_months(start, end):
         key = campaign_key(r.platform, r.account_external_id, r.campaign_external_id)
         row = totals.setdefault(
             key,
@@ -102,7 +116,7 @@ def campaigns(c: sqlite3.Connection, actor: str, start: str, end: str) -> dict[s
                 "key": key,
                 "name": r.campaign_name,
                 "platform": r.platform,
-                "account": SA.account_label(r.platform, r.account_external_id),
+                "account": spend.account_label(r.platform, r.account_external_id),
                 "currency": r.currency,
                 "last_month": r.month,
                 "last_month_spend": 0.0,
@@ -116,8 +130,8 @@ def campaigns(c: sqlite3.Connection, actor: str, start: str, end: str) -> dict[s
         "accounts": [
             {
                 "platform": a.platform,
-                "account": SA.account_label(a.platform, a.external_id),
-                "label": _label(a.platform, a.external_id),
+                "account": spend.account_label(a.platform, a.external_id),
+                "label": _label(spend, a.platform, a.external_id),
                 "name": a.name,
             }
             for a in sorted(accounts, key=lambda a: (a.platform, a.external_id))
@@ -133,17 +147,21 @@ def _channel(mapping: Mapping[str, Any], key: str) -> str | None:
     return None if not slug or slug == UNKNOWN else slug
 
 
-def _same_currency(platform: str, account: str, spent_in: str, currency: str) -> None:
+def _same_currency(spend: area_hooks.AdSpend, platform: str, account: str, spent_in: str, currency: str) -> None:
     if spent_in.upper() != currency:
-        raise Failing(f"{_label(platform, account)} spends in {spent_in.upper()}; Finance's books are in {currency}")
+        raise Failing(
+            f"{_label(spend, platform, account)} spends in {spent_in.upper()}; Finance's books are in {currency}"
+        )
 
 
-def _currency(c: sqlite3.Connection) -> str:
-    """The book's currency, once every counting account is in it; else Failing, naming the first that is not."""
-    currency = _book_currency(c)
-    for a in SA.counting_accounts(c):
-        _same_currency(a.platform, a.external_id, a.currency, currency)
-    return currency
+def _currency(c: sqlite3.Connection) -> tuple[area_hooks.AdSpend, str]:
+    """Finance's ad spend and the book's currency, once every counting account is in it; else Failing, naming the
+    first that is not (Unavailable where Finance is off)."""
+    spend = _spend(c)
+    currency = spend.currency
+    for a in spend.accounts():
+        _same_currency(spend, a.platform, a.external_id, a.currency, currency)
+    return spend, currency
 
 
 def _slugs(c: sqlite3.Connection) -> dict[str, str]:
@@ -161,12 +179,12 @@ def rows(c: sqlite3.Connection, mapping: Mapping[str, Any], start: str, end: str
     unmapped campaign. A campaign mapped to a live channel's slug or name counts on that channel's slug; any other value
     is kept as typed, for the engine to list as not written. Raises Failing when Finance is not set up or an account is
     in another currency."""
-    currency = _currency(c)
+    spend, currency = _currency(c)
     slugs = _slugs(c)
-    spent = SA.campaign_months(c, start, end)
+    spent = spend.campaign_months(start, end)
     totals: dict[tuple[str, str | None], int] = {}
     for r in spent:
-        _same_currency(r.platform, r.account_external_id, r.currency, currency)
+        _same_currency(spend, r.platform, r.account_external_id, r.currency, currency)
         channel = _channel(mapping, campaign_key(r.platform, r.account_external_id, r.campaign_external_id))
         key = (r.month, slugs.get(channel.lower(), channel) if channel else None)
         totals[key] = totals.get(key, 0) + r.amount
@@ -186,12 +204,12 @@ def weeks(
     run leaves it unwritten. Raises Failing as `rows` does."""
     from . import growth_sync as GS
 
-    currency = _currency(c)
+    spend, currency = _currency(c)
     known = GS._channels(c)  # pyright: ignore[reportPrivateUsage]
     slugs = {str(r[0]): str(r[1]) for r in c.execute("SELECT id, slug FROM growth_channels WHERE retired_at IS NULL")}
     totals: dict[tuple[str | None, str], int] = {}
-    for r in SA.campaign_days(c, start, end):
-        _same_currency(r.platform, r.account_external_id, r.currency, currency)
+    for r in spend.campaign_days(start, end):
+        _same_currency(spend, r.platform, r.account_external_id, r.currency, currency)
         named = _channel(mapping, campaign_key(r.platform, r.account_external_id, r.campaign_external_id))
         if named is not None and named.lower() not in known:
             continue
@@ -240,7 +258,8 @@ def public_map(mapping: Mapping[str, Any]) -> dict[str, Any]:
 
 def sync(c: sqlite3.Connection, actor: str, source: dict[str, Any], at: datetime | None = None) -> dict[str, Any]:
     """One run of a Finance ad spend source: the months the engine's window takes, from Finance, into growth_sync.run.
-    A read that fails is a failed run with its reason; nothing already written changes."""
+    A read that fails is a failed run with its reason; nothing already written changes. Where Finance is off the run
+    is marked `unavailable`: no channel-month is set to 0 for want of a feed, so the last good figures stay."""
     from . import growth_sync as GS
 
     at = at or datetime.now(timezone.utc)
@@ -249,6 +268,8 @@ def sync(c: sqlite3.Connection, actor: str, source: dict[str, Any], at: datetime
     mapping = GS.sync_map(source)
     try:
         found = rows(c, mapping, start, end)
+    except Unavailable as off:
+        return {**GS.run(c, actor, source, error=str(off), at=at), "unavailable": True}
     except Failing as failed:
         return GS.run(c, actor, source, error=str(failed), at=at)
     sent = [{"month": r.month, "channel": r.channel or "", "spend": r.spend} for r in found]
@@ -324,29 +345,34 @@ def refresh(store: Any, at: str) -> None:
                 sync(c, SYSTEM, dict(row), at=when)
 
 
-def install(app: Any, store: Any, auth: Any) -> None:
-    from fastapi import Request
+def wire(app: Any) -> None:
+    """Finance's ad import refreshes every Finance ad spend source after a good run: hooked once, where the routes are
+    added, through Finance's hook (backend/area_hooks.py `after_ad_import`). Where a company runs Finance off its
+    import never runs, so nothing refreshes."""
+    del app  # the hook is Finance's, one per process
+    area_hooks.finance().after_ad_import(refresh)
 
+
+router = api_routing.router()
+
+
+@router.get("/api/v2/growth/finance-campaigns")
+def growth_finance_campaigns(request: Request, deps: Injected, months: int = MONTHS_MAX) -> dict[str, Any]:
+    """Connecting Finance ad spend, the mapping step: Finance's connected ad accounts and each campaign with spend in
+    the newest `months` months (1 to 12), with its newest month's spend. For the Growth owner or an admin who sees
+    every connected ad account in Finance; Growth's own reads show channel-month totals only."""
+    store: Any = deps.store
+    auth: Any = deps.auth
     from ... import brand as _brand_mod
     from ... import hubdb as H
 
     brand: Any = _brand_mod
-    from ...finance import ad_import
-
-    if refresh not in ad_import.AFTER_RUN:
-        ad_import.AFTER_RUN.append(refresh)
-
-    @app.get("/api/v2/growth/finance-campaigns")
-    def growth_finance_campaigns(request: Request, months: int = MONTHS_MAX) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-        """Connecting Finance ad spend, the mapping step: Finance's connected ad accounts and each campaign with spend in
-        the newest `months` months (1 to 12), with its newest month's spend. For the Growth owner or an admin who sees
-        every connected ad account in Finance; Growth's own reads show channel-month totals only."""
-        who = request.state.identity
-        auth.domain(who)
-        if not brand.admin(auth, who):
-            raise Problem("forbidden", "Only the owner or an admin connects a source", 403)
-        if not 1 <= months <= MONTHS_MAX:
-            raise Problem("validation", f"months is between 1 and {MONTHS_MAX}", 422)
-        start, end = window(str(H.now()), months)
-        with store.read() as c:
-            return campaigns(c, who.actor, start, end)
+    who = request.state.identity
+    auth.domain(who)
+    if not brand.admin(auth, who):
+        raise Problem("forbidden", "Only the owner or an admin connects a source", 403)
+    if not 1 <= months <= MONTHS_MAX:
+        raise Problem("validation", f"months is between 1 and {MONTHS_MAX}", 422)
+    start, end = window(str(H.now()), months)
+    with store.read() as c:
+        return campaigns(c, who.actor, start, end)

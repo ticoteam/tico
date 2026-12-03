@@ -4,9 +4,9 @@ import * as z from 'zod/mini';
 import type { AnyAction, Ctx } from '@/actions';
 // The pieces, not the index, so this test does not load the whole registry.
 import { defineAction } from '@/actions/types';
-import { defineSearch } from './providers';
-import { forgetRecentViews, noteView, setRecentHere } from '@/data';
-import { actionHits, empty, gather, highlight, rank, readRecent, remember, REMOTE_WAIT_MS, score, type Group } from './results';
+import { defineSearch, type SearchHit } from './providers';
+import { forgetRecentViews, forgetTask, forgetView, noteView, setRecentHere } from '@/data';
+import { actionHits, empty, gather, highlight, isExact, pillsOf, rank, readRecent, remember, REMOTE_WAIT_MS, score, sharedTitles, shownTitle, type Group } from './results';
 
 const ctx: Ctx = { router: {} as AnyRouter, queryClient: {} as Ctx['queryClient'], via: 'search' };
 const goTo = defineAction({
@@ -99,12 +99,32 @@ describe('search', () => {
   });
 
   it('opens on what was used last, newest first, once each', async () => {
+    setRecentHere('Tico Team\u0000human:chris', '');
     remember({ key: 'task:7', title: 'Frost dates', run: { id: 'task.open', input: { task: 7 } } });
     remember({ key: 'page:/settings', title: 'Settings', run: { id: 'shell.goTo', input: { to: '/settings' } } });
     remember({ key: 'task:7', title: 'Frost dates', run: { id: 'task.open', input: { task: 7 } } });
     expect(readRecent().map((h) => h.key)).toEqual(['task:7', 'page:/settings']);
     const groups = await gather('', [tasks], [goTo], ctx, new AbortController().signal);
     expect(groups.map((g) => g.name)).toEqual(['Recent']);
+    // before the app knows who is signed in, nothing stored is shown, and nothing is kept
+    setRecentHere('', '');
+    expect(readRecent()).toEqual([]);
+    remember({ key: 'page:/x', title: 'X', run: { id: 'shell.goTo', input: { to: '/x' } } });
+    setRecentHere('Tico Team\u0000human:chris', '');
+    expect(readRecent().map((h) => h.key)).toEqual(['task:7', 'page:/settings']);
+    setRecentHere('', '');
+  });
+
+  it('drops a Recent row whose view the app learned is gone, by the view it opens: a doc by its library page', () => {
+    setRecentHere('Tico Team\u0000human:chris', '');
+    remember({ key: 'doc:d1', title: 'Pricing (private)', run: { id: 'docs.open', input: { doc: 'd1' } } });
+    remember({ key: 'thread:th1', title: 'Launch', run: { id: 'threads.open', input: { thread: 'th1' } } });
+    remember({ key: 'doc:d2', title: 'Roadmap', run: { id: 'docs.open', input: { doc: 'd2' } } });
+    forgetView('page:/library/d1');
+    forgetView('page:/threads/th1');
+    expect(readRecent().map((h) => h.key)).toEqual(['doc:d2']);
+    forgetRecentViews();
+    setRecentHere('', '');
   });
 
   it('opens with nothing typed on Recent views, the open view left out, then its own Recent items not already there', async () => {
@@ -125,9 +145,16 @@ describe('search', () => {
     expect(groups[0]!.hits[0]!.run).toEqual({ id: 'shell.openView', input: { to: '/tasks/product?task=7' } });
     // a word replaces them with results
     expect((await gather('frost', [tasks], [], ctx, new AbortController().signal)).map((g) => g.name)).toEqual(['Tasks']);
+    // signed in as someone else (or not yet known) on this device: none of that person's Recent
     forgetRecentViews();
+    setRecentHere('Tico Team\u0000human:sam', '');
+    expect(readRecent()).toEqual([]);
+    setRecentHere(me, '');
+    expect(readRecent().map((h) => h.key)).toEqual(['task:7', 'page:/tasks/product', 'page:/settings']);
+    // a task the app learns this person can no longer read leaves it
+    forgetTask(7);
+    expect(readRecent().map((h) => h.key)).toEqual(['page:/tasks/product', 'page:/settings']);
     setRecentHere('', '');
-    expect(empty([], readRecent()).map((g) => g.name)).toEqual(['Recent']);
   });
 
   it('leaves out of its own Recent only what opens a Recent views row: the same task or page, never a namesake', () => {
@@ -155,6 +182,90 @@ describe('search', () => {
       ['Recent views', ['view:task:7', 'view:page:/tasks/product', 'view:page:/threads/th1', 'view:page:/library/d2']],
       ['Recent', ['task:8', 'doc:d1', 'goal:g1']],
     ]);
+  });
+
+  it('marks a Recent views row by where it opens, a clock where the menu has no mark for it', () => {
+    const views = [
+      { key: 'task:7', to: '/tasks/product?task=7', trail: ['Tasks', 'Product', 'Frost dates'] },
+      { key: 'page:/threads/th1', to: '/threads/th1', trail: ['Threads', 'Launch'] },
+      { key: 'page:/library/d2', to: '/library/d2', trail: ['Library', 'Pricing'] },
+      { key: 'page:/settings/people', to: '/settings/people', trail: ['Settings', 'People'] },
+      { key: 'page:/updates', to: '/updates', trail: ['Updates'] },
+      { key: 'page:/team/qa', to: '/team/qa', trail: ['QA Owner'] },
+      // an address the URL parser throws on can be stored (recentViews.test.ts): it still lists, with the clock
+      { key: 'page:x', to: '//[', trail: ['Broken'] },
+    ];
+    expect(empty(views, [])[0]!.hits.map((h) => h.lead)).toEqual([
+      { icon: 'tasks' },
+      { icon: 'threads' },
+      { icon: 'file' },
+      { icon: 'gear' },
+      { icon: 'updates' },
+      { icon: 'clock' },
+      { icon: 'clock' },
+    ]);
+  });
+
+  describe('task rows', () => {
+    const task = (n: number, title: string, more: Partial<SearchHit> = {}): SearchHit => ({
+      key: `task:${n}`,
+      title,
+      name: `#${n}`,
+      number: n,
+      run: { id: 'task.open', input: { task: n } },
+      ...more,
+    });
+
+    it('opens on Enter only for the whole title, its title without leading tags, its own name or its number', () => {
+      const t = task(412, '(B) Fix login');
+      for (const q of ['fix login', ' Fix  Login ', '(B) Fix login', '412', '#412']) expect(isExact(t, q)).toBe(true);
+      for (const q of ['fix', 'login fix', '41', '#4120', '']) expect(isExact(t, q)).toBe(false);
+      // the id its board shows, which the provider names the hit by
+      expect(isExact(task(35001, 'Frost dates', { name: 'G35001' }), 'g35001')).toBe(true);
+    });
+
+    it('drops leading tags from tasks only: a file, a comment or a person keeps its whole name', () => {
+      for (const key of ['file:f1', 'thread:t1', 'bot:b']) {
+        const h: SearchHit = { key, title: '(B) Fix login', run: { id: 'shell.goTo', input: { to: '/x' } } };
+        expect(isExact(h, 'fix login')).toBe(false);
+        expect(isExact(h, '(b) fix login')).toBe(true);
+        expect(shownTitle(h, 'login')).toEqual({ title: '(B) Fix login' });
+      }
+    });
+
+    it('shows a leading tag and the number only when they are what was searched for', () => {
+      const t = task(412, '(B) Fix login');
+      expect(shownTitle(t, 'login')).toEqual({ title: 'Fix login' });
+      expect(shownTitle(t, 'b')).toEqual({ title: '(B) Fix login' });
+      expect(shownTitle(t, '(B) login')).toEqual({ title: '(B) Fix login' });
+      expect(shownTitle(t, '#412')).toEqual({ title: 'Fix login', number: '#412' });
+      expect(shownTitle(t, '412')).toEqual({ title: 'Fix login', number: '#412' });
+      // a word in both the tag and the title is the title's
+      expect(shownTitle(task(9, '(LOG) Read the login log'), 'log')).toEqual({ title: 'Read the login log' });
+    });
+
+    it('names the titles two rows share, as shown, so only those rows say their pipeline', () => {
+      const hits = [task(1, 'Plan review', { aside: 'General' }), task(2, '(B) Plan review', { aside: 'Dev' }), task(3, 'Ship it', { aside: 'Dev' })];
+      expect([...sharedTitles(hits, 'plan')]).toEqual(['plan review']);
+    });
+
+    it('splits results into pills: Tasks, Comments, Files and People always, then the others; open tasks before finished ones', () => {
+      const groups: Group[] = [
+        { name: 'People', hits: [{ key: 'bot:qa', title: 'QA Owner', run: goTo as never }] },
+        { name: 'Tasks', hits: [task(1, 'Done one', { ended: 'done' }), task(2, 'Open one'), task(3, 'Closed one', { ended: 'closed' }), task(4, 'Open two')] },
+        { name: 'Settings', hits: [{ key: 'settings:x', title: 'X', run: goTo as never }] },
+        { name: 'Threads', hits: [{ key: 'thread:a', title: 'A', run: goTo as never }] },
+      ];
+      const pills = pillsOf(groups);
+      expect(pills.map((p) => [p.label, p.hits.length])).toEqual([
+        ['Tasks', 4],
+        ['Comments', 1],
+        ['Files', 0],
+        ['People', 1],
+        ['Settings', 1],
+      ]);
+      expect(pills[0]!.hits.map((h) => h.title)).toEqual(['Open one', 'Open two', 'Done one', 'Closed one']);
+    });
   });
 
   describe('servers wait for a pause in the typing', () => {

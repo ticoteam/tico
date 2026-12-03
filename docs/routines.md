@@ -172,17 +172,19 @@ the block.
 
 ## Inbox templates
 
-A new inbox can start from one of four templates: Founder, Support, Sales and Blank. `tico automation templates` lists
+A new inbox can start from one of five templates: Founder, Support, Sales, Team inbox (for bot-owned shared inboxes) and Blank. `tico automation templates` lists
 them, and `tico automation template <id> --owner <ref> --inbox <address>` fills one in for an owner. The fill is a flow
 like any other: its roles (`legal_lead`, `support_lead`, ...) are resolved on the org chart, and what the owner cannot
 use is taken out. A role goes to the first active bot on the chart that can take the work: one that is still onboarding,
 takes no tasks under its profile, or runs on a synced harness is passed over. A wake the owner may not tell becomes a
 task for the first bot that takes one. A destination no bot can reach goes, with the rules and questions that point at
-it. A group owner gets Sort (a choice over the destinations, one route each and a default) where a person or a bot gets
-choose. A bot gets choose only if it can run its own turn: an onboarding bot, one whose profile is Responder, or one on a
-synced harness gets Sort instead. The choose's prompt names the message (its subject and body by mail, its text in
-Slack), and so does each task's first message and wake text the template hands on. A wake's text is quoted as data; a task's first message is
-substituted as plain text, so the message reaches it unquoted. In Slack, a bot that cannot take a non-routine task (a
-draft is one) gets no draft actions, and its choose becomes Sort. A group with no lead to act as loses the actions that need one (tasks, replies); when nothing it would do can run
+it.
+
+Each template uses a single unified automation per mailbox:
+
+- **Receipt `steps`** run pure deterministic `filter` rules on arrival with zero LLM cost (archiving promotions, social, forums, receipts and auto-replies; routing GitHub/Linear/Sentry, invoices and legal demands; and an optional disabled `vip_alerts` `notify_person` push rule on person-owned templates).
+- **Scheduled `sweep`** (`founder`, `support`, `sales`, `team-inbox` on mail inboxes; omitted on Slack inboxes and `blank`) runs at `08:00`, `11:30`, `14:30`, `17:00` weekdays and `10:00` weekends in the owner's time zone: `find` (`in:inbox -label:Tico/Briefed -label:Tico/Routed`, limit 50) -> `decide` (batched judge questions) -> per-item `filter` (routing high-confidence threads and stopping resolved ones) -> `gather` (collapsing surviving threads under prompt budget) -> one `bot_turn` (`assistant:<person>` for a person, `bot:<slug>` for a team bot that can run its own turn) -> trailing `notify_person` (person-owned templates only, posting the digest to Assistant chat without waking it).
+
+A bot that cannot run its own turn (onboarding, Responder profile, or a synced harness) keeps the sweep's `find` -> `decide` -> `filter` routing without `gather` or `bot_turn`. Non-person owners (`bot:` and `group:`) have `notify_person` stripped. Each task's first message and wake text carries the message placeholders (subject and body by mail, text in Slack). A group with no lead to act as loses the actions that need one (tasks, replies); when nothing it would do can run
 in its Slack channel, the fill is refused with a 422. Nothing is saved: the filled flow comes back off, and `tico automation create --file -` saves it.
 The same fill is `GET /api/v2/automations/templates/{id}?owner=...&inbox=...`.

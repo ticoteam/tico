@@ -14,6 +14,8 @@ export const DETAILS = 'details';
 /** The task's chat as a tab: never in the tab row. On a computer its address shows the chat as the page; on a phone it
     raises the chat card over the task's first page. */
 export const CHAT = 'chat';
+/** The mark on the history step of a thing opened from Details' own card (a phone): closing it goes back to Details. */
+export const FROM_DETAILS = 'fromDetails';
 
 /** A tab's words: a file's name without its extension (`letter.pdf` reads "letter"); a version number keeps its dot. */
 export const tabLabel = (name: string): string => name.replace(/\.(?=[a-z0-9]*[a-z])[a-z0-9]{1,5}$/i, '') || name;
@@ -38,7 +40,7 @@ export interface TaskTab {
   other?: string;
 }
 
-const answerable = (r: TaskRequirement) => !r.met && (r.may.includes('ok') || r.may.includes('no'));
+export const answerable = (r: TaskRequirement) => !r.met && (r.may.includes('ok') || r.may.includes('no'));
 
 /** Whether a requirement belongs where `email` is open: that email's own (a string), or none's (null: a page off the
     email tabs never shows an email's OK); undefined: any. */
@@ -198,7 +200,7 @@ export function defaultTab(tabs: TaskTab[]): string {
   return (tabs.find((x) => x.mark === 'ask') ?? tabs.find((x) => !x.chat))?.slug ?? DETAILS;
 }
 
-/** An email's OK task, as the server titles it ("Send: <subject> → <first recipient> +n", backend/email_sending.py
+/** An email's OK task, as the server titles it ("Send: <subject> → <first recipient> +n", backend/modules/channels/mail/email_sending.py
     send_title): the subject without "Send:" and its "Re:"/"Fwd:", and who it goes to. Null for any other title. */
 export function sendTitle(title: string): { subject: string; to?: string } | null {
   if (!/^send:/i.test(title)) return null;

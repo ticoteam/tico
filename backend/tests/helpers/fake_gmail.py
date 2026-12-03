@@ -16,7 +16,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
-from backend import gmail_live, gmail_watch, google_tokens, mail_facts, messaging
+from backend import gmail_live, gmail_watch, google_tokens, messaging
+from backend.modules.channels.mail import mail_facts
 from backend.tests.helpers.gmail_live import masked
 
 CURRENT = {}  # the fixture's fake, for put_mail
@@ -49,7 +50,21 @@ class FakeGmail:
                 "attachments": {},
                 "labels": [
                     {"id": name, "name": name, "type": "system"}
-                    for name in ("INBOX", "UNREAD", "SENT", "DRAFT", "STARRED", "IMPORTANT", "SPAM", "TRASH")
+                    for name in (
+                        "INBOX",
+                        "UNREAD",
+                        "SENT",
+                        "DRAFT",
+                        "STARRED",
+                        "IMPORTANT",
+                        "SPAM",
+                        "TRASH",
+                        "CATEGORY_PERSONAL",
+                        "CATEGORY_PROMOTIONS",
+                        "CATEGORY_SOCIAL",
+                        "CATEGORY_UPDATES",
+                        "CATEGORY_FORUMS",
+                    )
                 ],
             },
         )
@@ -134,6 +149,8 @@ class FakeGmail:
         box = self.box(mailbox)
         names = {row["id"]: row["name"] for row in box["labels"]}
         term = term.strip("()")  # the read API wraps the caller's query in parentheses
+        if term.startswith("-") and len(term) > 1:
+            return not self._term(mailbox, raw, term[1:])
         key, _, value = term.partition(":")
         value = value.strip('"').lower()
         epoch = int(raw["internalDate"]) // 1000

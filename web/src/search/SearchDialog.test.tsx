@@ -96,7 +96,7 @@ describe('Search @s1209', () => {
     await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Search' })).toBeNull());
   });
 
-  it('finds a teammate by name and opens their page; the last row hands the words to Tico', async () => {
+  it('finds a teammate by name and opens their page; a button in the foot hands the words to Tico', async () => {
     // a choice runs through the action layer (shell.goTo), which moves this router
     const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
     bind({ router });
@@ -108,10 +108,12 @@ describe('Search @s1209', () => {
     act(() => openSearch());
     const field = await screen.findByRole('combobox', { name: 'Search' });
     fireEvent.change(field, { target: { value: 'QA' } });
-    const people = await screen.findByRole('group', { name: 'People' });
+    // no task found (the server's search fails here): the first pill that found something shows
+    const people = await screen.findByRole('listbox', { name: 'People' });
+    expect(screen.getByRole('button', { name: 'People 1' }).getAttribute('aria-pressed')).toBe('true');
     expect(within(people).getByRole('option', { name: /QA Owner/ })).toBeTruthy();
-    const options = screen.getAllByRole('option');
-    expect(options.at(-1)?.textContent).toContain('Ask Tico about QA');
+    expect(screen.getAllByRole('option').some((o) => o.textContent?.includes('Ask Tico'))).toBe(false);
+    expect(screen.getByRole('button', { name: 'Ask Tico about QA' })).toBeTruthy();
     fireEvent.click(within(people).getByRole('option', { name: /QA Owner/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/team/qa'));
     expect(screen.queryByRole('combobox', { name: 'Search' })).toBeNull();
@@ -137,7 +139,7 @@ describe('Search @s1209', () => {
 
     const field = screen.getByRole('combobox', { name: 'Search' });
     fireEvent.change(field, { target: { value: 'QA' } });
-    await screen.findByRole('group', { name: 'People' });
+    await screen.findByRole('listbox', { name: 'People' });
     expect(screen.queryByRole('group', { name: 'Recent views' })).toBeNull();
     fireEvent.change(field, { target: { value: '' } });
     const again = await screen.findByRole('group', { name: 'Recent views' });
@@ -199,18 +201,65 @@ describe('Search @s1209', () => {
         render(<SearchDialog />);
         act(() => openSearch('QA'));
         const field = await screen.findByRole('combobox', { name: 'Search' });
+        // Tasks' pill shows while its hits are on their way; People is a press away
+        await screen.findByRole('status', { name: 'Searching' });
+        fireEvent.click(screen.getByRole('button', { name: 'People 2' }));
         const reviewer = await screen.findByRole('option', { name: /QA Reviewer/ });
         const scroll = vi.fn();
         Object.defineProperty(reviewer, 'scrollIntoView', { value: scroll });
         fireEvent.keyDown(field, { key: 'ArrowDown' });
+        fireEvent.keyDown(field, { key: 'ArrowDown' });
         expect(reviewer.getAttribute('aria-selected')).toBe('true');
         expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
         await act(async () => respond([tasks, people]));
-        expect(await screen.findByRole('option', { name: /QA task/ })).toBeTruthy();
+        expect(await screen.findByRole('button', { name: 'Tasks 1' })).toBeTruthy();
+        // the pill picked stays, and so does the row on it
+        expect(screen.queryByRole('option', { name: /QA task/ })).toBeNull();
         expect(reviewer.getAttribute('aria-selected')).toBe('true');
         fireEvent.keyDown(field, { key: 'Enter' });
         await waitFor(() => expect(router.state.location.pathname).toBe('/team/qa-reviewer'));
       },
     );
+  });
+
+  it('draws a person as a circle and an agent as a rounded square, beside a name that already says who', async () => {
+    const people: Group = {
+      name: 'People',
+      hits: [
+        { key: 'human:ann', title: 'Ann Lee', lead: { face: { initials: 'AL', hue: 40, name: 'Ann Lee' } }, run: { id: 'shell.goTo', input: { to: '/team/ann' } } },
+        { key: 'bot:qa', title: 'QA Owner', lead: { face: { initials: 'QO', hue: 200, bot: true, name: 'QA Owner' } }, run: { id: 'shell.goTo', input: { to: '/team/qa' } } },
+      ],
+    };
+    await vi.mocked(results.gather).withImplementation(
+      async () => [people],
+      async () => {
+        render(<SearchDialog />);
+        act(() => openSearch('a'));
+        fireEvent.click(await screen.findByRole('button', { name: 'People 2' }));
+        const face = (name: RegExp) => screen.getByRole('option', { name }).querySelector('.av')!;
+        await screen.findByRole('option', { name: /Ann Lee/ });
+        expect(face(/Ann Lee/).className).toBe('av av-22 is-person');
+        expect(face(/QA Owner/).className).toBe('av av-22 is-agent');
+        expect(face(/QA Owner/).getAttribute('aria-hidden')).toBe('true');
+      },
+    );
+  });
+
+  it('restores focus to the real pre-catcher opener element on close instead of dropping to body or catcher', async () => {
+    render(
+      <>
+        <button type="button">Open search trigger</button>
+        <SearchDialog />
+      </>,
+    );
+    const opener = screen.getByRole('button', { name: 'Open search trigger' });
+    opener.focus();
+    expect(document.activeElement).toBe(opener);
+    act(() => openSearch());
+    const field = await screen.findByRole('combobox', { name: 'Search' });
+    expect(document.activeElement).toBe(field);
+    fireEvent.keyDown(field, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Search' })).toBeNull());
+    expect(document.activeElement).toBe(opener);
   });
 });

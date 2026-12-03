@@ -17,11 +17,13 @@ from . import bot_access as A
 from . import identity_proxy
 from . import people as P
 from . import rooms
+from . import routine_principal
 from . import service_keys
 from . import skill_devices
 from . import team_rules
 from . import read_cache
 from . import report_managers
+from .harnesses import is_external, resolve_harness
 from .store import H, Problem, digest
 from . import bot_settings as BS
 
@@ -175,10 +177,14 @@ def bot_identity(c, actor, *, attempt_id=""):
 
     bot = H.actor_id(actor) if H.is_bot(actor) else None
     record = H.bot(c, bot) if bot else None
-    config = read_cache.one(c, BS.ONE_SQL, (bot,)) if record else None
-    if not record or record["state"] != "active" or not config:
+    if not record or record["state"] != "active":
         raise Problem("identity", "This bot is no longer available", 403)
-    external = agents.external_harness(c, bot)
+    # Resolve one principal by key, even when the shared roster cache is cold.
+    declaration = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    if declaration is None:
+        raise Problem("identity", "This bot is no longer available", 403)
+    config = H._json(declaration["config"], {}) or {}
+    external = resolve_harness(config) if is_external(config) else None
     credential = agents.row(c, bot)
     active_agent = credential is not None and not credential["revoked_at"]
     # Authentication still marks an active agent credential external while its configured harness changes.
@@ -196,6 +202,42 @@ def bot_identity(c, actor, *, attempt_id=""):
     return Identity(actor, "bot", attempt_id=attempt_id, runner_id=attempt["runner_id"] if attempt else "")
 
 
+class _NoSupportSessions:
+    """No module has registered Support's sessions: a `tico_sa_` token is no credential and a support identity is never
+    live, so nothing signs in through Support until backend/modules/support/registration.py registers it."""
+
+    def identity(self, c, token, settings):
+        raise Problem("identity", "Invalid credential", 401)
+
+    def check_live(self, c, who):
+        raise Problem("identity", "Invalid credential", 401)
+
+    def gate(self, who, path, method):
+        raise Problem("forbidden", "Tico support may not reach this", 403)
+
+
+# Tico support's time-limited sessions (backend/modules/support/support_access.py): identity(c, token, settings) for a
+# `tico_sa_` token, check_live(c, who) under each write's lock, and gate(who, path, method) before any route runs.
+_support_sessions = _NoSupportSessions()
+
+
+def register_support_sessions(sessions):
+    global _support_sessions
+    _support_sessions = sessions
+
+
+def _still_owner(c, who):
+    """Whether the person is the company owner as stored now, not as the request's role was read: ownership handed on
+    since leaves the old role behind. No stored owner: the environment's owner, which only a restart changes."""
+    from . import access
+
+    stored = access.owner_email(c)
+    if not stored:
+        return True
+    human = H.human(c, H.actor_id(who.actor)) or {}
+    return str(human.get("email") or "").strip().lower() == stored
+
+
 def validate_identity(c, who):
     if who.view:
         # The view must still be open and the bot still allowed; then the run it came from is checked as any bot's.
@@ -204,13 +246,17 @@ def validate_identity(c, who):
         app_view.check_live(c, who)
     if who.support:
         # No roster row: the session it came in with must still be live.
-        from .modules.support import support_access
-
-        support_access.check_live(c, who)
+        _support_sessions.check_live(c, who)
         return
-    if who.task_actor:
+    if who.task_actor or (who.role != "bot" and who.attempt_id):
+        bot_actor = who.task_actor
+        if not bot_actor:
+            found = c.execute("SELECT bot_id FROM attempts WHERE id=?", (who.attempt_id,)).fetchone()
+            if not found:
+                raise Problem("stale_lease", "Execution ownership expired; stop work and reconnect", 409)
+            bot_actor = "bot:" + found["bot_id"]
         validate_identity(
-            c, Identity(who.task_actor, 'bot', runner_id=who.runner_id, attempt_id=who.attempt_id, agent=who.agent)
+            c, Identity(bot_actor, 'bot', runner_id=who.runner_id, attempt_id=who.attempt_id, agent=who.agent)
         )
     if who.role == "service":
         # Again under a write's lock: a key revoked since the request began writes nothing.
@@ -226,6 +272,14 @@ def validate_identity(c, who):
     ):
         # Again under a write's lock: a device revoked since the request began writes nothing.
         raise Problem("identity", "Invalid credential", 401)
+    if who.via_token and who.token_id and not who.via and who.scope != skill_devices.SCOPE:
+        # Again under a write's lock: a personal or OAuth token revoked or expired since the request began writes nothing.
+        if not c.execute(
+            "SELECT 1 FROM human_tokens WHERE id=? AND revoked_at IS NULL "
+            "AND (expires_at IS NULL OR expires_at='' OR expires_at>?)",
+            (who.token_id, H.now()),
+        ).fetchone():
+            raise Problem("identity", "Invalid credential", 401)
     if who.role in ("owner", "human"):
         if not H.human(c, H.actor_id(who.actor)):
             raise Problem("identity", "Unknown person", 401)
@@ -233,7 +287,7 @@ def validate_identity(c, who):
         # The owner can always sign in: nobody turns the owner's sign-in off (backend/access.py edit_person).
         if barred == "left":
             raise Problem("identity", "This person has left the company", 403)
-        if barred == "off" and who.role != "owner":
+        if barred == "off" and not (who.role == "owner" and _still_owner(c, who)):
             raise Problem("identity", "Sign-in is off for this account. Ask an admin to turn it on", 403)
         return
     if who.role == "bot" and who.agent:
@@ -395,6 +449,13 @@ class Auth:
             return policy
 
         return read_cache.value(c, ("native_read_policy",), build, shared=True)
+
+    def adopted(self, c):
+        """Whether the owner and access list in force are the ones `c` reads: a read snapshot begun after sync_access
+        may already see a newer transfer or list (visuals._snapshot)."""
+        from . import row_clock
+
+        return row_clock.access_rows(c) == self._access_seen
 
     def sync_access(self, c):
         """Adopt the stored owner and access list. One indexed read per request keeps a transfer
@@ -658,7 +719,7 @@ class Auth:
 
         Only a turn the person started themselves in their own Assistant room counts: the message that queued the job
         came from the room's owner through /api/v2/assistant/messages (the only door that sets the `assistant`
-        reference), or the Assistant's voice session in a call in that room that is theirs alone. Any other turn of the
+        reference), by hand or with their personal token (rooms.assistant_turn_person), or the Assistant's voice session in a call in that room that is theirs alone. Any other turn of the
         assistant bot (a Slack route, a meeting delivery, a group call, a routine) stays the bot's own.
 
         Everyone's chat is the Assistant, the owner's too (backend/assistant.py): a Strategy Owner turn, even one queued
@@ -673,14 +734,13 @@ class Auth:
         ):
             return None
         row = c.execute(
-            # The room's root decides, so a sub-thread of the person's own room is theirs too (rooms.personal_root).
-            "SELECT v.owner_id,m.refs FROM jobs j JOIN messages m ON m.id=j.message_id "
-            "JOIN conversations c0 ON c0.id=m.conversation_id "
-            "JOIN conversations v ON v.id=COALESCE(NULLIF(c0.root_id,''),c0.id) WHERE j.id=? AND v.scope='personal' "
-            "AND v.room_key=? AND m.sender_id=v.owner_id AND json_extract(m.refs,'$.assistant')=1",
-            (attempt["job_id"], room_key),
+            "SELECT m.conversation_id,m.sender_id,m.recipient_id,m.refs,m.deleted_at FROM jobs j "
+            "JOIN messages m ON m.id=j.message_id WHERE j.id=?",
+            (attempt["job_id"],),
         ).fetchone()
-        if not row:
+        # The person's own message in their room or a sub-thread of it: the one rule (rooms.assistant_turn_person).
+        owner = rooms.assistant_turn_person(c, row, "bot:" + attempt["bot_id"]) if row else ""
+        if not owner:
             # The Assistant's voice session in a call in the person's own Assistant chat that is theirs alone, pinned
             # to them at its claim (rooms.pin_call_lease): their own chat by voice, while the call still qualifies
             # (rooms.call_person, checked on every request), so nobody else in it is ever heard with their rights.
@@ -688,11 +748,33 @@ class Auth:
             if not person or rooms.call_person(c, attempt["job_id"]) != person:
                 return None
             return self.chat_person(c, person, attempt["bot_id"], attempt["id"], attempt["runner_id"])
-        person = self.chat_person(c, row["owner_id"], attempt["bot_id"], attempt["id"], attempt["runner_id"])
-        if person and isinstance((H._json(row["refs"], {}) or {}).get("make_page"), dict):
+        person = self.chat_person(c, owner, attempt["bot_id"], attempt["id"], attempt["runner_id"])
+        refs = H._json(row["refs"], {}) or {}
+        if person and isinstance(refs.get("make_page"), dict) and not refs.get("via"):
             # The page request acts with the person's full rights; the attempt still identifies its Assistant.
             return replace(person, task_actor="")
         return person
+
+    def routine_person(self, c, attempt):
+        """The person a turn of their own message routine acts as on their own mail (backend/routine_principal.py), or
+        None. Every condition is checked on each request: the shared Assistant's live lease, its task tied by Tico to
+        a routine that person still owns (`binding`), and the person still able to sign in (`chat_person`). Its
+        `via` is "assistant_routine", never the chat's "assistant", so nothing a chat turn may do follows from it."""
+        return self._routine(c, attempt)[0]
+
+    def _routine(self, c, attempt):
+        """(`routine_person`, the routine that started the turn), or (None, "")."""
+        if (
+            attempt["bot_id"] != self.settings.assistant_bot
+            or attempt["state"] not in ("leased", "running")
+            or str(attempt["lease_until"] or "") <= H.now()
+        ):
+            return None, ""
+        pid, automation = routine_principal.binding(c, attempt["task_id"])
+        if not pid:
+            return None, ""
+        person = self.chat_person(c, H.human_actor(pid), attempt["bot_id"], attempt["id"], attempt["runner_id"])
+        return (replace(person, via=routine_principal.VIA), automation) if person else (None, "")
 
     def chat_person(self, c, owner_actor, bot, attempt_id="", runner_id=""):
         """The person a turn of their chat bot (`bot`: the Assistant) acts as, with their rights and nobody more, or
@@ -715,6 +797,20 @@ class Auth:
             attempt_id=attempt_id,
             runner_id=runner_id,
         )
+
+    def _routine_mail(self, c, attempt, path, method):
+        """A routine turn's request on the mail family: its person (`routine_person`) on the routes it may use, 403 on
+        the rest. Outside it, its person only on its own reads (`routine_principal.reads`: their learned lines and the
+        routine that started it). Anywhere else, or for a turn that is not a person's bound routine, None: the bot's
+        own identity."""
+        mail = routine_principal.in_scope(path)
+        if not mail and not routine_principal.may_read(method, path):
+            return None
+        person, automation = self._routine(c, attempt)
+        if person and mail:
+            routine_principal.gate(method, path)
+            return person
+        return person if person and routine_principal.reads(method, path, automation) else None
 
     def authenticate(self, headers, path="", method=""):
         bearer = headers.get("authorization", "")
@@ -740,9 +836,7 @@ class Auth:
                 if path:  # a stream's re-check passes no path; it was gated when it opened
                     app_view.gate(path, method)
             elif token.startswith("tico_sa_"):
-                from .modules.support import support_access
-
-                who = support_access.identity(c, token, self.settings)
+                who = _support_sessions.identity(c, token, self.settings)
             elif token:
                 row = c.execute(
                     "SELECT id FROM runners WHERE token_hash=? AND revoked_at IS NULL", (digest(token),)
@@ -770,7 +864,16 @@ class Auth:
                         own_credentials = method == "GET" and path == "/api/v2/credential-runtime"
                         if path and not own_credentials and not path.startswith(("/api/v2/attempts/", "/api/v2/jobs/")):
                             validate_identity(c, who)
-                            who = self.assistant_principal(c, attempt) or who
+                            person = self.assistant_principal(c, attempt)
+                            if (
+                                not person
+                                and attempt["bot_id"] == self.settings.assistant_bot
+                                and rooms.run_scope(c, attempt["id"])[0] == "gone"
+                            ):
+                                # A turn for someone who may no longer sign in acts for nobody, never as the shared
+                                # Assistant with its own wider rights.
+                                raise Problem("identity", "The person this turn works for may no longer sign in", 403)
+                            who = person or self._routine_mail(c, attempt, path, method) or who
                     elif not (who := self.identity_from_personal_token(c, token)):
                         raise Problem("identity", "Invalid credential", 401)
             elif self.local_session(cookies(headers)):
@@ -812,9 +915,7 @@ class Auth:
             if who.actor == relationship_runs.ACTOR:
                 relationship_runs.gate(c, self, who, path, method)
             if who.support:
-                from .modules.support import support_access
-
-                support_access.gate(who, path, method)
+                _support_sessions.gate(who, path, method)
             action = headers.get("x-tico-assistant-action", "")
             if action:
                 # The person's own click on something the Assistant proposed (backend/assistant.py
@@ -1138,10 +1239,10 @@ class Auth:
         inherited_private = A.qlist(sorted(private_subjects(c, who.actor)))
         parties = A.qlist(sorted(subjects(c, who.actor)))
         me = A.q(who.actor)
-        from . import call_follow_ups
-        from .meeting_audience import participant_access_sql
+        from . import channel_hooks
 
-        participant = participant_access_sql(c, me)
+        calls = channel_hooks.calls()
+        participant = calls.participant_access_sql(c, me)
         # A person assignee reads the task as its requester does (hubdb.task_private_readable); an agent assignee gains
         # nothing, and nor does anyone's manager.
         assignee = assignee_sql(who.actor) + " OR " if H.is_human(who.actor) else ""
@@ -1149,7 +1250,7 @@ class Auth:
         audience = (
             f"({assignee}owner_id IN {inherited_private} OR requester_id IN {inherited_private} "
             f"OR (coalesce(private,1)<>0 AND ({reader_sql(c, who.actor)} OR ({participant}) "
-            f"OR {call_follow_ups.reader_sql(c, who.actor)})) "
+            f"OR {calls.follow_up_reader_sql(c, who.actor)})) "
             f"OR (coalesce(private,1)=0 AND (owner_id IN {parties} OR requester_id IN {parties} OR ({clear}))))"
         )
         if who.attempt_id and H.assistant_actor(c) in (who.actor, who.task_actor):
@@ -1193,8 +1294,8 @@ class Auth:
             carried_assignee = assignee_sql(who.task_actor) + " OR " if H.is_human(who.task_actor) else ""
             audience += (
                 f" AND (coalesce(private,1)=0 OR {carried_assignee}owner_id IN {carried} OR requester_id IN {carried} "
-                f"OR {reader_sql(c, who.task_actor)} OR ({participant_access_sql(c, actor)}) "
-                f"OR {call_follow_ups.reader_sql(c, who.task_actor)}{own_oks})"
+                f"OR {reader_sql(c, who.task_actor)} OR ({calls.participant_access_sql(c, actor)}) "
+                f"OR {calls.follow_up_reader_sql(c, who.task_actor)}{own_oks})"
             )
         from . import counsel
 
@@ -1226,12 +1327,7 @@ class Auth:
 
         # Pages ask this once per bot, so it reads the snapshot's roster, entries and archived bots as they are (people
         # `manages` only reads them): copying them per call was most of a non-admin's time on the people pages.
-        archived = read_cache.value(
-            c,
-            ("archived_bots",),
-            lambda: frozenset(row["id"] for row in H.bots(c) if row.get("state") == "archived"),
-            shared=True,
-        )
+        archived = H.archived_bots(c)
         roster, entries = views.roster(c, shared=True), views.entries(c, shared=True)
         return P.manages(H.actor_id(who.actor), kind, ident, roster, entries, archived, True)
 
@@ -1250,6 +1346,26 @@ class Auth:
         email = str(human.get("email") or "").lower()
         role = "owner" if email and email == self.owner_email else "human"
         return Identity(actor, role, email=email)
+
+    def fresh_identity(self, c: Any, who: Identity) -> Identity:
+        """`who` with its owner role read again from the stored owner and access lists, for an owner or admin check
+        under a write's lock: a transfer or a demotion committed since the request authenticated takes effect at once
+        (bot_admin reads the lists this synced). A person who left is refused, and one whose sign-in is off unless they
+        are the owner now: the same rule as validate_identity."""
+        self.sync_access(c)
+        if who.role not in ("owner", "human") or who.support:
+            return who
+        human = H.human(c, H.actor_id(who.actor)) if str(who.actor).startswith("human:") else None
+        barred = standing(c, human["id"]) if human else "left"
+        email = str((human or {}).get("email") or "").lower()
+        if not self.owner_email:
+            # No owner is known here, so none was handed on: the role stays as signed in (validate_identity's rule).
+            role = who.role
+        else:
+            role = "owner" if email and email == self.owner_email else "human"
+        if barred == "left" or (barred and role != "owner"):
+            raise Problem("identity", "The person who requested this change is no longer on the roster", 403)
+        return replace(who, role=role, email=email)
 
     def domain(self, who):
         if who.role == "runner":
@@ -1342,7 +1458,7 @@ class Auth:
         slug = H.actor_id(actor)
         if Auth.bot_contact(c, who, slug, conversation_id, task_id, kind):
             return
-        row = c.execute(BS.ONE_SQL, (slug,)).fetchone()
+        row = BS.one(c, slug)
         declared = json.loads(row["config"]) if row and row["config"] else {}
         if declared.get("bot_contact") == "tasks":
             raise Problem(
@@ -1443,7 +1559,8 @@ class Auth:
         if not actor or not str(actor).startswith("human:"):
             raise Problem("forbidden", "This " + name + " turn is not acting for a signed-in person", 403)
         human = H.human(c, H.actor_id(actor))
-        if not human:
+        # Left or with sign-in off (standing): the turn acts for nobody.
+        if not human or standing(c, human["id"]):
             raise Problem("forbidden", "The initiating person is no longer on the roster", 403)
         email = str(human.get("email") or "").lower()
         role = "owner" if email and email == self.owner_email else "human"

@@ -109,7 +109,7 @@ Open the link in your browser: the app opens on **Finish setup**. Then:
    It joins the server's own Docker network, so it needs no domain, and the computer shows online in a few seconds.
 4. **Create my team.** Eleven built-in bots are created automatically: Assistant, Agent Ops, Librarian, Strategy Owner, General Manager,
    Finance Owner, Rules Owner, Design Owner, Updates Owner, Automations Owner and Tools Owner. Each other role you picked waits as a Recruiting seat;
-   recruiting one creates a bot in **Needs setup** until you talk to it. A switched-on Inbox Manager is the exception: it is made as a bot linked to its mailbox.
+   recruiting one creates a bot in **Needs setup** until you talk to it.
 5. **Sign in to your models.** For either Claude and ChatGPT subscription choice, sign in to each model subscription you chose:
    Claude Code and Codex (ChatGPT through Codex). One signed-in model is enough for the first result; Health lists the others
    until you sign in. **Tico Gateway only** needs no model sign-in. In **Settings > Computers**, wait for each
@@ -398,7 +398,7 @@ plans and diagnostics, and stay in setup's 0600 private environment copy for ret
 excluded from public setup state and runner settings. An explicit nonempty environment value replaces its saved value.
 
 For an existing workspace with an Inbox key, a signed-in owner or admin can connect its Inbox to a company in the
-customer portal. In **Tools > Settings > Email**, open **Join your company's shared Inbox** and follow the
+customer portal. In **Library > Tools > Email**, open **Join your company's shared Inbox** and follow the
 portal link to obtain a five-minute connection code. Paste it into the workspace, preview the company name and ID,
 then confirm sharing in both directions: existing workspace inboxes and messages join the company's shared Inbox,
 and the workspace's agents can read that shared Inbox. The key stays on the server; no agent receives it. A saved
@@ -804,7 +804,7 @@ and only while they are wanted:
 shows on its Settings card and the Meetings Sources strip.
 
 *Mail and calendar* need nothing on a computer: the Tico server reads and acts on Gmail and Google Calendar itself,
-with the key or grants set up in Tools > Settings > Email ([Message bots](mail.md#set-up-google-in-settings)). The first
+with the key or grants set up in Library > Tools > Email ([Message bots](mail.md#set-up-google-in-settings)). The first
 start after the update deletes a Google key, connected-account file and mail database an older install left on the
 runner.
 `TICO_SIDE_JOBS=0` in the container's environment turns the supervisor off.

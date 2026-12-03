@@ -21,12 +21,14 @@ from typing import Annotated
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
+from . import area_hooks
 from . import getting_started as GS
 from . import librarian as L
-from . import market as MK
 from . import models as M
 from .store import H, Problem, encode
 from .api_contract import api_v2
+from .deps import Injected
 
 DOCS_KEY = "librarian.docs_setup"
 MARKET_KEY = "librarian.market_setup"
@@ -215,7 +217,10 @@ def market_text(answers, serves=()):
     for key in QUESTIONS:
         lines += ["## " + HEADINGS[key], "", answers[key] or "(blank)", ""]
     if serves:  # where the company serves: the sizes are for these places
-        lines += ["Serves: " + MK._for_task("; ".join(serves)) + ". Size the market for these places.", ""]
+        lines += [
+            "Serves: " + area_hooks.market().for_task("; ".join(serves)) + ". Size the market for these places.",
+            "",
+        ]
     lines += [
         "What Market tracks: start the Coverage universe page with a section \"What Market tracks\": the "
         "competitors (core unless a source shows otherwise), the buyer segments, and the channels, topics, "
@@ -252,45 +257,55 @@ def setup_market(c, auth, who, body):
     return view(c, who)["market"]
 
 
-def install(app, store, auth, mutate):
-    @app.get(
-        "/api/v2/librarian/setup",
-        **api_v2(
-            "Docs",
-            "getLibrarianSetup",
-            "The Librarian's first-run setup for the caller: whether Docs asks where the docs are, and the owner's market answers so far",
-            "LibrarianSetup",
-        ),
-    )
-    def read(request: Request):
-        who = L.person(request)
-        auth.domain(who)
-        with store.read() as c:
-            return view(c, who)
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/librarian/setup/docs",
-        **api_v2(
-            "Docs",
-            "setUpDocs",
-            "Add the places the caller's docs are as sources and file one \"Set up Docs\" task to the Librarian; `skip` hides the first-visit question for the caller only",
-        ),
-    )
-    def docs(request: Request, body: DocsSetup):
-        who = L.person(request)
-        auth.domain(who)
-        return mutate(request, body, lambda c: setup_docs(c, auth, who, body))
 
-    @app.post(
-        "/api/v2/librarian/setup/market",
-        **api_v2(
-            "Docs",
-            "setUpMarket",
-            "Owner only: keep the answers to the Librarian's four market questions (`save`, `skip`), or `finish` and file \"Set up the market map\", which builds the map and sets what Market tracks",
-            "LibrarianMarketSetup",
-        ),
-    )
-    def market(request: Request, body: MarketSetup):
-        who = L.person(request)
-        auth.domain(who)
-        return mutate(request, body, lambda c: setup_market(c, auth, who, body))
+@router.get(
+    "/api/v2/librarian/setup",
+    **api_v2(
+        "Docs",
+        "getLibrarianSetup",
+        "The Librarian's first-run setup for the caller: whether Docs asks where the docs are, and the owner's market answers so far",
+        "LibrarianSetup",
+    ),
+)
+def read(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    who = L.person(request)
+    auth.domain(who)
+    with store.read() as c:
+        return view(c, who)
+
+
+@router.post(
+    "/api/v2/librarian/setup/docs",
+    **api_v2(
+        "Docs",
+        "setUpDocs",
+        "Add the places the caller's docs are as sources and file one \"Set up Docs\" task to the Librarian; `skip` hides the first-visit question for the caller only",
+    ),
+)
+def docs(request: Request, body: DocsSetup, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = L.person(request)
+    auth.domain(who)
+    return mutate(request, body, lambda c: setup_docs(c, auth, who, body))
+
+
+@router.post(
+    "/api/v2/librarian/setup/market",
+    **api_v2(
+        "Docs",
+        "setUpMarket",
+        "Owner only: keep the answers to the Librarian's four market questions (`save`, `skip`), or `finish` and file \"Set up the market map\", which builds the map and sets what Market tracks",
+        "LibrarianMarketSetup",
+    ),
+)
+def market(request: Request, body: MarketSetup, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = L.person(request)
+    auth.domain(who)
+    return mutate(request, body, lambda c: setup_market(c, auth, who, body))

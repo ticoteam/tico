@@ -17,10 +17,13 @@ Nothing here runs an agent or sends it work: a seat holds no work (backend/lifec
 
 import time
 import uuid
-from typing import Annotated
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Annotated, Any
 
+from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import groups as Groups
 from . import hubdb as H
 from . import lifecycle
@@ -31,8 +34,13 @@ from .providers import MODEL_CATALOG
 from . import recruiting
 from .recruiting import end_draft
 from .store import Problem, digest, encode
-from .modules.support.support import CONTROL, SupportTicket, require_on, require_person
+from .hubdb_text import CONTROL_CHARS as CONTROL
 from .api_contract import api_v2
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .onboarding import Onboarding
+    from .settings_admin import SettingsAdmin
 
 AGENTS = (
     {
@@ -348,8 +356,9 @@ def _request(
     """File the request with Tico, then keep the seat in the transaction that keeps Tico's ticket. The request is reserved
     under its Idempotency-Key first, so two identical requests file once, and a request that fails releases what it
     reserved."""
-    require_person(who)
-    require_on(settings)
+    support = request.app.state.support  # backend/modules/support/support.py, installed by backend/app.py
+    support.require_person(who)
+    support.require_on(settings)
     agent = agent_for(agent_id, name)
     first_task = str(first_task or "").strip()
     key = request.headers.get("idempotency-key") or ""
@@ -388,8 +397,8 @@ def _request(
 
     try:
         # The ticket goes without the request's key: the reservation above is the key's record.
-        request.app.state.support.file(
-            who, SupportTicket(message=_ticket_message(agent), kind="feedback", include_ids=False), "", on_filed=keep
+        support.file(
+            who, support.ticket(message=_ticket_message(agent), kind="feedback", include_ids=False), "", on_filed=keep
         )
     except BaseException:
         with store.transaction() as c:
@@ -442,8 +451,9 @@ def cancel_request(request, store, auth, settings, who, seat_id):
     """Withdraw a seat's cloud agent request. The seat is marked canceling first, so nothing changes it while Tico is
     told on the request's ticket. Then it closes and the first task is let go. If Tico cannot be reached, or the last step
     fails, the request is requested again and the person can try once more. A repeat answers the same."""
-    require_person(who)
-    require_on(settings)
+    support = request.app.state.support
+    support.require_person(who)
+    support.require_on(settings)
     recover(store, seat_id)
     with store.transaction() as c:
         row = _requested(c, seat_id)
@@ -579,117 +589,153 @@ def _seat_agent(c, who, row):
     }
 
 
-def install(app, store, auth, settings, mutate, settings_admin, onboarding):
-    from fastapi import Request
+@dataclass(frozen=True)
+class Services:
+    settings_admin: SettingsAdmin
 
-    @app.get(
-        "/api/v2/cloud-agents",
-        **api_v2(
-            "Team chart",
-            "listCloudAgents",
-            "The cloud coding agents: the supported ones are added to the team, the others are requested from Tico",
-            "CloudAgentList",
-        ),
-    )
-    def cloud_agents(request: Request):
-        """The cloud coding agents: the supported ones are added to the team, the others are requested from Tico."""
-        auth.domain(request.state.identity)
-        return {"agents": listing()}
 
-    @app.post(
-        "/api/v2/cloud-agents/{agent_id}/add",
-        **api_v2(
-            "Team chart",
-            "addCloudAgent",
-            "Add an agent Tico connects as a Tico bot on the harness it runs on, placed under `reports_to`, or in the seat's place when `seat_id` names one, which the bot then fills",
-            "CloudAgentAdded",
-        ),
-    )
-    def cloud_agent_add(request: Request, agent_id: str, body: CloudAgentAdd):
-        """Add an agent Tico connects as a Tico bot on the harness it runs on, placed under `reports_to`, or in the seat's
-        place when `seat_id` names one, which the bot then fills."""
-        who = request.state.identity
-        auth.domain(who)
-        require_person(who)
-        agent = addable(agent_id)
-        recover(store, body.seat_id)
-        return mutate(request, body, lambda c: _add_bot(c, auth, onboarding, settings_admin, who, agent, body))
+def wire(app: Any, settings_admin: SettingsAdmin) -> None:
+    """Where the old install stood: the settings admin a cloud agent's add reads, on `app.state.cloud_agents_services`."""
+    app.state.cloud_agents_services = Services(settings_admin=settings_admin)
 
-    @app.post(
-        "/api/v2/cloud-agents/{agent_id}/request",
-        **api_v2(
-            "Team chart",
-            "requestCloudAgent",
-            "Request an agent Tico does not connect yet: a seat for it goes on the chart now and Tico's team builds the connection. `other` takes the agent's name or website in `name`",
-            "Seat",
-        ),
-    )
-    def cloud_agent_request(request: Request, agent_id: str, body: CloudAgentRequest):
-        """Request an agent Tico does not connect yet: a seat for it goes on the chart now and Tico's team builds the
-        connection. `other` takes the agent's name or website in `name`."""
-        who = request.state.identity
-        auth.domain(who)
-        return _request(
-            request,
-            store,
-            auth,
-            settings,
-            who,
-            agent_id,
-            name=body.name,
-            first_task=body.first_task,
-            team=body.team,
-            reports_to=body.reports_to,
-        )
 
-    @app.post(
-        "/api/v2/seats/{seat_id}/request-agent",
-        **api_v2(
-            "Team chart",
-            "requestSeatAgent",
-            "Request a cloud agent for a seat that has none: the seat keeps its role and holds its place until the agent connects",
-            "Seat",
-        ),
-    )
-    def seat_request_agent(request: Request, seat_id: str, body: SeatAgentRequest):
-        """Request a cloud agent for a seat that has none. The seat keeps its role and holds its place until the agent
-        connects."""
-        who = request.state.identity
-        auth.domain(who)
-        return _request(
-            request, store, auth, settings, who, body.agent, name=body.name, first_task=body.first_task, seat_id=seat_id
-        )
+def _services(request: Request) -> Services:
+    return request.app.state.cloud_agents_services
 
-    @app.post(
-        "/api/v2/seats/{seat_id}/cancel-request",
-        **api_v2(
-            "Team chart",
-            "cancelSeatRequest",
-            "Withdraw a seat's cloud agent request: Tico hears of it, the seat closes and its first task is declined",
-            "SeatCanceled",
-        ),
-    )
-    def seat_cancel_request(request: Request, seat_id: str):
-        """Withdraw a seat's cloud agent request: Tico hears of it, the seat closes and its first task is let go."""
-        who = request.state.identity
-        auth.domain(who)
-        return cancel_request(request, store, auth, settings, who, seat_id)
 
-    @app.get(
-        "/api/v2/seats/{seat_id}/request",
-        **api_v2(
-            "Team chart",
-            "getSeatAgent",
-            "A seat's cloud agent: where its request stands (requested, building, ready) and the first task waiting for it",
-            "SeatAgent",
-        ),
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/cloud-agents",
+    **api_v2(
+        "Team chart",
+        "listCloudAgents",
+        "The cloud coding agents: the supported ones are added to the team, the others are requested from Tico",
+        "CloudAgentList",
+    ),
+)
+def cloud_agents(request: Request, deps: Injected):
+    """The cloud coding agents: the supported ones are added to the team, the others are requested from Tico."""
+    auth = deps.auth
+    auth.domain(request.state.identity)
+    return {"agents": listing()}
+
+
+@router.post(
+    "/api/v2/cloud-agents/{agent_id}/add",
+    **api_v2(
+        "Team chart",
+        "addCloudAgent",
+        "Add an agent Tico connects as a Tico bot on the harness it runs on, placed under `reports_to`, or in the seat's place when `seat_id` names one, which the bot then fills",
+        "CloudAgentAdded",
+    ),
+)
+def cloud_agent_add(request: Request, deps: Injected, agent_id: str, body: CloudAgentAdd):
+    """Add an agent Tico connects as a Tico bot on the harness it runs on, placed under `reports_to`, or in the seat's
+    place when `seat_id` names one, which the bot then fills."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    settings_admin = _services(request).settings_admin
+    onboarding: Onboarding = request.app.state.onboarding
+    who = request.state.identity
+    auth.domain(who)
+    request.app.state.support.require_person(who)
+    agent = addable(agent_id)
+    recover(store, body.seat_id)
+    return mutate(request, body, lambda c: _add_bot(c, auth, onboarding, settings_admin, who, agent, body))
+
+
+@router.post(
+    "/api/v2/cloud-agents/{agent_id}/request",
+    **api_v2(
+        "Team chart",
+        "requestCloudAgent",
+        "Request an agent Tico does not connect yet: a seat for it goes on the chart now and Tico's team builds the connection. `other` takes the agent's name or website in `name`",
+        "Seat",
+    ),
+)
+def cloud_agent_request(request: Request, deps: Injected, agent_id: str, body: CloudAgentRequest):
+    """Request an agent Tico does not connect yet: a seat for it goes on the chart now and Tico's team builds the
+    connection. `other` takes the agent's name or website in `name`."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    auth.domain(who)
+    return _request(
+        request,
+        store,
+        auth,
+        settings,
+        who,
+        agent_id,
+        name=body.name,
+        first_task=body.first_task,
+        team=body.team,
+        reports_to=body.reports_to,
     )
-    def seat_agent_request(request: Request, seat_id: str):
-        """A seat's cloud agent: where its request stands and the first task waiting for the agent."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            row = lifecycle.seat(c, seat_id)
-            if not row["agent"]:
-                raise Problem("not_found", "No cloud agent is requested for this seat", 404)
-            return _seat_agent(c, who, row)
+
+
+@router.post(
+    "/api/v2/seats/{seat_id}/request-agent",
+    **api_v2(
+        "Team chart",
+        "requestSeatAgent",
+        "Request a cloud agent for a seat that has none: the seat keeps its role and holds its place until the agent connects",
+        "Seat",
+    ),
+)
+def seat_request_agent(request: Request, deps: Injected, seat_id: str, body: SeatAgentRequest):
+    """Request a cloud agent for a seat that has none. The seat keeps its role and holds its place until the agent
+    connects."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    auth.domain(who)
+    return _request(
+        request, store, auth, settings, who, body.agent, name=body.name, first_task=body.first_task, seat_id=seat_id
+    )
+
+
+@router.post(
+    "/api/v2/seats/{seat_id}/cancel-request",
+    **api_v2(
+        "Team chart",
+        "cancelSeatRequest",
+        "Withdraw a seat's cloud agent request: Tico hears of it, the seat closes and its first task is declined",
+        "SeatCanceled",
+    ),
+)
+def seat_cancel_request(request: Request, deps: Injected, seat_id: str):
+    """Withdraw a seat's cloud agent request: Tico hears of it, the seat closes and its first task is let go."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+    auth.domain(who)
+    return cancel_request(request, store, auth, settings, who, seat_id)
+
+
+@router.get(
+    "/api/v2/seats/{seat_id}/request",
+    **api_v2(
+        "Team chart",
+        "getSeatAgent",
+        "A seat's cloud agent: where its request stands (requested, building, ready) and the first task waiting for it",
+        "SeatAgent",
+    ),
+)
+def seat_agent_request(request: Request, deps: Injected, seat_id: str):
+    """A seat's cloud agent: where its request stands and the first task waiting for the agent."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        row = lifecycle.seat(c, seat_id)
+        if not row["agent"]:
+            raise Problem("not_found", "No cloud agent is requested for this seat", 404)
+        return _seat_agent(c, who, row)

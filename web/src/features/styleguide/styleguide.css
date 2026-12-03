@@ -9,7 +9,7 @@
 
   & .sg-sec:last-child {
     border-bottom: 0;
-    min-height: calc(100vh - 150px);
+    min-height: calc(100dvh - 150px);
   }
 
   & .sg-h {

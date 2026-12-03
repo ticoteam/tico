@@ -1,6 +1,0 @@
-{
-  "backend/webhooks.py": {
-    "core-imports-app": 2,
-    "no-install-closure": 1
-  }
-}

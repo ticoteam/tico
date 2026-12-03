@@ -1,8 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { registry } from '@/actions';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { loadAllActions, registry } from '@/actions';
 import { queryClient } from '@/data';
 import { goalsTreeQuery, productsQuery, strategyQuery } from './queries';
 import { companySearch } from './search';
+
+// every area's actions, as Search loads them on its first open
+beforeAll(async () => {
+  await loadAllActions();
+});
 
 // Made-up rows only.
 const sig = () => new AbortController().signal;
@@ -13,6 +18,10 @@ describe('company search', () => {
   it('finds goals, bets and products by name, each going to its page (pipelines are Tasks’ group)', async () => {
     queryClient.setQueryData(goalsTreeQuery.queryKey, { goals: [{ id: 'g1', title: 'Beat the first frost' }, { id: 'g2', title: 'Ship seeds' }] } as never);
     queryClient.setQueryData(strategyQuery.queryKey, {
+      label: 'Strategy',
+      may_edit: false,
+      goals_by_bet: {},
+      health_by_bet: {},
       current: null,
       bets: [
         { id: 'b1', statement: 'Frost guides sell kits', status: 'active' },

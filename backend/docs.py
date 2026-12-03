@@ -12,17 +12,22 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
 import threading
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from email.parser import BytesParser
 from email.policy import HTTP
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, Any, cast
 from urllib.parse import quote, urlsplit
 
-from fastapi import Query, Request
+from fastapi import FastAPI, Query, Request
 from pydantic import Field, StringConstraints
 
 from clients import urlparts
 
+from . import api_routing
 from . import docs_import_run
 from . import manual
 from . import models as M
@@ -30,6 +35,11 @@ from .names import lookup
 from .slugs import slugify
 from .store import H, Problem, encode
 from .api_contract import api_v2
+from .deps import Injected, of
+
+if TYPE_CHECKING:
+    from .auth import Auth
+    from .store import Store
 
 KINDS = ("website", "google_drive", "google_doc", "notion", "github", "other")
 MAX_BODY = 1_000_000
@@ -70,7 +80,7 @@ def reserved(c, path, doc_id, actor):
 
 
 # ------------------------------------------------------------------ docs another module writes
-# A module that keeps its own records as docs (Market's pages, backend/market.py) adds a function here: given a doc id,
+# A module that keeps its own records as docs (Market's pages, backend/modules/market/market.py) adds a function here: given a doc id,
 # it answers why the Docs routes may not change that doc (None when it is not theirs). The doc is still listed, read
 # and searched like any other; only its module writes it, so its own permissions and history apply.
 MANAGERS = []
@@ -818,7 +828,17 @@ class Docs:
             mine_only = body.own_version_only and row["updated_by_id"] != who.actor
             partial = body.body is not None and (body.section is not None or body.append)
             version = body.version
-            if partial and not mine_only and version != row["version"] and self.target_unchanged(c, row, body):
+            # Only a body-only write to a live doc, read at an older version, may land on the newer one: a rename,
+            # move, archive or lock sent with it would overwrite what the newer version set without anyone reading it.
+            body_only = body.title is None and body.path is None and body.archived is None and body.locked is None
+            if (
+                partial
+                and body_only
+                and not row["archived"]
+                and not mine_only
+                and version < row["version"]
+                and self.target_unchanged(c, row, body)
+            ):
                 version = row["version"]  # its target is the same in the newer version: it lands there (docs/docs.md)
             if version != row["version"] or mine_only:
                 names = label_names(c, [row["updated_by_id"]])
@@ -1225,263 +1245,319 @@ class Docs:
         )
 
 
-def install_docs(app, store, auth, mutate):
+@dataclass(frozen=True)
+class Services:
+    """The app's Docs, made where the old install stood (also app.state.docs)."""
+
+    docs: Docs
+
+
+def wire(app: FastAPI, store: Store, auth: Auth, mutate: Callable[..., Any]) -> None:
+    """The app's Docs, then the linked-doc sources' routes, which come before the docs' own (create_app includes
+    `router` next)."""
     docs = Docs(app, store, auth, mutate)
     app.state.docs = docs
-    from .doc_sources import install as install_sources
+    app.state.docs_services = Services(docs=docs)
+    from . import doc_sources
 
-    install_sources(app, docs, mutate)
+    doc_sources.wire(app, docs)
+    api_routing.include(app, doc_sources.router)
 
-    def create_body(item, text):
-        return DocCreate(path=item.path or None, title=item.title, body=text)
 
-    def read_only(doc_id):
-        if str(doc_id).startswith("manual:"):
-            raise Problem("read_only", "The Tico manual is read-only; it ships with each release", 405)
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.docs_services
+    return services
 
-    @app.get(
-        "/api/v2/docs",
-        **api_v2(
-            "Docs",
-            "listInternalDocs",
-            "Internal docs by path, without their text; path_prefix narrows to a folder, limit and cursor page",
-            "InternalDocList",
-        ),
-    )
-    def list_docs(
-        request: Request,
-        path_prefix: str = Query(default="", max_length=300),
-        limit: int = Query(default=200, ge=1, le=LIST_MAX),
-        cursor: str = Query(default="", max_length=CURSOR_MAX),
-        archived: bool = False,
-    ):
-        return docs.listing(request.state.identity, path_prefix.strip().lstrip("/"), limit, cursor, archived)
 
-    def refusals_recorded(request, body, target, write):
-        """`write`, with a bot's refusal recorded after its transaction rolled back (bot_write)."""
-        try:
-            return write()
-        except Problem as exc:
-            who = request.state.identity
-            detail = bot_write(who, body, refused=True)
-            if detail and exc.code in REFUSED_WRITES:
-                path = getattr(body, "path", None) or ""
-                with store.transaction() as c:
-                    H.event(c, who.actor, "docs.write_refused", target, {"code": exc.code, "path": path, **detail})
-            raise
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/docs",
-        **api_v2(
-            "Docs",
-            "createInternalDoc",
-            "Write a new internal doc (Markdown). The path defaults to a slug of the title; a chosen path that is taken is a 409",
-            "InternalDocResult",
-        ),
-    )
-    def create_doc(request: Request, body: DocCreate):
-        return refusals_recorded(
-            request, body, (body.path or "").strip(), lambda: mutate(request, body, docs.create(request, body))
-        )
 
-    @app.get(
-        "/api/v2/docs/search",
-        **api_v2(
-            "Docs",
-            "searchInternalAndLinkedDocs",
-            "Search team and manual sections by relevance, with excerpts, and linked docs by title, note and address; each result has a type",
-            "DocsSearchResults",
-        ),
-    )
-    def search_docs(
-        request: Request,
-        q: str = Query(min_length=1, max_length=4000),
-        limit: int = Query(default=20, ge=1, le=50),
-        collection: str = Query(default="company", pattern="^(team|company|manual|all)$"),
-        source_id: str = Query(default="", max_length=100),
-    ):
-        """`team` (`company` is the legacy default alias) is the team's docs; `manual` is the read-only Tico manual (backend/manual.py);
-        `all` ranks team and manual sections together, each labelled with its collection."""
+def _create_body(item, text):
+    return DocCreate(path=item.path or None, title=item.title, body=text)
+
+
+def _read_only(doc_id):
+    if str(doc_id).startswith("manual:"):
+        raise Problem("read_only", "The Tico manual is read-only; it ships with each release", 405)
+
+
+@router.get(
+    "/api/v2/docs",
+    **api_v2(
+        "Docs",
+        "listInternalDocs",
+        "Internal docs by path, without their text; path_prefix narrows to a folder, limit and cursor page",
+        "InternalDocList",
+    ),
+)
+def list_docs(
+    request: Request,
+    path_prefix: str = Query(default="", max_length=300),
+    limit: int = Query(default=200, ge=1, le=LIST_MAX),
+    cursor: str = Query(default="", max_length=CURSOR_MAX),
+    archived: bool = False,
+):
+    docs = _services(request).docs
+    return docs.listing(request.state.identity, path_prefix.strip().lstrip("/"), limit, cursor, archived)
+
+
+def _refusals_recorded(request: Request, body, target, write):
+    """`write`, with a bot's refusal recorded after its transaction rolled back (bot_write)."""
+    store = of(request).store
+    try:
+        return write()
+    except Problem as exc:
         who = request.state.identity
-        docs.reader(who)
-        if source_id:
-            return docs.search(who, q, limit, source_id)
-        if collection == "manual":
-            return {"results": manual.search(q, limit)}
-        found = docs.search(who, q, limit, source_id)["results"]
-        if collection == "all":
-            team = [{**r, "collection": "company"} for r in found]
-            if any(r["type"] == "external" for r in found):
-                return {"results": merge_ranked([team, manual.search(q, limit)], limit, manual.query_words(q))}
-            found = team + manual.search(q, limit)
-            found.sort(key=lambda row: (-row["score"], row["type"] == "linked", row["title"].casefold()))
-            found = found[:limit]
-        return {"results": found}
+        detail = bot_write(who, body, refused=True)
+        if detail and exc.code in REFUSED_WRITES:
+            path = getattr(body, "path", None) or ""
+            with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+                H.event(c, who.actor, "docs.write_refused", target, {"code": exc.code, "path": path, **detail})
+        raise
 
-    @app.get("/api/v2/docs/manual")
-    def manual_list(request: Request):
-        docs.reader(request.state.identity)
-        return {"pages": manual.listing()}
 
-    @app.get("/api/v2/docs/manual/{name}")
-    def manual_page(request: Request, name: str):
-        docs.reader(request.state.identity)
-        page = manual.read(name)
-        if not page:
-            raise Problem("not_found", "No such page in the Tico manual", 404)
-        return {"doc": page}
+@router.post(
+    "/api/v2/docs",
+    **api_v2(
+        "Docs",
+        "createInternalDoc",
+        "Write a new internal doc (Markdown). The path defaults to a slug of the title; a chosen path that is taken is a 409",
+        "InternalDocResult",
+    ),
+)
+def create_doc(request: Request, body: DocCreate, deps: Injected):
+    mutate = deps.mutate
+    docs = _services(request).docs
+    return _refusals_recorded(
+        request, body, (body.path or "").strip(), lambda: mutate(request, body, docs.create(request, body))
+    )
 
-    upload_doc = {
-        "requestBody": {
-            "required": True,
-            "content": {
-                "multipart/form-data": {
-                    "schema": {
-                        "type": "object",
-                        "required": ["file"],
-                        "properties": {
-                            "file": {
-                                "type": "string",
-                                "format": "binary",
-                                "description": ".md .markdown .txt .html .htm .docx or .pdf, at most 20 MB",
-                            },
-                            "title": {
-                                "type": "string",
-                                "description": "Defaults to the first # heading, else the file name",
-                            },
-                            "path": {"type": "string", "description": "Defaults to a slug of the title"},
+
+@router.get(
+    "/api/v2/docs/search",
+    **api_v2(
+        "Docs",
+        "searchInternalAndLinkedDocs",
+        "Search team and manual sections by relevance, with excerpts, and linked docs by title, note and address; each result has a type",
+        "DocsSearchResults",
+    ),
+)
+def search_docs(
+    request: Request,
+    q: str = Query(min_length=1, max_length=4000),
+    limit: int = Query(default=20, ge=1, le=50),
+    collection: str = Query(default="company", pattern="^(team|company|manual|all)$"),
+    source_id: str = Query(default="", max_length=100),
+):
+    """`team` (`company` is the legacy default alias) is the team's docs; `manual` is the read-only Tico manual (backend/manual.py);
+    `all` ranks team and manual sections together, each labelled with its collection."""
+    docs = _services(request).docs
+    who = request.state.identity
+    docs.reader(who)
+    if source_id:
+        return docs.search(who, q, limit, source_id)
+    if collection == "manual":
+        return {"results": manual.search(q, limit)}
+    found = docs.search(who, q, limit, source_id)["results"]
+    if collection == "all":
+        team = [{**r, "collection": "company"} for r in found]
+        if any(r["type"] == "external" for r in found):
+            return {"results": merge_ranked([team, manual.search(q, limit)], limit, manual.query_words(q))}
+        found = team + manual.search(q, limit)
+        found.sort(key=lambda row: (-row["score"], row["type"] == "linked", row["title"].casefold()))
+        found = found[:limit]
+    return {"results": found}
+
+
+@router.get("/api/v2/docs/manual")
+def manual_list(request: Request):
+    docs = _services(request).docs
+    docs.reader(request.state.identity)
+    return {"pages": manual.listing()}
+
+
+@router.get("/api/v2/docs/manual/{name}")
+def manual_page(request: Request, name: str):
+    docs = _services(request).docs
+    docs.reader(request.state.identity)
+    page = manual.read(name)
+    if not page:
+        raise Problem("not_found", "No such page in the Tico manual", 404)
+    return {"doc": page}
+
+
+_UPLOAD_DOC = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "required": ["file"],
+                    "properties": {
+                        "file": {
+                            "type": "string",
+                            "format": "binary",
+                            "description": ".md .markdown .txt .html .htm .docx or .pdf, at most 20 MB",
                         },
-                    }
+                        "title": {
+                            "type": "string",
+                            "description": "Defaults to the first # heading, else the file name",
+                        },
+                        "path": {"type": "string", "description": "Defaults to a slug of the title"},
+                    },
                 }
-            },
-        }
+            }
+        },
     }
+}
 
-    @app.post(
-        "/api/v2/docs/import",
-        **api_v2(
-            "Docs",
-            "importInternalDoc",
-            "A file (.md .markdown .txt .html .htm .docx .pdf, up to 20 MB) converted to Markdown and saved as a new internal doc",
-            "InternalDocResult",
-            openapi_extra=upload_doc,
-        ),
+
+@router.post(
+    "/api/v2/docs/import",
+    **api_v2(
+        "Docs",
+        "importInternalDoc",
+        "A file (.md .markdown .txt .html .htm .docx .pdf, up to 20 MB) converted to Markdown and saved as a new internal doc",
+        "InternalDocResult",
+        openapi_extra=_UPLOAD_DOC,
+    ),
+)
+async def import_doc(request: Request, deps: Injected):
+    """A file (.md .markdown .txt .html .htm .docx .pdf, up to 20 MB) becomes an internal doc."""
+    mutate = deps.mutate
+    docs = _services(request).docs
+    who = request.state.identity
+    docs.reader(who)
+    # Parsing up to 20 MB and the write both block: off the event loop, like the conversion.
+    filename, data, fields = await asyncio.to_thread(
+        docs.upload, request.headers.get("content-type", ""), await request.body()
     )
-    async def import_doc(request: Request):
-        """A file (.md .markdown .txt .html .htm .docx .pdf, up to 20 MB) becomes an internal doc."""
-        who = request.state.identity
-        docs.reader(who)
-        # Parsing up to 20 MB and the write both block: off the event loop, like the conversion.
-        filename, data, fields = await asyncio.to_thread(
-            docs.upload, request.headers.get("content-type", ""), await request.body()
-        )
-        # A person who drops the request stops the conversion at its next check; nothing is written for it.
-        cancel = threading.Event()
+    # A person who drops the request stops the conversion at its next check; nothing is written for it.
+    cancel = threading.Event()
 
-        async def stop_when_dropped():
-            # Starlette has no event for a dropped request, so it is asked twice a second.
-            while not await request.is_disconnected():  # noqa: ASYNC110
-                await asyncio.sleep(0.5)
-            cancel.set()
+    async def stop_when_dropped():
+        # Starlette has no event for a dropped request, so it is asked twice a second.
+        while not await request.is_disconnected():  # noqa: ASYNC110
+            await asyncio.sleep(0.5)
+        cancel.set()
 
-        watcher = asyncio.create_task(stop_when_dropped())
-        try:
-            item, text = await asyncio.to_thread(docs.convert, filename, data, fields, cancel)
-        except asyncio.CancelledError:
-            cancel.set()
-            raise
-        finally:
-            watcher.cancel()
-        return await asyncio.to_thread(
-            lambda: mutate(request, item, docs.create(request, create_body(item, text), imported=item.filename))
-        )
-
-    @app.get(
-        "/api/v2/docs/{doc_id}",
-        **api_v2("Docs", "getInternalDoc", "One internal doc with its text and version", "InternalDocResult"),
+    watcher = asyncio.create_task(stop_when_dropped())
+    try:
+        item, text = await asyncio.to_thread(docs.convert, filename, data, fields, cancel)
+    except asyncio.CancelledError:
+        cancel.set()
+        raise
+    finally:
+        watcher.cancel()
+    return await asyncio.to_thread(
+        lambda: mutate(request, item, docs.create(request, _create_body(item, text), imported=item.filename))
     )
-    def get_doc(request: Request, doc_id: str):
-        return docs.read(request.state.identity, doc_id)
 
-    @app.patch(
-        "/api/v2/docs/{doc_id}",
-        **api_v2(
-            "Docs",
-            "updateInternalDoc",
-            "Change a doc's title, text or path, archive it, or lock it (owner and bot administrators). `version` must be the current one or the answer is 409 version_conflict; a locked doc answers 403 locked to everyone else",
-            "InternalDocResult",
-        ),
-    )
-    def edit_doc(request: Request, doc_id: str, body: DocEdit):
-        read_only(doc_id)
-        return refusals_recorded(request, body, doc_id, lambda: mutate(request, body, docs.edit(request, doc_id, body)))
 
-    @app.get(
-        "/api/v2/docs/{doc_id}/versions",
-        **api_v2(
-            "Docs",
-            "listInternalDocVersions",
-            "A doc's versions, newest first, without their text",
-            "InternalDocVersions",
-        ),
-    )
-    def doc_versions(request: Request, doc_id: str):
-        return docs.versions(request.state.identity, doc_id)
+@router.get(
+    "/api/v2/docs/{doc_id}",
+    **api_v2("Docs", "getInternalDoc", "One internal doc with its text and version", "InternalDocResult"),
+)
+def get_doc(request: Request, doc_id: str):
+    docs = _services(request).docs
+    return docs.read(request.state.identity, doc_id)
 
-    @app.get(
-        "/api/v2/docs/{doc_id}/versions/{number}",
-        **api_v2("Docs", "getInternalDocVersion", "One version with its text", "InternalDocVersionResult"),
-    )
-    def doc_version(request: Request, doc_id: str, number: int):
-        return docs.version(request.state.identity, doc_id, number)
 
-    @app.post(
-        "/api/v2/docs/{doc_id}/restore",
-        **api_v2(
-            "Docs",
-            "restoreInternalDoc",
-            "Save an earlier version as a new version (the history is never rewritten)",
-            "InternalDocResult",
-        ),
-    )
-    def restore_doc(request: Request, doc_id: str, body: DocRestore):
-        read_only(doc_id)
-        return mutate(request, body, docs.restore(request, doc_id, body))
+@router.patch(
+    "/api/v2/docs/{doc_id}",
+    **api_v2(
+        "Docs",
+        "updateInternalDoc",
+        "Change a doc's title, text or path, archive it, or lock it (owner and bot administrators). `version` must be the current one or the answer is 409 version_conflict; a locked doc answers 403 locked to everyone else",
+        "InternalDocResult",
+    ),
+)
+def edit_doc(request: Request, doc_id: str, body: DocEdit, deps: Injected):
+    mutate = deps.mutate
+    docs = _services(request).docs
+    _read_only(doc_id)
+    return _refusals_recorded(request, body, doc_id, lambda: mutate(request, body, docs.edit(request, doc_id, body)))
 
-    @app.get(
-        "/api/v2/linked-docs",
-        **api_v2(
-            "Docs",
-            "listLinkedDocs",
-            "External link identities and metadata; public GitHub content is indexed separately",
-            "LinkedDocList",
-        ),
-    )
-    def list_links(request: Request):
-        return docs.links(request.state.identity)
 
-    @app.post(
-        "/api/v2/linked-docs",
-        **api_v2(
-            "Docs",
-            "addLinkedDoc",
-            "Link a doc by its address; the kind is detected and the title defaults to the host and path. Anyone may add one",
-            "LinkedDocResult",
-        ),
-    )
-    def add_linked(request: Request, body: LinkCreate):
-        return mutate(request, body, docs.link_add(request, body))
+@router.get(
+    "/api/v2/docs/{doc_id}/versions",
+    **api_v2(
+        "Docs",
+        "listInternalDocVersions",
+        "A doc's versions, newest first, without their text",
+        "InternalDocVersions",
+    ),
+)
+def doc_versions(request: Request, doc_id: str):
+    docs = _services(request).docs
+    return docs.versions(request.state.identity, doc_id)
 
-    @app.patch(
-        "/api/v2/linked-docs/{link_id}",
-        **api_v2(
-            "Docs",
-            "updateLinkedDoc",
-            "Change or remove (archived) a linked doc: whoever added it, owners and bot administrators",
-            "LinkedDocResult",
-        ),
-    )
-    def edit_link(request: Request, link_id: str, body: LinkEdit):
-        return mutate(request, body, docs.link_edit(request, link_id, body))
 
-    return docs
+@router.get(
+    "/api/v2/docs/{doc_id}/versions/{number}",
+    **api_v2("Docs", "getInternalDocVersion", "One version with its text", "InternalDocVersionResult"),
+)
+def doc_version(request: Request, doc_id: str, number: int):
+    docs = _services(request).docs
+    return docs.version(request.state.identity, doc_id, number)
+
+
+@router.post(
+    "/api/v2/docs/{doc_id}/restore",
+    **api_v2(
+        "Docs",
+        "restoreInternalDoc",
+        "Save an earlier version as a new version (the history is never rewritten)",
+        "InternalDocResult",
+    ),
+)
+def restore_doc(request: Request, doc_id: str, body: DocRestore, deps: Injected):
+    mutate = deps.mutate
+    docs = _services(request).docs
+    _read_only(doc_id)
+    return mutate(request, body, docs.restore(request, doc_id, body))
+
+
+@router.get(
+    "/api/v2/linked-docs",
+    **api_v2(
+        "Docs",
+        "listLinkedDocs",
+        "External link identities and metadata; public GitHub content is indexed separately",
+        "LinkedDocList",
+    ),
+)
+def list_links(request: Request):
+    docs = _services(request).docs
+    return docs.links(request.state.identity)
+
+
+@router.post(
+    "/api/v2/linked-docs",
+    **api_v2(
+        "Docs",
+        "addLinkedDoc",
+        "Link a doc by its address; the kind is detected and the title defaults to the host and path. Anyone may add one",
+        "LinkedDocResult",
+    ),
+)
+def add_linked(request: Request, body: LinkCreate, deps: Injected):
+    mutate = deps.mutate
+    docs = _services(request).docs
+    return mutate(request, body, docs.link_add(request, body))
+
+
+@router.patch(
+    "/api/v2/linked-docs/{link_id}",
+    **api_v2(
+        "Docs",
+        "updateLinkedDoc",
+        "Change or remove (archived) a linked doc: whoever added it, owners and bot administrators",
+        "LinkedDocResult",
+    ),
+)
+def edit_link(request: Request, link_id: str, body: LinkEdit, deps: Injected):
+    mutate = deps.mutate
+    docs = _services(request).docs
+    return mutate(request, body, docs.link_edit(request, link_id, body))

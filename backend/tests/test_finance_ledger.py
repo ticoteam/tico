@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from backend.finance import actions as FA
+from backend.modules.finance.finance import actions as FA
 from backend.tests.helpers.finance_fixtures import (
     AT,
     OWNER,
@@ -42,7 +42,7 @@ def _rollups_match_lines(c: sqlite3.Connection) -> None:
 
 def test_setup_is_idempotent_and_leaves_ai_services_without_an_amount(store):
     from backend import usage_limits
-    from backend.finance.store import budgets as SB
+    from backend.modules.finance.finance.store import budgets as SB
 
     with store.transaction() as c:
         usage_limits.save_pool(
@@ -91,7 +91,7 @@ def test_setup_keeps_the_amount_of_a_replacement_ai_budget_a_person_made(books):
 
 
 def test_setup_drops_a_seeded_amount_on_an_ai_budget_switched_off_and_on_again(books):
-    from backend.finance.store import budgets as SB
+    from backend.modules.finance.finance.store import budgets as SB
 
     with books.transaction() as c:
         b1, later = budget(c, "AI services"), "2026-10-16T10:00:00.000000Z"
@@ -253,8 +253,8 @@ def test_usage_postings_are_posted_once_per_source(books):
 def test_a_lines_role_is_recorded_where_tico_puts_it_kept_by_its_reversal_and_never_taken_from_a_request(books):
     """A feed row's money line is marked on the line (any position), its reversal keeps the mark, and a journal
     request cannot set one (card use is read from it)."""
-    from backend.finance import posting
-    from backend.finance.core.ledger import MONEY_ROLE
+    from backend.modules.finance.finance import posting
+    from backend.modules.finance.finance.core.ledger import MONEY_ROLE
 
     with books.transaction() as c:
         lines = [{"account_id": account(c, "1000"), "amount": -700}, {"account_id": account(c, "6100"), "amount": 700}]

@@ -2,6 +2,8 @@
 
 from typing import Any, cast
 
+from clients import gateway
+
 from . import execution as E, hubdb as H, login_holds, usage_limits
 
 EVENT = 'job.refusal-observed'
@@ -42,7 +44,13 @@ def targets(c):
                 "SELECT bot FROM assignments WHERE bot IN (SELECT bot_id FROM jobs WHERE state='queued')"
             )
         }
-        | {r[0][len(KEY) :] for r in c.execute("SELECT key FROM registry_metadata WHERE key LIKE ?", (KEY + '%',))}
+        # A half-open range of the key seeks registry_metadata's primary key; a LIKE scans it.
+        | {
+            r[0][len(KEY) :]
+            for r in c.execute(
+                "SELECT key FROM registry_metadata WHERE key>=? AND key<?", (KEY, KEY[:-1] + chr(ord(KEY[-1]) + 1))
+            )
+        }
     )
 
 
@@ -86,8 +94,15 @@ def limit_words(payer):
     """ "It hit its Antigravity usage limit (resets Nov 26 17:40 UTC)" from a recorded {'plan', 'until'}, or ""."""
     from .model_subscriptions import _when
 
+    if (payer or {}).get('cause') == gateway.OUT_OF_CREDIT:
+        return gateway.PAUSED_MESSAGE
     plan, until = (payer or {}).get('plan'), (payer or {}).get('until')
     return f'It hit its {plan} usage limit (resets {_when(until)})' if plan and until else ''
+
+
+def gateway_credit_hold(c):
+    hold = login_holds.get(c, "", login_holds.GATEWAY, login_holds.GATEWAY_RUNTIME)
+    return hold if (hold.get('until') or '') > H.now() and gateway.out_of_credit(hold.get('error')) else {}
 
 
 def login_limit(c, settings, runner_id, bot):
@@ -100,12 +115,25 @@ def login_limit(c, settings, runner_id, bot):
     config = one(c, E.CLAIM_CONFIG_SQL, (bot,))
     if not config:
         return {}
-    login = E._limits_login(c, settings, runner_id, bot, follow(c, bot, H._json(config['config'], {}) or {}))
+    followed = follow(c, bot, H._json(config['config'], {}) or {})
+    login = E._limits_login(c, settings, runner_id, bot, followed)
+    if credit := gateway_credit_hold(c):
+        runner = one(c, E.RUNNER_SQL, (runner_id,))
+        if (login and login[1] == login_holds.GATEWAY) or (
+            runner and E.gateway_waits(c, settings, runner, followed, bot=bot)
+        ):
+            return {'cause': gateway.OUT_OF_CREDIT, 'until': credit['until']}
     if not login:
         return {}
     hold = login_holds.get(c, *login)
     # A busy provider (capacity) says nothing of the plan, and a payment hold ends at a retry, not a reset.
-    if not hold.get('until') or hold.get('capacity') or login_holds.payment(hold.get('error')):
+    if (
+        not hold.get('until')
+        or hold.get('capacity')
+        or login_holds.payment(hold.get('error'))
+        or login_holds.credit_refusal(hold.get('error'))
+        or gateway.out_of_credit(hold.get('error'))
+    ):
         return {}
     runtime = login[2]
     return {'plan': RUNTIME_LABELS.get(runtime, runtime), 'until': hold['until']}
@@ -130,9 +158,9 @@ def payer_wait(c, settings, runner_id, bot, loads=None):
     return {}
 
 
-def plan(c, settings, bot, at, previous=None):
+def plan(c, settings, bot, at, previous=None, default=None, loads=None):
     previous = state(c, bot) if previous is None else previous
-    value = current(c, settings, bot)
+    value = current(c, settings, bot, default, loads)
     if not value:
         return (bot, previous, {}) if previous else None
     continuous = (
@@ -150,9 +178,10 @@ def pending(c, settings, at, failures):
     out = []
     bots = targets(c)
     previous_of = states(c, bots)  # one read for every bot, as aged() does, not one per bot
+    default, loads = _fleet(c, settings, bots)
     for bot in bots:
         try:
-            change = plan(c, settings, bot, at, previous_of.get(bot, {}))
+            change = plan(c, settings, bot, at, previous_of.get(bot, {}), default, loads)
             if change:
                 out.append(change)
         except Exception as exc:
@@ -223,6 +252,37 @@ def _prime(c, bots):
             )
         )
     prime(c, CURRENT_SQL, {(bot,): found.get(bot) for bot in bots})
+
+
+def _fleet(c, settings, bots):
+    """What every bot's check in one pass shares, read once in set queries as Health reads it (`aged`): the company's
+    limit default (usage_limits.Default) and, inside a snapshot, the claim's Loads for these bots and their computers,
+    their assignments and queues primed. Loads answer as the database does (claim_loads), so the checks say the same.
+    Outside a snapshot (`observe` under a write) only the default is shared: each bot reads its own."""
+    from . import claim_loads
+    from .read_cache import cache, prime
+
+    default = usage_limits.company(c)
+    if cache(c) is None or not bots:
+        return default, None
+    _prime(c, bots)
+    runner_ids = sorted(
+        {
+            row['runner_id']
+            for part in H.chunks(bots)
+            for row in c.execute(f"SELECT runner_id FROM assignments WHERE bot IN ({','.join('?' * len(part))})", part)
+        }
+    )
+    runners = {}
+    for part in H.chunks(runner_ids):
+        runners.update(
+            (row['id'], row)
+            for row in c.execute(f"SELECT * FROM runners_with_state WHERE id IN ({','.join('?' * len(part))})", part)
+        )
+    prime(c, E.RUNNER_SQL, {(rid,): runners.get(rid) for rid in runner_ids})
+    loads = claim_loads.read(c, settings, runners, bots)
+    E.prime_claimables(c, bots, first=None, loads=loads)
+    return default, loads
 
 
 def aged(c, settings, loads=None):

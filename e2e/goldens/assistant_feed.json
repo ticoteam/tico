@@ -1,0 +1,34 @@
+{
+  "body": {
+    "blockers": [],
+    "days": [
+      {
+        "day": "<volatile>",
+        "done": null,
+        "mine": [
+          {
+            "done_at": "<time>",
+            "id": "<task>",
+            "number": 1,
+            "title": "Draft the launch plan"
+          }
+        ],
+        "notices": {
+          "at": "<time>",
+          "count": 1,
+          "items": [
+            {
+              "at": "<time>",
+              "from_id": "keeper",
+              "id": "<id1>",
+              "line": "Tico gave each of your bots a profile, which decides what wakes it and what tasks it takes: - assistant (assistant): Lead - doc-updater (doc-updater): Doer - finance (finance): Doer - inbox (inbox): Doer - ops (ops): Doer Change one in Settings > Bots > Edit, or with `tico bot profile <bot> <name>`."
+            }
+          ]
+        }
+      }
+    ],
+    "tz": "UTC"
+  },
+  "request": "GET /api/v2/assistant/feed?tz=UTC",
+  "status": 200
+}

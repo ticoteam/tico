@@ -1,6 +1,5 @@
 {
   "backend/thread_api.py": {
-    "core-imports-app": 1,
-    "no-install-closure": 2
+    "no-wide-select-star": 1
   }
 }

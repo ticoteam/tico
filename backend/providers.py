@@ -68,6 +68,13 @@ PROVIDERS = (
         "detail": "Cursor's agent CLI, signed in with a Cursor subscription or a CURSOR_API_KEY",
     },
     {
+        "id": "github",
+        "label": "GitHub Copilot",
+        "runtime": "copilot",
+        "harness": "copilot",
+        "detail": "GitHub's Copilot CLI, with each bot's own GitHub token (COPILOT_GITHUB_TOKEN) in its secrets",
+    },
+    {
         "id": "deepseek",
         "label": "DeepSeek",
         "runtime": "pi",
@@ -423,6 +430,16 @@ MODEL_CATALOG = tuple(
             "efforts": ("as-configured",),
             "default_effort": "as-configured",
         },
+        # Copilot picks the model itself on `auto`; any other model the account offers is named in the bot's config.
+        {
+            "id": "copilot-auto",
+            "label": "copilot auto",
+            "runtime": "copilot",
+            "provider": "github",
+            "recommended": True,
+            "efforts": ("as-configured",),
+            "default_effort": "as-configured",
+        },
         # Muse Code's catalog. Ids are what Meta's service accepts (a real `muse exec` turn per id, 1.4.8, 2026-10-14);
         # `muse model-profile show` resolves any name, so it is no check.
         {
@@ -513,7 +530,7 @@ MODEL_CATALOG = tuple(
             "default_effort": "low",
         },
         # MiniMax's M3.1 Flash (text only, tools) through OpenRouter: the meeting model's next step on a computer that
-        # cannot run the Gateway's (backend/live_meetings.py turn_config), and what the Gateway's meeting row runs. A
+        # cannot run the Gateway's (backend/modules/channels/calls/live_meetings.py turn_config), and what the Gateway's meeting row runs. A
         # meeting model, never a bot's pick. It replaced Inception's Mercury 3 when OpenRouter withdrew it (2026-11): a
         # saved `mercury-3` reads as this id (gateway_tiers.ALIASES).
         {
@@ -610,7 +627,7 @@ class _ById(dict):
 
 MODEL_BY_ID = _ById((row["id"], row) for row in MODEL_CATALOG)
 
-# Where a bot's conversation compacts, in tokens: the sizes a person or agent may choose (backend/models.py CompactAt),
+# Where a bot's conversation compacts, in tokens: the sizes a person or agent may choose (backend/models_tasks.py CompactAt),
 # and the default for a bot, task or run with none saved. The default follows the model's family (Opus and Sonnet 300k,
 # Haiku 150k, any other 250k) and never passes the model's own window. Every call re-reads the whole context, so a 1M
 # window is room to finish a turn, not a size to grow to: a person or agent raises Compact at where a bot needs more.
@@ -1024,7 +1041,7 @@ def _record(value):
         "check_models": [current_entry(entry) for entry in stored.get("check_models") or [] if isinstance(entry, str)],
         # The models choice (backend/models_preset.py); '' is the choice as it was before presets.
         "preset": models_preset.normalize(stored.get("preset")),
-        # The model live-meeting replies run on (backend/live_meetings.py): None is unset (the Gateway's default
+        # The model live-meeting replies run on (backend/modules/channels/calls/live_meetings.py): None is unset (the Gateway's default
         # while the Gateway is on), '' the bot's own model, else a model id.
         "meeting_model": (
             None

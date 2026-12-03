@@ -32,8 +32,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from . import backup
-from .finance import actions as finance
+from . import backup, custody_hooks
 from .hubdb import now, shift
 
 # Emptied, never pruned: one surviving row is one thing the copy could do.
@@ -56,6 +55,7 @@ EMPTY = (
     "maintenance_requests",
     # queued work
     "job_recovery",
+    "wake_retries",  # a person's Retry of a stopped run (backend/wake_retry.py): the copy retries nothing
     "service_jobs",
     "doc_source_jobs",
     "update_queue",
@@ -87,6 +87,18 @@ EMPTY = (
     "webhook_sends",
     "webhook_attempts",  # outgoing: a copy never sends an event out
     "outbound_actions",  # the outbound gate's queue: a copy sends nothing and keeps none of its payloads
+    # A task paired with an outside issue (backend/issue_sync.py) and each field's baseline: a copy syncs nothing.
+    "issue_sync_pairs",
+    "issue_sync_fields",
+    # The sync engine's place in the change log, each pair's consented audience and what waits on its owner.
+    "issue_sync_cursor",
+    "issue_sync_audience",
+    "issue_sync_holds",
+    # Which triggers ring for a sync connection, and the pairs a webhook call marked to read again: a copy syncs nothing.
+    "issue_sync_doorbells",
+    "issue_sync_dirty",
+    # Which Linear workspace a connection's key is bound to (backend/item_sources/linear.py): a copy syncs nothing.
+    "linear_workspaces",
     "schedules",
     "schedule_config",
     "schedule_occurrences",
@@ -216,7 +228,7 @@ EMPTY = (
     "google_connects",
     "slack_credentials",
     "slack_posts",
-    "slack_requests",  # bots' Slack reads waiting on the gateway (backend/slack_requests.py): a copy answers none
+    "slack_requests",  # bots' Slack reads waiting on the gateway (backend/modules/channels/slack/slack_requests.py): a copy answers none
     "slack_events",
     "slack_threads",
     # Tools > Settings > Email: the Workspace key (sealed), setup codes and the OAuth client secret (sealed). A copy holds
@@ -272,6 +284,9 @@ EMPTY = (
     "automation_inboxes",
     "automation_effects",
     "automation_holds",
+    # The break keys a create_task with `reuse` filed its tasks under. Without them a kept automation's next call files
+    # a task, or, when the step sets `title_has`, joins an open copied task whose title holds it, as before rollout.
+    "automation_task_keys",
     # A listening's sources are part of its automation (kept with it); the posts they saved never.
     "listening_sources",
     "listening_items",
@@ -309,8 +324,8 @@ EMPTY = (
 # Emptied tables that hold one row from the start (baseline.sql seeds it) and whose readers expect it: the copy gets
 # that starting row back.
 RESEEDED = {"inbound_sync": "INSERT INTO inbound_sync(singleton) VALUES(1)"}
-# Finance's own tables are classified in finance/actions.py (DEV_COPY_KEPT, and DEV_COPY_EMPTIED which Finance empties
-# in its scrub), so no Finance table name is written here.
+# A module's own tables (Finance's) are classified by its custody (backend/custody_hooks.py: dev_copy_kept, and
+# dev_copy_emptied which the module empties in its scrub), registered whether or not it runs, so none is named here.
 # Definitions `--keep-automations` keeps (out of EMPTY, or unclassified): never their queues, deliveries or secrets.
 AUTOMATIONS = (
     "schedules",
@@ -353,360 +368,360 @@ HISTORY = {
     "page_visits": "created_at",
 }
 # Kept whole, except rows whose parent went (a pruned attempt's events). Tokens on runners are replaced.
-KEEP = (
-    frozenset(
-        (
-            "skills",
-            "skill_versions",
-            "skill_proposals",
-            "skill_screenings",
-            "skill_installs",
-            "skill_receipts",  # the company's approved skills
-            "email_sending_policies",
-            "email_suppressed_recipients",  # retain the team's send restrictions
-            "letter_outboxes",
-            "letter_bot_settings",
-            "alert_company_settings",  # the company's spend cap is safe without phones or queued alerts
-            "postal_mail_grants",
-            "postal_mail_settings",  # access and routing settings cannot send in rehearsal mode
-            "maintenance_steps",  # each step's switch, "How often" and cursor: a copy keeps the team's settings
-            # Tico's calendar: events (a rule, never instances), who attends, time away, levels and links send nothing
-            "calendars",
-            "calendar_events",
-            "calendar_event_attendees",
-            "calendar_event_search_keys",
-            "calendar_accesses",
-            "calendar_event_links",
-            "absences",
-            "factories",
-            "agents",
-            "archives",
-            "assistant_actions",
-            "attempt_conversations",
-            "attempt_events",
-            "attempt_event_briefs",  # an event's status-line fields: its triggers drop it with its event
-            "attempt_load_snapshots",
-            "attempt_inputs",
-            "attempt_notes",  # which notes lists a run was offered and what its prompt did with them
-            "backup_verified_blobs",
-            "batches",
-            "blob_locations",
-            "blob_media",
-            "blobs",
-            "bot_agent_instructions",
-            # Computer keys before migration 20261117085930_drop_computer_keys moves the ones in use into subscriptions
-            # and drops both tables: a copy is pruned before its first start runs it, so emptied here they would be lost.
-            "computer_keys",
-            "model_login_key_off",
-            # Run-budget holds before migration 20261117061834_holds_runaway moves them into `holds`: a copy is pruned
-            # before its first start runs that migration, so an unlisted table here would be emptied and its holds lost.
-            "bot_budget",
-            # Quarantines on one task or chat before migration 20261117072054_holds_quarantine moves them into `holds`,
-            # kept for the same reason.
-            "quarantine_holds",
-            "bot_config",
-            "bot_settings",
-            "bot_control",
-            "bot_file_activity",
-            "bot_file_versions",
-            "file_signings",  # who signed which file version in Tico: a record, it reaches nothing
-            "signatures",  # each person's saved signature, placed only by that person
-            "bot_files",
-            "file_tags",  # the company's tags on a file (backend/file_details.py)
-            "file_metadata",  # a file's own fields, one JSON object
-            "bot_memory_documents",
-            "bot_memory_oversized",
-            "bot_memory_seen",
-            "bot_memory_updates",
-            "bot_repo_access",
-            "bot_status",
-            "bot_task_tabs",
-            "bot_tool_requests",
-            "cards",
-            "deferrals",
-            "pin_places",
-            "pins",
-            "bot_transition_checkpoints",
-            "bot_transitions",
-            "bots",
-            "strategy_actions",
-            "ask_ingest_items",
-            "ask_ingest_settings",
-            "changes",
-            "chat_goals",
-            "schema_migrations",
-            "company_profile",
-            "conversations",
-            "doc_sources",
-            "doc_versions",
-            "docs",
-            "external_documents",
-            "file_deletions",
-            "external_sections",
-            "external_snapshot_docs",
-            "external_snapshots",
-            "external_versions",
-            "feed_sources",
-            "feed_updates",
-            "flight_db",
-            "flight_events",
-            "flight_process",
-            "flight_requests",
-            "flight_slow",
-            "flight_sql",
-            "flight_web",
-            "provenance_clock",
-            "roster_clock",
-            "row_clock",
-            "goal_asks",
-            "goal_checkins",
-            "goal_kpis",
-            "goal_proposals",
-            "goals",
-            "health_findings",
-            "health_reports",
-            "holds",  # why a bot may not start work: the copy holds what the source held (runaway runs, quarantines)
-            "humans",
-            "principals",
-            "import_refs",
-            "invariant_state",
-            "kpi_definitions",
-            "kpi_readings",
-            "kpis",
-            "learning_cursors",
-            # Threads: the search index (its triggers follow the messages kept), and the digest and follow-up ledgers, which
-            # stop the copy emailing or nudging again what the source already did.
-            "thread_digests",
-            "thread_followups",
-            "thread_earlier_notices",
-            "thread_rankings",
-            "learning_deliveries",
-            "learning_items",
-            "learning_runs",
-            "learnings",
-            # The Tools registry's guides and each agent's list (backend/tool_guides.py): words and names, no key.
-            "tool_guides",
-            "bot_tool_guides",
-            "lens_runs",
-            "learned_entries",
-            "assistant_shares",  # who a person lets view their Assistant chat: a choice, it sends nothing
-            "assistant_share_settings",
-            "assistant_ok_settings",  # whether a person lets their Assistant give OKs for them: a choice
-            "assistant_ok_uses",  # which of a person's messages lent an OK: ids, it sends nothing
-            "linked_docs",
-            "live_meeting_chat",
-            "live_meeting_chat_routes",
-            "live_meeting_access",
-            "live_meeting_chunk_versions",
-            "live_meeting_chunks",
-            "live_meeting_events",
-            "live_meeting_humans",
-            "live_meeting_turns",
-            "live_meeting_windows",
-            "live_meetings",
-            "mail_agent_instructions",
-            "main_pushes",
-            "market_citations",
-            "entity_links",
-            "entities",
-            "entity_identifiers",
-            # The Directory's tables (the store's own; backend/entities/store.py): the types, attributes and values
-            # the team set, what each entity is known from, notes, views, merges and external references.
-            "entity_types",
-            "link_types",
-            "entity_attributes",
-            "entity_values",
-            "entity_external_refs",
-            "hq_company_refs",
-            "hq_help_tasks",
-            "entity_connections",
-            "entity_notes",
-            "entity_views",
-            "entity_suppressions",
-            "entity_sources",
-            "entity_merges",
-            "market_evidence",
-            "market_figures",
-            "market_insights",
-            "market_sizes",
-            "market_sources",
-            "entity_watches",
-            "market_briefings",
-            "market_pages",
-            "market_docs",
-            "market_turn_sources",
-            "media_assets",
-            "media_control",
-            "meeting_brain",
-            "meeting_comments",
-            "meeting_items",
-            "meeting_task_links",
-            "meeting_versions",
-            "meetings",
-            "message_assets",
-            "message_links",
-            "message_links_dirty",
-            "message_links_seen",
-            "notes",
-            "pages",
-            "page_app_rows",
-            "page_identities",
-            "runner_load_samples",
-            "perf_overloads",
-            "perf_points",
-            "perf_usage",
-            "preferences",
-            "rate_limits",
-            "recording_source_refs",
-            "recording_transcripts",
-            "org_rules",
-            "org_rule_breaks",  # each Warn rule break and the answer a person gave, kept with its rule
-            "matters",  # a risk's facts on a task, kept with its task (backend/risk.py)
-            "matter_dates",  # a matter's key dates, kept with its task (backend/risk.py)
-            "risk_links",  # the rules and documents linked to a risk (a tag)
-            "redesign_migrated",
-            "refusals",
-            "registry_metadata",
-            "repositories",
-            "rule_due_dates",
-            "rule_due_status",
-            "rule_reads",
-            "rules",
-            "stage_rules",
-            "pipeline_notes",  # a pipeline's and its stages' notes: settings, nothing in them acts
-            "pipeline_note_changes",  # each note's edit history, kept with its note
-            "stage_pick_turns",
-            # Keep-warm's old per-stage setting (removed): unread, left until every install ran the migration that made it.
-            "stage_keep_warm",
-            # Failed-run holds before migration 20261117072000_holds_failing moves them into `holds`: a copy is pruned
-            # before its first start runs that migration, so an unlisted table here would be emptied and its holds lost.
-            "run_backoff",
-            "runners",
-            "runner_states",
-            "seats",
-            "service_health",
-            "settings_changes",
-            "slack_channels",
-            "slack_digests",
-            "memory_tidy_cards",
-            "memory_tidy_keeps",
-            "storage_moves",
-            "strategy_bets",
-            "strategy_versions",
-            "system_runs",
-            "tags",
-            "task_assets",
-            "task_check_models",
-            "task_delegations",
-            "history_events",
-            "page_links",
-            "task_documents",
-            "task_file_reviews",
-            "task_links",
-            "task_relations",
-            "task_roles",
-            "task_run_models",
-            "task_tags",
-            "task_trash",
-            "task_trash_assets",
-            "task_wait_spans",  # how long each task waited on what (backend/wait_spans.py): history, kept with its task
-            "tasks",
-            # The one task engine (backend/task_engine.py): what a pipeline is, where each task stands and how it got
-            # there. task_move_guards is the one row the tasks_move_only trigger reads.
-            "pipelines",
-            "stages",
-            "requirements",
-            "visits",
-            "answers",
-            "snoozes",
-            "links",
-            "task_move_guards",
-            # What Product and Engineering read (backend/item_sources/github.py, backend/task_pages.py): saved copies of PRs and
-            # releases, pages attached to a requirement and Jev's verdicts on them.
-            "item_metadata",
-            "github_releases",
-            "github_release_reads",
-            "github_release_commits",
-            "github_pr_diffs",
-            "requirement_pages",
-            "page_verdicts",
-            # Jev's duplicate check on each idea filed into Product's Ideas (backend/idea_checks.py): kept with its tasks.
-            "idea_checks",
-            # Jev's related bots for a task at a Related input stage (backend/related_input.py): kept with its tasks.
-            "related_inputs",
-            # Flow's opinion on each ask (backend/flow_opinions.py): kept with its tasks.
-            "ask_opinions",
-            # A person's snooze of one ask in their own Needs you (backend/ask_snoozes.py): kept with its tasks.
-            "ask_snoozes",
-            # Tico's order of each person's Needs you (backend/needs_order.py): kept with its tasks.
-            "needs_you_orders",
-            # Tico's order of a stage's tasks for each person (backend/stage_order.py): kept with its tasks.
-            "stage_orders",
-            # Flow's suggested rules (removed): the old rows, read by nothing, kept with their pipelines.
-            "flow_suggestions",
-            "flow_suggestion_runs",
-            # The order runs started in (backend/task_wakes.py): kept with the runs it orders.
-            "run_starts",
-            "update_archive_overrides",
-            "update_reads",
-            "update_settings",
-            "updates",
-            "usage_facts",
-            "usage_meter_reads",
-            "budget_nodes",
-            "task_caps",
-            "ci_run_extensions",  # a ticket's one extension of its CI minutes (backend/ci_runs.py)
-            "reach_settings",
-            "reach_lines",
-            "feedbacks",  # 👍/👎 on bot work (backend/modules/feedback/feedback.py)
-            # Shared records (backend/records): locations, items and projects
-            "items",
-            "locations",
-            "projects",
-            "record_aliases",
-            # Growth and brand (backend/modules/growth/growth.py, backend/brand.py)
-            "brand_drafts",
-            "brand_versions",
-            "gtm_sources",
-            "growth_channels",
-            "growth_cohort_rows",  # counts per cohort cell (backend/modules/growth/growth_core.py): no customer keys
-            "growth_cohorts",
-            "growth_costs",  # costs by month, channel, kind and purpose: no customer keys
-            "growth_computed_choices",  # which of a typed and a computed number a channel's owner kept: no customer keys
-            "growth_line_uses",  # who used the Growth line on which day: the measure's counts, no content
-            "growth_origins",
-            "growth_segments",  # who the team sells to and each one's rules: no customer keys
-            "growth_settings",
-            "growth_sync_runs",
-            "growth_setup",  # the first-run dates the activation rate is read from: the team's history, not work
-            "growth_alert_state",  # which line each channel was last on (backend/modules/growth/growth_brief.py): history, no customer keys
-            "growth_crossings",  # each crossing and how its owner was told: history, no customer keys
-            "growth_view_reads",  # how many times agents read a scoped view each day: counts only
-            # Native threads (backend/threads.py) and teammate permissions (backend/teammate_access.py). A delivery to an
-            # outside destination that has not gone is made moot below, so the copy never sends it.
-            "message_deliveries",
-            "message_mentions",
-            "message_reactions",
-            "message_revisions",
-            # A ❓ on a bot's chat message (backend/question_marks.py): kept with its message.
-            "question_marks",
-            "sequences",
-            # A task made from a setup draft and whether its person said Send (backend/setup_drafts.py).
-            "setup_drafts",
-            "teammate_accesses",
-            "thread_followers",
-            "thread_members",
-            "thread_pins",
-            "message_routes",
-            "message_search_keys",  # the search index's keys (thread_search.py); its FTS table is copied whole too, and search joins messages
-            "home_merges",
-            "home_merge_messages",  # where each person's old chat with a bot went (backend/bot_home_merge.py)
-            # The Google Workspace generation counter (backend/google_workspace.py): no secrets, and kept so a copy never issues
-            # a number that an older setup code already holds.
-            "google_setup_generations",
-        )
+KEEP = frozenset(
+    (
+        "skills",
+        "skill_versions",
+        "skill_proposals",
+        "skill_screenings",
+        "skill_installs",
+        "skill_receipts",  # the company's approved skills
+        "email_sending_policies",
+        "email_suppressed_recipients",  # retain the team's send restrictions
+        "letter_outboxes",
+        "letter_bot_settings",
+        "alert_company_settings",  # the company's spend cap is safe without phones or queued alerts
+        "postal_mail_grants",
+        "postal_mail_settings",  # access and routing settings cannot send in rehearsal mode
+        "maintenance_steps",  # each step's switch, "How often" and cursor: a copy keeps the team's settings
+        # Tico's calendar: events (a rule, never instances), who attends, time away, levels and links send nothing
+        "calendars",
+        "calendar_events",
+        "calendar_event_attendees",
+        "calendar_event_search_keys",
+        "calendar_accesses",
+        "calendar_event_links",
+        "absences",
+        "factories",
+        "agents",
+        "archives",
+        "assistant_actions",
+        "attempt_conversations",
+        "attempt_events",
+        "attempt_event_briefs",  # an event's status-line fields: its triggers drop it with its event
+        "attempt_load_snapshots",
+        "attempt_inputs",
+        "attempt_notes",  # which notes lists a run was offered and what its prompt did with them
+        "backup_verified_blobs",
+        "batches",
+        "blob_locations",
+        "blob_media",
+        "blobs",
+        "bot_agent_instructions",
+        # Computer keys before migration 20261117085930_drop_computer_keys moves the ones in use into subscriptions
+        # and drops both tables: a copy is pruned before its first start runs it, so emptied here they would be lost.
+        "computer_keys",
+        "model_login_key_off",
+        # Run-budget holds before migration 20261117061834_holds_runaway moves them into `holds`: a copy is pruned
+        # before its first start runs that migration, so an unlisted table here would be emptied and its holds lost.
+        "bot_budget",
+        # Quarantines on one task or chat before migration 20261117072054_holds_quarantine moves them into `holds`,
+        # kept for the same reason.
+        "quarantine_holds",
+        "bot_config",
+        "bot_settings",
+        "bot_control",
+        "bot_file_activity",
+        "bot_file_versions",
+        "file_signings",  # who signed which file version in Tico: a record, it reaches nothing
+        "signatures",  # each person's saved signature, placed only by that person
+        "bot_files",
+        "file_tags",  # the company's tags on a file (backend/file_details.py)
+        "file_metadata",  # a file's own fields, one JSON object
+        "bot_memory_documents",
+        "bot_memory_oversized",
+        "bot_memory_seen",
+        "bot_memory_updates",
+        "bot_repo_access",
+        "bot_status",
+        "bot_task_tabs",
+        "bot_tool_requests",
+        "cards",
+        "deferrals",
+        "pin_places",
+        "pins",
+        "bot_transition_checkpoints",
+        "bot_transitions",
+        "bots",
+        "strategy_actions",
+        "ask_ingest_items",
+        "ask_ingest_settings",
+        "changes",
+        "chat_goals",
+        "schema_migrations",
+        "company_profile",
+        "conversations",
+        "doc_sources",
+        "doc_versions",
+        "docs",
+        "external_documents",
+        "file_deletions",
+        "external_sections",
+        "external_snapshot_docs",
+        "external_snapshots",
+        "external_versions",
+        "feed_sources",
+        "feed_updates",
+        "flight_db",
+        "flight_events",
+        "flight_process",
+        "flight_requests",
+        "flight_slow",
+        "flight_sql",
+        "flight_web",
+        "provenance_clock",
+        "roster_clock",
+        "row_clock",
+        "goal_asks",
+        "goal_checkins",
+        "goal_kpis",
+        "goal_proposals",
+        "goals",
+        "health_findings",
+        "health_reports",
+        "holds",  # why a bot may not start work: the copy holds what the source held (runaway runs, quarantines)
+        "humans",
+        "principals",
+        "import_refs",
+        "invariant_state",
+        "kpi_definitions",
+        "kpi_readings",
+        "kpis",
+        "learning_cursors",
+        # Threads: the search index (its triggers follow the messages kept), and the digest and follow-up ledgers, which
+        # stop the copy emailing or nudging again what the source already did.
+        "thread_digests",
+        "thread_followups",
+        "thread_earlier_notices",
+        "thread_rankings",
+        "learning_deliveries",
+        "learning_items",
+        "learning_runs",
+        "learnings",
+        # The Tools registry's guides and each agent's list (backend/tool_guides.py): words and names, no key.
+        "tool_guides",
+        "bot_tool_guides",
+        "lens_runs",
+        "learned_entries",
+        "assistant_shares",  # who a person lets view their Assistant chat: a choice, it sends nothing
+        "assistant_share_settings",
+        "assistant_ok_settings",  # whether a person lets their Assistant give OKs for them: a choice
+        "assistant_ok_uses",  # which of a person's messages lent an OK: ids, it sends nothing
+        "linked_docs",
+        "live_meeting_chat",
+        "live_meeting_chat_routes",
+        "live_meeting_access",
+        "live_meeting_chunk_versions",
+        "live_meeting_chunks",
+        "live_meeting_events",
+        "live_meeting_humans",
+        "live_meeting_turns",
+        "live_meeting_windows",
+        "live_meetings",
+        "mail_agent_instructions",
+        "main_pushes",
+        "market_citations",
+        "entity_links",
+        "entities",
+        "entity_identifiers",
+        # The Directory's tables (the store's own; backend/entities/store.py): the types, attributes and values
+        # the team set, what each entity is known from, notes, views, merges and external references.
+        "entity_types",
+        "link_types",
+        "entity_attributes",
+        "entity_values",
+        "entity_external_refs",
+        "hq_company_refs",
+        "hq_help_tasks",
+        "entity_connections",
+        "entity_notes",
+        "entity_views",
+        "entity_suppressions",
+        "entity_sources",
+        "entity_merges",
+        "market_evidence",
+        "market_figures",
+        "market_insights",
+        "market_sizes",
+        "market_sources",
+        "entity_watches",
+        "market_briefings",
+        "market_pages",
+        "market_docs",
+        "market_turn_sources",
+        "media_assets",
+        "media_control",
+        "meeting_brain",
+        "meeting_comments",
+        "meeting_items",
+        "meeting_task_links",
+        "meeting_versions",
+        "meetings",
+        "message_assets",
+        "message_links",
+        "message_links_dirty",
+        "message_links_seen",
+        "notes",
+        "pages",
+        "page_app_rows",
+        "page_identities",
+        "runner_load_samples",
+        "perf_overloads",
+        "perf_points",
+        "perf_usage",
+        "preferences",
+        "rate_limits",
+        "recording_source_refs",
+        "recording_transcripts",
+        "org_rules",
+        "org_rule_breaks",  # each Warn rule break and the answer a person gave, kept with its rule
+        "matters",  # a risk's facts on a task, kept with its task (backend/risk.py)
+        "matter_dates",  # a matter's key dates, kept with its task (backend/risk.py)
+        "risk_links",  # the rules and documents linked to a risk (a tag)
+        "redesign_migrated",
+        "refusals",
+        "registry_metadata",
+        "repositories",
+        "rule_due_dates",
+        "rule_due_status",
+        "rule_reads",
+        "rules",
+        "stage_rules",
+        "pipeline_notes",  # a pipeline's and its stages' notes: settings, nothing in them acts
+        "pipeline_note_changes",  # each note's edit history, kept with its note
+        "stage_pick_turns",
+        # Keep-warm's old per-stage setting (removed): unread, left until every install ran the migration that made it.
+        "stage_keep_warm",
+        # Failed-run holds before migration 20261117072000_holds_failing moves them into `holds`: a copy is pruned
+        # before its first start runs that migration, so an unlisted table here would be emptied and its holds lost.
+        "run_backoff",
+        "runners",
+        "runner_states",
+        "seats",
+        "service_health",
+        "settings_changes",
+        "slack_channels",
+        "slack_digests",
+        "memory_tidy_cards",
+        "memory_tidy_keeps",
+        "storage_moves",
+        "strategy_bets",
+        "strategy_versions",
+        "system_runs",
+        "tags",
+        "task_assets",
+        "task_check_models",
+        "task_delegations",
+        "history_events",
+        "page_links",
+        "task_documents",
+        "task_file_reviews",
+        "task_links",
+        "task_relations",
+        "task_roles",
+        "task_run_models",
+        "task_tags",
+        "task_trash",
+        "task_trash_assets",
+        "task_wait_spans",  # how long each task waited on what (backend/wait_spans.py): history, kept with its task
+        "tasks",
+        # The one task engine (backend/task_engine.py): what a pipeline is, where each task stands and how it got
+        # there. task_move_guards is the one row the tasks_move_only trigger reads.
+        "pipelines",
+        "stages",
+        "requirements",
+        "visits",
+        "answers",
+        "snoozes",
+        "links",
+        "task_move_guards",
+        # How a pipeline's stages map to an outside provider's statuses (backend/issue_sync.py): settings.
+        "issue_sync_maps",
+        "issue_sync_map_rows",
+        # What Product and Engineering read (backend/item_sources/github.py, backend/task_pages.py): saved copies of PRs and
+        # releases, pages attached to a requirement and Jev's verdicts on them.
+        "item_metadata",
+        "github_releases",
+        "github_release_reads",
+        "github_release_commits",
+        "github_pr_diffs",
+        "requirement_pages",
+        "page_verdicts",
+        # Jev's duplicate check on each idea filed into Product's Ideas (backend/idea_checks.py): kept with its tasks.
+        "idea_checks",
+        # Jev's related bots for a task at a Related input stage (backend/related_input.py): kept with its tasks.
+        "related_inputs",
+        # Flow's opinion on each ask (backend/flow_opinions.py): kept with its tasks.
+        "ask_opinions",
+        # A person's snooze of one ask in their own Needs you (backend/ask_snoozes.py): kept with its tasks.
+        "ask_snoozes",
+        # Tico's order of each person's Needs you (backend/needs_order.py): kept with its tasks.
+        "needs_you_orders",
+        # Tico's order of a stage's tasks for each person (backend/stage_order.py): kept with its tasks.
+        "stage_orders",
+        # Flow's suggested rules (removed): the old rows, read by nothing, kept with their pipelines.
+        "flow_suggestions",
+        "flow_suggestion_runs",
+        # The order runs started in (backend/task_wakes.py): kept with the runs it orders.
+        "run_starts",
+        "update_archive_overrides",
+        "update_reads",
+        "update_settings",
+        "updates",
+        "usage_facts",
+        "usage_meter_reads",
+        "budget_nodes",
+        "task_caps",
+        "ci_run_extensions",  # a ticket's one extension of its CI minutes (backend/ci_runs.py)
+        "reach_settings",
+        "reach_lines",
+        "feedbacks",  # 👍/👎 on bot work (backend/modules/feedback/feedback.py)
+        # Shared records (backend/records): locations, items and projects
+        "items",
+        "locations",
+        "projects",
+        "record_aliases",
+        # Growth and brand (backend/modules/growth/growth.py, backend/brand.py)
+        "brand_drafts",
+        "brand_versions",
+        "gtm_sources",
+        "growth_channels",
+        "growth_cohort_rows",  # counts per cohort cell (backend/modules/growth/growth_core.py): no customer keys
+        "growth_cohorts",
+        "growth_costs",  # costs by month, channel, kind and purpose: no customer keys
+        "growth_computed_choices",  # which of a typed and a computed number a channel's owner kept: no customer keys
+        "growth_line_uses",  # who used the Growth line on which day: the measure's counts, no content
+        "growth_origins",
+        "growth_segments",  # who the team sells to and each one's rules: no customer keys
+        "growth_settings",
+        "growth_sync_runs",
+        "growth_setup",  # the first-run dates the activation rate is read from: the team's history, not work
+        "growth_alert_state",  # which line each channel was last on (backend/modules/growth/growth_brief.py): history, no customer keys
+        "growth_crossings",  # each crossing and how its owner was told: history, no customer keys
+        "growth_view_reads",  # how many times agents read a scoped view each day: counts only
+        # Native threads (backend/threads.py) and teammate permissions (backend/teammate_access.py). A delivery to an
+        # outside destination that has not gone is made moot below, so the copy never sends it.
+        "message_deliveries",
+        "message_mentions",
+        "message_reactions",
+        "message_revisions",
+        # A ❓ on a bot's chat message (backend/question_marks.py): kept with its message.
+        "question_marks",
+        "sequences",
+        # A task made from a setup draft and whether its person said Send (backend/setup_drafts.py).
+        "setup_drafts",
+        "teammate_accesses",
+        "thread_followers",
+        "thread_members",
+        "thread_pins",
+        "message_routes",
+        "message_search_keys",  # the search index's keys (thread_search.py); its FTS table is copied whole too, and search joins messages
+        "home_merges",
+        "home_merge_messages",  # where each person's old chat with a bot went (backend/bot_home_merge.py)
+        # The Google Workspace generation counter (backend/google_workspace.py): no secrets, and kept so a copy never issues
+        # a number that an older setup code already holds.
+        "google_setup_generations",
     )
-    | frozenset(finance.DEV_COPY_KEPT)
 )
 # Work still to do: a job or attempt in any other state is finished and kept as history.
 # Rows that belong to their attempt: they go with it and never hold an old attempt back.
@@ -736,10 +751,11 @@ def data_tables(c):
 
 def unclassified(c, keep_automations=False):
     kept = AUTOMATIONS if keep_automations else ()
+    modules = custody_hooks.dev_copy_kept() | custody_hooks.dev_copy_emptied()
     return sorted(
         t
         for t in data_tables(c)
-        if t not in KEEP and t not in HISTORY and t not in EMPTY and t not in kept and t not in finance.DEV_COPY_EMPTIED
+        if t not in KEEP and t not in HISTORY and t not in EMPTY and t not in kept and t not in modules
     )
 
 
@@ -883,8 +899,8 @@ def prune(c, days, keep_automations=False):
         revoke_automation_secrets(c)
     # A deleted task's snapshot holds copies of its own rows; an emptied table's copies (requesters' contacts and
     # token hashes, delivery bookkeeping) go too, so neither a read of the trash nor a restore brings them back.
-    # Finance's emptied tables are in this set too, though Finance deletes them (in its scrub, below).
-    gone_all = set(gone) | set(finance.DEV_COPY_EMPTIED) | {"slack_posts"}  # pre-cutover task trash
+    # A module's emptied tables are in this set too, though the module deletes them (in its scrub, below).
+    gone_all = set(gone) | custody_hooks.dev_copy_emptied() | {"slack_posts"}  # pre-cutover task trash
     if "task_trash" in present:
         for task_id, raw in c.execute("SELECT task_id,rows FROM task_trash").fetchall():
             snapshot = json.loads(raw or "{}")
@@ -895,13 +911,15 @@ def prune(c, days, keep_automations=False):
     if "registry_metadata" in present:
         # The Web Push key pair is the live install's; the copy makes its own on first need.
         c.execute("DELETE FROM registry_metadata WHERE key='web_push_vapid'")
-    # Finance makes its tables inert itself: pending actions, undrained events, links to emptied holds, and the rows that
-    # move money or call a provider (DEV_COPY_EMPTIED). Any Finance table present means the scrub runs: a copy missing one
-    # table still has the rest made inert (scrub_dev_copy skips the tables a copy does not have).
-    if present & (set(finance.DEV_COPY_KEPT) | set(finance.DEV_COPY_EMPTIED)):
-        for table, count in finance.scrub_dev_copy(c, now()).items():
-            if count:
-                removed[table] = removed.get(table, 0) + count
+    # Each module makes its tables inert itself (its custody, backend/custody_hooks.py), whether or not it runs: Finance's
+    # pending actions, undrained events, links to emptied holds, and the rows that move money or call a provider (its
+    # dev_copy_emptied). Any of a module's tables present means its scrub runs: a copy missing one table still has the
+    # rest made inert (the scrub skips the tables a copy does not have).
+    for custody in custody_hooks.registered():
+        if present & (set(custody.dev_copy_kept) | set(custody.dev_copy_emptied)):
+            for table, count in custody.scrub_dev_copy(c, now()).items():
+                if count:
+                    removed[table] = removed.get(table, 0) + count
     if "holds" in present:
         delete("holds", "holdable_type='automation'")  # the run guard's: the runs it held are emptied above
     if "jobs" in present:
@@ -1122,6 +1140,9 @@ def main(argv=None):
     parser.add_argument("--profile", help="AWS profile for an s3:// bundle")
     parser.add_argument("--region", default="us-west-2", help="AWS region for an s3:// bundle")
     args = parser.parse_args(argv)
+    from .api_routing import register_modules
+
+    register_modules()  # each module's custody classifies and scrubs its own tables (backend/custody_hooks.py)
     dest = args.dest.expanduser().resolve()
     if args.days < 0:
         parser.error("--days must be 0 or more")

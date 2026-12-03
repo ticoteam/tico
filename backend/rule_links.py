@@ -14,7 +14,7 @@ a read is never counted. A caller checks first, reading only, that the write wou
 so no call is spent on a write that will not happen; the write's own checks still run inside it.
 
 Nothing here stops a write. `would` in an event's detail says the outcome was not carried out: the write went anyway.
-Email's own held path (backend/email_sending.py `rule_gate`) does stop a mail, so email is the one Enforced link and
+Email's own held path (backend/modules/channels/mail/email_sending.py `rule_gate`) does stop a mail, so email is the one Enforced link and
 its event says what happened, with the rules the mail's decision applied. The event is written in a savepoint: a
 failure to log never changes the write or its answer; the proxy writes it with the call's own row, after forwarding.
 
@@ -37,16 +37,23 @@ import hashlib
 import json
 import logging
 import re
+import sqlite3
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import Request
 
+from . import api_routing
 from . import org_rule_check as _ORC
 from .api_contract import api_v2
+from .deps import Injected
 from .store import H as _H
 from .store import Problem
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 ORC: Any = _ORC
 H: Any = _H
@@ -366,22 +373,28 @@ def _proxied(tool: Any) -> bool:
     return tool["kind"] == "api" and bool(credentials.writes_by_proxy(tool))
 
 
-def install(app: FastAPI, store: Any, auth: Any) -> None:
-    @app.get(
-        "/api/v2/rule-links",
-        **api_v2(
-            "Rules",
-            "listRuleLinks",
-            "Rules › Links (owner, Admins): each way out, Enforced or Informed only with 30 days of checked writes, or "
-            "Not covered",
-        ),
-    )
-    def rule_links(request: Request) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-        """Rules › Links: every way out, its mode and its last 30 days of checked writes. The owner and Admins, in
-        person: never a support session."""
-        who: Any = request.state.identity
-        auth.domain(who)
-        if who.support or who.role not in ("owner", "human") or not auth.bot_admin(who):
-            raise Problem("forbidden", "Only an owner or an admin reads Rules › Links", 403)
-        with store.read() as c:
-            return listing(c, who, request.app.state.vault.admins, auth)
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/rule-links",
+    **api_v2(
+        "Rules",
+        "listRuleLinks",
+        "Rules › Links (owner, Admins): each way out, Enforced or Informed only with 30 days of checked writes, or "
+        "Not covered",
+        "RuleLinkList",
+    ),
+)
+def rule_links(request: Request, deps: Injected) -> dict[str, Any]:
+    """Rules › Links: every way out, its mode and its last 30 days of checked writes. The owner and Admins, in
+    person: never a support session."""
+    store = deps.store
+    auth = deps.auth
+    vault: Vault = request.app.state.vault
+    who: Any = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - Auth is untyped
+    if who.support or who.role not in ("owner", "human") or not auth.bot_admin(who):  # pyright: ignore[reportUnknownMemberType] - Auth is untyped
+        raise Problem("forbidden", "Only an owner or an admin reads Rules › Links", 403)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:  # its read() is typed loosely
+        return listing(c, who, vault.admins, auth)  # pyright: ignore[reportUnknownMemberType] - Vault is untyped

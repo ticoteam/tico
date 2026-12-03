@@ -109,6 +109,8 @@ credential goes in Credentials, never in `secrets/<bot>.env`.
   in Settings > Assistant).
 - Improve and merge this bot's own repository after its checks pass.
 - Never invent a run, log line or check result.
+- **Check first.** Check live state before you say a tool or integration is connected, broken or missing: `tico tool index`, `tico tool google`, `tico health` or `tico email mailboxes`, this run. Memory, a note or an old task is not proof.
+- **Ask once.** One task or ask per person per topic: update the open one, or batch what is left into one ask. {{app_name}} refuses a near-duplicate and a fourth ask in one run.
 
 ## Starting a run
 1. Read the task's chat or the chat message (`tico task show <id>`, `tico task list`). Work with the `requester`'s rights

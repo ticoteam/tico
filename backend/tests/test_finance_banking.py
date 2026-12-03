@@ -14,11 +14,11 @@ from decimal import Decimal
 import httpx
 
 from backend import trigger_presets as P
-from backend.finance import actions as FA
-from backend.finance import reads as FR
-from backend.finance import sync
-from backend.finance.core import feeds as F
-from backend.finance.mercury import IP_HINT, Answer, Mercury, dollars, error_text
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance import sync
+from backend.modules.finance.finance.core import feeds as F
+from backend.modules.finance.finance.mercury import IP_HINT, Answer, Mercury, dollars, error_text
 from backend.tests.helpers.api import post  # noqa: F401
 from backend.tests.helpers.triggers import hook
 from backend.tests.helpers.finance_fixtures import (
@@ -813,8 +813,8 @@ def test_a_bank_row_that_took_a_marked_payment_counts_once_in_the_reconciliation
         paid = act(c, OWNER, "bill_mark_paid", {"bill_id": bill_id, "money_account_id": bank, "date": "2026-10-13"})
         assert (paid.status, paid.result["from"]) == ("committed", "expected"), paid
     # The bank row arrives after the mark-paid (the Events path, which the fake does not feed here): ingested directly.
-    from backend.finance import banking
-    from backend.finance.context import load
+    from backend.modules.finance.finance import banking
+    from backend.modules.finance.finance.context import load
 
     with books.transaction() as c:
         cid = str(c.execute("SELECT id FROM fin_connections").fetchone()[0])
@@ -874,8 +874,8 @@ def test_a_backfill_posts_the_opening_balance_so_the_first_reconcile_is_done_wit
         # An older row Mercury's balance already held: the opening gives it back and moves before it; its old
         # month is closed, so the old entry is reversed on an open day.
         raw = _txn("txn-older", "acct-chk", -50.0, "wireFee", day="2026-08-20")
-        from backend.finance import banking
-        from backend.finance.context import load
+        from backend.modules.finance.finance import banking
+        from backend.modules.finance.finance.context import load
 
         cid = str(c.execute("SELECT id FROM fin_connections").fetchone()[0])
         banking.ingest(load(c, LATER), cid, F.mercury_txn(raw, 0))
@@ -1540,8 +1540,8 @@ def test_an_older_connection_whose_opening_went_to_zero_gets_it_back_from_the_ba
     fake.txns["txn-old"] = _txn("txn-old", "acct-chk", -1000.0, "wireFee", day="2026-09-03")
     connect(books, fake)
     sync_once(books, fake)
-    from backend.finance import banking
-    from backend.finance.context import load
+    from backend.modules.finance.finance import banking
+    from backend.modules.finance.finance.context import load
 
     with books.transaction() as c:
         made = _opening(c)
@@ -1564,7 +1564,7 @@ def test_an_older_connection_whose_opening_went_to_zero_gets_it_back_from_the_ba
 def test_card_payments_taken_in_before_they_could_pair_pair_on_a_later_pass(books, monkeypatch):
     """Both sides of an IO autopay taken in by a release that could not pair them (bank side on Other, card side
     waiting): the next due pass pairs them as a transfer. One with two possible bank sides still waits."""
-    from backend.finance import banking
+    from backend.modules.finance.finance import banking
 
     fake = FakeMercury()
     connect(books, fake)
@@ -1597,7 +1597,7 @@ def test_card_payments_taken_in_before_they_could_pair_pair_on_a_later_pass(book
 def test_a_mirror_leaves_both_sides_of_a_card_payment_for_the_provider(books):
     """Mirrored books: an IO autopay's bank and card sides wait for the provider's entries. The later pass pairs
     nothing and writes no local transfer."""
-    from backend.finance.store import ledger as SL
+    from backend.modules.finance.finance.store import ledger as SL
 
     fake = FakeMercury()
     connect(books, fake)
@@ -1649,7 +1649,7 @@ def test_a_bank_row_ok_names_its_amount_who_and_day_so_two_read_apart(books):
     and "OK this in Finance?". What a row's action does now says its amount, who it was with and its day, and that is
     the ask's own line (finance/store/tico.ok_line), so two rows to the same account read apart."""
     from backend import ask_shape
-    from backend.finance.store import tico
+    from backend.modules.finance.finance.store import tico
 
     fake = FakeMercury()
     connect(books, fake)
@@ -1679,3 +1679,31 @@ def test_a_bank_row_ok_names_its_amount_who_and_day_so_two_read_apart(books):
     assert len(long.split("\n")[0]) <= 140 and long.split("\n")[0].endswith("\u2026")
     assert tico.ok_line("Post to /var/data/feeds/x.csv") == tico.OK_LINE
     assert tico.ok_line("") == tico.OK_LINE
+
+
+def test_feed_reads_of_many_rows_carry_every_column_but_the_providers_raw_record(books):
+    """feed_page, unposted_rows, feed_window and open_feed_rows read thousands of rows: each leaves out `raw` (the
+    provider's whole record, which none of their callers read) and keeps every other column, so a column added to
+    fin_feed_txns later is not silently missing from them."""
+    from backend.modules.finance.finance.store import banking as SK
+    from backend.modules.finance.finance.store import ledger as SL
+    from backend.tests.helpers.finance_watch import _bot_card_charges
+
+    with books.transaction() as c:
+        c.execute("INSERT INTO bots(id, slug, state) VALUES('quiet', 'quiet', 'active')")
+        _bot_card_charges(c, "quiet", "card_quiet", ("2026-10-01", "2026-10-02"))
+        money = str(c.execute("SELECT money_account_id FROM fin_cards WHERE id='card_quiet'").fetchone()[0])
+        c.execute("UPDATE fin_feed_txns SET status='covered' WHERE txn_date='2026-10-01'")
+        columns = [str(r[1]) for r in c.execute("PRAGMA table_info(fin_feed_txns)")]
+        book = SL.book(c)
+        assert book is not None
+        reads = {
+            "feed_page": SK.feed_page(c, before=None, most=10, money_account_ids=[money]),
+            "unposted_rows": SK.unposted_rows(c, money),
+            "feed_window": SK.feed_window(c, money, "2026-10-31"),
+            "open_feed_rows": SK.open_feed_rows(c, book.id),
+        }
+    assert list(SK.FEED_SLIM_COLUMNS) == [k for k in columns if k != "raw"]
+    for name, rows in reads.items():
+        assert rows, name
+        assert all(list(r.keys()) == list(SK.FEED_SLIM_COLUMNS) for r in rows), name

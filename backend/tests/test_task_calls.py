@@ -182,9 +182,10 @@ def test_a_bots_open_ask_counts_as_waiting_on_a_person_until_it_is_answered(c):
     assert H.status_counts(c, BUILDER) == (before[0], before[1] + 1)
     H.task_answer(c, ANA, row["id"], asked["requirement_id"], "ok")
     assert H.status_counts(c, BUILDER) == before
-    Q.ask(c, BUILDER, row["id"], ANA, "Ship it on Monday or Friday?")
+    mark = Q.ask(c, BUILDER, row["id"], ANA, "Ship it on Monday or Friday?")
     assert H.status_counts(c, BUILDER) == (before[0], before[1] + 1)
-    H.task_comment(c, ANA, row["id"], "Friday.")
+    with Q.answering(mark["id"]):  # her answer to the ❓ by name
+        H.task_comment(c, ANA, row["id"], "Friday.")
     assert H.status_counts(c, BUILDER) == before
 
 
@@ -353,6 +354,33 @@ def test_a_finding_on_a_pipeline_tasks_own_pull_request_is_never_handed_to_a_per
     )
     H.task_close(c, ANA, work["id"], "Dropped", _version(c, work["id"]))
     H.review_finding_route(c, MANAGER, named["id"], ANA)
+
+
+def test_a_review_route_refusal_never_names_a_private_task_the_bot_cannot_read(c):
+    """Found in review of the hubdb split (PR 5599): the refusal named the pipeline task that owns the pull request by
+    its title and stage. When that task is private and the bot giving the finding to a person cannot read it, the bot is
+    still refused, but the refusal names neither the task's title nor its stage. A bot that can read it still hears
+    both."""
+    X.pipeline(c, "engineering", "Engineering", stages=[{"name": "Review 2", "owner": HELPER}])
+    work = X.new_task(c, ANA, "Salary bands rework", pipeline_id="engineering", assignee=BUILDER)
+    c.execute("UPDATE tasks SET private=1, readers=? WHERE id=?", (json.dumps([ANA, HELPER]), work["id"]))
+    _pr(c, work["id"], 12)
+    assert not H.task_private_readable(c, MANAGER, H.task(c, work["id"]))
+    finding = _new(c, by=ANA, owner=MANAGER, title="Bug in the totals")
+    _pr(c, finding["id"], 12)
+    with _refused("review_route") as refused:
+        H.task_reassign(c, MANAGER, finding["id"], ANA, "Only a person should see this.", _version(c, finding["id"]))
+    said = str(refused.value)
+    assert "acme/app#12" in said
+    assert "Salary bands" not in said and "Review 2" not in said
+    assert H.task(c, finding["id"])["owner_id"] == MANAGER
+    assert H.task_private_readable(c, HELPER, H.task(c, work["id"]))  # one of its readers
+    with _refused("review_route") as refused:
+        H.review_finding_route(c, HELPER, finding["id"], ANA)
+    assert "Salary bands rework" in str(refused.value) and "Review 2" in str(refused.value)
+    # What is kept on record (and copied into an Agent Ops review task) names neither, for any caller.
+    kept = [r[0] for r in c.execute("SELECT detail FROM refusals WHERE rule='review_route'")]
+    assert len(kept) == 2 and all("acme/app#12" in d and "Salary bands" not in d for d in kept)
 
 
 # ----------------------------------------------------------------------------- field edits

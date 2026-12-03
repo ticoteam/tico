@@ -2,9 +2,11 @@ import { useId, type ReactNode } from 'react';
 import { FoldButton } from '@/kit/SectionHead';
 import { Skeleton } from '@/kit/Skeleton';
 import { Page, PanelSlot } from '@/pagekinds/_parts';
-import type { PageBaseProps } from '@/pagekinds/types';
+import type { PageBaseProps, PageTab } from '@/pagekinds/types';
 
 export interface BoardProps extends PageBaseProps {
+  /** The row of pills under the head (a pipeline's All, For you, stages, Snoozed, Done, Closed). */
+  tabs?: readonly PageTab[];
   /** The filter row (`<FilterRow>`), while a filter is set. */
   filter?: ReactNode;
   /** One `<BoardColumn>` per stage, in order. */

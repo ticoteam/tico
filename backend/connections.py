@@ -2,7 +2,7 @@
 `GET /api/v2/tool-index`, which replaced Library › Connections and its `/api/v2/connections`).
 
 The sources gather rows from where each connection already lives: the Slack app, the GitHub App, the
-mail bots' mailboxes, Tico addresses and numbers, the meeting importers, incoming webhooks (triggers), outgoing
+mailboxes the server reads, Tico addresses and numbers, the meeting importers, incoming webhooks (triggers), outgoing
 webhooks, the physical-mail intake and Listening. A row says what it is, whether it works, whose it is, who reads what
 it brings in, the bots on it and where to change it:
 
@@ -114,16 +114,15 @@ def slack(v, after, n):
 
 
 def slack_rows(v):
-    from . import slack_app
+    from . import channel_hooks
 
-    state = slack_app.status(v.c)
+    slack = channel_hooks.slack()
+    state = slack.status(v.c)
     if not state["configured"] and not v.admin:
         return []
     readers = []
     if table(v.c, "slack_channels"):
-        from . import slack_channels as SC
-
-        readers = [bot for entry in SC.listing(v.c, None) for bot in entry["readers"]]
+        readers = [bot for entry in slack.listing(v.c) for bot in entry["readers"]]
     bots, more = v.bots(readers)
     status = {"off": "off", "waiting": "waiting", "connected": "on"}.get(state["state"], "error")
     return [
@@ -184,12 +183,25 @@ def mailboxes(v, after, n):
 
 
 def mailbox_rows(v):
-    """The mail bots' mailboxes: each person's inbox bot and the mailbox it keeps (one per person at most)."""
-    from . import mail, routines
+    """The mailboxes the server reads: each person's (their message bot's, else their own connected one) and each
+    shared inbox, with the bots that hold a grant on it. A person's row shows with no message bot."""
+    from . import channel_hooks
 
-    boxes = routines.message_bot_mailboxes(v.c)
+    mail = channel_hooks.mail()
+    boxes = [dict(box) for box in mail.person_mailboxes(v.c)]
+    listed = {box["address"] for box in boxes}
+    shared = [
+        {"address": r["address"], "person_id": None, "bot": ""}
+        for r in v.c.execute("SELECT address FROM mailboxes WHERE kind='shared' AND status='active' ORDER BY address")
+        if r["address"] not in listed
+    ]
+    boxes += shared
     if not boxes:
         return []
+    granted = {}
+    for bot, addresses in mail.bot_mailboxes(v.c).items():
+        for address in addresses:
+            granted.setdefault(address, []).append(bot)
     mine = set() if v.admin else set(mail.visible_addresses(v.c, v.who)) if v.person else set()
     synced = {
         r["address"]: {"synced_at": r["checked_at"], "error": r["check_error"]}
@@ -198,24 +210,26 @@ def mailbox_rows(v):
     out = []
     for box in boxes:
         address = box["address"]
-        if not (v.admin or address in mine or v.who.actor == "bot:" + box["bot"]):
+        slugs = [s for s in dict.fromkeys([box["bot"], *sorted(granted.get(address) or [])]) if s]
+        if not (v.admin or address in mine or v.who.actor in {"bot:" + s for s in slugs}):
             continue
         state = synced.get(address)
         status = "error" if state and state["error"] else "on" if state and state["synced_at"] else "waiting"
-        bots, more = v.bots([box["bot"]])
+        bots, more = v.bots(slugs)
+        person = box["person_id"]
         out.append(
             row(
                 "mailbox",
                 address,
                 address,
                 status,
-                "person",
-                v.name("human:" + box["person_id"]),
+                "person" if person else "company",
+                v.name("human:" + person) if person else "Shared inbox",
                 "#/tools/mailbox/" + address,
                 detail=state["error"] or "" if state else "",
                 bots=bots,
                 more=more,
-                can=v.admin or v.who.actor == "human:" + box["person_id"],
+                can=v.admin or bool(person) and v.who.actor == "human:" + person,
             )
         )
     return out
@@ -269,21 +283,21 @@ def meetings(v, after, n):
 
 
 def meeting_rows(v):
-    from .meeting_importers import IMPORTERS, status_of
+    from .channel_hooks import calls
     from .updates import meeting_reader
 
     if not (v.admin or meeting_reader(v.who)):
         return []
     saved = {r["source"]: dict(r) for r in v.c.execute("SELECT * FROM meeting_importers")}
     now, out = H.now(), []
-    for source, spec in IMPORTERS.items():
+    for source, spec in calls().importers().items():
         cfg = saved.get(source)
         if not cfg:
             continue
         health = v.c.execute(
             "SELECT last_succeeded_at,last_error,detail FROM service_health WHERE service=?", ("recording:" + source,)
         ).fetchone()
-        state = status_of(bool(cfg.get("enabled")), health, spec["interval"], now)
+        state = calls().importer_status(bool(cfg.get("enabled")), health, spec["interval"], now)
         status = {"syncing": "on", "delayed": "error"}.get(state, state)
         out.append(
             row(
@@ -448,7 +462,7 @@ def thread_links(v, after, n):
 
 
 def thread_link_rows(v):
-    """Slack channels linked to threads (backend/slack_threads.py): a read-only row for each link whose thread the reader
+    """Slack channels linked to threads (backend/modules/channels/slack/slack_threads.py): a read-only row for each link whose thread the reader
     can read. Only admins may change a link, so only they get Configure. Nothing here asks Slack."""
     from . import threads as TH
 

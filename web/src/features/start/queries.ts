@@ -12,15 +12,17 @@ export type StartConfig = GetConfigResponse & { onboarding_needed?: boolean };
 
 export const needsSetup = (config: GetConfigResponse | undefined | null): boolean => !!(config as StartConfig | null | undefined)?.onboarding_needed;
 
-/** Signed in: Tasks, with the first run open over it while setup is owed. Not signed in: null (the root's gate answers). */
+/** Signed in: Tasks, with the first run open over it while setup is owed. Not signed in: null (the root's gate answers).
+    Only the person is waited for: the config is asked for and not awaited, so Tasks starts its own reads at once, and
+    `setup` says what a config already held says (the shell opens the first run from the config when it comes). */
 export async function landing(qc: QueryClient): Promise<{ setup: boolean } | null> {
   try {
     await qc.ensureQueryData(meQuery);
   } catch {
     return null;
   }
-  const config = await qc.ensureQueryData(configQuery).catch(() => null);
-  return { setup: needsSetup(config) };
+  void qc.prefetchQuery(configQuery);
+  return { setup: needsSetup(qc.getQueryData(configQuery.queryKey)) };
 }
 
 /** Why the app cannot open, from what GET /api/v2/me answered. */
@@ -67,11 +69,13 @@ export interface FilePerson {
   invited_at?: string | null;
 }
 /** What a setup file left (backend/company_import.py `apply`). `drafts` (format 0.4): how many of the file's drafts
-    wait on the owner in Needs you, were approved, skipped, or had no agent. */
+    wait on the owner in Needs you, were approved, skipped, or had no agent. `tools` (format 0.5): the tools the visitor
+    named, for setup to offer connecting. */
 export interface FileImport {
   fingerprint: string;
   people?: FilePerson[];
   drafts?: { waiting?: number; approved?: number; skipped?: number; unowned?: number };
+  tools?: { id: string; name: string }[];
 }
 export interface SetupRecord {
   names: SetupNames;

@@ -1,7 +1,7 @@
 """Default projections from posted history: a trend never goes below zero, a run rate scales to the month's length,
 and a line with no history has no default at all."""
 
-from backend.finance.core import projections as PJ
+from backend.modules.finance.finance.core import projections as PJ
 
 
 def test_a_trend_never_projects_below_zero():

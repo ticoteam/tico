@@ -20,20 +20,29 @@ from types import SimpleNamespace
 import yaml
 
 from clients.manifest import group_of, manifest_path, routines_of
+from . import area_hooks
 from . import goals as G
 from . import models as M
 from . import providers, runner_online
 from . import beta, census, changelog, hosted_updates, releases, replication, runner_versions
-from .modules.support import support_asks
 from .config import ASSISTANT_NAME
 from . import strategy_bot, lifecycle, rooms, routines, statuses
 from . import access as Access
 from . import groups as Groups
-from . import message_bots as MessageBots
 from .store import H, Problem, encode, readiness_document
 from . import bot_settings as BS
 
 KEY = "onboarding"
+# A module's own fields on the first-run page, fn(c, settings, who) -> dict: Support's feedback question and whether
+# support is on (backend/modules/support/registration.py).
+PAGE_FIELDS = []
+
+
+def register_page_fields(fields):
+    if fields not in PAGE_FIELDS:
+        PAGE_FIELDS.append(fields)
+
+
 AGENT_OPS = "botops"
 LIBRARIAN = "librarian"
 STRATEGY_OWNER = G.STRATEGY_OWNER  # keeps the KPIs and sets goals' automatic colours (docs/goals-and-kpis.md)
@@ -191,7 +200,7 @@ def _card(document, instructions):
         "tags": _strings(document.get("tags")),
         "suggest": str(document.get("suggest") or ""),
         "team_templates": _strings(document.get("team_templates")),
-        # A helper serves a person (the Inbox Manager), sits outside the org chart and is offered on its own.
+        # A helper sits outside the org chart and is offered on its own.
         "kind": "helper" if document.get("kind") == "helper" else "role",
         # A retired card is offered nowhere; a bot already built from it keeps it (`Onboarding.catalog`).
         "retired": bool(document.get("retired")),
@@ -423,13 +432,17 @@ def running_in_docker():
 
 def client_features(app):
     """What this server can do that a client draws differently: in GET /api/me's config and GET /api/v2/config alike,
-    so a page drawn at start already knows. tico_meet: whether this server runs Tico Meet (backend/calls.py), the only
-    calls a bot can join."""
-    return {
+    so a page drawn at start already knows. tico_meet: whether this server runs Tico Meet (backend/modules/channels/calls/calls.py), the only
+    calls a bot can join. finance: false only where the company runs Finance off (backend/module_state.py), so the web
+    app, the CLI and the MCP list hide it; a server running Finance answers as it always did, without the key."""
+    features = {
         "task_files_multipart": True,
         "file_media_stream": True,
         "tico_meet": getattr(app.state, "call_media", None) is not None,
     }
+    if (getattr(app.state, "module_boot", None) or {}).get("finance") == "off":
+        features["finance"] = False
+    return features
 
 
 def config_view(c, settings, who=None):
@@ -455,6 +468,9 @@ def config_view(c, settings, who=None):
         value["team_icon"] = team_icon.current_digest(c) or ""
         # Where a runner sends a turn whose subscription hit its limit, when the bot names no fallback.
         value["fallback_models"] = providers.default_fallbacks(chosen)
+        from . import team_rules
+
+        value["task_stale_hours"] = team_rules.load(c)["task_stale_hours"]  # when a status dot shows a task stale
         if getattr(who, "runner_id", None):
             # The Gateway also runs turns before subscription sign-in under the recommended choice,
             # even when automatic quota fallback is off. Its harness must be installed before a claim
@@ -497,9 +513,11 @@ def config_view(c, settings, who=None):
     if who is not None and who.role in ("owner", "human"):
         value["changelog"] = changelog.summary(c, settings, who.actor)
     value["usage_count_notice"] = census.notice_due(c, settings, who)
-    # "How is Tico working for you?", when this person is due to be asked (backend/modules/support/support_asks.py).
-    value["feedback_question"] = support_asks.feedback_due(c, settings, who)
-    value["support_on"] = support_asks.support_on(settings)  # the page hides "Want help setting up?" without it
+    # "How is Tico working for you?", when this person is due to be asked, and whether support is on: the page hides
+    # "Want help setting up?" without it. Support fills them in (backend/modules/support/support_asks.py page_fields).
+    value["feedback_question"], value["support_on"] = None, False
+    for fields in PAGE_FIELDS:
+        value.update(fields(c, settings, who))
     value["backup"] = replication.status()
     value["runner_compat"] = runner_versions.desired()
     value["beta"] = beta.listing()  # the Beta pill and Help's Beta list (ui/app/state.ts betaPill)
@@ -884,8 +902,8 @@ class Onboarding:
         if seats:
             for slug, choice in plan.items():
                 raw = cards.get(choice["template"]) or {}
-                # A message bot (`kind: helper`, the Inbox Manager) serves one person and is never on the chart, so it
-                # is made as a bot linked to its mailbox, like the built-ins; only a role becomes a seat.
+                # A helper (`kind: helper`) is never on the chart, so it is made as a bot like the built-ins; only a role
+                # becomes a seat.
                 if not (
                     raw.get("required") or raw.get("bootstrap") or raw.get("kind") == "helper"
                 ) and not H.resolve_bot(c, slug):
@@ -901,7 +919,6 @@ class Onboarding:
             now = reports_to if reports_to.startswith("human:") else (found or {}).get("id", "")
             bot_id = self._define(c, who, slug, choice, card, reports_to=now)
             ids[slug] = bot_id
-            MessageBots.link(c, who.actor, bot_id, who.actor)
             if reports_to and not found and not reports_to.startswith("human:"):
                 parents[bot_id] = reports_to  # it reports to a bot that is created later in this plan
             if starter:
@@ -1202,13 +1219,11 @@ class Onboarding:
         self._write_config(c, slug, declared)
         if card.get("starter") and not card.get("bootstrap"):
             self._make_starter(c, who, slug, template)
-            MessageBots.link(c, who.actor, slug, who.actor)
             return {"template": template, "setup_task_id": None, "onboarding_state": NEEDS_SETUP}
         if queue_build and not card.get("bootstrap") and not H.bot(c, AGENT_OPS):
             raise Problem("not_found", "Add Agent Ops from Templates to build this bot", 409)
         declared["template_version"] = releases.version()
         self._write_config(c, slug, declared)
-        MessageBots.link(c, who.actor, slug, who.actor)  # a message bot is its person's from the start
         return {"template": template, "setup_task_id": self._setup_task(c, who, slug, choice, card, record["answers"])}
 
     def assign_pending(self, c, runner_id):
@@ -1265,7 +1280,7 @@ class Onboarding:
         if not row or not company or (row["display_name"] or "").strip().lower() != company:
             return False
         c.execute("UPDATE bots SET display_name='Assistant' WHERE id=?", (slug,))
-        config = c.execute(BS.ONE_SQL, (slug,)).fetchone()
+        config = BS.one(c, slug)
         if config and config["config"]:
             try:
                 declared = json.loads(config["config"])
@@ -1293,7 +1308,7 @@ class Onboarding:
 
         Each step runs in its own savepoint. `failed(step, exc)` takes a step's failure and the next step runs; with no
         `failed` the failure is raised (the caller's transaction then keeps nothing)."""
-        from . import bookkeeper, org_rules, pipeline_settings, plan_models
+        from . import org_rules, pipeline_settings, plan_models
 
         # In order: a later step reads a bot an earlier one makes (General's manager is the General Manager).
         steps = (
@@ -1304,7 +1319,7 @@ class Onboarding:
             ("constitution", lambda c: org_rules.ensure_constitution(c) if load(c)["completed"] else None),
             ("brand_owner", self.ensure_brand_owner),
             ("tools_owner", self.ensure_tools_owner),
-            ("bookkeeper", lambda c: bookkeeper.ensure(c, self, self.auth)),
+            ("bookkeeper", lambda c: area_hooks.finance().ensure_owner(c, self, self.auth)),
             ("general_team", self.ensure_general_team),
             ("builtin_routines", self.ensure_builtin_routines),
             ("seat_routines", self.arm_live_seats),
@@ -1345,7 +1360,7 @@ class Onboarding:
         return self._ensure_builtin(c, "general-manager", "General Manager", "task_manager.turned_on")
 
     def ensure_bookkeeper(self, c):
-        """The same for the Finance Owner (docs/bookkeeper.md), once Finance is set up (backend/bookkeeper.py `ensure`
+        """The same for the Finance Owner (docs/bookkeeper.md), once Finance is set up (backend/modules/finance/bookkeeper.py `ensure`
         checks that and adds its defaults). A helper outside the org chart, like the General Manager."""
         return self._ensure_builtin(c, "finance-owner", "Finance Owner", "bookkeeper.turned_on")
 
@@ -1840,7 +1855,7 @@ class Onboarding:
 
     @staticmethod
     def _declared(c, slug):
-        row = c.execute(BS.ONE_SQL, (slug,)).fetchone()
+        row = BS.one(c, slug)
         if not row:
             raise Problem("not_found", "Bot not found: " + str(slug), 404)
         return _json(row["config"], {}) or {}

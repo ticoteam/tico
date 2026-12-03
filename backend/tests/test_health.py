@@ -265,6 +265,28 @@ def test_a_bot_reads_computers_and_failed_runs_without_admin_detail(environment)
     assert api.get("/api/v2/health/issues", headers=signed_in("qa-bot")).status_code == 200
 
 
+def test_agent_ops_reads_health_and_every_computer_as_an_admin_does(environment):
+    # Agent Ops fixes what Health finds, so it checks versions, models and computers itself, never the reduced bot view.
+    api = environment()
+    runner = enrolled(api)
+    heartbeat(api, runner, seconds_ago=5, runtimes=SIGNED_IN)
+    slug = H.FLEET_MAINTAINER
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='active' WHERE id=?", (slug,))
+        c.execute(
+            "INSERT INTO agents(bot,harness,token_hash,created_at,created_by) VALUES(?,'hermes','x',?,'human:ana')",
+            (slug, H.now()),
+        )
+    api.app.state.store.settings.test_identities["ops-bot"] = Identity("bot:" + slug, "bot", agent="hermes")
+    owner, owner_checks = health_of(api)
+    body, checks = health_of(api, signed_in("ops-bot"))
+    assert body["audience"] == "admin" and "storage" not in body  # the owner's storage settings stay the owner's
+    assert set(checks) == set(owner_checks) and body["computers"] == owner["computers"]
+    issues = api.get("/api/v2/health/issues", headers=signed_in("ops-bot")).json()
+    (computer,) = issues["computers"]
+    assert computer["id"] == runner and "readiness" in computer and "owner_id" in computer
+
+
 def test_a_low_disk_check_names_the_computers_own_clean_up(environment):
     """The runner reports the clean-up it ran by itself (runner-rs/src/disk_clean.rs); the server takes the field and
     the disk warning says what it freed, for the bot and person who look next."""
@@ -907,6 +929,196 @@ def test_queued_work_the_gateway_runs_is_not_held_behind_a_sign_in(environment, 
     body, checks = health_of(api)
     [row] = body["stuck"]
     assert row["bot"] == "writer" and row["why"] == "Claude login required on Team box"
+
+
+def test_models_check_recognises_agent_subscriptions(environment):
+    """When every active bot on a wanted runtime has an agent_subscription backed by a working
+    model_subscription, the models check is "ok" even though the computer has no local login.
+    When the subscription needs reconnection the check is "bad" with a subscription-specific message.
+    Without any subscription the existing "No online computer is signed in" message stays."""
+    api = environment()
+    revision = api.get("/api/v2/providers", headers=signed_in()).json()["revision"]
+    assert (
+        api.put(
+            "/api/v2/providers",
+            headers=signed_in(),
+            json={
+                "enabled": ["anthropic"],
+                "runtime": "claude",
+                "model": "claude-opus-5-5",
+                "preset": "subscriptions",
+                "expected_revision": revision,
+            },
+        ).status_code
+        == 200
+    )
+    runner = enrolled(api)
+    add_bot(api, "writer")
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
+        BS.write(c, "writer", {"runtime": "claude", "model": "claude-opus-5-5"})
+        c.execute(
+            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
+            (runner, H.now()),
+        )
+    heartbeat(
+        api,
+        runner,
+        seconds_ago=5,
+        runtimes={"claude": {"installed": True, "authenticated": "missing"}},
+    )
+
+    # No subscription at all: the existing blocker stays.
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "bad"
+    assert checks["models"]["summary"] == "No online computer is signed in to your model."
+
+    # Add a working model_subscription and assign it to the bot via agent_subscriptions.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
+            "VALUES('sub1','claude_token','Company Max','sealed-token','working','human:ana',?,?,'human:ana')",
+            (H.now(), H.now()),
+        )
+        c.execute(
+            "INSERT INTO agent_subscriptions(bot,runtime,kind,subscription_id,set_by,updated_at) "
+            "VALUES('writer','claude','plan','sub1','human:ana',?)",
+            (H.now(),),
+        )
+
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "ok"
+    assert checks["models"]["summary"] == "Claude Code runs on your AI subscriptions."
+
+    # Break the subscription: status becomes needs_reconnect.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id='sub1'")
+
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "bad"
+    assert "subscription needs to be reconnected" in checks["models"]["summary"]
+
+    # Restore the subscription.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='working' WHERE id='sub1'")
+
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "ok"
+
+
+def test_subscription_pool_cross_runtime_isolation(environment):
+    """A working codex_login pool subscription must NOT make _has_working_subscription return True for
+    runtime="claude" — the pool branch must filter subscription kinds to those whose runtime matches."""
+    api = environment()
+    revision = api.get("/api/v2/providers", headers=signed_in()).json()["revision"]
+    assert (
+        api.put(
+            "/api/v2/providers",
+            headers=signed_in(),
+            json={
+                "enabled": ["anthropic"],
+                "runtime": "claude",
+                "model": "claude-opus-5-5",
+                "preset": "subscriptions",
+                "expected_revision": revision,
+            },
+        ).status_code
+        == 200
+    )
+    runner = enrolled(api)
+    add_bot(api, "writer")
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
+        BS.write(c, "writer", {"runtime": "claude", "model": "claude-opus-5-5"})
+        c.execute(
+            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
+            (runner, H.now()),
+        )
+    heartbeat(
+        api,
+        runner,
+        seconds_ago=5,
+        runtimes={"claude": {"installed": True, "authenticated": "missing"}},
+    )
+
+    # Pool subscription for codex (working) + broken claude subscription, assigned as pool to the bot.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
+            "VALUES('codex-sub','codex_login','Codex Plan','sealed-token','working','human:ana',?,?,'human:ana')",
+            (H.now(), H.now()),
+        )
+        c.execute(
+            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
+            "VALUES('claude-sub','claude_token','Claude Plan','sealed-token','needs_reconnect','human:ana',?,?,'human:ana')",
+            (H.now(), H.now()),
+        )
+        c.execute(
+            "INSERT INTO agent_subscriptions(bot,runtime,kind,person,set_by,updated_at) "
+            "VALUES('writer','claude','pool','human:ana','human:ana',?)",
+            (H.now(),),
+        )
+
+    # The working codex_login must not satisfy the claude runtime check.
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "bad"
+    assert "subscription needs to be reconnected" in checks["models"]["summary"]
+
+
+def test_archived_bot_subscription_does_not_affect_models_check(environment):
+    """An archived bot's agent_subscription row must not cause the models check to show subscription
+    messages when no active bot uses that subscription."""
+    api = environment()
+    revision = api.get("/api/v2/providers", headers=signed_in()).json()["revision"]
+    assert (
+        api.put(
+            "/api/v2/providers",
+            headers=signed_in(),
+            json={
+                "enabled": ["anthropic"],
+                "runtime": "claude",
+                "model": "claude-opus-5-5",
+                "preset": "subscriptions",
+                "expected_revision": revision,
+            },
+        ).status_code
+        == 200
+    )
+    runner = enrolled(api)
+    add_bot(api, "writer")
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
+        BS.write(c, "writer", {"runtime": "claude", "model": "claude-opus-5-5"})
+        c.execute(
+            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
+            (runner, H.now()),
+        )
+        # Archive the bot.
+        c.execute("UPDATE bots SET state='archived' WHERE id='writer'")
+    heartbeat(
+        api,
+        runner,
+        seconds_ago=5,
+        runtimes={"claude": {"installed": True, "authenticated": "missing"}},
+    )
+
+    # The archived bot has an agent_subscription with a working model_subscription.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO model_subscriptions(id,kind,name,sealed,status,added_by,created_at,updated_at,owner_id) "
+            "VALUES('sub1','claude_token','Company Max','sealed-token','working','human:ana',?,?,'human:ana')",
+            (H.now(), H.now()),
+        )
+        c.execute(
+            "INSERT INTO agent_subscriptions(bot,runtime,kind,subscription_id,set_by,updated_at) "
+            "VALUES('writer','claude','plan','sub1','human:ana',?)",
+            (H.now(),),
+        )
+
+    # The archived bot's subscription should not make the models check show subscription messages.
+    checks = health_of(api)[1]
+    assert checks["models"]["status"] == "bad"
+    assert checks["models"]["summary"] == "No online computer is signed in to your model."
 
 
 def test_a_bot_over_the_daily_token_threshold_is_flagged(environment):
@@ -2078,3 +2290,54 @@ def test_token_use_names_a_deleted_bot_deleted_bot_never_its_id(environment):
         segment(c, "t1", input_tokens=1100)
     summary = health_of(api)[1]["tokens"]["summary"]
     assert summary.startswith("Deleted bot: 1,100 uncached input tokens") and gone not in summary
+
+
+def test_a_computers_readiness_is_read_and_parsed_once_however_many_of_its_bots_health_asks_about(
+    environment, monkeypatch
+):
+    """Health asks about each bot a computer hosts: its readiness document is read once a computer, never beside each
+    assignment (a 100 KiB document times 181 bots was 17.7 MiB of copies a pass), and parsed once for the claim's
+    reasons too."""
+    from backend import execution, store as S
+
+    api = environment()
+    runner = enrolled(api)
+    heartbeat(api, runner)
+    bots = ("ops", "dev", "qa")
+    for bot in bots:
+        add_bot(api, bot)
+    with api.app.state.store.transaction() as c:
+        for bot in bots:
+            c.execute(
+                "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'t')",
+                (bot, runner, H.now()),
+            )
+        claimable(c, runner, *bots)
+        owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
+        for bot in bots:
+            chat = H.open_conversation(c, owner, [owner, "bot:" + bot], kind="chat")
+            H._write_message(c, owner, "bot:" + bot, "hello?", chat, "say", {}, None, None)
+        c.execute("UPDATE jobs SET created_at=?", (H.shift(H.now(), minutes=-30),))
+    parsed, real = [], S.readiness_document
+
+    def counted(value):
+        if isinstance(value, (str, bytes)):  # a document already parsed is passed through as it is
+            parsed.append(value)
+        return real(value)
+
+    monkeypatch.setattr(S, "readiness_document", counted)
+    monkeypatch.setattr(execution, "readiness_document", counted)
+    monkeypatch.setattr(health, "readiness_document", counted, raising=False)
+    seen = []
+    with api.app.state.store.read_transaction() as c:
+        online = {r["id"] for r in runner_online.online_rows(c)}
+        c.set_trace_callback(seen.append)
+        slow = health._waiting(c, online)[1]
+        health._missing_tool_credentials(c, online)
+        health.missing_repositories(c, online)
+        c.set_trace_callback(None)
+    assert sorted(row["bot"] for row in slow) == sorted(bots)
+    # Once for Health and the claim's reasons, and once by the login holds' own lookup of the computer's sign-ins
+    # (login_holds.canonical); each bot's own parse made nine.
+    assert len(parsed) <= 2, len(parsed)
+    assert not [sql for sql in seen if "readiness FROM assignments" in " ".join(sql.split())]

@@ -15,15 +15,21 @@ backend/migrations/baseline.sql.
 
 import json
 import re
+from typing import TYPE_CHECKING
 
 from fastapi import Request
 from pydantic import Field
 
 from clients.skills import bundle_sha  # the contract's canonical sha, the one backend/skills.py uses
+from . import api_routing
 from . import hubdb as H
 from .models import Contract
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .execution import Execution
 
 NAME = r"^[a-z0-9][a-z0-9._-]{0,79}$"
 NAME_RE = re.compile(NAME)
@@ -239,30 +245,39 @@ def record_thread_usage(c, message, conversation, refs=None):
     ).rowcount
 
 
-def install(app, store, execution, mutate):
-    @app.get("/api/v2/attempts/{aid}/skills")
-    def attempt_skills(request: Request, aid: str):
-        """The company skills installed for this attempt's bot, for its runner to stage."""
-        with store.read() as c:
-            row = attempt_bot(c, execution, request.state.identity, aid)
-            return {"skills": resolved_installs(c, "Bot", row["bot_id"])}
+router = api_routing.router()
 
-    @app.get(
-        "/api/v2/skills/bundles/{sha256}",
-        **api_v2(
-            "Skills",
-            "getSkillBundle",
-            "An approved version's files by its bundle sha, checked against the sha before it is served",
-        ),
+
+@router.get("/api/v2/attempts/{aid}/skills")
+def attempt_skills(request: Request, aid: str, deps: Injected):
+    """The company skills installed for this attempt's bot, for its runner to stage."""
+    store = deps.store
+    execution: Execution = request.app.state.execution
+    with store.read() as c:
+        row = attempt_bot(c, execution, request.state.identity, aid)
+        return {"skills": resolved_installs(c, "Bot", row["bot_id"])}
+
+
+@router.get(
+    "/api/v2/skills/bundles/{sha256}",
+    **api_v2(
+        "Skills",
+        "getSkillBundle",
+        "An approved version's files by its bundle sha, checked against the sha before it is served",
+    ),
+)
+def skill_bundle(request: Request, sha256: str, deps: Injected):
+    """An approved skill version's files, by its bundle sha."""
+    store = deps.store
+    with store.read() as c:
+        return bundle(c, request.state.identity, sha256)
+
+
+@router.post("/api/v2/attempts/{aid}/skills/receipt")
+def attempt_skills_receipt(request: Request, aid: str, body: SkillReceipt, deps: Injected):
+    """What the runner staged for this attempt's bot: the verified half of each install."""
+    mutate = deps.mutate
+    execution: Execution = request.app.state.execution
+    return mutate(
+        request, body, lambda c: keep_receipt(c, attempt_bot(c, execution, request.state.identity, aid), body)
     )
-    def skill_bundle(request: Request, sha256: str):
-        """An approved skill version's files, by its bundle sha."""
-        with store.read() as c:
-            return bundle(c, request.state.identity, sha256)
-
-    @app.post("/api/v2/attempts/{aid}/skills/receipt")
-    def attempt_skills_receipt(request: Request, aid: str, body: SkillReceipt):
-        """What the runner staged for this attempt's bot: the verified half of each install."""
-        return mutate(
-            request, body, lambda c: keep_receipt(c, attempt_bot(c, execution, request.state.identity, aid), body)
-        )

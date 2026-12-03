@@ -1,6 +1,6 @@
 import { queryOptions, type Query, type QueryCacheNotifyEvent } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
-import { ApiError, api } from '@/api/client';
+import { ApiError, api, operation } from '@/api/client';
 import type { Problem } from '@/api/schema';
 import { queryClient } from '@/data';
 
@@ -154,7 +154,7 @@ export function downloadHref(answer: DesktopDownload | undefined): string {
 export async function signedIn(): Promise<boolean | null> {
   try {
     // no answer in 10 s is no answer
-    await api.get('/api/v2/me', { once: true, signal: AbortSignal.timeout(10_000) });
+    await operation('GET /api/v2/me', {}, { once: true, signal: AbortSignal.timeout(10_000) });
     return true;
   } catch (err) {
     return err instanceof ApiError && err.status === 401 ? false : null;

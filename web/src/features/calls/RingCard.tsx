@@ -5,6 +5,7 @@ import { Face, press, useNameOf } from './parts';
 import { ringingQuery } from './queries';
 import { useDeclined } from './ring';
 import { isActive, useCall } from './session';
+import './threadCall.css';
 import './calls.css';
 
 /**

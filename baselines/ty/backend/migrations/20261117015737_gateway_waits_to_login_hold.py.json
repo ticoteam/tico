@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/migrations/20261117015737_gateway_waits_to_login_hold.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 33,
+        "endColumn": 77,
+        "lineCount": 1
+      }
+    ]
+  }
+}

@@ -194,8 +194,24 @@ SCHEMAS.update(
                     "description": "The roots among `ids` that mention the viewer (a mention, an ask or a reply to "
                     "them), in the same order: the menu's asks",
                 },
+                "dms": {
+                    **items(
+                        obj(
+                            {
+                                "id": "s",
+                                "with": {
+                                    "type": "string",
+                                    "description": "Its first other member, a person's actor id",
+                                },
+                            },
+                            required=["id", "with"],
+                        )
+                    ),
+                    "description": "The viewer's followed DMs (muted too) whose first other member is a person and "
+                    "that have something unread for them, by id, at most 99: the menu's asks",
+                },
             },
-            ["count", "ids", "mentions"],
+            ["count", "ids", "mentions", "dms"],
         ),
         "ThreadSearch": obj(
             {
@@ -283,7 +299,7 @@ SCHEMAS.update(
                     "type": "string",
                     "enum": ["up_next", "cant_reply", "working", "replied", "no_reply", "stopped"],
                     "description": "What became of the wake: waiting, stopped by something (`fix`), its run going, "
-                    "or how that run ended (kept a minute)",
+                    "or how that run ended (`replied` and `no_reply` kept a minute; `stopped` until retried, superseded or its task ends)",
                 },
                 "detail": "s",
                 "since": "s",
@@ -297,8 +313,42 @@ SCHEMAS.update(
                     "description": "The person's message here that woke it: the newest its run took, or the newest "
                     "one waiting for a run",
                 },
+                "wake_id": {"type": "string", "description": "The wake of `message_id`: what a Retry names"},
+                "retry_id": {
+                    "type": ["string", "null"],
+                    "description": "`stopped` and `retryable` only: the stopped run's id, which a Retry claims; a "
+                    "replacement run that stops too has its own",
+                },
+                "retryable": {
+                    "type": "boolean",
+                    "description": "`stopped` only: the reader may Retry it now (`POST /api/v2/wakes/{wake_id}/retry`): "
+                    "running it again repeats nothing and they may wake the agent here",
+                },
             },
-            required=["actor", "name", "state", "detail", "since", "run_id", "fix", "message_id"],
+            required=[
+                "actor",
+                "name",
+                "state",
+                "detail",
+                "since",
+                "run_id",
+                "fix",
+                "message_id",
+                "wake_id",
+                "retry_id",
+                "retryable",
+            ],
+        ),
+        "WakeRetried": obj(
+            {
+                "wake_id": "s",
+                "retry_id": "s",
+                "job_id": "s",
+                "state": {"type": "string", "enum": ["queued"]},
+                "at": "s",
+                "replayed": {"type": "boolean", "description": "A second click: the first's saved outcome"},
+            },
+            required=["wake_id", "retry_id", "job_id", "state", "at"],
         ),
         "ThreadBotStatus": obj(
             {

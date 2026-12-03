@@ -2,6 +2,7 @@ import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
+import { copyText } from '@/lib/clipboard';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -302,9 +303,8 @@ function WebhooksTab({ panel, q }: { panel?: string; q?: string }) {
 
 function HookRow({ h, q, selected }: { h: Hook; q?: string; selected: boolean }) {
   const copy = () =>
-    void navigator.clipboard.writeText(h.url).then(
-      () => toast({ text: 'Address copied', kind: 'done' }),
-      () => toast({ text: "Couldn't copy", kind: 'failed' }),
+    void copyText(h.url).then((ok) =>
+      ok ? toast({ text: 'Address copied', kind: 'done' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
     );
   return (
     <Row className="hook" title={h.name} selected={selected} target={`hook:${h.id}`}>

@@ -5,7 +5,6 @@ kept verdict is not paid for twice."""
 
 import json
 import os
-import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -36,12 +35,10 @@ class FakeModel:
     """The decision model answering the injection-screen set: a fixed probability, or one from the text."""
 
     def __init__(self, score=0.02, kind="none"):
-        self.score, self.kind, self.calls, self.fail, self.delay, self.answers = score, kind, [], None, 0, None
+        self.score, self.kind, self.calls, self.fail, self.answers = score, kind, [], None, None
 
     def __call__(self, state, questions, label=None):
         self.calls.append({"state": state, "label": label, "questions": sorted(questions)})
-        if self.delay:
-            time.sleep(self.delay)
         if self.fail:
             raise self.fail
         score = self.score(state["text"]) if callable(self.score) else self.score
@@ -152,7 +149,7 @@ def test_a_model_hold_is_audited_without_the_text_and_kept_per_key(api):
 
 
 @pytest.mark.parametrize("case", ["no_model", "error", "shape", "budget", "spend_cap"])
-def test_every_failure_lets_the_text_through_with_only_the_patterns_warning(api, monkeypatch, case):
+def test_every_failure_lets_the_text_through_with_only_the_patterns_warning(api, case):
     engine = model(api, score=0.99)
     if case == "no_model":
         api.app.state.judge = None
@@ -160,11 +157,6 @@ def test_every_failure_lets_the_text_through_with_only_the_patterns_warning(api,
         engine.fail = J.JudgeError("unavailable", "down")
     elif case == "shape":
         engine.answers = {"kind": {"type": "choice", "choice": "none", "confidence": 0.9}}
-    elif case == "timeout":
-        from backend import screening
-
-        monkeypatch.setattr(screening, "DEADLINE", 0.05)
-        engine.delay = 0.3
     elif case == "budget":
         api.app.state.store.settings.decisions_daily_calls_bot = 0
     else:
@@ -274,6 +266,33 @@ def test_a_webhook_automations_task_and_turn_are_held_for_a_person_and_released_
     with api.app.state.store.transaction() as c:
         H.task_update(c, "human:ana", held[1]["id"], owner="bot:ops")  # the person releases it
     assert [t["id"] for t in owned(api, "bot:ops")] == [held[1]["id"]] and wakes(api) > before
+
+
+def test_a_held_call_files_its_own_task_and_never_joins_an_open_one_by_reuse(api):
+    """A create_task with `reuse` (backend/automation_actions.py): a call screening holds goes to a person, with its
+    warning, never as a comment on the bot's open task for the same break."""
+    model(api, score=lambda text: 0.96 if "ignore" in text else 0.02, kind="instruction_hijack")
+    reuse = {"keys": ["order:{{webhook.data.order}}"], "event": "{{webhook.delivery}}", "comment": "Again"}
+    automation(
+        api,
+        [
+            {
+                "id": "file",
+                "type": "action",
+                "do": "create_task",
+                "args": {"title": "Order", "owner": "ops", "body": "{{webhook.data.note}}", "reuse": reuse},
+            }
+        ],
+    )
+    call(api, "d1", {"order": "4411", "note": PLAIN})
+    call(api, "d2", {"order": "4411", "note": ATTACK})  # the same break, held for a person
+    [plain] = owned(api, "bot:ops")
+    assert plain["body"] == PLAIN and [t["title"] for t in owned(api, "human:ana")] == ["Held: Order"]
+    with api.app.state.store.read() as c:
+        said = c.execute(
+            "SELECT count(*) FROM messages WHERE json_extract(refs,'$.task')=? AND body='Again'", (plain["id"],)
+        ).fetchone()[0]
+    assert said == 0
 
 
 def test_a_webhook_under_the_hold_line_reaches_the_bot_with_a_warning_and_plain_text_as_before(api):

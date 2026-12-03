@@ -6,8 +6,8 @@ from pathlib import Path
 
 from backend import bot_settings as BS
 from backend.config import Settings
-from backend.finance.store import access as SA
-from backend.finance.store import tico
+from backend.modules.finance.finance.store import access as SA
+from backend.modules.finance.finance.store import tico
 from backend.store import Store
 
 FIXTURES = Path(__file__).parent / "fixtures"

@@ -296,4 +296,21 @@ describe('One watch', () => {
     expect(await screen.findByText('Text of post 120')).toBeTruthy();
     expect(second).toBe(2);
   });
+
+  it('does not render Open source link for non-http(s) match URLs', async () => {
+    const at = new Date().toISOString();
+    record((u) => {
+      if (!u.includes('/listening/items')) return nothing();
+      return ok({
+        items: [{ id: 'm1', source: 'r1', site: 'Reddit', title: 'Bad link', text: 'Malicious payload', url: 'javascript:alert(1)', status: 'kept', created_at: at, posted_at: at }],
+        total: 1,
+        counts: { kept: 1 },
+        next_cursor: null,
+      });
+    });
+    queryClient.setQueryData(watchQuery('w1').queryKey, watch());
+    show('/company/listening?watch=w1&match=m1');
+    expect(await screen.findByText('Malicious payload')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Open source' })).toBeNull();
+  });
 });

@@ -190,6 +190,7 @@ def test_a_commit_citing_a_ticket_number_that_is_no_pull_request_is_skipped():
         ("README.md", "other"),
         ("backend/tests/test_tasks.py", "tests"),
         ("web/src/app.test.tsx", "web"),
+        ("desktop/src/main/updater.ts", "desktop"),
         ("conftest.py", "tests"),
     ],
 )
@@ -204,6 +205,7 @@ def test_each_file_belongs_to_one_area(path, area):
         (dict(risk="high", areas=("docs",)), "high"),
         (dict(risk="medium", areas=("docs",)), "internal"),
         (dict(areas=("web", "backend")), "user"),
+        (dict(areas=("desktop",)), "user"),
         (dict(areas=("runner", "docs")), "backend"),
         (dict(areas=("docs",)), "internal"),
         (dict(areas=()), "internal"),
@@ -252,12 +254,15 @@ def test_sections_are_read_by_heading_and_html_prompts_are_dropped():
         ("high — rewrites task rows", [], "high", "rewrites task rows"),
         ("Low risk, copy only.", [], "low", "copy only."),
         ("medium: UI only", ["risk:low"], "medium", "UI only"),
+        ("low — copy only", ["risk:high"], "high", "copy only"),
+        ("medium — schema touch", ["high-risk"], "high", "schema touch"),
+        ("", ["risk:low", "risk:high"], "high", ""),
         ("", ["risk:high"], "high", ""),
         ("Highly risky", [], "", "Highly risky"),
         ("", [], "", ""),
     ],
 )
-def test_risk_comes_from_the_section_first_then_the_label(text, labels, level, rest):
+def test_risk_takes_the_highest_severity_across_section_and_labels(text, labels, level, rest):
     assert notes.risk_of({"risk": text} if text else {}, labels) == (level, rest)
 
 

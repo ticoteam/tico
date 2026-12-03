@@ -166,7 +166,7 @@ def slack_credentials(settings=None):
     (`{"bot_token","app_token","team_id","app_id"}`), read the way `_secret` reads the decisions keys.
 
     Only `python -m backend.slack_gateway` calls this: the API process never holds a Slack token. Unset, the
-    tokens are empty and the gateway uses the ones sealed by Tools > Slack (`backend/slack_app.py`); they are
+    tokens are empty and the gateway uses the ones sealed by Tools > Slack (`backend/modules/channels/slack/slack_app.py`); they are
     never read from the environment or a file. `team_id` and `app_id` from `SLACK_TEAM_ID`/`SLACK_APP_ID` win
     over the secret's, so the workspace the gateway will accept events from is fixed in the reviewed server
     configuration.
@@ -381,7 +381,7 @@ class Settings:
     credential_kms_access_key_id: str = ""
     credential_kms_secret_access_key: str = field(default="", repr=False)
     credential_kms_region: str = ""
-    # The Slack gateway (backend/slack_gateway.py): off unless the server configuration says so.
+    # The Slack gateway (backend/modules/channels/slack/slack_gateway.py): off unless the server configuration says so.
     # The thresholds are the routing rules in docs/slack-gateway.md; the tokens are read by
     # `slack_credentials()` in the gateway process only.
     slack_gateway_enabled: bool = False
@@ -391,7 +391,7 @@ class Settings:
     slack_route_threshold: float = 0.6
     slack_ask_threshold: float = 0.5
     slack_max_recipients: int = 3
-    # Link previews (backend/slack_unfurl.py): task links on these hosts, besides the server's own, get a preview in
+    # Link previews (backend/modules/channels/slack/slack_unfurl.py): task links on these hosts, besides the server's own, get a preview in
     # Slack, whose button opens `slack_open_url` ("{id}" is the task id; default the task in the web app).
     slack_unfurl_hosts: tuple = ()
     slack_open_label: str = "Open in Tico"

@@ -31,6 +31,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 from urllib.parse import quote, quote_plus, urlsplit
 
@@ -38,14 +39,20 @@ from fastapi import Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import api_routing
 from . import hubdb
 from . import auth as auth_module
 from .models import Contract
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+
+    from .auth import Auth
+    from .credentials import Vault
+    from .store import Store
 
 H: Any = hubdb
 AUTH: Any = auth_module
@@ -1170,628 +1177,664 @@ def _new(
 
 
 # ----------------------------------------------------------------------------------------------------- routes
-def install(app: "FastAPI", store: Any, auth: Any, mutate: "Callable[..., Any]") -> None:
-    mailbox = MAILBOX
-    mailbox.reset()  # one app at a time: a test's second app starts empty
-    app.state.browser_mailbox = mailbox
+def _read(store: "Store") -> AbstractContextManager[sqlite3.Connection]:
+    return cast(AbstractContextManager[sqlite3.Connection], store.read())
 
-    def read() -> AbstractContextManager[sqlite3.Connection]:
-        return cast(AbstractContextManager[sqlite3.Connection], store.read())
 
-    def write() -> AbstractContextManager[sqlite3.Connection]:
-        return cast(AbstractContextManager[sqlite3.Connection], store.transaction())
+def _write(store: "Store") -> AbstractContextManager[sqlite3.Connection]:
+    return cast(AbstractContextManager[sqlite3.Connection], store.transaction())
 
-    def vault() -> Any:
-        return app.state.vault
 
-    def driver(who: Any) -> None:
-        """A run's own call: a bot's turn, or the Assistant's turn acting for its person. Never a person's agent token,
-        an external agent's credential or a computer."""
-        if (
-            who.role not in ("bot", "owner", "human")
-            or not who.attempt_id
-            or not who.runner_id
-            or who.agent
-            or (who.via and who.via != "assistant")
-        ):
-            raise Problem(
-                "forbidden", "Run browser commands from a bot's live turn, or open the browser yourself in Tico.", 403
+def _vault(request: Request) -> "Vault":
+    vault: Vault = request.app.state.vault
+    return vault
+
+
+def _driver(who: Any) -> None:
+    """A run's own call: a bot's turn, or the Assistant's turn acting for its person. Never a person's agent token,
+    an external agent's credential or a computer."""
+    if (
+        who.role not in ("bot", "owner", "human")
+        or not who.attempt_id
+        or not who.runner_id
+        or who.agent
+        or (who.via and who.via != "assistant")
+    ):
+        raise Problem(
+            "forbidden", "Run browser commands from a bot's live turn, or open the browser yourself in Tico.", 403
+        )
+
+
+def _person(who: Any) -> None:
+    if who.role not in ("owner", "human") or who.via or who.via_token or who.attempt_id:
+        raise Problem("forbidden", "Open the browser yourself while signed in to Tico.", 403)
+
+
+def _log(store: "Store", picked: Any, who: Any, verb: str, page: str, where: str, result: str = "use") -> None:
+    with _write(store) as c:
+        _wt().log(c, picked, who, verb, page, where, result)
+
+
+async def _once(request: Request, actor: str, run: "Callable[[], Any]", keep: bool = True) -> Any:
+    """Run `run` once per Idempotency-Key: a retry gets the first call's answer, awaited if it is still running.
+    Without `keep` (a page's text, a picture, a file) the answer is not kept: a retry of one that ran is refused."""
+    key = request.headers.get("idempotency-key") or ""
+    if not 1 <= len(key) <= 200:
+        return await run()
+    fut, first = MAILBOX.recent_outcome(actor, key)
+    if not first:
+        outcome = await asyncio.shield(fut)
+        if isinstance(outcome, Problem):
+            raise outcome
+        return outcome
+    try:
+        answer = await run()
+    except Problem as refused:
+        fut.set_result(refused)
+        raise
+    except BaseException:
+        fut.cancel()
+        with MAILBOX.lock:
+            MAILBOX.recent.pop((actor, key), None)
+        raise
+    fut.set_result(
+        answer
+        if keep
+        else Problem(
+            "already_ran",
+            "That command already ran; send a new command with a new Idempotency-Key to repeat it.",
+            409,
+        )
+    )
+    return answer
+
+
+router = api_routing.router()
+
+
+# ------------------------------------------------------------------------------------------------ a bot's verbs
+@router.post("/api/v2/browser/commands")
+async def browser_command(request: Request, body: BrowserCommand, deps: Injected) -> Any:
+    """One verb on a website tool's browser for the bot in this turn (integrations/website.md)."""
+    store = deps.store
+    who = request.state.identity
+    _driver(who)
+    loop = MAILBOX.bind()
+
+    def allowed() -> None:
+        with _read(store) as c:
+            AUTH.validate_identity(c, who)
+            _wt().pick(c, who, body.site)
+
+    # A retry receipt never overrides a grant revoked since the original command.
+    await asyncio.to_thread(allowed)
+    return await _once(
+        request, who.actor, lambda: _run_command(store, request, who, body, loop), keep=body.verb not in UNKEPT
+    )
+
+
+async def _run_command(
+    store: "Store", request: Request, who: Any, body: BrowserCommand, loop: asyncio.AbstractEventLoop
+) -> Any:
+    wt = _wt()
+
+    def prepare() -> tuple[Any, Command | None, dict[str, Any] | None]:
+        with _write(store) as c:
+            AUTH.validate_identity(c, who)
+            picked = wt.pick(c, who, body.site)
+            verb = body.verb
+            if verb == "code":
+                if picked["central_only"]:
+                    raise Problem(
+                        "central_only",
+                        "This website's codes stay on the browser host; use tico login fill instead of showing the code.",
+                        403,
+                    )
+                code = str(wt.secret(c, _vault(request), picked["account_id"], "code"))
+                wt.log(c, picked, who, "code", page_of(first_url(list(picked["sites"]))), "own")
+                left = int(wt.expires_in(c, _vault(request), picked["account_id"]))
+                return picked, None, {"ok": True, "where": "own", "text": code, "expires_in": left}
+            args = clean_args(verb, body.args, list(picked["sites"]), wt.site_matches)
+            if verb in ("fill", "copy"):
+                wt.require_value(picked, str(args["field"]))  # before the browser is held or placed
+            spot = place(c, who, picked, verb)
+            by = who_of(c, who.actor)
+            if verb != "copy":
+                MAILBOX.take(str(picked["account_id"]), who.actor, by)
+            value = (
+                str(wt.secret(c, _vault(request), picked["account_id"], args["field"], charge=verb != "fill"))
+                if verb in ("fill", "copy")
+                else None
             )
+            if value is not None:
+                MAILBOX.remember(str(picked["account_id"]), str(args["field"]), value)
+            cmd = _new(loop, spot, picked, verb, args, value, who.attempt_id, by, who)
+            if verb == "fill" and args["field"] in ("password", "code"):
+                cmd.spent_at = wt.spend(str(picked["account_id"]))
+            return picked, cmd, None
 
-    def person(who: Any) -> None:
-        if who.role not in ("owner", "human") or who.via or who.via_token or who.attempt_id:
-            raise Problem("forbidden", "Open the browser yourself while signed in to Tico.", 403)
-
-    def log(picked: Any, who: Any, verb: str, page: str, where: str, result: str = "use") -> None:
-        with write() as c:
-            _wt().log(c, picked, who, verb, page, where, result)
-
-    async def once(request: Request, actor: str, run: "Callable[[], Any]", keep: bool = True) -> Any:
-        """Run `run` once per Idempotency-Key: a retry gets the first call's answer, awaited if it is still running.
-        Without `keep` (a page's text, a picture, a file) the answer is not kept: a retry of one that ran is refused."""
-        key = request.headers.get("idempotency-key") or ""
-        if not 1 <= len(key) <= 200:
-            return await run()
-        fut, first = mailbox.recent_outcome(actor, key)
-        if not first:
-            outcome = await asyncio.shield(fut)
-            if isinstance(outcome, Problem):
-                raise outcome
-            return outcome
-        try:
-            answer = await run()
-        except Problem as refused:
-            fut.set_result(refused)
-            raise
-        except BaseException:
-            fut.cancel()
-            with mailbox.lock:
-                mailbox.recent.pop((actor, key), None)
-            raise
-        fut.set_result(
-            answer
-            if keep
-            else Problem(
-                "already_ran",
-                "That command already ran; send a new command with a new Idempotency-Key to repeat it.",
+    picked, cmd, answered = await asyncio.to_thread(prepare)
+    if answered is not None:
+        MAILBOX.clear_needs_you(str(picked["account_id"]))
+        return answered
+    assert cmd is not None
+    try:
+        MAILBOX.enqueue(cmd)
+    except Problem as refused:
+        MAILBOX.settle(cmd, refused)
+        raise
+    where = "central" if cmd.central else "own"
+    try:
+        report = await wait_reply(request, cmd, REPLY_WAIT)
+    except Problem as refused:
+        if cmd.verb == "fill" and refused.code in REQUEST_ERRORS:
+            await asyncio.to_thread(
+                _log, store, picked, who, "fill", page_of(MAILBOX.facts(cmd.account_id).url), where, "refused"
+            )
+        raise
+    finally:
+        if cmd.verb == "close":
+            MAILBOX.release(cmd.account_id, who.actor)
+    # Scrubbed again here as well as on arrival: a value sent after the report came in is still kept out.
+    report = MAILBOX.scrub_report(cmd.account_id, report, cmd.value)
+    await _still_allowed(store, cmd)
+    if cmd.verb != "copy":
+        MAILBOX.note(cmd, report)
+    MAILBOX.clear_needs_you(cmd.account_id)  # the bot is past what it needed a person for
+    if cmd.verb in LOGGED:
+        page = page_of(
+            report.url or (cmd.args.get("url") if cmd.verb == "open" else "") or MAILBOX.facts(cmd.account_id).url
+        )
+        await asyncio.to_thread(_log, store, picked, who, cmd.verb, page, where)
+    out: dict[str, Any] = {"ok": True, "where": where}
+    if cmd.verb in ("read",) and report.text is not None:
+        out["text"] = report.text
+    if cmd.verb == "screenshot" and report.image:
+        out["image"] = report.image
+    if cmd.verb == "download":
+        if cmd.file is None:
+            raise Problem(
+                "no_download",
+                "This browser has no finished download; start the download on the page, wait for it to finish and try again.",
                 409,
             )
+        name = MAILBOX.scrub(cmd.account_id, cmd.file[0]) or "download"
+        out["file"] = {"name": name, "data": base64.b64encode(cmd.file[1]).decode()}
+    if report.url is not None:
+        out["url"] = report.url
+    if report.title is not None:
+        out["title"] = report.title
+    return out
+
+
+@router.post("/api/v2/browser/needs-you")
+def browser_needs_you(request: Request, body: BrowserNeedsYou, deps: Injected) -> Any:
+    """A bot stuck on a website's text code, captcha or new-device check asks a person, on its task, to take over the
+    browser: a ❓ on its message (backend/question_marks.py) that shows the live view (`browser:<tool>/<account>`,
+    the message's refs.shows); their reply ("Done") clears it."""
+    store, auth, mutate = deps.store, deps.auth, deps.mutate
+    who = request.state.identity
+    if who.role != "bot" or not who.attempt_id or who.agent:
+        raise Problem("forbidden", "Ask for browser help from a bot's live turn on a task.", 403)
+    wt = _wt()
+
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        from . import reconnects
+
+        picked = wt.pick(c, who, body.site)
+        task = _turn_task(auth, c, who, body.task)
+        if task is None:
+            raise Problem(
+                "needs_a_task",
+                "Asking a person needs a task: name one of your open tasks (--task), or create one and ask from it.",
+                409,
+            )
+        holder = str(picked.get("holder") or "")
+        person = (
+            holder
+            if holder.startswith("human:")
+            else cast(Any, reconnects).person_for(c, store.settings, H.actor_id(who.actor), task)
         )
-        return answer
+        if not person:
+            raise Problem(
+                "no_person",
+                "Nobody who can read this task can take over the browser; ask an admin to assign a person to help.",
+                409,
+            )
+        from . import ask_shape, question_marks
 
-    # ------------------------------------------------------------------------------------------------ a bot's verbs
-    @app.post("/api/v2/browser/commands")
-    async def browser_command(request: Request, body: BrowserCommand) -> Any:
-        """One verb on a website tool's browser for the bot in this turn (integrations/website.md)."""
-        who = request.state.identity
-        driver(who)
-        loop = mailbox.bind()
-
-        def allowed() -> None:
-            with read() as c:
-                AUTH.validate_identity(c, who)
-                _wt().pick(c, who, body.site)
-
-        # A retry receipt never overrides a grant revoked since the original command.
-        await asyncio.to_thread(allowed)
-        return await once(
-            request, who.actor, lambda: run_command(request, who, body, loop), keep=body.verb not in UNKEPT
+        # The bot's own line, checked as any ❓'s words are; the rest of the message is Tico's.
+        shape = ask_shape.line_refusal(body.line)
+        if shape:
+            H.refuse(c, who.actor, "lint", shape)
+        marked = question_marks.ask(
+            c,
+            who.actor,
+            task["id"],
+            person,
+            f"{body.line.strip()}\n\n{BROWSER_HELP}",
+            checked=False,
+            let_in=False,  # who holds the browser is not let into a private task they may not read
+            refs={"shows": [f"browser:{picked['tool_id']}/{picked['account_id']}"]},
         )
+        wait = question_marks.wait_id(marked)
+        facts = MAILBOX.facts(str(picked["account_id"]))
+        MAILBOX.needs_you(str(picked["account_id"]), wait, who_of(c, who.actor))
+        wt.log(c, picked, who, "needs_you", page_of(facts.url), facts.where or "central")
+        return {"requirement_id": wait}
 
-    async def run_command(request: Request, who: Any, body: BrowserCommand, loop: asyncio.AbstractEventLoop) -> Any:
-        wt = _wt()
+    return mutate(request, body, work)
 
-        def prepare() -> tuple[Any, Command | None, dict[str, Any] | None]:
-            with write() as c:
-                AUTH.validate_identity(c, who)
-                picked = wt.pick(c, who, body.site)
-                verb = body.verb
-                if verb == "code":
-                    if picked["central_only"]:
-                        raise Problem(
-                            "central_only",
-                            "This website's codes stay on the browser host; use tico login fill instead of showing the code.",
-                            403,
-                        )
-                    code = str(wt.secret(c, vault(), picked["account_id"], "code"))
-                    wt.log(c, picked, who, "code", page_of(first_url(list(picked["sites"]))), "own")
-                    left = int(wt.expires_in(c, vault(), picked["account_id"]))
-                    return picked, None, {"ok": True, "where": "own", "text": code, "expires_in": left}
-                args = clean_args(verb, body.args, list(picked["sites"]), wt.site_matches)
-                if verb in ("fill", "copy"):
-                    wt.require_value(picked, str(args["field"]))  # before the browser is held or placed
-                spot = place(c, who, picked, verb)
-                by = who_of(c, who.actor)
-                if verb != "copy":
-                    mailbox.take(str(picked["account_id"]), who.actor, by)
-                value = (
-                    str(wt.secret(c, vault(), picked["account_id"], args["field"], charge=verb != "fill"))
-                    if verb in ("fill", "copy")
-                    else None
-                )
-                if value is not None:
-                    mailbox.remember(str(picked["account_id"]), str(args["field"]), value)
-                cmd = _new(loop, spot, picked, verb, args, value, who.attempt_id, by, who)
-                if verb == "fill" and args["field"] in ("password", "code"):
-                    cmd.spent_at = wt.spend(str(picked["account_id"]))
-                return picked, cmd, None
 
-        picked, cmd, answered = await asyncio.to_thread(prepare)
-        if answered is not None:
-            mailbox.clear_needs_you(str(picked["account_id"]))
-            return answered
-        assert cmd is not None
+def _turn_task(auth: "Auth", c: sqlite3.Connection, who: Any, named: str | None) -> dict[str, Any] | None:
+    """The live task the bot in this turn owns: the one it names, else the task its turn's message is on."""
+    # A named task may be a short id or `#number`, as everywhere a bot names a task.
+    task_id = cast(str | None, auth.resolve_task(c, who, named)) if named else None  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
+    if not task_id:
+        row = c.execute(
+            "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (who.attempt_id,)
+        ).fetchone()
+        msg = cast(dict[str, Any] | None, H.message(c, row[0]) if row else None)
+        if msg:
+            conversation = cast(dict[str, Any], H.conversation(c, msg["conversation_id"]) or {})
+            refs = cast(dict[str, Any], msg.get("refs") or {})
+            task_id = conversation.get("task_id") or H._task_ref(refs.get("task"))
+    task = cast(dict[str, Any] | None, H.task(c, task_id) if task_id else None)
+    if task and task["owner_id"] == who.actor and task["status"] in H.ACTIVE_STATUSES:
+        return task
+    return None
+
+
+# ------------------------------------------------------------------------------------------------ a computer's side
+@router.get("/api/v2/runner-browser-commands")
+async def runner_browser_commands(request: Request, deps: Injected, wait: float = POLL_WAIT) -> Any:
+    """The browser commands queued for this computer: at once when there are some, else [] after `wait` seconds.
+    Only the browser host's own, and an own session's while its run is live, are handed out."""
+    who = request.state.identity
+    if who.role != "runner":
+        raise Problem(
+            "identity", "Use this computer's current runner token, or ask a person to reconnect the computer.", 403
+        )
+    runner_id = str(who.runner_id)
+    MAILBOX.bind()
+    deadline = time.monotonic() + max(0.0, min(wait, POLL_WAIT))
+    waker = MAILBOX.waker(runner_id)
+    mine = MAILBOX.poll(runner_id)
+    while True:
+        waker.clear()
+        if not MAILBOX.current(runner_id, mine):
+            return {"commands": []}
+        queued = MAILBOX.queued(runner_id)
+        if queued:
+            refused = await asyncio.to_thread(_check_commands, deps.store, queued)
+            if not MAILBOX.current(runner_id, mine):
+                return {"commands": []}
+            for cmd in queued:
+                if cmd.id in refused:
+                    MAILBOX.refuse(cmd, refused[cmd.id])
+            taken = MAILBOX.hand_out(runner_id, {cmd.id for cmd in queued if cmd.id not in refused})
+            if taken:
+                return {"commands": [cmd.payload() for cmd in taken]}
+        left = deadline - time.monotonic()
+        if left <= 0 or await request.is_disconnected():
+            return {"commands": []}
+        began = time.perf_counter()
         try:
-            mailbox.enqueue(cmd)
-        except Problem as refused:
-            mailbox.settle(cmd, refused)
-            raise
-        where = "central" if cmd.central else "own"
-        try:
-            report = await wait_reply(request, cmd, REPLY_WAIT)
-        except Problem as refused:
-            if cmd.verb == "fill" and refused.code in REQUEST_ERRORS:
-                await asyncio.to_thread(
-                    log, picked, who, "fill", page_of(mailbox.facts(cmd.account_id).url), where, "refused"
-                )
-            raise
+            await asyncio.wait_for(waker.wait(), min(left, 5.0))
+        except TimeoutError:
+            pass
         finally:
-            if cmd.verb == "close":
-                mailbox.release(cmd.account_id, who.actor)
-        # Scrubbed again here as well as on arrival: a value sent after the report came in is still kept out.
-        report = mailbox.scrub_report(cmd.account_id, report, cmd.value)
-        await still_allowed(cmd)
-        if cmd.verb != "copy":
-            mailbox.note(cmd, report)
-        mailbox.clear_needs_you(cmd.account_id)  # the bot is past what it needed a person for
-        if cmd.verb in LOGGED:
-            page = page_of(
-                report.url or (cmd.args.get("url") if cmd.verb == "open" else "") or mailbox.facts(cmd.account_id).url
-            )
-            await asyncio.to_thread(log, picked, who, cmd.verb, page, where)
-        out: dict[str, Any] = {"ok": True, "where": where}
-        if cmd.verb in ("read",) and report.text is not None:
-            out["text"] = report.text
-        if cmd.verb == "screenshot" and report.image:
-            out["image"] = report.image
-        if cmd.verb == "download":
-            if cmd.file is None:
-                raise Problem(
-                    "no_download",
-                    "This browser has no finished download; start the download on the page, wait for it to finish and try again.",
-                    409,
-                )
-            name = mailbox.scrub(cmd.account_id, cmd.file[0]) or "download"
-            out["file"] = {"name": name, "data": base64.b64encode(cmd.file[1]).decode()}
-        if report.url is not None:
-            out["url"] = report.url
-        if report.title is not None:
-            out["title"] = report.title
-        return out
+            _idle(request, began)
 
-    @app.post("/api/v2/browser/needs-you")
-    def browser_needs_you(request: Request, body: BrowserNeedsYou) -> Any:
-        """A bot stuck on a website's text code, captcha or new-device check asks a person, on its task, to take over the
-        browser: a ❓ on its message (backend/question_marks.py) that shows the live view (`browser:<tool>/<account>`,
-        the message's refs.shows); their reply ("Done") clears it."""
-        who = request.state.identity
-        if who.role != "bot" or not who.attempt_id or who.agent:
-            raise Problem("forbidden", "Ask for browser help from a bot's live turn on a task.", 403)
-        wt = _wt()
 
-        def work(c: sqlite3.Connection) -> dict[str, Any]:
-            from . import reconnects
-
-            picked = wt.pick(c, who, body.site)
-            task = _turn_task(c, who, body.task)
-            if task is None:
-                raise Problem(
-                    "needs_a_task",
-                    "Asking a person needs a task: name one of your open tasks (--task), or create one and ask from it.",
-                    409,
-                )
-            holder = str(picked.get("holder") or "")
-            person = (
-                holder
-                if holder.startswith("human:")
-                else cast(Any, reconnects).person_for(c, store.settings, H.actor_id(who.actor), task)
-            )
-            if not person:
-                raise Problem(
-                    "no_person",
-                    "Nobody who can read this task can take over the browser; ask an admin to assign a person to help.",
-                    409,
-                )
-            from . import ask_shape, question_marks
-
-            # The bot's own line, checked as any ❓'s words are; the rest of the message is Tico's.
-            shape = ask_shape.line_refusal(body.line)
-            if shape:
-                H.refuse(c, who.actor, "lint", shape)
-            marked = question_marks.ask(
-                c,
-                who.actor,
-                task["id"],
-                person,
-                f"{body.line.strip()}\n\n{BROWSER_HELP}",
-                checked=False,
-                let_in=False,  # who holds the browser is not let into a private task they may not read
-                refs={"shows": [f"browser:{picked['tool_id']}/{picked['account_id']}"]},
-            )
-            wait = question_marks.wait_id(marked)
-            facts = mailbox.facts(str(picked["account_id"]))
-            mailbox.needs_you(str(picked["account_id"]), wait, who_of(c, who.actor))
-            wt.log(c, picked, who, "needs_you", page_of(facts.url), facts.where or "central")
-            return {"requirement_id": wait}
-
-        return mutate(request, body, work)
-
-    def _turn_task(c: sqlite3.Connection, who: Any, named: str | None) -> dict[str, Any] | None:
-        """The live task the bot in this turn owns: the one it names, else the task its turn's message is on."""
-        # A named task may be a short id or `#number`, as everywhere a bot names a task.
-        task_id = auth.resolve_task(c, who, named) if named else None
-        if not task_id:
-            row = c.execute(
-                "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (who.attempt_id,)
-            ).fetchone()
-            msg = cast(dict[str, Any] | None, H.message(c, row[0]) if row else None)
-            if msg:
-                conversation = cast(dict[str, Any], H.conversation(c, msg["conversation_id"]) or {})
-                refs = cast(dict[str, Any], msg.get("refs") or {})
-                task_id = conversation.get("task_id") or H._task_ref(refs.get("task"))
-        task = cast(dict[str, Any] | None, H.task(c, task_id) if task_id else None)
-        if task and task["owner_id"] == who.actor and task["status"] in H.ACTIVE_STATUSES:
-            return task
-        return None
-
-    # ------------------------------------------------------------------------------------------------ a computer's side
-    @app.get("/api/v2/runner-browser-commands")
-    async def runner_browser_commands(request: Request, wait: float = POLL_WAIT) -> Any:
-        """The browser commands queued for this computer: at once when there are some, else [] after `wait` seconds.
-        Only the browser host's own, and an own session's while its run is live, are handed out."""
-        who = request.state.identity
-        if who.role != "runner":
-            raise Problem(
-                "identity", "Use this computer's current runner token, or ask a person to reconnect the computer.", 403
-            )
-        runner_id = str(who.runner_id)
-        mailbox.bind()
-        deadline = time.monotonic() + max(0.0, min(wait, POLL_WAIT))
-        waker = mailbox.waker(runner_id)
-        mine = mailbox.poll(runner_id)
-        while True:
-            waker.clear()
-            if not mailbox.current(runner_id, mine):
-                return {"commands": []}
-            queued = mailbox.queued(runner_id)
-            if queued:
-                refused = await asyncio.to_thread(check_commands, queued)
-                if not mailbox.current(runner_id, mine):
-                    return {"commands": []}
-                for cmd in queued:
-                    if cmd.id in refused:
-                        mailbox.refuse(cmd, refused[cmd.id])
-                taken = mailbox.hand_out(runner_id, {cmd.id for cmd in queued if cmd.id not in refused})
-                if taken:
-                    return {"commands": [cmd.payload() for cmd in taken]}
-            left = deadline - time.monotonic()
-            if left <= 0 or await request.is_disconnected():
-                return {"commands": []}
-            began = time.perf_counter()
+def _check_commands(store: "Store", cmds: list[Command]) -> dict[str, Problem]:
+    refused: dict[str, Problem] = {}
+    with _read(store) as c:
+        for cmd in cmds:
             try:
-                await asyncio.wait_for(waker.wait(), min(left, 5.0))
-            except TimeoutError:
-                pass
-            finally:
-                _idle(request, began)
+                _check(c, cmd)
+            except Problem as problem:
+                refused[cmd.id] = problem
+    return refused
 
-    def check_commands(cmds: list[Command]) -> dict[str, Problem]:
-        refused: dict[str, Problem] = {}
-        with read() as c:
-            for cmd in cmds:
-                try:
-                    check(c, cmd)
-                except Problem as problem:
-                    refused[cmd.id] = problem
-        return refused
 
-    def check(c: sqlite3.Connection, cmd: Command) -> None:
-        if time.monotonic() >= cmd.deadline_at:
-            raise Problem("browser_timeout", "This browser command expired; open the website again.", 504)
-        computer = _computer(c, cmd.runner_id)
-        if computer is None or not _online(computer) or not _has_browser(computer):
-            raise Problem("browser_host_offline", "This browser session is unavailable; open the website again.", 409)
-        if cmd.cleanup:
-            return
-        refused = mailbox.control_problem(cmd)
-        if refused is not None:
-            raise refused
-        if cmd.central and host_id(c) != cmd.runner_id:
-            raise Problem("browser_host_offline", "The browser moved to another computer; open the website again.", 409)
-        if cmd.identity is not None:
-            AUTH.validate_identity(c, cmd.identity)
-            if cmd.attempt_id:
-                picked = _wt().authorize(c, cmd.identity, cmd.tool_id, cmd.account_id)
-            else:
-                picked = _wt().picked_account(c, cmd.identity, cmd.tool_id, cmd.account_id)
-                if not cmd.central and session_place(c, picked).runner_id != cmd.runner_id:
-                    raise Problem("browser_host_offline", "This browser session moved; open the website again.", 409)
-            if list(picked["sites"]) != cmd.sites or (picked["central_only"] and not cmd.central):
-                raise Problem("no_account", "This website changed; open it again before continuing.", 403)
-        if (
-            not cmd.central
-            and cmd.attempt_id
-            and not c.execute(
-                "SELECT 1 FROM attempts WHERE id=? AND runner_id=? AND state IN ('leased','running') AND lease_until>?",
-                (cmd.attempt_id, cmd.runner_id, H.now()),
-            ).fetchone()
-        ):
-            raise Problem("stale_lease", "Execution ownership expired; stop work and reconnect.", 409)
+def _check(c: sqlite3.Connection, cmd: Command) -> None:
+    if time.monotonic() >= cmd.deadline_at:
+        raise Problem("browser_timeout", "This browser command expired; open the website again.", 504)
+    computer = _computer(c, cmd.runner_id)
+    if computer is None or not _online(computer) or not _has_browser(computer):
+        raise Problem("browser_host_offline", "This browser session is unavailable; open the website again.", 409)
+    if cmd.cleanup:
+        return
+    refused = MAILBOX.control_problem(cmd)
+    if refused is not None:
+        raise refused
+    if cmd.central and host_id(c) != cmd.runner_id:
+        raise Problem("browser_host_offline", "The browser moved to another computer; open the website again.", 409)
+    if cmd.identity is not None:
+        AUTH.validate_identity(c, cmd.identity)
+        if cmd.attempt_id:
+            picked = _wt().authorize(c, cmd.identity, cmd.tool_id, cmd.account_id)
+        else:
+            picked = _wt().picked_account(c, cmd.identity, cmd.tool_id, cmd.account_id)
+            if not cmd.central and session_place(c, picked).runner_id != cmd.runner_id:
+                raise Problem("browser_host_offline", "This browser session moved; open the website again.", 409)
+        if list(picked["sites"]) != cmd.sites or (picked["central_only"] and not cmd.central):
+            raise Problem("no_account", "This website changed; open it again before continuing.", 403)
+    if (
+        not cmd.central
+        and cmd.attempt_id
+        and not c.execute(
+            "SELECT 1 FROM attempts WHERE id=? AND runner_id=? AND state IN ('leased','running') AND lease_until>?",
+            (cmd.attempt_id, cmd.runner_id, H.now()),
+        ).fetchone()
+    ):
+        raise Problem("stale_lease", "Execution ownership expired; stop work and reconnect.", 409)
 
-    def check_one(cmd: Command) -> Problem | None:
-        return check_commands([cmd]).get(cmd.id)
 
-    app.state.browser_check = check_one
+def _check_one(store: "Store", cmd: Command) -> Problem | None:
+    return _check_commands(store, [cmd]).get(cmd.id)
 
-    async def still_allowed(cmd: Command) -> None:
-        refused = await asyncio.to_thread(check_one, cmd)
-        if refused is not None:
-            mailbox.refuse(cmd, refused)
-            raise refused
 
-    def delivered(request: Request, cid: str) -> Command:
-        who = request.state.identity
-        if who.role != "runner":
+async def _still_allowed(store: "Store", cmd: Command) -> None:
+    refused = await asyncio.to_thread(_check_one, store, cmd)
+    if refused is not None:
+        MAILBOX.refuse(cmd, refused)
+        raise refused
+
+
+def _delivered(request: Request, cid: str) -> Command:
+    who = request.state.identity
+    if who.role != "runner":
+        raise Problem(
+            "identity", "Use this computer's current runner token, or ask a person to reconnect the computer.", 403
+        )
+    with MAILBOX.lock:
+        cmd = MAILBOX.inflight.get(cid)
+    if cmd is None or cmd.runner_id != who.runner_id:
+        raise Problem(
+            "not_found",
+            "This browser command no longer waits for this computer; collect a new command instead of reporting it again.",
+            404,
+        )
+    return cmd
+
+
+@router.post("/api/v2/runner-browser-commands/{cid}/report")
+async def runner_browser_report(request: Request, cid: str, body: BrowserReport, deps: Injected) -> Any:
+    """A computer's answer to one command it collected."""
+    cmd = _delivered(request, cid)
+    await _still_allowed(deps.store, cmd)
+    if body.image is not None and (_b64(body.image) or b"")[:2] != b"\xff\xd8":
+        body = body.model_copy(update={"image": None, "ok": False, "error": "screenshot_failed"})
+    MAILBOX.settle(cmd, MAILBOX.scrub_report(cmd.account_id, body, cmd.value))
+    return {"ok": True}
+
+
+@router.post("/api/v2/runner-browser-commands/{cid}/file")
+async def runner_browser_file(request: Request, cid: str, deps: Injected, name: str = "download") -> Any:
+    """A download's bytes, sent before its report (at most MAX_FILE bytes)."""
+    cmd = _delivered(request, cid)
+    await _still_allowed(deps.store, cmd)
+    if cmd.verb != "download":
+        raise Problem("not_found", "This command is not a download; send file bytes only for a download command.", 404)
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_FILE:
             raise Problem(
-                "identity", "Use this computer's current runner token, or ask a person to reconnect the computer.", 403
+                "too_large", "This download exceeds 20 MB; ask a person to get it directly from the website.", 413
             )
-        with mailbox.lock:
-            cmd = mailbox.inflight.get(cid)
-        if cmd is None or cmd.runner_id != who.runner_id:
+        data.extend(chunk)
+    clean = re.sub(r"[^\w .()-]+", "_", name).strip()[:200] or "download"
+    cmd.file = (clean, bytes(data))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------------------------------------ a person's view
+_BASE = "/api/v2/website-tools/{tool_id}/accounts/{account_id}/browser"
+
+
+def _viewer(store: "Store", request: Request, tool_id: str, account_id: str) -> Any:
+    who = request.state.identity
+    _person(who)
+    with _read(store) as c:
+        return _wt().picked_account(c, who, tool_id, account_id)
+
+
+def _view_place(store: "Store", picked: Any) -> Place:
+    with _read(store) as c:
+        try:
+            return session_place(c, picked)
+        except Problem:
+            pass
+        return central(c)
+
+
+@router.post(
+    _BASE,
+    **api_v2(
+        "Tools",
+        "openWebsiteBrowser",
+        "Open, or wake, the account's browser for your live view: on the computer its session runs on, else the browser host. A live session is woken without changing its page",
+        "BrowserOpened",
+    ),
+)
+async def browser_open(request: Request, tool_id: str, account_id: str, body: BrowserOpen, deps: Injected) -> Any:
+    """Wake an existing session for the person's live view, or open one on the browser host."""
+    store = deps.store
+    who = request.state.identity
+    loop = MAILBOX.bind()
+    picked = await asyncio.to_thread(_viewer, store, request, tool_id, account_id)
+    spot = await asyncio.to_thread(_view_place, store, picked)
+    facts = MAILBOX.facts(account_id)
+    sites = list(picked["sites"])
+    url = facts.url if facts.url and _wt().site_matches(sites, facts.url) else first_url(sites)
+    args = {"url": url, "keep": True}
+    by = await asyncio.to_thread(lambda: _with_read(store, lambda c: who_of(c, who.actor)))
+    cmd = _new(loop, spot, picked, "open", args, by=by, identity=who)
+    MAILBOX.enqueue(cmd)
+    report = await wait_reply(request, cmd, REPLY_WAIT)
+    MAILBOX.note(cmd, report)
+    where = "central" if spot.central else "own"
+    await asyncio.to_thread(_log, store, picked, who, "open", page_of(report.url or facts.url or url), where)
+    with MAILBOX.lock:
+        frame = MAILBOX.frames.get(account_id)
+        if frame:
+            frame.issued = 0.0
+    return {"ok": True, "where": where}
+
+
+def _with_read(store: "Store", fn: Callable[[sqlite3.Connection], Any]) -> Any:
+    with _read(store) as c:
+        return fn(c)
+
+
+@router.get(
+    _BASE + "/frame",
+    response_class=Response,
+    responses={
+        200: {"description": "The newest picture of the page", "content": {"image/jpeg": {}}},
+        204: {"description": "No picture yet"},
+    },
+    **api_v2(
+        "Tools",
+        "getWebsiteBrowserFrame",
+        "The newest picture of the account's browser (JPEG; 204 before the first), with X-Page-Url, X-Page-Width and X-Page-Height. From the computer the session runs on, at most one a second however many people watch",
+    ),
+)
+async def browser_frame(request: Request, tool_id: str, account_id: str, deps: Injected) -> Response:
+    """The newest picture of the account's browser (JPEG), with X-Page-Url, X-Page-Width and
+    X-Page-Height. However many people watch, the host takes at most one screenshot a second."""
+    store = deps.store
+    loop = MAILBOX.bind()
+    picked = await asyncio.to_thread(_viewer, store, request, tool_id, account_id)
+    spot = await asyncio.to_thread(_view_place, store, picked)
+    now = time.monotonic()
+    with MAILBOX.lock:
+        MAILBOX.frames = {
+            k: f for k, f in MAILBOX.frames.items() if f.pending or now - max(f.at, f.issued) < FRAME_KEEP
+        }
+        frame = MAILBOX.frames.setdefault(account_id, Frame())
+        pending = frame.pending
+        if pending is not None and now - pending.at > REPLY_WAIT:
+            MAILBOX.settle(
+                pending,
+                Problem(
+                    "browser_timeout",
+                    "The browser did not answer in time; read the page to check its state before trying again.",
+                    504,
+                ),
+            )
+            pending = frame.pending = None
+        issue = pending is None and now - frame.issued >= FRAME_EVERY
+        if issue:
+            # The slot and the command in one step: a watcher who comes in now waits for this picture.
+            frame.issued = now
+            frame.pending = pending = cmd = _new(loop, spot, picked, "screenshot", {}, identity=request.state.identity)
+            cmd.reply.add_done_callback(lambda fut, c=cmd: _noted(c, fut))
+    if issue and pending is not None:
+        try:
+            MAILBOX.enqueue(pending)
+        except Problem as refused:
+            MAILBOX.settle(pending, refused)
+            raise
+    if pending is not None:
+        began = time.perf_counter()
+        MAILBOX.watch(account_id, 1)
+        try:
+            outcome = await asyncio.wait_for(asyncio.shield(pending.reply), FRAME_WAIT)
+            if isinstance(outcome, Problem):
+                raise outcome
+        except TimeoutError:
+            pass
+        finally:
+            MAILBOX.watch(account_id, -1)
+            _idle(request, began)
+    with MAILBOX.lock:
+        data, url, width, height = frame.data, frame.url, frame.width, frame.height
+    url = MAILBOX.scrub(account_id, url) or ""
+    if not data:
+        return Response(status_code=204, headers=HEADERS)
+    return Response(
+        data,
+        media_type="image/jpeg",
+        headers={
+            **HEADERS,
+            "X-Page-Url": url.encode("ascii", "ignore").decode()[:2000],
+            "X-Page-Width": str(width),
+            "X-Page-Height": str(height),
+        },
+    )
+
+
+def _noted(cmd: Command, fut: "asyncio.Future[Outcome]") -> None:
+    if fut.cancelled():
+        return
+    outcome = fut.result()
+    if isinstance(outcome, BrowserReport):
+        MAILBOX.note(cmd, outcome)
+
+
+@router.post(
+    _BASE + "/control",
+    **api_v2(
+        "Tools",
+        "setWebsiteBrowserControl",
+        "Take control (bots wait until you give it back, or 5 minutes idle), or give it back",
+        "BrowserControlState",
+    ),
+)
+async def browser_control(request: Request, tool_id: str, account_id: str, body: BrowserControl, deps: Injected) -> Any:
+    """Take control of the account's browser (bots wait until it is given back, or 5 minutes idle), or give it back."""
+    store = deps.store
+    who = request.state.identity
+    _person(who)
+    held = MAILBOX.holder(account_id)
+    # Done may end the ask's viewing permission before the person gives their control back.
+    if body.take or held is None or held.actor != who.actor or not held.person:
+        await asyncio.to_thread(_viewer, store, request, tool_id, account_id)
+    if body.take:
+        by = await asyncio.to_thread(lambda: _with_read(store, lambda c: who_of(c, who.actor)))
+        MAILBOX.take(account_id, who.actor, by, person=True)
+        return {"ok": True, "control": True}
+    MAILBOX.release(account_id, who.actor, person=True)
+    MAILBOX.clear_needs_you(account_id)  # the person did what the bot asked for
+    return {"ok": True, "control": False}
+
+
+@router.post(
+    _BASE + "/input",
+    **api_v2(
+        "Tools",
+        "sendWebsiteBrowserInput",
+        "A click (x, y in frame pixels), typed text, a key or a scroll from the person in control",
+        "BrowserInputDone",
+    ),
+)
+async def browser_input(request: Request, tool_id: str, account_id: str, body: BrowserInput, deps: Injected) -> Any:
+    """A click, typed text, a key or a scroll from the person in control; x and y are pixels of the frame."""
+    store = deps.store
+    who = request.state.identity
+    loop = MAILBOX.bind()
+    picked = await asyncio.to_thread(_viewer, store, request, tool_id, account_id)
+    held = MAILBOX.holder(account_id)
+    if held is None or held.actor != who.actor or not held.person:
+        raise Problem("no_control", "Take control of the browser in Tico before sending input.", 409)
+    held.until = time.monotonic() + PERSON_IDLE
+    if body.kind == "click":
+        if body.x is None or body.y is None:
+            raise Problem("invalid_request", "Provide x and y coordinates from the browser frame for this click.", 422)
+        verb, args = "input_click", {"x": body.x, "y": body.y}
+    elif body.kind == "type":
+        if not body.text:
+            raise Problem("invalid_request", "Provide text to type into the browser.", 422)
+        verb, args = "input_type", {"text": body.text}
+    elif body.kind == "key":
+        if not body.key:
+            raise Problem("invalid_request", "Provide the name of the key to press.", 422)
+        verb, args = "input_key", {"key": body.key}
+    else:
+        verb, args = "input_scroll", {"dy": body.dy if body.dy is not None else 600}
+
+    async def run() -> Any:
+        spot = await asyncio.to_thread(_view_place, store, picked)
+        cmd = _new(loop, spot, picked, verb, args, by=held.who, identity=who)
+        MAILBOX.enqueue(cmd)
+        report = await wait_reply(request, cmd, REPLY_WAIT)
+        MAILBOX.note(cmd, report)
+        with MAILBOX.lock:
+            frame = MAILBOX.frames.get(account_id)
+            if frame:
+                frame.issued = 0.0  # the next picture shows what the input did
+        return {"ok": True}
+
+    return await _once(request, who.actor, run)
+
+
+# ------------------------------------------------------------------------------------------------ the pick
+@router.post("/api/v2/computers/{rid}/browser-host")
+def browser_host(request: Request, rid: str, body: BrowserHostSet, deps: Injected) -> Any:
+    """Make this computer the company's browser host (one per company), or stop. It then takes no other bots."""
+    auth, mutate = deps.auth, deps.mutate
+    who = request.state.identity
+
+    def work(c: sqlite3.Connection) -> dict[str, Any]:
+        if who.role not in ("owner", "human") or not auth.bot_admin(who):  # pyright: ignore[reportUnknownMemberType] - untyped Auth.bot_admin
+            raise Problem("forbidden", "Ask an admin to pick the browser host in Settings > Computers.", 403)
+        if not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (rid,)).fetchone():
             raise Problem(
                 "not_found",
-                "This browser command no longer waits for this computer; collect a new command instead of reporting it again.",
+                "This computer is unavailable; choose a registered computer in Settings > Computers.",
                 404,
             )
-        return cmd
+        return set_host(c, who.actor, rid, body.on)
 
-    @app.post("/api/v2/runner-browser-commands/{cid}/report")
-    async def runner_browser_report(request: Request, cid: str, body: BrowserReport) -> Any:
-        """A computer's answer to one command it collected."""
-        cmd = delivered(request, cid)
-        await still_allowed(cmd)
-        if body.image is not None and (_b64(body.image) or b"")[:2] != b"\xff\xd8":
-            body = body.model_copy(update={"image": None, "ok": False, "error": "screenshot_failed"})
-        mailbox.settle(cmd, mailbox.scrub_report(cmd.account_id, body, cmd.value))
-        return {"ok": True}
+    return mutate(request, body, work)
 
-    @app.post("/api/v2/runner-browser-commands/{cid}/file")
-    async def runner_browser_file(request: Request, cid: str, name: str = "download") -> Any:
-        """A download's bytes, sent before its report (at most MAX_FILE bytes)."""
-        cmd = delivered(request, cid)
-        await still_allowed(cmd)
-        if cmd.verb != "download":
-            raise Problem(
-                "not_found", "This command is not a download; send file bytes only for a download command.", 404
-            )
-        data = bytearray()
-        async for chunk in request.stream():
-            if len(data) + len(chunk) > MAX_FILE:
-                raise Problem(
-                    "too_large", "This download exceeds 20 MB; ask a person to get it directly from the website.", 413
-                )
-            data.extend(chunk)
-        clean = re.sub(r"[^\w .()-]+", "_", name).strip()[:200] or "download"
-        cmd.file = (clean, bytes(data))
-        return {"ok": True}
 
-    # ------------------------------------------------------------------------------------------------ a person's view
-    base = "/api/v2/website-tools/{tool_id}/accounts/{account_id}/browser"
-
-    def viewer(request: Request, tool_id: str, account_id: str) -> Any:
-        who = request.state.identity
-        person(who)
-        with read() as c:
-            return _wt().picked_account(c, who, tool_id, account_id)
-
-    def view_place(picked: Any) -> Place:
-        with read() as c:
-            try:
-                return session_place(c, picked)
-            except Problem:
-                pass
-            return central(c)
-
-    @app.post(
-        base,
-        **api_v2(
-            "Tools",
-            "openWebsiteBrowser",
-            "Open, or wake, the account's browser for your live view: on the computer its session runs on, else the browser host. A live session is woken without changing its page",
-            "BrowserOpened",
-        ),
-    )
-    async def browser_open(request: Request, tool_id: str, account_id: str, body: BrowserOpen) -> Any:
-        """Wake an existing session for the person's live view, or open one on the browser host."""
-        who = request.state.identity
-        loop = mailbox.bind()
-        picked = await asyncio.to_thread(viewer, request, tool_id, account_id)
-        spot = await asyncio.to_thread(view_place, picked)
-        facts = mailbox.facts(account_id)
-        sites = list(picked["sites"])
-        url = facts.url if facts.url and _wt().site_matches(sites, facts.url) else first_url(sites)
-        args = {"url": url, "keep": True}
-        by = await asyncio.to_thread(lambda: _with_read(lambda c: who_of(c, who.actor)))
-        cmd = _new(loop, spot, picked, "open", args, by=by, identity=who)
-        mailbox.enqueue(cmd)
-        report = await wait_reply(request, cmd, REPLY_WAIT)
-        mailbox.note(cmd, report)
-        where = "central" if spot.central else "own"
-        await asyncio.to_thread(log, picked, who, "open", page_of(report.url or facts.url or url), where)
-        with mailbox.lock:
-            frame = mailbox.frames.get(account_id)
-            if frame:
-                frame.issued = 0.0
-        return {"ok": True, "where": where}
-
-    def _with_read(fn: Callable[[sqlite3.Connection], Any]) -> Any:
-        with read() as c:
-            return fn(c)
-
-    @app.get(
-        base + "/frame",
-        response_class=Response,
-        responses={
-            200: {"description": "The newest picture of the page", "content": {"image/jpeg": {}}},
-            204: {"description": "No picture yet"},
-        },
-        **api_v2(
-            "Tools",
-            "getWebsiteBrowserFrame",
-            "The newest picture of the account's browser (JPEG; 204 before the first), with X-Page-Url, X-Page-Width and X-Page-Height. From the computer the session runs on, at most one a second however many people watch",
-        ),
-    )
-    async def browser_frame(request: Request, tool_id: str, account_id: str) -> Response:
-        """The newest picture of the account's browser (JPEG), with X-Page-Url, X-Page-Width and
-        X-Page-Height. However many people watch, the host takes at most one screenshot a second."""
-        loop = mailbox.bind()
-        picked = await asyncio.to_thread(viewer, request, tool_id, account_id)
-        spot = await asyncio.to_thread(view_place, picked)
-        now = time.monotonic()
-        with mailbox.lock:
-            mailbox.frames = {
-                k: f for k, f in mailbox.frames.items() if f.pending or now - max(f.at, f.issued) < FRAME_KEEP
-            }
-            frame = mailbox.frames.setdefault(account_id, Frame())
-            pending = frame.pending
-            if pending is not None and now - pending.at > REPLY_WAIT:
-                mailbox.settle(
-                    pending,
-                    Problem(
-                        "browser_timeout",
-                        "The browser did not answer in time; read the page to check its state before trying again.",
-                        504,
-                    ),
-                )
-                pending = frame.pending = None
-            issue = pending is None and now - frame.issued >= FRAME_EVERY
-            if issue:
-                # The slot and the command in one step: a watcher who comes in now waits for this picture.
-                frame.issued = now
-                frame.pending = pending = cmd = _new(
-                    loop, spot, picked, "screenshot", {}, identity=request.state.identity
-                )
-                cmd.reply.add_done_callback(lambda fut, c=cmd: _noted(c, fut))
-        if issue and pending is not None:
-            try:
-                mailbox.enqueue(pending)
-            except Problem as refused:
-                mailbox.settle(pending, refused)
-                raise
-        if pending is not None:
-            began = time.perf_counter()
-            mailbox.watch(account_id, 1)
-            try:
-                outcome = await asyncio.wait_for(asyncio.shield(pending.reply), FRAME_WAIT)
-                if isinstance(outcome, Problem):
-                    raise outcome
-            except TimeoutError:
-                pass
-            finally:
-                mailbox.watch(account_id, -1)
-                _idle(request, began)
-        with mailbox.lock:
-            data, url, width, height = frame.data, frame.url, frame.width, frame.height
-        url = mailbox.scrub(account_id, url) or ""
-        if not data:
-            return Response(status_code=204, headers=HEADERS)
-        return Response(
-            data,
-            media_type="image/jpeg",
-            headers={
-                **HEADERS,
-                "X-Page-Url": url.encode("ascii", "ignore").decode()[:2000],
-                "X-Page-Width": str(width),
-                "X-Page-Height": str(height),
-            },
-        )
-
-    def _noted(cmd: Command, fut: "asyncio.Future[Outcome]") -> None:
-        if fut.cancelled():
-            return
-        outcome = fut.result()
-        if isinstance(outcome, BrowserReport):
-            mailbox.note(cmd, outcome)
-
-    @app.post(
-        base + "/control",
-        **api_v2(
-            "Tools",
-            "setWebsiteBrowserControl",
-            "Take control (bots wait until you give it back, or 5 minutes idle), or give it back",
-            "BrowserControlState",
-        ),
-    )
-    async def browser_control(request: Request, tool_id: str, account_id: str, body: BrowserControl) -> Any:
-        """Take control of the account's browser (bots wait until it is given back, or 5 minutes idle), or give it back."""
-        who = request.state.identity
-        person(who)
-        held = mailbox.holder(account_id)
-        # Done may end the ask's viewing permission before the person gives their control back.
-        if body.take or held is None or held.actor != who.actor or not held.person:
-            await asyncio.to_thread(viewer, request, tool_id, account_id)
-        if body.take:
-            by = await asyncio.to_thread(lambda: _with_read(lambda c: who_of(c, who.actor)))
-            mailbox.take(account_id, who.actor, by, person=True)
-            return {"ok": True, "control": True}
-        mailbox.release(account_id, who.actor, person=True)
-        mailbox.clear_needs_you(account_id)  # the person did what the bot asked for
-        return {"ok": True, "control": False}
-
-    @app.post(
-        base + "/input",
-        **api_v2(
-            "Tools",
-            "sendWebsiteBrowserInput",
-            "A click (x, y in frame pixels), typed text, a key or a scroll from the person in control",
-            "BrowserInputDone",
-        ),
-    )
-    async def browser_input(request: Request, tool_id: str, account_id: str, body: BrowserInput) -> Any:
-        """A click, typed text, a key or a scroll from the person in control; x and y are pixels of the frame."""
-        who = request.state.identity
-        loop = mailbox.bind()
-        picked = await asyncio.to_thread(viewer, request, tool_id, account_id)
-        held = mailbox.holder(account_id)
-        if held is None or held.actor != who.actor or not held.person:
-            raise Problem("no_control", "Take control of the browser in Tico before sending input.", 409)
-        held.until = time.monotonic() + PERSON_IDLE
-        if body.kind == "click":
-            if body.x is None or body.y is None:
-                raise Problem(
-                    "invalid_request", "Provide x and y coordinates from the browser frame for this click.", 422
-                )
-            verb, args = "input_click", {"x": body.x, "y": body.y}
-        elif body.kind == "type":
-            if not body.text:
-                raise Problem("invalid_request", "Provide text to type into the browser.", 422)
-            verb, args = "input_type", {"text": body.text}
-        elif body.kind == "key":
-            if not body.key:
-                raise Problem("invalid_request", "Provide the name of the key to press.", 422)
-            verb, args = "input_key", {"key": body.key}
-        else:
-            verb, args = "input_scroll", {"dy": body.dy if body.dy is not None else 600}
-
-        async def run() -> Any:
-            spot = await asyncio.to_thread(view_place, picked)
-            cmd = _new(loop, spot, picked, verb, args, by=held.who, identity=who)
-            mailbox.enqueue(cmd)
-            report = await wait_reply(request, cmd, REPLY_WAIT)
-            mailbox.note(cmd, report)
-            with mailbox.lock:
-                frame = mailbox.frames.get(account_id)
-                if frame:
-                    frame.issued = 0.0  # the next picture shows what the input did
-            return {"ok": True}
-
-        return await once(request, who.actor, run)
-
-    # ------------------------------------------------------------------------------------------------ the pick
-    @app.post("/api/v2/computers/{rid}/browser-host")
-    def browser_host(request: Request, rid: str, body: BrowserHostSet) -> Any:
-        """Make this computer the company's browser host (one per company), or stop. It then takes no other bots."""
-        who = request.state.identity
-
-        def work(c: sqlite3.Connection) -> dict[str, Any]:
-            if who.role not in ("owner", "human") or not auth.bot_admin(who):
-                raise Problem("forbidden", "Ask an admin to pick the browser host in Settings > Computers.", 403)
-            if not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (rid,)).fetchone():
-                raise Problem(
-                    "not_found",
-                    "This computer is unavailable; choose a registered computer in Settings > Computers.",
-                    404,
-                )
-            return set_host(c, who.actor, rid, body.on)
-
-        return mutate(request, body, work)
+def wire(app: "FastAPI", store: "Store") -> None:
+    """The browser routes' set-up, where their old install call stood: the mailbox starts empty for this app (one app
+    at a time: a test's second app starts empty), and a waiting command checks itself against this app's store."""
+    MAILBOX.reset()
+    app.state.browser_mailbox = MAILBOX
+    app.state.browser_check = partial(_check_one, store)

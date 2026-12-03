@@ -1,6 +1,5 @@
 {
   "backend/events.py": {
-    "core-imports-app": 3,
-    "no-install-closure": 2
+    "no-wide-select-star": 2
   }
 }

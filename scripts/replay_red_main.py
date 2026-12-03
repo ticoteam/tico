@@ -54,7 +54,15 @@ class Replay:
             if path.endswith(old) and (self.root / (path[: -len(old)] + new)).is_file():
                 return path[: -len(old)] + new
         matches = self.graph.by_base.get(Path(path).name, set())
-        return next(iter(matches)) if len(matches) == 1 else None
+        if len(matches) == 1:
+            return next(iter(matches))
+        # A backend/ file moved into a module package keeps its path below backend/ (backend/mail.py is now
+        # backend/modules/channels/mail/mail.py), so a name another file shares (clients/commands/mail.py) still resolves.
+        if path.startswith("backend/") and not path.startswith("backend/modules/"):
+            below = path.removeprefix("backend/")
+            moved = [m for m in matches if m.startswith("backend/modules/") and m.endswith("/" + below)]
+            return moved[0] if len(moved) == 1 else None
+        return None
 
     def plan(self, changed, event="pull_request", added=None):
         # Cases have no A/M status, so retain selection's conservative default; merge costs supply git's additions.

@@ -2,7 +2,8 @@
 
 import json
 
-from backend import blobs, meetings, threads
+from backend import blobs, threads
+from backend.modules.channels.calls import meetings
 from backend.auth import Identity
 from backend.store import H, encode
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401

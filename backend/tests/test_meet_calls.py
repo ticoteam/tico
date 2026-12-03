@@ -1,4 +1,4 @@
-"""Google Meet calls in threads (backend/calls.py, backend/google_meet.py, docs/meet.md): the provider a start picks,
+"""Google Meet calls in threads (backend/modules/channels/calls/calls.py, backend/google_meet.py, docs/meet.md): the provider a start picks,
 the space it makes once, who it rings, the call view each viewer gets, the status Google's polls give, and the
 privacy of all of it. Google is never asked: `google_meet.meet_call` and the
 Workspace token mint are replaced. Every name is synthetic (Acme, acme.example)."""
@@ -11,13 +11,15 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import call_items, call_ring, google_meet, threads
-from backend import calls as calls_module
+from backend import google_meet, threads
+from backend.modules.channels.calls import call_items, call_ring
+from backend.modules.channels.calls import calls as calls_module
 from backend import google_workspace as W
 from backend.store import H, encode
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.calls import PCM_EIGHT_SECONDS, SYNTHETIC_SPEECH, join, meet, thread, thread_texts  # noqa: F401
 from backend.tests.helpers.live_meetings import live, settle  # noqa: F401
+from backend.tests.helpers.parked import until_parked
 
 MEET = "https://meet.googleapis.com/v2/"
 URI = "https://meet.google.com/abc-mnop-xyz"
@@ -104,7 +106,9 @@ def google(meet, monkeypatch):
             {"id": "cara", "name": "Cara Chen", "email": "cara@acme.example"},
         ]
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode({"people": people}),))
-    return fake
+    yield fake
+    # Ending a Meet can leave a space lock working on the poll pool.
+    meet.app.state.calls.pollers.shutdown(wait=True)
 
 
 def start(api, cid, token="ana-test", key=None, expected=200, **body):
@@ -378,6 +382,49 @@ def test_the_connector_s_end_ends_google_s_conference(google, meet):
     assert meet.app.state.call_media.ended == []  # no LiveKit room to close
 
 
+def test_a_live_end_holds_the_call_against_a_join_and_a_second_end(google, meet, monkeypatch):
+    call = meet_start(meet, thread(meet))
+    call_id = call["id"]
+    svc = meet.app.state.calls
+    ending, release = threading.Event(), threading.Event()
+    ended_conferences = []
+    real_end_conference = svc.end_conference
+
+    def slow_end_conference(cid):
+        ended_conferences.append(cid)
+        ending.set()
+        assert release.wait(10)
+        return real_end_conference(cid)
+
+    monkeypatch.setattr(svc, "end_conference", slow_end_conference)
+    out = {}
+
+    def send(name, verb, token):
+        out[name] = meet.post(f"/api/v2/calls/{call_id}/{verb}", json={}, headers=headers(token))
+
+    first = threading.Thread(target=send, args=("end", "end", "ana-test"))
+    first.start()
+    assert ending.wait(10)
+    others = [
+        threading.Thread(target=send, args=("join", "join", "ben-test")),
+        threading.Thread(target=send, args=("end_again", "end", "ana-test")),
+    ]
+    for t in others:
+        t.start()
+    # The join and the second end wait on the call's lock; without it, the join commits or the end reaches Google.
+    until_parked("call_lock", "calls/calls.py", 2, or_else=lambda: "join" in out or len(ended_conferences) > 1)
+    release.set()
+    for t in (first, *others):
+        t.join(10)
+        assert not t.is_alive()
+    assert out["end"].status_code == 200, out["end"].text
+    assert out["end_again"].status_code == 200 and out["end_again"].json()["state"] == "ended", out["end_again"].text
+    assert ended_conferences == [call_id], "a second end reached Google while the first was still ending the call"
+    assert out["join"].status_code == 409, "a join went through while the call was being ended"
+    assert out["join"].json()["error"]["code"] == "call_ended"
+    assert row(meet, call_id)["state"] == "ended"
+
+
 def test_a_space_google_will_not_lock_still_ends_the_call(google, meet, caplog):
     call = meet_start(meet, thread(meet))
     google.lock_fail = True
@@ -555,7 +602,7 @@ def test_a_call_nobody_was_seen_in_has_no_duration_and_says_whether_google_watch
     assert view["state"] == "ended" and view["duration_s"] is None and view["status_source"] is None
 
 
-# ----------------------------------------------------------------------------- the meeting window (backend/call_notes.py)
+# ----------------------------------------------------------------------------- the meeting window (backend/modules/channels/calls/call_notes.py)
 
 
 def test_the_notes_are_this_call_s_own_summary_and_items_with_who_took_each_on(meet, monkeypatch):

@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { queryClient } from '@/data';
 import { approvalCard, useApprovalCards, type ApprovalScope } from './ThreadCards';
 import type { TaskData } from './queries';
+import { plainTaskUrl } from '@/test/taskReads';
 
 /* An approval an agent asked for, as a card in its thread: it names the case and who the email goes to, shows the
    letter, opens the email, and never decides. Made-up rows only; every answer is stubbed. */
@@ -78,7 +79,7 @@ function answer(url: string): Reply {
   if (url.endsWith('/api/v2/tasks/c1'))
     return { body: { task: { ...okTask('c1'), title: 'Ruiz: reply letter', relations: {}, email_send: { id: 's2', state: 'canceled' } }, parent: { id: 'p0', title: 'Legal 2026' } } };
   // a case with two emails waiting on OKs of its own, and an older question
-  if (url.endsWith('/api/v2/tasks/c2/files?all=1'))
+  if (url.endsWith('/api/v2/tasks/c2/files?all=true'))
     return { body: { files: [{ id: 'f-email', name: 'email.md', title: 'Email', mime: 'text/markdown', archived: false, current_version: 1, links: [], versions: [], writers: [] }] } };
   if (url.endsWith('/api/v2/tasks/c2')) {
     const two = (rid: string, send: string) => ({ requirement_id: rid, kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: [`email:${send}`], asked_by: 'bot:lo' });
@@ -91,26 +92,26 @@ function answer(url: string): Reply {
     const email = { requirement_id: 'r1', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:s1'], asked_by: 'bot:lo' };
     return { body: { task: { ...file, to_leave: [email, ...file.to_leave] } } };
   }
-  if (url.endsWith('/api/v2/tasks/m1/files?all=1')) return { body: { files: [] } };
+  if (url.endsWith('/api/v2/tasks/m1/files?all=true')) return { body: { files: [] } };
   // an email's OK first, then an OK of a file that belongs to another task
   if (url.endsWith('/api/v2/tasks/p3')) {
     const file = otherTask('p3', 'Sign the lease', ['file:ext1@3']);
     const email = { requirement_id: 'r1', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:s1'], asked_by: 'bot:lo' };
     return { body: { task: { ...file, to_leave: [email, ...file.to_leave] } } };
   }
-  if (url.endsWith('/api/v2/tasks/p3/files?all=1')) return { body: { files: [] } };
+  if (url.endsWith('/api/v2/tasks/p3/files?all=true')) return { body: { files: [] } };
   // two page OKs waiting on one task
-  if (url.endsWith('/api/v2/tasks/p4/files?all=1')) return { body: { files: [] } };
+  if (url.endsWith('/api/v2/tasks/p4/files?all=true')) return { body: { files: [] } };
   if (url.endsWith('/api/v2/tasks/p4')) {
     const page = otherTask('p4', 'Two pages', ['page:file-a@2']);
     return { body: { task: { ...page, to_leave: [...page.to_leave, { ...page.to_leave[0], requirement_id: 'r3', shows: ['page:file-b@1'] }] } } };
   }
-  if (url.endsWith('/api/v2/tasks/p2/files?all=1')) {
+  if (url.endsWith('/api/v2/tasks/p2/files?all=true')) {
     const pdf = { id: 'pdf1', name: 'declaration.pdf', title: 'declaration.pdf', mime: 'application/pdf', archived: false, current_version: 1, links: [], writers: [], versions: [{ n: 1, mime: 'application/pdf' }] };
     const review = { id: 'file-a', name: 'review.md', title: 'Review', mime: 'text/markdown', archived: false, current_version: 2, links: [], versions: [], writers: [] };
     return { body: { files: [review, pdf] } };
   }
-  if (url.endsWith('/api/v2/tasks/p1/files?all=1'))
+  if (url.endsWith('/api/v2/tasks/p1/files?all=true'))
     return { body: { files: [{ id: 'file-a', name: 'release-report.md', title: 'Release report', mime: 'text/markdown', archived: false, current_version: 2, links: [], versions: [], writers: [] }, { id: 'file-b', name: 'notes.md', title: 'Notes', mime: 'text/markdown', archived: false, current_version: 1, links: [], versions: [], writers: [] }] } };
   if (url.endsWith('/api/v2/tasks/f1')) return { body: { task: otherTask('f1', 'Pay the rent', ['finance:x1']) } };
   if (url.endsWith('/api/v2/tasks/m1')) return { body: { task: theMatter, children: (theMatter as { children: unknown[] }).children } };
@@ -136,10 +137,11 @@ beforeEach(() => {
   const actors = [{ id: 'bot:lo', kind: 'agent', name: 'Legal Owner', slug: 'legal-owner' }];
   queryClient.setQueryData(['directory'], { actors, byId: { 'bot:lo': actors[0], 'bot:legal-owner': actors[0] } });
   read.length = 0;
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    read.push(String(url));
-    if ((init?.method ?? 'GET') !== 'GET') asked.push(String(url));
-    const r = answer(String(url));
+  vi.stubGlobal('fetch', async (sentUrl: string, init?: RequestInit) => {
+    const url = plainTaskUrl(String(sentUrl));
+    read.push(url);
+    if ((init?.method ?? 'GET') !== 'GET') asked.push(url);
+    const r = answer(url);
     return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'Content-Type': 'application/json' } });
   });
 });
@@ -174,7 +176,7 @@ describe('an approval waiting, as a card in the agent’s thread @approvals', ()
     // its preview is read only on the Email tab: that read counts as showing the email
     expect(read.filter((u) => u.includes('/email/sends/'))).toEqual([]);
     // a "Send:" task's card opens its matter (m1): only the matter's file list is read, once
-    expect(read.filter((u) => u.includes('/files?all=1'))).toEqual(['/api/v2/tasks/m1/files?all=1']);
+    expect(read.filter((u) => u.includes('/files?all=true'))).toEqual(['/api/v2/tasks/m1/files?all=true']);
     // The case's own address: it opens on the email waiting on the person.
     // the case's tab for this email, as the case's page names it
     expect(card.getAttribute('href')).toBe('/tasks/legal/7/email');

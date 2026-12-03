@@ -70,7 +70,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from fastapi import Request
 from fastapi.responses import StreamingResponse
@@ -78,9 +80,18 @@ from pydantic import Field
 
 from clients import gateway as G
 
-from . import models as M
+from . import api_routing, models as M
 from .api_contract import api_v2, error
 from .store import H, Problem
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+    from .blobs import Blobs
+    from .credentials import Vault
+    from .deps import Deps
+    from .files import Files
 
 PATH, TOTAL = "/files", "/files/total"
 CONTEXT = "tico_storage:keys"
@@ -104,7 +115,7 @@ fetch = urllib.request.urlopen
 LOG = logging.getLogger("tico.storage")
 # When HQ is due next for each live server (monotonic, None: hourly only), and whether an answer is being fetched now.
 # Its file store, for the scheduler (backend/scheduler.py), which has only the store, is the store's own `file_store`
-# (install sets it): a table here would keep every store, and the app its closures hold, for the life of the process.
+# (wire sets it): a table here would keep every store, and the app its closures hold, for the life of the process.
 _due, _asking = {}, set()
 _lock = threading.Lock()
 
@@ -562,8 +573,8 @@ def _held(blobs, location, digest, size, mime):
 VISUAL_TYPES = {"page": "text/html; charset=utf-8", "svg": "image/svg+xml"}
 # Per kind, raise when visuals.clean or visuals.with_reporter change what its copy holds: each copy is then made again.
 # A page's earlier copies are no longer read, but a deleted page's purge removes them too (`visual_paths`).
-VISUAL_COPY = {"page": 4, "svg": 2}
-EARLIER_PAGE_COPIES = (3,)
+VISUAL_COPY = {"page": 5, "svg": 2}
+EARLIER_PAGE_COPIES = (3, 4)
 # The edge template a copy asks for (infra/files-edge/response.js): 2 runs a page as written (visuals.policy); an SVG
 # keeps 1, its closed template, which every deployed edge serves, so its copies stay as they were. An edge that does not
 # know 2 yet sends a 404 for a page, and the chat card falls back to its plain page card.
@@ -1078,79 +1089,112 @@ def startup(store, vault, blobs):
     interrupted(store)
 
 
-def install(app, store, auth):
-    from .company_storage import apply, require_owner
+@dataclass(frozen=True)
+class Services:
+    vault: "Vault"
+    blobs: "Blobs"
+
+
+def wire(app: "FastAPI") -> None:
+    """The store's file hosting: the app's vault and blobs, as they are where the old install stood."""
     from .visuals import ancestors
 
+    deps: "Deps" = app.state.deps
+    store = deps.store
     vault, blobs, settings = app.state.vault, app.state.blobs, store.settings
     with _lock:
-        store.file_store = (vault, blobs)
+        store.file_store = (vault, blobs)  # pyright: ignore[reportAttributeAccessIssue] - the scheduler reads it off the store (note above _due)
         _due.pop(id(store), None)  # a store gone before this one may have had its id
     # Where pages and SVG on the company's address may be framed: the app's own address (`landed`).
     blobs.visual_ancestors = ancestors(settings)
+    app.state.tico_storage_services = Services(vault=vault, blobs=blobs)
 
-    def owner(request, tap=False):
-        who = request.state.identity
-        auth.domain(who)
-        require_owner(who, tap)
-        return who
 
-    @app.post("/api/v2/system/storage/tico/check")
-    def storage_tico_check(request: Request):
-        """Ask Tico HQ now whether this company uses Tico file hosting, and apply its answer."""
-        owner(request)
-        result = sync(store, vault, blobs)
-        if result is None:
-            raise Problem("no_gateway", "Connect the Tico AI Gateway first (Settings › Computers)", 409)
-        return result
+def _services(request: Request) -> Services:
+    return request.app.state.tico_storage_services
 
-    @app.get("/api/v2/system/storage/move")
-    def storage_move_read(request: Request):
-        """What Move existing files would copy into the place new files go to, and the latest move."""
-        owner(request)
-        with store.read() as c:
-            return {"estimate": estimate(c, blobs), "move": latest_move(c)}
 
-    @app.post("/api/v2/system/storage/move")
-    def storage_move(request: Request, body: Move):
-        """Copy every file and every version into the place new files go to; each copy is checked before it counts,
-        and nothing is deleted where it was."""
-        who = owner(request, tap=True)
-        if settings.rehearsal or settings.demo:
-            raise Problem("rehearsal", "Files can't be moved in a rehearsal or the demo", 409)
-        start_move(store, blobs, who, body.expect_bytes)
-        with store.read() as c:
-            return {"move": latest_move(c)}
+def _owner(request, auth, tap=False):
+    from .company_storage import apply, require_owner
 
-    @app.get(
-        "/api/v2/system/storage/export",
-        **api_v2(
-            "Files",
-            "exportFiles",
-            "Download every file and attachment the owner may open, as one zip; owner only",
-            {
-                "description": "A zip, streamed as an attachment (tico-files.zip): files/<id>/v<version>/<name> for "
-                "each version of each file, attachments/<id>/<name>, and manifest.json with how many were left out",
-                "headers": {
-                    "X-Tico-Left-Out": {
-                        "description": "How many files and versions were left out because they are private to "
-                        "someone else",
-                        "schema": {"type": "integer"},
-                    }
-                },
-                "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}},
+    who = request.state.identity
+    auth.domain(who)
+    require_owner(who, tap)
+    return who
+
+
+router = api_routing.router()
+
+
+@router.post("/api/v2/system/storage/tico/check")
+def storage_tico_check(request: Request, deps: Injected):
+    """Ask Tico HQ now whether this company uses Tico file hosting, and apply its answer."""
+    store = deps.store
+    vault, blobs = _services(request).vault, _services(request).blobs
+    _owner(request, deps.auth)
+    result = sync(store, vault, blobs)
+    if result is None:
+        raise Problem("no_gateway", "Connect the Tico AI Gateway first (Settings › Computers)", 409)
+    return result
+
+
+@router.get("/api/v2/system/storage/move")
+def storage_move_read(request: Request, deps: Injected):
+    """What Move existing files would copy into the place new files go to, and the latest move."""
+    store = deps.store
+    blobs = _services(request).blobs
+    _owner(request, deps.auth)
+    with store.read() as c:
+        return {"estimate": estimate(c, blobs), "move": latest_move(c)}
+
+
+@router.post("/api/v2/system/storage/move")
+def storage_move(request: Request, body: Move, deps: Injected):
+    """Copy every file and every version into the place new files go to; each copy is checked before it counts,
+    and nothing is deleted where it was."""
+    store = deps.store
+    settings = deps.settings
+    blobs = _services(request).blobs
+    who = _owner(request, deps.auth, tap=True)
+    if settings.rehearsal or settings.demo:
+        raise Problem("rehearsal", "Files can't be moved in a rehearsal or the demo", 409)
+    start_move(store, blobs, who, body.expect_bytes)
+    with store.read() as c:
+        return {"move": latest_move(c)}
+
+
+@router.get(
+    "/api/v2/system/storage/export",
+    **api_v2(
+        "Files",
+        "exportFiles",
+        "Download every file and attachment the owner may open, as one zip; owner only",
+        {
+            "description": "A zip, streamed as an attachment (tico-files.zip): files/<id>/v<version>/<name> for "
+            "each version of each file, attachments/<id>/<name>, and manifest.json with how many were left out",
+            "headers": {
+                "X-Tico-Left-Out": {
+                    "description": "How many files and versions were left out because they are private to someone else",
+                    "schema": {"type": "integer"},
+                }
             },
-            description="A browser download (link to it), not JSON. Files private to someone else are left out; Move "
-            "files back keeps every file. It answers while a Tico Cloud company is locked, too.",
-            responses={
-                "403": error(
-                    "forbidden: only the owner, signed in to Tico (not the Assistant or Agent Ops acting for them, nor a "
-                    "bot); identity: a computer"
-                )
-            },
-        ),
-    )
-    def storage_export(request: Request):
-        """A zip of every file and version the owner may open, streamed (files private to others are left out)."""
-        who = owner(request)
-        return export(store, blobs, auth, app.state.files, who)
+            "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}},
+        },
+        description="A browser download (link to it), not JSON. Files private to someone else are left out; Move "
+        "files back keeps every file. It answers while a Tico Cloud company is locked, too.",
+        responses={
+            "403": error(
+                "forbidden: only the owner, signed in to Tico (not the Assistant or Agent Ops acting for them, nor a "
+                "bot); identity: a computer"
+            )
+        },
+    ),
+)
+def storage_export(request: Request, deps: Injected):
+    """A zip of every file and version the owner may open, streamed (files private to others are left out)."""
+    store = deps.store
+    auth = deps.auth
+    blobs = _services(request).blobs
+    who = _owner(request, auth)
+    files: "Files" = request.app.state.files
+    return export(store, blobs, auth, files, who)

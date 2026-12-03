@@ -11,8 +11,6 @@ person is needed (docs/releasing.md#approval).
                                                 [--override-hold true|false]
     python3 scripts/release_train.py status             what canary and stable run, the approvals, the next step
     python3 scripts/release_train.py notes BASE HEAD    the release notes for HEAD since BASE (read-only)
-    python3 scripts/release_train.py shots-into-approval VERSION FILE
-                                                        nothing: releases have no pictures; train.yml still calls it
 
 The workflows (.github/workflows/train.yml, hotfix.yml) call it. Environment:
 
@@ -41,11 +39,14 @@ RELEASE_NEEDS_PERSON off, a release whose notes are complete is approved automat
 notes still list them). The `hold` label keeps it from stable. Promotion takes an approved,
 healthy canary release to stable and closes its issue. Superseded issues close too, with the reason in their body.
 
-There are no release windows: a candidate is validated and shipped whenever main has moved past the newest release
-and no candidate is in flight, at any hour. A release is published as not latest and marked latest (the GitHub release
-and the images' `latest` tags) only once the canary runs it healthy, so new installs, update checks and desktop apps
-never get a release the canary has not run. The image tags move with `docker buildx imagetools` (the workflow logs in to
-ghcr.io first). Nothing is stored: every run works the state out from GitHub. Installs are read and updated only through
+There are four daily PT cut windows (07:00, 11:00, 15:00 and 21:00 America/Los_Angeles): the first push or tick in a
+fresh window validates main's head in full whenever main has moved past the newest release and no candidate is in
+flight. A release is published as not latest and marked latest (the GitHub release and the images' `latest` tags) only
+once stable runs it healthy (falling back to the canary only when STABLE is unconfigured), so new installs, update
+checks and desktop apps only follow releases stable is running healthy. Risky releases (migrations, runner wire contract
+changes, or High risk notes) dwell 15 minutes on the canary before promoting to stable. The image tags move with
+`docker buildx imagetools` (the workflow logs in to ghcr.io first). Nothing is stored: every run works the state out
+from GitHub. Installs are read and updated only through
 the routes an update key reaches (GET and POST /api/v2/system/update, POST /api/v2/system/update/check;
 backend/service_keys.py), never /healthz, which a proxy may not route. The HTTP helper is the Release Owner's
 (templates/catalog/release-notes-writer/software/rollout.py). Standard library only.
@@ -74,6 +75,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ROLLOUT_PATH = ROOT / "templates/catalog/release-notes-writer/software/rollout.py"
 NOTES_PATH = ROOT / "scripts/release_notes.py"
 LOS_ANGELES = ZoneInfo("America/Los_Angeles")  # times in the log read as the team's clock
+CUT_HOURS = (7, 11, 15, 21)  # 4x/day PT cut windows (America/Los_Angeles)
+DAILY_FULL_PRECHECK = 9  # pre-check below ci.yml's 10/day UTC ceiling so manual/hotfix runs keep headroom
 # A backstop for a missed event (a workflow_run that does not fire, say): it takes a step like a push does, and runs the
 # job for a release waiting for stable or for latest. Minutes 5, 25 and 45.
 BACKSTOP_CRON = "5-59/20 * * * *"
@@ -87,6 +90,7 @@ ISSUE_LABEL = "release-train"
 BLOCKER_LABEL = "release-blocker"
 # ci.yml's ceiling: 10 full validations a UTC day, manual ones included. A run it stops is a hold, not a failure.
 CEILING_HOLD = "Full runs: ceiling reached (10/day) · next after 00:00 UTC"
+CEILING_ERROR = re.compile(r"^(?:\S+ )?##\[error\]\d+ full runs today; ceiling reached$", re.MULTILINE)
 APPROVAL_LABEL = "release-approval"
 APPROVED = "approved"
 HOLD = "hold"
@@ -118,6 +122,7 @@ POLL = 20
 # canary runs the release SPEED_AFTER seconds first, so its routes have requests to compare.
 SPEED_PATH = UPDATE_PATH + "/speed"
 SPEED_AFTER = 6 * 60
+RISKY_DWELL = 15 * 60  # minimum canary dwell for migrations, runner wire changes or High risk notes
 SPEED_MIN = 30
 SPEED_SLOWER = 2.0
 SPEED_FLOOR_MS = 200
@@ -245,6 +250,61 @@ def parse_time(text):
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def parse_since(value):
+    """A release-history `since` timestamp: epoch seconds (as backend/releases.py writes) or ISO-8601 string."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, tz=timezone.utc)
+    return parse_time(value)
+
+
+def current_cut_window(now):
+    """Start of the active PT cut window (07:00, 11:00, 15:00, 21:00 America/Los_Angeles), falling back to yesterday's
+    21:00 before 07:00. Constructs wall-clock times directly in LOS_ANGELES (far outside DST transition hours)."""
+    local = now.astimezone(LOS_ANGELES)
+    eligible = [hour for hour in CUT_HOURS if hour <= local.hour]
+    if eligible:
+        return datetime(local.year, local.month, local.day, eligible[-1], tzinfo=LOS_ANGELES)
+    prev = (local - timedelta(days=1)).date()
+    return datetime(prev.year, prev.month, prev.day, CUT_HOURS[-1], tzinfo=LOS_ANGELES)
+
+
+def canary_since(status, version):
+    """When the canary started running `version`, from GET /api/v2/system/update `history`, or None."""
+    want = rollout.plain(version)
+    for entry in reversed(status.get("history") or []):
+        if isinstance(entry, dict) and rollout.plain(entry.get("version")) == want:
+            parsed = parse_since(entry.get("since"))
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def changed_between(have, want, gh=None, root=ROOT):
+    """Changed file paths between two refs (tags or SHAs), or None when the diff cannot be read."""
+    done = subprocess.run(
+        ["git", "diff", "--name-only", have, want], cwd=root, capture_output=True, text=True, check=False
+    )
+    if done.returncode == 0:
+        return [line for line in done.stdout.splitlines() if line]
+    if gh is not None:
+        # A tag created via GitHub API in this same step is not in local refs yet, though its commit is.
+        have_ref = gh.tag_commit(have) or have
+        want_ref = gh.tag_commit(want) or want
+        if (have_ref, want_ref) != (have, want):
+            done = subprocess.run(
+                ["git", "diff", "--name-only", have_ref, want_ref],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if done.returncode == 0:
+                return [line for line in done.stdout.splitlines() if line]
+    return None
 
 
 def is_backstop(env):
@@ -412,10 +472,17 @@ class GitHub:
 
     def ceiling_stopped(self, run):
         """Whether ci.yml's ceiling job stopped this validation run: that job failed on the ceiling's message (an API
-        error would fail it too, so the message is what counts)."""
-        for entry in self.pages("actions/runs/%d/jobs?per_page=100" % run["id"], key="jobs"):
+        error would fail it too, so the message is what counts). A GitHub error reading one run's jobs (e.g. a
+        persistent 502 on an older run) is logged and skipped so it never blocks the whole day's train."""
+        try:
+            entries = self.pages("actions/runs/%d/jobs?per_page=100" % run["id"], key="jobs")
+        except Fail as exc:
+            print("ceiling_stopped: skipping run %s (%s)" % (run.get("id"), exc), file=sys.stderr)
+            return False
+        for entry in entries:
             if entry.get("name") == "ceiling" and entry.get("conclusion") == "failure":
-                return "ceiling reached" in self.job_log(entry["id"])
+                # The shell source also includes "ceiling reached". Match only the emitted Actions error.
+                return CEILING_ERROR.search(self.job_log(entry["id"])) is not None
         return False
 
     def recent_runs(self, workflow):
@@ -433,15 +500,27 @@ class GitHub:
 
     def job_log(self, job_id):
         """A job's log text, its last 2 MB (gh follows GitHub's redirect to the log file); "" when it cannot be read."""
-        result = subprocess.run(
-            ["gh", "api", "repos/%s/actions/jobs/%d/logs" % (self.repo, job_id)],
-            capture_output=True,
-            check=False,
-            text=True,
-            env={**os.environ, "GH_TOKEN": self.token or ""},
-            timeout=180,
-        )
-        return result.stdout[-2 * 1024**2 :] if result.returncode == 0 else ""
+        argv = ["gh", "api", "repos/%s/actions/jobs/%d/logs" % (self.repo, job_id)]
+        # Newer gh refuses colored logs even when stdout is a pipe. Opt in only on that diagnostic and keep
+        # the log in the subprocess pipe for parsing.
+        for flags in ([], ["--allow-escape-sequences"]):
+            try:
+                result = run_gh(
+                    [*argv, *flags],
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "GH_TOKEN": self.token or ""},
+                    timeout=180,
+                )
+            except subprocess.TimeoutExpired:
+                print("job_log: could not read job %d (gh timed out)" % job_id, file=sys.stderr)
+                return ""
+            if result.returncode == 0:
+                return result.stdout[-2 * 1024**2 :]
+            if "the response contains terminal escape sequences" not in result.stderr:
+                break
+        print("job_log: could not read job %d (gh exit %d)" % (job_id, result.returncode), file=sys.stderr)
+        return ""
 
     def failed_tokens(self, run_id):
         """The tests a red validation's failed jobs name (release_increment.failed_tokens); None when a failure cannot be
@@ -774,6 +853,11 @@ def update_install(target, version, timeout=UPDATE_WAIT):
     )
 
 
+def run_gh(argv, **kwargs):
+    """subprocess.run for a gh read that never raises on its exit code (tests replace this, not subprocess.run)."""
+    return subprocess.run(argv, check=False, **kwargs)
+
+
 def run_command(argv, timeout=180):
     """(exit code, output) of a command (tests replace it)."""
     try:
@@ -784,9 +868,10 @@ def run_command(argv, timeout=180):
 
 
 def mark_latest(gh, version):
-    """Once the canary runs `version` healthy: point the images' `latest` tags at it and then (only when all three
-    moved) make it the latest GitHub release, which is what new installs, update checks and desktop apps follow. Safe to
-    run again. Returns False, and changes nothing, when a newer release is already latest (a tag pushed meanwhile)."""
+    """Once stable runs `version` healthy (or the canary when STABLE is unconfigured): point the images' `latest` tags
+    at it and then (only when all three moved) make it the latest GitHub release, which is what new installs, update
+    checks and desktop apps follow. Safe to run again. Returns False, and changes nothing, when a newer release is
+    already latest (a tag pushed meanwhile)."""
     current = gh.latest_tag()
     if parse_version(current) and parse_version(current) > parse_version(version):
         note("Not marking %s latest: %s, a newer release, already is" % (version, current))
@@ -822,24 +907,31 @@ def lagging_latest(gh):
 
 
 def catch_up_latest(gh, env):
-    """Mark the newest release latest if an earlier step published it, the canary runs it healthy, and the marking
-    failed or did not finish."""
-    version = lagging_latest(gh)
-    if not version:
+    """Mark stable's running release latest if an earlier step promoted it healthy and mark_latest failed or did not
+    finish (falls back to the canary only when STABLE is unconfigured)."""
+    stable = install("STABLE", env)
+    target = stable or install("CANARY", env)
+    if not target:
         return
-    canary = install("CANARY", env)
-    status = update_status(canary) if canary else None
-    if (
-        not status
-        or rollout.plain(status.get("running")) != rollout.plain(version)
-        or status.get("state") not in ("healthy", "idle")
-    ):
+    status = update_status(target)
+    if not status:
+        return
+    version = as_tag(status.get("running"))
+    if not parse_version(version):
+        return
+    current = gh.latest_tag()
+    if parse_version(current) and parse_version(current) >= parse_version(version):
+        return
+    found = gh.release(version)
+    if not found or found.get("draft") or not found.get("published_at"):
+        return
+    if status.get("state") not in ("healthy", "idle"):
         note(
-            "%s is published but not latest; the canary does not run it healthy (%s), so it stays that way"
-            % (version, "%s, %s" % (status.get("running"), status.get("state")) if status else "no status")
+            "%s is published and on %s but not latest; %s state is %s, so it stays that way"
+            % (version, target["name"], target["name"], status.get("state") or "unknown")
         )
         return
-    note("%s is published and healthy on the canary but not latest: marking it again" % version)
+    note("%s is published and healthy on %s but not latest: marking it again" % (version, target["name"]))
     mark_latest(gh, version)
 
 
@@ -914,16 +1006,14 @@ def unpublished(gh, now, tag, plan):
 
 
 def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrastructure=False):
-    """What the train does next, worked out from GitHub alone (and, for an incremental validation, the checkout's diff).
-    There are no windows: whenever the newest release is published and main has moved past it, the first green candidate
-    ships, or main's head is validated when no validation is running. Returns {"action": "none" | "wait" | "ship" |
-    "dispatch", "why", ...}: "red" is a candidate of the next release that did not pass, "stuck" a tag whose release did
-    not publish, and "held" a full validation that a cancelled or unnamed-red run in the last 24 hours holds back, all to
-    report. A manual run validates main's head again even after a red or
-    cancelled run. A dispatch is a full validation (mode "full") or an incremental one on the anchor (mode "incremental",
-    with its plan): docs/releasing.md#incremental-validation. At most one full validation is dispatched automatically in
-    24 hours, whatever its outcome. With rerun_infrastructure (the train job's step: the guard cannot read annotations),
-    a finished red candidate that only its infrastructure failed is "rerun": its failed jobs run again, once."""
+    """What the train does next, worked out from GitHub alone. Four daily PT cut windows (07:00, 11:00, 15:00 and 21:00
+    America/Los_Angeles): whenever the newest release is published and main has moved past it, the first green candidate
+    ships, or main's head gets a full Release validation in a fresh cut window when no validation is running. Returns
+    {"action": "none" | "wait" | "ship" | "dispatch" | "rerun", "why", ...}: "red" is a candidate of the next release
+    that did not pass, "stuck" a tag whose release did not publish, and "held" an off-line release line. A manual run
+    dispatches a full validation even outside a fresh window or after a red/cancelled run. With rerun_infrastructure
+    (the train job's step: the guard cannot read annotations), a finished red candidate that only its infrastructure
+    failed is "rerun": its failed jobs run again, once."""
     tags = gh.tags()
     newest = newest_stable(tags)
     if not newest:
@@ -947,29 +1037,48 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
         plan.update(action="wait", held=held, why=held)
         return plan
     runs = gh.validation_runs()
-    # A run the ceiling stopped ran no suite: it is no red candidate, no anchor and no full run.
+    # A run the ceiling stopped ran no suite: it is no red candidate and does not consume a cut window.
     stopped = ceiling_stops(gh, runs, now)
     stopped_urls = {run.get("html_url") for run in stopped}
+    day = now.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    ceiling_checked_urls = {
+        run.get("html_url")
+        for run in runs
+        if (run.get("created_at") or "").startswith(day)
+        and run.get("conclusion") == "failure"
+        and parse_anchor(run.get("display_title")) is None
+    }
     finished_red = None  # the finished red candidate, as the runs list has it (its id and run_attempt)
     if finished and finished["conclusion"] in FAILED and finished["url"] not in stopped_urls:
         parsed = parse_title(finished["title"])
         if parsed and parsed[1:] == (version, newest):
-            plan["red"] = {"sha": parsed[0], "conclusion": finished["conclusion"], "url": finished["url"]}
-            finished_red = next((run for run in runs if run.get("html_url") == finished["url"]), None)
+            url = finished["url"]
+            run = next((run for run in runs if run.get("html_url") == url), None)
+            # A delayed finish can reach the train after the UTC reset. Check it before reporting a red.
+            if (
+                run is not None
+                and finished["conclusion"] == "failure"
+                and parse_anchor(finished["title"]) is None
+                and url not in ceiling_checked_urls
+            ):
+                ceiling_checked_urls.add(url)
+                if gh.ceiling_stopped(run):
+                    stopped_urls.add(url)
+            if url not in stopped_urls:
+                plan["red"] = {"sha": parsed[0], "conclusion": finished["conclusion"], "url": url}
+                finished_red = run
     head = gh.head("main")
     plan["sha"] = head
     if gh.compare(newest, head) != "ahead":
         plan["why"] = "main is at %s, nothing new" % newest
         return plan
     head_failed = None
-    records = []  # every release's validations, newest first: the anchor and the red validation are read from them
     for run in runs:
         parsed = parse_title(run.get("display_title"))
         if not parsed or run.get("html_url") in stopped_urls:
             continue
-        records.append(validation_record(run))
         if parsed[1:] != (version, newest) or run.get("status") != "completed":
-            continue  # an earlier release's validation can anchor or supersede a red one, but ships nothing here
+            continue
         sha = parsed[0]
         if run.get("conclusion") == "success":
             # The newest green candidate of the next release ships: it was validated after the newest release.
@@ -982,13 +1091,22 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
                 )
                 return plan
         elif sha == head and head_failed is None and run.get("conclusion") in FAILED:
+            # A ceiling stop from an earlier UTC day was not checked above; check only this one head_failed run.
+            if (
+                run.get("conclusion") == "failure"
+                and parse_anchor(run.get("display_title")) is None
+                and run.get("html_url") not in ceiling_checked_urls
+            ):
+                ceiling_checked_urls.add(run.get("html_url"))
+                if gh.ceiling_stopped(run):
+                    stopped_urls.add(run.get("html_url"))
+                    continue
             head_failed = run
     if head_failed and not manual and not plan["red"]:
         plan["red"] = {"sha": head, "conclusion": head_failed.get("conclusion"), "url": head_failed.get("html_url")}
     if finished_red is not None and rerun_infrastructure:
         # A red that only its infrastructure failed (a Spot VM taken back, a registry that refused a pull, a runner
-        # lost) runs its failed jobs again, once: on its own finish, at attempt 1, whatever its diff selects. Waiting
-        # for a commit that selects the part a Spot VM took would wait for nothing that could fix it.
+        # lost) runs its failed jobs again, once: on its own finish, at attempt 1.
         if finished_red.get("run_attempt", 1) == 1:
             causes = gh.infrastructure_red(finished_red["id"])
             if causes:
@@ -1003,87 +1121,68 @@ def plan_step(gh, now, finished=None, manual=False, checkout=None, rerun_infrast
         # The ceiling holds full validations until 00:00 UTC; a real red above is still reported, a stop is only a hold.
         plan.update(action="wait", why=CEILING_HOLD)
         return plan
+    # 1. Busy: one validation at a time (manual runs included).
     busy = next((run for run in gh.recent_runs("ci.yml") if run.get("status") in UNFINISHED), None)
     if busy:
         plan.update(action="wait", why="waiting for %s" % busy.get("html_url"))
         return plan
-
-    def main_has(sha):
-        return gh.contains("main", sha)
-
-    def named(record):
-        return gh.failed_tokens(record["id"])
-
-    def complete(record):
-        return not gh.cut_short(record["id"])
-
-    anchor = increment.anchor_of(records, now, main_has, named, complete)
-    # The open reds: the anchor when it is red and no green validation since supersedes it, then the newest red since it.
-    reds = [anchor] if increment.anchor_open(records, anchor, main_has) else []
-    newer = increment.red_since(records, anchor, main_has)
-    if newer is not None:
-        reds.append({**newer, "failed": named(newer)})
-    # The anchor may validate an earlier release: its product part (the upgrade journey) then starts from its previous.
-    previous_changed = anchor is not None and anchor["previous"] != newest
+    window_start = current_cut_window(now)
     if not manual:
-        # Each open red runs again only once a commit since it selects one of its failures (or names none: any commit).
-        for red in reds:
-            since = checkout.tokens_since(red["sha"], head) if checkout is not None and red["sha"] != head else None
-            go, why = increment.red_rule(red, head, since)
-            if not go:
-                plan.update(action="wait", why=why)
-                return plan
-    # At most one full validation is dispatched automatically in 24 hours, whatever its outcome: a cancelled or
-    # unnamed-red one waits for a person (a manual run still dispatches). The chain of incrementals still runs a full
-    # validation once the newest full one is a day old.
-    full_recent = increment.full_within_day(records, now)
-    if anchor is None or (full_recent is None and not manual):
-        if full_recent is not None and not manual:
-            text = (
-                "a full validation already ran in the last 24h (%s, %s): a person runs Release train by hand to "
-                "validate again" % (full_recent["url"], full_recent["conclusion"])
-            )
-            plan.update(action="wait", held=text, why=text)
-            return plan
-        plan.update(
-            action="dispatch",
-            mode="full",
-            anchor=None,
-            carried=None,
-            why="validate %s as %s from %s: a full validation (no full validation in the last 24 hours ran the suite to "
-            "an answer, of any release)" % (head[:12], version, newest),
-        )
-        return plan
-    carried = sorted(set().union(*(red["failed"] or set() for red in reds)))
-    if checkout is not None:
-        # The plan is made in Release validation from its own checkout; here it is only checked to be makeable.
-        try:
-            checkout.plan(anchor["sha"], head, set(carried), previous_changed=previous_changed)
-        except Exception as exc:  # noqa: BLE001 - a plan that cannot be made waits: a second full validation is not an option
-            note("Incremental plan failed: %s: %s" % (type(exc).__name__, exc))
+        # 2. Window already cut: any non-ceiling validation run created in the active PT cut window.
+        window_run = None
+        for run in runs:
+            if not parse_title(run.get("display_title")) or run.get("html_url") in stopped_urls:
+                continue
+            created = parse_time(run.get("created_at"))
+            if created is None or created < window_start:
+                continue
+            if (
+                run.get("conclusion") == "failure"
+                and parse_anchor(run.get("display_title")) is None
+                and run.get("html_url") not in ceiling_checked_urls
+            ):
+                ceiling_checked_urls.add(run.get("html_url"))
+                if gh.ceiling_stopped(run):
+                    stopped_urls.add(run.get("html_url"))
+                    continue
+            window_run = run
+            break
+        if window_run is not None:
             plan.update(
                 action="wait",
-                why="the incremental plan on %s cannot be made (%s: %s)"
-                % (anchor["sha"][:12], type(exc).__name__, exc),
+                why="cut window %s already ran (%s); waiting for the next window"
+                % (hhmm(window_start), window_run.get("html_url")),
             )
             return plan
+        # 3. Head failed: wait for a new commit or a manual run.
+        if head_failed is not None:
+            plan.update(
+                action="wait",
+                why="main's head %s ended %s (%s): the next push to main validates it again"
+                % (head[:12], head_failed.get("conclusion"), head_failed.get("html_url")),
+            )
+            return plan
+        # 4. Ceiling pre-check: stay below ci.yml's 10/day UTC cap so manual/hotfix runs keep headroom.
+        full_today = sum(
+            1
+            for run in runs
+            if (run.get("created_at") or "").startswith(day) and parse_anchor(run.get("display_title")) is None
+        )
+        if full_today >= DAILY_FULL_PRECHECK:
+            plan.update(
+                action="wait",
+                why="Full runs: %d already started today UTC (pre-check limit %d/10); waiting for 00:00 UTC"
+                % (full_today, DAILY_FULL_PRECHECK),
+            )
+            return plan
+    # 5. Full validation (both automatic window cuts and manual runs).
     plan.update(
         action="dispatch",
-        mode="incremental",
-        anchor=anchor["sha"],
-        anchor_previous=anchor["previous"],
-        carried=carried,
-        why="validate %s as %s from %s incrementally on %s%s%s"
-        % (
-            head[:12],
-            version,
-            newest,
-            anchor["sha"][:12],
-            "; carries %s" % increment.names(carried) if carried else "",
-            ("; the product part runs: the previous release is %s, the anchor's was %s" % (newest, anchor["previous"]))
-            if previous_changed
-            else "",
-        ),
+        mode="full",
+        anchor=None,
+        carried=None,
+        why="validate %s as %s from %s: full validation (%s)"
+        % (head[:12], version, newest, "manual run" if manual else "cut window %s" % hhmm(window_start)),
     )
     return plan
 
@@ -1137,23 +1236,29 @@ def cmd_guard(gh, env, now):
             lines = problems(plan)
             go = plan["action"] in ("ship", "dispatch") or bool(lines and not reported(gh, lines))
             note("Train step: %s" % plan["why"])
-            # The guard cannot read the canary (no environment), so only the backstop checks a lagging latest and an
-            # approved release waiting for stable: at most every 20 minutes. The train job decides on the canary. While
-            # RELEASE_HOLD or a release-blocker holds stable, an approved release does not run the job.
-            if not go and is_backstop(env):
-                lagging = lagging_latest(gh)
-                held = lagging or holds(env.get("RELEASE_HOLD", ""), gh.issues(BLOCKER_LABEL))
-                pending = None if held else pending_approval(gh, env)
-                if lagging or pending:
-                    go = True
-                    note(
-                        "Train step: %s"
-                        % (
-                            "%s is published but not latest" % lagging
-                            if lagging
-                            else "%s is approved for stable" % pending
+            # The guard cannot read the installs (no environment), so on every event where go is false it checks a
+            # lagging latest and an approved release waiting for stable: pushes, handovers and backstop ticks alike
+            # wake the train job so risky dwell, approvals and latest catch-up never stall behind dropped cron ticks.
+            # While RELEASE_HOLD or a release-blocker holds stable, an approved release does not run the job.
+            if not go:
+                held = bool(holds(env.get("RELEASE_HOLD", ""), gh.issues(BLOCKER_LABEL)))
+                if not held:
+                    lagging = lagging_latest(gh)
+                    # Between canary ship and stable promotion an open approval record is normal, so only wake on
+                    # lagging_latest once that record is retired (already promoted, mark_latest still needs catch-up).
+                    if lagging and find_approval(gh, lagging) is not None:
+                        lagging = None
+                    pending = None if lagging else pending_approval(gh, env)
+                    if lagging or pending:
+                        go = True
+                        note(
+                            "Train step: %s"
+                            % (
+                                "%s is published but not latest" % lagging
+                                if lagging
+                                else "%s is approved for stable" % pending
+                            )
                         )
-                    )
     output(go=str(go).lower())
     return 0
 
@@ -1163,7 +1268,7 @@ def cmd_guard(gh, env, now):
 
 def publish(gh, sha, version):
     """Tag the validated commit, start release.yml on the tag and wait for the GitHub release (not marked latest: that
-    waits for the canary, mark_latest)."""
+    waits for stable, mark_latest)."""
     since = datetime.now(timezone.utc)
     created = gh.create_tag(version, sha)
     note("Tagged %s at %s" % (version, sha[:12]) if created else "%s was already tagged at %s" % (version, sha[:12]))
@@ -1171,7 +1276,7 @@ def publish(gh, sha, version):
     if gh.release(version) is None and not running:
         # A tag made with the Actions token starts no workflow, so release.yml runs from the tag by dispatch: the same
         # ref, commit and validation lookup as a tag push. desktop=false keeps its build-only-if-changed rule, and
-        # latest=false leaves the latest release and image tags where they are until the canary is healthy.
+        # latest=false leaves the latest release and image tags where they are until stable is healthy.
         gh.dispatch("release.yml", version, {"desktop": "false", "latest": "false"})
         note("Started the Release workflow on %s" % version)
     return wait_release(gh, version, since - SKEW)
@@ -1388,8 +1493,7 @@ def ship_canary(gh, env, canary, version, sha, notes, validated):
 
 def release_base(env, previous):
     """What a candidate is compared with: the release stable (TIDY) runs now, which is what its approver reads the changes
-    since and what its release shots compare. The previous tag when stable's release cannot be read or stable is not
-    configured."""
+    since. The previous tag when stable's release cannot be read or stable is not configured."""
     stable = install("STABLE", env)
     if not stable:
         return previous
@@ -1404,16 +1508,6 @@ def release_base(env, previous):
 def release_notes_for(gh, env, head, previous):
     """The notes for head since release_base, so an approver sees everything stable would take."""
     return release_notes.build(gh, release_base(env, previous), head)
-
-
-# ---- the release shots: retired ----
-
-
-def cmd_shots_into_approval(gh, version, path):
-    """Nothing: releases have no before and after pictures. train.yml's approval-shots job still calls this (with
-    release-shots.yml, which runs scripts/release_shots.py); this command goes when those jobs do."""
-    note("Release %s has no pictures to put on its approval issue" % version)
-    return 0
 
 
 def approval_waits(issue, approval, held, why=""):
@@ -1537,15 +1631,35 @@ def holds(hold, blockers):
     return found + ["release-blocker #%s is open: %s" % (issue.get("number"), issue.get("title")) for issue in blockers]
 
 
-def promote(gh, env):
+def _speed_dwell(target, version, base):
+    """Elapsed seconds `target` has run `version`, from /api/v2/system/update/speed as a fallback when `history.since`
+    is absent, or None when unreadable."""
+    want, base_plain = rollout.plain(version), rollout.plain(base)
+    path = SPEED_PATH + "?" + urllib.parse.urlencode({"base": base_plain})
+    try:
+        code, data = rollout.call(target, "GET", path)
+    except Exception:  # noqa: BLE001 - unreadable speed fallback fails closed as a wait for risky releases
+        return None
+    if code != 200 or not isinstance(data, dict):
+        return None
+    if rollout.plain(data.get("release")) != want:
+        return None
+    if not all(isinstance(data.get(k), int) for k in ("since", "now")) or data["now"] < data["since"]:
+        return None
+    return data["now"] - data["since"]
+
+
+def promote(gh, env, now=None):
     """Canary -> stable, when the canary runs a stable release ahead of stable's, that release is approved (by a person,
-    or automatically: approval_state) and not held, the canary runs it healthy and no route answers twice as slowly on
-    the canary (speed_check). Stable's update closes the release's approval record, and older ones, saying how it was
-    approved. Returns (the release stable took, the one it ran before), else None."""
+    or automatically: approval_state) and not held, past RISKY_DWELL when risky (migrations, runner wire changes or High
+    risk notes), healthy and no route answers twice as slowly on the canary (speed_check). Stable's update closes the
+    release's approval record, and older ones, saying how it was approved, then marks the release latest. Returns
+    (the release stable took, the one it ran before), ("wait", "risky-dwell") when waiting on risky dwell, else None."""
+    now = now or datetime.now(timezone.utc)
     canary, stable = install("CANARY", env), install("STABLE", env)
     if not canary or not stable:
         note("Promote: skipped, " + missing("CANARY" if not canary else "STABLE"))
-        return
+        return None
     try:
         status = read_status(canary)
         stable_release = running(stable)
@@ -1556,10 +1670,10 @@ def promote(gh, env):
     if want == have:
         note("Promote: stable already runs %s" % want)
         retire_approvals(gh, want, "Stable (TIDY) already runs %s." % want, inclusive=True)
-        return
+        return None
     if not parse_version(want) or not parse_version(have) or parse_version(want) <= parse_version(have):
         note("Promote: skipped, the canary's %s is not a stable release ahead of stable's %s" % (want, have))
-        return
+        return None
     issue = find_approval(gh, want)
     approval, held, why = approval_state(gh, issue, env) if issue else ("", False, "")
     waits, faults = promotion_gate(
@@ -1573,7 +1687,24 @@ def promote(gh, env):
         raise Fail("promote %s: holding, %s" % (want, "; ".join(faults)))
     if waits:
         note("Promote: holding %s on the canary, %s" % (want, "; ".join(waits)))
-        return
+        return None
+    changed = changed_between(have, want, gh=gh)
+    risky = (changed is None or increment.risky_diff(changed)) or (
+        release_notes.HIGH_RISK_HEADING in (issue.get("body") or "")
+    )
+    if risky:
+        since = canary_since(status, want)
+        elapsed = (now - since).total_seconds() if since is not None else _speed_dwell(canary, want, have)
+        if elapsed is None:
+            note("Promote: holding %s on the canary, risky release dwell cannot be read" % want)
+            return ("wait", "risky-dwell")
+        if elapsed < RISKY_DWELL:
+            left = int(RISKY_DWELL - elapsed)
+            note(
+                "Promote: holding %s on the canary, risky release needs %d s more dwell (%d/%d min)"
+                % (want, left, int(max(elapsed, 0)) // 60, RISKY_DWELL // 60)
+            )
+            return ("wait", "risky-dwell")
     # Against the release stable runs, so a slower release held here is never the baseline of the next one.
     lines, slower = speed_check(canary, want, have)
     for line in lines:
@@ -1605,6 +1736,7 @@ def promote(gh, env):
     note("Promote: stable %s -> %s (%s)" % (have, want, approval))
     update_install(stable, want)
     retire_approvals(gh, want, "Promoted to stable (TIDY), %s." % approval, inclusive=True)
+    mark_latest(gh, want)
     return want, have
 
 
@@ -1670,7 +1802,8 @@ def cmd_step(gh, env, now=None):
     promoted = []
     step("latest", lambda: catch_up_latest(gh, env))
     # Stable takes the canary's approved release before the canary moves on.
-    step("promote", lambda: promoted.append(promote(gh, env)))
+    step("promote", lambda: promoted.append(promote(gh, env, now=now)))
+    waiting_risky_dwell = any(v == ("wait", "risky-dwell") for v in promoted)
     plan = {}
     manual = manual_run(env)
 
@@ -1704,59 +1837,67 @@ def cmd_step(gh, env, now=None):
             failures.append(line)
             note("REPORTED " + line)
         if plan["action"] == "ship":
-            published = {}
+            if waiting_risky_dwell:
+                # Anti-starvation: do not overwrite a risky canary release while it is still completing its dwell.
+                note("Train: deferring ship of %s while the canary completes its risky dwell" % plan["version"])
+            else:
+                published = {}
 
-            def tag():
-                canary = install("CANARY", env)
-                if not canary:
-                    raise Fail("ship: %s; nothing tagged" % missing("CANARY"))
-                base = release_base(env, plan["previous"])
-                notes = release_notes.build(gh, base, plan["sha"])
-                publish(gh, plan["sha"], plan["version"])
-                published.update(canary=canary, base=base, notes=notes)
+                def tag():
+                    canary = install("CANARY", env)
+                    if not canary:
+                        raise Fail("ship: %s; nothing tagged" % missing("CANARY"))
+                    base = release_base(env, plan["previous"])
+                    notes = release_notes.build(gh, base, plan["sha"])
+                    publish(gh, plan["sha"], plan["version"])
+                    published.update(canary=canary, base=base, notes=notes)
 
-            def ship():
-                nonlocal shipment, record
-                canary, base, notes = published["canary"], published["base"], published["notes"]
-                approval = ship_canary(
-                    gh, env, canary, plan["version"], plan["sha"], notes, plan.get("run", {}).get("html_url", "")
-                )
-                # The canary runs it and its approval record is open: its release shots may run (train.yml). Written now,
-                # not at the end of the step, so a crash after this point still leaves the shots their candidate.
-                shipment = {"version": plan["version"], "sha": plan["sha"], "base": base}
-                output(shipped="true", **shipment)
-                retire_approvals(
-                    gh,
-                    plan["version"],
-                    "Superseded by %s, which is on the canary: %s" % (plan["version"], approval.get("html_url")),
-                    inclusive=False,
-                )
-                if not mark_latest(gh, plan["version"]):
-                    record = "Release %s shipped, not marked latest (a newer release is)" % plan["version"]
+                def ship():
+                    nonlocal shipment, record
+                    canary, base, notes = published["canary"], published["base"], published["notes"]
+                    approval = ship_canary(
+                        gh, env, canary, plan["version"], plan["sha"], notes, plan.get("run", {}).get("html_url", "")
+                    )
+                    shipment = {"version": plan["version"], "sha": plan["sha"], "base": base}
+                    retire_approvals(
+                        gh,
+                        plan["version"],
+                        "Superseded by %s, which is on the canary: %s" % (plan["version"], approval.get("html_url")),
+                        inclusive=False,
+                    )
+                    # With STABLE configured, mark_latest runs after promote() confirms stable healthy.
+                    if not install("STABLE", env):
+                        if not mark_latest(gh, plan["version"]):
+                            record = "Release %s shipped, not marked latest (a newer release is)" % plan["version"]
 
-            step("ship", tag)
-            if published:
-                # Main moved on while the candidate was validated: validate its head now, as soon as the release is
-                # published (the next validation compares with it), while the canary updates. Waiting for the next event
-                # could take a while: a quiet main has no pushes, and GitHub drops most backstop schedules.
-                after = {}
-                step(
-                    "plan the next candidate",
-                    lambda: after.update(plan_step(gh, now, checkout=increment.Checkout(ROOT))),
-                )
-                if after.get("action") == "dispatch":
-                    note("Train: " + after["why"])
-                    step("validate", lambda: validate(after))
-                step("ship", ship)
-            if shipment:
-                # Continuous: stable takes the release as soon as the canary runs it healthy and it is approved (by a
-                # person, or automatically: approval_state), in this same step, not at the next event.
-                step("promote", lambda: promoted.append(promote(gh, env)))
+                step("ship", tag)
+                if published:
+                    # If the active PT cut window has not run yet and main moved past the candidate, start full
+                    # validation as soon as the release is published while the canary updates.
+                    after = {}
+                    step(
+                        "plan the next candidate",
+                        lambda: after.update(plan_step(gh, now, checkout=increment.Checkout(ROOT))),
+                    )
+                    if after.get("action") == "dispatch":
+                        note("Train: " + after["why"])
+                        step("validate", lambda: validate(after))
+                    step("ship", ship)
+                if shipment:
+                    # Promote the candidate to stable in the same step when approved and not waiting on risky dwell;
+                    # promote() marks latest once stable confirms healthy.
+                    step("promote", lambda: promoted.append(promote(gh, env, now=now)))
+                    if (
+                        any(v and v[0] == plan["version"] for v in promoted)
+                        and parse_version(gh.latest_tag())
+                        and parse_version(gh.latest_tag()) > parse_version(plan["version"])
+                    ):
+                        record = "Release %s shipped, not marked latest (a newer release is)" % plan["version"]
         elif plan["action"] == "dispatch":
             step("validate", lambda: validate(plan))
         elif plan["action"] == "rerun":
             step("rerun", lambda: gh.rerun_failed(plan["rerun"]["id"]))
-    shipped_to_stable = [v for v in promoted if v]
+    shipped_to_stable = [v for v in promoted if v and v[0] != "wait"]
     if shipped_to_stable:
         # Last, so its wait holds up nothing else: stable's speed on the release it just took against the one before,
         # listed and never held.
@@ -1775,13 +1916,7 @@ def cmd_step(gh, env, now=None):
             list(LOG),
             close_title=record or ("Release %s republished" % plan["version"] if plan.get("republish") else None),
         )
-    # shipped, version, sha and base were written when the candidate shipped (train.yml's shots job reads them), so each
-    # key is written once: GitHub keeps the last value of a key. Only the completion and a step that shipped nothing
-    # are left to write here.
-    values = {"reported": "true"}
-    if shipment is None:
-        values["shipped"] = "false"
-    output(**values)
+    output(reported="true")
     return 1 if failures else 0
 
 
@@ -1863,13 +1998,13 @@ def hotfix(gh, env, sha, reason, promote_stable, override_hold=False, record=Non
         "Superseded by hotfix %s, which is on the canary: %s" % (version, approval.get("html_url")),
         inclusive=False,
     )
-    mark_latest(gh, version)
     if not promote_stable:
         note("Stable: not promoted (promote_stable is off); the approval for %s decides" % version)
         return version
     stable = install("STABLE", env)
     if not stable:
         note("Stable: skipped, " + missing("STABLE"))
+        mark_latest(gh, version)
         return version
     held = holds(env.get("RELEASE_HOLD", ""), gh.issues(BLOCKER_LABEL))
     if held and not override_hold:
@@ -1885,6 +2020,7 @@ def hotfix(gh, env, sha, reason, promote_stable, override_hold=False, record=Non
         )
     update_install(stable, version)
     retire_approvals(gh, version, "Promoted to stable (TIDY) by hotfix %s." % version, inclusive=True)
+    mark_latest(gh, version)
     return version
 
 
@@ -1953,10 +2089,8 @@ def main(argv=None, env=None, now=None):
     env = dict(os.environ if env is None else env)
     now = now or datetime.now(timezone.utc)
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "command", choices=["guard", "step", "promote", "hotfix", "status", "notes", "shots-into-approval"]
-    )
-    parser.add_argument("refs", nargs="*", help="notes: BASE HEAD; shots-into-approval: VERSION FILE")
+    parser.add_argument("command", choices=["guard", "step", "promote", "hotfix", "status", "notes"])
+    parser.add_argument("refs", nargs="*", help="notes: BASE HEAD")
     parser.add_argument("--sha", default="")
     parser.add_argument("--reason", default="")
     parser.add_argument("--promote-stable", default="true")
@@ -1984,11 +2118,6 @@ def main(argv=None, env=None, now=None):
                 print("usage: release_train.py notes BASE HEAD", file=sys.stderr)
                 return 2
             return cmd_notes(gh, args.refs[0], args.refs[1])
-        if args.command == "shots-into-approval":
-            if len(args.refs) != 2:
-                print("usage: release_train.py shots-into-approval VERSION FILE", file=sys.stderr)
-                return 2
-            return cmd_shots_into_approval(gh, args.refs[0], args.refs[1])
         promote(gh, env)
         return 0
     except Fail as exc:

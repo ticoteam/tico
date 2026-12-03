@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
@@ -71,6 +71,8 @@ function show(node: ReactNode, at: string) {
 }
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+/** A text's received_at as the server sends it: epoch seconds (backend/inbound.py). */
+const secondsAgo = (min: number) => Math.floor((Date.now() - min * 60_000) / 1000);
 const thread = (extra: Partial<Thread> = {}): Thread => ({
   id: 't1',
   title: 'Launch plan',
@@ -303,8 +305,17 @@ describe('The second chat @s225 @s226', () => {
     expect(await screen.findByText('Ask me about the tests.')).toBeTruthy();
     expect(calls.some((c) => c.url.includes('/api/v2/threads/dm?with=bot%3Aqa'))).toBe(true);
     expect(screen.getByRole('textbox', { name: 'Message QA' })).toBeTruthy();
-    // The head says this is the agent's main chat, not a task's.
-    expect(screen.getByText('Main chat')).toBeTruthy();
+    // The agent's main chat has no line under the name: there is nothing to switch to.
+    expect(screen.queryByText('Main chat')).toBeNull();
+  });
+
+  it("keeps a task's chat its line under the name, which goes to the task", async () => {
+    const t = thread({ id: 'k5', title: 'Fix the build', audience: 'task', root_id: 'k5', task_id: 'k5', members: { members: [{ actor: 'human:me' }, { actor: 'bot:qa' }] } });
+    serve((url) => (url.includes('/threads/dm?') ? ok(t) : undefined));
+    queryClient.setQueryData(timelineQuery('k5').queryKey, { pages: [{ messages: [msg('m1', 'bot:qa', 'On it.', 'k5')], next_cursor: null, read_marks: {} }], pageParams: [null] } as never);
+    show(<ChatSheet chat="agent:qa" />, '/tasks?chat=agent%3Aqa');
+    expect(await screen.findByText('On it.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Fix the build' }).getAttribute('href')).toBe('/task/k5');
   });
 });
 
@@ -433,7 +444,7 @@ describe('The menu\'s Threads list @s156', () => {
         return ok({ mailboxes: [{ address: 'orders@fernhill.example', connection: 'workspace', may: { organize: true } }, { address: 'off@x', connection: 'none' }] });
       if (url.includes('/mail/messages'))
         return ok({ messages: [{ msg_id: 'l1', thread_id: 'mt1', mailbox: 'orders@fernhill.example', epoch: Math.floor(Date.now() / 1000) - 600, from_header: 'Ruth Ames <ruth@cedarmill.example>', subject: 'Cedar Mill: 2027 price terms', labels: ['UNREAD'] }] });
-      if (url.includes('/inbound/messages')) return ok({ messages: [{ message_id: 's1', received_at: ago(20), from: '+15035550142' }], next: null });
+      if (url.includes('/inbound/messages')) return ok({ messages: [{ message_id: 's1', received_at: secondsAgo(20), from: '+15035550142' }], next: null });
       return ok();
     });
     queryClient.setQueryData(threadKeys.list, seeded());
@@ -480,6 +491,21 @@ describe('The menu\'s Threads list @s156', () => {
     // archived threads fold at the foot
     fireEvent.click(await screen.findByRole('button', { name: /Archived/, expanded: false }));
     expect((await screen.findByTitle('Old launch')).getAttribute('href')).toBe('/threads/t9');
+  });
+
+  it('reads Archived only once it is pointed at or opened, and says when there are none', async () => {
+    serve((url) => (url.includes('/threads/archived') ? ok({ threads: [], next_cursor: null }) : ok()));
+    queryClient.setQueryData(threadKeys.list, seeded());
+    show(<MenuThreads asks={new Set()} />, '/threads');
+    await screen.findByTitle('Hiring');
+    const fold = screen.getByRole('button', { name: /Archived/, expanded: false });
+    const archivedReads = () => calls.filter((c) => c.url.includes('/threads/archived')).length;
+    expect(archivedReads()).toBe(0);
+    fireEvent.pointerEnter(fold);
+    await waitFor(() => expect(archivedReads()).toBe(1));
+    fireEvent.click(fold);
+    expect(await screen.findByText('No archived threads')).toBeTruthy();
+    expect(archivedReads()).toBe(1);
   });
 
   it('a swipe to the left on a touch screen shows Archive on a mail row; a tap puts the row back', async () => {
@@ -714,7 +740,7 @@ describe('People in a thread @s177', () => {
 });
 
 describe('Thread settings @s178', () => {
-  beforeEach(() => queryClient.setQueryData(groupsQuery.queryKey, [{ id: 'g1', name: 'Design', parent: '', lead: '', bots: [], people: [] }]));
+  beforeEach(() => queryClient.setQueryData(groupsQuery.queryKey, [{ id: 'g1', name: 'Design', parent: '', lead: '', bots: [], bot_slugs: [], people: [], order: 0 }]));
   const settings = async (t: Thread) => {
     serve();
     queryClient.setQueryData(threadKeys.view('t1'), t);
@@ -857,5 +883,30 @@ describe('Learned @s213', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'More' })[0]!);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Add an agent' }));
     expect(await screen.findByRole('dialog', { name: 'Add an agent' })).toBeTruthy();
+  });
+
+  it('resets ThreadHead local dialog/rename state when switching to another thread', async () => {
+    serve((url) => (url.includes('/members') ? ok({ members: [{ actor: 'human:me', role: 'owner' }], next_cursor: null }) : undefined));
+    const t1 = thread({ id: 't1', title: 'First thread' });
+    const t2 = thread({ id: 't2', title: 'Second thread' });
+    seedList([t1, t2]);
+    seedThread(t1, [msg('m1', 'bot:qa', 'Hello from t1', 't1')]);
+    seedThread(t2, [msg('m2', 'bot:qa', 'Hello from t2', 't2')]);
+
+    let setTid!: (id: string) => void;
+    function SwitchThread() {
+      const [tid, set] = useState('t1');
+      setTid = set;
+      return <ThreadsPage pane="thread" thread={tid} />;
+    }
+    show(<SwitchThread />, '/threads/t1');
+    expect(await screen.findByText('Hello from t1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }));
+    expect(await screen.findByRole('textbox', { name: 'Thread name' })).toBeTruthy();
+
+    act(() => setTid('t2'));
+    expect(await screen.findByText('Hello from t2')).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: 'Thread name' })).toBeNull();
   });
 });

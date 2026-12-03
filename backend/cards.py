@@ -35,11 +35,15 @@ and each card and page there is still read with their own rights.
 import json
 import re
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import bot_access as A
 from . import groups as G
 from . import models as M
@@ -47,6 +51,7 @@ from . import people as P
 from . import read_cache
 from .store import H, Problem, encode
 from .api_contract import api_v2
+from .deps import Injected, of as deps_of
 
 SIZES = ("small", "medium", "large")
 PLACE_MAX = 60  # pins at one place: a page of cards, not an archive
@@ -106,6 +111,67 @@ METRICS = {
 }
 GROWTH_GENERAL = ("kpi", "latest_pages")  # the general templates the Growth page's card form offers
 GROWTH_MONTHS = 12  # the months a growth card reads back from the month picked
+
+
+class GrowthReads:
+    """What the Growth page's cards read from Growth (backend/modules/growth/). Core imports no module under
+    backend/modules/ (scripts/landmines.py core-imports-module): Growth registers its own subclass with
+    register_growth (backend/modules/growth/registration.py). Until it does, each read is a stop, never an empty card."""
+
+    unknown = "unknown"  # the channel slug of customers with no channel
+
+    @staticmethod
+    def _missing():
+        return RuntimeError(
+            "Growth is not registered: backend/api_routing.register_modules fills the Growth cards' reads"
+        )
+
+    def sources(self, c) -> dict:
+        """Every Growth source by id, as its list row shows it: name, health, owner, retired."""
+        raise self._missing()
+
+    def months(self, c, count=None) -> list:
+        """The newest `count` months with cohort rows (the most the month picker offers, by default), oldest first."""
+        raise self._missing()
+
+    def numbers(self, c, auth, who, months, hidden, until) -> dict:
+        """The Growth page's numbers for the newest `months` months up to `until`."""
+        raise self._missing()
+
+    def channels(self, c, include_retired=False) -> list:
+        raise self._missing()
+
+    def has_facts(self, c) -> bool:
+        """Whether customer facts are loaded, so retention is computed from them."""
+        raise self._missing()
+
+    def computed(self, c, auth, who, month) -> dict:
+        raise self._missing()
+
+    def cohorts(self, c, month) -> list:
+        """The month's typed cohort rows, as many as Growth reads at once."""
+        raise self._missing()
+
+    def marketing_tasks(self, ctx) -> list:
+        """The open marketing tasks the reader may read (marketing_tasks below)."""
+        raise self._missing()
+
+    def first_open(self, store, auth, who, out) -> dict:
+        """The Growth page's answer with its setup: its first open, and its numbers seen once set up."""
+        raise self._missing()
+
+
+_growth = [GrowthReads()]
+
+
+def register_growth(reads):
+    _growth[:] = [reads]
+
+
+def growth_reads():
+    return _growth[0]
+
+
 MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
 DEFAULTS = {
     "dashboard": [
@@ -211,16 +277,7 @@ class Ctx:
     def growth_sources(self):
         """Every Growth source by id, as its list row shows it (backend/modules/growth/growth_sync.py view): name, health, owner."""
 
-        def make():
-            from .modules.growth import growth_sync as GS
-
-            rows = H._rows(self.c.execute(f"SELECT {GS.listed(self.c)} FROM gtm_sources"))  # never the stored files
-            return {
-                r["id"]: {**GS.view(r), "owner_ref": r.get("owner_ref"), "retired": bool(r.get("retired_at"))}
-                for r in rows
-            }
-
-        return self.memo("growth_sources", make)
+        return self.memo("growth_sources", lambda: growth_reads().sources(self.c))
 
     @property
     def roster(self):
@@ -291,9 +348,7 @@ class Ctx:
         def make():
             if self.asked_month:
                 return self.asked_month
-            from .modules.growth import growth_numbers as GN
-
-            newest = GN._window(self.c, 1)
+            newest = growth_reads().months(self.c, 1)
             return newest[0] if newest else datetime.now(timezone.utc).strftime("%Y-%m")
 
         return self.memo("month", make)
@@ -303,10 +358,9 @@ class Ctx:
 
         def make():
             from . import goal_routes
-            from .modules.growth import growth_numbers as GN
 
             hidden = goal_routes._hidden_owners(self.c, self.auth, self.who)
-            return GN.numbers(self.c, self.auth, self.who, months, hidden, until=self.month)
+            return growth_reads().numbers(self.c, self.auth, self.who, months, hidden, until=self.month)
 
         return self.memo(("growth", months), make)
 
@@ -366,10 +420,8 @@ def clean_settings(ctx, template, given, kept=frozenset()):
             if value not in METRICS:
                 raise bad("Pick a metric: " + ", ".join(METRICS))
         elif kind == "channel":
-            from .modules.growth import growth as G
-
             value = str(value or "").strip()
-            if value and value not in {ch["slug"] for ch in G.channels(ctx.c)}:
+            if value and value not in {ch["slug"] for ch in growth_reads().channels(ctx.c)}:
                 raise missing("channel", value)
         else:
             low, high, default = kind
@@ -1069,89 +1121,22 @@ def growth_funnel(ctx, s):
 
 
 def channel_names(ctx):
-    from .modules.growth import growth as G
-
-    return {ch["slug"]: ch["name"] for ch in G.channels(ctx.c, include_retired=True)}
+    return {ch["slug"]: ch["name"] for ch in growth_reads().channels(ctx.c, include_retired=True)}
 
 
 def marketing_tasks(ctx):
     """The open marketing tasks the reader may read, each with its stage (idea, building, testing, scaling, measuring
-    or paused), owner and channel slugs, most recently updated first. A task in a work stage of the Growth Experiments
-    or Growth Monitoring pipeline stands where that stage says; any other stands at the furthest of its idea labels
-    (backend/modules/growth/marketing_tasks.py). A task with both is listed once, at its pipeline stage."""
-    from .modules.growth import marketing_tasks as MT
-
-    def make():
-        order = [stage for stage, _labels in MT.STAGES]
-        marks = ",".join("?" * len(MT.LABELS))
-        presets = ",".join("?" * len(MT.PIPELINE_STAGES))
-        visible = ctx.visible()
-        found = {}
-
-        def task_of(r):
-            return found.setdefault(
-                r["id"],
-                {
-                    "id": r["id"],
-                    "title": r["title"] or "",
-                    "owner_id": r["owner_id"],
-                    "stage": None,
-                    "updated_at": r["updated_at"] or "",
-                    "channels": [],
-                },
-            )
-
-        piped = set()
-        for r in ctx.c.execute(
-            "SELECT t.id, t.title, t.owner_id, t.updated_at, t.stage_id, p.id AS pipeline_id, p.preset FROM tasks t "
-            "JOIN stages s ON s.id=t.stage_id JOIN pipelines p ON p.id=s.pipeline_id "
-            f"WHERE t.status='open' AND s.kind='work' AND p.preset IN ({presets}) "
-            f"AND t.id IN (SELECT id FROM tasks WHERE {visible})",
-            tuple(MT.PIPELINE_STAGES),
-        ):
-            task = task_of(r)
-            task["stage"] = MT.pipeline_stage(r["preset"], r["pipeline_id"], r["stage_id"])
-            if MT.stage_key(r["preset"], r["pipeline_id"], r["stage_id"]) == MT.SLIPPING:
-                task["slipping"] = True
-            piped.add(r["id"])
-        for r in ctx.c.execute(
-            "SELECT t.id, t.title, t.owner_id, t.updated_at, tg.key FROM tasks t "
-            "JOIN task_tags tt ON tt.task_id=t.id JOIN tags tg ON tg.id=tt.tag_id "
-            f"WHERE t.status='open' AND (tg.key IN ({marks}) OR tg.key LIKE 'channel:%') "
-            "AND t.id IN (SELECT x.task_id FROM task_tags x JOIN tags g ON g.id=x.tag_id "
-            f"WHERE g.key IN ({marks})) AND t.id IN (SELECT id FROM tasks WHERE {visible}) ORDER BY t.id, tg.key",
-            (*MT.LABELS, *MT.LABELS),
-        ):
-            task = task_of(r)
-            if r["key"] in MT.LABELS:
-                stage = MT.LABELS[r["key"]]
-                if r["id"] not in piped and (task["stage"] is None or order.index(stage) > order.index(task["stage"])):
-                    task["stage"] = stage
-            else:
-                task["channels"].append(r["key"][len("channel:") :])
-        # A pipeline task with no stage label: its channels, read on their own.
-        bare = [tid for tid in piped if not found[tid]["channels"]]
-        for i in range(0, len(bare), 500):
-            part = bare[i : i + 500]
-            for tid, key in ctx.c.execute(
-                "SELECT tt.task_id, tg.key FROM task_tags tt JOIN tags tg ON tg.id=tt.tag_id "
-                f"WHERE tt.task_id IN ({','.join('?' * len(part))}) AND tg.key LIKE 'channel:%' ORDER BY tg.key",
-                part,
-            ):
-                found[tid]["channels"].append(key[len("channel:") :])
-        return sorted(found.values(), key=lambda t: (t["updated_at"], t["id"]), reverse=True)
-
-    return ctx.memo("marketing", make)
+    or paused), owner and channel slugs, most recently updated first (backend/modules/growth/marketing_tasks.py)."""
+    return ctx.memo("marketing", lambda: growth_reads().marketing_tasks(ctx))
 
 
 def growth_channels(ctx, s):
     """Each live channel's new customers and CAC for the picked month, its LTV:CAC carried back, its last six months of
     new customers, and up to three of its open marketing tasks (Working, then Live, In development and On deck). Unknown
     comes last, when it has a row that month."""
-    from .modules.growth import growth as G
-
+    unknown_slug = growth_reads().unknown
     nums = ctx.growth(GROWTH_MONTHS)
-    live = [ch for ch in nums["channels"] if ch["slug"] != G.UNKNOWN]
+    live = [ch for ch in nums["channels"] if ch["slug"] != unknown_slug]
     if not live:
         return None
     month = ctx.month
@@ -1163,7 +1148,7 @@ def growth_channels(ctx, s):
         for slug in task["channels"]:
             tasks.setdefault(slug, []).append({"id": task["id"], "title": task["title"], "stage": task["stage"]})
     shown = live[: s["count"]]
-    unknown = next((ch for ch in nums["channels"] if ch["slug"] == G.UNKNOWN), None)
+    unknown = next((ch for ch in nums["channels"] if ch["slug"] == unknown_slug), None)
     if unknown and any(r["month"] == month for r in unknown["series"]):
         shown.append(unknown)
     rows = []
@@ -1199,14 +1184,13 @@ def growth_retention(ctx, s):
     """Each of the newest cohort months' share kept at 30, 90 and 180 days, the newest last. With customer facts, also
     `computed`: the picked month's cohorts by channel, monthly (growth_computed.computed, no keys), which the web's Cut
     by and Weekly / Monthly switches read again from GET /api/v2/growth/computed."""
-    from .modules.growth import growth_computed as GX
-
+    reads = growth_reads()
     nums = ctx.growth(s["months"])
     kept = ("kept_d30", "kept_d90", "kept_d180")
     rows = [
         {"month": r["month"], "new_customers": r["new_customers"], "kept": [r[k] for k in kept]} for r in nums["series"]
     ]
-    computed = GX.computed(ctx.c, ctx.auth, ctx.who, month=ctx.month) if GX.has_facts(ctx.c) else None
+    computed = reads.computed(ctx.c, ctx.auth, ctx.who, ctx.month) if reads.has_facts(ctx.c) else None
     if computed is not None and not computed["cohorts"]:
         computed = None  # a month with no customer facts reads its typed rows, as before facts were loaded
     if computed is None and not any(v is not None for row in rows for v in row["kept"]):
@@ -1221,15 +1205,14 @@ def growth_retention(ctx, s):
 def typed_retention(ctx, kept):
     """The picked month's channels with typed retention and no customer facts, which the web lists beside the computed
     cohorts, each marked typed."""
-    from .modules.growth import growth as G
-
+    reads = growth_reads()
     out = []
-    for r in G.cohorts(ctx.c, month=ctx.month, limit=G.COHORTS_MAX):
+    for r in reads.cohorts(ctx.c, ctx.month):
         if "computed_from" in r or all(r.get(k) is None for k in ("new_customers", *kept)):
             continue
         out.append(
             {
-                "value": r["channel"] or G.UNKNOWN,
+                "value": r["channel"] or reads.unknown,
                 "new_customers": r.get("new_customers"),
                 "kept": [r.get(k) for k in kept],
                 "origin": "typed",
@@ -1667,9 +1650,7 @@ def place_view(ctx, place, timings=None):
         out["can_link"] = may_link(ctx, kind, ident)
     if kind == "growth":
         # The month picker: the month the cards read, and the newest months with cohort rows, oldest first.
-        from .modules.growth import growth_numbers as GN
-
-        out.update(month=ctx.month, months=GN._window(ctx.c, GN.MONTHS_MAX))
+        out.update(month=ctx.month, months=growth_reads().months(ctx.c))
     if kind == "team":
         out.update(group=ident, name=ctx.groups[ident].get("name") or ident, audience=audience_of(ctx.c, place))
     return out
@@ -2093,7 +2074,6 @@ def widened(c, auth, who, fid, cache):
 def choices(ctx, team="", place=""):
     """What the card and pin forms offer the reader: templates for this place, teams, the KPIs and pages they may read,
     and the Growth page's metrics and live channels."""
-    from .modules.growth import growth as G
     from . import kpis as K  # noqa: F401
     from . import goal_routes, teammate_access
 
@@ -2120,7 +2100,7 @@ def choices(ctx, team="", place=""):
         "kpis": kpis,
         "pages": pages_for(ctx, team if team in ctx.groups else "", LIST_MAX),
         "metrics": [{"id": k, "label": v[0]} for k, v in METRICS.items()],
-        "channels": [{"slug": ch["slug"], "name": ch["name"]} for ch in G.channels(ctx.c)],
+        "channels": [{"slug": ch["slug"], "name": ch["name"]} for ch in growth_reads().channels(ctx.c)],
         # Tasks by stage: its pipelines, and the agents its reader may see.
         "pipelines": [
             {"id": r["id"], "name": r["name"]}
@@ -2136,196 +2116,239 @@ def choices(ctx, team="", place=""):
     }
 
 
-def install(app, store, auth, mutate, settings, task_view):
-    def context(c, request, month=None):
-        who = request.state.identity
-        auth.domain(who)
-        return Ctx(c, auth, who, settings, task_view, getattr(app.state, "pages", None), month)
+@dataclass(frozen=True)
+class Services:
+    task_view: Callable[..., Any]
 
-    @app.get(
-        "/api/v2/places/{place}",
-        **api_v2(
-            "Cards and pins",
-            "getPlace",
-            "A place's pins in order (dashboard, growth, team:<group>, bot:<id>, task:<id>, person:me for Company), each card with what it shows the caller; unreadable pages are left out. growth takes `month` (YYYY-MM) and answers `month` and `months`, the picker's choices",
-            "Place",
-        ),
-    )
-    def place_show(request: Request, place: str, month: str | None = None):
-        """A place's pins in order, each card with what it shows the caller; pages the caller may not read are left
-        out. A Dashboard, team page or Company page nobody saved shows its default cards, pins without ids (`saved`
-        false). The Growth page takes `month` (YYYY-MM): the month its cards read, and the months it may pick from."""
-        timings = {}
-        with store.read_transaction() as c:
-            out = place_view(context(c, request, month_of(month)), place, timings)
-        request.state.server_timing = place_timing(timings)
-        if place == "growth":  # opening the Growth page: its first open, and its numbers seen once set up
-            from .modules.growth.growth_setup import attach
 
-            return attach(store, auth, request.state.identity, out, seen=True)
+def wire(app: Any, task_view: Callable[..., Any]) -> None:
+    """Where the old install stood: the task reader a card's context reads, on `app.state.cards_services`."""
+    app.state.cards_services = Services(task_view=task_view)
+
+
+def _services(request: Request) -> Services:
+    return request.app.state.cards_services
+
+
+router = api_routing.router()
+
+
+def _context(c, request, month=None):
+    services = deps_of(request)
+    auth, settings = services.auth, services.settings
+    task_view = _services(request).task_view
+    app = request.app
+    who = request.state.identity
+    auth.domain(who)
+    return Ctx(c, auth, who, settings, task_view, getattr(app.state, "pages", None), month)
+
+
+@router.get(
+    "/api/v2/places/{place}",
+    **api_v2(
+        "Cards and pins",
+        "getPlace",
+        "A place's pins in order (dashboard, growth, team:<group>, bot:<id>, task:<id>, person:me for Company), each card with what it shows the caller; unreadable pages are left out. growth takes `month` (YYYY-MM) and answers `month` and `months`, the picker's choices",
+        "Place",
+    ),
+)
+def place_show(request: Request, deps: Injected, place: str, month: str | None = None):
+    """A place's pins in order, each card with what it shows the caller; pages the caller may not read are left
+    out. A Dashboard, team page or Company page nobody saved shows its default cards, pins without ids (`saved`
+    false). The Growth page takes `month` (YYYY-MM): the month its cards read, and the months it may pick from."""
+    store = deps.store
+    auth = deps.auth
+    timings = {}
+    with store.read_transaction() as c:
+        out = place_view(_context(c, request, month_of(month)), place, timings)
+    request.state.server_timing = place_timing(timings)
+    if place == "growth":  # opening the Growth page: its first open, and its numbers seen once set up
+        return growth_reads().first_open(store, auth, request.state.identity, out)
+    return out
+
+
+@router.put(
+    "/api/v2/places/{place}",
+    **api_v2(
+        "Cards and pins",
+        "savePlace",
+        "Save a Dashboard, team page or Company page (its default cards become pins); a team page's audience sets its group's Read",
+        "Place",
+    ),
+)
+def place_save(request: Request, deps: Injected, place: str, body: PlaceSave):
+    """Save a Dashboard, team page or Company page (its default cards become real pins) and, for a team page, who
+    sees it."""
+    mutate = deps.mutate
+
+    def work(c):
+        ctx = _context(c, request)
+        return place_view(ctx, save_place(ctx, place, body.audience))
+
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/places/{place}/order",
+    **api_v2("Cards and pins", "orderPlace", "Put every pin at a place in this order", "Place"),
+)
+def place_order(request: Request, deps: Injected, place: str, body: PlaceOrder):
+    """Put every pin at the place in this order."""
+    mutate = deps.mutate
+
+    def work(c):
+        ctx = _context(c, request)
+        kind, ident = require_manage(ctx, place)
+        ensure(ctx, kind, ident)
+        reorder(ctx, place, body.ids)
+        return place_view(ctx, place)
+
+    return mutate(request, body, work)
+
+
+@router.post(
+    "/api/v2/pins",
+    **api_v2(
+        "Cards and pins",
+        "addPin",
+        "Pin page:<file id> or card:<id> at a place: a bot its own, to its sidebar or task; any person who may read a task there, without widening page access; a person who arranges the Dashboard or a team page there",
+        "Place",
+    ),
+)
+def pin_add(request: Request, deps: Injected, body: PinAdd):
+    """Pin a page or a card at a place (the pinning rule: module docstring)."""
+    mutate = deps.mutate
+
+    def work(c):
+        ctx = _context(c, request)
+        pid = add_pin(ctx, body.place, body.item, body.size, body.position)
+        return {"id": pid, **place_view(ctx, body.place)}
+
+    return mutate(request, body, work)
+
+
+@router.patch("/api/v2/pins/{pid}", **api_v2("Cards and pins", "updatePin", "Resize or move a pin", "Place"))
+def pin_edit(request: Request, deps: Injected, pid: str, body: PinEdit):
+    mutate = deps.mutate
+
+    def work(c):
+        ctx = _context(c, request)
+        edit_pin(ctx, pid, body.size, body.position)
+        return place_view(ctx, c.execute("SELECT place FROM pins WHERE id=?", (pid,)).fetchone()[0])
+
+    return mutate(request, body, work)
+
+
+@router.delete(
+    "/api/v2/pins/{pid}",
+    **api_v2(
+        "Cards and pins",
+        "removePin",
+        "Unpin; on a task, whoever pinned it, its owner or requester, or the org owner; a card pinned nowhere else goes with it",
+    ),
+)
+def pin_remove(request: Request, deps: Injected, pid: str):
+    """Unpin. A card pinned nowhere else goes with its pin."""
+    mutate = deps.mutate
+
+    def work(c):
+        return remove_pin(_context(c, request), pid)
+
+    return mutate(request, M.Empty(), work)
+
+
+@router.get(
+    "/api/v2/cards",
+    **api_v2(
+        "Cards and pins",
+        "listCards",
+        "Cards the caller made or sees pinned, with their data; `ids` reads up to 50",
+        "CardList",
+    ),
+)
+def cards_list(request: Request, deps: Injected, ids: str = "", limit: int = 50, cursor: str = ""):
+    """Cards the caller made or sees pinned, newest first, each with what it shows them. `ids` reads up to 50."""
+    store = deps.store
+    with store.read_transaction() as c:
+        ctx = _context(c, request)
+        if ids:
+            wanted = [i for i in dict.fromkeys(ids.split(",")) if i][:IDS_MAX]
+            rows = [r for r in (card_row(c, i) for i in wanted) if r and card_readable(ctx, r)]
+            return {"cards": [card_view(ctx, r) for r in rows], "next": None}
+        limit = max(1, min(limit, LIST_MAX))
+        out, last = [], None
+        sql, args = "SELECT * FROM cards", []
+        if cursor:
+            sql += " WHERE (created_at<? OR created_at=? AND id<?)"
+            at, _, cid = cursor.partition("|")
+            args += [at, at, cid]
+        for row in c.execute(sql + " ORDER BY created_at DESC, id DESC", args):
+            row = dict(row)
+            if card_readable(ctx, row):
+                if len(out) == limit:
+                    return {"cards": out, "next": f"{last['created_at']}|{last['id']}"}
+                out.append(card_view(ctx, row))
+                last = row
+        return {"cards": out, "next": None}
+
+
+@router.get(
+    "/api/v2/cards/choices",
+    **api_v2(
+        "Cards and pins",
+        "getCardChoices",
+        "Card templates and their settings, the teams, the KPIs and pages the caller may pick, the Growth page's metrics and channels; `place=growth` adds its templates",
+    ),
+)
+def cards_choices(request: Request, deps: Injected, team: str = "", place: str = ""):
+    """The card templates and their settings, the teams, and the KPIs and pages the caller may pick. `place`
+    (growth, or person:me) adds that place's own templates."""
+    store = deps.store
+    with store.read_transaction() as c:
+        return choices(_context(c, request), team, place)
+
+
+@router.post(
+    "/api/v2/cards", **api_v2("Cards and pins", "addCard", "A built-in card, pinned at `place` in the same write")
+)
+def card_add(request: Request, deps: Injected, body: CardAdd):
+    """A new card; with `place` it is pinned there in the same write (who may arrange the place)."""
+    mutate = deps.mutate
+
+    def work(c):
+        ctx = _context(c, request)
+        if body.place:
+            kind, ident = require_manage(ctx, body.place)
+            homed_elsewhere(body.template, kind)
+            ensure(ctx, kind, ident)
+        elif not ctx.person and ctx.who.role != "bot":
+            raise Problem("forbidden", "A person or a bot makes cards", 403)
+        private = bool(body.place) and parse(ctx, body.place)[0] == "person"
+        cid = make_card(ctx, body.template, body.title, body.settings, private)
+        out = {"card": card_view(ctx, card_row(c, cid))}
+        if body.place:
+            out["pin"] = add_pin(ctx, body.place, "card:" + cid, body.size, body.position)
         return out
 
-    @app.put(
-        "/api/v2/places/{place}",
-        **api_v2(
-            "Cards and pins",
-            "savePlace",
-            "Save a Dashboard, team page or Company page (its default cards become pins); a team page's audience sets its group's Read",
-            "Place",
-        ),
-    )
-    def place_save(request: Request, place: str, body: PlaceSave):
-        """Save a Dashboard, team page or Company page (its default cards become real pins) and, for a team page, who
-        sees it."""
+    return mutate(request, body, work)
 
-        def work(c):
-            ctx = context(c, request)
-            return place_view(ctx, save_place(ctx, place, body.audience))
 
-        return mutate(request, body, work)
+@router.patch("/api/v2/cards/{cid}", **api_v2("Cards and pins", "updateCard", "Change a card's heading or settings"))
+def card_edit(request: Request, deps: Injected, cid: str, body: CardEdit):
+    mutate = deps.mutate
 
-    @app.post(
-        "/api/v2/places/{place}/order",
-        **api_v2("Cards and pins", "orderPlace", "Put every pin at a place in this order", "Place"),
-    )
-    def place_order(request: Request, place: str, body: PlaceOrder):
-        """Put every pin at the place in this order."""
+    def work(c):
+        return {"card": edit_card(_context(c, request), cid, body.title, body.settings)}
 
-        def work(c):
-            ctx = context(c, request)
-            kind, ident = require_manage(ctx, place)
-            ensure(ctx, kind, ident)
-            reorder(ctx, place, body.ids)
-            return place_view(ctx, place)
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.post(
-        "/api/v2/pins",
-        **api_v2(
-            "Cards and pins",
-            "addPin",
-            "Pin page:<file id> or card:<id> at a place: a bot its own, to its sidebar or task; any person who may read a task there, without widening page access; a person who arranges the Dashboard or a team page there",
-            "Place",
-        ),
-    )
-    def pin_add(request: Request, body: PinAdd):
-        """Pin a page or a card at a place (the pinning rule: module docstring)."""
+@router.delete("/api/v2/cards/{cid}", **api_v2("Cards and pins", "removeCard", "Remove a card and every pin of it"))
+def card_remove(request: Request, deps: Injected, cid: str):
+    """Remove a card and every pin of it."""
+    mutate = deps.mutate
 
-        def work(c):
-            ctx = context(c, request)
-            pid = add_pin(ctx, body.place, body.item, body.size, body.position)
-            return {"id": pid, **place_view(ctx, body.place)}
+    def work(c):
+        return remove_card(_context(c, request), cid)
 
-        return mutate(request, body, work)
-
-    @app.patch("/api/v2/pins/{pid}", **api_v2("Cards and pins", "updatePin", "Resize or move a pin", "Place"))
-    def pin_edit(request: Request, pid: str, body: PinEdit):
-        def work(c):
-            ctx = context(c, request)
-            edit_pin(ctx, pid, body.size, body.position)
-            return place_view(ctx, c.execute("SELECT place FROM pins WHERE id=?", (pid,)).fetchone()[0])
-
-        return mutate(request, body, work)
-
-    @app.delete(
-        "/api/v2/pins/{pid}",
-        **api_v2(
-            "Cards and pins",
-            "removePin",
-            "Unpin; on a task, whoever pinned it, its owner or requester, or the org owner; a card pinned nowhere else goes with it",
-        ),
-    )
-    def pin_remove(request: Request, pid: str):
-        """Unpin. A card pinned nowhere else goes with its pin."""
-
-        def work(c):
-            return remove_pin(context(c, request), pid)
-
-        return mutate(request, M.Empty(), work)
-
-    @app.get(
-        "/api/v2/cards",
-        **api_v2(
-            "Cards and pins",
-            "listCards",
-            "Cards the caller made or sees pinned, with their data; `ids` reads up to 50",
-            "CardList",
-        ),
-    )
-    def cards_list(request: Request, ids: str = "", limit: int = 50, cursor: str = ""):
-        """Cards the caller made or sees pinned, newest first, each with what it shows them. `ids` reads up to 50."""
-        with store.read_transaction() as c:
-            ctx = context(c, request)
-            if ids:
-                wanted = [i for i in dict.fromkeys(ids.split(",")) if i][:IDS_MAX]
-                rows = [r for r in (card_row(c, i) for i in wanted) if r and card_readable(ctx, r)]
-                return {"cards": [card_view(ctx, r) for r in rows], "next": None}
-            limit = max(1, min(limit, LIST_MAX))
-            out, last = [], None
-            sql, args = "SELECT * FROM cards", []
-            if cursor:
-                sql += " WHERE (created_at<? OR created_at=? AND id<?)"
-                at, _, cid = cursor.partition("|")
-                args += [at, at, cid]
-            for row in c.execute(sql + " ORDER BY created_at DESC, id DESC", args):
-                row = dict(row)
-                if card_readable(ctx, row):
-                    if len(out) == limit:
-                        return {"cards": out, "next": f"{last['created_at']}|{last['id']}"}
-                    out.append(card_view(ctx, row))
-                    last = row
-            return {"cards": out, "next": None}
-
-    @app.get(
-        "/api/v2/cards/choices",
-        **api_v2(
-            "Cards and pins",
-            "getCardChoices",
-            "Card templates and their settings, the teams, the KPIs and pages the caller may pick, the Growth page's metrics and channels; `place=growth` adds its templates",
-        ),
-    )
-    def cards_choices(request: Request, team: str = "", place: str = ""):
-        """The card templates and their settings, the teams, and the KPIs and pages the caller may pick. `place`
-        (growth, or person:me) adds that place's own templates."""
-        with store.read_transaction() as c:
-            return choices(context(c, request), team, place)
-
-    @app.post(
-        "/api/v2/cards", **api_v2("Cards and pins", "addCard", "A built-in card, pinned at `place` in the same write")
-    )
-    def card_add(request: Request, body: CardAdd):
-        """A new card; with `place` it is pinned there in the same write (who may arrange the place)."""
-
-        def work(c):
-            ctx = context(c, request)
-            if body.place:
-                kind, ident = require_manage(ctx, body.place)
-                homed_elsewhere(body.template, kind)
-                ensure(ctx, kind, ident)
-            elif not ctx.person and ctx.who.role != "bot":
-                raise Problem("forbidden", "A person or a bot makes cards", 403)
-            private = bool(body.place) and parse(ctx, body.place)[0] == "person"
-            cid = make_card(ctx, body.template, body.title, body.settings, private)
-            out = {"card": card_view(ctx, card_row(c, cid))}
-            if body.place:
-                out["pin"] = add_pin(ctx, body.place, "card:" + cid, body.size, body.position)
-            return out
-
-        return mutate(request, body, work)
-
-    @app.patch("/api/v2/cards/{cid}", **api_v2("Cards and pins", "updateCard", "Change a card's heading or settings"))
-    def card_edit(request: Request, cid: str, body: CardEdit):
-        def work(c):
-            return {"card": edit_card(context(c, request), cid, body.title, body.settings)}
-
-        return mutate(request, body, work)
-
-    @app.delete("/api/v2/cards/{cid}", **api_v2("Cards and pins", "removeCard", "Remove a card and every pin of it"))
-    def card_remove(request: Request, cid: str):
-        """Remove a card and every pin of it."""
-
-        def work(c):
-            return remove_card(context(c, request), cid)
-
-        return mutate(request, M.Empty(), work)
+    return mutate(request, M.Empty(), work)

@@ -1,0 +1,5 @@
+{
+  "web/src/features/company/GoalsPage.tsx": {
+    "no-volatile-use-actor": 4
+  }
+}

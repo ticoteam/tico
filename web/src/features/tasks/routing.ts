@@ -1,8 +1,8 @@
 // What the routes and the shell use before a page's code loads: the reads, the address checks and the menu's
 // pipelines. No components here: the first load imports this file, and a page comes through exports.ts with its route.
-export { inOrder, isFiltered, loadMore, pipelinesQuery, pipelineTasksQuery, shelfQuery, stageCount, stagePriorityQuery, taskHitsQuery, useStageSort, flowCountQuery, flowQuery, flowSnoozedAsksQuery, useFlowCountRefresh, tagsQuery, tagQuery } from './queries';
-export { isNeedsYouRead, leaveNeedsYou, needsYouIds, needsYouLeft, needsYouRows, needsYouTasks, needsYouWithout, settleNeedsYou, useNeedsYou, useNeedsYouDrawn, useNeedsYouRead, waitsOnMe, yoursFirst } from './needs';
-export type { ApprovalItem } from './queries';
+export { inOrder, isFiltered, loadMore, pausedOf, pipelinesQuery, pipelineTasksQuery, shelfQuery, stageCount, stagePriorityQuery, taskHitsQuery, useStageSort, flowCountQuery, flowQuery, flowSnoozedAsksQuery, useFlowCountRefresh, useFlowListLive, tagsQuery, tagQuery } from './queries';
+export { forYouRows, isNeedsYouRead, leaveNeedsYou, needsYouIds, needsYouLeft, needsYouRows, needsYouTasks, needsYouWithout, settleNeedsYou, useForYouCount, useNeedsYou, useNeedsYouDrawn, useNeedsYouRead, waitsOnMe, yoursFirst, type ForYouRow } from './needs';
+export type { ApprovalItem, FlowTaskless } from './queries';
 export type { Pipeline, Stage, TaskItem, Filters, Flow, FlowItem, FlowRequest, Sort } from './queries';
 export { validateTasksSearch, validateRoadmapSearch, filtersOf, sortOf, LAST_PREF, VIEW_PREF } from './search';
 export type { TasksSearch, RoadmapSearch, View } from './search';

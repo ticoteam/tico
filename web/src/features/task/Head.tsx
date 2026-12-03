@@ -1,16 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useState, type ReactElement, type ReactNode } from "react";
+import { useState, type ReactElement } from "react";
 import { run, type Result } from "@/actions";
+import { copyText } from "@/lib/clipboard";
 import { meQuery, useActor, useActors } from "@/data";
-import { Ago } from "@/kit/Ago";
 import { Avatar } from "@/kit/Avatar";
 import { Button } from "@/kit/Button";
 import { Dialog } from "@/kit/Dialog";
 import { Field } from "@/kit/Field";
-import { Icon } from "@/kit/Icon";
 import { Menu, MenuItem, MenuRule, MenuSub } from "@/kit/Menu";
-import { LatePill } from "@/kit/Pill";
 import { toast } from "@/kit/Toast";
 import { Select } from "@/kit/Select";
 import { PageMore } from "@/pagekinds";
@@ -24,18 +22,17 @@ import {
   tabAddress,
   type Refusal,
 } from "./model";
-import { Face, Mark, NameOf } from "./parts";
+import { Mark } from "./parts";
 import { retiredStagesQuery, type TaskData } from "./queries";
-import { TaskStatus } from "./StatusLine";
 
-/* The head's controls: the where line (pipeline › stage pick, owner pick, time in the stage, Late), and "⋯" with the
-   rest. */
+/* The head's controls: moves between stages (the stage sheet's, StageSheet.tsx) with their "Move anyway" and
+   "Reopen it?", the owner menu, and "⋯" with the rest. */
 
 const failed = (r: Result, action?: { label: string; run: () => void }) =>
   toast({ ...failedToast(r), ...(action && { action }) });
 
 /** The task's pipeline's stages, in order. */
-function useStages(t: TaskData) {
+export function useStages(t: TaskData) {
   const id = t.pipeline_id ?? "";
   const stages = useQuery({
     ...pipelinesQuery,
@@ -48,131 +45,32 @@ function useStages(t: TaskData) {
   return stages.data ?? retired.data ?? [];
 }
 
-/** The where line (parts-kit.js where): the stage, who has it, how long, Late. Where the task sits is the trail. */
-export function WhereLine({ t }: { t: TaskData }) {
-  return (
-    <>
-      <StagePick t={t} />
-      <OwnerPick t={t} />
-      {t.stage_since && <Ago at={t.stage_since} className="row-age" />}
-      {t.late && <LatePill />}
-      <TaskStatus t={t} />
-    </>
-  );
-}
-
-/** An approval's one quiet line (plan/approvals.html): pipeline · stage · how long, and Late. The stage and owner
-    picks are in Details, under ⋯. */
-export function QuietLine({
-  t,
-  children,
-}: {
-  t: TaskData;
-  children?: ReactNode;
-}) {
-  return (
-    <span className="tv-quiet">
-      {[
-        t.pipeline?.name,
-        t.status === "open"
-          ? t.stage?.name
-          : t.status === "done"
-            ? "Done"
-            : "Closed",
-      ]
-        .filter(Boolean)
-        .join(" · ")}
-      {t.stage_since && (
-        <>
-          {" · "}
-          <Ago at={t.stage_since} />
-        </>
-      )}
-      {children}
-      {t.late && <LatePill />}
-      <TaskStatus t={t} />
-    </span>
-  );
-}
-
 interface Held {
   to: string;
   name: string;
   refusal: Refusal;
 }
 
-export function StagePick({ t }: { t: TaskData }) {
-  const mine = useStages(t);
-  // A forward move the stage refused for what is missing: the list, and the person's way past it with a reason.
+/** A move to a stage, Done or Closed: one the stage refused for what is missing opens "Move anyway" (with a reason);
+    any other refusal says why in a toast. `dialogs` draws what it opened. */
+export function useMove(t: TaskData) {
   const [held, setHeld] = useState<Held | null>(null);
-  const [reopening, setReopening] = useState(false);
-  const label =
-    t.status === "open"
-      ? (t.stage?.name ?? "No stage")
-      : t.status === "done"
-        ? "Done"
-        : "Closed";
-  const move = async (to: string, name: string) => {
+  const move = async (to: string, name: string): Promise<boolean> => {
     const r = await run("task.move", { task: t.id, to }, { via: "click" });
-    if (r.ok) return;
+    if (r.ok) return true;
     const refusal = refusalOf(r.error);
     if (refusal.code === "task_not_met") setHeld({ to, name, refusal });
     else failed(r);
+    return false;
   };
-  return (
-    <>
-      <Menu
-        align="start"
-        trigger={
-          <button
-            className="tv-pick"
-            type="button"
-            aria-label={`Stage: ${label}`}
-            data-target={`task-stage:${t.id}`}
-          >
-            <span>{label}</span>
-            <Icon name="chevdown" />
-          </button>
-        }
-      >
-        {mine.map((s) => (
-          <MenuItem
-            key={s.id}
-            label={s.name}
-            on={s.id === t.stage_id && t.status === "open"}
-            onSelect={() => void move(s.id, s.name)}
-          />
-        ))}
-        {mine.length > 0 && <MenuRule />}
-        {t.status === "open" ? (
-          <>
-            <MenuItem
-              label="Done"
-              icon="check"
-              onSelect={() => void move("done", "Done")}
-            />
-            <MenuItem
-              label="Close"
-              icon="archive"
-              onSelect={() => void move("closed", "Closed")}
-            />
-          </>
-        ) : (
-          <MenuItem
-            label="Reopen"
-            icon="refresh"
-            onSelect={() => setReopening(true)}
-          />
-        )}
-      </Menu>
-      {held && <MoveAnyway t={t} held={held} onClose={() => setHeld(null)} />}
-      {reopening && <ReopenAsk t={t} onClose={() => setReopening(false)} />}
-    </>
+  const dialogs = held && (
+    <MoveAnyway t={t} held={held} onClose={() => setHeld(null)} />
   );
+  return { move, dialogs, holding: !!held };
 }
 
 /** "Reopen it?": a finished task opens again only with a reason. */
-function ReopenAsk({ t, onClose }: { t: TaskData; onClose: () => void }) {
+export function ReopenAsk({ t, onClose }: { t: TaskData; onClose: () => void }) {
   const [why, setWhy] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -219,8 +117,9 @@ function ReopenAsk({ t, onClose }: { t: TaskData; onClose: () => void }) {
   );
 }
 
-/** "Move to Review?": what is missing, as the server said it, and a reason to move past it. */
-function MoveAnyway({
+/** "Move to Review?": what is missing, as the server said it, and a reason to move past it. A requirement that can't be
+    pushed past (a PR merged) stays blocked: the server says so and Move anyway goes. */
+export function MoveAnyway({
   t,
   held,
   onClose,
@@ -233,6 +132,7 @@ function MoveAnyway({
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState(held.refusal);
   const [error, setError] = useState("");
+  const [blocked, setBlocked] = useState(false);
   const press = async () => {
     setBusy(true);
     setError("");
@@ -244,8 +144,10 @@ function MoveAnyway({
     setBusy(false);
     if (r.ok) return onClose();
     const again = refusalOf(r.error);
+    if (again.code === "task_no_push_past") setBlocked(true);
+    // a refusal naming what is missing heads the dialog in place of the first; any other says why under the reason
     if (again.missing.length) setRefusal(again);
-    setError(again.reason);
+    else setError(again.reason);
   };
   return (
     <Dialog
@@ -255,15 +157,17 @@ function MoveAnyway({
       description={refusal.reason}
       actions={
         <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button
-            variant="primary"
-            busy={busy}
-            disabled={!why.trim() || busy}
-            onClick={() => press()}
-          >
-            Move anyway
-          </Button>
+          <Button onClick={onClose}>{blocked ? "Close" : "Cancel"}</Button>
+          {!blocked && (
+            <Button
+              variant="primary"
+              busy={busy}
+              disabled={!why.trim() || busy}
+              onClick={() => press()}
+            >
+              Move anyway
+            </Button>
+          )}
         </>
       }
     >
@@ -273,7 +177,77 @@ function MoveAnyway({
           <span className="dt-text">{m}</span>
         </div>
       ))}
-      <Field label="Why" area autoFocus value={why} onValueChange={setWhy} />
+      {!blocked && (
+        <Field label="Why" area autoFocus value={why} onValueChange={setWhy} />
+      )}
+      {error && <p className="an-err">{error}</p>}
+    </Dialog>
+  );
+}
+
+/** "Move to <pipeline>": the stage it lands on there and why, then it moves. */
+export function MoveToPipeline({
+  t,
+  to,
+  onClose,
+}: {
+  t: TaskData;
+  to: { pipeline: string; name: string };
+  onClose: () => void;
+}) {
+  const pipelines = useQuery(pipelinesQuery).data ?? [];
+  const stagesTo =
+    pipelines.find((p) => p.id === to.pipeline)?.stages.filter((s) => !s.side) ??
+    [];
+  const [stage, setStage] = useState<string | null>(null);
+  const [why, setWhy] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const press = async () => {
+    setBusy(true);
+    setError("");
+    const r = await run(
+      "task.moveTo",
+      {
+        task: t.id,
+        pipeline: to.pipeline,
+        ...(stage && { stage }),
+        ...(why.trim() && { why: why.trim() }),
+      },
+      { via: "click" },
+    );
+    setBusy(false);
+    if (r.ok) onClose();
+    else setError(reasonOf(r.error));
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Move to ${to.name}`}
+      actions={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant="primary"
+            busy={busy}
+            disabled={busy}
+            onClick={() => void press()}
+          >
+            Move
+          </Button>
+        </>
+      }
+    >
+      {stagesTo.length > 0 && (
+        <Select
+          label="Stage"
+          options={stagesTo.map((s) => ({ value: s.id, label: s.name }))}
+          value={stage ?? stagesTo[0]!.id}
+          onValueChange={setStage}
+        />
+      )}
+      <Field label="Why" area value={why} onValueChange={setWhy} />
       {error && <p className="an-err">{error}</p>}
     </Dialog>
   );
@@ -348,30 +322,6 @@ export function OwnerMenu({
   );
 }
 
-export function OwnerPick({ t }: { t: TaskData }) {
-  const owner = useActor(t.owner_id);
-  return (
-    <OwnerMenu
-      t={t}
-      trigger={
-        <button
-          className="tv-pick"
-          type="button"
-          aria-label={owner?.name ? `Who has it: ${owner.name}` : "Who has it"}
-          data-target={`task-owner:${t.id}`}
-        >
-          <Face id={t.owner_id} decorative />
-          {t.owner_id && (
-            <span className="tv-owner">
-              <NameOf id={t.owner_id} />
-            </span>
-          )}
-        </button>
-      }
-    />
-  );
-}
-
 type Asking = "move" | "reopen" | "delete" | null;
 
 /** "⋯": snooze, done (the due date and tags edit in Details). Then the rest:
@@ -385,28 +335,20 @@ export function MoreMenu({
   details?: boolean;
 }) {
   const [asking, setAsking] = useState<Asking>(null);
-  const [why, setWhy] = useState("");
-  const [to, setTo] = useState<{
-    pipeline: string;
-    name: string;
-    stage: string | null;
-  } | null>(null);
+  const [to, setTo] = useState<{ pipeline: string; name: string } | null>(
+    null,
+  );
   const navigate = useNavigate();
   const owner = useActor(t.owner_id);
   const me = useQuery(meQuery).data?.id;
   const pipelines = useQuery(pipelinesQuery).data ?? [];
   const others = pipelines.filter((p) => p.id !== t.pipeline_id);
-  const stagesTo =
-    pipelines
-      .find((p) => p.id === to?.pipeline)
-      ?.stages.filter((s) => !s.side) ?? [];
   const mayDelete = t.mover || (!!me && t.requester_id === me);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   const open = (what: Exclude<Asking, null>) => {
     setError("");
-    setWhy("");
     setAsking(what);
   };
   const press = async (id: string, input: object) => {
@@ -422,18 +364,12 @@ export function MoreMenu({
   };
   const close = () => setAsking(null);
   const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(
-        `${location.origin}/task/${t.number ?? t.id}`,
-      );
-      toast({ text: "Link copied" });
-    } catch {
-      toast({ text: "Couldn’t copy the link", kind: "failed" });
-    }
+    const ok = await copyText(`${location.origin}/task/${t.number ?? t.id}`);
+    toast(ok ? { text: "Link copied" } : { text: "Couldn’t copy the link", kind: "failed" });
   };
   const moveTo = (pipeline: string, name: string) => {
     open("move");
-    setTo({ pipeline, name, stage: null });
+    setTo({ pipeline, name });
   };
   const cancel = <Button onClick={close}>Cancel</Button>;
 
@@ -531,42 +467,9 @@ export function MoreMenu({
         )}
       </PageMore>
 
-      <Dialog
-        open={asking === "move"}
-        onOpenChange={(o) => !o && close()}
-        title={`Move to ${to?.name ?? ""}`}
-        actions={
-          <>
-            {cancel}
-            <Button
-              variant="primary"
-              busy={busy}
-              disabled={!to || busy}
-              onClick={() =>
-                to &&
-                void press("task.moveTo", {
-                  pipeline: to.pipeline,
-                  ...(to.stage && { stage: to.stage }),
-                  ...(why.trim() && { why: why.trim() }),
-                })
-              }
-            >
-              Move
-            </Button>
-          </>
-        }
-      >
-        {stagesTo.length > 0 && to && (
-          <Select
-            label="Stage"
-            options={stagesTo.map((s) => ({ value: s.id, label: s.name }))}
-            value={to.stage ?? stagesTo[0]!.id}
-            onValueChange={(stage) => setTo({ ...to, stage })}
-          />
-        )}
-        <Field label="Why" area value={why} onValueChange={setWhy} />
-        {error && <p className="an-err">{error}</p>}
-      </Dialog>
+      {asking === "move" && to && (
+        <MoveToPipeline t={t} to={to} onClose={close} />
+      )}
 
       {asking === "reopen" && <ReopenAsk t={t} onClose={close} />}
 

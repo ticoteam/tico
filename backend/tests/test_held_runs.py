@@ -829,3 +829,76 @@ def test_run_now_by_someone_who_may_not_decide_says_why_instead_of_queued_false(
     r = api.post(f"/api/v2/tasks/{task_id}/run-now", json={}, headers=headers('ben-test'))
     assert r.status_code == 409 and 'stopped partway' in r.text and 'operator or Agent Ops' in r.text
     assert job_state(api, attempt['job_id']) == 'uncertain'
+
+
+def test_a_saved_choice_closes_the_operators_review_of_a_private_held_run(api):
+    """FV-14 bug 6. A private held run's review goes to its operator (`_hand_to_operator`); once the choice is saved
+    and nothing is held, that review closes like Agent Ops's would, instead of staying open on the operator's list."""
+    machine, attempt, task_id, other_id = task_held(api, private=True)
+    aged(api, attempt['id'])
+    assert sweep(api) == []
+    with api.app.state.store.read() as c:
+        operator = 'human:' + c.execute("SELECT owner_id FROM bot_config WHERE bot='ops'").fetchone()[0]
+        title = H.HELD_OPERATOR_REVIEW_TITLE.format(display_name=H.bot(c, 'ops')['display_name'])
+
+    with api.app.state.store.transaction() as c:
+        # A task the operator filed for themselves under the same title is theirs, never finished by Tico.
+        own = H.task_create(c, operator, title, 'My own notes on the held run.', operator, private=True, lint=False)
+
+    def statuses():
+        with api.app.state.store.read() as c:
+            return [
+                r[0]
+                for r in c.execute(
+                    "SELECT status FROM tasks WHERE title=? AND owner_id=? AND requester_id=?",
+                    (title, operator, H.TICO_ACTOR),
+                )
+            ]
+
+    assert statuses() == ['open']
+    post(
+        api,
+        f"jobs/{attempt['job_id']}/reconcile",
+        {
+            'run_id': attempt['id'],
+            'decision': 'dismiss',
+            'note': 'The shell step already ran; do not repeat it.',
+            'acknowledge_uncertain_effects': True,
+        },
+    )
+    assert job_state(api, attempt['job_id']) == 'canceled'
+    assert statuses() == ['done']
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT status FROM tasks WHERE id=?", (own['id'],)).fetchone()[0] == 'open'
+
+
+def test_health_reads_no_held_run_of_a_bot_the_reader_may_not_read(api):
+    """Health's stopped runs: a bot the reader may not read is left out before any of its runs' messages are read, and
+    the rest are read by id, never as whole rows beside each job."""
+    from types import SimpleNamespace
+
+    from backend import health
+
+    _, message, attempt = held(api)
+    stopped_two_hours(api, attempt['id'])
+    who = Identity('human:ana', 'human')
+    store = api.app.state.store
+
+    def stopped(may_read):
+        auth = SimpleNamespace(
+            FULL={'see': True, 'read': True, 'write': True},
+            bot_accesses=lambda c, who, slugs: {slug: {'see': True, 'read': may_read} for slug in slugs},
+        )
+        seen = []
+        with store.read_transaction() as c:
+            c.set_trace_callback(seen.append)
+            check = health._unreviewed_runs(c, who, auth)
+            c.set_trace_callback(None)
+        return check, seen
+
+    hidden, seen = stopped(False)
+    assert hidden is None
+    assert not [sql for sql in seen if message['id'] in sql], seen
+    shown, seen = stopped(True)
+    assert [item['text'] for item in shown['items']] == ['ops: 1 stopped run waiting 2 h']
+    assert not [sql for sql in seen if "j.state='uncertain'" in sql and 'm.*' in sql]

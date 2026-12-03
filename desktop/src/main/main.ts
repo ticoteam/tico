@@ -37,7 +37,11 @@ function loadCompanies(dataDir: string): C.CompaniesFile {
       return C.parseCompanies(JSON.parse(fs.readFileSync(file, 'utf8')));
     } catch {
       log('error', 'companies.json is not readable; it is kept as companies.json.corrupt');
-      fs.renameSync(file, `${file}.corrupt`);
+      try {
+        fs.renameSync(file, `${file}.corrupt`);
+      } catch {
+        log('warn', 'could not move corrupt companies.json aside');
+      }
       return C.emptyFile();
     }
   }
@@ -63,8 +67,15 @@ function start(): void {
   // The feed is the app-update.yml electron-builder writes from `publish`; without it updates stay off.
   const feed = app.isPackaged && fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'));
   if (app.isPackaged && !feed) log('info', 'updates off: this build has no update feed');
-  const updater = new Updater(feed && !process.env.TICO_NO_UPDATES, () => shell?.callLive ?? false, () =>
-    log('info', `update ${updater.state.state} ${updater.state.version ?? ''}`),
+  const updater = new Updater(
+    feed && !process.env.TICO_NO_UPDATES,
+    () => shell?.callLive ?? false,
+    () => log('info', `update ${updater.state.state} ${updater.state.version ?? ''}`),
+    () => shell?.setQuitting(),
+    {
+      installedVersion: version,
+      companies: () => shell?.companies ?? file.companies,
+    },
   );
   const portal = portalOrigin(process.env.TICO_PORTAL_URL);
   shell = new Shell({
@@ -75,6 +86,7 @@ function start(): void {
     changed: () => {
       if (shell) buildMenus(shell, updater);
     },
+    onSignedIn: () => updater.recheckAfterSignIn(),
     portalSignIn: () => {
       const s = shell;
       if (s) openPortalSignIn(s.win, portal, userAgent, (picks, from) => s.addPicks(picks, from));

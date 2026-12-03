@@ -1,18 +1,7 @@
 {
   "id": "founder",
   "name": "Founder",
-  "summary": "A founder's inbox. Rules settle the obvious mail first; five questions a small model answers in order send the rest to a person or a team; the last step reads what is left, routes it and drafts a reply for review.",
-  "sort": {
-    "instructions": "Where does this message belong? Pick the one that fits best.",
-    "criteria": {
-      "me": "Only the founder can answer it, or the call is the founder's to make",
-      "legal": "A legal matter: a subpoena, a lawsuit, a demand or a contract dispute",
-      "engineering": "A bug report or product feedback",
-      "finance": "Money: an invoice, a loan or a payment",
-      "marketing": "A partner, influencer or press ask",
-      "archive": "Nothing is asked of anyone"
-    }
-  },
+  "summary": "A founder's inbox. Deterministic rules settle obvious mail on arrival with zero LLM cost; a scheduled sweep triages the rest, routes high-confidence threads, and briefs the founder in their Assistant chat.",
   "destinations": [
     {"id": "me", "name": "Me", "color": "amber",
      "then": [{"do": "leave_for_you", "args": {}}]},
@@ -44,42 +33,72 @@
       {"when": [
         {"field": "message.subject", "op": "matches", "value": "subpoena|lawsuit|cease and desist"},
         {"field": "message.snippet", "op": "matches", "value": "subpoena|lawsuit|cease and desist"}],
-       "match": "any", "then": [{"do": "label", "args": {"name": "STARRED"}}],
+       "match": "any",
+       "then": [{"do": "label", "args": {"name": "STARRED"}}, {"do": "label", "args": {"name": "Tico/Routed"}}],
        "to": "legal", "next": "end", "stop": true},
       {"when": [{"field": "message.from_domain", "op": "matches", "value": "^(github\\.com|linear\\.app|sentry\\.io)$"}],
+       "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
        "to": "engineering", "next": "end", "stop": true},
+      {"when": [{"field": "message.subject", "op": "matches", "value": "receipt|your order|payment received|order confirmation"}],
+       "to": "archive", "next": "end", "stop": true},
       {"when": [{"field": "message.subject", "op": "matches", "value": "invoice|statement|wire transfer|\\bACH\\b|payment due"},
                 {"field": "message.snippet", "op": "matches", "value": "invoice|statement|wire transfer|\\bACH\\b|payment due"}],
-       "match": "any", "to": "finance", "next": "end", "stop": true},
-      {"when": [{"field": "message.subject", "op": "matches", "value": "receipt|your order|payment received"}],
-       "to": "archive", "next": "end", "stop": true},
-      {"when": [{"field": "message.category", "op": "is", "value": "promotions"}],
-       "to": "archive", "next": "end", "stop": true}
-    ]},
-    {"id": "ask", "type": "decide", "out": "q", "questions": {
-      "only_founder": {"type": "noul", "instructions": "Is this something only the founder can handle: an investor, a personal matter, or a decision only the founder can make?"},
-      "meet": {"type": "noul", "instructions": "Is someone asking to meet?"},
-      "bug": {"type": "noul", "instructions": "Is it a bug report or product feedback?"},
-      "money": {"type": "noul", "instructions": "Is it about money: invoices, loans or payments?"},
-      "partner": {"type": "noul", "instructions": "Is it a partner, influencer or press ask?"},
-      "nothing": {"type": "noul", "instructions": "Does it need nothing from anyone?"}}},
-    {"id": "route", "type": "filter", "rules": [
-      {"when": [{"field": "q.only_founder", "op": "is", "value": "yes", "min": 0.75}],
-       "then": [{"do": "label", "args": {"name": "STARRED"}}], "to": "me", "next": "end", "stop": true},
-      {"when": [{"field": "q.meet", "op": "is", "value": "yes", "min": 0.75}],
-       "then": [{"do": "draft_reply", "args": {"body": "Thanks for reaching out. I would be glad to meet. Could you send a few times that suit you?"}}],
-       "next": "end", "stop": true},
-      {"when": [{"field": "q.bug", "op": "is", "value": "yes", "min": 0.75}],
-       "to": "engineering", "next": "end", "stop": true},
-      {"when": [{"field": "q.money", "op": "is", "value": "yes", "min": 0.75}],
+       "match": "any", "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
        "to": "finance", "next": "end", "stop": true},
-      {"when": [{"field": "q.partner", "op": "is", "value": "yes", "min": 0.75}],
-       "to": "marketing", "next": "end", "stop": true},
-      {"when": [{"field": "q.nothing", "op": "is", "value": "yes", "min": 0.75}],
+      {"when": [{"field": "message.category", "op": "matches", "value": "^(promotions|social|forums)$"}],
+       "to": "archive", "next": "end", "stop": true},
+      {"when": [{"field": "message.subject", "op": "matches", "value": "out of office|auto-reply|automatic reply|undeliverable|delivery status notification|b2b contact list"}],
        "to": "archive", "next": "end", "stop": true}
     ]},
-    {"id": "draft", "type": "llm", "out": "draft",
-     "prompt": "Route this message first: me when only the founder can answer it or the call is the founder's; legal for a legal matter; engineering for a bug or product feedback; finance for money; marketing for a partner, influencer or press ask; archive when nothing is asked of anyone. If someone is waiting on the founder, write the reply in the founder's voice as the body. Never promise dates. Leave the body empty when no reply is needed. When unsure, choose me.",
-     "choose": {"to": ["me", "legal", "engineering", "finance", "marketing", "archive"], "default": "me", "mode": "draft"}}
-  ]
+    {"id": "vip_alerts", "type": "filter", "enabled": false, "rules": [
+      {"when": [{"field": "message.from", "op": "is", "value": "vip@acme.example"}],
+       "then": [
+         {"do": "label", "args": {"name": "STARRED"}},
+         {"do": "label", "args": {"name": "Tico/Routed"}},
+         {"do": "notify_person", "args": {"text": "VIP email from {{message.from}}: {{message.subject}}", "push": true}}
+       ],
+       "to": "me", "next": "end", "stop": true}
+    ]}
+  ],
+  "sweep": {
+    "times": ["08:00", "11:30", "14:30", "17:00"],
+    "weekend_times": ["10:00"],
+    "tz": "America/Los_Angeles",
+    "steps": [
+      {"id": "sweep_find", "type": "find", "source": "mail", "query": "in:inbox -label:Tico/Briefed -label:Tico/Routed", "limit": 50},
+      {"id": "sweep_decide", "type": "decide", "out": "q", "questions": {
+        "only_founder": {"type": "noul", "instructions": "Is this something only the founder can handle: an investor, a personal matter, or a decision only the founder can make?"},
+        "meet": {"type": "noul", "instructions": "Is someone asking to meet?"},
+        "bug": {"type": "noul", "instructions": "Is it a bug report or product feedback?"},
+        "money": {"type": "noul", "instructions": "Is it about money: invoices, loans or payments?"},
+        "partner": {"type": "noul", "instructions": "Is it a partner, influencer or press ask?"},
+        "nothing": {"type": "noul", "instructions": "Does it need nothing from anyone?"}}},
+      {"id": "sweep_route", "type": "filter", "rules": [
+        {"when": [{"field": "q.only_founder", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "STARRED"}}, {"do": "label", "args": {"name": "hub/needs-owner"}}],
+         "next": "step"},
+        {"when": [{"field": "q.meet", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [
+           {"do": "draft_reply", "args": {"body": "Thanks for reaching out. I would be glad to meet. Could you send a few times that suit you?"}},
+           {"do": "label", "args": {"name": "Tico/Routed"}}
+         ],
+         "next": "end", "stop": true},
+        {"when": [{"field": "q.bug", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
+         "to": "engineering", "next": "end", "stop": true},
+        {"when": [{"field": "q.money", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
+         "to": "finance", "next": "end", "stop": true},
+        {"when": [{"field": "q.partner", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
+         "to": "marketing", "next": "end", "stop": true},
+        {"when": [{"field": "q.nothing", "op": "is", "value": "yes", "min": 0.75}],
+         "to": "archive", "next": "end", "stop": true}
+      ]},
+      {"id": "sweep_gather", "type": "gather", "out": "digest"},
+      {"id": "sweep_brief", "type": "bot_turn", "bot": "assistant:owner",
+       "prompt": "Run an inbox sweep following your triage-my-inbox, draft-in-my-voice, and mail-digest skills. Work from headers and snippets first; open `tico email thread` only to draft a reply or resolve genuine ambiguity. Keep replies as Gmail drafts (never send), never promise dates, label processed threads Tico/Briefed, and output a concise digest.\n\nThreads to review ({{digest.count}}):\n{{digest.items}}"},
+      {"id": "sweep_notify", "type": "action", "do": "notify_person", "args": {"text": "{{sweep_brief.text}}"}}
+    ]
+  }
 }

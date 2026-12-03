@@ -5,5 +5,145 @@
     "sources": ["desktop/package-lock.json"],
     "reason": "Build tooling only: electron-builder's packaging steps pull minimatch 9 and 10 (npm ls --omit=dev shows none in the shipped app), and the glob patterns it matches are our own build config, not input from users. No patched release exists yet; bump when one does.",
     "expires": "2027-02-19"
+  },
+  {
+    "id": "GHSA-c859-jr93-m5j4",
+    "package": "minimatch",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: electron-builder's packaging steps pull minimatch 9 and 10 (npm ls --omit=dev shows none in the shipped app), and the glob patterns it matches are our own build config, not input from users. No patched v9/v10 release exists yet; bump when one does.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-25mm-r35j-6hgm",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: electron-builder / dev tooling pulls tar 7.5.x (npm ls --omit=dev shows none in the shipped app), and UnpackSync is never invoked on untrusted user archives. No patched v7 release exists yet (7.5.24 is still affected); bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-3wwj-8j6r-q339",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-4pf9-5fpx-xmr6",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-6wwr-g865-f46r",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-72fp-85cc-g945",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-7c32-79xj-j3jp",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-98v3-7xjr-fg83",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-ffhw-4r4q-5cwv",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-gvrf-jx37-rjv5",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-hqgx-p3r3-2cfg",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-jmj2-9c5q-vw73",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-mhqm-9wj8-w7r4",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-mpg7-vg3p-wc3m",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-p96f-8xj2-g85p",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-qv2w-fc3h-pm27",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-rgjp-p5j7-w36x",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-wpwg-r92p-fjjh",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-9hmx-4f52-v64x",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-xm6h-2993-3ch9",
+    "package": "tar",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder / node-gyp pulls tar 7.5.24 for local packaging and never extracts untrusted user archives. No patched v7 release exists yet; bump when electron-builder moves to tar 8 or a v7 patch lands.",
+    "expires": "2027-02-28"
   }
 ]

@@ -16,12 +16,12 @@ import { usePref } from '@/prefs';
 import { fmtDate } from '@/lib';
 import { Capped, LIST_CAP, LIST_SHOW, RowMore, ROW_H } from './capped';
 import { FilterItems, FilterMenu } from './FilterMenu';
-import { NewTask } from './NewTask';
+import { landsIn, NewTask } from './NewTask';
 import { useNeedsYou } from './needs';
 import { Face, isPending, taskHref, waitsOnMe } from './parts';
 import { isFiltered, loadMore, loadMoreOf, pipelinesQuery, pipelineTasksQuery, shelfParams, shelfQuery, shelfTotal, type Filters, type Pipeline, type TaskItem } from './queries';
 import { RequestersDialog } from './Requesters';
-import { byHorizon, HORIZONS, roadmapPipeline, stageName, trackOf, type Horizon } from './roadmap';
+import { byHorizon, horizonOf, HORIZONS, roadmapPipeline, stageName, trackOf, type Horizon } from './roadmap';
 import { filtersOf, type RoadmapSearch } from './search';
 import { Chips } from './TaskFind';
 import './tasks.css';
@@ -89,7 +89,20 @@ function Roadmap({ p, pipes, search }: { p: Pipeline; pipes: readonly Pipeline[]
           <Horizons p={p} rows={rows} done={done} needs={needs} folds={folds} fold={fold} cut={!!open.next_after} shippedCut={!!shipped.next_after} shippedCount={shelfTotal(shipped)} filters={filters} />
         }
       />
-      {adding && <NewTask open onOpenChange={(o) => !o && setAdding(false)} pipelines={pipes} pipeline={p.id} owner={filters.owner ?? null} />}
+      {adding && (
+        <NewTask
+          open
+          onOpenChange={(o) => !o && setAdding(false)}
+          pipelines={pipes}
+          pipeline={p.id}
+          owner={filters.owner ?? null}
+          // as saved: in this pipeline, under these filters, its horizon not drawn shut
+          shows={(t) => {
+            const h = horizonOf(p, t);
+            return !!h && !folds.includes(h) && landsIn(p.id, filters, t);
+          }}
+        />
+      )}
       {search.requesters && (
         <RequestersDialog
           task={search.requesters}

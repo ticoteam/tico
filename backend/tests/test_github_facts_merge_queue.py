@@ -1511,7 +1511,9 @@ def test_a_task_restored_from_the_trash_lands_before_merge(c):
     task_id = in_merge(c, gh, 1)
     assert task_delete.delete_tasks(c, [task_id], apply=True, keep_work=True)["applied"]
     assert task_delete.restore_tasks(c, [task_id], X.ANA)["restored"]
-    assert stage(c, task_id) == "Build" and effects(c, task_id) == []
+    # It owes nothing. The deleted visit keeps its actions, ended (task_engine.on_delete): its queue was never carried
+    # out, so it is moot, and no undo is owed.
+    assert stage(c, task_id) == "Build" and effects(c, task_id) == [("act", "moot")]
 
 
 # ----------------------------------------------------------------------------- a snooze on Merge waits for GitHub

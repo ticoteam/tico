@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from backend.tests.helpers.wait import wait_for
+
 ROOT = Path(__file__).resolve().parents[2]
 HEAVY = str(ROOT / 'scripts/heavy.sh')
 
@@ -59,14 +61,6 @@ def in_session(sid):
         for d in Path('/proc').iterdir()
         if d.name.isdigit() and stat(d.name)[3] == str(sid) and alive(d.name)
     ]
-
-
-def wait_for(check, what, seconds=10.0):
-    deadline = time.monotonic() + seconds
-    while not check():
-        if time.monotonic() > deadline:
-            raise AssertionError('never happened: ' + what)
-        time.sleep(0.05)
 
 
 def stop(*jobs):

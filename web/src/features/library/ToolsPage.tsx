@@ -147,6 +147,11 @@ export function withGuides(entries: Entry[], guides: readonly ToolGuideRow[], ex
   return out;
 }
 
+/** Email while no mailbox is on the list: a row of its own, so connecting Google starts from the list (it opens Email,
+    `tool=mailbox`). Once a mailbox is connected the mailboxes are its rows, and Email settings is in the head's ⋯. */
+export const EMAIL_ENTRY: Entry = { id: 'mailbox', name: 'Email', kind: 'mailbox', lock: false, inUse: false, problem: null, summary: 'Connect Google mail and calendar' };
+const EMAIL_WORDS = ['email', 'gmail', 'google', 'mail'];
+
 /** Something wrong first, then by name. */
 export const order = (a: Entry, b: Entry) => Number(!!b.problem) - Number(!!a.problem) || a.name.localeCompare(b.name);
 
@@ -182,7 +187,13 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
   // A registry row of its own only while no filter of the index's (kind, needs you, who) is on.
   const alone = !search.kind && !search.needs && !who;
   const found = alone ? guides.filter((g) => !w || [g.name, g.summary].some((x) => (x ?? '').toLowerCase().includes(w))) : [];
-  const shown = [...withGuides(byVendor(rows), guides, found), ...keys.map(keyEntry)]
+  const email =
+    !all.some((r) => r.kind === 'mailbox') &&
+    alone &&
+    !search.origin &&
+    !search.category &&
+    (!w || EMAIL_WORDS.some((x) => x.includes(w) || w.includes(x)));
+  const shown = [...withGuides(byVendor(rows), guides, found), ...keys.map(keyEntry), ...(email ? [EMAIL_ENTRY] : [])]
     .filter(
       (e) =>
         // Vendors: what has a vendor (never a webhook, a mailbox or a stored key); Built here: the registry's own.
@@ -331,7 +342,7 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
         }
         conversation={
           open ? (
-            <Tool id={open} row={all.find((r) => r.id === open)} problem={open === 'github' ? githubProblem : null} />
+            <Tool key={open} id={open} row={all.find((r) => r.id === open)} problem={open === 'github' ? githubProblem : null} />
           ) : (
             <section className="tool is-empty" aria-label="Tools">
               <header className="conv-head tool-head">
@@ -360,7 +371,8 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
 }
 
 /** The requests Tools answers: a key card, a key proposal, and an agent's access request for a tool (not a repository). */
-const toolRequests = (items: readonly FlowRequest[] = []) => items.filter((it) => it.kind !== 'access' || it.access?.resource_type === 'tool');
+const toolRequests = (items: readonly FlowRequest[] = []) =>
+  items.filter((it) => it.kind === 'key' || it.kind === 'key_drop' || (it.kind === 'access' && it.access?.resource_type === 'tool'));
 
 /** What waits on you about tools, each answered in its card (the Needs you request cards); the first card's button is the
     page's one filled button. */

@@ -62,3 +62,22 @@ def test_runs_waiting_out_a_claim_error_add_no_statements_to_an_idle_claim(api):
     answer, empty = claim(api, machine)
     assert answer.get("attempt") is None, answer
     assert held == empty, (held, empty)
+
+
+def test_a_claim_reads_its_candidates_ahead_a_window_at_a_time(api, monkeypatch):
+    """The claim read every candidate's continuation and worktree links before trying the first: a deep queue cost a
+    read of all of it on every claim (and under the writer on a reselection), though the first job usually goes."""
+    from backend import execution
+
+    machine = seed(api, "window", 5)
+    real, primed = execution.prime_job_continuations, []
+
+    def prime(c, jobs, loads):
+        primed.append(len(jobs))
+        return real(c, jobs, loads)
+
+    monkeypatch.setattr(execution, "PRIME_QUEUED", 2)
+    monkeypatch.setattr(execution, "prime_job_continuations", prime)
+    answer, _ = claim(api, machine)
+    assert answer.get("attempt"), answer
+    assert primed and max(primed) <= 2, primed

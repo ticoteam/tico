@@ -21,15 +21,15 @@ from pathlib import Path
 os.environ.pop("TICO_INBOUND_KEY", None)
 os.environ["TICO_INBOUND_URL"] = "https://hq.example.test"
 
-from backend import inbound as _inbound
+from backend import inbound as _inbound, loops as _loops
 from backend.store import H
 
 
-async def _no_sync(self, stop):
-    await stop.wait()
+async def _idle(stop, _seconds):
+    return await stop.wait()  # the inbound loop's one rest, until the way out: it runs no pass
 
 
-_inbound.Inbound.loop = _no_sync
+_inbound.Inbound.periodic = lambda self: _loops.Periodic("inbound", lambda: None, every=0, wait_first=True, rest=_idle)
 
 from ..redesign.fakes import MissingRecording, ReplayJudge, hook
 from ..redesign.harness import (  # noqa: F401

@@ -142,10 +142,14 @@ flight file, not the database.
 - `runner_support/` is frozen: no new file in it outside its tests, and no new import of it from `backend/` or
   `clients/`. Prefer `runner-rs`.
 - Core never imports a Non-Core module (Finance, Growth, Market, Calendar, Calls, Meetings, Mail, Letters, Slack,
-  Granola, lenses); `finance.actions` is the one bridge.
-- New and moved Non-Core modules live in `backend/modules/<area>/` (Support, Feedback, Demo and Growth so far). Core
-  imports none of them: a module registers in `backend/app.py` or `backend/api_routing.py`. Core imports from before
-  the move are frozen at their landmines count and only go down.
+  Granola, lenses), `finance.actions` included. Finance, the Finance Owner, Market and the lenses, still at
+  the top of `backend/`, register what Core calls of them in `backend/area_hooks.py`; only `backend/app.py` and
+  `backend/store.py`, which build and start the app, still import them.
+- New and moved Non-Core modules live in `backend/modules/<area>/` (Support, Feedback, Demo, Growth, Market and the
+  external channels so far: `channels/` holds Mail, Calls and Meetings, Slack and the Calendar). Core imports none
+  of them: a module registers in `backend/app.py` or `backend/api_routing.py`. Every module now registers, so a Core
+  import of one anywhere else is a landmines ban, `core-imports-module` (`backend/demo/__main__.py`, the demo
+  command, may import the modules it registers: all but Growth).
 - Never add `flight_*` tables to `hub.db`.
 
 `scripts/landmines.py` enforces the `runner_support/`, Core, `flight_*` and desktop rules (`skills/honest-code/LESSONS.md`
@@ -158,7 +162,7 @@ ratchet (L43: a new database helper goes in a `backend/hubdb_<domain>.py` module
   `YYYYMMDDHHMMSS_name.sql|py`, UTC. Keep applied files and checksums unchanged; never edit `baseline.sql`. Each migration
   stands alone and must not depend on another unmerged migration's schema; pending files run even below applied ones.
 - Format the Python files you change with `uvx ruff@0.15.9 format <files>` before committing; `scripts/lint.sh` fails on unformatted code. Branches older than the format commit: `scripts/format_rebase.sh`.
-- The Python lint and type baselines are per source file: `baselines/ruff/<path>.json` and `baselines/pyright/<path>.json`. After fixing findings, run `python3 scripts/lint_baseline.py --write` (types: `scripts/check_types.sh --writebaseline`). Never commit `ruff-baseline.toml` or `.basedpyright/baseline.json`: they are generated and git-ignored. A bare `uvx ruff@0.15.9 check` reads `ruff.toml` alone and reports every finding, baselined or not; `scripts/lint.sh` is the gate that counts them against the baseline (`ruff-baseline.toml` extends `ruff.toml`, never the other way round).
+- The Python lint and type baselines are per source file: `baselines/ruff/<path>.json` and `baselines/ty/<path>.json`. After fixing findings, run `python3 scripts/lint_baseline.py --write` (types: `scripts/check_types.sh --writebaseline`). Never commit `ruff-baseline.toml` or `.ty/baseline.json`: they are generated and git-ignored. A bare `uvx ruff@0.15.9 check` reads `ruff.toml` alone and reports every finding, baselined or not; `scripts/lint.sh` is the gate that counts them against the baseline (`ruff-baseline.toml` extends `ruff.toml`, never the other way round). A bare `uvx ty@1.0.0 check` similarly reports every finding; `scripts/check_types.sh` checks against `.ty/baseline.json`.
 - Keep real team names, human names, domains, buckets and credentials out of the repository. Examples use
   the fictional team Acme (`acme.example`).
 - The web app (`web/`) builds into `build/web/` (`npm ci && npm run build` in web/; `npm run dev` serves it at

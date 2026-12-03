@@ -87,6 +87,48 @@ def test_an_agent_replaces_a_file_in_place_and_its_older_versions_stay(api, tmp_
     assert len(listed(api, tid)) == 1
 
 
+def test_the_latest_listing_holds_each_files_current_version_alone(api):
+    """`versions=latest`, a task's first read: each file as the full listing has it, with its current version alone
+    (the one it was set back to, not the newest), and nothing more."""
+    tid = post(api, "tasks", {"title": "Demand letter", "owner": "ops", "body": "Draft the letter."})["id"]
+    agent = Agent(api, as_bot(api, "ops"))
+    fid = attach(agent, {"id": tid, "name": "letter-v1.md", "text": "First draft"})["file_id"]
+    for n in (2, 3):
+        attach(agent, {"id": tid, "name": f"letter-v{n}.md", "text": f"Draft {n}", "replaces": fid})
+
+    def settled(f):
+        # the media worker may settle a version's media_state between the two reads
+        return {**f, "versions": [{k: x for k, x in v.items() if k != "media_state"} for v in f["versions"]]}
+
+    def both():
+        full = listed(api, tid)[fid]
+        [latest] = get(api, f"tasks/{tid}/files?all=1&versions=latest")["files"]
+        return settled(full), settled(latest)
+
+    full, latest = both()
+    assert [v["n"] for v in full["versions"]] == [3, 2, 1]
+    assert latest == {**full, "versions": [full["versions"][0]]}
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_files SET current_version=2 WHERE id=?", (fid,))
+    full, latest = both()
+    assert latest == {**full, "versions": [v for v in full["versions"] if v["n"] == 2]}
+
+
+def test_a_file_listing_named_by_file_holds_that_file_of_the_task_alone(api):
+    """`file=<id>`, an open file's versions: that file with all its versions, and nothing for a file of another task."""
+    tid = post(api, "tasks", {"title": "Demand letter", "owner": "ops", "body": "Draft the letter."})["id"]
+    other = post(api, "tasks", {"title": "Lease", "owner": "ops", "body": "Read the lease."})["id"]
+    agent = Agent(api, as_bot(api, "ops"))
+    fid = attach(agent, {"id": tid, "name": "letter-v1.md", "text": "First draft"})["file_id"]
+    attach(agent, {"id": tid, "name": "letter-v2.md", "text": "Draft 2", "replaces": fid})
+    attach(agent, {"id": tid, "name": "notes.md", "text": "Notes"})
+    elsewhere = attach(agent, {"id": other, "name": "lease.md", "text": "Lease"})["file_id"]
+
+    [one] = get(api, f"tasks/{tid}/files?all=1&file={fid}")["files"]
+    assert one["id"] == fid and [v["n"] for v in one["versions"]] == [2, 1]
+    assert get(api, f"tasks/{tid}/files?all=1&file={elsewhere}")["files"] == []
+
+
 def test_an_archived_file_is_restored_by_a_participant_with_its_versions(api):
     tid = post(api, "tasks", {"title": "Warrant", "owner": "ops", "body": "Collect the files."})["id"]
     fid = post(api, f"tasks/{tid}/files", {"name": "index.md", "text": "Items 1-9"})["file_id"]

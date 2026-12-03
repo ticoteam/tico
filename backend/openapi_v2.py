@@ -110,14 +110,15 @@ TAGS = {
     'Feedback': "A person's 👍 or 👎 on a message, task or approval a bot or another person made, with an optional reason: "
     "a 👎 on a bot's work can tell the bot (a note for its next run in that conversation) or become an org rule. "
     "Every answer leaves out feedback on what the caller cannot read.",
-    # Tools (backend/mailboxes.py): which inboxes Tico uses and who may use each.
+    # Tools (backend/modules/channels/mail/mailboxes.py): which inboxes Tico uses and who may use each.
     'Mailboxes': "Which mailboxes Tico uses and who may use each: Read, or Read and write (organize, draft and send, as far as the company allows).",
     'Email': "Live Gmail organizing; Gmail holds the mail and Tico records only action details and ids.",
     'Letters out': "Physical letters sent through the Gateway; approvals bind the saved proof and price.",
     'Physical mail': "Company letters, explicit Read grants and legal mail routing (docs/physical-mail.md).",
     'Email sending': "One sending policy and durable undo queue for bots, automations and people acting through Tico.",
     'Alerts': "Personal phone verification, consent and opt-in paging, paid by the company at $1 per accepted alert.",
-    # The company skills directory (backend/skills.py): answers are not declared yet, so the document lists the routes only.
+    # The company skills directory (backend/skills.py): the web's reads and proposal answers are declared
+    # (backend/api_schemas/skills.py); the install writes and the helper's routes list the route only.
     'Skills': "The company's approved skills: proposals and approval, screening state, and installs for bots and people (docs/skills.md).",
     # Calendar (docs/dev/calendar-contract.md, HTTP): one way in for Google, Tico and derived calendars.
     'Calendar': "Calendars of people, bots, shared calendars and teams: Google read live, Tico events, runs, due dates and time "

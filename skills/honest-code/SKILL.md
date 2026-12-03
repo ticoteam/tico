@@ -47,8 +47,8 @@ Rules marked "proposed" in `references/rules.md` are not built yet: read your ow
 - **Count below the baseline.** You removed a hit. Lower the baseline in the same commit.
 - **The rule is wrong for this line.** Fix the rule's pattern and its test case in the same pull request. Do not
   rewrite the line so the pattern misses it.
-- **Ruff.** Fix the finding. If the rule is wrong for this line, write `# noqa: CODE - <reason>` with a reason a
-  reviewer can check against the code.
+- **Ruff.** Fix the finding. If the rule is wrong for this line, write `# noqa: CODE - <reason>` a reviewer can check.
+- **A model.** `python3 scripts/check_formal.py` failed (`docs/formal-verification.md`): fix the code or the model.
 
 ## Judgment calls
 
@@ -81,7 +81,7 @@ the pull request names that SHA. The 80% diff-coverage gate shows that lines ran
   route returns; a catch-all calls `route.abort()`, never answers `{}`.
 - Never `monkeypatch.setattr` or `mock.patch` a function of ours, or a stdlib function for the whole process
   (`time.sleep`, `subprocess.run`, `os.open`). Patch the module's own seam, or pass the function in (`run=` in
-  `runner_support/op.py`). To force a failure our code cannot get from outside, say why on the line.
+  `clients/op_refs.py`). To force a failure our code cannot get from outside, say why on the line.
 - Assert what the caller, the database, the page or a recording fake shows. `Mock.call_args` checks only the mock.
 
 ### Waiting and time
@@ -94,7 +94,7 @@ fails with a message naming what never arrived; a loop that stops quietly at its
 | An event on the stream | `Stream.until(match)` in `backend/tests/helpers/events.py`. It raises and names the events it saw. |
 | A call to reach a fake | A `threading.Event` the fake sets: `assert model.asked.wait(10), "..."` (`backend/tests/test_topic_change.py`) |
 | N calls to arrive, or a fake that holds | A counter that sets an `Event` at N; a held fake blocks on an `Event` the test sets. A fake never sleeps. |
-| Background work to finish | A helper that waits for the pending set to empty: `media_settled(api)` (`backend/tests/helpers/visuals.py`) |
+| Background work to finish | For assertions, wait for the pending set to empty, as with `media_settled(api)`. During fixture teardown, run real shutdown and join workers before their app, database, or fakes are torn down (L44). |
 | A state with no event | `wait_for(check, what)` in `backend/tests/helpers/wait.py`. Its poll is the one allowed sleep; it raises naming `what`. |
 | A later or fixed time | Find the clock the code reads. `H.now()`: `monkeypatch.setattr(H, "now", lambda: at)`. `time.time`, `datetime.now`: `time_machine.travel(..., tick=False)`. Freeze the clock, not the function that reads it. |
 | A product pause skipped, a budget run out | The module's `def _sleep(seconds)` or `def _monotonic()` seam; the test's steps advance a fake clock (`backend/tests/test_drains.py`). A `def`, never `_sleep = time.sleep` (L31). |
@@ -113,7 +113,7 @@ fails with a message naming what never arrived; a loop that stops quietly at its
   legitimate. Name that state. If it should never exist, find what produced it and fix that.
 - Before you silence a diagnostic, ask whether it is the failure your change should fix. If it is, fix it.
 - The form is `<tool comment> - <reason>`: `# noqa: BLE001 - every network failure is one answer: the check failed`.
-  The same goes for `type: ignore`, `pyright: ignore`, `pragma: no cover`, `#[allow]`, `@ts-expect-error`, `skipif`
+  The same goes for `type: ignore`, `ty: ignore`, `pyright: ignore`, `pragma: no cover`, `#[allow]`, `@ts-expect-error`, `skipif`
   and `xfail`. A double has no tool comment: write `# double: <reason>`.
 - A skip message says what is missing and where the test does run. A service that never comes up, a deadline, or a
   premise of the test that fails is `pytest.fail` with what was seen, never a skip.
@@ -166,7 +166,7 @@ Stop and reread the rules when your diff has any of these, or when you catch you
 
 - `sleep(`, `waitForTimeout`, `setTimeout` inside a test, or a bigger number after `timeout`
 - `retry`, `rerun`, `flaky`, `skip`, `xfail`, `mock.patch`, `MagicMock`, or `monkeypatch.setattr` on a module of ours
-- `noqa`, `type: ignore`, `pyright: ignore`, `pragma: no cover`, `#[allow`, `@ts-expect-error`, `# double:`
+- `noqa`, `type: ignore`, `ty: ignore`, `pyright: ignore`, `pragma: no cover`, `#[allow`, `@ts-expect-error`, `# double:`
 - An assertion removed or loosened: `==` to `<=`, an exact count to `abs(a - b) <= n`, `toBe(3)` to `toBeGreaterThan(0)`
 - A baseline number that goes up, or a deleted test with no reason in the commit body
 - "Should pass now." "Probably a flake." "Unrelated to my change."

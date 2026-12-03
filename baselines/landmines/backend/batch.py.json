@@ -1,0 +1,5 @@
+{
+  "backend/batch.py": {
+    "no-wide-select-star": 1
+  }
+}

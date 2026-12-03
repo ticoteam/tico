@@ -137,3 +137,39 @@ def _stable_keys(route: Any) -> list[Any]:
         return []
     methods: set[str] = getattr(route, "methods", None) or set()
     return [*((route.path_format, method.lower()) for method in sorted(methods)), extra["operationId"]]
+
+
+def register_modules() -> None:
+    """Each module under backend/modules/ fills Core's hooks for it (backend/modules/support/registration.py,
+    backend/modules/channels/registration.py, backend/modules/finance/registration.py,
+    backend/modules/market/registration.py, backend/modules/areas/registration.py for the lenses,
+    backend/modules/growth/registration.py), once a
+    process: create_app does it first, `manage.py` before every Core command, and the test session at its start. A
+    second call changes nothing. Core never imports a module itself; this file and backend/app.py are where it does."""
+    from .modules.areas import registration as areas
+    from .modules.channels import registration as channels
+    from .modules.finance import registration as finance
+    from .modules.growth import registration as growth
+    from .modules.market import registration as market
+    from .modules.support import registration as support
+
+    finance.register()  # Finance, as Core reads it (backend/area_hooks.py and the registries it fills)
+    market.register()  # Market, as Core reads it (backend/area_hooks.py); always registered, it has no Off
+    areas.register()  # the lenses, as Core reads them (backend/area_hooks.py)
+    channels.register()  # Slack, Calendar and Mail, as Core reads them (backend/channel_hooks.py)
+    support.register()
+    growth.register()
+
+
+def boot_store(store: Any) -> None:
+    """A store's modules as its company runs them (`store.module_boot`, read once by Store.boot_modules): a module the
+    store boots off binds its Off for that store alone, never for another store or the process. Finance Off keeps only
+    its custody (backend/custody_hooks.py, registered for the process whatever a company runs): its hooks answer as
+    Off (backend/area_hooks.py `FinanceOff`), and its deliveries, OK steps and rule actions are off in that store.
+    create_app adds none of its routes and the lifespan starts none of its workers (backend/module_lifespans.py)."""
+    if getattr(store.settings, "db_path", None) is None:
+        return  # a database in memory binds nothing (backend/store_hooks.py keys hooks by the database file)
+    from .modules.finance import registration as finance
+
+    if store.module_boot.get("finance") == "off":
+        finance.off(store)

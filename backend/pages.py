@@ -12,10 +12,12 @@ import hashlib
 import json
 import re
 from datetime import date
+from typing import TYPE_CHECKING
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import cards
 from . import models as M
 from . import names
@@ -29,6 +31,9 @@ from .api_contract import api_v2
 from .api_answers.pages import PageList, PagePublished, PageShown, PageUnlinked
 from .live_blocks import has_live
 from clients import bot_files as BF
+
+if TYPE_CHECKING:
+    from .files import Files
 
 CADENCES = {"none": 0, "daily": 1, "weekly": 7, "monthly": 30}
 # A page is stale once 1.5x its cadence has passed without a new version.
@@ -181,7 +186,7 @@ def may_manage(c, auth, who, row):
     if auth is None:
         from . import people, teammate_access, views
 
-        archived = {bot["id"] for bot in H.bots(c) if bot.get("state") == "archived"}
+        archived = H.archived_bots(c)
         return teammate_access.is_admin(c, who) or people.manages(
             H.actor_id(who.actor), "bot", row["bot_id"], views.roster(c), views.entries(c), archived, True
         )
@@ -503,6 +508,10 @@ class Pages:
                 from .files import list_again
 
                 list_again(c, row["id"])  # its new version brings the archived page back on each task it is on
+            from . import issue_sync
+
+            # A Counsel read of this file is a page copy now (counsel.page_copies): its sync ends in this transaction.
+            issue_sync.page_published(c, row["id"], editor.actor)
             actor = editor.actor
             page_links.link(c, row["id"], actor, "writer", actor)
             if importing:
@@ -759,13 +768,14 @@ class Pages:
     def shared_memory(c, row):
         """An entity's one memory page is read by everyone who sees the entity: no narrowed audience, not a chat's file
         and not on a private task. A page that fewer may read would hold the entity's one memory slot unseen."""
-        from .files import restricted_page_rows
+        from .files import Files, restricted_page_rows
 
+        kind, _, scope_task = str(row["scope"]).partition(":")
+        tasks = [row["task_id"], scope_task if kind == "task" else None]
         if (
-            str(row["scope"]).startswith("conversation:")
+            kind == "conversation"
             or restricted_page_rows(c, [row["id"]]).get(row["id"])
-            or row["task_id"]
-            and H.task_private(c, H.task(c, row["task_id"]))
+            or Files.private_source(c, row["id"], tasks)
         ):
             raise Problem(
                 "validation",
@@ -906,161 +916,176 @@ class Pages:
         return self.files.write(request, who, {"id": fid, **body.model_dump(exclude_unset=True)}, work)
 
 
-def install_pages(app, store, auth, files):
+def wire(app, *, store, auth, files):
     pages = Pages(app, store, auth, files)
     app.state.pages = pages
     visual_specs.bind(files, auth.settings.public_url)
-    publish_doc = {
-        "requestBody": {
-            "required": True,
-            "content": {
-                "text/html": {"schema": {"type": "string"}},
-                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
-                "application/json": {
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "name": {"type": "string"},
-                            "text": {"type": "string"},
-                            "content_base64": {"type": "string"},
-                            "title": {"type": "string"},
-                            "cadence": {"enum": list(CADENCES)},
-                            "as_of": {"type": "string"},
-                            "task": {"type": "string"},
-                            "page": {"type": "string"},
-                            "as": {"type": "string"},
-                            "written_by": {"type": "string"},
-                            "written_at": {"type": "string", "format": "date-time"},
-                            "replaces": {"type": "string"},
-                            "path": {"type": "string"},
-                            "scope": {"enum": ["task", "bot"]},
-                            "spec": {"type": "boolean"},
-                            "from": {"type": "string", "description": "The file this page was made from"},
-                            "app": {"type": "string"},
-                            "audience": {"anyOf": [{"$ref": "#/components/schemas/AccessAudience"}, {"type": "null"}]},
-                        },
-                    }
-                },
+
+
+PUBLISH_DOC = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "text/html": {"schema": {"type": "string"}},
+            "application/octet-stream": {"schema": {"type": "string", "format": "binary"}},
+            "application/json": {
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "text": {"type": "string"},
+                        "content_base64": {"type": "string"},
+                        "title": {"type": "string"},
+                        "cadence": {"enum": list(CADENCES)},
+                        "as_of": {"type": "string"},
+                        "task": {"type": "string"},
+                        "page": {"type": "string"},
+                        "as": {"type": "string"},
+                        "written_by": {"type": "string"},
+                        "written_at": {"type": "string", "format": "date-time"},
+                        "replaces": {"type": "string"},
+                        "path": {"type": "string"},
+                        "scope": {"enum": ["task", "bot"]},
+                        "spec": {"type": "boolean"},
+                        "from": {"type": "string", "description": "The file this page was made from"},
+                        "app": {"type": "string"},
+                        "audience": {"anyOf": [{"$ref": "#/components/schemas/AccessAudience"}, {"type": "null"}]},
+                    },
+                }
             },
-        }
+        },
     }
+}
 
-    @app.post(
-        "/api/v2/pages",
-        **api_v2(
-            "Pages",
-            "publishPage",
-            "Publish an HTML page or a new version by page id (raw or JSON); it is stored and runs as written",
-            PagePublished,
-            openapi_extra=publish_doc,
-        ),
+
+router = api_routing.router()
+
+
+@router.post(
+    "/api/v2/pages",
+    **api_v2(
+        "Pages",
+        "publishPage",
+        "Publish an HTML page or a new version by page id (raw or JSON); it is stored and runs as written",
+        PagePublished,
+        openapi_extra=PUBLISH_DOC,
+    ),
+)
+async def publish(request: Request):
+    """A person, bot or its computer publishes a page: an .html file, raw with its fields in the
+    query, or JSON with text or content_base64. It is stored and runs as written (`unembedded` is always empty).
+    Up to 10 MB."""
+    pages: Pages = request.app.state.pages
+    files: Files = request.app.state.files
+    fields, data = files.read_input(request.headers.get("content-type", ""), await request.body(), request.query_params)
+    return await asyncio.to_thread(pages.publish, request, request.state.identity, fields, data)
+
+
+@router.get(
+    "/api/v2/pages",
+    **api_v2(
+        "Pages",
+        "listPages",
+        "Pages the caller may read: `ids` (up to 50) in that order, leaving out the unreadable; else newest first by bot or task (filed on or pinned to it), link, writer or staleness, with live and approved marks",
+        PageList,
+    ),
+)
+def listing(
+    request: Request,
+    ids: str = "",
+    bot: str = "",
+    task: str = "",
+    linked: str = "",
+    role: str = "",
+    writer: str = "",
+    stale: bool = False,
+    page_kind: str = "",
+    tag: str = "",
+    archived: bool = False,
+    limit: int = 20,
+    cursor: str = "",
+):
+    """Pages the caller may read. `ids` (up to 50, comma-separated) reads those pages in that order and leaves out
+    the unreadable; otherwise the newest first, filtered by bot or task (filed or pinned there), link, writer or
+    staleness, each with its `live` and `approved` marks."""
+    pages: Pages = request.app.state.pages
+    who = request.state.identity
+    if ids:
+        return pages.many(who, [i.strip() for i in ids.split(",")])
+    return pages.listing(
+        who,
+        bot=bot,
+        task=task,
+        linked=linked,
+        role=role,
+        writer=writer,
+        stale=stale,
+        page_kind=page_kind,
+        tag=tag,
+        archived=archived,
+        limit=max(1, min(limit, LIST_MAX)),
+        cursor=cursor,
     )
-    async def publish(request: Request):
-        """A person, bot or its computer publishes a page: an .html file, raw with its fields in the
-        query, or JSON with text or content_base64. It is stored and runs as written (`unembedded` is always empty).
-        Up to 10 MB."""
-        fields, data = files.read_input(
-            request.headers.get("content-type", ""), await request.body(), request.query_params
-        )
-        return await asyncio.to_thread(pages.publish, request, request.state.identity, fields, data)
 
-    @app.get(
-        "/api/v2/pages",
-        **api_v2(
-            "Pages",
-            "listPages",
-            "Pages the caller may read: `ids` (up to 50) in that order, leaving out the unreadable; else newest first by bot or task (filed on or pinned to it), link, writer or staleness, with live and approved marks",
-            PageList,
-        ),
-    )
-    def listing(
-        request: Request,
-        ids: str = "",
-        bot: str = "",
-        task: str = "",
-        linked: str = "",
-        role: str = "",
-        writer: str = "",
-        stale: bool = False,
-        page_kind: str = "",
-        tag: str = "",
-        archived: bool = False,
-        limit: int = 20,
-        cursor: str = "",
-    ):
-        """Pages the caller may read. `ids` (up to 50, comma-separated) reads those pages in that order and leaves out
-        the unreadable; otherwise the newest first, filtered by bot or task (filed or pinned there), link, writer or
-        staleness, each with its `live` and `approved` marks."""
-        who = request.state.identity
-        if ids:
-            return pages.many(who, [i.strip() for i in ids.split(",")])
-        return pages.listing(
-            who,
-            bot=bot,
-            task=task,
-            linked=linked,
-            role=role,
-            writer=writer,
-            stale=stale,
-            page_kind=page_kind,
-            tag=tag,
-            archived=archived,
-            limit=max(1, min(limit, LIST_MAX)),
-            cursor=cursor,
-        )
 
-    @app.get(
-        "/api/v2/pages/{fid}",
-        **api_v2("Pages", "getPage", "One page and its status line; 404 when the caller may not read it", PageShown),
-    )
-    def read(request: Request, fid: str):
-        return pages.read(request.state.identity, fid)
+@router.get(
+    "/api/v2/pages/{fid}",
+    **api_v2("Pages", "getPage", "One page and its status line; 404 when the caller may not read it", PageShown),
+)
+def read(request: Request, fid: str):
+    pages: Pages = request.app.state.pages
+    return pages.read(request.state.identity, fid)
 
-    @app.post(
-        "/api/v2/pages/{fid}/links",
-        **api_v2(
-            "Pages",
-            "linkPage",
-            "Link a page to a task, bot, person, goal, page or Contacts entity (role memory: its one memory page)",
-            PageShown,
-        ),
-    )
-    def link_page(request: Request, fid: str, body: PageLink):
-        return pages.change_link(request, fid, body.target, body.role)
 
-    @app.delete(
-        "/api/v2/pages/{fid}/links",
-        **api_v2("Pages", "unlinkPage", "Remove a page link, keeping at least one writer", PageUnlinked),
-    )
-    def unlink_page(request: Request, fid: str, target: str, role: str = "related"):
-        return pages.change_link(request, fid, target, role, remove=True)
+@router.post(
+    "/api/v2/pages/{fid}/links",
+    **api_v2(
+        "Pages",
+        "linkPage",
+        "Link a page to a task, bot, person, goal, page or Contacts entity (role memory: its one memory page)",
+        PageShown,
+    ),
+)
+def link_page(request: Request, fid: str, body: PageLink):
+    pages: Pages = request.app.state.pages
+    return pages.change_link(request, fid, body.target, body.role)
 
-    @app.post(
-        "/api/v2/pages/{fid}/duplicate",
-        **api_v2(
-            "Pages",
-            "duplicatePage",
-            "Copy a page's current version in its own scope, with the source as Made from and an empty data store",
-            PagePublished,
-        ),
-    )
-    async def duplicate(request: Request, fid: str, body: PageDuplicate):
-        """A copy of the current version, filed where the source is and with its audience. Give it a `title` or use
-        "Copy of" followed by the page's title."""
-        return await asyncio.to_thread(pages.duplicate, request, fid, body.title)
 
-    @app.patch(
-        "/api/v2/pages/{fid}",
-        **api_v2(
-            "Pages",
-            "editPage",
-            "Change a page's audience, cadence, data date or replacement, or archive or restore it (the bot, owner and bot managers)",
-            PageShown,
-        ),
-    )
-    def edit(request: Request, fid: str, body: PageEdit):
-        """Change a page's cadence, data date or replacement, or archive (`archived: true`) or restore it."""
-        return pages.edit(request, fid, body)
+@router.delete(
+    "/api/v2/pages/{fid}/links",
+    **api_v2("Pages", "unlinkPage", "Remove a page link, keeping at least one writer", PageUnlinked),
+)
+def unlink_page(request: Request, fid: str, target: str, role: str = "related"):
+    pages: Pages = request.app.state.pages
+    return pages.change_link(request, fid, target, role, remove=True)
 
-    page_apps.install_page_apps(app, store, auth, files, pages)
-    return pages
+
+@router.post(
+    "/api/v2/pages/{fid}/duplicate",
+    **api_v2(
+        "Pages",
+        "duplicatePage",
+        "Copy a page's current version in its own scope, with the source as Made from and an empty data store",
+        PagePublished,
+    ),
+)
+async def duplicate(request: Request, fid: str, body: PageDuplicate):
+    """A copy of the current version, filed where the source is and with its audience. Give it a `title` or use
+    "Copy of" followed by the page's title."""
+    pages: Pages = request.app.state.pages
+    return await asyncio.to_thread(pages.duplicate, request, fid, body.title)
+
+
+@router.patch(
+    "/api/v2/pages/{fid}",
+    **api_v2(
+        "Pages",
+        "editPage",
+        "Change a page's audience, cadence, data date or replacement, or archive or restore it (the bot, owner and bot managers)",
+        PageShown,
+    ),
+)
+def edit(request: Request, fid: str, body: PageEdit):
+    """Change a page's cadence, data date or replacement, or archive (`archived: true`) or restore it."""
+    pages: Pages = request.app.state.pages
+    return pages.edit(request, fid, body)

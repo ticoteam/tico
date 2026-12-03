@@ -22,7 +22,7 @@ TRIGGERS = {
     "event": ("name",),
     "due": ("first_due", "repeats"),
 }
-STEP_TYPES = ("filter", "decide", "llm", "find", "bot_turn", "paths", "action")
+STEP_TYPES = ("filter", "decide", "llm", "find", "gather", "bot_turn", "paths", "action")
 ACTIONS = (
     "archive",
     "leave_for_you",
@@ -37,6 +37,7 @@ ACTIONS = (
     "call_webhook",
     "assign",
     "unsubscribe",
+    "notify_person",
 )
 OPS = ("is", "is_not", ">=", "<=", "contains", "matches")
 SOURCES = ("mail", "tasks", "prs", "docs")
@@ -199,7 +200,10 @@ def check_action(action, where):
     _need(isinstance(action, dict), where, "an action is a map with do and args")
     _need(set(action) <= {"do", "args"}, where, "an action has do and args only")
     _need(action.get("do") in ACTIONS, where, f"do is one of {', '.join(ACTIONS)}")
-    _need(isinstance(action.get("args", {}), dict), where, "args is a map")
+    args = action.get("args", {})
+    _need(isinstance(args, dict), where, "args is a map")
+    if action.get("do") == "notify_person" and args.get("push") is not None:
+        _need(isinstance(args["push"], bool), where, "push is true or false")
 
 
 def _check_destinations(destinations):
@@ -525,11 +529,23 @@ def _check_step(step, where, seen, depth, counts, targets=frozenset()):
             f"limit is 1 to {MAX_FIND}",
         )
         _need(isinstance(step.get("together", False), bool), where, "together is true or false")
+    elif kind == "gather":
+        _need(depth == 0, where, "gather is a top-level step")
+        _need(counts[1], where, "gather follows a find step")
+        _need(not counts[3], where, "a flow has at most one gather")
+        counts[3] = True
+        if step.get("out") is not None:
+            _need(
+                isinstance(step["out"], str) and NAME.fullmatch(step["out"]),
+                where,
+                "out names the gathered result, such as digest",
+            )
     elif kind == "bot_turn":
         _need(
-            isinstance(step.get("bot"), str) and re.fullmatch(r"(bot:)?[a-z0-9][a-z0-9._-]{0,63}", step["bot"]),
+            isinstance(step.get("bot"), str)
+            and re.fullmatch(r"(bot:|assistant:)?[a-z0-9][a-z0-9._-]{0,63}", step["bot"]),
             where,
-            "bot names a bot",
+            "bot names a bot or assistant:<person>",
         )
         _text(step.get("prompt"), where, "prompt", cap=MAX_PROMPT)
         # The model, effort and harness its task runs on (backend/task_run_models.py): checked against the catalog when
@@ -677,6 +693,82 @@ def question_set(ref):
     return data["questions"]
 
 
+def _check_gather_prompts(steps):
+    for step in steps or []:
+        if not isinstance(step, dict) or step.get("enabled", True) is False:
+            continue
+        if step.get("type") in ("bot_turn", "llm"):
+            _need(
+                len(step.get("prompt") or "") <= MAX_TEXT,
+                f"step {step['id']}",
+                f"after a gather step, the prompt is at most {MAX_TEXT} characters, so the items fit",
+            )
+        if step.get("type") == "paths":
+            for path in step.get("paths") or []:
+                _check_gather_prompts(path.get("steps"))
+            _check_gather_prompts((step.get("otherwise") or {}).get("steps"))
+
+
+def _check_gather(steps):
+    """After a gather step, any enabled bot_turn or llm prompt must leave room under MAX_TEXT so the gathered items
+    fit under MAX_PROMPT."""
+    for i, step in enumerate(steps or []):
+        if isinstance(step, dict) and step.get("enabled", True) is not False and step.get("type") == "gather":
+            _check_gather_prompts((steps or [])[i + 1 :])
+            return
+
+
+def _check_sweep(sweep, trigger, seen, targets, owner):
+    """A message automation's scheduled sweep: clock times (with optional weekend times) and a step list that starts
+    with a `find` step (and may use `decide`, `filter`, `gather`, `bot_turn`, `notify_person`, etc.)."""
+    where = "sweep"
+    _need(trigger["type"] == "message", where, "is for a message automation only")
+    _need(
+        isinstance(sweep, dict) and set(sweep) <= {"times", "tz", "weekend_times", "steps"},
+        where,
+        "has times, tz, weekend_times and steps",
+    )
+    times = sweep.get("times")
+    _need(
+        isinstance(times, list)
+        and 1 <= len(times) <= 24
+        and all(isinstance(t, str) and CLOCK.fullmatch(t) for t in times),
+        where,
+        "times are 1 to 24 clock times such as 08:00",
+    )
+    _check_zone(sweep.get("tz") or "UTC", where)
+    if sweep.get("weekend_times") is not None:
+        wk = sweep["weekend_times"]
+        _need(
+            isinstance(wk, list) and len(wk) <= 24 and all(isinstance(t, str) and CLOCK.fullmatch(t) for t in wk),
+            where,
+            "weekend_times are at most 24 clock times such as 10:00",
+        )
+    sweep_steps = sweep.get("steps")
+    counts = [0, False, "schedule", False]
+    _check_steps(sweep_steps, "sweep steps", seen, 0, counts, targets)
+    _check_together({"trigger": {"type": "schedule"}, "steps": sweep_steps or []})
+    _check_gather(sweep_steps)
+    on = [s for s in sweep_steps or [] if isinstance(s, dict) and s.get("enabled", True) is not False]
+    _need(bool(on) and on[0].get("type") == "find", "sweep steps", "sweep steps start with a find step")
+    inbox = str(trigger.get("inbox") or "").strip().lower()
+    _need(
+        not (
+            inbox.startswith("slack:")
+            and any(
+                isinstance(s, dict) and s.get("type") == "find" and s.get("source") == "mail" for s in sweep_steps or []
+            )
+        ),
+        "sweep steps",
+        "a Slack inbox automation's sweep cannot find mail",
+    )
+    _need(
+        not (owner.startswith("group:") and next(choosing(sweep_steps), None)),
+        "sweep steps",
+        "a group's flow has no turn to choose with: a choose step needs a person's or a bot's flow",
+    )
+
+
 def check(flow):
     """Refuse a flow that cannot run (Invalid). Returns the flow with defaults filled."""
     _need(isinstance(flow, dict), "automation", "is a map")
@@ -716,9 +808,13 @@ def check(flow):
         _check_release(flow["release"], flow["trigger"]["type"])
     # A flow without destinations (every flow saved before them) keeps none; null is the same as leaving them out.
     targets = _check_destinations(flow["destinations"]) if flow.get("destinations") is not None else frozenset()
-    counts = [0, False, flow["trigger"]["type"]]  # steps so far, a find seen, the trigger (for a paths `by`)
-    _check_steps(flow.get("steps", []), "steps", set(), 0, counts, targets)
+    seen = set()
+    counts = [0, False, flow["trigger"]["type"], False]  # steps so far, a find seen, trigger, a gather seen
+    _check_steps(flow.get("steps", []), "steps", seen, 0, counts, targets)
     _check_together(flow)
+    _check_gather(flow.get("steps"))
+    if flow.get("sweep") is not None:
+        _check_sweep(flow["sweep"], flow["trigger"], seen, targets, owner)
     _need(
         not (owner.startswith("group:") and next(choosing(flow.get("steps")), None)),
         "steps",
@@ -733,6 +829,8 @@ def check(flow):
     }
     if out.get("destinations") is None:
         out.pop("destinations", None)
+    if out.get("sweep") is None:
+        out.pop("sweep", None)
     if out.get("ends_at") is None:
         out.pop("ends_at", None)
     else:
@@ -966,6 +1064,8 @@ ACTION_ARGS = {
         "body": "the task's text",
         "owner": "a person id or a bot slug (default the automation's owner)",
         "due": "a date (YYYY-MM-DD) for the task; a due-date trigger's due day by default",
+        "reuse": "one open task per break: {keys: [\"kind:value\", ...] strongest first, event, comment, title_has}; "
+        "a later call for the same break comments on the open task instead",
     },
     "assign": {"owner": "required: a person id or a bot slug", "text": "a note on the change (or note)"},
     "note": {"text": "the note (or note)", "bot": "with no task on the run: the bot to tell"},
@@ -975,6 +1075,10 @@ ACTION_ARGS = {
         "webhook": "required: an outgoing webhook's id",
         "type": "the event type (default custom.automation)",
         "data": "the body (default the run's ids)",
+    },
+    "notify_person": {
+        "text": "the message posted to the owner's Assistant room without waking it (or what the turn before wrote)",
+        "push": "true to also send a browser Web Push notification (default false)",
     },
 }
 
@@ -1018,7 +1122,10 @@ STEP_WORDS = {
     "top. With `together: true` (on a schedule, no `batch`; source mail, tasks or docs; then one `bot_turn` whose "
     "prompt reads the placeholder `item.items`, at most 8000 characters) the bot turn runs once per run on the new "
     "items since the last run, oldest first, up to `limit` (100 when left out) and what fits its prompt",
-    "bot_turn": "a task for a bot with the prompt; the bot runs it in its own session",
+    "gather": "waits for every sibling item from the find before it to finish or reach this step, merges the surviving "
+    "items into one thread as `{items, count}` under `out` (or the step's `id`, oldest first, collapsed by mail thread, "
+    "under the prompt budget), and ends cleanly when none survive",
+    "bot_turn": "a task for a bot (or `assistant:<person>` for the person's own automation) with the prompt; the bot runs it in its own session",
     "paths": "named paths tested in order; the first whose conditions hold runs. Nothing follows a paths step in its "
     "list. In a listening, `by: tag` or `by: item` runs the paths once per tag or per item, read as `item.tag`, "
     "`item.text` and `item.count`",
@@ -1030,9 +1137,10 @@ def shape_text():
     """The flow's shape as Agent Ops reads it (guide_text), from the constants above: a change to any of them changes this
     text, so the instructions cannot drift from what a save accepts."""
     lines = [
-        "A flow is `{\"name\", \"owner\", \"trigger\", \"steps\", \"batch\", \"destinations\"}`. `owner` is a `person:`, `bot:` or `group:` ref; "
-        "`batch` (`{\"times\": [\"08:00\", \"13:00\"]}`) holds sends until those times. On an update, `summary` names the "
-        "change in a few words.",
+        "A flow is `{\"name\", \"owner\", \"trigger\", \"steps\", \"batch\", \"destinations\", \"sweep\"}`. `owner` is a `person:`, `bot:` or `group:` ref; "
+        "`batch` (`{\"times\": [\"08:00\", \"13:00\"]}`) holds sends until those times; `sweep` on a `message` automation "
+        "(`{\"times\": [\"08:00\"], \"tz\": \"America/Los_Angeles\", \"weekend_times\": [\"10:00\"], \"steps\": [...]}`) "
+        "runs a scheduled `find`-led sweep on the same automation. On an update, `summary` names the change in a few words.",
         "",
         "Triggers (`trigger.type`, each with its fields; any may carry `filters`, conditions that drop a message before a run):",
     ]

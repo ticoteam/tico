@@ -8,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from backend.granola_mcp import GranolaMCP
-from backend.tests.helpers.granola_mcp import BASE, Provider, headers  # noqa: F401
+from backend.modules.channels.calls.granola_mcp import GranolaMCP
+from backend.tests.helpers.granola_mcp import BASE, Provider, headers, rpc_reply  # noqa: F401
 
 
 PREFIXED_NOTES = '''Here are the shared notes for this meeting:
@@ -65,16 +65,16 @@ class NotesProvider(Provider):
                             "inputSchema": {"properties": {"meeting_id": {}}, "required": ["meeting_id"]},
                         }
                     )
-                return httpx.Response(200, json={"result": {"tools": tools}})
+                return rpc_reply(request, {"result": {"tools": tools}})
             name = body.get("params", {}).get("name")
             if name == "list_meetings":
                 self.ranges.append(body["params"]["arguments"])
-                return httpx.Response(
-                    200, json={"result": {"structuredContent": {"meetings": [{"id": nid} for nid in self.ids]}}}
+                return rpc_reply(
+                    request, {"result": {"structuredContent": {"meetings": [{"id": nid} for nid in self.ids]}}}
                 )
             if name == "get_meeting_transcript":
                 self.transcript_calls.append(body["params"]["arguments"]["meeting_id"])
-                return httpx.Response(200, json={"result": {"structuredContent": {"transcript": "Ana: Ship it"}}})
+                return rpc_reply(request, {"result": {"structuredContent": {"transcript": "Ana: Ship it"}}})
             if name == "get_account_info":
                 self.account_calls += 1
                 return self.account_result
@@ -86,10 +86,12 @@ class NotesProvider(Provider):
                 if self.responses:
                     response = self.responses.pop(0)
                     if response is not None:
+                        if response.status_code == 200:
+                            return rpc_reply(request, response.json(), headers=response.headers)
                         return response
-                return httpx.Response(
-                    200,
-                    json={
+                return rpc_reply(
+                    request,
+                    {
                         "result": {
                             "structuredContent": {
                                 "meetings": [{"id": nid, "summary": "Shared notes"} for nid in args["meeting_ids"]]
@@ -184,7 +186,7 @@ def test_a_short_named_wait_is_waited_out_in_the_sync(api):
 
 
 def test_repeated_throttling_backs_off_and_caps(api):
-    from backend import granola_mcp as G
+    from backend.modules.channels.calls import granola_mcp as G
 
     provider = NotesProvider(api)
     provider.connect()
@@ -234,9 +236,9 @@ class DatedNotes(NotesProvider):
 
     def handle(self, request):
         if request.url.path == "/mcp" and json.loads(request.content).get("params", {}).get("name") == "list_meetings":
-            return httpx.Response(
-                200,
-                json={
+            return rpc_reply(
+                request,
+                {
                     "result": {
                         "structuredContent": {
                             "meetings": [{"id": nid, "created_at": self.dates[nid]} for nid in self.ids]
@@ -298,7 +300,7 @@ def test_a_long_named_wait_ends_the_sync_and_a_short_one_is_waited_out(api):
 
 
 def test_a_wait_saved_before_the_cap_cannot_park_the_import_and_sync_now_retries(api):
-    from backend import granola_mcp as G
+    from backend.modules.channels.calls import granola_mcp as G
     from backend.auth import Identity
 
     provider = NotesProvider(api)

@@ -325,6 +325,10 @@ fn app_server(exe: &std::path::Path, env: &Env) -> tokio::process::Command {
     let mut cmd = crate::isolation::command(exe);
     cmd.arg("app-server")
         .env_clear()
+        .env(
+            crate::hosts::codex_models::ORIGINATOR_ENV,
+            crate::hosts::codex_models::CLIENT_NAME,
+        )
         .envs(env)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

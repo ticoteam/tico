@@ -479,9 +479,9 @@ def sync(c, auth, settings_admin, who, body, images=None):
         if group and "team" not in config:  # never set, so not moved since: in its human's group
             config["team"] = group
             c.execute("UPDATE bot_config SET team=? WHERE bot=?", (group, slug))
-            from .finance import actions as FA
+            from . import org_hooks
 
-            FA.revalidate_org(c)  # the bot's team is part of the org chart Finance's grants follow (spec 7.5)
+            org_hooks.changed(c)  # the bot's team is part of the org chart Finance's grants follow (spec 7.5)
         BS.write(c, slug, config)
         c.execute(
             "UPDATE bot_config SET description=? WHERE bot=?",

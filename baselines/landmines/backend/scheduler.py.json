@@ -1,6 +1,5 @@
 {
   "backend/scheduler.py": {
-    "core-imports-app": 6,
-    "core-imports-module": 1
+    "no-wide-select-star": 1
   }
 }

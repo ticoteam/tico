@@ -1,32 +1,41 @@
 import { useQuery } from '@tanstack/react-query';
-import { Suspense, lazy, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useEffectEvent, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { reasonIn, useAction } from '@/actions';
 import { Message, MessageBones, type ChatMessage } from '@/conversation';
 import { configQuery, meQuery } from '@/data';
 import { desktopApp } from '@/desktop';
+import { googleQuery, myGoogleQuery, toolsQuery, type ToolRow } from '@/features/library/routing';
 import { desktopDownloadQuery, downloadHref, systemOf } from '@/features/notices/exports';
-import { billingQuery, providerReady, subscriptionsQuery, type BillingView, type SignInKind } from '@/features/settings/routing';
+import { providerReady, subscriptionsQuery, type SignInKind } from '@/features/settings/routing';
+import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { Select } from '@/kit/Select';
 import { ReadFault } from '@/pagekinds';
-import { invitees, setupQuery, type FilePerson, type KeyKind, type SetupRecord } from './queries';
+import { setupQuery, type FilePerson, type KeyKind, type SetupRecord } from './queries';
 import { keepTranscript } from './transcript';
 import './start.css';
 
-/* The first run, in Tico's sheet (deck: setup-walkthrough-v4, Part 2). Nothing runs before a plan is connected, so
+/* The first run, in Tico's sheet (deck: walkthrough-v7, slides 12-15). Nothing runs before a plan is connected, so
    Tico's lines here are the app's own, with their cards in the chat: welcome, connect a plan (tested by its sign-in
-   before anything runs), invite the people a setup file named, where to reach you, then live. A company a setup file
-   made lands on Tasks with its drafts waiting in Needs you; one started here hands the rest to Tico, which sets it up in
-   its own chat (its set-up-the-company skill). Each step follows what is true: a connected plan or a sent invite is
-   done whether it was done here or not. */
+   before anything runs), connect Gmail, connect the tools a setup file named, invite the people it named, then live.
+   A company a setup file made lands on Tasks with its approved drafts starting; one started here hands the rest to
+   Tico, which sets it up in its own chat (its set-up-the-company skill). Each step follows what is true: a connected
+   plan, Google account or tool, or a sent invite, is done whether it was done here or not. A skipped step is kept on
+   this device, so a reload (a sign-in's return) skips it again. */
 
 const ConnectPlan = lazy(() => import('@/features/settings/exports').then((m) => ({ default: m.ConnectPlan })));
+const ConnectGoogle = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.ConnectGoogle })));
+const ConnectTool = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.ConnectTool })));
 
 const TICO = 'bot:tico';
 const FAILED = 'That did not go through. Try again.';
-const LIVE = "You're live. Open any page and I'll show you around it the first time.";
+const PLANQ = 'Agents run on your AI plan. Connect Claude or ChatGPT.';
+const EMAILQ = 'Connect Gmail so agents can read and draft your mail.';
+const TOUCHQ = ['I’ll reach you in the ', 'desktop app', ' when you’re needed. Change it anytime.'] as const;
+const LASTLINE = 'Your org chart, goals and what needs you are on the left. I’m here when you need me.';
+const PLASTLINE = 'Tap your company’s icon for the org chart, goals and what needs you. I’m here when you need me.';
 
 const PLANS = [
   { kind: 'claude_token', runtime: 'claude', name: 'Claude' },
@@ -38,125 +47,185 @@ const KEYS: readonly { value: KeyKind; label: string }[] = [
   { value: 'openai_key', label: 'OpenAI' },
 ];
 
-type Reach = 'desktop' | 'phone' | 'later';
+/** What a tool a setup file names is for, as the site says it: the card's tile and line. */
+const TOOL_INFO: Record<string, readonly [string, string]> = {
+  shopify: ['Sh', 'Your store'],
+  slack: ['S', 'Where your team talks'],
+  linear: ['L', 'Where you track work'],
+  hubspot: ['H', 'Where you keep customers'],
+};
+/** Named tools the email step connects. */
+const MAIL = new Set(['gmail', 'google']);
 
 interface Line {
   id: string;
-  mine?: boolean;
   text: string;
+  card?: ReactNode;
 }
-/** Where to reach the person, as they said it, and Tico's answer (none for Not now). */
-interface Chosen {
-  how: Reach;
-  said: string;
-  text: string;
-}
+type Me = { id: string; email?: string };
 
 export function SetupChat() {
   const record = useQuery(setupQuery);
-  const me = useQuery(meQuery).data?.id;
+  const me = useQuery(meQuery).data;
   if (record.isError)
     return (
       <div className="chat-body">
         <ReadFault what="Setup" reads={[record]} />
       </div>
     );
-  if (!record.data || !me) return <MessageBones label="Loading setup" />;
+  if (!record.data || !me?.id) return <MessageBones label="Loading setup" />;
   return <Chat record={record.data} me={me} />;
 }
 
+const listOf = (words: readonly string[]) => (words.length < 2 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`);
+const drafts = (n: number) => `${n} approved ${n === 1 ? 'draft is' : 'drafts are'}`;
+
 /** "Priya", "Priya and Leo", "Priya, Leo and Sam": first names. */
 export function namesOf(people: readonly FilePerson[]): string {
-  const first = people.map((p) => p.name.trim().split(/\s+/)[0] || p.name);
-  return first.length < 2 ? (first[0] ?? '') : `${first.slice(0, -1).join(', ')} and ${first.at(-1)}`;
+  return listOf(people.map((p) => p.name.trim().split(/\s+/)[0] || p.name));
 }
 
 /** What Tico says first: a company a setup file made is welcomed back with its drafts; any other meets Tico. */
 export function welcomeOf(record: SetupRecord, company: string): string {
   if (!record.company_import) return "Hi, I'm Tico. I help companies win, with a team of AI agents.";
-  const n = record.company_import.drafts?.waiting ?? 0;
+  const { approved = 0, waiting = 0 } = record.company_import.drafts ?? {};
   const saved = `Welcome back. ${company || 'Your company'} is saved.`;
-  return n > 0 ? `${saved} ${n} ${n === 1 ? 'draft is' : 'drafts are'} waiting for your yes.` : saved;
+  if (approved > 0) return `${saved} ${drafts(approved)} waiting for your plan.`;
+  return waiting > 0 ? `${saved} ${waiting} ${waiting === 1 ? 'draft is' : 'drafts are'} waiting for your yes.` : saved;
 }
 
-/** The Gateway credit the company has left, in whole dollars, when it has any (Settings › Billing's Credit). */
-export function creditLeft(b: BillingView | undefined): number {
-  if (!b || !['active', 'low'].includes(b.state)) return 0;
-  return Math.floor(b.credits.filter((c) => c.current).reduce((n, c) => n + c.left_micros, 0) / 1_000_000);
+/** Live, with the approved drafts that start now. */
+export const liveOf = (approved: number) => (approved > 0 ? `You’re live. Your ${drafts(approved)} starting.` : 'You’re live.');
+
+/** The connection a named tool has, once it works or waits to be checked (not one that needs a key or a sign-in). */
+function connectionOf(rows: readonly ToolRow[] | undefined, id: string): ToolRow | undefined {
+  // an agent's declaration is not a connection, and a sign-in still owed is not one yet; a key or a website waiting
+  // to be checked is, and any other row (Slack, GitHub: always listed, Off as idle) only when on
+  const ours = (r: ToolRow) => (id === 'slack' ? r.kind === 'slack' : r.kind !== 'declared' && (r.service === id || r.vendor === id));
+  const works = (r: ToolRow) => (r.kind === 'api' || r.kind === 'website' ? r.status.tone !== 'fail' && r.status.tone !== 'wait' : r.status.tone === 'ok');
+  return rows?.find((r) => ours(r) && works(r) && !r.requestable);
 }
 
-function Chat({ record, me }: { record: SetupRecord; me: string }) {
+/** The steps skipped on this device for this setup (a file's fingerprint), read again after a reload. */
+function useSkips(key: string) {
+  const [skipped, setSkipped] = useState<readonly string[]>(() => {
+    try {
+      const kept: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+      return Array.isArray(kept) ? kept.filter((s): s is string => typeof s === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const skip = (step: string) => {
+    const next = [...skipped, step];
+    setSkipped(next);
+    try {
+      localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      // kept for this page only
+    }
+  };
+  return [new Set(skipped), skip] as const;
+}
+
+/** "the desktop app", linked to its download in a computer's browser. */
+function useTouchLine(): string {
+  const phone = document.documentElement.dataset.layout === 'cards';
+  const system = desktopApp() || phone ? null : systemOf(navigator);
+  const download = useQuery({ ...desktopDownloadQuery(system ?? 'mac'), enabled: !!system });
+  const [before, app, after] = TOUCHQ;
+  return system ? `${before}[${app}](${downloadHref(download.data)})${after}` : `${before}${app}${after}`;
+}
+
+function Chat({ record, me }: { record: SetupRecord; me: Me }) {
   const { data: config } = useQuery(configQuery);
   const subs = useQuery(subscriptionsQuery);
-  const billing = useQuery({ ...billingQuery, retry: false });
-  const fromFile = !!record.company_import;
-  // The people offered an invite, as first shown: the offer stays in the chat once they are sent.
-  const [offered] = useState(() => (fromFile ? invitees(record) : []));
-  const [invited, setInvited] = useState<'yes' | 'no' | null>(null);
-  const [reach, setReach] = useState<Chosen | null>(null);
+  const mine = useQuery(myGoogleQuery);
+  const google = useQuery(googleQuery);
+  const file = record.company_import;
+  const tools = (file?.tools ?? []).filter((t) => !MAIL.has(t.id));
+  const index = useQuery({ ...toolsQuery, enabled: tools.length > 0 });
+  const [skipped, skip] = useSkips(`tico.setup.skipped.${file?.fingerprint || 'here'}`);
   const [failed, setFailed] = useState(false);
   const finish = useAction('setup.finish');
+  const touch = useTouchLine();
 
-  const ready = (subs.data?.subscriptions ?? []).some(providerReady);
-  const credit = creditLeft(billing.data);
+  const plan = (subs.data?.subscriptions ?? []).find(providerReady);
   const company = config?.company_name || record.names.company_name;
+  const mailbox = mine.data?.status === 'connected' ? mine.data.mailbox || 'Connected' : google.data?.me?.covered_by_workspace ? google.data.me.mailbox : '';
+  const people = (file?.people ?? []).filter((p) => !!p.email?.trim());
 
+  // Each step's line, with its card under it until it is done; the next step starts once it is done or skipped.
   const lines: Line[] = [
     { id: 'welcome', text: welcomeOf(record, company) },
-    { id: 'plan', text: 'Agents run on your AI plan. Connect Claude or ChatGPT.' },
+    { id: 'plan', text: PLANQ, card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : <PlanCard /> },
   ];
-  if (ready) {
+  let next = !!plan;
+  if (next) {
+    const skippedIt = skipped.has('email');
     lines.push({
-      id: 'plan-done',
-      text: [
-        'Your plan runs the agents.',
-        ...(credit > 0 ? [`The $${credit} credit covers rule checks.`] : []),
-        'Agents ask before spending or reaching anyone new.',
-      ].join('\n'),
+      id: 'email',
+      text: EMAILQ,
+      card: mailbox ? <Done title="Email" sub={mailbox} /> : skippedIt ? <Done title="Email" skipped /> : <EmailCard onSkip={() => skip('email')} />,
     });
+    next = !!mailbox || skippedIt;
   }
-  const inviting = ready && offered.length > 0;
-  if (inviting) {
-    lines.push({ id: 'invite', text: `Invite ${namesOf(offered)}?` });
-    if (invited) lines.push({ id: 'invite-said', mine: true, text: invited === 'yes' ? 'Invite' : 'Not now' });
-    if (invited === 'yes') lines.push({ id: 'invite-done', text: `${namesOf(offered)} ${offered.length === 1 ? 'has an invite' : 'have invites'}.` });
+  if (next && tools.length) {
+    const cards: ReactNode[] = [];
+    for (const t of tools) {
+      const step = `tool:${t.id}`;
+      if (connectionOf(index.data?.rows, t.id)) cards.push(<Done key={t.id} title={t.name} sub="Connected" />);
+      else if (skipped.has(step)) cards.push(<Done key={t.id} title={t.name} skipped />);
+      else {
+        cards.push(<ToolCard key={t.id} id={t.id} name={t.name} onSkip={() => skip(step)} />);
+        next = false;
+        break;
+      }
+    }
+    lines.push({ id: 'tools', text: `Next, your tools: ${listOf(tools.map((t) => t.name))}.`, card: cards });
   }
-  const reached = (r: Chosen): Line[] => [{ id: 'touch-said', mine: true, text: r.said }, ...(r.text ? [{ id: 'touch-done', text: r.text }] : [])];
-  const touching = ready && (!inviting || !!invited);
-  if (touching) lines.push({ id: 'touch', text: 'Where should I reach you when you’re needed?' });
-  if (touching && reach) lines.push(...reached(reach));
+  if (next && people.length) {
+    const invited = people.filter((p) => p.invited_at);
+    const settled = invited.length === people.length || skipped.has('invite');
+    lines.push({
+      id: 'invite',
+      text: `Invite ${namesOf(people)}?`,
+      card: settled ? <Done title="Invite people" sub={invited.length ? `${namesOf(invited)} invited` : undefined} skipped={!invited.length} /> : <InviteCard people={people} onSkip={() => skip('invite')} />,
+    });
+    next = settled;
+  }
+  if (next) {
+    lines.push({ id: 'touch', text: touch });
+    if (file) {
+      const phone = document.documentElement.dataset.layout === 'cards';
+      lines.push({ id: 'live', text: liveOf(file.drafts?.approved ?? 0) }, { id: 'last', text: phone ? PLASTLINE : LASTLINE });
+    }
+  }
 
-  const goLive = async (said: Line[]) => {
-    setFailed(false);
+  const goLive = async () => {
     // What was said here stays above Tico's chat once the sheet shows it (the finish swaps this chat for it).
-    keepTranscript(asMessages([...said, ...(fromFile ? [{ id: 'live', text: LIVE }] : [])], me));
+    keepTranscript(asMessages(lines));
     const r = await finish.run({});
     if (!r.ok) {
       keepTranscript([]);
       setFailed(true);
     }
   };
-  const choose = (r: Chosen) => {
-    setReach(r);
-    void goLive([...lines, ...reached(r)]);
-  };
-  // Each card stands under its line until its step is done.
-  const cardOf = (id: string): ReactNode =>
-    id === 'plan' && !ready ? <PlanCard /> : id === 'invite' && !invited ? <InviteCard people={offered} onDone={setInvited} /> : id === 'touch' && !reach ? <TouchChips onChoose={choose} /> : null;
+  // Every step done or skipped: live, once.
+  const begin = useEffectEvent(() => void goLive());
+  const started = useRef(false);
+  useEffect(() => {
+    if (!next || started.current) return;
+    started.current = true;
+    begin();
+  }, [next]);
 
   return (
     <div className="chat-body setup-chat" role="log" aria-label="Setup with Tico">
       {lines.map((l, i) => (
-        <Message
-          key={l.id}
-          m={{ id: `tmp:setup:${l.id}`, sender_id: l.mine ? me : TICO, body: l.text }}
-          variant="tico"
-          me={me}
-          cont={i > 0 && !l.mine && !lines[i - 1]!.mine}
-          below={() => cardOf(l.id)}
-        />
+        <Message key={l.id} m={{ id: `tmp:setup:${l.id}`, sender_id: TICO, body: l.text }} variant="tico" me={me.id} cont={i > 0} below={() => l.card ?? null} />
       ))}
-      {reach && finish.pending && (
+      {finish.pending && (
         <p className="setup-wait" role="status">
           Going live
         </p>
@@ -165,7 +234,13 @@ function Chat({ record, me }: { record: SetupRecord; me: string }) {
         <div className="setup-card kcard" role="alert">
           <span>{FAILED}</span>
           <div className="setup-acts">
-            <Button variant="primary" onClick={() => void goLive(lines)}>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setFailed(false);
+                return goLive();
+              }}
+            >
               Try again
             </Button>
           </div>
@@ -175,12 +250,14 @@ function Chat({ record, me }: { record: SetupRecord; me: string }) {
   );
 }
 
+const planName = (s: { runtime?: string | null; name: string }) => PLANS.find((p) => p.runtime === s.runtime)?.name ?? s.name;
+
 /** The chat's lines as messages, a second apart and ending now, so they sort before whatever Tico says next. */
-function asMessages(lines: Line[], me: string): ChatMessage[] {
+function asMessages(lines: Line[]): ChatMessage[] {
   const end = Date.now();
   return lines.map((l, i) => ({
     id: `tmp:setup:${l.id}`,
-    sender_id: l.mine ? me : TICO,
+    sender_id: TICO,
     body: l.text,
     created_at: new Date(end - (lines.length - i) * 1000).toISOString(),
   }));
@@ -274,21 +351,87 @@ function KeyForm({ onCancel }: { onCancel: () => void }) {
   );
 }
 
-function InviteCard({ people, onDone }: { people: FilePerson[]; onDone: (said: 'yes' | 'no') => void }) {
+/** A step's card once it is done, or skipped. */
+function Done({ title, sub, skipped = false }: { title: string; sub?: string; skipped?: boolean }) {
+  return (
+    <div className="setup-card kcard">
+      <div className="setup-row">
+        <span className={skipped ? 'setup-mark is-skipped' : 'setup-mark'}>
+          <Icon name={skipped ? 'arrow' : 'check'} />
+        </span>
+        <span className="setup-what">
+          <b>{title}</b>
+          <span className="setup-sub">{skipped ? 'Skipped' : sub}</span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+const SkipButton = ({ onSkip }: { onSkip: () => void }) => <Button onClick={onSkip}>Skip</Button>;
+
+/** The person's own Gmail (Tools › Settings › Email's Connect Google), or Skip: never a dead end. */
+function EmailCard({ onSkip }: { onSkip: () => void }) {
+  const skip = <SkipButton onSkip={onSkip} />;
+  return (
+    <div className="setup-card kcard">
+      <div className="setup-row">
+        <span className="setup-tile">
+          <Icon name="mail" />
+        </span>
+        <span className="setup-what">
+          <b>Email</b>
+          <span className="setup-sub">Your inbox</span>
+        </span>
+      </div>
+      <Suspense fallback={<div className="setup-acts">{skip}</div>}>
+        <ConnectGoogle skip={skip} />
+      </Suspense>
+    </div>
+  );
+}
+
+function ToolCard({ id, name, onSkip }: { id: string; name: string; onSkip: () => void }) {
+  const [tile, sub] = Object.hasOwn(TOOL_INFO, id) ? TOOL_INFO[id]! : [name.slice(0, 1).toUpperCase(), ''];
+  const skip = <SkipButton onSkip={onSkip} />;
+  return (
+    <div className="setup-card kcard">
+      <div className="setup-row">
+        <span className="setup-tile">{tile}</span>
+        <span className="setup-what">
+          <b>{name}</b>
+          {sub && <span className="setup-sub">{sub}</span>}
+        </span>
+      </div>
+      <Suspense fallback={<div className="setup-acts">{skip}</div>}>
+        <ConnectTool id={id} name={name} skip={skip} />
+      </Suspense>
+    </div>
+  );
+}
+
+/** Each person the file named with an email, invited one at a time, or Just me. */
+function InviteCard({ people, onSkip }: { people: FilePerson[]; onSkip: () => void }) {
   const invite = useAction('setup.invite');
   const [error, setError] = useState<string | null>(null);
-  const press = async () => {
+  const [sending, setSending] = useState(false); // one invite at a time, and Just me waits for it
+  const send = async (person: FilePerson) => {
     setError(null);
-    const r = await invite.run({});
-    if (r.ok) onDone('yes');
-    else setError(reasonIn(r) ?? FAILED);
+    setSending(true);
+    const r = await invite.run({ person: person.id });
+    setSending(false);
+    if (!r.ok) setError(reasonIn(r) ?? FAILED);
   };
   return (
     <div className="setup-card kcard">
       {people.map((p) => (
         <div className="setup-row" key={p.id}>
-          <b>{p.name}</b>
-          <span className="setup-sub">{p.email}</span>
+          <Avatar kind="person" name={p.name} size={28} decorative />
+          <span className="setup-what">
+            <b>{p.name}</b>
+            <span className="setup-sub">{p.email}</span>
+          </span>
+          {p.invited_at ? <span className="setup-sub">Invited</span> : <Button disabled={sending} onClick={() => send(p)}>Invite</Button>}
         </div>
       ))}
       {error && (
@@ -296,57 +439,11 @@ function InviteCard({ people, onDone }: { people: FilePerson[]; onDone: (said: '
           {error}
         </span>
       )}
-      <div className="setup-acts">
-        <Button variant="quiet" disabled={invite.pending} onClick={() => onDone('no')}>
-          Not now
-        </Button>
-        <Button variant="primary" busy={invite.pending} onClick={() => void press()}>
-          Invite
-        </Button>
+      <div className="qchips setup-chips">
+        <button type="button" className="qchip" disabled={sending} onClick={onSkip}>
+          {people.some((p) => p.invited_at) ? 'Done' : 'Just me'}
+        </button>
       </div>
-    </div>
-  );
-}
-
-/** Where Tico reaches the person, each doing the real thing: the desktop app's download (left out inside it), or the
-    app on their phone's home screen. (Email is Settings › You: what it sends depends on the install.) */
-function TouchChips({ onChoose }: { onChoose: (chosen: Chosen) => void }) {
-  const inApp = !!desktopApp();
-  const system = inApp ? null : systemOf(navigator);
-  const download = useQuery({ ...desktopDownloadQuery(system ?? 'mac'), enabled: !!system });
-  const href = downloadHref(download.data);
-  const direct = href !== downloadHref(undefined);
-  // One choice: a second press would go live twice.
-  const [busy, setBusy] = useState(false);
-  const taken = useRef(false);
-  const choose = (chosen: Chosen) => {
-    if (taken.current) return;
-    taken.current = true;
-    setBusy(true);
-    onChoose(chosen);
-  };
-  return (
-    <div className="qchips setup-chips">
-      {!inApp && (
-        <a
-          className="qchip"
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => (busy ? e.preventDefault() : choose({ how: 'desktop', said: 'Desktop app', text: direct ? 'Done. The desktop app is downloading.' : 'Done. Pick your computer on the download page.' }))}
-          aria-disabled={busy || undefined}
-        >
-          <Icon name="download" />
-          Desktop app
-        </a>
-      )}
-      <button type="button" className="qchip" disabled={busy} onClick={() => choose({ how: 'phone', said: 'Phone', text: `Open ${location.host} on your phone and add it to your home screen.` })}>
-        <Icon name="sms" />
-        Phone
-      </button>
-      <button type="button" className="qchip" disabled={busy} onClick={() => choose({ how: 'later', said: 'Not now', text: '' })}>
-        Not now
-      </button>
     </div>
   );
 }

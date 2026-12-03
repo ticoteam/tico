@@ -18,9 +18,28 @@ SCHEMAS.update(
                         'runners': 'b',
                         'active': 'b',
                         'idle_since': {'type': ['string', 'null']},
-                        'blocker': 's',
+                        'blocker': {
+                            'type': 'string',
+                            'enum': [
+                                '',
+                                'run_queued',
+                                'run_in_progress',
+                                'task_session',
+                                'runner_job',
+                                'computer_online',
+                                'send_pending',
+                                'routine_due',
+                            ],
+                            'description': 'What keeps the server awake now; empty when nothing does or it is off',
+                        },
                         'wake_at': {'type': ['string', 'null']},
-                        'last_request': {'type': ['object', 'null']},
+                        'last_request': {
+                            'oneOf': [
+                                obj({'at': 's', 'result': 's', 'wake_at': {'type': ['string', 'null']}}),
+                                {'type': 'null'},
+                            ],
+                            'description': 'The last stop Tico was asked for, and its answer; null before one',
+                        },
                         'last_error': 's',
                     }
                 )

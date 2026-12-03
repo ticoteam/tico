@@ -1,12 +1,12 @@
 import type { AnyRouter } from '@tanstack/react-router';
 import { useRouter } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError } from '@/api/client';
 import { queryClient } from '@/data';
 import { flight, waitForTarget, wash } from '@/motion';
 import { bound } from './bind';
 import { parseInput } from './input';
-import { registry } from './registry';
+import { loadAction, onActionsLoaded, registry } from './registry';
 import type { AnyAction, Ctx, Result, Target, Via } from './types';
 
 /* After Tico navigates, the target may not exist yet; motion.md 5, case 5: wait up to 1500ms, then give up. */
@@ -15,6 +15,14 @@ const WAIT_MS = 1500;
 /** The context an input function reads (a shortcut's "the open task"), or null before the app has started. */
 export function ctxFor(via: Via): Ctx | null {
   return bound.router && { router: bound.router, queryClient, via };
+}
+
+/** The action itself: from the map given, or, from the app's registry, loading its area's file first when it has not
+    loaded yet. A loaded one comes back without waiting, so its run starts inside the press that asked (a tab, the
+    microphone). */
+function find(actions: ReadonlyMap<string, AnyAction>, id: string): AnyAction | undefined | Promise<AnyAction | undefined> {
+  const a = actions.get(id);
+  return a || actions !== registry ? a : loadAction(id);
 }
 
 /** The single dispatch for a click, a shortcut, search and Tico. Never throws. */
@@ -29,7 +37,13 @@ export async function runIn(
   via: Via,
   router: AnyRouter | null,
 ): Promise<Result> {
-  const a = actions.get(id);
+  let a: AnyAction | undefined;
+  try {
+    const found = find(actions, id);
+    a = found instanceof Promise ? await found : found;
+  } catch (e) {
+    return refused(e);
+  }
   if (!a) return { ok: false, error: `unknown_action: ${id}` };
   if (via === 'tico' && a.tico === false) return { ok: false, error: 'not_allowed' };
   const parsed = parseInput(a.input, raw);
@@ -65,7 +79,12 @@ export async function showIn(
   raw: unknown,
   router: AnyRouter | null,
 ): Promise<Result> {
-  const a = actions.get(id);
+  let a: AnyAction | undefined;
+  try {
+    a = await find(actions, id);
+  } catch (e) {
+    return refused(e);
+  }
   if (!a) return { ok: false, error: `unknown_action: ${id}` };
   if (a.tico === false) return { ok: false, error: 'not_allowed' };
   const parsed = parseInput(a.input, raw);
@@ -163,11 +182,16 @@ async function land(target: () => Target | null | undefined, show: boolean, labe
 
 /* ---------- buttons ---------- */
 
-/** For a button: `disabled` when `can` says no (given an input) or while it runs. */
+/** For a button: `disabled` when `can` says no (given an input), while it runs, and until its area's actions have
+    loaded (the first button of an area asks for them). */
 export function useAction(id: string, input?: unknown) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
-  const a = registry.get(id);
+  const a = useSyncExternalStore(onActionsLoaded, () => registry.get(id));
+  useEffect(() => {
+    // a file that fails to load leaves the button off; a press runs it again, and says why if it fails again
+    if (!a) loadAction(id).catch(() => {});
+  }, [a, id]);
   let can = !!a;
   if (a && input !== undefined) {
     const parsed = parseInput(a.input, input);

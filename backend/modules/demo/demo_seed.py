@@ -24,7 +24,9 @@ warnings.filterwarnings("ignore", message=".*starlette.testclient.*")
 from fastapi.testclient import TestClient
 
 from . import demo_content as D
-from backend import docs, goals as G, hubdb, market, onboarding, providers, question_marks, routines, slack_app, updates
+from backend import docs, goals as G, hubdb, loops, onboarding, providers, question_marks, routines, updates
+from backend.modules.market import market
+from backend.modules.channels.slack import slack_app
 from backend.auth import Identity
 from backend.scheduler import next_due, stamp
 from backend.store import H, encode
@@ -135,7 +137,7 @@ def write_registry(settings):
     (registry / "employees.yaml").write_text(
         yaml.safe_dump({"defaults": {"reasoning_effort": "high"}, "employees": employees}, sort_keys=False)
     )
-    people = [dict(person, **({"inbox_bot": "inbox-manager"} if person["id"] == "ben" else {})) for person in D.PEOPLE]
+    people = [dict(person) for person in D.PEOPLE]
     (registry / "people.yaml").write_text(
         yaml.safe_dump(
             {"default_user": "ana", "teams": {"leadership": {"root": "assistant"}}, "people": people}, sort_keys=False
@@ -169,6 +171,11 @@ def populate(settings, now=None):
     clock = Clock(now - timedelta(days=7))
     with fixed(clock):
         Builder(settings, now, clock).build()
+
+
+async def _ended(_stop, _seconds):
+    """A loop's rest that ends it before its first pass: the demo build's previews worker, which runs no batch."""
+    return True
 
 
 class Builder:
@@ -222,7 +229,7 @@ class Builder:
         # The app's media worker would settle the scans at moments of its own choosing. The build settles them itself,
         # in order, in `finish` (drain_media), so the same build always writes the same rows.
         self.media = app.state.file_metadata
-        self.media.loop = lambda: None
+        self.media.periodic = lambda: loops.Periodic("media", lambda: None, every=0, wait_first=True, rest=_ended)
         self.at(days=7)
         with TestClient(app) as api:
             self.api = api
@@ -375,9 +382,9 @@ class Builder:
                     },
                 },
             ).raise_for_status()
-        # The Linux box hosts Inbox alone; the Mac hosts the other bots.
+        # The Mac hosts the bots; the Linux box gets the Gateway bots later (demo_sections/services.py).
         for slug in [*(slug for slug, _, _ in D.BOTS), "librarian", "strategy-owner"]:
-            target = self.linux if slug == "inbox-manager" else self.mac
+            target = self.mac
             with self.store.read() as c:
                 have = c.execute("SELECT runner_id,generation FROM assignments WHERE bot=?", (slug,)).fetchone()
             if have and have["runner_id"] == target["runner_id"]:
@@ -804,9 +811,8 @@ class Builder:
 
         def work(c):
             # The routine turns of the last week are the scheduled runs (demo_sections/schedules.py), so these are left
-            # out for those bots. The Inbox's routine is off, and its turns stay.
+            # out for those bots.
             scheduled = {routine[0] for routine in D.ROUTINES} | {"strategy-owner"}
-            scheduled.discard("inbox-manager")
             for bot, hours, trigger, summary, tokens_in, tokens_out in D.TURNS:
                 if trigger == "routine" and bot in scheduled:
                     continue
@@ -996,10 +1002,6 @@ class Builder:
         slack_app.report(self.store, "connected", "Connected to the Acme Lights workspace.", team=D.SLACK["team"])
 
         def work(c):
-            c.execute(
-                "INSERT INTO mail_agent_instructions VALUES(?,?,?,?)",
-                ("inbox-manager", D.INBOX_INSTRUCTIONS, self.linux["runner_id"], H.now()),
-            )
             timestamp = str(int(self.ago(hours=1).timestamp())) + ".000001"
             for index, (name, kind, text) in enumerate(D.SLACK["thread"]):
                 ts = str(int(self.ago(hours=1 - index / 4).timestamp())) + ".000001"

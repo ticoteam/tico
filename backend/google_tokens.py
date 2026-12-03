@@ -120,6 +120,9 @@ def forget() -> None:
     """Drop every cached personal token (tests, and a server that wants a clean slate)."""
     with _LOCK:
         _CACHE.clear()
+    from . import google_mcp
+
+    google_mcp.clear_cache()
 
 
 def token(c: Conn, mailbox: str, service: str, write: bool = False) -> str:

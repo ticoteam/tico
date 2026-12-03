@@ -24,11 +24,15 @@ import re
 import sys
 import threading
 import time
+from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import Form, Request
 from fastapi.responses import RedirectResponse, Response
 
+from . import api_routing
+from .deps import Injected
 from .store import H, Problem, digest
 
 KIND = "owner-link"
@@ -184,88 +188,109 @@ SCRIPT = (
 )
 
 
-def register(app, auth):
-    """GET shows the button, POST spends the link. Both answer 404 unless this is an owner-link server, or a hosted
-    OIDC one with the link as break-glass."""
+@dataclass(frozen=True)
+class Services:
+    # The break-glass link's wrong tries; an owner-link server keeps its own on the proxy.
+    failures: Failures
+
+
+def wire(app: Any) -> None:
+    app.state.owner_link_services = Services(failures=Failures())
+
+
+# GET shows the button, POST spends the link. Both answer 404 unless this is an owner-link server, or a hosted
+# OIDC one with the link as break-glass.
+router = api_routing.router()
+
+
+def _active(auth):
+    from . import oidc
+
+    if isinstance(auth.proxy, OwnerLink):
+        return auth.proxy
+    if isinstance(auth.proxy, oidc.Oidc) and break_glass(auth.settings):
+        return auth.proxy
+    raise Problem("not_found", "Not found", 404)
+
+
+@router.get(LINK_PATH)
+def owner_link_page(request: Request, deps: Injected, signed_out: str = "", next: str = ""):
+    from . import oidc
+
+    auth = deps.auth
+    settings = auth.settings
+    _active(auth)
+    if set(request.query_params) - {"next", "signed_out"}:
+        # The secret goes after #, never in the query, where logs in front of the server would keep it. The app's
+        # own `next` (ui/app/session.ts: where to come back to) and sign-out's marker are all a query may carry.
+        return oidc._page(settings, 400, "This sign-in link is not valid", ASK)
+    if signed_out:
+        return oidc._page(settings, 200, "Signed out", "You are signed out. " + ASK)
+    back = oidc.safe_next(next)
+    form = (
+        '<form method="post" action="'
+        + LINK_PATH
+        + '"><input type="hidden" id="owner-link-token" name="token">'
+        + ('<input type="hidden" name="next" value="' + html.escape(back) + '">' if back != "/" else "")
+        + '<button class="b" id="owner-link-button" type="submit" disabled>Sign in</button></form>'
+        '<script src="' + SCRIPT_PATH + '"></script>'
+    )
+    page = oidc._page(
+        settings,
+        200,
+        "Sign in to " + settings.app_name,
+        "Open the sign-in link Tico sent you, then sign in as "
+        + html.escape(settings.owner_email)
+        + ". The link works once; if it was used or is a week old, "
+        + ASK[0].lower()
+        + ASK[1:]
+        + form,
+    )
+    page.headers["Cache-Control"] = "no-store"
+    # same-origin, not no-referrer: under no-referrer a browser sends the press with `Origin: null`, which the
+    # cross-site check below refuses. A referrer never carries the fragment, and this page has no secret in its query.
+    page.headers["Referrer-Policy"] = "same-origin"
+    return page
+
+
+@router.get(SCRIPT_PATH)
+def owner_link_script(deps: Injected):
+    _active(deps.auth)
+    return Response(SCRIPT, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@router.post(LINK_PATH)
+def owner_link_sign_in(
+    request: Request, deps: Injected, token: str = Form("", max_length=128), next: str = Form("", max_length=2048)
+):
     from . import oidc
     from .client_ip import client_ip
 
+    auth = deps.auth
     settings, store = auth.settings, auth.store
-    # The break-glass link's wrong tries; an owner-link server keeps its own on the proxy.
-    failures = Failures()
-
-    def active():
-        if isinstance(auth.proxy, OwnerLink):
-            return auth.proxy
-        if isinstance(auth.proxy, oidc.Oidc) and break_glass(settings):
-            return auth.proxy
-        raise Problem("not_found", "Not found", 404)
-
-    @app.get(LINK_PATH)
-    def owner_link_page(request: Request, signed_out: str = "", next: str = ""):
-        active()
-        if set(request.query_params) - {"next", "signed_out"}:
-            # The secret goes after #, never in the query, where logs in front of the server would keep it. The app's
-            # own `next` (ui/app/session.ts: where to come back to) and sign-out's marker are all a query may carry.
-            return oidc._page(settings, 400, "This sign-in link is not valid", ASK)
-        if signed_out:
-            return oidc._page(settings, 200, "Signed out", "You are signed out. " + ASK)
-        back = oidc.safe_next(next)
-        form = (
-            '<form method="post" action="'
-            + LINK_PATH
-            + '"><input type="hidden" id="owner-link-token" name="token">'
-            + ('<input type="hidden" name="next" value="' + html.escape(back) + '">' if back != "/" else "")
-            + '<button class="b" id="owner-link-button" type="submit" disabled>Sign in</button></form>'
-            '<script src="' + SCRIPT_PATH + '"></script>'
-        )
-        page = oidc._page(
-            settings,
-            200,
-            "Sign in to " + settings.app_name,
-            "Open the sign-in link Tico sent you, then sign in as "
-            + html.escape(settings.owner_email)
-            + ". The link works once; if it was used or is a week old, "
-            + ASK[0].lower()
-            + ASK[1:]
-            + form,
-        )
-        page.headers["Cache-Control"] = "no-store"
-        # same-origin, not no-referrer: under no-referrer a browser sends the press with `Origin: null`, which the
-        # cross-site check below refuses. A referrer never carries the fragment, and this page has no secret in its query.
-        page.headers["Referrer-Policy"] = "same-origin"
-        return page
-
-    @app.get(SCRIPT_PATH)
-    def owner_link_script():
-        active()
-        return Response(SCRIPT, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
-
-    @app.post(LINK_PATH)
-    def owner_link_sign_in(
-        request: Request, token: str = Form("", max_length=128), next: str = Form("", max_length=2048)
-    ):
-        proxy = active()
-        # The app's cross-site check is for signed-in writes; this press comes before any sign-in, so it checks itself.
-        origin = request.headers.get("origin")
-        if origin and not settings.allows_origin(origin):
-            raise Problem("origin", "Cross-site writes are not allowed", 403)
-        ip = client_ip(request, settings)
-        tries = getattr(proxy, "failures", failures)
-        if tries.blocked(ip):
-            return oidc._page(settings, 429, "Too many tries", "Wait a few minutes, or " + ASK[0].lower() + ASK[1:])
-        with store.transaction() as c:
-            human = c.execute("SELECT id FROM humans WHERE lower(email)=?", (settings.owner_email,)).fetchone()
-            ok = bool(human) and spend(c, token)
-            sid = proxy.start_session(c, human["id"], settings.owner_email) if ok else ""
-        if not ok:
-            tries.note(ip)
-            return oidc._page(settings, 410, "This sign-in link has been used or has expired", ASK)
-        # Back where the app was, a same-origin path only (oidc.safe_next: never another site, never //, \\ or a scheme).
-        response = RedirectResponse(oidc.safe_next(next), status_code=303)
-        proxy.set_cookie(response, proxy.cookie, sid, settings.session_absolute_seconds)
-        response.headers["Cache-Control"] = "no-store"
-        return response
+    services: Services = request.app.state.owner_link_services
+    failures = services.failures
+    proxy = _active(auth)
+    # The app's cross-site check is for signed-in writes; this press comes before any sign-in, so it checks itself.
+    origin = request.headers.get("origin")
+    if origin and not settings.allows_origin(origin):
+        raise Problem("origin", "Cross-site writes are not allowed", 403)
+    ip = client_ip(request, settings)
+    tries = getattr(proxy, "failures", failures)
+    if tries.blocked(ip):
+        return oidc._page(settings, 429, "Too many tries", "Wait a few minutes, or " + ASK[0].lower() + ASK[1:])
+    with store.transaction() as c:
+        human = c.execute("SELECT id FROM humans WHERE lower(email)=?", (settings.owner_email,)).fetchone()
+        ok = bool(human) and spend(c, token)
+        sid = proxy.start_session(c, human["id"], settings.owner_email) if ok else ""
+    if not ok:
+        tries.note(ip)
+        return oidc._page(settings, 410, "This sign-in link has been used or has expired", ASK)
+    # Back where the app was, a same-origin path only (oidc.safe_next: never another site, never //, \\ or a scheme).
+    response = RedirectResponse(oidc.safe_next(next), status_code=303)
+    proxy.set_cookie(response, proxy.cookie, sid, settings.session_absolute_seconds)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def main(argv=None):

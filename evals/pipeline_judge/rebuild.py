@@ -11,6 +11,13 @@ check and bar, no ids and no text) is committed, in results/, beside pipeline_ju
          about 830 calls and well under $1. Answers are kept in the cache, so a rerun asks only what it has not.
   bars   reads each check's verdicts at every bar in GRID and picks the lowest bar that keeps met-then-sent-back no
          higher than today's and unsure under UNSURE_UNDER (`choose`), and writes the result (--out).
+  compare  reads each verdict the server would give now (pipeline_judges._part_lines at BARS) beside the one Jev gave
+         then (the label's `verdict`): counts of each, the unreadable and unanswered, and every verdict that changed.
+
+`--rubric CHECK=FILE` asks a check with the bar a stage runs (a team's text, such as the Review bar with a paragraph
+added, task #4976) instead of the preset's: each page is asked what the server asks for that text (`_asked`: the
+check's parts and an added paragraph's part), and each answer is kept under a key of the questions asked, so a new
+wording is asked again; use a fresh --cache per wording all the same (symlink pages/ and tasks/).
 
 `--context CSV` (verdict_id, context_json) gives what each verdict was judged against (the PRs' heads then, the release):
 without it a page is judged against its task alone, and a part that needs the head or the release cannot be told.
@@ -26,6 +33,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -58,8 +66,10 @@ RUBRIC_OF = {
 # The bars tried: a part is yes at met_at or more. Below 0.5 a yes would be likelier no than yes, so the grid starts there.
 GRID = tuple(round(0.5 + 0.05 * i, 2) for i in range(10))  # 0.5 .. 0.95
 UNSURE_UNDER = 0.10
+# The bar each check is asked with: the preset's, or a stage's own text (`--rubric`).
+RUBRICS = dict(RUBRIC_OF)
 LABEL = "pipeline-requirement@eval-rebuild"
-KEY_VERSION = 2  # bumped when what Jev is shown changes, so earlier answers are asked again
+KEY_VERSION = 3  # bumped when what Jev is shown changes, so earlier answers are asked again
 WORKERS = 4
 
 
@@ -69,15 +79,16 @@ def outcome(row):
     return {"sent back": "sent_back", "new version": "rewritten", "closed": "closed"}.get(row["next"], "moved_on")
 
 
-def verdict_at(check, parts, met_at, not_met_at=P.NOT_MET_AT):
+def verdict_at(check, parts, met_at, not_met_at=P.NOT_MET_AT, added=""):
     """The verdict the server gives these part probabilities at this bar (pipeline_judges._part_lines; a part with its
     own stricter yes line keeps it, `part_bar`): not met when any part is no, unsure when any part is neither or
-    missing, else met. No parts (the call failed) is unsure."""
+    missing, else met. No parts (the call failed) is unsure. `added` is a team's paragraph after the check's text,
+    asked as one more part (pipeline_judges.parts_of)."""
     if not parts:
         return "unsure"
     said = [
         P._band(parts[part.key], P.part_bar(part, (met_at, not_met_at))) if part.key in parts else "unsure"
-        for part in P.CHECKS[check]
+        for part in P.parts_of(check, added)
     ]
     return "not_met" if "no" in said else "unsure" if "unsure" in said else "met"
 
@@ -103,7 +114,7 @@ def measure(rows):
     }
 
 
-def choose(check, rows, grid=GRID):
+def choose(check, rows, grid=GRID, added=""):
     """Each bar's measure for one check's rows ({parts, outcome, today}: today is the verdict Jev gave then), today's,
     and the bar: the lowest in `grid` whose met-then-sent-back rate is no higher than today's and whose unsure rate is
     under UNSURE_UNDER, or None when no bar does both.
@@ -111,7 +122,7 @@ def choose(check, rows, grid=GRID):
     A send-back counts against a bar only when some bar could have held it (not met or unsure there) with unsure under
     UNSURE_UNDER; one no such bar holds is out of reach, counted apart, today's included, and named in `out_of_reach`
     with its weakest part. A person who sends back the work itself, every part plainly there, is not Jev's to catch."""
-    verdicts = {met_at: [verdict_at(check, r["parts"], met_at) for r in rows] for met_at in grid}
+    verdicts = {met_at: [verdict_at(check, r["parts"], met_at, added=added) for r in rows] for met_at in grid}
     unsure_ok = [met_at for met_at in grid if rows and verdicts[met_at].count("unsure") / len(rows) < UNSURE_UNDER]
     reach = [
         r["outcome"] != "sent_back" or any(verdicts[met_at][i] != "met" for met_at in unsure_ok)
@@ -190,8 +201,8 @@ def fetch(rows, cache):
     return missing
 
 
-def state_of(row, cache, context):
-    """The requirement and state the server builds for this page (page_verdicts.job_of, pipeline_judges._state)."""
+def job_of(row, cache, context):
+    """The check, and the requirement and attachment the server builds for this page (page_verdicts.job_of)."""
     check = CHECK_OF[row["check"]]
     page = json.loads((cache / "pages" / f"{row['file_id']}@{row['page_version']}.json").read_text())
     task = json.loads((cache / "tasks" / f"{row['task_id']}.json").read_text())
@@ -204,7 +215,7 @@ def state_of(row, cache, context):
     prs = [
         link for link in task.get("links") or [] if link.get("kind") == "pr" and link.get("repo") and link.get("number")
     ]
-    judged = {"rubric": RUBRIC_OF[check], "context": context or {"task": row["task_id"]}}
+    judged = {"rubric": RUBRICS[check], "context": context or {"task": row["task_id"]}}
     digest = hashlib.sha256((page.get("text") or "").encode()).hexdigest()
     requirement, attachment = V.job_of(
         {"id": row.get("requirement_id") or "r", "name": NAME_OF[check]},
@@ -222,13 +233,43 @@ def state_of(row, cache, context):
         # The task's PR, as the server passes it when the task links exactly one.
         {"repo": prs[0]["repo"], "number": prs[0]["number"], "detail": None} if len(prs) == 1 else None,
     )
+    return check, requirement, attachment
+
+
+def state_of(row, cache, context):
+    """The check and the state the server shows Jev for this page (pipeline_judges._state)."""
+    check, requirement, attachment = job_of(row, cache, context)
     return check, P._state(requirement, attachment)
 
 
-def _key(row, context):
+def verdict_now(requirement, attachment, state, parts):
+    """The verdict, p and reason the server gives from these parts: pipeline_judges._finish, so a page Jev was not shown
+    whole (cut or unreadable) is unsure and a met on a cut spec is unsure, as in production (Review 1 on #5624)."""
+    said = P._finish(P._base(requirement, attachment, "jev"), requirement, attachment, state, {"parts": parts})
+    return said["verdict"], said["p"], said["reason"]
+
+
+def _questions_of(check, state):
+    """What the server asks about this page for the check's bar (pipeline_judges._asked)."""
+    return P._asked(RUBRICS[check], state["attachment"].get("text"))
+
+
+def _key(row, context, questions=None, rubric=""):
+    """The answer's cache key: the verdict, what it was judged against, the bar's text and the questions asked. The
+    text is in the key on its own, so an edit the questions do not show is still asked anew (CodeRabbit on #5624)."""
     return hashlib.sha256(
-        json.dumps([KEY_VERSION, row["verdict_id"], context or {}], sort_keys=True).encode()
+        json.dumps([KEY_VERSION, row["verdict_id"], context or {}, questions or {}, rubric], sort_keys=True).encode()
     ).hexdigest()[:16]
+
+
+def _answer_of(row, cache, context):
+    """The cached answer to this verdict's page as the bar now asks it (one with no parts when there is none), with the
+    requirement, attachment and state it was asked about."""
+    check, requirement, attachment = job_of(row, cache, context)
+    state = P._state(requirement, attachment)
+    out = cache / "answers" / f"{_key(row, context, _questions_of(check, state), RUBRICS[check])}.json"
+    said = json.loads(out.read_text()) if out.exists() else {"parts": {}}
+    return check, said, (requirement, attachment, state)
 
 
 def readable(rows, cache):
@@ -244,13 +285,14 @@ def ask(rows, cache, contexts):
 
     def one(row):
         context = contexts.get(row["verdict_id"])
-        out = answers_dir / f"{_key(row, context)}.json"
+        check, state = state_of(row, cache, context)
+        questions = _questions_of(check, state)
+        out = answers_dir / f"{_key(row, context, questions, RUBRICS[check])}.json"
         if out.exists():
             return None
-        check, state = state_of(row, cache, context)
         with tempfile.TemporaryDirectory() as tmp:
             q, s = Path(tmp) / "q.json", Path(tmp) / "s.json"
-            q.write_text(json.dumps(P._questions(check)))
+            q.write_text(json.dumps(questions))
             s.write_text(json.dumps(state))
             for _ in range(2):
                 try:
@@ -282,14 +324,13 @@ def bars(rows, cache, contexts):
     by_check, cost, unanswered = {}, 0.0, 0
     kept = readable(rows, cache)
     for row in kept:
-        out = cache / "answers" / f"{_key(row, contexts.get(row['verdict_id']))}.json"
-        said = json.loads(out.read_text()) if out.exists() else {"parts": {}}
+        _check, said, _job = _answer_of(row, cache, contexts.get(row["verdict_id"]))
         cost += said.get("cost_usd") or 0.0
         unanswered += not said["parts"]
         by_check.setdefault(CHECK_OF[row["check"]], []).append(
             {"parts": said["parts"], "outcome": outcome(row), "today": row["verdict"]}
         )
-    result = {check: choose(check, rows_) for check, rows_ in by_check.items()}
+    result = {check: choose(check, rows_, added=P.added_of(RUBRICS[check])) for check, rows_ in by_check.items()}
     return {
         "verdicts": len(rows),
         "unreadable": len(rows) - len(kept),
@@ -304,6 +345,62 @@ def bars(rows, cache, contexts):
             for check, r in sorted(result.items())
         },
     }
+
+
+def compare(rows, cache, contexts):
+    """Each check's verdicts as Jev gave them then (the label's `verdict`) and as the server gives them now from the
+    cached answers (pipeline_judges._finish at BARS, with the bar's added paragraph), the rows whose page could not
+    be read or whose call gave no answer, and each verdict that changed with the reason the server gives now."""
+    out = {"verdicts": len(rows), "unreadable": len(rows) - len(readable(rows, cache)), "checks": {}, "changed": []}
+    for row in readable(rows, cache):
+        check, said, job = _answer_of(row, cache, contexts.get(row["verdict_id"]))
+        one = out["checks"].setdefault(
+            check, {"n": 0, "unanswered": 0, "cost_usd": 0.0, "then": Counter(), "now": Counter(), "moves": Counter()}
+        )
+        one["n"] += 1
+        one["cost_usd"] = round(one["cost_usd"] + (said.get("cost_usd") or 0.0), 6)
+        then = row["verdict"].replace(" ", "_")
+        if said["parts"]:
+            now, _p, reason = verdict_now(*job, said["parts"])
+        else:
+            one["unanswered"] += 1
+            now, reason = "unanswered", ""
+        one["then"][then] += 1
+        one["now"][now] += 1
+        one["moves"][f"{then} -> {now}"] += 1
+        if now != then:
+            out["changed"].append(
+                {"verdict_id": row["verdict_id"], "check": check, "then": then, "now": now, "reason": reason}
+            )
+    for one in out["checks"].values():
+        for key in ("then", "now", "moves"):
+            one[key] = dict(sorted(one[key].items()))
+    return out
+
+
+def compare_table(result):
+    """The comparison as markdown, counts only (no ids and no page text, so it can be committed)."""
+    lines = [f"{result['verdicts']} verdicts, {result['unreadable']} with a page version that could not be read.", ""]
+    for check, one in sorted(result["checks"].items()):
+        n = one["n"]
+        lines += [
+            f"### {NAME_OF[check]} ({n} read, {one['unanswered']} unanswered, ${one['cost_usd']:.4f})",
+            "",
+            "| | met | not met | unsure | unsure % |",
+            "|---|---|---|---|---|",
+        ]
+        for when in ("then", "now"):
+            c = one[when]
+            unsure = c.get("unsure", 0) + c.get("unanswered", 0)
+            lines.append(
+                f"| {when} | {c.get('met', 0)} | {c.get('not_met', 0)} | {unsure} | {unsure / n:.0%} |"
+                if n
+                else f"| {when} | 0 | 0 | 0 | - |"
+            )
+        lines += ["", "| then -> now | verdicts |", "|---|---|"]
+        lines += [f"| {move} | {count} |" for move, count in one["moves"].items()]
+        lines.append("")
+    return "\n".join(lines)
 
 
 def table(result):
@@ -338,13 +435,26 @@ def table(result):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("step", choices=("fetch", "ask", "bars"))
+    parser.add_argument("step", choices=("fetch", "ask", "bars", "compare"))
     parser.add_argument("--labels", required=True)
     parser.add_argument("--cache", required=True)
     parser.add_argument("--context")
     parser.add_argument("--only", help="checks to take, comma-separated: spec,review,two_reviews,qa,validate")
-    parser.add_argument("--out", help="bars: write the result here as .json and .md")
+    parser.add_argument("--out", help="bars, compare: write the result here as .json and .md")
+    parser.add_argument(
+        "--rubric", action="append", default=[], help="CHECK=FILE: ask this check with the bar in FILE (repeatable)"
+    )
     args = parser.parse_args(argv)
+    RUBRICS.clear()
+    RUBRICS.update(RUBRIC_OF)
+    for one in args.rubric:
+        check, _, path = one.partition("=")
+        text = Path(path).read_text()
+        if check not in RUBRIC_OF or P.check_of(text) != check:
+            # The replay scores a check's parts (bars, compare): a text the server would ask whole is not that check,
+            # and its answers would be scored against parts it was never asked (CodeRabbit on #5624).
+            parser.error(f"--rubric {check}: {path} is not read as the {check} check (pipeline_judges.check_of)")
+        RUBRICS[check] = text
     rows = load_labels(args.labels)
     if args.only:
         rows = [r for r in rows if CHECK_OF[r["check"]] in args.only.split(",")]
@@ -353,6 +463,13 @@ def main(argv=None):
         problems = fetch(rows, cache)
     elif args.step == "ask":
         problems = ask(rows, cache, contexts)
+    elif args.step == "compare":
+        result = compare(rows, cache, contexts)
+        if args.out:
+            Path(args.out).with_suffix(".json").write_text(json.dumps(result, indent=1) + "\n")
+            Path(args.out).with_suffix(".md").write_text(compare_table(result) + "\n")
+        print(compare_table(result))
+        problems = []
     else:
         result = bars(rows, cache, contexts)
         if args.out:

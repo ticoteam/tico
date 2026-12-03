@@ -1,4 +1,4 @@
-"""An ad spend import (backend/finance/ad_import.py) reads only keys the person or bot who bound them may use (the vault's
+"""An ad spend import (backend/modules/finance/finance/ad_import.py) reads only keys the person or bot who bound them may use (the vault's
 rule, store/tico.py `may_use_credential`), as a bank connection does (test_finance_credential_use.py): binding a key
 one may not use is refused, and a run refuses, logged, an import whose binder may no longer use one of its keys, before
 any key is read or sent to Google or Meta."""
@@ -10,11 +10,11 @@ import pytest
 
 from backend import hubdb as H
 from backend.credentials import Vault
-from backend.finance import ad_import as AI
-from backend.finance import ads as FAds
-from backend.finance import banking
-from backend.finance.core.errors import FinanceError
-from backend.finance.store import ads as SA
+from backend.modules.finance.finance import ad_import as AI
+from backend.modules.finance.finance import ads as FAds
+from backend.modules.finance.finance import banking
+from backend.modules.finance.finance.core.errors import FinanceError
+from backend.modules.finance.finance.store import ads as SA
 from backend.store import Store
 from backend.tests.helpers.finance_ad_spend import http, key, meta, tool
 from backend.tests.helpers.finance_fixtures import AT, OWNER, act, books, finance_template, store  # noqa: F401

@@ -28,8 +28,10 @@ const group = (id: string, name: string, parent: string, bots: string[] = [], pe
   name,
   parent,
   bots,
+  bot_slugs: bots,
   people,
   lead,
+  order: 0,
 });
 const groups = [group('g1', 'Product & Design', ''), group('g2', 'Design', 'g1', ['0190-ana']), group('g3', 'Brand', 'g2', [], ['p1'])];
 

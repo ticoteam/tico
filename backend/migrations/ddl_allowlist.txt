@@ -3,8 +3,8 @@
 backend/devcopy.py:1
 backend/directory.py:1
 backend/events.py:5
-backend/finance/store/tico.py:1
 backend/github_app.py:2
+backend/modules/finance/finance/store/tico.py:1
 backend/provenance_clock.py:2
 backend/roster_clock.py:2
 backend/row_clock.py:2

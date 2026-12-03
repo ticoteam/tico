@@ -9,7 +9,7 @@
   connectors/slack.py file --id F0123ABCD
 
 Every call goes to Tico as this run's bot (HUB_API_URL and HUB_TOKEN), and Tico's Slack gateway, which holds the one
-Slack token, reads and posts for it (backend/slack_bots.py). With the gateway off, Tico says what to start.
+Slack token, reads and posts for it (backend/modules/channels/slack/slack_bots.py). With the gateway off, Tico says what to start.
 
 Tico checks every call, not this script: the bot's `tools:` entry for slack (`read` to read, `post` to post or DM, an
 optional `channels:` list or `channels: all` for any channel the gateway can see, and `dms: false`), onboarding, the

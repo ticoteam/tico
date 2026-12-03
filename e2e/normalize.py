@@ -11,9 +11,9 @@ TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z")
 UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 DIGEST = re.compile(r"\b[0-9a-f]{64}\b")
 
-# Keys whose values change on every run: opaque tokens and cursors, and measured durations (a timer's reading, an
-# age, how long something took). Their presence still matters; only the value is replaced.
-VOLATILE = frozenset({"cursor", "next_cursor", "next_before", "etag", "token"})
+# Keys whose values change on every run: opaque tokens and cursors, a calendar day the run fell on (Tico's feed), and
+# measured durations (a timer's reading, an age, how long something took). Their presence still matters; only the value is replaced.
+VOLATILE = frozenset({"cursor", "next_cursor", "next_before", "etag", "token", "day"})
 # A string `version` is an opaque digest of the answer (Needs you holds a version to ask "changed?"); an integer
 # version is a row's counter and stays.
 OPAQUE_WHEN_TEXT = frozenset({"version"})

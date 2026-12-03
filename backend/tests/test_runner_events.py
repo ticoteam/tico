@@ -2,7 +2,6 @@
 changes reach only the computer they concern, as hints with no values; a resume sends only what came
 since, a client past the log is reset, and a revoked computer's stream ends."""
 
-import asyncio
 import json
 import sqlite3
 
@@ -134,8 +133,7 @@ def test_keepalives_go_out_while_other_computers_changes_keep_ringing_the_bell(a
     bell = E.runner_bell(api.app.state.store)
 
     async def rings(generation, timeout):
-        await asyncio.sleep(0.05)
-        return True
+        return True  # rung at once, every time: no wait ever times out
 
     stream = live(computer["token"], path="/api/v2/runners/me/events")
     stream.until(topic("ready"))
@@ -199,3 +197,45 @@ def test_an_importer_moved_tells_the_computers_it_left_and_joined_that_take_rela
     assert kinds(new, again) == []
     assert post(api, "meeting-importers/granola", {"enabled": False, "runner_id": new["runner_id"]}) == {"ok": True}
     assert kinds(new, again) == ["importers"] and kinds(new, same) == ["importers"]
+
+
+def test_work_for_one_computer_rings_only_its_stream(api):
+    """A write's runner rows ring the computers they name: another computer's stream neither wakes nor reads."""
+    a, b = runner(api, label="A"), runner(api, label="B")
+    assign(api, a, "ops")
+    ready(api, a, ["ops"]), ready(api, b, [])
+    bell = E.runner_bell(api.app.state.store)
+    start = newest(api)
+    marks = {c["runner_id"]: bell.mark(c["runner_id"]) for c in (a, b)}
+    post(api, "chat/ops", {"text": "Please summarize the current work."})
+    assert bell.mark(a["runner_id"]) != marks[a["runner_id"]] and bell.due(a["runner_id"], start)
+    assert bell.mark(b["runner_id"]) == marks[b["runner_id"]] and not bell.due(b["runner_id"], start)
+    assert [data["kind"] for _, data in told(api, a, start)[0]] == ["work"]
+
+
+def test_the_runner_bell_wakes_the_named_computer_everyone_on_an_unnamed_ring_and_finds_other_writers():
+    import asyncio
+
+    bell = E.RunnerDoorbell()
+
+    async def waits(ring):
+        marks = {s: bell.mark(s) for s in ("a", "b")}
+        waiting = {s: asyncio.ensure_future(bell.wait(marks[s], 0.5)) for s in marks}
+        await asyncio.sleep(0)
+        await asyncio.to_thread(ring)
+        return {s: await waiting[s] for s in waiting}
+
+    assert asyncio.run(waits(lambda: bell.ring_for({"a": 5}))) == {"a": True, "b": False}
+    assert bell.due("a", 4) and not bell.due("b", 4) and bell.latest == 5
+    assert asyncio.run(waits(lambda: bell.ring_for({"a": 5}))) == {"a": False, "b": False}, "no news, no ring"
+    assert asyncio.run(waits(lambda: bell.ring_for({None: 6, "a": 6}))) == {"a": True, "b": True}
+    assert bell.due("b", 5)
+    assert asyncio.run(waits(lambda: bell.observe(7))) == {"a": True, "b": True}
+    # Another process's write: the shared reader's look names its computer, and only that one wakes.
+    c = sqlite3.connect(":memory:", check_same_thread=False)
+    c.execute("CREATE TABLE changes(seq INTEGER PRIMARY KEY, topic TEXT, subject_id TEXT)")
+    c.execute("CREATE INDEX changes_topic ON changes(topic, seq)")
+    c.executemany("INSERT INTO changes VALUES(?,?,?)", [(8, "runner", "b"), (9, "tasks", "a"), (10, "runner", "b")])
+    assert asyncio.run(waits(lambda: bell._noticed(bell._news(c)))) == {"a": False, "b": True}
+    assert bell.due("b", 9) and not bell.due("a", 9)
+    assert bell._news(c) == {}, "the next look starts past what it has seen"

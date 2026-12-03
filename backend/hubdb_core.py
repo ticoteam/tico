@@ -16,7 +16,8 @@ def human_actor(pid):
 
 
 def actor_kind(actor):
-    """`bot`, `human`, `keeper`, or None for anything else."""
+    """`bot`, `human`, `keeper`, `integration` (two-way issue sync's inbound changes, backend/issue_sync.py: allowed
+    only on its own pairs' tasks), or None for anything else."""
     a = str(actor or "").strip()
     if a == TICO_ACTOR:
         return TICO_ACTOR
@@ -24,6 +25,8 @@ def actor_kind(actor):
         return "bot"
     if a.startswith("human:"):
         return "human"
+    if a.startswith("integration:"):
+        return "integration"
     return None
 
 

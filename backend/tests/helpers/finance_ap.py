@@ -1,7 +1,7 @@
 """Helpers that other tests share, moved out of test_finance_ap.py so they import no test file."""
 
-from backend.finance import reads as FR
-from backend.finance.core import feeds as F
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.core import feeds as F
 from backend.tests.helpers.finance_fixtures import AT, MERCURY, OWNER, act
 
 
@@ -43,8 +43,8 @@ def _events(c, name) -> list[tuple[str, str]]:
 
 
 def _ingest(c, raw, at=AT):
-    from backend.finance import banking
-    from backend.finance.context import load
+    from backend.modules.finance.finance import banking
+    from backend.modules.finance.finance.context import load
 
     cid = str(c.execute("SELECT id FROM fin_connections").fetchone()[0])
     return banking.ingest(load(c, at), cid, F.mercury_txn(raw, 0))

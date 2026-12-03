@@ -4,10 +4,10 @@ sweep that prices every workflow run into Finance account 6150, and the Rules se
 import pytest
 
 from backend import ci_runs
-from backend.finance import ci as FC
-from backend.finance import setup as FS
-from backend.finance.store import budgets as SB
-from backend.finance.store import ledger as SL
+from backend.modules.finance.finance import ci as FC
+from backend.modules.finance.finance import setup as FS
+from backend.modules.finance.finance.store import budgets as SB
+from backend.modules.finance.finance.store import ledger as SL
 from backend.store import H, Problem
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, budget, books, finance_template, store  # noqa: F401
 

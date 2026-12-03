@@ -282,3 +282,397 @@ def test_report_order_writes_are_registered_before_the_org_rule_seal(tmp_path, a
         assert not any("org/order" in str(op) or "order_set" in str(op) for op in table)
     finally:
         built.close()
+
+
+# Route modules whose install closures became module routers (no-install-closure, wave 1).
+MOVED = (
+    "app_view",
+    "ask_snoozes",
+    "audit_log",
+    "bot_hours",
+    "brand_icons",
+    "documents",
+    "fleet_runner_routes",
+    "flight",
+    "flow_ping",
+    "outcome_stats",
+    "page_history",
+    "people_routes",
+    "pipeline_notes_api",
+    "preferences_routes",
+    "presence",
+    "setup_gaps",
+    "setup_handoff",
+    "task_actions_routes",
+    "task_context",
+    "task_pipelines_routes",
+    "team_icon",
+    "template_refresh",
+    "thread_api",
+    "web_routes",
+)
+# backend/modules/ route modules whose install closures became module routers (no-install-closure, wave 2).
+MOVED += (
+    "modules.channels.calendar.calendar_api",
+    "modules.channels.calls.call_follow_ups",
+    "modules.channels.calls.call_notes",
+    "modules.channels.calls.calls",
+    "modules.channels.calls.granola_mcp",
+    "modules.channels.calls.live_meetings",
+    "modules.channels.calls.meeting_importers",
+    "modules.channels.calls.meeting_items",
+    "modules.channels.calls.meeting_review",
+    "modules.channels.calls.meeting_task_links",
+    "modules.channels.mail.email_sending",
+    "modules.channels.mail.letters",
+    "modules.channels.mail.mailboxes",
+    "modules.channels.mail.mail",
+    "modules.channels.mail.mail_settings",
+    "modules.channels.mail.postal_mail",
+    "modules.channels.slack.slack_app",
+    "modules.channels.slack.slack_bots",
+    "modules.channels.slack.slack_channels",
+    "modules.channels.slack.slack_threads",
+    "modules.feedback.feedback",
+    "modules.growth.growth_computed",
+    "modules.growth.growth_core",
+    "modules.growth.growth_customers",
+    "modules.growth.growth_finance",
+    "modules.growth.growth_numbers",
+    "modules.growth.growth",
+    "modules.growth.growth_segments",
+    "modules.market.market",
+    "modules.market.market_briefing",
+    "modules.market.market_spend",
+    "modules.market.market_strategy",
+    "modules.market.market_watch",
+    "modules.support.support_access",
+    "modules.support.support",
+)
+# Core route modules A to F whose install closures became module routers (no-install-closure, wave 3).
+MOVED += (
+    "access_requests",
+    "access_routes",
+    "account_routes",
+    "api_tools",
+    "archive",
+    "ask_ingest",
+    "assistant_changes",
+    "assistant_share",
+    "automation_overview",
+    "batch_routes",
+    "billing_routes",
+    "bot_copy",
+    "bot_seats_routes",
+    "bot_status_routes",
+    "bot_task_tabs",
+    "bot_tools",
+    "brand",
+    "cards",
+    "chat_goals",
+    "ci_runs",
+    "cloud_agents",
+    "company_server",
+    "company_storage",
+    "compute_pool",
+    "computers_routes",
+    "connectors",
+    "connectors_floor",
+    "context_search",
+    "counsel",
+    "directory",
+    "doc_sources",
+    "downloads",
+    "dream",
+    "file_details",
+)
+# Core route modules G-M whose install closures became module routers (no-install-closure, wave 4).
+MOVED += (
+    "general_manager",
+    "getting_started",
+    "github",
+    "github_app",
+    "github_reviews",
+    "go_live_routes",
+    "goal_routes",
+    "google_connect",
+    "google_workspace",
+    "groups",
+    "health",
+    "heartbeat",
+    "history_log",
+    "hook_relay",
+    "imports",
+    "inbound",
+    "judge",
+    "learned",
+    "learnings",
+    "lenses",
+    "librarian",
+    "librarian_setup",
+    "listening",
+    "maintenance",
+    "maintenance_health",
+    "mcp",
+    "mcp_connect",
+    "mcp_oauth",
+    "memory_history",
+    "messaging",
+    "model_subscriptions",
+)
+
+# Core route modules T to Z whose install closures became module routers (no-install-closure, wave 6).
+MOVED += (
+    "tags",
+    "task_bulk_routes",
+    "task_caps",
+    "task_comments_routes",
+    "task_factories_routes",
+    "task_followers_routes",
+    "task_links_routes",
+    "task_list_routes",
+    "task_moves_routes",
+    "team_build",
+    "thread_catchup",
+    "thread_tasks",
+    "tico_notices",
+    "tico_storage",
+    "tool_guides",
+    "tool_proxy",
+    "tool_settings",
+    "tool_templates",
+    "triggers",
+    "turn_budgets",
+    "turns",
+    "updates_routes",
+    "usage",
+    "views",
+    "visuals",
+    "watchers",
+    "web_push",
+    "webhooks",
+    "website_tools",
+    "why_here",
+    "worktrees",
+)
+
+# Core route modules N-S whose install closures became module routers (no-install-closure, wave 5).
+MOVED += (
+    "needs_order",
+    "oidc",
+    "org_routes",
+    "org_rule_check",
+    "org_rules",
+    "outbound_actions",
+    "owner_link",
+    "page_apps",
+    "pages",
+    "performance",
+    "personal_alerts",
+    "plan_exits",
+    "products",
+    "profiles",
+    "providers_routes",
+    "reach",
+    "release_schedule_routes",
+    "replay",
+    "repositories",
+    "risk",
+    "roadmaps",
+    "rule_links",
+    "rules",
+    "run_view",
+    "scim",
+    "screen",
+    "screen_actions",
+    "screen_relay",
+    "screening",
+    "service_keys",
+    "settings_catalog",
+    "shared_bots",
+    "skill_devices",
+    "skill_marketplace",
+    "skill_runtime",
+    "skill_suggestions",
+    "skill_usage",
+    "skills",
+    "sleep_idle",
+    "sql",
+    "stage_order",
+    "stage_rules_api",
+    "strategy",
+    "strategy_setup",
+    "subscription_identity",
+    "subscription_refresh",
+    "subscriptions",
+    "system_routines",
+)
+
+
+# The last non-Finance Core route modules whose install closures became module routers (no-install-closure, wave 7).
+# factory_manager is not here: nothing installed its route before or after (its router is never included).
+MOVED += (
+    "assistant",
+    "automations",
+    "bot_settings_routes",
+    "browser_commands",
+    "browser_exit",
+    "claude_login",
+    "cloud_machines",
+    "credential_cards",
+    "credentials",
+    "docs",
+    "entities.routes",
+    "events",
+    "file_library",
+    "file_signings",
+    "files",
+    "flow_opinions",
+    "integrations",
+    "media",
+)
+
+
+# Finance's three route modules, moved into backend/modules/finance/ (A-4): the bills address was already a router, and
+# finance_routes and finance_ads_routes left their install closures. backend/modules/finance/registration.py mounts them.
+FINANCE = (
+    "modules.finance.finance_routes",
+    "modules.finance.finance_ads_routes",
+    "modules.finance.bills_address",
+    "modules.finance.turn_off_routes",  # A-6: the turn-off sheet's resolve actions
+)
+MOVED += FINANCE
+
+
+def test_moved_route_modules_answer_from_module_handlers(api):
+    """Every route a moved module serves is one of its module-level handlers, added from its router: none is a
+    function built inside an install closure (its qualified name would read `install.<locals>.handler`)."""
+    served = {name: [] for name in MOVED}
+    for route in api.app.routes:
+        endpoint = getattr(route, "endpoint", None)
+        module = getattr(endpoint, "__module__", "").removeprefix("backend.")
+        if module in served:
+            served[module].append(endpoint.__qualname__)
+    assert {name: found for name, found in served.items() if not found} == {}
+    assert {name: [q for q in found if "<locals>" in q] for name, found in served.items()} == {n: [] for n in MOVED}
+
+
+# Every route Finance serves, in the order create_app added them on main before A-4 (finance_routes.install, then
+# finance_ads_routes.install, then the bills address's router). Literal on purpose: a reorder inside a router, which
+# can change which handler answers a request, has to change this list too.
+FINANCE_ROUTES = (
+    ("/api/v2/finance/budgets", "GET", "finance_routes.finance_budgets"),
+    ("/api/v2/finance/subscriptions", "GET", "finance_routes.finance_subscriptions_list"),
+    ("/api/v2/finance/brief", "GET", "finance_routes.finance_brief"),
+    ("/api/v2/finance/pnl", "GET", "finance_routes.finance_pnl"),
+    ("/api/v2/finance/balance-sheet", "GET", "finance_routes.finance_balance_sheet"),
+    ("/api/v2/finance/transactions", "GET", "finance_routes.finance_transactions"),
+    ("/api/v2/finance/cards", "GET", "finance_routes.finance_cards"),
+    ("/api/v2/finance/sources", "GET", "finance_routes.finance_sources"),
+    ("/api/v2/finance/access", "GET", "finance_routes.finance_access"),
+    ("/api/v2/finance/transfers", "GET", "finance_routes.finance_transfers"),
+    ("/api/v2/finance/mercury-users", "GET", "finance_routes.finance_mercury_users"),
+    ("/api/v2/finance/statements/preview", "POST", "finance_routes.finance_statement_preview"),
+    ("/api/v2/finance/attribution-rules", "GET", "finance_routes.finance_attribution_rules"),
+    ("/api/v2/finance/attribution/dimensions", "GET", "finance_routes.finance_attribution_dimensions"),
+    ("/api/v2/finance/lines/{line_id}/attribution", "GET", "finance_routes.finance_line_attribution"),
+    ("/api/v2/finance/bills", "GET", "finance_routes.finance_bills"),
+    ("/api/v2/finance/bills/{bill_id}", "GET", "finance_routes.finance_bill"),
+    ("/api/v2/estimates", "GET", "finance_routes.finance_estimates"),
+    ("/api/v2/locations", "GET", "finance_routes.finance_locations"),
+    ("/api/v2/items", "GET", "finance_routes.finance_items"),
+    ("/api/v2/items/{item_id}", "GET", "finance_routes.finance_item"),
+    ("/api/v2/projects", "GET", "finance_routes.finance_projects"),
+    ("/api/v2/projects/{project_id}", "GET", "finance_routes.finance_project"),
+    ("/api/v2/finance/invoices", "GET", "finance_routes.finance_invoices"),
+    ("/api/v2/finance/invoices/{invoice_id}", "GET", "finance_routes.finance_invoice"),
+    ("/api/v2/finance/contacts", "GET", "finance_routes.finance_contacts"),
+    ("/api/v2/finance/chart", "GET", "finance_routes.finance_chart"),
+    ("/api/v2/finance/pay-from", "GET", "finance_routes.finance_pay_from"),
+    ("/api/v2/finance/feed/{feed_id}/expected", "GET", "finance_routes.finance_feed_expected"),
+    ("/api/v2/finance/inbox", "GET", "finance_routes.finance_inbox"),
+    ("/api/v2/finance/reports/{kind}", "GET", "finance_routes.finance_report"),
+    ("/api/v2/finance/tax/sales-tax", "GET", "finance_routes.finance_sales_tax"),
+    ("/api/v2/finance/tax/sales-tax.csv", "GET", "finance_routes.finance_sales_tax_csv"),
+    ("/api/v2/finance/tax/1099", "GET", "finance_routes.finance_form_1099"),
+    ("/api/v2/finance/tax/1099.csv", "GET", "finance_routes.finance_form_1099_csv"),
+    ("/api/v2/finance/search", "GET", "finance_routes.finance_search"),
+    ("/api/v2/finance/metrics/{name}", "GET", "finance_routes.finance_metric"),
+    ("/api/v2/finance/unattributed", "GET", "finance_routes.finance_unattributed"),
+    ("/api/v2/finance/close/{month}", "GET", "finance_routes.finance_close"),
+    ("/api/v2/finance/action-kinds", "GET", "finance_routes.finance_action_kinds"),
+    ("/api/v2/finance/connections", "POST", "finance_routes.finance_connect"),
+    ("/api/v2/finance/books/connect", "POST", "finance_routes.finance_books_connect"),
+    ("/api/v2/finance/books/return/{flow}", "GET", "finance_routes.finance_books_return"),
+    ("/api/v2/finance/books/{connection_id}/disconnect", "POST", "finance_routes.finance_books_disconnect"),
+    ("/api/v2/finance/lines/{account_id}", "GET", "finance_routes.finance_line"),
+    ("/api/v2/finance/receipts", "GET", "finance_routes.finance_receipts"),
+    ("/api/v2/finance/actions", "POST", "finance_routes.finance_act"),
+    ("/api/v2/finance/actions/{action_id}", "GET", "finance_routes.finance_action"),
+    ("/api/v2/finance/ad-accounts", "GET", "finance_ads_routes.finance_ad_accounts"),
+    ("/api/v2/finance/campaigns", "GET", "finance_ads_routes.finance_campaigns_month"),
+    ("/api/v2/finance/ad-imports", "POST", "finance_ads_routes.finance_ad_import_save"),
+    ("/api/v2/finance/ad-imports/run", "POST", "finance_ads_routes.finance_ad_import_run"),
+    ("/api/v2/finance/ad-accounts/{ad_account_id}", "PATCH", "finance_ads_routes.finance_ad_account_patch"),
+    ("/api/v2/finance/bills-address", "PUT", "bills_address.bills_address_set"),
+    # A-6, after the bills address: the turn-off sheet's resolve actions
+    ("/api/v2/finance/turn-off/freeze-cards", "POST", "turn_off_routes.freeze_cards"),
+    ("/api/v2/finance/turn-off/acknowledge", "POST", "turn_off_routes.acknowledge"),
+)
+
+
+def test_finance_mounts_its_three_routers_in_their_old_order_and_serves_nothing_else(api):
+    """create_app adds Finance's routes through its registration's `mount` (A-4): each route at a Finance path and
+    method is served once, by its Finance handler, in the order before the move, whichever module adds it."""
+    from backend.modules.finance import finance_ads_routes, finance_routes
+
+    wanted = {(path, methods) for path, methods, _ in FINANCE_ROUTES}
+    served = []
+    for route in api.app.routes:
+        methods = ",".join(sorted(getattr(route, "methods", None) or ()))
+        if (getattr(route, "path", ""), methods) in wanted:
+            endpoint = route.endpoint
+            where = endpoint.__module__.removeprefix("backend.modules.finance.")
+            served.append((route.path, methods, f"{where}.{endpoint.__name__}"))
+    assert len(FINANCE_ROUTES) == 56 and served == list(FINANCE_ROUTES)
+    assert not hasattr(finance_routes, "install") and not hasattr(finance_ads_routes, "install")
+
+
+def test_the_factory_manager_route_stays_on_a_router_nothing_includes(api):
+    """factory_manager's installer was never called, so the app serves no Factory Manager route. Its route now sits on
+    a module router that nothing includes: still not served, and no install closure is left."""
+    from backend import factory_manager
+
+    assert not hasattr(factory_manager, "install")
+    assert [route.path for route in factory_manager.router.routes] == ["/api/v2/factories/{factory_id}/manager"]
+    assert not [r for r in api.app.routes if getattr(r, "path", "") == "/api/v2/factories/{factory_id}/manager"]
+
+
+def test_injected_deps_resolve_without_a_worker_thread(monkeypatch):
+    """`deps: Injected` is read on the event loop: a sync dependency would take a worker-pool thread on every request
+    before the handler runs (an async runner renewal would wait for a free worker before it records its arrival)."""
+    from fastapi.dependencies import utils as dependency_utils
+    from fastapi.testclient import TestClient
+
+    from backend import deps
+
+    dispatched = []
+    pooled = dependency_utils.run_in_threadpool
+
+    async def counting(call, *args, **kwargs):
+        dispatched.append(getattr(call, "__name__", repr(call)))
+        return await pooled(call, *args, **kwargs)
+
+    monkeypatch.setattr(dependency_utils, "run_in_threadpool", counting)
+    made = api_routing.router()
+
+    @made.get("/api/v2/probe")
+    async def probe(request: deps.Request, services: deps.Injected):
+        return {"same": services is request.app.state.deps}
+
+    app = FastAPI()
+    app.state.deps = deps.Deps(store=None, auth=None, mutate=lambda *a: None, settings=None)
+    api_routing.include(app, made)
+    with TestClient(app) as client:
+        assert client.get("/api/v2/probe").json() == {"same": True}
+    assert dispatched == []

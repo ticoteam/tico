@@ -2,7 +2,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { decisionOf, emailOf } from './model';
 import { taskDetailQuery, type TaskData } from './queries';
 
-/* An email's OK waits on the matter itself now (backend/email_sending.py request_approval), in its own requirements.
+/* An email's OK waits on the matter itself now (backend/modules/channels/mail/email_sending.py request_approval), in its own requirements.
    An older send's OK is a task of its own ("Send: …"): a sub-task of the matter, or a task on its own the agent linked
    to it; these rules keep those answerable. Plain rules here, so the route can open the matter on the email before the
    page's code loads. */
@@ -64,12 +64,32 @@ export async function waitsOnYou(client: QueryClient, t: TaskData): Promise<bool
 export const questionsFor = (t: Pick<TaskData, 'waits'>, me: string | undefined): string[] =>
   (me && t.waits?.flatMap((w) => (w.state === 'person' && w.who === me && w.requirement_id?.startsWith('qmark:') ? [w.requirement_id] : []))) || [];
 
+/** The newest free-text ❓ on the task that waits on `me` (its requirement id), or undefined: what a plain comment of
+    theirs answers (TaskSend `ask`). A ❓ with choices is answered on its card, never by a typed comment: a setup draft's
+    "Send" there would release the draft. */
+export const newestQuestionFor = (t: Pick<TaskData, 'waits'>, me: string | undefined): string | undefined => {
+  const mine = new Set(questionsFor(t, me));
+  let newest: { id: string; since: string } | undefined;
+  for (const w of t.waits ?? []) {
+    const since = w.since ?? '';
+    if (w.requirement_id && mine.has(w.requirement_id) && !w.choices?.length && (!newest || since > newest.since)) newest = { id: w.requirement_id, since };
+  }
+  return newest?.id;
+};
+
 /** Whether a ❓ on the task waits on `me`. */
 export const questionFor = (t: Pick<TaskData, 'waits'>, me: string | undefined): boolean => questionsFor(t, me).length > 0;
 
 /** The waiting question as a line: a leading "❓" goes, since what shows it already says it waits (and the emoji draws in
     red). */
 export const questionLine = (line: string | null | undefined) => (line ?? '').replace(/^\s*❓️?\s*/u, '');
+
+/** A ❓'s suggested answer as its button says it and its tap sends it: the words before the first `|`. An agent may
+    write `Label|hint`, and the hint is for the agent, never the person's reply; a choice with no label is kept whole.
+    Only spaces and tabs are trimmed: JS trim() also drops a U+FEFF the server keeps, which could leave a leading `/`
+    the server's plain-words check (question_marks.clean_choices) never saw. */
+const trimEdge = (s: string) => s.replace(/^[ \t]+|[ \t]+$/g, '');
+export const choiceLabel = (raw: string): string => trimEdge(raw.split('|')[0] ?? '') || trimEdge(raw);
 
 /** What on a task waits on the person `me` now, from what is already read: an ask (its own, or an email's OK hung on it
     whose email is still to go out), else a ❓ to them, else nothing. */

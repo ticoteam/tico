@@ -44,7 +44,8 @@ per rule.
 
 import json
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from . import hubdb as _hubdb
@@ -105,6 +106,8 @@ _TASKS = (
     "WHERE t.pipeline_id IS NOT NULL AND t.status = 'open' AND s.kind = 'work' AND s.by_hand = 0 "
     "AND NOT EXISTS (SELECT 1 FROM snoozes z WHERE z.task_id = t.id AND z.ended_at IS NULL)"
 )
+# The same, for the tasks a never-stuck read pass found work on, given as one JSON list.
+_TASKS_OF = _TASKS + " AND t.id IN (SELECT value FROM json_each(?))"
 # Each blocker's last activity, as `_ACTIVE` reads it: on its open visit, else (a Done task held until its release) when
 # it last changed.
 _BLOCKER_ACTIVE = (
@@ -149,38 +152,74 @@ def rules(conn: Any) -> list[Row]:
     return out
 
 
-def sweep(conn: Any, at: str | None = None) -> dict[str, int]:
+def sweep(
+    conn: Any,
+    at: str | None = None,
+    *,
+    unit: Callable[[str], AbstractContextManager[None]] | None = None,
+    only: Collection[str] | None = None,
+    wakes: bool = True,
+) -> dict[str, int]:
     """One pass over every timer rule, then the managers' batched wakes. A manager told of a match of Urgent support
     waits is woken now, once, whatever its last wake was; every other manager waits for its hour. Returns counts of
-    what it did."""
+    what it did.
+
+    Each task, under every rule, is one unit (`unit("stage_rules:<task id>")`), and the wakes are another
+    (`unit("stage_rules")`): the never-stuck read pass (never_stuck.check_read_first) runs again under the write lock
+    only the units that asked to write, with `only` those tasks (no other task is read) and `wakes` when the wakes
+    asked or a task is run again (its tell may wake its manager now)."""
     at = str(at or H.now())
     done = {"told": 0, "moved": 0, "wakes": 0}
+    each = unit or (lambda _key: nullcontext())
     found = rules(conn)
     now: set[str] = set()  # managers with an urgent match this pass
-    if found:
-        tasks: list[Row] = [dict(r) for r in conn.execute(_TASKS).fetchall()]
+    if found and (only is None or only):
+        tasks: list[Row] = [
+            dict(r)
+            for r in (
+                conn.execute(_TASKS).fetchall()
+                if only is None
+                else conn.execute(_TASKS_OF, (json.dumps(sorted(only)),)).fetchall()
+            )
+        ]
+        if any(rule["timer_kind"] == "waiting_person" or (rule.get("cond") or {}).get("turn") for rule in found):
+            # Whose turn each task is (`_started`, `_matches`): its row and waits, a few reads for all the tasks.
+            _mod("waiting_on").prime(conn, [t["id"] for t in tasks])
         if any(rule["timer_kind"] == "in_stage" for rule in found):
             # In-stage clocks start at a person's last answer: one read for every task, not one per task.
             answered = last_answers(conn, [(str(t["visit_id"]), str(t["id"]), str(t["entered_at"])) for t in tasks])
             for task in tasks:
                 task["answered_at"] = answered.get(str(task["visit_id"]))
-        moved: set[str] = set()  # moved by a rule this pass: its new visit's clock starts now, not on this pass's read
-        for rule in found:
-            for task in tasks:
-                if task["id"] not in moved and _in_scope(rule, task):
-                    before = done["moved"]
-                    manager = _judge(conn, rule, task, at, done)
-                    if done["moved"] != before:
-                        moved.add(task["id"])
-                    if manager and _urgent_rule(rule):
-                        now.add(manager)
-    for manager in sorted(now):
-        # One wake per manager per pass: everything waiting when its hour is open, else only the urgent tasks.
-        only = "" if not _had_hour(conn, manager, at) else _mod("stage_rules").URGENT_SUPPORT
-        if _wake_manager(conn, manager, at, only):
-            done["wakes"] += 1
-    done["wakes"] += flush(conn, at, skip=now)
+        for task in tasks:
+            with each(f"stage_rules:{task['id']}"):
+                now |= _judge_task(conn, found, task, at, done)
+    if wakes:
+        with each("stage_rules"):
+            # With the urgent matches an earlier write of this pass judged (a redo's timers span several), or one
+            # that ended before its wake: each still wakes its manager now.
+            now |= _urgent_pending(conn)
+            for manager in sorted(now):
+                # One wake per manager per pass: everything waiting when its hour is open, else only the urgent tasks.
+                only_urgent = "" if not _had_hour(conn, manager, at) else _mod("stage_rules").URGENT_SUPPORT
+                if _wake_manager(conn, manager, at, only_urgent):
+                    done["wakes"] += 1
+            done["wakes"] += flush(conn, at, skip=now)
     return done
+
+
+def _judge_task(conn: Any, found: list[Row], task: Row, at: str, done: dict[str, int]) -> set[str]:
+    """Every rule in scope on one task, in the rules' order: a rule that moved it ends its turn (its new visit's clock
+    starts now, not on this pass's read). The managers with an urgent match."""
+    now: set[str] = set()
+    for rule in found:
+        if _in_scope(rule, task):
+            before = done["moved"]
+            manager = _judge(conn, rule, task, at, done)
+            if manager and _urgent_rule(rule):
+                now.add(manager)
+            if done["moved"] != before:
+                break
+    return now
 
 
 def _told_urgently(conn: Any, rule: Row, task: Row, mark: str) -> bool:
@@ -461,6 +500,20 @@ def _had_hour(conn: Any, manager: str, at: str) -> bool:
     )
 
 
+def _urgent_pending(conn: Any) -> set[str]:
+    """The managers with a match of Urgent support waits not told yet (stage_rule_marks_pending)."""
+    if not H._has_table(conn, "stage_rule_marks"):
+        return set()
+    return {
+        str(r[0])
+        for r in conn.execute(
+            "SELECT DISTINCT manager_id FROM stage_rule_marks WHERE outcome='pending' AND manager_id IS NOT NULL "
+            "AND rule_id=?",
+            (_mod("stage_rules").URGENT_SUPPORT,),
+        ).fetchall()
+    }
+
+
 def flush(conn: Any, at: str | None = None, skip: set[str] | None = None) -> int:
     """One wake per manager with tells waiting, unless it had one in the last hour or was woken in this pass (`skip`).
     Returns the wakes sent."""
@@ -490,10 +543,11 @@ def _named(row: Row) -> str:
 def _wake_manager(conn: Any, manager: str, at: str, only_rule: str = "") -> bool:
     """One wake, "Stage rules: N tasks", naming every task waiting to be told to this manager (only `only_rule`'s,
     when given: an urgent wake leaves routine tells for the hour), each once. A task that ended, or that the manager may
-    no longer read, is not named. The wake carries the rules it names (`_rule_refs`)."""
+    no longer read, is not named; nor one whose match no longer holds (`_stale`). The wake carries the rules it names
+    (`_rule_refs`)."""
     R, SR = _mod("rules"), _mod("stage_rules")
     pending: list[Any] = conn.execute(
-        "SELECT k.rule_id, k.task_id, k.mark FROM stage_rule_marks k LEFT JOIN tasks t ON t.id = k.task_id "
+        "SELECT k.rule_id, k.task_id, k.mark, k.matched_at FROM stage_rule_marks k LEFT JOIN tasks t ON t.id = k.task_id "
         "WHERE k.outcome='pending' AND k.manager_id=? AND (? = '' OR k.rule_id = ?) "
         "ORDER BY k.matched_at, t.number, k.task_id",
         (manager, only_rule, only_rule),
@@ -501,24 +555,36 @@ def _wake_manager(conn: Any, manager: str, at: str, only_rule: str = "") -> bool
     listed: list[tuple[Row, Row]] = []
     told: list[Row] = []  # every rule a named mark settles, though a task is listed once
     outcome: dict[tuple[str, str, str], str] = {}  # each pending row's settling: named or dropped
-    for rule_id, task_id, mark in pending:
+    seen: set[str] = set()  # the tasks listed
+    for rule_id, task_id, mark, matched_at in pending:
         key = (str(rule_id), str(task_id), str(mark))
         row: Row | None = H.task(conn, task_id)
         rule: Row | None = SR.get(conn, rule_id)
-        if (
+        stale = _stale(conn, rule, str(task_id), str(mark), str(matched_at or "")) if row and rule else ""
+        if stale == AGAIN:
+            outcome[key] = AGAIN
+        elif (
             not row
             or not rule
             or row.get("status") != "open"
             or not H.task_private_readable(conn, manager, row)
             or _quiet_on_auto_dream(conn, rule, str(task_id))
+            or stale
         ):
             outcome[key] = "dropped"
         else:
             outcome[key] = "named"
             told.append(rule)
-            if task_id not in {r["id"] for r, _ in listed}:
+            if task_id not in seen:
+                seen.add(task_id)
                 listed.append((row, rule))
     _settle(conn, [k for k, o in outcome.items() if o == "dropped"], "dropped", None)
+    # A match the task changed or was snoozed since is not told, nor kept as the visit's one catch: the rule judges the
+    # task afresh on its next pass, and a timer still due then is caught again.
+    conn.executemany(
+        "DELETE FROM stage_rule_marks WHERE rule_id=? AND task_id=? AND mark=? AND outcome='pending'",
+        [k for k, o in outcome.items() if o == AGAIN],
+    )
     named = [k for k, o in outcome.items() if o == "named"]
     if not listed:
         return False
@@ -541,6 +607,28 @@ def _wake_manager(conn: Any, manager: str, at: str, only_rule: str = "") -> bool
     for row, rule in listed:
         SR.record(conn, row["id"], rule, f"Rule {rule['name']}: {name} was told", H.TICO_ACTOR, "told", {"to": manager})
     return True
+
+
+AGAIN = "again"  # `_stale`: the pending match is let go, and the rule judges the task afresh
+
+
+def _stale(conn: Any, rule: Row, task_id: str, mark: str, matched_at: str) -> str:
+    """Whether a match waiting for the manager's wake no longer holds: "dropped" when the rule was retired or is not
+    active, or the task left the visit it matched in (the mark's visit); `AGAIN` when the task was snoozed or changed
+    since the match (its visit's `last_change_at`), so the rule judges it afresh; "" when it holds. A Move back's tell
+    is about the move it made, so only the rule's own state ends it."""
+    if rule.get("retired_at") or rule.get("status") != "active":
+        return "dropped"
+    if str(rule.get("then")) == "move_back":
+        return ""
+    visit = conn.execute(
+        "SELECT id, last_change_at FROM visits WHERE task_id=? AND left_at IS NULL", (task_id,)
+    ).fetchone()
+    if not visit or str(visit[0]) != mark.partition("@")[0]:
+        return "dropped"
+    if conn.execute("SELECT 1 FROM snoozes WHERE task_id=? AND ended_at IS NULL", (task_id,)).fetchone():
+        return AGAIN
+    return AGAIN if matched_at and visit[1] and str(visit[1]) > matched_at else ""
 
 
 def _settle(conn: Any, keys: list[tuple[str, str, str]], outcome: str, told_at: str | None) -> None:

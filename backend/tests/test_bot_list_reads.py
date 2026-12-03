@@ -475,7 +475,14 @@ def test_fields_keeps_the_named_fields_and_reads_no_activity_it_leaves_out(api, 
     open_work(api, ["ops", "finance"])
     for token in ("ana-test", "cara-test"):
         full, everything = list_statements(api, monkeypatch, token)
-        for fields in ("revision,name,slug,id", "onboarding_state,state,slug", "repo,state,slug,id", "status,slug"):
+        for fields in (
+            "revision,name,slug,id",
+            "onboarding_state,state,slug",
+            "repo,state,slug,id",
+            "status,slug",
+            "owners,reports_to,slug",
+            "id,slug,display_name,state,owner_id,bot_owners",
+        ):
             slim, read = list_statements(api, monkeypatch, token, "bots?fields=" + fields)
             wanted = fields.split(",")
             # In the full row's order, whatever order they were asked in.
@@ -485,6 +492,38 @@ def test_fields_keeps_the_named_fields_and_reads_no_activity_it_leaves_out(api, 
             if "status" not in wanted:
                 assert read < everything, (token, fields, read, everything)
     assert T.get(api, "bots?fields=", token="ana-test") == T.get(api, "bots", token="ana-test")
+
+
+def test_settings_fields_build_no_profile_or_owner_list(api, monkeypatch):
+    """Settings' agent list asks for id, slug, name, state and owners (web/src/features/settings/queries.ts botsQuery):
+    each row is the full row's fields, and no bot's declared profile (its wake, profile, task model warning) or every
+    bot's registry entry is worked out for it."""
+    from backend import org_routes
+
+    add_bots(api, {"scout": {"harness": "hermes"}})
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_ids=? WHERE bot='finance'", (encode(["ben"]),))
+    fields = "id,slug,display_name,state,owner_id,bot_owners"
+    full = T.get(api, "bots?include_archived=1", token="ana-test")
+    built = collections.Counter()
+    for module, name in (
+        (org_routes.views, "entries"),
+        (org_routes.task_models, "warning"),
+        (org_routes.wake_presets, "waits"),
+        (org_routes.profiles, "effective"),
+    ):
+
+        def counted(*args, _was=getattr(module, name), _name=name, **kwargs):
+            built[_name] += 1
+            return _was(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, counted)
+    slim = T.get(api, f"bots?include_archived=1&fields={fields}", token="ana-test")
+    assert slim == [{k: v for k, v in row.items() if k in fields.split(",")} for row in full]
+    assert any(row.get("bot_owners") for row in slim), slim
+    assert not built, built
+    assert T.get(api, "bots?include_archived=1", token="ana-test") == full
+    assert built["entries"] and built["waits"] and built["warning"], built
 
 
 def test_bot_list_reads_each_open_task_and_bot_row_once(api, monkeypatch):

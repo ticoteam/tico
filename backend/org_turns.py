@@ -53,13 +53,23 @@ def in_use(c):
     without it the OR scanned every attempt ever made, ~90 ms a call on a live install, on every claim.
     """
     now = H.now()
-    return c.execute(
-        "SELECT count(*) FROM attempts a LEFT JOIN start_places p ON p.attempt_id=a.id "
-        "WHERE a.state IN ('leased','running') AND (a.state='running' OR (a.state='leased' AND "
-        "((coalesce(p.wait_reason,'')!='' AND p.wait_reason!=?) OR (coalesce(p.wait_reason,'')='' AND a.lease_until>? "
-        "AND (NOT coalesce(p.managed,0) OR coalesce(p.start_until,'')>?)))))",
-        (REASON, now, now),
-    ).fetchone()[0]
+    return c.execute(f"SELECT count(*) {_IN_USE}", (REASON, now, now)).fetchone()[0]
+
+
+def counted(c, attempt_id):
+    """Whether this one attempt is among the turns `in_use` counts. Reserve skips the stop only for these: by a looser
+    rule (any wait reason) a turn the stop had parked, or one a computer hold parked, took a place at the stop."""
+    now = H.now()
+    return bool(c.execute(f"SELECT 1 {_IN_USE} AND a.id=?", (REASON, now, now, attempt_id)).fetchone())
+
+
+# The turns that hold a place. The first `state IN` term lets SQLite read only the partial index of live attempts.
+_IN_USE = (
+    "FROM attempts a LEFT JOIN start_places p ON p.attempt_id=a.id "
+    "WHERE a.state IN ('leased','running') AND (a.state='running' OR (a.state='leased' AND "
+    "((coalesce(p.wait_reason,'')!='' AND p.wait_reason!=?) OR (coalesce(p.wait_reason,'')='' AND a.lease_until>? "
+    "AND (NOT coalesce(p.managed,0) OR coalesce(p.start_until,'')>?)))))"
+)
 
 
 def admission(c):

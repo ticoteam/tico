@@ -2,7 +2,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
-from backend import events, meeting_items, meeting_audience
+from backend import events
+from backend.modules.channels.calls import meeting_items, meeting_audience
 from backend.tests.helpers.api import headers, get, restrict, unrelated_task_managers  # noqa: F401
 from backend.tests.helpers.meeting_items import record, add, change, push, items
 
@@ -422,7 +423,7 @@ def _presence_cleanup_is_bounded_and_meeting_delete_cleans_sessions(api):
 
 
 def _participant_queries_recheck_source_even_if_a_historical_grant_remains(api):
-    from backend import meeting_audience
+    from backend.modules.channels.calls import meeting_audience
     from backend.tests.helpers.api import post
 
     mid = post(api, 'live-meetings', {'title': 'Source', 'visibility': 'private'})['id']

@@ -1,7 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import type { ChatMessage } from '@/conversation';
-import { useActor, useDirectory } from '@/data';
+import { useActorIdentity, useIdentities } from '@/data/directory';
 import { Icon } from '@/kit/Icon';
 import { besideThread } from '@/lib';
 import { flowQuery, type FlowItem } from '@/features/tasks/routing';
@@ -48,7 +48,7 @@ export type ApprovalScope = { agent: string | undefined } | { task: TaskData | u
 export function useApprovalCards(scope: ApprovalScope, chat?: string): ChatMessage[] {
   // An agent by its slug (`bot:<slug>`, a chat address) is the same agent as by its id, which an ask names.
   const named = 'agent' in scope ? scope.agent : undefined;
-  const agent = useActor(named)?.id ?? named;
+  const agent = useActorIdentity(named)?.id ?? named;
   const task = 'task' in scope ? scope.task : undefined;
   // A case's chat: its "Send:" OKs, and the email OKs on the case itself, as Needs you lists them now (the stream keeps
   // it current), never as the case's cached read last had them.
@@ -56,7 +56,7 @@ export function useApprovalCards(scope: ApprovalScope, chat?: string): ChatMessa
   const on = !!agent?.startsWith('bot:') || !!task;
   const { data } = useQuery({ ...flowQuery, enabled: on });
   // An ask names its agent by id or by slug (`bot:finance-owner`): both read as the agent's id here.
-  const byId = useDirectory((d) => d.byId);
+  const byId = useIdentities()?.byId;
   const whose = (it: FlowItem) => {
     // no asker named (a page its stage needs approved): the task's owner holds it, as Needs you groups it (views.needs_actor)
     const by = it.ask?.by ?? (it.ask?.kind === 'page' ? it.owner_id : null);

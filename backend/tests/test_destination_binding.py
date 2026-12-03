@@ -451,8 +451,9 @@ def test_a_send_claimed_before_a_clear_is_never_sent_without_its_header(api, net
         assert c.execute("SELECT state FROM webhook_sends WHERE id=?", (claimed.id,)).fetchone()["state"] == "ready"
 
 
-def test_only_the_creator_an_admin_or_the_owner_moves_a_webhook(api, net):
-    """Test 7: Cara (a member) can't move Ben's endpoint, with or without an answer; Ben and Ana can."""
+def test_only_the_creator_moves_a_webhook(api, net):
+    """Test 7: Cara (a member) can't move Ben's endpoint, with or without an answer, and neither can Ana, the owner:
+    it delivers what Ben may read (FV-16). Ben can."""
     made = hook(api, token="ben-test")
     for choice in (None, "keep", "clear"):
         r = update(
@@ -466,12 +467,19 @@ def test_only_the_creator_an_admin_or_the_owner_moves_a_webhook(api, net):
             token="cara-test",
         )
         assert r.status_code in (403, 404), r.text
+    owner = update(
+        api,
+        made["id"],
+        {"url": "https://other.acme.example/x", "expected_revision": made["revision"]},
+        token="ana-test",
+    )
+    assert owner.status_code == 403, owner.text
     held(
         update(
             api,
             made["id"],
             {"url": "https://other.acme.example/x", "expected_revision": made["revision"]},
-            token="ana-test",
+            token="ben-test",
         )
     )
     assert events(api) == []
@@ -653,9 +661,9 @@ def test_agent_ops_resetting_the_gateway_to_its_default_address_waits_for_the_ow
 @pytest.mark.parametrize("stale", ["revision", "destination", "credentials", "rights", "expired"])
 def test_a_confirm_card_is_refused_at_the_tap_once_anything_it_was_bound_to_changed(api, net, agent_ops, stale):
     """Test 9: the card is bound to the endpoint's revision (so its destination and which secrets it holds), the
-    person's rights and 24 hours. Ben is an admin who may manage Ana's endpoint until he is not."""
-    made = hook(api)
-    ben = turn(api, agent_ops, person="ben-test", text="Point Ana's webhook at the new receiver")
+    person's rights and 24 hours. Ben moves his own endpoint (only its maker may, FV-16) until his sign-in is off."""
+    made = hook(api, token="ben-test")
+    ben = turn(api, agent_ops, person="ben-test", text="Point my webhook at the new receiver")
     card = act(
         api,
         ben,
@@ -667,13 +675,16 @@ def test_a_confirm_card_is_refused_at_the_tap_once_anything_it_was_bound_to_chan
     card = card.json()
     rev = made["revision"]
     if stale == "revision":
-        assert update(api, made["id"], {"name": "Renamed", "expected_revision": rev}).status_code == 200
+        assert (
+            update(api, made["id"], {"name": "Renamed", "expected_revision": rev}, token="ben-test").status_code == 200
+        )
     elif stale == "destination":
         assert (
             update(
                 api,
                 made["id"],
                 {"url": "https://third.acme.example/x", "expected_revision": rev, "credentials": "keep"},
+                token="ben-test",
             ).status_code
             == 200
         )
@@ -683,11 +694,12 @@ def test_a_confirm_card_is_refused_at_the_tap_once_anything_it_was_bound_to_chan
                 api,
                 made["id"],
                 {"headers": [{"name": "x-api-key", "secret": True, "value": "another"}], "expected_revision": rev},
+                token="ben-test",
             ).status_code
             == 200
         )
     elif stale == "rights":
-        api.app.state.auth.bot_admins.discard("ben@acme.example")
+        post(api, "access/humans/ben", {"sign_in": False})
     else:
         with api.app.state.store.transaction() as c:
             c.execute(

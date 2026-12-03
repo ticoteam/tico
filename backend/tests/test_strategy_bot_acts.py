@@ -15,7 +15,7 @@ from backend.tests.helpers.goal_asks import goal_manager
 from backend.tests.helpers.strategy_bot_level import level
 from backend.tests.helpers.kpis import goal_with_kpi
 from backend import bot_settings as BS
-from backend import mailbox_access
+from backend.modules.channels.mail import mailbox_access
 from backend import roadmaps
 from backend import strategy_acts as SA
 from backend import strategy_bot

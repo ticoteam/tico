@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/watchers.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 15,
+        "endColumn": 25,
+        "lineCount": 1
+      }
+    ]
+  }
+}

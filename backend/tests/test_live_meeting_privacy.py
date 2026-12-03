@@ -5,7 +5,7 @@ import asyncio
 import pytest
 from starlette.requests import Request
 
-from backend import live_meetings as meetings
+from backend.modules.channels.calls import live_meetings as meetings
 from backend import task_privacy, thread_retention
 from backend.auth import Identity
 from backend.store import H, Problem, encode
@@ -27,7 +27,8 @@ def private(api, token="ana-test"):
 def test_a_group_reader_never_counts_the_shared_assistant_in_a_private_meetings_audience(live):
     """A group lends the shared Assistant no private task (hubdb.reader_names), so a meeting-linked private task read by
     a group it is in is not refused for it (no false 409)."""
-    from backend import bot_settings as BS, meeting_audience
+    from backend import bot_settings as BS
+    from backend.modules.channels.calls import meeting_audience
 
     mid = private(live)
     desk = post(live, "groups", {"name": "Desk", "add": {"people": ["ana"]}})["id"]
@@ -92,6 +93,7 @@ def test_team_to_private_retains_explicit_people_not_joiners_or_open_stream(live
     request = Request(
         {
             "type": "http",
+            "app": live.app,  # a served request carries its app: the handler reads its services from it
             "method": "GET",
             "path": f"/api/v2/live-meetings/{mid}/events",
             "headers": [(b"authorization", b"Bearer ben-test")],

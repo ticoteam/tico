@@ -18,11 +18,13 @@ import re
 import secrets
 import uuid
 from datetime import timezone
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from fastapi import Request
 from pydantic import Field
 
+from . import api_routing
 from . import destinations, egress
 from . import hubdb as H
 from . import models as M
@@ -41,6 +43,12 @@ from .api_answers.webhooks import (
     WebhookSends,
     WebhookShown,
 )
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+
+    from .deps import Deps
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +72,8 @@ HEADER_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,62}")
 # Why an endpoint is paused after its address changed and its secret header values were cleared: it stays paused until
 # each one is typed again or removed (`update`), and sends nothing without them (webhook_delivery.deliver).
 NEEDS_VALUE = "A secret header needs its value again: the address changed and its saved value was cleared"
+# Why a send is canceled when its endpoint's owner may no longer have it (they left, lost sign-in, or lost the subject).
+GONE = "The person who owns this endpoint may no longer read this"
 REPLAY_BATCH = 500
 DISABLE_DAYS = 5
 DISABLE_SPAN_HOURS = 12
@@ -266,6 +276,9 @@ def _thread_view(c, actor, type_, subject, data, cache):
     if not who:
         return None
     if type_ == "message.held":
+        # A held message is for owners and admins (docs/webhooks.md), and only where they could read its thread.
+        if not _admin(c, actor, cache):
+            return None
         subject = (data or {}).get("thread_id") or subject
     from . import threads
 
@@ -393,9 +406,9 @@ def publishable(c, type_, subject, data, actor, only):
     if _is_strategy_bot(actor):
         raise Refused("The Strategy Owner does not send webhooks")
     if H.is_bot(actor):
-        from .email_sending import sends_on_own
+        from . import channel_hooks
 
-        if not sends_on_own(c, H.actor_id(actor)):
+        if not channel_hooks.mail().sends_on_own(c, H.actor_id(actor)):
             raise Refused("This bot may not send outside: its send switch is off")
     name = canonical(type_)
     if not name:
@@ -621,6 +634,36 @@ def may_manage(who, hook=None):
         raise Problem("forbidden", "Only the person who made this endpoint, or an admin, may change it", 403)
 
 
+def may_redirect(who, hook):
+    """Everything an endpoint sends is built under its maker's read view (`created_by`), so only the maker edits it,
+    turns it back on, rotates its secret, sends it an example or sends its log again (FV-16). An owner or admin may
+    only pause or delete someone else's endpoint: neither sends the maker's data anywhere."""
+    if hook["created_by"] != who.actor:
+        raise Problem(
+            "forbidden",
+            "Only the person who made this endpoint may change it, turn it on or send to it; an admin may pause or "
+            "delete it",
+            403,
+        )
+
+
+def readable_send(c, owner, row):
+    """Whether `owner` may still have the send `row` (type, subject, body): they have not left or lost sign-in, and may
+    read its subject now. A test message (`send_example`, no journaled event) carries no one's data."""
+    if _left(c, owner, {}):
+        return False
+    # Only an example send (send_example: a `we_` id, subject "example", never journaled) skips the subject check. A
+    # real send whose journal row was pruned is still checked from its own type, subject and body.
+    example = str(row["event_id"] or "").startswith("we_") and row["subject"] == "example"
+    if example and not c.execute("SELECT 1 FROM webhook_events WHERE id=?", (row["event_id"],)).fetchone():
+        return True
+    try:
+        data = json.loads(row["body"]).get("data") or {}
+    except (ValueError, AttributeError):
+        data = {}
+    return view_for(c, owner, row["type"], row["subject"], data, {}) is not None
+
+
 def may_send(c, who, hook, name):
     """Who may send a custom event to an endpoint: a person who manages it; a bot only with its send switch on, and
     only to an endpoint that listens for that name; never the Strategy Owner."""
@@ -629,9 +672,9 @@ def may_send(c, who, hook, name):
         return
     if who.role != "bot" or _is_strategy_bot(who.actor):
         raise Problem("forbidden", "Only people and bots with sending switched on send webhooks", 403)
-    from .email_sending import sends_on_own
+    from . import channel_hooks
 
-    if not sends_on_own(c, H.actor_id(who.actor)):
+    if not channel_hooks.mail().sends_on_own(c, H.actor_id(who.actor)):
         raise Problem("forbidden", "Sending is off for this bot; a person turns it on in its mail settings", 403)
     if not subscribed(json.loads(hook["events"]), name):
         raise Problem("forbidden", "That endpoint does not listen for this event", 403)
@@ -696,6 +739,7 @@ def view(hook, who, tally=None):
         "revision": hook["revision"],
         "old_secret_until": grace,
         "can_change": mine,
+        "can_edit": is_person(who) and hook["created_by"] == who.actor,
         "filter": {"departments": [], "bots": [], "pipelines": [], **filter_of(hook)},
         "headers": [
             {
@@ -756,6 +800,30 @@ def listing(c, who, limit=LISTED, offset=0):
     if more:
         out["next_offset"] = offset + len(items)
     return out
+
+
+def owner_gone(c, actor, reason):
+    """`actor` left or lost sign-in: their endpoints are turned off and what they had waiting is canceled, so nothing
+    more goes out under a read view they no longer have. The number of sends canceled."""
+    now = H.now()
+    hooks = [
+        r["id"]
+        for r in c.execute("SELECT id FROM webhooks WHERE created_by=? AND deleted_at IS NULL", (actor,)).fetchall()
+    ]
+    canceled = 0
+    for hook_id in hooks:
+        c.execute(
+            "UPDATE webhooks SET enabled=0, paused_reason=?, revision=revision+1, updated_at=? WHERE id=? AND enabled=1",
+            (reason, now, hook_id),
+        )
+        n = c.execute(
+            "UPDATE webhook_sends SET state='canceled', last_error=?, next_attempt_at=?, claimed_at=NULL "
+            "WHERE webhook_id=? AND state IN ('ready','sending')",
+            (reason, now, hook_id),
+        ).rowcount
+        H.event(c, H.TICO_ACTOR, "webhook.paused", hook_id, {"reason": reason, "canceled": n})
+        canceled += n
+    return canceled
 
 
 # ------------------------------------------------------------------------------------------------------ the operations
@@ -970,6 +1038,7 @@ def pending_change(c, who, hook_id, body, vault=None):
     change the endpoint, as the tap would be. A secret listed without a value keeps its saved one, as the save does."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     body = body if isinstance(body, dict) else {}
     url = body.get("url") or hook["url"]
     items = body.get("headers")
@@ -985,6 +1054,7 @@ def update(c, who, hook_id, body, vault=None):
     `expected_revision`, so the decision is about the endpoint as the editor saw it."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     if body.expected_revision is not None and body.expected_revision != hook["revision"]:
         raise Problem("version_conflict", "This endpoint changed; refresh before saving", 409)
     option = destinations.choice(body.credentials)
@@ -1052,6 +1122,7 @@ def rotate(c, vault, who, hook_id):
     """A new secret; the old one keeps signing beside it for a day, so the receiver can switch without a gap."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     old = vault.cipher.unseal(c, D.sealed_as(hook_id), hook["secret"])
     secret = new_secret()
     c.execute(
@@ -1082,6 +1153,7 @@ def pause(c, who, hook_id, reason=""):
 def resume(c, who, hook_id):
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     if needs_value(headers_of(hook)):
         raise Problem(
             "needs_value",
@@ -1135,6 +1207,7 @@ def send_example(c, who, hook_id, body):
     """The catalog's example for an event, or a plain test message, sent now to one endpoint."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     name = canonical(body.type) if body.type else "custom.example"
     if not name:
         raise Problem("webhook", f"{body.type} is not an event Tico sends", 422)
@@ -1178,9 +1251,12 @@ def one_send(c, who, hook_id, send_id):
 
 def retry(c, who, hook_id, send_id):
     """Send a failed, canceled or delivered send again now (a delivered one is a resend). Its id and body stay, so a
-    receiver that kept the first still drops the repeat."""
+    receiver that kept the first still drops the repeat. A failed or canceled send its maker may no longer read is
+    canceled for good instead, and the route refuses once that is saved (`refused_retry`); a delivered one keeps its
+    record and is refused at once."""
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     row = c.execute("SELECT * FROM webhook_sends WHERE id=? AND webhook_id=?", (send_id, hook_id)).fetchone()
     if not row:
         raise Problem("not_found", "Send not found", 404)
@@ -1188,6 +1264,15 @@ def retry(c, who, hook_id, send_id):
         raise Problem("webhook", "That send is still being tried", 409)
     if row["state"] == "withheld":
         raise Problem("webhook", "A rehearsal copy sends nothing", 409)
+    if not readable_send(c, hook["created_by"], row):
+        if row["state"] == "delivered":
+            raise Problem("webhook", GONE, 409)
+        c.execute(
+            "UPDATE webhook_sends SET state='canceled', last_error=?, next_attempt_at=?, claimed_at=NULL WHERE id=?",
+            (GONE, H.now(), send_id),
+        )
+        # Only its id and state: its subject is what the maker may no longer read.
+        return {"id": send_id, "state": "canceled", "last_error": GONE}
     c.execute(
         "UPDATE webhook_sends SET state='ready', attempts=0, next_attempt_at=?, claimed_at=NULL, last_error='' WHERE id=?",
         (H.now(), send_id),
@@ -1216,6 +1301,7 @@ def _since(value):
 def _working(c, who, hook_id):
     hook = _row(c, hook_id)
     may_manage(who, hook)
+    may_redirect(who, hook)
     if not hook["enabled"]:
         raise Problem("webhook", "That endpoint is off; turn it on first", 409)
     return hook
@@ -1224,17 +1310,24 @@ def _working(c, who, hook_id):
 def recover_failed(c, who, hook_id, since):
     """Every send that gave up since `since` goes out again, same ids and bodies (a receiver that kept the first one
     still drops the repeat). At most REPLAY_BATCH at a time; `more` says run it again."""
-    _working(c, who, hook_id)
+    hook = _working(c, who, hook_id)
     at = _since(since)
-    ids = [
-        r["id"]
-        for r in c.execute(
-            "SELECT id FROM webhook_sends WHERE webhook_id=? AND state='failed' AND next_attempt_at>=? "
-            "ORDER BY next_attempt_at LIMIT ?",
-            (hook_id, at, REPLAY_BATCH + 1),
-        )
-    ]
-    more, ids = len(ids) > REPLAY_BATCH, ids[:REPLAY_BATCH]
+    rows = c.execute(
+        "SELECT id, event_id, type, subject, body FROM webhook_sends WHERE webhook_id=? AND state='failed' "
+        "AND next_attempt_at>=? ORDER BY next_attempt_at LIMIT ?",
+        (hook_id, at, REPLAY_BATCH + 1),
+    ).fetchall()
+    more, rows = len(rows) > REPLAY_BATCH, rows[:REPLAY_BATCH]
+    ids = []
+    for row in rows:
+        if readable_send(c, hook["created_by"], row):
+            ids.append(row["id"])
+        else:
+            # Its owner may no longer read it: it is canceled, never sent again.
+            c.execute(
+                "UPDATE webhook_sends SET state='canceled', last_error=?, next_attempt_at=? WHERE id=?",
+                (GONE, H.now(), row["id"]),
+            )
     for send_id in ids:
         c.execute(
             "UPDATE webhook_sends SET state='ready', attempts=0, next_attempt_at=?, claimed_at=NULL, last_error='' WHERE id=?",
@@ -1389,285 +1482,333 @@ def health_summary(c):
 
 
 # ---------------------------------------------------------------------------------------------------------- the routes
-def install(app, settings, store, auth, mutate):
-    use(auth, settings.public_url, settings)
+def wire(app: "FastAPI") -> None:
+    """Who is an admin, the address links start with and the settings, for the module's sends: the app's own, set
+    where the old install call stood."""
+    deps: "Deps" = app.state.deps
+    use(deps.auth, deps.settings.public_url, deps.settings)
 
-    def once(request, body, fn):
-        """A write whose answer carries a secret goes through the vault's receipt (Vault.change): the idempotency row
-        keeps a keyed fingerprint of the request and the answer without the secret. A replay answers with
-        `replayed: true` and no secret, so the page asks for a new one instead of showing a stale one."""
-        shown = {}
 
-        def run(c):
-            result = fn(c)
-            if result.get("webhook") and "secret" in result["webhook"]:
-                shown["secret"] = result["webhook"].pop("secret")
-            return result
+def _once(request, body, fn):
+    """A write whose answer carries a secret goes through the vault's receipt (Vault.change): the idempotency row
+    keeps a keyed fingerprint of the request and the answer without the secret. A replay answers with
+    `replayed: true` and no secret, so the page asks for a new one instead of showing a stale one."""
+    shown = {}
 
-        out = request.app.state.vault.change(
-            request.state.identity,
-            request.url.path,
-            request.headers.get("idempotency-key"),
-            body,
-            lambda c, who: None,
-            run,
+    def run(c):
+        result = fn(c)
+        if result.get("webhook") and "secret" in result["webhook"]:
+            shown["secret"] = result["webhook"].pop("secret")
+        return result
+
+    out = request.app.state.vault.change(
+        request.state.identity,
+        request.url.path,
+        request.headers.get("idempotency-key"),
+        body,
+        lambda c, who: None,
+        run,
+    )
+    if out.get("webhook") is not None:
+        out = {
+            **out,
+            "webhook": {**out["webhook"], "replayed": not shown, **({"secret": shown["secret"]} if shown else {})},
+        }
+    return out
+
+
+def _person_or_bot(who):
+    if who.role not in ("owner", "human", "bot"):
+        raise Problem("forbidden", "Only people and bots use webhook endpoints", 403)
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/webhooks",
+    **api_v2(
+        "Webhooks",
+        "listWebhooks",
+        "Your outgoing endpoints (an admin sees all) with 7-day delivered, failed and pending counts; paged",
+        WebhookList,
+    ),
+)
+def webhook_list(request: Request, deps: Injected, limit: int = LISTED, offset: int = 0):
+    """The caller's endpoints (an admin sees everyone's), with 7-day delivered and failed counts. Paged."""
+    store = deps.store
+    who = request.state.identity
+    _person_or_bot(who)
+    with store.read() as c:
+        return listing(c, who, limit, offset)
+
+
+@router.post(
+    "/api/v2/webhooks",
+    **api_v2(
+        "Webhooks",
+        "createWebhook",
+        "A person makes an endpoint; the secret is in the answer once. A bot files an approval and the answer says so",
+        WebhookCreated,
+    ),
+)
+def webhook_create(request: Request, body: WebhookCreate):
+    """A new endpoint. The answer's `secret` is shown only now. A bot's call files an approval instead and the
+    answer says `approval`; asking again after a person approved it makes the endpoint."""
+    who = request.state.identity
+    _person_or_bot(who)
+
+    def make(c):
+        made = create(c, request.app.state.vault, who, body)
+        return made if "approval" in made else {"webhook": made}
+
+    return _once(request, body, make)
+
+
+@router.get(
+    "/api/v2/webhooks/{hook_id}",
+    **api_v2("Webhooks", "getWebhook", "One endpoint and its last ten attempts", WebhookShown),
+)
+def webhook_show(request: Request, hook_id: str, deps: Injected):
+    """One endpoint and its last ten attempts."""
+    store = deps.store
+    who = request.state.identity
+    _person_or_bot(who)
+    with store.read() as c:
+        hook = _reach(c, who, hook_id)
+        shown = view(hook, who, counts(c, [hook_id]).get(hook_id))
+        recent = (
+            []
+            if who.role == "bot"
+            else [
+                dict(r)
+                for r in c.execute(
+                    "SELECT send_id,n,created_at,status,ms,error FROM webhook_attempts WHERE webhook_id=? ORDER BY created_at DESC, n DESC LIMIT 10",
+                    (hook_id,),
+                )
+            ]
         )
-        if out.get("webhook") is not None:
-            out = {
-                **out,
-                "webhook": {**out["webhook"], "replayed": not shown, **({"secret": shown["secret"]} if shown else {})},
-            }
-        return out
+        return {"webhook": shown, "recent_attempts": recent}
 
-    def person_or_bot(who):
-        if who.role not in ("owner", "human", "bot"):
-            raise Problem("forbidden", "Only people and bots use webhook endpoints", 403)
 
-    @app.get(
-        "/api/v2/webhooks",
-        **api_v2(
-            "Webhooks",
-            "listWebhooks",
-            "Your outgoing endpoints (an admin sees all) with 7-day delivered, failed and pending counts; paged",
-            WebhookList,
-        ),
+@router.post(
+    "/api/v2/webhooks/{hook_id}/update",
+    **api_v2(
+        "Webhooks",
+        "updateWebhook",
+        "Change the name, address, events, filter, custom headers, hourly rate or (owner only) the plain-http switch",
+        WebhookChanged,
+    ),
+)
+def webhook_update(request: Request, hook_id: str, body: WebhookUpdate, deps: Injected):
+    """Change the name, address, events, rate or (for the owner) the plain-http switch."""
+    mutate = deps.mutate
+    return mutate(
+        request,
+        body,
+        lambda c: {"webhook": update(c, request.state.identity, hook_id, body, request.app.state.vault)},
     )
-    def webhook_list(request: Request, limit: int = LISTED, offset: int = 0):
-        """The caller's endpoints (an admin sees everyone's), with 7-day delivered and failed counts. Paged."""
-        who = request.state.identity
-        person_or_bot(who)
-        with store.read() as c:
-            return listing(c, who, limit, offset)
 
-    @app.post(
-        "/api/v2/webhooks",
-        **api_v2(
-            "Webhooks",
-            "createWebhook",
-            "A person makes an endpoint; the secret is in the answer once. A bot files an approval and the answer says so",
-            WebhookCreated,
-        ),
+
+@router.post(
+    "/api/v2/webhooks/{hook_id}/rotate",
+    **api_v2(
+        "Webhooks",
+        "rotateWebhookSecret",
+        "A new secret, shown once; the old one signs beside it for 24 hours",
+        WebhookCreated,
+    ),
+)
+def webhook_rotate(request: Request, hook_id: str, body: M.Empty):
+    """A new secret, shown once; the old one keeps signing beside it for 24 hours."""
+    return _once(
+        request, body, lambda c: {"webhook": rotate(c, request.app.state.vault, request.state.identity, hook_id)}
     )
-    def webhook_create(request: Request, body: WebhookCreate):
-        """A new endpoint. The answer's `secret` is shown only now. A bot's call files an approval instead and the
-        answer says `approval`; asking again after a person approved it makes the endpoint."""
-        who = request.state.identity
-        person_or_bot(who)
 
-        def make(c):
-            made = create(c, request.app.state.vault, who, body)
-            return made if "approval" in made else {"webhook": made}
 
-        return once(request, body, make)
+@router.post(
+    "/api/v2/webhooks/{hook_id}/pause",
+    **api_v2("Webhooks", "pauseWebhook", "Stop sending; queued sends wait", WebhookChanged),
+)
+def webhook_pause(request: Request, hook_id: str, body: Pause, deps: Injected):
+    """Stop sending; what is queued waits."""
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: {"webhook": pause(c, request.state.identity, hook_id, body.reason)})
 
-    @app.get(
-        "/api/v2/webhooks/{hook_id}",
-        **api_v2("Webhooks", "getWebhook", "One endpoint and its last ten attempts", WebhookShown),
-    )
-    def webhook_show(request: Request, hook_id: str):
-        """One endpoint and its last ten attempts."""
-        who = request.state.identity
-        person_or_bot(who)
-        with store.read() as c:
-            hook = _reach(c, who, hook_id)
-            shown = view(hook, who, counts(c, [hook_id]).get(hook_id))
-            recent = (
-                []
-                if who.role == "bot"
-                else [
-                    dict(r)
-                    for r in c.execute(
-                        "SELECT send_id,n,created_at,status,ms,error FROM webhook_attempts WHERE webhook_id=? ORDER BY created_at DESC, n DESC LIMIT 10",
-                        (hook_id,),
-                    )
-                ]
-            )
-            return {"webhook": shown, "recent_attempts": recent}
 
-    @app.post(
-        "/api/v2/webhooks/{hook_id}/update",
-        **api_v2(
-            "Webhooks",
-            "updateWebhook",
-            "Change the name, address, events, filter, custom headers, hourly rate or (owner only) the plain-http switch",
-            WebhookChanged,
-        ),
-    )
-    def webhook_update(request: Request, hook_id: str, body: WebhookUpdate):
-        """Change the name, address, events, rate or (for the owner) the plain-http switch."""
-        return mutate(
-            request,
-            body,
-            lambda c: {"webhook": update(c, request.state.identity, hook_id, body, request.app.state.vault)},
+@router.post("/api/v2/webhooks/{hook_id}/resume", **api_v2("Webhooks", "resumeWebhook", "Send again", WebhookChanged))
+def webhook_resume(request: Request, hook_id: str, body: M.Empty, deps: Injected):
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: {"webhook": resume(c, request.state.identity, hook_id)})
+
+
+@router.post(
+    "/api/v2/webhooks/{hook_id}/enable",
+    **api_v2(
+        "Webhooks",
+        "enableWebhook",
+        "Turn an endpoint back on; after an automatic turn-off the answer offers `recover` with the date to send again from",
+        WebhookEnabled,
+    ),
+)
+def webhook_enable(request: Request, hook_id: str, body: M.Empty, deps: Injected):
+    """Turn an endpoint back on. After Tico turned it off for failing, the answer offers `recover` with the day to
+    send again from."""
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: enable(c, request.state.identity, hook_id))
+
+
+@router.post(
+    "/api/v2/webhooks/{hook_id}/recover",
+    **api_v2(
+        "Webhooks",
+        "recoverWebhookSends",
+        "Send again every send that gave up since a date (same ids and bodies)",
+        WebhookRecovered,
+    ),
+)
+def webhook_recover(request: Request, hook_id: str, body: WebhookSince, deps: Injected):
+    """Send again every send that gave up since a date."""
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: recover_failed(c, request.state.identity, hook_id, body.since))
+
+
+@router.post(
+    "/api/v2/webhooks/{hook_id}/replay",
+    **api_v2(
+        "Webhooks",
+        "replayWebhookEvents",
+        "Send the events since a date that the endpoint should have had and has no send for",
+        WebhookReplayed,
+    ),
+)
+def webhook_replay(request: Request, hook_id: str, body: WebhookReplay, deps: Injected):
+    """Send the events since a date that this endpoint should have had and has no send for. At most 500 events a
+    round; when `more`, send `next_since` and `next_after` back as `since` and `after` for the next round."""
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: replay_missing(c, request.state.identity, hook_id, body.since, body.after))
+
+
+@router.post(
+    "/api/v2/webhooks/{hook_id}/delete",
+    **api_v2("Webhooks", "deleteWebhook", "Delete the endpoint and cancel its pending sends"),
+)
+def webhook_delete(request: Request, hook_id: str, body: M.Empty, deps: Injected):
+    """Delete the endpoint and cancel what is waiting to be sent."""
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: delete(c, request.state.identity, hook_id))
+
+
+@router.post(
+    "/api/v2/webhooks/{hook_id}/send",
+    **api_v2(
+        "Webhooks",
+        "sendWebhook",
+        "A custom.<name> event to one endpoint: people, and bots with sending on",
+        WebhookQueued,
+    ),
+)
+def webhook_send(request: Request, hook_id: str, body: WebhookSend, deps: Injected):
+    """A custom event (custom.<name>) to one endpoint."""
+    store = deps.store
+    mutate = deps.mutate
+    from . import rule_links
+
+    who = request.state.identity
+    names = {}
+
+    def sendable(c):
+        name = body.type.strip()
+        if not CUSTOM.fullmatch(name):
+            return False
+        hook = _row(c, hook_id)
+        may_send(c, who, hook, name)
+        try:
+            publishable(c, name, body.subject or name, body.data, who.actor, hook_id)
+        except Refused:
+            return False
+        names.update(event=name, endpoint=hook["name"])
+        return True
+
+    # An agent's send meets the org rules first (backend/rule_links.py), its one event in the send's write; only a
+    # send that would be made is checked, on its names only (the event and the endpoint, never its data). Log-only.
+    found = (
+        rule_links.check(
+            store, request.app.state.judge, who, "webhook", "webhook", f"{names['event']} to {names['endpoint']}"
         )
-
-    @app.post(
-        "/api/v2/webhooks/{hook_id}/rotate",
-        **api_v2(
-            "Webhooks",
-            "rotateWebhookSecret",
-            "A new secret, shown once; the old one signs beside it for 24 hours",
-            WebhookCreated,
-        ),
+        if rule_links.would_write(store, who, request, sendable)
+        else None
     )
-    def webhook_rotate(request: Request, hook_id: str, body: M.Empty):
-        """A new secret, shown once; the old one keeps signing beside it for 24 hours."""
-        return once(
-            request, body, lambda c: {"webhook": rotate(c, request.app.state.vault, request.state.identity, hook_id)}
+
+    def write(c):
+        sent = send_custom(c, who, hook_id, body)
+        # A send its preflight found ineligible that went after all (the endpoint resumed in between): logged
+        # unchecked, never judged inside the write.
+        rule_links.record(
+            c, found or rule_links.unchecked_for(store, who, "webhook", "webhook", "changed_during_check")
         )
+        return sent
 
-    @app.post(
-        "/api/v2/webhooks/{hook_id}/pause",
-        **api_v2("Webhooks", "pauseWebhook", "Stop sending; queued sends wait", WebhookChanged),
-    )
-    def webhook_pause(request: Request, hook_id: str, body: Pause):
-        """Stop sending; what is queued waits."""
-        return mutate(request, body, lambda c: {"webhook": pause(c, request.state.identity, hook_id, body.reason)})
+    return mutate(request, body, write)
 
-    @app.post("/api/v2/webhooks/{hook_id}/resume", **api_v2("Webhooks", "resumeWebhook", "Send again", WebhookChanged))
-    def webhook_resume(request: Request, hook_id: str, body: M.Empty):
-        return mutate(request, body, lambda c: {"webhook": resume(c, request.state.identity, hook_id)})
 
-    @app.post(
-        "/api/v2/webhooks/{hook_id}/enable",
-        **api_v2(
-            "Webhooks",
-            "enableWebhook",
-            "Turn an endpoint back on; after an automatic turn-off the answer offers `recover` with the date to send again from",
-            WebhookEnabled,
-        ),
-    )
-    def webhook_enable(request: Request, hook_id: str, body: M.Empty):
-        """Turn an endpoint back on. After Tico turned it off for failing, the answer offers `recover` with the day to
-        send again from."""
-        return mutate(request, body, lambda c: enable(c, request.state.identity, hook_id))
+@router.post(
+    "/api/v2/webhooks/{hook_id}/example",
+    **api_v2("Webhooks", "sendWebhookExample", "Send an event type's example to one endpoint", WebhookQueued),
+)
+def webhook_example(request: Request, hook_id: str, body: WebhookExample, deps: Injected):
+    """Send an event type's example to one endpoint."""
+    mutate = deps.mutate
+    return mutate(request, body, lambda c: send_example(c, request.state.identity, hook_id, body))
 
-    @app.post(
-        "/api/v2/webhooks/{hook_id}/recover",
-        **api_v2(
-            "Webhooks",
-            "recoverWebhookSends",
-            "Send again every send that gave up since a date (same ids and bodies)",
-            WebhookRecovered,
-        ),
-    )
-    def webhook_recover(request: Request, hook_id: str, body: WebhookSince):
-        """Send again every send that gave up since a date."""
-        return mutate(request, body, lambda c: recover_failed(c, request.state.identity, hook_id, body.since))
 
-    @app.post(
-        "/api/v2/webhooks/{hook_id}/replay",
-        **api_v2(
-            "Webhooks",
-            "replayWebhookEvents",
-            "Send the events since a date that the endpoint should have had and has no send for",
-            WebhookReplayed,
-        ),
-    )
-    def webhook_replay(request: Request, hook_id: str, body: WebhookReplay):
-        """Send the events since a date that this endpoint should have had and has no send for. At most 500 events a
-        round; when `more`, send `next_since` and `next_after` back as `since` and `after` for the next round."""
-        return mutate(
-            request, body, lambda c: replay_missing(c, request.state.identity, hook_id, body.since, body.after)
-        )
+@router.get(
+    "/api/v2/webhooks/{hook_id}/sends",
+    **api_v2(
+        "Webhooks",
+        "listWebhookSends",
+        "The send log, newest first: type, subject, state, attempts, last status, next attempt",
+        WebhookSends,
+    ),
+)
+def webhook_sends(
+    request: Request, hook_id: str, deps: Injected, state: str = "", limit: int = LOG_LISTED, offset: int = 0
+):
+    """The send log, newest first: type, subject, state, attempts, last status, next attempt."""
+    store = deps.store
+    who = request.state.identity
+    _person_or_bot(who)
+    with store.read() as c:
+        return sends(c, who, hook_id, state or None, limit, offset)
 
-    @app.post(
-        "/api/v2/webhooks/{hook_id}/delete",
-        **api_v2("Webhooks", "deleteWebhook", "Delete the endpoint and cancel its pending sends"),
-    )
-    def webhook_delete(request: Request, hook_id: str, body: M.Empty):
-        """Delete the endpoint and cancel what is waiting to be sent."""
-        return mutate(request, body, lambda c: delete(c, request.state.identity, hook_id))
 
-    @app.post(
-        "/api/v2/webhooks/{hook_id}/send",
-        **api_v2(
-            "Webhooks",
-            "sendWebhook",
-            "A custom.<name> event to one endpoint: people, and bots with sending on",
-            WebhookQueued,
-        ),
-    )
-    def webhook_send(request: Request, hook_id: str, body: WebhookSend):
-        """A custom event (custom.<name>) to one endpoint."""
-        from . import rule_links
+@router.get(
+    "/api/v2/webhooks/{hook_id}/sends/{send_id}",
+    **api_v2("Webhooks", "getWebhookSend", "One send with its attempts"),
+)
+def webhook_send_one(request: Request, hook_id: str, send_id: str, deps: Injected):
+    """One send with its attempts."""
+    store = deps.store
+    who = request.state.identity
+    _person_or_bot(who)
+    with store.read() as c:
+        return {"send": one_send(c, who, hook_id, send_id)}
 
-        who = request.state.identity
-        names = {}
 
-        def sendable(c):
-            name = body.type.strip()
-            if not CUSTOM.fullmatch(name):
-                return False
-            hook = _row(c, hook_id)
-            may_send(c, who, hook, name)
-            try:
-                publishable(c, name, body.subject or name, body.data, who.actor, hook_id)
-            except Refused:
-                return False
-            names.update(event=name, endpoint=hook["name"])
-            return True
+@router.post(
+    "/api/v2/webhooks/{hook_id}/sends/{send_id}/retry",
+    **api_v2("Webhooks", "retryWebhookSend", "Send a failed, canceled or delivered send again now"),
+)
+def webhook_retry(request: Request, hook_id: str, send_id: str, body: M.Empty, deps: Injected):
+    """Send a failed, canceled or delivered send again."""
+    mutate = deps.mutate
+    return refused_retry(mutate(request, body, lambda c: {"send": retry(c, request.state.identity, hook_id, send_id)}))
 
-        # An agent's send meets the org rules first (backend/rule_links.py), its one event in the send's write; only a
-        # send that would be made is checked, on its names only (the event and the endpoint, never its data). Log-only.
-        found = (
-            rule_links.check(
-                store, request.app.state.judge, who, "webhook", "webhook", f"{names['event']} to {names['endpoint']}"
-            )
-            if rule_links.would_write(store, who, request, sendable)
-            else None
-        )
 
-        def write(c):
-            sent = send_custom(c, who, hook_id, body)
-            # A send its preflight found ineligible that went after all (the endpoint resumed in between): logged
-            # unchecked, never judged inside the write.
-            rule_links.record(
-                c, found or rule_links.unchecked_for(store, who, "webhook", "webhook", "changed_during_check")
-            )
-            return sent
-
-        return mutate(request, body, write)
-
-    @app.post(
-        "/api/v2/webhooks/{hook_id}/example",
-        **api_v2("Webhooks", "sendWebhookExample", "Send an event type's example to one endpoint", WebhookQueued),
-    )
-    def webhook_example(request: Request, hook_id: str, body: WebhookExample):
-        """Send an event type's example to one endpoint."""
-        return mutate(request, body, lambda c: send_example(c, request.state.identity, hook_id, body))
-
-    @app.get(
-        "/api/v2/webhooks/{hook_id}/sends",
-        **api_v2(
-            "Webhooks",
-            "listWebhookSends",
-            "The send log, newest first: type, subject, state, attempts, last status, next attempt",
-            WebhookSends,
-        ),
-    )
-    def webhook_sends(request: Request, hook_id: str, state: str = "", limit: int = LOG_LISTED, offset: int = 0):
-        """The send log, newest first: type, subject, state, attempts, last status, next attempt."""
-        who = request.state.identity
-        person_or_bot(who)
-        with store.read() as c:
-            return sends(c, who, hook_id, state or None, limit, offset)
-
-    @app.get(
-        "/api/v2/webhooks/{hook_id}/sends/{send_id}",
-        **api_v2("Webhooks", "getWebhookSend", "One send with its attempts"),
-    )
-    def webhook_send_one(request: Request, hook_id: str, send_id: str):
-        """One send with its attempts."""
-        who = request.state.identity
-        person_or_bot(who)
-        with store.read() as c:
-            return {"send": one_send(c, who, hook_id, send_id)}
-
-    @app.post(
-        "/api/v2/webhooks/{hook_id}/sends/{send_id}/retry",
-        **api_v2("Webhooks", "retryWebhookSend", "Send a failed, canceled or delivered send again now"),
-    )
-    def webhook_retry(request: Request, hook_id: str, send_id: str, body: M.Empty):
-        """Send a failed, canceled or delivered send again."""
-        return mutate(request, body, lambda c: {"send": retry(c, request.state.identity, hook_id, send_id)})
+def refused_retry(out):
+    """A retry whose send `retry` canceled (its maker may no longer read it) answers 409 once the cancellation is
+    saved, so the send is never left failed and offered again."""
+    send = out.get("send") if isinstance(out, dict) else None
+    if send and send["state"] == "canceled" and send["last_error"] == GONE:
+        raise Problem("webhook", GONE, 409)
+    return out

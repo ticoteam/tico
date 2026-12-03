@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/recruiting.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 40,
+        "endColumn": 49,
+        "lineCount": 1
+      }
+    ]
+  }
+}

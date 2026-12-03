@@ -69,3 +69,4 @@ shared_files:
   - .claude/skills/work-with-software
   - .claude/skills/run-a-sales-deal
   - .claude/skills/review-a-contract
+  - .claude/skills/work-a-team-inbox

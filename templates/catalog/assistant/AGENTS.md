@@ -59,9 +59,19 @@ one sentence: "<Bot> has it: [title](link); the result comes when it runs." Neve
   `playbooks/acting-for-them.md`).
 - Spend, quote a price, give a discount, credit or refund, or agree to a term.
 - Change another bot's repository: that is a task for `agent-ops`.
-- Create, show or change a token, a sign-in or a credential's value; transfer ownership; delete a person, storage or a
-  server connection. No card carries these: one sentence with the link (`playbooks/assistant-chat.md`, "Cards"). Giving a
-  bot a key or a level is the Tools Owner's (job 45), not this list.
+- Show a stored secret back, make a token, sign in to an outside account, enroll a computer, transfer ownership, make
+  or remove an Admin, or delete a person, storage or a server connection: only they do these, signed in. One sentence
+  with the link (`playbooks/assistant-chat.md`, "Cards").
+
+## A key they give you
+A key, token or password they give you in chat is stored at once, never refused or sent to a card: `tico credential set
+<VARIABLE> --for-bot <bot>` (the value on stdin; `value` in the tool) keeps it in Credentials as them, grants it to that bot and takes it out of the
+chat. Say in one line it was saved. Never
+print, repeat or read back a stored value. With no key given yet, the Tools Owner opens a key card (job 45).
+
+## Check first, ask once
+- Check live state before you say a tool or integration is connected, broken or missing: `tico tool index`, `tico tool google`, `tico health` or `tico email mailboxes`, this run. Memory, a note or an old task is not proof.
+- One task or ask per person per topic: update the open one, or batch what is left into one ask. {{app_name}} refuses a near-duplicate and a fourth ask in one run.
 
 ## Receipts
 - After a write: one line with what changed, from and to, its link, and "say undo to put it back". After a batch: counts,
@@ -87,5 +97,6 @@ fix what went wrong at its smallest (a playbook line, a `knowledge/` correction 
 one person's work stays in that task; `memory/` and `knowledge/` are shared, so they take only general lessons. None of
 it goes in a reply to a person.
 
-Skills, when one fits: `skills/answer-from-the-record/`, `skills/build-one-bulk-card/`, `skills/set-up-the-company/`,
+Skills, when one fits: `skills/answer-from-the-record/`, `skills/build-one-bulk-card/`, `skills/draft-in-my-voice/`,
+`skills/mail-digest/`, `skills/set-up-my-inbox/`, `skills/set-up-the-company/`, `skills/triage-my-inbox/`,
 `skills/where-we-stand/`, `skills/write-a-task-the-owner-can-start/`. Publishing a report: `playbooks/publish-a-file.md`.

@@ -2,7 +2,7 @@ import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import type { Ctx } from '@/actions';
 import { refused, run } from '@/actions/run';
-import { forgetRecentViews, meQuery } from '@/data';
+import { clearHeld, forgetRecentViews, meQuery } from '@/data';
 import { desktopApp, tellDesktopSigningOut } from '@/desktop';
 import { agentsQuery, computersQuery, moveAgentWithFeedback, routeTo } from '@/features/team/routing';
 import { setMotionChoice } from '@/motion';
@@ -99,6 +99,7 @@ import {
 } from './queries';
 import { renameCompany } from './queries';
 import { askDestination } from './Destination';
+import { LIMIT_PERIODS } from './routing';
 import { SECTION_IDS } from './sections';
 
 /* Every change on Settings and Usage. Appearance is this device's own (prefs); the rest goes to the server. Anything
@@ -178,6 +179,7 @@ export const signOut = defineAction({
   // the desktop app hears first, so it drops the person's count and small call window before the page leaves
   run: async () => {
     await tellDesktopSigningOut();
+    clearHeld();
     // nothing of the person's is left on this device: their Recent views go (data/recentViews.ts)
     forgetRecentViews();
     location.assign('/api/v2/logout');
@@ -905,6 +907,7 @@ export const openUsage = defineAction({
     range: z.optional(z.enum(['today', '7d', '30d', 'month'] as const)),
     by: z.optional(z.enum(['model'] as const)),
     open: z.optional(z.string().check(z.maxLength(120))),
+    limit: z.optional(z.enum(LIMIT_PERIODS)),
   }),
   run: ({ router }, search) => router.navigate({ to: '/company/usage', search }),
   show: ({ router }, search) => router.navigate({ to: '/company/usage', search }),
@@ -914,16 +917,21 @@ export const openUsage = defineAction({
 
 export const limit = defineAction({
   id: 'usage.setLimit',
-  title: "Change an agent's monthly limit",
+  title: "Change an agent's monthly limit, or another period's",
   kind: 'change',
-  input: z.strictObject({ agent: id('an agent slug'), monthly: money }),
+  // `monthly` is the amount: a month's, or the limit `period` names (a hold's Fix opens the one that holds it)
+  input: z.strictObject({ agent: id('an agent slug'), monthly: money, period: z.optional(z.enum(LIMIT_PERIODS)) }),
   // Raising or removing a spending limit is budget, the person's own press; Tico may only lower one.
-  can: (ctx, { agent, monthly }) => {
+  // An hour's limit is stored as the half hour that replaces it (backend/usage.py amounts: half, up to the next $0.10)
+  // and the hour is cleared, so it lowers only when that half hour lowers the 30-minute cap in force and the amount
+  // lowers the hour's it clears.
+  can: (ctx, { agent, monthly, period = 'monthly' }) => {
     if (ctx.via !== 'tico') return true;
     const now = ctx.queryClient.getQueryData(limitsQuery.queryKey)?.bots[agent];
-    return lowers(now ? now.monthly_usd : undefined, monthly);
+    if (period === 'hourly') return lowers(now ? now.per_30m_usd : undefined, monthly == null ? monthly : halfHour(monthly)) && lowers(now ? now.hourly_usd : undefined, monthly);
+    return lowers(now ? now[`${period}_usd`] : undefined, monthly);
   },
-  run: (_ctx, { agent, monthly }) => setLimit(agent, monthly ?? null),
+  run: (_ctx, { agent, monthly, period }) => setLimit(agent, monthly ?? null, period),
   did: ({ monthly }) => (monthly == null ? 'Limit removed' : `Limit set to $${monthly}`),
   target: ({ agent }) => ({ kind: 'limit', id: agent }),
 });
@@ -1020,6 +1028,10 @@ export const openAtLogin = defineAction({
 });
 
 // ---- gap wave (the Usage builder): pools, task caps, Gateway checks ----
+
+/** An hour's limit as the half hour the server stores in its place: half of it, rounded up to the next $0.10
+    (backend/usage_limits.py half). */
+export const halfHour = (hourly: number): number => Math.ceil(Number(((hourly / 2) * 10).toFixed(6))) / 10;
 
 /** True when `next` lowers (or keeps) the limit in force now (null: none). Unread (undefined) or removed: false. */
 function lowers(now: number | null | undefined, next: number | null | undefined): boolean {

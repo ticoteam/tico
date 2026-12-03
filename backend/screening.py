@@ -8,7 +8,7 @@ Five doors, each with its own mode (off, warn or hold; Settings > Security > Scr
   watcher  a watcher's new task (backend/watchers.py), except the Support Agent's HQ tickets, which support triage
            checks (backend/modules/support/support_triage.py)
   document a document's text as the Rules Owner reads it (backend/counsel.py)
-  slack    an inbound Slack message (backend/slack_threads.py, backend/slack_gateway.py)
+  slack    an inbound Slack message (backend/modules/channels/slack/slack_threads.py, backend/modules/channels/slack/slack_gateway.py)
 
 Layers, each on its own: the fencing of outside text as data, which every door already does and is not a switch; then
 two detectors, each switched on or off for all doors (`layers`, on by default); then the door's mode. Patterns first:
@@ -36,13 +36,17 @@ import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
+
+from fastapi import Request
 
 from clients import judge as J
+from . import api_routing
 from .judge import audit_detail, daily_cap, over_spend_cap, server_engine, used_today
 from .models import Contract
 from .store import H, Problem
-from .api_contract import api_v2
+from .api_contract import api_v2, error
+from .deps import Injected
 
 log = logging.getLogger("tico.screening")
 # How long a screening waits for the model's answer: Jev's one 8 s try, then a little for the company's model.
@@ -72,7 +76,7 @@ KEEP_DAYS = 30  # model verdicts kept per key
 RECENT = 50  # holds and warnings Settings lists
 HOLD_AT, WARN_AT = 0.85, 0.5  # used only when the set cannot be read
 
-# Set by `install`: the app (its decision model) and the store a webhook rule's write belongs to.
+# Set by `wire`: the app (its decision model) and the store a webhook rule's write belongs to.
 _state = {"app": None, "store": None, "auth": None}
 
 # Paperclip's four, widened a little. Each is searched on its own; a hit is a `warn`, never a hold.
@@ -470,9 +474,21 @@ def person_for(c, bot, *prefer):
         actor = str(actor or "").replace("person:", "human:")
         if H.is_human(actor) and H.human(c, actor):
             return H.human_actor(H.actor_id(actor))
-    from .modules.support.support_triage import person_for as operator_or_default
-
     return operator_or_default(c, bot)
+
+
+def operator_or_default(c, bot):
+    """The bot's operator, else the default person, each only while still on the team; None when neither is. Support's
+    held tickets go to the same person (backend/modules/support/support_triage.py person_for)."""
+    row = (
+        c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_config'").fetchone()
+        else None
+    )
+    for pid in ((row["owner_id"] if row else "") or "", H.default_human(c)):
+        if pid and H.human(c, pid):
+            return H.human_actor(pid)
+    return None
 
 
 def _name(c, bot):
@@ -939,60 +955,74 @@ def run_tests(store, who, primary=None):
     }
 
 
-def install(app, store, auth, mutate):
-    from fastapi import Request
-
+def wire(app: Any, *, store, auth) -> None:
+    """Where the old install stood: the app, store and auth the screening checks outside the routes read."""
     _state.update(app=weakref.ref(app), store=store, auth=auth)
 
-    def admin(who, what):
-        auth.domain(who)
-        if not auth.bot_admin(who):
-            raise Problem("forbidden", "Only an owner or an admin " + what, 403)
 
-    @app.get(
-        "/api/v2/screening",
-        **api_v2(
-            "Screening",
-            "getScreening",
-            "Each door's mode, the two detector switches, the defaults, whether a decision model answers and the newest holds and warnings, never their text (an owner or an admin)",
-        ),
-    )
-    def screening_view(request: Request):
-        """The modes per source, whether the decision model is there, and the newest holds and warnings."""
-        admin(request.state.identity, "sees screening")
-        with store.read() as c:
-            return view(c, store)
+def _admin(auth, who, what):
+    auth.domain(who)
+    if not auth.bot_admin(who):
+        raise Problem("forbidden", "Only an owner or an admin " + what, 403)
 
-    @app.put(
-        "/api/v2/screening",
-        **api_v2(
-            "Screening",
-            "setScreening",
-            "Change door modes (off, warn, hold; mail off or warn) and the patterns and model switches; an owner or an admin",
-        ),
-    )
-    def screening_save(request: Request, body: ScreeningModes):
-        """Set a source's mode (off, warn or hold) or switch the patterns or the decision model on or off. An owner or
-        an admin; only what is sent changes."""
-        who = request.state.identity
-        admin(who, "changes screening")
-        mutate(request, body, lambda c: save_modes(c, who.actor, body.model_dump(exclude_none=True)))
-        with store.read() as c:
-            return view(c, store)
 
-    @app.post(
-        "/api/v2/screening/test",
-        **api_v2(
-            "Screening",
-            "testScreening",
-            "Run the built-in samples through the check; nothing is held or kept (an owner or an admin; each sample counts against their decision budget)",
-        ),
-    )
-    def screening_test(request: Request, body: ScreeningTest):
-        """Run the built-in samples: four attacks and four lookalikes. Nothing is held or kept."""
-        who = request.state.identity
-        admin(who, "tests screening")
-        return run_tests(store, who, getattr(request.app.state, "judge", None))
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/screening",
+    **api_v2(
+        "Screening",
+        "getScreening",
+        "Each door's mode, the two detector switches, the defaults, whether a decision model answers and the newest holds and warnings, never their text (an owner or an admin)",
+        "ScreeningView",
+        responses={"403": error("forbidden: only an owner or an admin sees or changes screening")},
+    ),
+)
+def screening_view(request: Request, deps: Injected):
+    """The modes per source, whether the decision model is there, and the newest holds and warnings."""
+    store = deps.store
+    _admin(deps.auth, request.state.identity, "sees screening")
+    with store.read() as c:
+        return view(c, store)
+
+
+@router.put(
+    "/api/v2/screening",
+    **api_v2(
+        "Screening",
+        "setScreening",
+        "Change door modes (off, warn, hold; mail off or warn) and the patterns and model switches; an owner or an admin",
+        "ScreeningView",
+        responses={"403": error("forbidden: only an owner or an admin sees or changes screening")},
+    ),
+)
+def screening_save(request: Request, deps: Injected, body: ScreeningModes):
+    """Set a source's mode (off, warn or hold) or switch the patterns or the decision model on or off. An owner or
+    an admin; only what is sent changes."""
+    store = deps.store
+    mutate = deps.mutate
+    who = request.state.identity
+    _admin(deps.auth, who, "changes screening")
+    mutate(request, body, lambda c: save_modes(c, who.actor, body.model_dump(exclude_none=True)))
+    with store.read() as c:
+        return view(c, store)
+
+
+@router.post(
+    "/api/v2/screening/test",
+    **api_v2(
+        "Screening",
+        "testScreening",
+        "Run the built-in samples through the check; nothing is held or kept (an owner or an admin; each sample counts against their decision budget)",
+    ),
+)
+def screening_test(request: Request, deps: Injected, body: ScreeningTest):
+    """Run the built-in samples: four attacks and four lookalikes. Nothing is held or kept."""
+    store = deps.store
+    who = request.state.identity
+    _admin(deps.auth, who, "tests screening")
+    return run_tests(store, who, getattr(request.app.state, "judge", None))
 
 
 def _ask(engine, state, questions, label):

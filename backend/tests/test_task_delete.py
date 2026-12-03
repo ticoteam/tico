@@ -139,6 +139,10 @@ def test_a_deleted_task_comes_back_whole_and_keeps_its_number(api):
     before = get(api, "tasks/" + ticket["id"], token="ben-test")
     with store.transaction() as c:
         c.execute("UPDATE tasks SET number=41 WHERE id=?", (ticket["id"],))
+        c.executemany(
+            "INSERT INTO automation_task_keys(automation_id, task_id, kind, value) VALUES('release-alert', ?, ?, ?)",
+            [(ticket["id"], "#event", "run-77"), (ticket["id"], "release", "v1.2.3")],
+        )
 
     assert post(api, f"tasks/{ticket['id']}/delete", {}, token="ben-test") == {"deleted": ticket["id"]}
     get(api, "tasks/" + ticket["id"], token="ben-test", expected=404)
@@ -147,6 +151,7 @@ def test_a_deleted_task_comes_back_whole_and_keeps_its_number(api):
     assert get(api, "deleted-tasks", token="priya-test")["tasks"] == []  # neither deleted nor asked for it
     with store.read() as c:  # the trash holds its number
         assert c.execute("SELECT COALESCE(MAX(number),0) FROM tasks").fetchone()[0] < 41
+        assert c.execute("SELECT 1 FROM automation_task_keys WHERE task_id=?", (ticket["id"],)).fetchone() is None
     # Someone who neither deleted nor asked for it cannot restore it; a bot never can.
     assert (
         post(api, f"tasks/{ticket['id']}/restore", {}, token="priya-test", expected=404)["error"]["code"] == "not_found"
@@ -176,6 +181,13 @@ def test_a_deleted_task_comes_back_whole_and_keeps_its_number(api):
             == 1
         )
         assert c.execute("SELECT count(*) FROM task_trash").fetchone()[0] == 0
+        assert [
+            tuple(row)
+            for row in c.execute(
+                "SELECT automation_id, kind, value FROM automation_task_keys WHERE task_id=? ORDER BY kind",
+                (ticket["id"],),
+            )
+        ] == [("release-alert", "#event", "run-77"), ("release-alert", "release", "v1.2.3")]
 
     # Purging lists unless applied, and only what is older than the cutoff.
     post(api, f"tasks/{ticket['id']}/delete", {}, token="ben-test")

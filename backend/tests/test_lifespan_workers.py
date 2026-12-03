@@ -9,7 +9,7 @@ import logging
 import threading
 from datetime import datetime, timezone
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,7 +18,9 @@ from backend import invariants, lifespan_workers, observability
 from backend.app import create_app
 from backend.maintenance_steps import check_health
 from backend.store import H
+from backend.loops import Periodic
 from backend.tests.helpers.api import api_settings
+from backend.tests.helpers.loops import worker
 
 
 def built(tmp_path, monkeypatch):
@@ -96,7 +98,7 @@ def test_a_worker_that_dies_is_logged_filed_for_agent_ops_and_shows_on_health(tm
     async def dies(stop):
         raise RuntimeError("inbound broke")
 
-    monkeypatch.setattr(app.state.inbound, "loop", dies)
+    monkeypatch.setattr(app.state.inbound, "periodic", lambda: worker("inbound", dies))
     recorded = threading.Event()
     record = lifespan_workers.record
 
@@ -151,7 +153,7 @@ def test_a_worker_that_dies_is_logged_filed_for_agent_ops_and_shows_on_health(tm
             assert check_health.tag_of("inv:worker_died") == "urgent"
 
     # The next start runs every worker again, so the record is cleared and the check passes.
-    monkeypatch.delattr(app.state.inbound, "loop")
+    monkeypatch.delattr(app.state.inbound, "periodic")
     with served(app):
         assert recorded_deaths(store) == []
 
@@ -163,7 +165,7 @@ def test_a_worker_that_raises_on_its_way_out_still_closes_the_store(tmp_path, mo
         await stop.wait()
         raise RuntimeError("inbound broke on the way out")
 
-    monkeypatch.setattr(app.state.inbound, "loop", raises_at_stop)
+    monkeypatch.setattr(app.state.inbound, "periodic", lambda: worker("inbound", raises_at_stop))
     with served(app):
         pass  # leaving the block shuts the app down; the worker's error must not escape it
     assert len(closed) == 1, "store.close() ran"
@@ -178,18 +180,20 @@ def test_a_worker_that_ignores_its_stop_is_cancelled_at_the_deadline_and_the_sto
     monkeypatch.setattr(lifespan_workers, "THREAD_GRACE_SECONDS", 0.2)
     release = threading.Event()
     thread_ended = threading.Event()
+    thread_started = threading.Event()
 
     async def never_stops(stop):
         await asyncio.Event().wait()
 
     def thread_never_stops():
+        thread_started.set()
         try:
             release.wait(10)
         finally:
             thread_ended.set()
 
-    monkeypatch.setattr(app.state.inbound, "loop", never_stops)
-    monkeypatch.setattr(app.state.file_metadata, "loop", thread_never_stops)
+    monkeypatch.setattr(app.state.inbound, "periodic", lambda: worker("inbound", never_stops))
+    monkeypatch.setattr(app.state.file_metadata, "periodic", lambda: Periodic("media", thread_never_stops, every=0.1))
     thread_at_close = []
     close = app.state.store.close
 
@@ -202,7 +206,9 @@ def test_a_worker_that_ignores_its_stop_is_cancelled_at_the_deadline_and_the_sto
     try:
         with caplog.at_level(logging.ERROR, logger="tico.lifespan_workers"):
             with served(app):
-                pass
+                # Its pass must be on its thread before the way out: one still waiting for a thread at the stop never
+                # starts (backend/loops.py), and the test would have no thread to leave behind.
+                assert thread_started.wait(WAY_OUT_SECONDS), "the media pass reached its thread"
         assert len(closed) == 1, "store.close() ran though two workers never stopped"
         # The thread is held until the store closes: had the way out waited for it, it would never have ended.
         assert thread_at_close == ["running"], "the cancelled await left its thread running when the store closed"
@@ -252,7 +258,7 @@ def test_the_outbound_loops_are_told_to_stop_before_the_workers_end_and_joined_a
         at_close.append(([t.is_alive() for t in held], list(loop.threads)))
         close()
 
-    monkeypatch.setattr(app.state.inbound, "loop", inbound)
+    monkeypatch.setattr(app.state.inbound, "periodic", lambda: worker("inbound", inbound))
     monkeypatch.setattr(background, "join", recorded_join)
     monkeypatch.setattr(store, "close", recorded_close)
     try:
@@ -312,6 +318,45 @@ def test_a_thread_call_of_a_cancelled_worker_is_still_waited_for_and_named(monke
         release.set()
 
 
+class HeldPool(ThreadPoolExecutor):
+    """A default pool that takes each call (the call can no longer be cancelled) and runs it only when the test says,
+    as a busy pool does between taking a call and its thread reaching it."""
+
+    def __init__(self):
+        super().__init__(max_workers=1)
+        self.held = []
+
+    def submit(self, fn, /, *args, **kwargs):
+        future = Future()
+        assert future.set_running_or_notify_cancel()
+        self.held.append((future, lambda: fn(*args, **kwargs)))
+        return future
+
+
+def test_a_thread_call_cancelled_after_the_pool_took_it_but_before_it_started_never_runs():
+    # Else the way out, no longer tracking it, would run its cleanups while the call's work starts under them.
+    calls = []
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        pool = HeldPool()
+        loop.set_default_executor(pool)
+        workers = lifespan_workers.Workers(Gone(), Telemetry())
+        call = asyncio.ensure_future(workers.offload("directory", lambda: calls.append("work")))
+        while not pool.held:
+            await asyncio.sleep(0)
+        call.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await call
+        assert workers.threads == [], "a call that never started is not waited for"
+        await workers.shutdown()
+        ((future, job),) = pool.held
+        future.set_result(job())  # the pool's thread reaches the call at last
+        return calls
+
+    assert asyncio.run(main()) == [], "the cancelled call's work never ran"
+
+
 def test_a_start_that_fails_part_way_stops_what_it_started_and_closes_the_store(tmp_path, monkeypatch):
     app, closed = built(tmp_path, monkeypatch)
     seen_stop = []
@@ -320,7 +365,7 @@ def test_a_start_that_fails_part_way_stops_what_it_started_and_closes_the_store(
         await stop.wait()
         seen_stop.append(True)
 
-    monkeypatch.setattr(app.state.inbound, "loop", inbound)
+    monkeypatch.setattr(app.state.inbound, "periodic", lambda: worker("inbound", inbound))
     from backend import needs_lane
 
     def lane_fails(app):

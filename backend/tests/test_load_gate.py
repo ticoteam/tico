@@ -4,13 +4,13 @@ that cannot keep its schedule makes its level "not valid" (AC-3)."""
 
 import socket
 import threading
-import time
 
 import uvicorn
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.tests.live import block_outside_network
+from backend.tests.helpers.wait import wait_for
 from bench.load_gate import company, gate, report as R
 
 ROUTE_FIELDS = {
@@ -45,10 +45,7 @@ def test_a_smoke_run_reports_every_field_and_a_starved_sender_is_not_valid(tmp_p
         server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_level="error", access_log=False))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
-        deadline = time.monotonic() + 30
-        while not server.started and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert server.started
+        wait_for(lambda: server.started, "the load gate's server started", seconds=30)
         try:
             common = {"ramp": 1, "hold": 6, "workers": 2, "seed": 7, "folder": tmp_path, "align": False, "grace": 2}
             runs = gate.run_levels(target, manifest, [4], **common)

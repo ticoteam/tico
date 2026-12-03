@@ -16,8 +16,10 @@ What a beat did is stored small (migration 20261106094503_heartbeat): each beat 
 timed from its last run, else every 5 minutes, its counts kept in memory between (`_Memory`). The Heartbeat is one System job (system_routines.JOBS `heartbeat`): one run per beat,
 quiet repeats folded. Its screen is ui/app/automations-heartbeat.ts (GET/PUT /api/v2/heartbeat).
 
-The steps that call GitHub (`Step.outside`) run on a worker of their own beside the beat while the server runs one
-(`Outside`), so a slow GitHub never holds up a due time or a recovery; each beat wakes it at the beat's time."""
+The steps that wait on an outside system run on workers of their own beside the beat while the server runs them
+(`Outside`), one per lane (`Step.lane`): GitHub; calls (LiveKit and the calendar); models (the decision model's verdicts,
+idea checks and Related input). A slow GitHub, LiveKit or model call never holds up a due time, a recovery or another
+lane; each beat wakes them at the beat's time."""
 
 import json
 import logging
@@ -29,11 +31,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 
+from fastapi import Request
+
+from . import api_routing
 from . import background
+from . import models as M
 from . import scheduler as S
 from . import system_routines as SR
 from .store import H, Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 if TYPE_CHECKING:
     import sqlite3
@@ -53,6 +60,9 @@ LOG = logging.getLogger("tico.heartbeat")
 
 INTERVAL_KEY = "heartbeat:interval_s"  # registry_metadata
 INTERVAL_DEFAULT, INTERVAL_MIN, INTERVAL_MAX = 10, 5, 60
+# The lanes of the outside workers (`Outside`): each runs its steps one pass at a time, beside the beat and the others.
+GITHUB, CALLS, MODELS = "github", "calls", "models"
+LANES = (GITHUB, CALLS, MODELS)
 POLL_FLOOR = timedelta(seconds=10)  # a shorter beat never polls an outside system more often than before
 REST_FLOOR = 10.0  # seconds: the rest of the loop, likewise (backend/app.py)
 WINDOW = timedelta(hours=12)  # the day counts: this window and the one before it
@@ -97,7 +107,7 @@ class Step:
     lasting: bool = False  # timed from its last recorded start, so a restart keeps its hour
     control: str | None = None  # its switch and preset (system_routines.CONTROLS)
     loop: bool = False  # one of the server loop's own (needs the app): never in a bare Scheduler.tick
-    outside: bool = False  # it calls GitHub: on the outside polls' own worker (`Outside`) while the server runs one
+    lane: str | None = None  # it waits on an outside system: on that lane's worker (`Outside`) while one runs
 
     @property
     def floor(self) -> timedelta | None:
@@ -161,6 +171,7 @@ class Context:
 def github_sync(ctx: Context) -> tuple[str, bool]:
     github_app = ctx.app.state.github_app
     from .github import (
+        checks_recomputed,
         flush_wakes,
         recompute_stored_checks,
         reconcile_worktree_prs,
@@ -169,13 +180,19 @@ def github_sync(ctx: Context) -> tuple[str, bool]:
         refresh_finished_task_prs,
         refresh_pending_checks,
         refresh_queue_removals,
+        wakes_due,
     )
 
-    with ctx.store.transaction() as c:
-        flush_wakes(c)
+    # Read first: an idle poll (no burst due, the recompute long done) takes no write lock. Each write checks again.
+    with ctx.store.read() as c:
+        wakes, recompute = wakes_due(c), not checks_recomputed(c)
+    if wakes:
+        with ctx.store.transaction() as c:
+            flush_wakes(c)
     # Once: links that read "failing" only for Tico's own gate, from before it was left out, are read again (#426).
-    with ctx.store.transaction() as c:
-        recompute_stored_checks(c)
+    if recompute:
+        with ctx.store.transaction() as c:
+            recompute_stored_checks(c)
     refresh_deployed_tasks(github_app)
     # Checks pending with no word from GitHub are read afresh: a suite that never starts sends none (Dev 646).
     refresh_pending_checks(github_app)
@@ -229,7 +246,7 @@ def entity_links(ctx: Context) -> tuple[str | None, bool]:
 
 
 def call_sweeps(ctx: Context) -> tuple[str, bool]:
-    # Live-meeting windows a lost routing thread (a restart) had not routed (backend/live_meetings.py), and
+    # Live-meeting windows a lost routing thread (a restart) had not routed (backend/modules/channels/calls/live_meetings.py), and
     # calls kept to their threads: people and bots whose access ended, and a LiveKit that restarted.
     failed = None
     for name, sweep in (
@@ -248,7 +265,7 @@ def call_sweeps(ctx: Context) -> tuple[str, bool]:
 
 
 def call_prep(ctx: Context) -> tuple[str, bool]:
-    # Scheduled calls (backend/call_prep.py): their bots' prep tasks 30 minutes before, the calendar's moves and
+    # Scheduled calls (backend/modules/channels/calls/call_prep.py): their bots' prep tasks 30 minutes before, the calendar's moves and
     # cancellations, and the ones nobody joined.
     app: Any = ctx.app
     done = cast("dict[str, int]", app.state.call_prep.sweep())
@@ -360,7 +377,7 @@ MINUTE, FIVE_MINUTES, TEN_MINUTES, HOUR = (
     timedelta(hours=1),
 )
 STEPS = [
-    Step("github_sync", "GitHub sync", "poll", None, github_sync, capture="github_wakes", loop=True, outside=True),
+    Step("github_sync", "GitHub sync", "poll", None, github_sync, capture="github_wakes", loop=True, lane=GITHUB),
     Step("personal_alerts", "Personal alerts", "poll", None, personal_alerts, capture="scheduler", loop=True),
     Step("stall_marks", "Silent run check", "recovery", MINUTE, S.step_stall_marks, failure="stall_marks"),
     Step("turn_fixer", "Turn fixer", "recovery", None, S.step_turn_fixer, failure="turn_fixer"),
@@ -404,7 +421,7 @@ STEPS = [
         S.step_ci_sweep,
         failure="ci_sweep",
         capture="scheduler",
-        outside=True,
+        lane=GITHUB,
     ),
     Step("updates", "Updates", "due", None, S.step_updates, failure="updates"),
     Step("thread_digest", "Email digest", "due", HOUR, S.step_thread_digest, failure="helper", lasting=True),
@@ -430,7 +447,7 @@ STEPS = [
         repository_waits,
         capture="scheduler",
         loop=True,
-        outside=True,
+        lane=GITHUB,
     ),
     Step(
         "entity_links",
@@ -442,8 +459,8 @@ STEPS = [
         capture="entity_links",
     ),
     # It asks LiveKit, so it is timed as the polls are: never more often than every 10 s.
-    Step("call_sweeps", "Calls and live meetings", "recovery", POLL_FLOOR, call_sweeps, loop=True),
-    Step("call_prep", "Scheduled calls", "due", MINUTE, call_prep, loop=True),
+    Step("call_sweeps", "Calls and live meetings", "recovery", POLL_FLOOR, call_sweeps, loop=True, lane=CALLS),
+    Step("call_prep", "Scheduled calls", "due", MINUTE, call_prep, loop=True, lane=CALLS),
     Step(
         "item_metadata",
         "PR and release metadata",
@@ -452,7 +469,7 @@ STEPS = [
         item_metadata,
         failure="item_metadata",
         capture="scheduler",
-        outside=True,
+        lane=GITHUB,
     ),
     Step(
         "source_actions",
@@ -462,7 +479,7 @@ STEPS = [
         source_actions,
         failure="source_actions",
         capture="scheduler",
-        outside=True,
+        lane=GITHUB,
     ),
     Step(
         "jira_items",
@@ -472,7 +489,7 @@ STEPS = [
         jira_items,
         failure="jira_items",
         capture="scheduler",
-        outside=True,
+        lane=GITHUB,
     ),
     Step(
         "close_items",
@@ -482,7 +499,7 @@ STEPS = [
         close_items,
         failure="close_items",
         capture="scheduler",
-        outside=True,
+        lane=GITHUB,
     ),
     Step(
         "jev_verdicts",
@@ -492,6 +509,7 @@ STEPS = [
         jev_verdicts,
         failure="jev_verdicts",
         capture="scheduler",
+        lane=MODELS,
     ),
     Step(
         "idea_checks",
@@ -501,8 +519,18 @@ STEPS = [
         idea_checks,
         failure="idea_checks",
         capture="scheduler",
+        lane=MODELS,
     ),
-    Step("related_input", "Related input", "due", None, related_input, failure="related_input", capture="scheduler"),
+    Step(
+        "related_input",
+        "Related input",
+        "due",
+        None,
+        related_input,
+        failure="related_input",
+        capture="scheduler",
+        lane=MODELS,
+    ),
 ]
 BY_KEY = {step.key: step for step in STEPS}
 CONTROLLED = {step.control: step for step in STEPS if step.control}
@@ -582,16 +610,15 @@ class Ran:
         return self.error is None and bool(self.words) and not self.quiet
 
 
-def _lane(ctx: Context, outside: bool) -> list[Step]:
-    """The steps one pass runs. The beat: every step, but the outside ones while the server's `Outside` worker runs
-    them (a worker whose thread died leaves them to the beat again, so they never stop unnoticed). The worker's pass
-    (`outside`): only those."""
-    if outside:
-        return [s for s in STEPS if s.outside]
+def _lane(ctx: Context, lane: str | None) -> list[Step]:
+    """The steps one pass runs. The beat (`lane` None): every step, but a lane's while the server's worker for it runs
+    them (`Outside.held`; a worker whose thread died leaves them to the beat again, so they never stop unnoticed). A
+    worker's pass: only its lane's."""
+    if lane is not None:
+        return [s for s in STEPS if s.lane == lane]
     worker: Outside | None = getattr(ctx.scheduler, "outside", None)
-    # A stopping worker still holds them: a beat in the last second of a shutdown must not make GitHub calls inline.
-    taken = worker is not None and (worker.alive() or worker.is_set())
-    return [s for s in STEPS if not (s.outside and taken)]
+    held = worker.held() if worker is not None else frozenset[str]()
+    return [s for s in STEPS if s.lane is None or s.lane not in held]
 
 
 def _run(ctx: Context, step: Step) -> Ran:
@@ -635,7 +662,7 @@ def beat(ctx: Context) -> dict[str, list[str]]:
         except Exception as exc:  # noqa: BLE001 - the timing reads fail alone; untimed steps still run
             cfgs = lasts = None  # only those steps wait for the next beat
             ctx.failures.append({"system_routines": type(exc).__name__})
-        for step in _lane(ctx, outside=False):
+        for step in _lane(ctx, None):
             if step.loop and ctx.app is None:
                 continue
             if not _due(ctx, step, at, cfgs, lasts):
@@ -654,13 +681,13 @@ def beat(ctx: Context) -> dict[str, list[str]]:
     return _summary(ran)
 
 
-def outside_pass(ctx: Context) -> dict[str, list[str]]:
-    """One pass of the outside polls on their own worker (`Outside`): the outside steps due at `ctx.at`, in order, each
+def outside_pass(ctx: Context, lane: str = GITHUB) -> dict[str, list[str]]:
+    """One pass of a lane's steps on its own worker (`Outside`): the lane's steps due at `ctx.at`, in order, each
     on its own as in a beat. Each step's run is noted on its row as a beat notes it; a pass where one did something or
     failed gets a row in the beat log, as a late outcome does (`record_late`). It is not a beat: the beat count, the
     server's liveness and the Heartbeat job's runs stay the beat's own."""
     ran: list[Ran] = []
-    for step in _lane(ctx, outside=True):
+    for step in _lane(ctx, lane):
         if step.loop and ctx.app is None:
             continue
         if not _due(ctx, step, ctx.at, None, None):
@@ -1034,14 +1061,16 @@ class Rest:
 
 
 class Outside:
-    """The outside polls' own worker: one thread beside the server's loop that runs the steps calling GitHub
-    (`Step.outside`: GitHub sync, repository and setup waits, the PR and release re-read, the CI sweep, the merge queue
-    calls) and `also` (the loop's release check and update feeds), so a slow GitHub never holds up a beat's due times
-    and recovery. Each beat wakes it with the beat's time (`wake`); a pass runs the outside steps due at that time,
-    timed by their floors as in the beat, so none runs more often than it did. One pass at a time: a wake while a pass
-    runs asks for one more pass after it, never a second one beside it. Failures wait for the scheduler's next pass
-    (`take_failures`) and go on its health row, as when the steps ran in the beat. Without it (tests, a script, a
-    bare Scheduler.tick) the beat runs them in its own order."""
+    """A lane's own worker: one thread beside the server's loop that runs the steps of its lane (`Step.lane`). The one
+    the server makes is GitHub's (GitHub sync, repository and setup waits, the PR and release re-read, the CI sweep, the
+    merge queue calls) with `also` (the loop's release check and update feeds), and its `start` starts a worker for
+    each other lane beside it (`lanes`: the calls' LiveKit and calendar sweeps, the decision model's calls), each
+    stopping with it. So a slow GitHub, a LiveKit timeout or a long model call never holds up a beat's due times and
+    recovery, nor another lane. Each beat wakes them with the beat's time (`wake`); a pass runs the lane's steps due at
+    that time, timed by their floors as in the beat, so none runs more often than it did. One pass at a time per lane:
+    a wake while a pass runs asks for one more pass after it, never a second one beside it. Failures wait for the
+    scheduler's next pass (`take_failures`) and go on its health row, as when the steps ran in the beat. Without a
+    worker (tests, a script, a bare Scheduler.tick) the beat runs a lane's steps in its own order."""
 
     def __init__(
         self,
@@ -1052,9 +1081,11 @@ class Outside:
         also: "Callable[[], Any] | None" = None,
         stopping: "Callable[[], bool] | None" = None,
         clock: "Callable[[], float]" = time.monotonic,
+        lane: str = GITHUB,
     ) -> None:
         self.scheduler, self.app, self.telemetry, self.also = scheduler, app, telemetry, also
-        self.stopping, self.clock = stopping, clock
+        self.stopping, self.clock, self.lane = stopping, clock, lane
+        self.lanes: list[Outside] = []  # the other lanes' workers, started by this one's `start`
         self.stop = threading.Event()
         self._wake = threading.Event()
         self._lock = threading.Lock()
@@ -1067,15 +1098,25 @@ class Outside:
         self.running = False
 
     def wake(self, at: datetime | None = None) -> None:
-        """Ask for a pass at the beat's time `at` (now when None)."""
+        """Ask for a pass at the beat's time `at` (now when None), of every lane."""
+        at = at or datetime.now(timezone.utc)
         with self._lock:
-            self._at = at or datetime.now(timezone.utc)
+            self._at = at
         self._wake.set()
+        for worker in self.lanes:
+            worker.wake(at)
 
     def take_failures(self) -> list[dict[str, str]]:
         with self._lock:
             out, self._failures = self._failures, []
-        return out
+        for worker in self.lanes:
+            out.extend(worker.take_failures())
+        return out[-CARRY_MAX:]
+
+    def held(self) -> frozenset[str]:
+        """The lanes whose steps the beat leaves to a worker: each one not started (a test drives `pass_once`), still
+        running, or stopping (a beat in the last second of a shutdown must not make those calls inline)."""
+        return frozenset(w.lane for w in (self, *self.lanes) if w.alive() or w.is_set())
 
     def is_set(self) -> bool:
         return self.stop.is_set() or bool(self.stopping and self.stopping())
@@ -1093,7 +1134,7 @@ class Outside:
         ctx = Context(self.scheduler, at, app=self.app, telemetry=self.telemetry)
         self.running = True
         try:
-            done = outside_pass(ctx)
+            done = outside_pass(ctx, self.lane)
             self._also_once()
         finally:
             self.running = False
@@ -1132,16 +1173,35 @@ class Outside:
                 LOG.error("Outside polls' pass failed: %s", type(exc).__name__)
 
     def start(self) -> "Outside":
-        self.thread = background.start("tico-outside-polls", self.run)
+        self.thread = background.start(
+            "tico-outside-polls" if self.lane == GITHUB else f"tico-heartbeat-{self.lane}", self.run
+        )
+        if self.lane == GITHUB and not self.lanes:
+            self.lanes = [
+                Outside(
+                    self.scheduler,
+                    app=self.app,
+                    telemetry=self.telemetry,
+                    stopping=self.is_set,
+                    clock=self.clock,
+                    lane=lane,
+                ).start()
+                for lane in LANES
+                if lane != GITHUB
+            ]
         return self
 
     def halt(self, timeout: float | None = None) -> None:
-        """No new pass from here; one already running finishes within its calls' own timeouts (or, past `timeout`, is
-        left as a restart leaves it)."""
-        self.stop.set()
-        self._wake.set()
-        if self.thread is not None:
-            self.thread.join(timeout)
+        """No new pass from here, on any lane; one already running finishes within its calls' own timeouts (or, past
+        `timeout` for them all, is left as a restart leaves it)."""
+        end = None if timeout is None else time.monotonic() + timeout
+        workers = (self, *self.lanes)
+        for worker in workers:
+            worker.stop.set()
+        self.wake()  # each lane's thread wakes to see its stop
+        for worker in workers:
+            if worker.thread is not None:
+                worker.thread.join(None if end is None else max(0.0, end - time.monotonic()))
 
 
 def run_now(store: "Store", auth: "Auth", key: str) -> None:
@@ -1333,43 +1393,47 @@ def can_change(auth: "Auth", who: "Identity") -> bool:
         return False
 
 
-def install(app: "FastAPI", store: "Store", auth: "Auth", mutate: "Callable[..., Any]") -> None:
-    from fastapi import Request
+router = api_routing.router()
 
-    from . import models as M
 
-    @app.get(
-        "/api/v2/heartbeat",
-        **api_v2(
-            "Health",
-            "getHeartbeat",
-            "The Heartbeat: seconds between beats, the last beat, beats in the last day and quiet beats, each step in order with its kind, cadence, switch and day counts, and the beats that did something, newest first (pass `next` back as `before`)",
-            "HeartbeatView",
-        ),
-    )
-    def heartbeat(request: Request, limit: int = PAGE, before: str | None = None):
-        """The Heartbeat: its interval, the last beat, beats in the last day and quiet beats, each step in order with
-        its kind, cadence, switch and numbers, and the beats that did something, newest first (`next` is `before` for
-        the page after). Any signed-in person reads it."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return listing(c, auth, who, limit, before, store=store)
+@router.get(
+    "/api/v2/heartbeat",
+    **api_v2(
+        "Health",
+        "getHeartbeat",
+        "The Heartbeat: seconds between beats, the last beat, beats in the last day and quiet beats, each step in order with its kind, cadence, switch and day counts, and the beats that did something, newest first (pass `next` back as `before`)",
+        "HeartbeatView",
+    ),
+)
+def heartbeat(request: Request, deps: Injected, limit: int = PAGE, before: str | None = None):
+    """The Heartbeat: its interval, the last beat, beats in the last day and quiet beats, each step in order with
+    its kind, cadence, switch and numbers, and the beats that did something, newest first (`next` is `before` for
+    the page after). Any signed-in person reads it."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return listing(c, auth, who, limit, before, store=store)
 
-    @app.put(
-        "/api/v2/heartbeat",
-        **api_v2(
-            "Health", "saveHeartbeat", "The owner or an admin: set the seconds between beats, 5 to 60", "HeartbeatView"
-        ),
-    )
-    def heartbeat_save(request: Request, body: M.HeartbeatUpdate):
-        """Set the seconds between beats (5 to 60). An owner or an admin."""
-        who = request.state.identity
-        may_change(auth, who)
 
-        def work(c: "sqlite3.Connection") -> None:
-            save_interval(c, who.actor, body.interval_s)
+@router.put(
+    "/api/v2/heartbeat",
+    **api_v2(
+        "Health", "saveHeartbeat", "The owner or an admin: set the seconds between beats, 5 to 60", "HeartbeatView"
+    ),
+)
+def heartbeat_save(request: Request, body: M.HeartbeatUpdate, deps: Injected):
+    """Set the seconds between beats (5 to 60). An owner or an admin."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    may_change(auth, who)
 
-        mutate(request, body, work)
-        with store.read() as c:
-            return listing(c, auth, who, store=store)
+    def work(c: "sqlite3.Connection") -> None:
+        save_interval(c, who.actor, body.interval_s)
+
+    mutate(request, body, work)
+    with store.read() as c:
+        return listing(c, auth, who, store=store)

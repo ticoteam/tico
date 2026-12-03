@@ -10,13 +10,13 @@ import threading
 import pytest
 
 from backend import hubdb as H
-from backend.finance import actions as FA
-from backend.finance import budgeting
-from backend.finance import reads as FR
-from backend.finance.context import load
-from backend.finance.core import validate as V
-from backend.finance.core.org import SYSTEM
-from backend.finance.store import budgets as SB
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import budgeting
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.core import validate as V
+from backend.modules.finance.finance.core.org import SYSTEM
+from backend.modules.finance.finance.store import budgets as SB
 from backend.tests.helpers.api import headers  # noqa: F401
 from backend.tests.helpers.finance_fixtures import (
     AT,
@@ -236,7 +236,7 @@ def test_a_cutoff_lift_that_failed_is_tried_again_the_next_hour(books, monkeypat
     """Item E: the hourly look keys each lift by its card and the hour, so a lift refused in one hour (its failed result
     is stored under that key) is tried again the next hour. Here each card's first lift names a card that is not there,
     so it is refused; the next hour's lift goes through, and a look in that same hour lifts nothing more."""
-    from backend.finance import cards as CARDS
+    from backend.modules.finance.finance import cards as CARDS
 
     fake = FakeMercury()
     _, coder, seller = _world(books, fake)

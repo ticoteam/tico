@@ -124,6 +124,65 @@ def alerts(snapshot):
     return out
 
 
+BAD_STATES = ("crashed", "quarantined", "limited")
+
+
+def fleet_alerts(c, auth, identity):
+    """`alerts` of the fleet snapshot (views.fleet_snapshot) the person would read now, read without it: only each
+    bot's name, state, queue and whether it is online, never the tasks, runs or Needs you it also builds. A bot the
+    person may only send requests to shows its stored state alone, as there; the rest show their status's state
+    (task_privacy.status never changes it), and the queue and machine are read only for a bot that can alert."""
+    from . import views
+    from .privacy_index import ReadIndex
+
+    privacy.snapshot(c)
+    principal = auth.tico_principal(c, identity)
+    access = auth.bot_accesses(c, principal)
+    states = {row["bot"]: row["state"] for row in c.execute("SELECT bot,state FROM bot_status")}
+    shown = []  # (row, readable, state) of every bot the snapshot lists, in its order
+    for row in H.bots(c):
+        grant = access.get(row["id"], auth.FULL)
+        if grant["write"]:
+            readable = bool(grant["read"])
+            shown.append((row, readable, (states.get(row["id"]) if readable else None) or row["state"]))
+    # A readable bot in a good state alerts only when it is offline with work queued: its machine is read first.
+    calm = [row["id"] for row, readable, state in shown if readable and state not in BAD_STATES]
+    views.prime_machines(c, calm)
+    online = {slug: views.machine(c, slug)["online"] for slug in calm}
+    counted = [
+        row["id"] for row, readable, state in shown if readable and (state in BAD_STATES or online[row["id"]] is False)
+    ]
+    queued = dict.fromkeys(counted, 0)
+    if counted:
+        index = None
+        # The fleet snapshot's own check of each queued message and its run, for these bots alone.
+        for m in c.execute(
+            "SELECT m.id,m.conversation_id,m.refs,m.in_reply_to,j.bot_id,j.attempt_id FROM jobs j "
+            "JOIN messages m ON m.id=j.message_id WHERE j.state='queued' AND IFNULL(m.deleted_at,'')='' "
+            "AND j.bot_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(counted),),
+        ):
+            index = index or ReadIndex(c, principal)
+            if index.message(m["id"], m["conversation_id"], m["refs"], m["in_reply_to"]) and (
+                not m["attempt_id"] or index.attempt(m["attempt_id"])
+            ):
+                queued[m["bot_id"]] += 1
+    return alerts(
+        {
+            "bots": [
+                {
+                    "name": row["display_name"],
+                    "slug": row["slug"],
+                    "state": state,
+                    "queued": queued.get(row["id"]),
+                    "online": online.get(row["id"]),
+                }
+                for row, _readable, state in shown
+            ]
+        }
+    )
+
+
 def relevant(c, actor, reader=None):
     """What bots are waiting on the person for, from Needs you: what they deferred dropped, each task the reader may read
     once, an OK above a task, oldest first."""
@@ -308,12 +367,20 @@ def candidates(c, actor, reader=None):
     return rows, notes, reports
 
 
-def start(c, actor, snapshot, scope=None, reader=None):
-    """The open batch if there is one (resume), otherwise a new one from Needs you: the whole list, or one group of it
-    when `scope` names a bot or `next`. `reader` is the privacy actor the person reads with (task_privacy.actor): only
-    the tasks it may read are in it."""
+def prepare(c, actor, reader=None):
+    """What `start` reads before it writes: the candidates and their line-up, `(rows, notes, reports, line)`. Read in
+    a snapshot before the write transaction (POST /api/v2/batch), so the write lock is held only for the write."""
     rows, notes, reports = candidates(c, actor, reader)
-    line = lineup(c, actor, notes + rows)
+    return rows, notes, reports, lineup(c, actor, notes + rows)
+
+
+def start(c, actor, warned, scope=None, reader=None, found=None):
+    """The open batch if there is one (resume), otherwise a new one from Needs you: the whole list, or one group of it
+    when `scope` names a bot or `next`. `warned` is the fleet's alerts (`fleet_alerts`), said once at its top.
+    `reader` is the privacy actor the person reads with (task_privacy.actor): only the tasks it may read are in it. `found` is what `prepare` read before the write; it is not changed, so a write
+    that runs again starts from it as it was."""
+    rows, notes, reports, line = found or prepare(c, actor, reader)
+    rows, notes = [dict(r) for r in rows], [dict(n) for n in notes]
     open_ = current(c, actor)
     if open_:
         return {**view(c, open_, resumed=True), "lineup": line}
@@ -339,7 +406,7 @@ def start(c, actor, snapshot, scope=None, reader=None):
         "items": json.dumps(rows),
         "cursor": 0,
         "responses": "{}",
-        "alerts": json.dumps(alerts(snapshot)),
+        "alerts": json.dumps(warned),
         "message_id": None,
         "report": None,
         "scope": group,
@@ -365,9 +432,7 @@ def start(c, actor, snapshot, scope=None, reader=None):
             )
         ),
     )
-    H.event(
-        c, actor, "batch.started", batch["id"], {"items": len(rows), "alerts": len(alerts(snapshot)), "scope": group}
-    )
+    H.event(c, actor, "batch.started", batch["id"], {"items": len(rows), "alerts": len(warned), "scope": group})
     return {**view(c, batch), "lineup": line}
 
 
@@ -700,10 +765,11 @@ def said(c, who, batch_id):
     the bot it reaches, operation, text). The words reach the bot (a decision's note, an instruction or a
     rule, by message or as a comment on the task) and the task's people."""
     batch = _load(c, who.actor, batch_id)
+    responses = _responses(batch)
     out = []
     for item in _items(batch):
         task = _task_of_key(c, item["key"])
-        for i, r in enumerate(_responses(batch).get(item["key"], [])):
+        for i, r in enumerate(responses.get(item["key"], [])):
             if not str(r.get("text") or "").strip() or r["kind"] in ("skip", "later"):
                 continue
             operation = SAID.get(r.get("decision"), "task_move") if r["kind"] == "decide" else "batch_note"

@@ -342,37 +342,39 @@ def test_the_mcp_tool_replies_writes_to_a_session_and_answers_an_ask_as_the_api_
     assert is_error and "needs a value" in json.dumps(blank), "an empty `to` is refused, not a plain comment"
 
 
-def test_a_plain_comment_that_clears_two_agents_asks_reaches_both(api):
+def test_a_plain_comment_settles_neither_agents_ask_and_reaches_neither(api):
+    """Two ❓s wait on Ana: a comment that names neither (no `ask`, no Reply to one) answers neither."""
     row = ticket(api)
     asks(api, row["id"], "bot:ops", "bot:finance")
     sent = comment(api, row["id"], "Use the Chase feed for both.")["comment"]
-    assert open_asks(api, row["id"]) == set()
-    assert len(jobs(api, "ops")) == 1 and len(jobs(api, "finance")) == 1, "each asker hears the answer"
+    assert open_asks(api, row["id"]) == {"bot:ops", "bot:finance"}
+    assert jobs(api, "ops") == [] and jobs(api, "finance") == []
     reached = rows(
         api, "SELECT recipient FROM message_deliveries WHERE message_id=? AND recipient LIKE 'bot:%'", sent["id"]
     )
-    assert {r["recipient"] for r in reached} == {"bot:ops", "bot:finance"}
+    assert reached == []
 
 
 @pytest.mark.parametrize("way", ["defer", "queue"])
-def test_a_plain_comment_that_clears_asks_reaches_each_asker_by_its_way(api, way):
+def test_an_answer_by_name_reaches_its_asker_by_its_way(api, way):
     row = ticket(api)
-    asks(api, row["id"], "bot:ops", "bot:finance")
+    mark, _ = asks(api, row["id"], "bot:ops", "bot:finance")
     more = {"delivery": way, **({"defer_for": "2h"} if way == "defer" else {})}
-    sent = comment(api, row["id"], "Use the Chase feed for both.", **more)["comment"]
+    sent = comment(api, row["id"], "Use the Chase feed.", ask="qmark:" + mark, **more)["comment"]
     reached = rows(
         api,
         "SELECT recipient, mode FROM message_deliveries WHERE message_id=? AND recipient LIKE 'bot:%' ORDER BY recipient",
         sent["id"],
     )
-    assert reached == [{"recipient": "bot:finance", "mode": way}, {"recipient": "bot:ops", "mode": way}]
+    assert reached == [{"recipient": "bot:ops", "mode": way}]
 
 
-def test_a_message_in_one_agents_session_clears_only_that_agents_ask(api):
+def test_a_message_in_one_agents_session_reaches_that_agent_and_answers_no_ask(api):
+    """A session message is how it reaches the agent, not an answer: its ❓ waits for one by name (its card)."""
     row = ticket(api)
     asks(api, row["id"], "bot:ops", "bot:finance")
     sent = comment(api, row["id"], "Use the Chase feed.", to="finance")["comment"]
-    assert open_asks(api, row["id"]) == {"bot:ops"}
+    assert open_asks(api, row["id"]) == {"bot:ops", "bot:finance"}
     assert jobs(api, "finance") == [sent["id"]] and jobs(api, "ops") == []
 
 
@@ -511,6 +513,53 @@ def test_a_session_message_needs_write_on_the_agent_as_any_message_to_it_does(ap
     assert jobs(api, "finance") == []
     assert comment(api, row["id"], "Check the totals.", token="cara-test", to="ops")["woke"], "Write on Ops: it goes"
     assert comment(api, row["id"], "Check the totals.", to="finance")["woke"], "Ana has Write on Finance"
+
+
+def test_comments_read_every_session_and_each_message_still_passes_its_own_check(api):
+    """A task's Comments read its whole thread (no view): the comments and every agent's session, one stream. Each
+    message passes the per-message check there as in any read: one tied to a private task the reader may not open is
+    the quiet hidden row, words and all left out, and that task's own thread is not found."""
+    row = ticket(api)
+    to_ops = comment(api, row["id"], "Ship the fix once the checks pass.", to="ops")["comment"]
+    to_finance = comment(api, row["id"], "Check the refund totals.", to="bot:finance")["comment"]
+    plain = comment(api, row["id"], "For the record: May closes Friday.")["comment"]
+    secret = post(api, "tasks", {"owner": "human:ana", "title": "Payroll", "body": "Ana only.", "private": True})
+    tied = comment(api, row["id"], "Payroll totals are in.", to="ops")["comment"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE messages SET refs=json_set(refs, '$.task', ?) WHERE id=?", (secret["id"], tied["id"]))
+
+    def page(token):
+        r = api.get(f"/api/v2/threads/{row['conversation_id']}/timeline", params={"flat": 1}, headers=headers(token))
+        assert r.status_code == 200, r.text
+        return {m["id"]: m for m in r.json()["messages"]}
+
+    ana = page("ana-test")
+    assert {to_ops["id"], to_finance["id"], plain["id"], tied["id"]} <= set(ana), "every session and the comments"
+    assert not ana[tied["id"]].get("hidden") and "Payroll totals" in ana[tied["id"]]["body"]
+    ben = page("ben-test")
+    assert {to_ops["id"], to_finance["id"], plain["id"]} <= {i for i, m in ben.items() if not m.get("hidden")}
+    assert ben[tied["id"]].get("hidden") and "Payroll" not in json.dumps(ben[tied["id"]])
+    hidden = api.get(
+        f"/api/v2/threads/{secret['conversation_id']}/timeline", params={"flat": 1}, headers=headers("ben-test")
+    )
+    assert hidden.status_code == 404
+
+
+def test_a_tasks_moves_say_their_kind_owners_and_stage_kinds(api):
+    """The task read's move rows say what Comments draws of them (R3): how it moved, the owner before and after, and
+    the kind of the stage left and entered, so Done, Closed, Reopened and a handoff are told from a plain stage move."""
+    row = ticket(api)
+    post(api, f"tasks/{row['id']}/move", {"to": "done", "why": "Shipped."})
+    post(api, f"tasks/{row['id']}/move", {"to": "reopen", "why": "One more check."})
+    moves = [e for e in get(api, "tasks/" + row["id"])["events"] if e["field"] == "move"]
+    done = next(e for e in moves if e.get("to_kind") == "done")
+    assert done["from_kind"] == "work" and done.get("move")
+    again = moves[-1]
+    assert (again["from_kind"], again["to_kind"]) == ("done", "work")
+    assert "data" not in again
+    # every row carries the fields the contract types (TaskDetailEvent), null where the history has none
+    events = get(api, "tasks/" + row["id"])["events"]
+    assert all({"id", "field", "created_at", "actor", "old", "new", "note", "via", "source"} <= set(e) for e in events)
 
 
 def test_a_view_of_a_tasks_thread_filters_its_branches_too(api):

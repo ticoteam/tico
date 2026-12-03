@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/kpis.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 38,
+        "endColumn": 62,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 92,
+        "endColumn": 116,
+        "lineCount": 1
+      }
+    ]
+  }
+}

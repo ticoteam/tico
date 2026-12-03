@@ -3,6 +3,7 @@
 import time
 import pytest
 from backend import inbound
+from backend.tests.helpers.loops import worker
 
 
 @pytest.fixture(autouse=True)
@@ -12,16 +13,16 @@ def no_live_inbound(monkeypatch):
 
     # Isolate before the API fixture starts: replacing tick later cannot stop an already-submitted callback.
     # These contract tests exercise sync/tick explicitly, with no concurrent timer competing for their state.
-    async def idle_loop(self, stop):
+    async def idle_loop(stop):
         await stop.wait()
 
-    monkeypatch.setattr(inbound.Inbound, 'loop', idle_loop)
+    monkeypatch.setattr(inbound.Inbound, 'periodic', lambda self: worker('inbound', idle_loop))
 
     # These tests invoke sync/tick explicitly; the app's real timer must not race their fake HQ.
-    async def no_background_sync(self, stop):
+    async def no_background_sync(stop):
         pass
 
-    monkeypatch.setattr(inbound.Inbound, 'loop', no_background_sync)
+    monkeypatch.setattr(inbound.Inbound, 'periodic', lambda self: worker('inbound', no_background_sync))
 
 
 def seed(api):

@@ -1,0 +1,5 @@
+{
+  "backend/modules/channels/mail/letters.py": {
+    "no-wide-select-star": 1
+  }
+}

@@ -51,6 +51,8 @@ SCHEMAS.update(
             },
             required=["session_id", "control", "ws_path", "width", "height"],
         ),
+        # POST /api/v2/computers/{rid}/label: the name the computer now has.
+        "ComputerRenamed": obj({"label": "s"}),
         "BrowserExitUsage": obj(
             {
                 "rows": items(obj({"day": "s", "bot": "s", "host": "s", "bytes": "i", "tunnels": "i"})),

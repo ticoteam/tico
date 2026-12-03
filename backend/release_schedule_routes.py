@@ -11,17 +11,20 @@ Release Owner ONE task, naming no waiting work, or answers with its unfinished o
 
 import json
 import re
-from collections.abc import Callable
+import sqlite3
+from contextlib import AbstractContextManager
 from datetime import datetime, tzinfo
 from typing import Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import Request
 
+from . import api_routing
 from . import bot_settings as _BS
 from . import models as M
 from .store import H as _H
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 H: Any = _H
 BS: Any = _BS
@@ -225,95 +228,103 @@ def request_now(c: Any, actor: str, note: str = "", visible_sql: str | None = No
     return {"sent": True, "reason": None, "task": task["id"], "tasks": seen}
 
 
-def register(app: FastAPI, auth: Any, mutate: Callable[..., Any], store: Any) -> None:
-    @app.get(
-        "/api/v2/release-schedule",
-        **api_v2(
-            "Pipelines",
-            "getReleaseSchedule",
-            "The daily release: on or off, its hours, the Release Owner and Technical Writer, the next hour, how many tasks you may read wait for a release, and what you may do",
-            "ReleaseSchedule",
-        ),
-    )
-    def release_schedule(request: Request):
-        """The team's release schedule, the Release Owner and Technical Writer found, the next hour, how many
-        tasks wait for a release, and what this viewer may do (`can_change`, `can_release`)."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return view(c, who, auth)
+router = api_routing.router()
 
-    @app.patch(
-        "/api/v2/release-schedule",
-        **api_v2(
-            "Pipelines",
-            "updateReleaseSchedule",
-            "Turn the daily release on or off, set its hours, or name the Release Owner and Technical Writer (owner, Admins)",
-            "ReleaseSchedule",
-        ),
-    )
-    def release_schedule_save(request: Request, body: M.ReleaseScheduleUpdate):
-        """Turn the daily release on or off, set its hours, or name the Release Owner and Technical Writer. An
-        owner or an admin; only what is sent changes."""
-        who = request.state.identity
-        auth.domain(who)
-        if not auth.bot_admin(who):
-            raise Problem("forbidden", "Only an owner or an admin changes the release schedule", 403)
 
-        def write(c: Any) -> dict[str, Any]:
-            return save(c, who.actor, body.model_dump(exclude_none=True))
+@router.get(
+    "/api/v2/release-schedule",
+    **api_v2(
+        "Pipelines",
+        "getReleaseSchedule",
+        "The daily release: on or off, its hours, the Release Owner and Technical Writer, the next hour, how many tasks you may read wait for a release, and what you may do",
+        "ReleaseSchedule",
+    ),
+)
+def release_schedule(request: Request, deps: Injected):
+    """The team's release schedule, the Release Owner and Technical Writer found, the next hour, how many
+    tasks wait for a release, and what this viewer may do (`can_change`, `can_release`)."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - Auth is untyped
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:  # its read() is typed loosely
+        return view(c, who, auth)
 
-        mutate(request, body, write)
-        with store.read() as c:
-            return view(c, who, auth)
 
-    @app.post(
-        "/api/v2/release/now",
-        **api_v2(
-            "Pipelines",
-            "releaseNow",
-            "Ask the Release Owner for a release now: one task, or the open one named, or why nothing was sent",
-            "ReleaseNowResult",
-        ),
-    )
-    def release_now(request: Request, body: M.ReleaseNow):
-        """Ask the Release Owner for a release now, without waiting for the daily hour."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            if not may_release(c, who):
-                raise Problem("forbidden", "Only a person, the Release Owner or a releasing pipeline's manager", 403)
+@router.patch(
+    "/api/v2/release-schedule",
+    **api_v2(
+        "Pipelines",
+        "updateReleaseSchedule",
+        "Turn the daily release on or off, set its hours, or name the Release Owner and Technical Writer (owner, Admins)",
+        "ReleaseSchedule",
+    ),
+)
+def release_schedule_save(request: Request, body: M.ReleaseScheduleUpdate, deps: Injected):
+    """Turn the daily release on or off, set its hours, or name the Release Owner and Technical Writer. An
+    owner or an admin; only what is sent changes."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - Auth is untyped
+    if not auth.bot_admin(who):  # pyright: ignore[reportUnknownMemberType] - Auth is untyped
+        raise Problem("forbidden", "Only an owner or an admin changes the release schedule", 403)
 
-        from . import rule_links as _rule_links
+    def write(c: Any) -> dict[str, Any]:
+        return save(c, who.actor, body.model_dump(exclude_none=True))
 
-        links: Any = _rule_links
-        agent = links.is_agent(store, who)
+    mutate(request, body, write)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:  # its read() is typed loosely
+        return view(c, who, auth)
 
-        def filing_now(c: Any) -> bool:
-            return would_file(c, who)
 
-        for _ in range(2):
-            # An agent's ask meets the org rules first (backend/rule_links.py), its one event in the ask's write; only
-            # an ask that would file a task is checked, on its name only (never its note). Log-only.
-            filing = agent and links.would_write(store, who, request, filing_now)
-            found = (
-                links.check(store, request.app.state.judge, who, "release", "release", "Release now")
-                if filing
-                else None
-            )
+@router.post(
+    "/api/v2/release/now",
+    **api_v2(
+        "Pipelines",
+        "releaseNow",
+        "Ask the Release Owner for a release now: one task, or the open one named, or why nothing was sent",
+        "ReleaseNowResult",
+    ),
+)
+def release_now(request: Request, body: M.ReleaseNow, deps: Injected):
+    """Ask the Release Owner for a release now, without waiting for the daily hour."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - Auth is untyped
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:  # its read() is typed loosely
+        if not may_release(c, who):
+            raise Problem("forbidden", "Only a person, the Release Owner or a releasing pipeline's manager", 403)
 
-            def write(c: Any, filing: bool = filing, found: Any = found) -> dict[str, Any]:
-                if agent and not filing and would_file(c, who):
-                    raise _Recheck  # the open Release task went since it was read: check again, outside this write
-                out = request_now(c, who.actor, body.note or "", auth.task_sql(c, who))
-                if out["sent"]:
-                    links.record(c, found)
-                return out
+    from . import rule_links as _rule_links
 
-            try:
-                return mutate(request, body, write)
-            except _Recheck:
-                continue
-        raise Problem(
-            "release_changed", "The Release task changed while this was asked. Ask again.", 409, retryable=True
+    links: Any = _rule_links
+    agent = links.is_agent(store, who)
+
+    def filing_now(c: Any) -> bool:
+        return would_file(c, who)
+
+    for _ in range(2):
+        # An agent's ask meets the org rules first (backend/rule_links.py), its one event in the ask's write; only
+        # an ask that would file a task is checked, on its name only (never its note). Log-only.
+        filing = agent and links.would_write(store, who, request, filing_now)
+        found = (
+            links.check(store, request.app.state.judge, who, "release", "release", "Release now") if filing else None
         )
+
+        def write(c: Any, filing: bool = filing, found: Any = found) -> dict[str, Any]:
+            if agent and not filing and would_file(c, who):
+                raise _Recheck  # the open Release task went since it was read: check again, outside this write
+            out = request_now(c, who.actor, body.note or "", auth.task_sql(c, who))  # pyright: ignore[reportUnknownMemberType] - Auth is untyped
+            if out["sent"]:
+                links.record(c, found)
+            return out
+
+        try:
+            return mutate(request, body, write)
+        except _Recheck:
+            continue
+    raise Problem("release_changed", "The Release task changed while this was asked. Ask again.", 409, retryable=True)

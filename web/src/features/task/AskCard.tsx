@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Dock } from '@/kit/Dock';
 import { FlowMark } from '@/kit/FlowMark';
 import { Link } from '@/kit/Link';
@@ -33,30 +33,41 @@ export interface AskCardProps {
   target?: string;
   /** Every word shown, never cut short: a request, whose name and level say what Grant gives. */
   whole?: boolean;
+  /** Under what it decides, which names it already (a computer's preview): no head line, its buttons' row alone, whose
+      `actions` carry what it still says. */
+  slim?: boolean;
+  /** What it is about is open beside it (a computer's preview): drawn flat in place, its `end` saying so. */
+  current?: boolean;
+  /** Under a row whose title already asks it (a ❓ in For you): no head line, so neither the ask nor who asks shows
+      twice; the frame, body and buttons stay. `note`, if any, goes in the buttons' row. */
+  headless?: boolean;
   children?: ReactNode;
 }
 
-export function AskCard({ name, note, who, pill, end, asked, asking, actions, error, href, label = 'The decision', target, whole, children }: AskCardProps) {
-  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole'].filter(Boolean).join(' ');
+export function AskCard({ name, note, who, pill, end, asked, asking, actions, error, href, label = 'The decision', target, whole, slim, current, headless, children }: AskCardProps) {
+  const row = !!slim && !!actions;
+  const className = ['answer askcard', asked && 'is-asked', asking && 'is-asking', href && 'is-link', whole && 'is-whole', row && 'is-slim', current && 'is-current', headless && 'is-headless'].filter(Boolean).join(' ');
   // On a computer what answering does sits at the left of the buttons' row while that row ends the card, and goes while
   // "What should change?" is open; on a phone, or with no row, it stays in the top line.
   const cards = useCards();
-  const where = !note || (asking && !cards) ? null : !cards && !asked && actions && !error ? 'row' : 'top';
+  const where = !note || (asking && !cards) ? null : headless || (!cards && !asked && actions && !error) ? 'row' : 'top';
   const noted = <span className="askcard-note">{note}</span>;
   const inner = (
     <>
-      <div className="askcard-top">
-        {asked ? <i className="hollow" /> : <FlowMark />}
-        <b className="an-name">{name}</b>
-        {where === 'top' && noted}
-        <span className="grow" />
-        {pill}
-        {end ?? <Face id={who} />}
-      </div>
+      {!row && !headless && (
+        <div className="askcard-top">
+          {asked ? <i className="hollow" /> : <FlowMark />}
+          <b className="an-name">{name}</b>
+          {where === 'top' && noted}
+          <span className="grow" />
+          {pill}
+          {end ?? <Face id={who} />}
+        </div>
+      )}
       {children}
       {actions && (
         <div className="an-row">
-          {where === 'row' && noted}
+          {!row && where === 'row' && noted}
           {actions}
         </div>
       )}
@@ -81,9 +92,16 @@ export function AskCard({ name, note, who, pill, end, asked, asking, actions, er
 /** On a phone the card holds the bottom, above the bar (kit Dock); elsewhere it stands where it is drawn. */
 export const Docked = ({ dock, children }: { dock: boolean; children: ReactNode }) => (dock ? <Dock>{children}</Dock> : children);
 
+/** Cards drawn as rows of a list that draws only what is in view (a task's Comments): a row can go while its answer is
+    on its way (scrolled away, or its ask settled first). There the open task's page hears every answer that lands, as
+    it decides for itself whether the task is still open to go on from (TaskPage `stillOpen`). */
+export const PageAnswers = createContext(false);
+
 /** Around a card's answer: a refusal is said in the card, or in a toast once the card has gone (never silent). After
-    the answer the open task's page decides whether to stay or close, not once the person has moved on. */
+    the answer the open task's page decides whether to stay or close, not once the person has moved on (a card that
+    went, unless it is a row of the page's own list: PageAnswers). */
 export function useAnswering() {
+  const owned = useContext(PageAnswers);
   const [error, setError] = useState('');
   const here = useRef(true);
   useEffect(() => {
@@ -96,7 +114,7 @@ export function useAnswering() {
     if (!here.current) toast(failedToast(res));
     setError(reasonOf(res.error));
   };
-  const moveOn = () => void (here.current && answered());
+  const moveOn = () => void ((owned || here.current) && answered());
   // an answer to `wait` on `task` starts (null: all that waits there): what it said last goes, and what else Needs you
   // has the person do there is read now (answered.ts)
   const start = (task: string, wait: string | null) => {

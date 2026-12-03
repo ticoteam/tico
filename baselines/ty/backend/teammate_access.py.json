@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/teammate_access.py": [
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 19,
+        "endColumn": 34,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-subscriptable",
+        "startColumn": 38,
+        "endColumn": 55,
+        "lineCount": 1
+      }
+    ]
+  }
+}

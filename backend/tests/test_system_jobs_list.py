@@ -210,7 +210,11 @@ def runs_of(api, key):
         return [dict(r) for r in c.execute("SELECT * FROM system_runs WHERE job=? ORDER BY started_at", (key,))]
 
 
-SCHEDULER_JOBS = ("heartbeat", "screening", "finance_upkeep", "hourly_deadlines")
+SCHEDULER_JOBS = (
+    "heartbeat",
+    "screening",
+    "hourly_deadlines",
+)  # Finance upkeep is Finance's loop: test_finance_lifespan
 # Quiet on an install with nothing waiting, so four ticks keep one row each.
 QUIET_JOBS = ("screening", "hourly_deadlines")  # the Heartbeat's quiet beats fold too: checked below
 # The blocks that became Heartbeat steps (backend/heartbeat.py): each on its step row, none on a run row of its own.

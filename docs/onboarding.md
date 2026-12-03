@@ -15,7 +15,7 @@ in the chat:
 4. **Stay in touch.** Desktop app (its download for this computer; left out inside the desktop app), Phone (open Tico
    there and add it to the home screen, [push](push.md)), or Not now. Email is in Settings › You: what it sends depends on
    the install ([the thread digest](thread-helper.md)).
-5. **Live.** A company a setup file made lands on Tasks, Needs you on top, and its bots are pinged for what they still
+5. **Live.** A company a setup file made lands on Tasks, For you open first, and its bots are pinged for what they still
    need ([Setup in Flow](#setup-in-flow)). A company started in the app gets its starting chart with no seat live
    (`answers.first_job` `none`: every role Recruiting, below), and the finish itself (`POST /api/v2/setup/complete` with
    `hand_off`) owes the owner's "Set up my company." to Tico (`hand_off_owed`). It is said in their chat, once, as soon as
@@ -54,7 +54,8 @@ Import retries do not duplicate a seat, and an import cannot replace a company w
 
 A file named at install (`TICO_COMPANY_FILE_B64` or `TICO_COMPANY_FILE`) is imported when the server starts, and that
 completes the team: there is nothing for the owner to pick. Their first visit is Tico's welcome back, above: connect a
-plan, invite, stay in touch, live. If it
+plan, connect Gmail, connect each tool the file names (format 0.5), invite, then live. Each step after the plan has
+Skip, kept on that device for the file. If it
 cannot be read or applied, the server still starts, **no sample team is set up in its place**, and setup opens on its
 first step as usual; the Your team step shows the default team, picked, with one line above it giving the server's
 reason. Health shows "Company file from setup not imported" until it is over: an import works (the same file again
@@ -87,7 +88,7 @@ in the file, `goal` one of its goals, `kind` one of `email`, `post`, `list`, `pa
 `status` `waiting`, `approved` or `skipped`; at most 300, a title up to 120 characters and a body up to 2000. `said`
 lists the rules the visitor said in their own words as `{id, text, by}` (`by` a person in the file; at most 40, each up
 to 200 characters). A person may carry the `email` the visitor typed for them. Tico reads `email`, `drafts` and `said`
-only under a `version: 0.4` header. The file is written as 0.4 only when one
+only under a `version: 0.4` or `0.5` header. The file is written as 0.4 only when one
 of these is present; any other plan is written as 0.3 or 0.2 byte for byte, as before. Drafts come into the plan only
 from the swarm (`company_file.add_drafts`); the setup chat decides on them (`mark_draft`, `edit_draft`) and keeps or
 takes back what was said (`add_said_rule`, `remove_said_rule`). A draft's title is one line. An edit that changes an
@@ -95,16 +96,18 @@ approved draft's title or text sets it back to `waiting`; a waiting or skipped d
 preview, its fingerprint or the import reads them, each draft's title and text and each said rule are masked for any
 key Tico's own gate knows. On import, each draft not skipped becomes a task owned
 by the agent that drafted it, on its goal, with the draft as the agent's message there, and the server holds it
-(backend/setup_drafts.py). A waiting one asks the owner **Send**, **Edit** or **Later** in Needs you (a question with
-those choices). The claim starts no run of its agent on the task until the owner taps **Send** on that card in their
+(backend/setup_drafts.py). A waiting one asks the owner **Approve**, **Edit** or **Drop** in Needs you (a question with
+those choices). The claim starts no run of its agent on the task until the owner taps **Approve** on that card in their
 own session (not Agent Ops, the Assistant or a token acting for them); that covers the owner's own messages too (the
-reason `draft_wait`). With no connected plan or API key, Send is refused with "Connect your plan first". Words never
-release it: a comment, **Edit** or **Later** is context for the agent's turn after the Send. **Edit** asks what to
-change, any other reply asks again, and **Later** leaves it out of Needs you until the owner writes again. An approved
+reason `draft_wait`). With no connected plan or API key, Approve is refused with "Connect your plan first". Words never
+release it: a comment, **Edit** or **Drop** is context for the agent's turn after the Approve. **Edit** asks what to
+change, any other reply asks again, and **Drop** leaves it out of Needs you until the owner writes again. Cards asked
+before Approve offer **Send**, **Edit** or **Later**: Send there is Approve, and Later is Drop. An approved
 draft is the agent's to do once it can run, and only on a connected plan or API key: the handout works out the turn's
 model as it would hand it out, with no Gateway fallback, and a turn still on the Gateway is not handed out and stays
 queued (`draft_needs_plan`). Nothing runs or is
-sent before that. A role whose agent drafted something
+sent before that. Every other agent waits the same way until the owner connects a plan (`needs_plan`): while a company
+a setup file made still owes its setup in the app, no agent's turn runs on Gateway credit. The Assistant is not held. A role whose agent drafted something
 starts live, so its agent is there to hold the work; a draft by a role a person holds, or one with no template yet, is
 not imported (`unowned` in the preview's `drafts` counts). Each said rule becomes an active company rule every agent
 follows, in the visitor's words, added by the owner (two with the same words are one rule); the preview lists them in
@@ -116,6 +119,11 @@ instructions over the company's rules. The setup record keeps `company_import.dr
 token or support reading as them), from the imported plan only the owner can read. It is
 never on the setup record that runners, bots and Admins read, and the import never sends to it. The kept plan holds
 no draft text. Importing the same file again makes no task or rule twice.
+
+**Unreleased:** A format 0.5 file is 0.4 plus `tools.named`, the tools the visitor named on the setup page (at most
+12, each `{id, name}`: `id` a short id, `name` up to 40 characters). The file is written as 0.5 only when a tool is
+named, and 0.4's fields read the same under either header. The import connects nothing: the setup record keeps them
+as `company_import.tools`, and setup in the app offers connecting each one.
 
 This starter import supports one owner and catalog AI employees with the default rules. The signed-in owner remains
 the owner; a file does not add sign-in accounts. A person the file names who holds a role has no seat or bot for it:
@@ -198,8 +206,16 @@ that opens to the whole chart). It starts with the groups whose names match the 
    the blob avatar it will have, with its template's icon. A group not yet reached is dashed; a skipped one says so. A bot animates
    in once, when it is first checked. The built-in bots are the General Manager's team, the General group under the chart, folded until opened; the message bot is not on the chart.
 4. **Finish.** The finished chart, "5 groups · 11 bots". Click a bot to rename it, point it at another human or bot, or remove it;
-   click a group to go back to it. Below it, **Message bots** has one switch per message bot card, off by default;
-   switched on, it asks whose mailbox the bot reads. **Create team** makes it.
+   click a group to go back to it. **Create team** makes it.
+
+### Sort my email
+
+To have Tico sort your email and draft replies without adding a separate bot:
+
+1. **Connect Google** in **Library > Tools > Email** so your personal mailbox row is created automatically.
+2. **Tell your Assistant "Sort my email"** (or pick **Founder**, **Sales**, or **Support** under **Automations → New inbox**). Tico fills an inbox automation with zero-LLM deterministic receipt filters, an optional VIP push alert rule, and scheduled sweeps (`08:00`, `11:30`, `14:30`, `17:00` weekdays; `10:00` weekends in your time zone) that triage, draft replies in Gmail, and post a digest to your Assistant chat.
+3. **Review and confirm** the routine on its Confirm card (nothing turns on until you tap Confirm; replies stay Gmail drafts by default).
+4. **Shared team inboxes** (such as `support@` or `hello@`) use the **Team inbox** template owned by the responsible team bot (for example the Support Owner or Inbound Sales Owner).
 
 Each group head reports to the owner, and every other bot to its group's head while the head is on the chart (to the owner
 otherwise). A message bot reports to the owner and is never offered as a manager. `selected` is sent in the order to set the bots up: the
@@ -630,7 +646,7 @@ the same template is one of the two command line routes; Tico gives it a slug of
 
 ## Adding a template
 
-Tico ships 108 role templates, by group, each with a card. `templates/catalog/` holds 120 folders in all: those 108, four built-in bots (`assistant`, `agent-ops`, `strategy-owner`, `librarian`) and eight helper bots (`finance-owner`, `design-owner`, `inbox-manager`, `general-manager`, `rules-owner`, `updates-owner`, `automations-owner`, `tools-owner`). [Starter bots](starter-bots.md) lists the 108.
+Tico ships 108 role templates, by group, each with a card. `templates/catalog/` holds 119 templates in all: those 108, four built-in bots (`assistant`, `agent-ops`, `strategy-owner`, `librarian`) and seven helper bots (`finance-owner`, `design-owner`, `general-manager`, `rules-owner`, `updates-owner`, `automations-owner`, `tools-owner`). [Starter bots](starter-bots.md) lists the 108.
 
 `templates/catalog/<template>/` is one template. The folder name is what `--template` takes.
 
@@ -650,8 +666,7 @@ Tico ships 108 role templates, by group, each with a card. `templates/catalog/` 
   materializes it itself and no Agent Ops task is filed for it. Both are true for all four Built-in bots:
   Assistant, Agent Ops, Librarian and Strategy Owner.
 - `recommend_when` says who a card is for. The team builder reads only `sells_to_businesses` and `sells_to_consumers` (a business-only card is suggested last to a team that sells only to consumers); the rest
-  (`publishes_content`, `has_pipeline`, `uses_github`, ...) are descriptive and harmless. The `inbox-manager` card (the message bot) needs a
-  human's mailbox chosen whenever it is switched on.
+  (`publishes_content`, `has_pipeline`, `uses_github`, ...) are descriptive and harmless.
 - The release ships `templates/catalog` as `.yaml` and `.md` files only, which is all the server
   reads. The full folder is materialized from the checkout on the computer, so a template only works
   for real once that computer has pulled it. `TICO_CATALOG_DIR` points either side at another template folder.

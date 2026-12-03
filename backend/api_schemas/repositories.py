@@ -16,16 +16,38 @@ SCHEMAS.update(
                 "setup_source": "n",
                 "reachable": "b",
                 "last_seen_at": "n",
+                "archived": {
+                    "type": ["boolean", "null"],
+                    "description": "Archived on GitHub at the last refresh; null before a refresh has seen it",
+                },
             }
         ),
+        # PUT /api/v2/repositories/{owner}/{repo}: the stored row as it is now, its switches as the 0 or 1 stored.
+        "RepositoryRow": obj(
+            {
+                "id": "s",
+                "full_name": "s",
+                "enabled": {"enum": [0, 1]},
+                "bot_repo": {"enum": [0, 1]},
+                "default_branch": "n",
+                "setup_command": "n",
+                "setup_source": "n",
+                "reachable": {"enum": [0, 1]},
+                "last_seen_at": "n",
+                "added_by": "n",
+                "updated_at": "s",
+                "github_id": {"type": ["integer", "null"]},
+            }
+        ),
+        "RepositoryDefaults": obj({"new_bot_default": {"enum": ["own", "read", "all"]}}),
         "ProductRepositoryPreview": obj(
             {
                 "org": "s",
                 "name": "s",
                 "repository": "s",
                 "visibility": {"enum": ["private"]},
-                "auto_init": "b",
-                "capability": {"enum": ["available", "missing", "unknown", "not_installed"]},
+                "auto_init": {"enum": [False], "description": "Always false: the repository is made empty"},
+                "capability": {"enum": ["available", "missing", "unknown", "not_installed", "not_connected"]},
                 "capability_detail": "s",
             }
         ),
@@ -34,10 +56,15 @@ SCHEMAS.update(
                 "repository": "s",
                 "html_url": "s",
                 "visibility": {"enum": ["private"]},
-                "auto_init": "b",
+                "auto_init": {"enum": [False]},
                 "installation_access": {"enum": ["available", "owner_action_required", "unverified"]},
                 "note": "s",
-            }
+            },
+            required=["repository", "html_url", "visibility", "auto_init", "installation_access", "note"],
+            bot_access={
+                "enum": ["write", "none"],
+                "description": "Made by a bot: whether it was given write access to the new repository",
+            },
         ),
         "RepositoryList": obj(
             {

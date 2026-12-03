@@ -20,11 +20,14 @@ from backend.tests.helpers.support import TICKET_ID, ContractHQ, FakeHQ, documen
 
 
 class FakeAccessHQ(FakeHQ):
-    """FakeHQ plus the access routes: opens sessions, hands out what `queued` holds, keeps the replies."""
+    """FakeHQ plus the access routes: opens sessions, hands out what `queued` holds, keeps the replies. A session HQ
+    was told ended answers its pull 410. `on_open` and `on_pull` run while HQ answers, for a race test to change the
+    install's state then."""
 
     def __init__(self):
         super().__init__()
         self.queued, self.replies, self.ended, self.say_ended, self.reply_calls, self.opened = [], [], [], False, 0, 0
+        self.on_open, self.on_pull = None, None
 
     def __call__(self, request):
         parts = request.url.path.strip("/").split("/")
@@ -34,8 +37,15 @@ class FakeAccessHQ(FakeHQ):
             if not ticket or ticket["secret"] != request.headers.get("x-ticket-secret"):
                 return httpx.Response(404, json={"error": "not_found"})
             if len(parts) == 4:
-                return httpx.Response(201, json={"session": self.new_session_id()})
+                opened = self.new_session_id()
+                if self.on_open:
+                    self.on_open()
+                return httpx.Response(201, json={"session": opened})
             if parts[5] == "pull":
+                if self.on_pull:
+                    self.on_pull()
+                if parts[4] in self.ended:
+                    return httpx.Response(410, json={"error": "ended"})
                 taken, self.queued = self.queued, []
                 return httpx.Response(200, json={"ended": self.say_ended, "requests": taken})
             if parts[5] == "reply":
@@ -81,6 +91,25 @@ def start(api, headers=None, **body):
 
 def bearer(session):
     return {"Authorization": "Bearer " + support_access._tokens[session["id"]], "Idempotency-Key": "k-" + session["id"]}
+
+
+def test_a_support_token_signs_in_only_through_supports_registration(environment, hq, monkeypatch):
+    """Sign-in reaches Support's sessions through the hook Support registers (backend/modules/support/registration.py):
+    with nothing registered, a live session's token is no credential at all."""
+    from backend import auth
+
+    api = environment()
+    r = start(api, tier="app", hours=1)
+    assert r.status_code == 200, r.text
+    token = bearer(r.json())
+    assert auth._support_sessions is support_access
+    assert api.get("/api/v2/health", headers=token).status_code == 200
+    monkeypatch.setattr(auth, "_support_sessions", auth._NoSupportSessions())
+    refused = api.get("/api/v2/health", headers=token)
+    assert refused.status_code == 401, refused.text
+    with api.app.state.store.read() as c, pytest.raises(Problem) as live:
+        auth.validate_identity(c, Identity(support_access.SUPPORT_ACTOR, "human", support="app"))
+    assert live.value.status == 401
 
 
 def test_default_and_maximum_duration_reach_hq_without_a_cap(environment, hq):
@@ -566,3 +595,79 @@ def test_a_support_session_keeps_to_hq_s_documented_access_contract(environment,
     for request in hq.seen:
         assert (request.url.scheme, request.url.host) == ("https", "updates.tico.team")
         assert "authorization" not in request.headers and request.headers["content-type"] == "application/json"
+
+
+def test_worker_continues_when_new_session_starts_during_stop_and_start_rechecks_after_hq(environment, hq):
+    import threading
+
+    api = environment()
+    # Part 1: _work checks live(c) under _worker_lock before exiting when pull_once returns False.
+    s1 = start(api).json()
+    tid = s1["ticket_id"]
+    calls, answers, seen = [], [], []
+
+    def end_all(app):
+        while True:
+            with app.state.store.read() as c:
+                row = support_access.live(c)
+            if row is None:
+                return
+            support_access.end(app.state.store, row, "human:ana", "stopped")
+
+    def while_pulling():
+        # Never raises: _work retries a failed pull after a sleep, so an assert here would keep the worker alive.
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            # While HQ answers S1's pull, S1 stops and a brand-new S2 starts: the pull ends S1, before _work decides.
+            answers.append(api.post(f"/api/v2/support/access/{s1['id']}/stop", headers=signed_in()).status_code)
+            answers.append(start(api, ticket_id=tid).status_code)
+            return
+        # On the next pass, the session it pulls is S2: end everything so _work exits and clears _runtime["worker"].
+        with api.app.state.store.read() as c:
+            row = support_access.live(c)
+        seen.append(row["id"] if row else None)
+        end_all(api.app)
+
+    hq.on_pull = while_pulling
+    worker = threading.Thread(target=support_access._work, args=(api.app,))
+    support_access._runtime["worker"] = worker
+    worker.start()
+    try:
+        worker.join(10)
+    finally:
+        end_all(api.app)  # a worker still looping finds nothing live on its next pass and stops
+        worker.join(10)
+    assert not worker.is_alive()
+    assert answers == [200, 200]
+    assert calls == [1, 2], "worker must not orphan a newly started session"
+    assert seen[0] is not None and seen[0] != s1["id"]
+    assert support_access._runtime["worker"] is None
+
+    # Part 2: Access.start re-verifies require_on / ticket status / live(c) inside its write tx after HQ answers,
+    # rolling back and calling _tell_hq_ended if refused.
+    hq.on_pull = None
+    hq.ended.clear()
+
+    def close_ticket_mid_hq():
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE support_tickets SET status='closed' WHERE id=?", (tid,))
+
+    hq.on_open = close_ticket_mid_hq
+    refused = start(api, ticket_id=tid)
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "support_closed"
+    with api.app.state.store.read() as c:
+        assert support_access.live(c) is None
+    assert len(hq.ended) == 1, "orphaned HQ session must be ended when post-HQ write tx refuses"
+
+    # Part 3: the ticket is deleted while HQ answers: the start is refused, and HQ's new session is still ended.
+    hq.ended.clear()
+    gone = ticket(api)
+
+    def delete_ticket_mid_hq():
+        with api.app.state.store.transaction() as c:
+            c.execute("DELETE FROM support_tickets WHERE id=?", (gone,))
+
+    hq.on_open = delete_ticket_mid_hq
+    refused = start(api, ticket_id=gone)
+    assert refused.status_code == 404 and refused.json()["error"]["code"] == "not_found"
+    assert len(hq.ended) == 1, "HQ's session must be ended though its local ticket is gone"

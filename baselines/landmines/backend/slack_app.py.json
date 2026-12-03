@@ -1,5 +1,0 @@
-{
-  "backend/slack_app.py": {
-    "no-install-closure": 1
-  }
-}

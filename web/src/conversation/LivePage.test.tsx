@@ -20,7 +20,10 @@ let n = 0;
 // each case its own file version unless it says otherwise: the height cache is per version
 const show = (src: string | null, config?: object) => render(page(src, `f${++n}@1`, config));
 const height = (c: HTMLElement) => (c.querySelector('.lpage-view') as HTMLElement).style.height;
-const report = (source: Window | null, data: object) => act(() => window.dispatchEvent(new MessageEvent('message', { data, source })));
+const report = (source: Window | null, data: object) =>
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', { data, source }));
+  });
 const tall = (source: Window | null, h: unknown) => report(source, { ticoVisualHeight: h });
 
 afterEach(() => vi.useRealTimers());
@@ -76,9 +79,13 @@ describe('an agent’s page live in a chat', () => {
   it('falls back to the plain card when no height comes (an edge that does not serve the page yet)', () => {
     vi.useFakeTimers();
     const { container } = show(`${VISUAL}/visuals/tok`);
-    act(() => vi.advanceTimersByTime(WAIT_MS - 1));
+    act(() => {
+      vi.advanceTimersByTime(WAIT_MS - 1);
+    });
     expect(container.querySelector('iframe')).toBeTruthy();
-    act(() => vi.advanceTimersByTime(1));
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
     expect(container.querySelector('iframe')).toBeNull();
     expect(screen.getByText('plain card')).toBeTruthy();
   });
@@ -90,7 +97,9 @@ describe('an agent’s page live in a chat', () => {
     await act(async () => {});
     const inside = screen.getByRole('dialog', { name: 'Report' }).querySelector('iframe');
     expect(inside).toBeTruthy();
-    act(() => vi.advanceTimersByTime(WAIT_MS));
+    act(() => {
+      vi.advanceTimersByTime(WAIT_MS);
+    });
     expect(screen.getByText('plain card')).toBeTruthy();
     expect(screen.getByRole('dialog', { name: 'Report' }).querySelector('iframe')).toBe(inside);
   });
@@ -99,7 +108,9 @@ describe('an agent’s page live in a chat', () => {
     vi.useFakeTimers();
     const { container } = show(`${VISUAL}/visuals/tok`);
     tall(container.querySelector('iframe')!.contentWindow, 0);
-    act(() => vi.advanceTimersByTime(WAIT_MS * 2));
+    act(() => {
+      vi.advanceTimersByTime(WAIT_MS * 2);
+    });
     expect(container.querySelector('iframe')).toBeTruthy();
     expect(height(container)).toBe(`${MIN_HEIGHT}px`);
   });
@@ -112,7 +123,9 @@ describe('an agent’s page live in a chat', () => {
     first.unmount();
     const second = render(page(src, 'again@1'));
     expect(height(second.container)).toBe('300px');
-    act(() => vi.advanceTimersByTime(WAIT_MS));
+    act(() => {
+      vi.advanceTimersByTime(WAIT_MS);
+    });
     expect(second.container.querySelector('iframe')).toBeNull(); // this frame never answered: the plain card
     second.unmount();
     const third = render(page(src, 'again@1'));

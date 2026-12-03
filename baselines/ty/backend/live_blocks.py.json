@@ -1,0 +1,13 @@
+{
+  "version": 0,
+  "files": {
+    "backend/live_blocks.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 55,
+        "endColumn": 74,
+        "lineCount": 1
+      }
+    ]
+  }
+}

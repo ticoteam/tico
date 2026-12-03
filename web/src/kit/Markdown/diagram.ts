@@ -97,7 +97,7 @@ export function drawDiagram(code: string, dark: boolean, ground: string): Promis
     if (ready) send(job);
   });
   drawn.set(key, p);
-  p.then((d) => d || drawn.delete(key)); // a failure is tried again on the next showing
+  void p.then((d) => d || drawn.delete(key)); // a failure is tried again on the next showing
   if (drawn.size > KEEP) drawn.delete(drawn.keys().next().value!);
   return p;
 }

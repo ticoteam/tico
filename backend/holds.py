@@ -176,10 +176,16 @@ def take_probe(c: Any, hold: Mapping[str, Any], job: str) -> bool:
     longer gap."""
     if not probe_due(c, hold):
         return False
+    mark_probe(c, hold, job)
+    return True
+
+
+def mark_probe(c: Any, hold: Mapping[str, Any], job: str) -> None:
+    """Spend the hold's one try on `job` (its probe_due was read earlier in the same write transaction): the next try
+    is pushed out at once."""
     now = str(H.now())
     after = H.shift(now, seconds=wait(str(hold["kind"]), int(hold["streak"]) + 1))
     c.execute("UPDATE holds SET probe_at=?,probe_job_id=?,updated_at=? WHERE id=?", (after, job, now, hold["id"]))
-    return True
 
 
 def _held_bot(holdable_type: str, holdable_id: str, bot_id: str | None) -> str | None:

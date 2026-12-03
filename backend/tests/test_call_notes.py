@@ -1,6 +1,7 @@
 """Per-bot call briefs and the tasks that fill them."""
 
-from backend import call_notes, events
+from backend import events
+from backend.modules.channels.calls import call_notes
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner
 from backend.tests.helpers.automation_cli import Client

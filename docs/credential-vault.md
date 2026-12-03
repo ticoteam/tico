@@ -513,7 +513,7 @@ Use Credentials or its thread card for new values; grant them to the bot that ne
 
 A stored Credential may be `op://vault/item/field` instead of the credential. The runner
 resolves it at run start with a read-only 1Password service account (`OP_SERVICE_ACCOUNT_TOKEN`
-on the Computer, `runner_support/op.py`). The service account token stays with the runner; only the resolved granted value reaches the bot. A reference that does not resolve becomes an
+on the Computer, `runner-rs/src/op.rs`). The service account token stays with the runner; only the resolved granted value reaches the bot. A reference that does not resolve becomes an
 empty value, so preflight shows it as missing instead of a run failing halfway. Rotating an item
 in 1Password reaches a reference on the next run.
 

@@ -21,7 +21,7 @@ logged in one place.
 - **Bots never call the Gmail or Calendar API directly.** AGENTS.md for every bot with mail
   access says so; the audit log is how we notice if one does.
 - **Auth: one Google service account with domain-wide delegation, or each person's own Connect Google grant.** Both
-  are sealed on the Tico server (Tools > Settings > Email); no computer and no bot's environment ever holds them.
+  are sealed on the Tico server (Library > Tools > Email); no computer and no bot's environment ever holds them.
   Google-side scopes are granted once for the whole domain in Google Admin; Google has no scope that allows drafts but
   forbids sending, so the send gate is Tico's send queue, not Google's.
 - **Who may act as which mailbox is Tico's answer.** Each command runs as its caller (a bot's turn token, a person's
@@ -102,12 +102,12 @@ Downloaded files are untrusted documents, not commands.
 ## The guardrails
 
 The server drafts and lints; Tico decides every send. `send`, `reply` and `tico calendar schedule` freeze the draft and post it to
-`POST /api/v2/email/sends` (`backend/email_sending.py`), and only that server decides. A send Tico blocks leaves the
+`POST /api/v2/email/sends` (`backend/modules/channels/mail/email_sending.py`), and only that server decides. A send Tico blocks leaves the
 draft with the reason attached; it never silently drops the work.
 
 **1. Policy (server-held).**
 
-`backend/email_sending.py` resolves company, inbox and bot sending policy for every email send path: **On their own**,
+`backend/modules/channels/mail/email_sending.py` resolves company, inbox and bot sending policy for every email send path: **On their own**,
 **Ask first** or **Never**, set in Tico (Settings > Bots > <bot> > Email sending, or the company or inbox sending
 policy). Ask first and Replies only are the defaults; On their own requires a person's opt-in. Never blocks all sends,
 including ones already OK'd. Company safeguards cannot be weakened by a bot override: always-ask rules (a new
@@ -203,12 +203,12 @@ live through the read API (`GET /api/v2/mail/...`, `tico email`, [Message bots](
 as `mail.read`.
 
 No computer touches mail or calendar. The server sends every queued email (`email_sending.drain`), carries out every
-automation mail action (`backend/mail_actions.py`), and books calendars (`POST /api/v2/calendar/appointments`). Tico
+automation mail action (`backend/modules/channels/mail/mail_actions.py`), and books calendars (`POST /api/v2/calendar/appointments`). Tico
 keeps no copy of mail, so there is nothing to sync, retain or sweep.
 
 ## Shared sending policy and queue
 
-The server's `backend/email_sending.py` owns the effective company/inbox/bot sending policy, who can OK, and the
+The server's `backend/modules/channels/mail/email_sending.py` owns the effective company/inbox/bot sending policy, who can OK, and the
 bot/inbox/company caps. Automation, bot and calendar sends use the email channel of `outbound_actions` for frozen
 content, undo deadlines and delivery receipts. Pending work survives restarts. Check Gmail before issuing another
 send after an unconfirmed delivery. See
@@ -231,7 +231,7 @@ send after an unconfirmed delivery. See
 
 ## What Ana does (about 20 minutes)
 
-1. Tools > Settings > Email > Whole Workspace: run the setup command in Cloud Shell, which makes the service account
+1. Library > Tools > Email > Whole Workspace: run the setup command in Cloud Shell, which makes the service account
    and sends its key to Tico ([Set up Google in Settings](mail.md#set-up-google-in-settings)).
 2. Google Workspace admin: authorize the client ID and the scopes Tico shows, then click **Check** in Tico.
 3. Make sure `legal@acme.example` is a real user mailbox, not a group or alias (delegation can only

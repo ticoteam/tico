@@ -12,10 +12,9 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 
-from . import auth, mailbox_access, threads
+from . import auth, channel_hooks, threads
 from .entities.ingest import automated
 from .entities import store as entities
-from .mail_lib.gmail import dkim_tags
 from .store import H
 
 if TYPE_CHECKING:
@@ -24,7 +23,6 @@ if TYPE_CHECKING:
 GMAIL_LABEL = "Tico Intake"
 DEADLINE_HOURS = 24
 hub: Any = H
-mailboxes: Any = mailbox_access
 thread_store: Any = threads
 standing = cast("Any", auth.standing)  # pyright: ignore[reportUnknownMemberType]
 _AUTH_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|\\.|[();]|[^\s();"]+')
@@ -74,7 +72,7 @@ def _verified_from(message: SimpleNamespace, sender: str) -> bool:
             continue
         signers: list[str] = []
         for signature in cast("list[str]", message.dkim_signatures):
-            tags = dkim_tags(signature)
+            tags = channel_hooks.mail().dkim_tags(signature)
             if tags.get("b", "").startswith(prefix):
                 signers.append(tags.get("d", "").lower())
         if signers == [domain]:
@@ -93,7 +91,7 @@ def eligible_owner(c: sqlite3.Connection, box: dict[str, Any] | None) -> str:
     person = str(box.get("person_id") or "")
     if not person or standing(c, person):
         return ""
-    if mailboxes.level(c, f"human:{person}", box["address"]) == "none":
+    if channel_hooks.mail().level(c, f"human:{person}", box["address"]) == "none":
         return ""
     return person
 
@@ -112,7 +110,7 @@ def from_gmail(c: sqlite3.Connection, box: dict[str, Any], message: SimpleNamesp
     owner = eligible_owner(c, box)
     if (
         not owner
-        or not mailboxes.feeds_directory(c, box)
+        or not channel_hooks.mail().feeds_directory(c, box)
         or "@" not in sender
         or not message.thread_id
         or not message.msg_id
@@ -225,7 +223,7 @@ def triage(
     recovery: bool = False,
 ) -> str:
     """Hand the arrival to its inbox owner. Gmail keeps the original when the sender has no matched thread."""
-    box = mailboxes.row_by_id(c, connection_id)
+    box = channel_hooks.mail().row_by_id(c, connection_id)
     owner = eligible_owner(c, box)
     if not box or not owner:
         return "held"
@@ -296,7 +294,7 @@ def wake_relationship(
         (relationship_runs.BOT,),
     ).fetchone():
         return "ok"
-    owner = eligible_owner(c, mailboxes.row_by_id(c, connection_id))
+    owner = eligible_owner(c, channel_hooks.mail().row_by_id(c, connection_id))
     sponsor = authority.identity_for_actor(c, f"human:{owner}")
     relationship_runs.enqueue(
         c,

@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import { useId, useState, type ReactNode } from 'react';
 import { reasonIn, registry } from '@/actions';
+import { copyText } from '@/lib/clipboard';
 import { runIn } from '@/actions/run';
 import type { Result } from '@/actions/types';
 import { meQuery, useActor, useActors } from '@/data';
@@ -143,7 +144,7 @@ function Approver({ who }: { who: string }) {
   return <p className="dlg-ask">{name ? `Approval from ${name}` : 'Needs approval'}</p>;
 }
 
-type Decision = { kind: string; payload: object; action: string; input: object };
+type Decision = { kind: string; payload: Record<string, unknown>; action: string; input: object };
 
 /**
  * A dialog whose act is a decision (finance-docs.ts finDecideDialog). The first press tries it: one the rules allow is
@@ -356,9 +357,8 @@ export function WebhookDialog({ onOpenChange, onShown }: { onOpenChange: Open; o
 /** Values copied now and never seen again: an address, a signing secret. It closes only on Done. */
 export function ShownOnce({ title, pairs, onClose }: { title: string; pairs: readonly [string, string][]; onClose: () => void }) {
   const copy = (v: string) =>
-    void navigator.clipboard?.writeText(v).then(
-      () => toast({ text: 'Copied' }),
-      () => toast({ text: "Couldn't copy", kind: 'failed' }),
+    void copyText(v).then((ok) =>
+      ok ? toast({ text: 'Copied' }) : toast({ text: "Couldn't copy", kind: 'failed' }),
     );
   return (
     <Dialog

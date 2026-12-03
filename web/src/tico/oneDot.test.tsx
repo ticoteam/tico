@@ -1,18 +1,19 @@
-import { QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRouteWithContext, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
+import { StatusDots } from '@/conversation';
 import { queryClient } from '@/data';
 import { TasksPage } from '@/features/tasks/exports';
-import { flowCountQuery, pipelineTasksQuery, type TaskItem } from '@/features/tasks/routing';
+import { flowCountQuery, flowQuery, pipelineTasksQuery, useForYouCount, type TaskItem } from '@/features/tasks/routing';
 import { Menu } from '@/shell';
-import { Tracker } from './Tracker';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-/* One dot, one meaning: the menu's count, a board's Dots and Tico's tracker say the same tasks wait on the person,
+/* One dot, one meaning: the menu's count, a board's Dots and Tico's status dots say the same tasks wait on the person,
    the ones Needs you names. Made-up rows: four tasks Maya asked for on one board, two of them in Needs you. */
 
 const ME = 'human:maya';
@@ -51,7 +52,8 @@ const NEEDS = [
   { id: 'q1', kind: 'question', task_id: 'a3', from_id: 'bot:qa', line: 'Which bundle?', since: '2026-11-20T09:02:00Z', task: brief(TASKS[2]!) },
   { id: 'access:x1', kind: 'access', from_id: 'bot:qa', line: 'Read TIDYAPP/web', since: '2026-11-20T09:03:00Z' },
 ];
-// GET /needs-you?count=true: backend/views.py flow_count over that list, one per distinct task plus each request
+// GET /needs-you?count=true: `count` is every item, as For you draws one row each; `flow_count` (one per task) is not
+// what the menu shows
 const FLOW_COUNT = 3;
 const ENG = {
   id: 'eng',
@@ -67,7 +69,7 @@ const ENG = {
 };
 
 function Sidebar() {
-  const flow = useQuery(flowCountQuery).data;
+  const flow = useForYouCount();
   const maya = { id: ME, name: 'Maya', short: 'MA', hue: 0, kind: 'person' as const, to: '/team/maya' };
   return <Menu company={{ mark: 'F', name: 'Fernhill' }} me={maya} org={[]} counts={{ flow }} folded={false} />;
 }
@@ -89,20 +91,20 @@ beforeEach(() => {
         : u.pathname === '/api/v2/tasks'
           ? // what Maya asked for: open, or finished (none)
             { tasks: u.searchParams.get('status') === 'open' ? TASKS.map(({ turn: _t, status_line: _s, ...t }) => t) : [], next_after: null }
-          : { key: 'ui.tracker_seen_at', value: null };
+          : {};
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it('the menu’s count, the board’s Dots and the tracker agree on what waits on the person: what Needs you names', async () => {
+it('the menu’s count, the board’s Dots and Tico’s status dots agree on what waits on the person: what Needs you names', async () => {
   const root = createRootRouteWithContext<{ queryClient: typeof queryClient }>()({
     component: () => (
       <>
         <ActionsRoot dot={() => null} fold={() => undefined} />
         <Sidebar />
         <TasksPage pipeline="eng" search={{ view: 'board' }} />
-        <Tracker />
+        <StatusDots who={ME} />
       </>
     ),
   });
@@ -120,14 +122,31 @@ it('the menu’s count, the board’s Dots and the tracker agree on what waits o
   const columns = [...document.querySelectorAll('.col-flow b')].map((b) => Number(b.textContent));
   expect(columns.reduce((a, b) => a + b, 0)).toBe(2);
 
-  // the menu: the same tasks, plus the request, which is no task
+  // the menu: For you's rows, one per item (a3's OK and its ❓ are two), plus the request, which is no task; the Dots
+  // stay one per task
   const tasks = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: /^Tasks/ });
-  await waitFor(() => expect(tasks.querySelector('.nav-flow')?.textContent).toBe(String(dotted().length + 1)));
+  await waitFor(() => expect(tasks.querySelector('.nav-flow')?.textContent).toBe(String(NEEDS.length)));
 
-  // the tracker: of the tasks she asked for that someone else holds, the same two need her
-  const row = await screen.findByRole('button', { name: /Tracking 3/ });
-  expect(row.textContent).toContain('2 needs you');
-  fireEvent.click(row);
-  const needs = (await within(document.querySelector('.tracker') as HTMLElement).findByRole('button', { name: /^Needs you/ })).closest('section') as HTMLElement;
-  expect(within(needs).getAllByRole('link').map((a) => a.getAttribute('title'))).toEqual(['Approve the export', 'Price the bundle']);
+  // Tico's dots: of the tasks she asked for that someone else holds, only the same two, amber
+  expect(await screen.findByRole('button', { name: '2 tasks wait on you' })).toBeTruthy();
+  const amber = [...document.querySelectorAll<HTMLElement>('.sd-g .sd-dot')].map((d) => d.dataset.id);
+  expect(amber).toEqual(['a1', 'a3']);
 }, 20_000);
+
+it('the menu count takes For you\'s own rows only while that list is current: a list left behind never stands over a newer count', async () => {
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  const at = Date.now();
+  // the list read on Tasks, then left: it held nothing
+  queryClient.setQueryData(flowQuery.queryKey, { count: 0, items: [], requests: [] }, { updatedAt: at });
+  // a newer count, read after it: two asks came
+  queryClient.setQueryData(flowCountQuery.queryKey, { count: 2, wakeAt: null }, { updatedAt: at + 1_000 });
+  const { result } = renderHook(() => useForYouCount(false), { wrapper });
+  expect(result.current).toBe(2);
+  // the list read again, newer than the count: its own rows
+  const one = { id: 't1', number: 1, title: 'Ship it', pipeline_id: 'eng', stage_id: 'review', owner_id: null, late: false, stuck: false, since: '2026-11-20T09:00:00Z', entries: [{ id: 'v1:r1', wait: 'r1', line: 'Ship it?' }] };
+  act(() => void queryClient.setQueryData(flowQuery.queryKey, { count: 1, items: [one], requests: [] }, { updatedAt: at + 2_000 }));
+  await waitFor(() => expect(result.current).toBe(1));
+  // marked for a read again that no page makes (nothing draws it): the count stands
+  await act(() => queryClient.invalidateQueries({ queryKey: flowQuery.queryKey, exact: true, refetchType: 'none' }));
+  await waitFor(() => expect(result.current).toBe(2));
+});

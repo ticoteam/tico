@@ -14,7 +14,7 @@ person handed off through their Assistant is reported back in their Assistant ch
 """
 
 import re
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
@@ -69,6 +69,21 @@ def noting(task_id: str, note: str | None) -> Generator[None]:
 def cause(by: str) -> str:
     """Who a move is attributed to: whoever made it, or for the engine's own move whoever caused it."""
     return (_CAUSE.get() or by) if by == SYSTEM else by
+
+
+# What happens when an Engineering task is done or its pull request on ticoteam/tico merges, fn(conn, task_id): Support
+# tells the customer's Help ticket (backend/modules/support/registration.py).
+ENGINEERING_DONE: list[Callable[[Any, str], None]] = []
+
+
+def register_engineering_done(step: Callable[[Any, str], None]) -> None:
+    if step not in ENGINEERING_DONE:
+        ENGINEERING_DONE.append(step)
+
+
+def engineering_finished(conn: Any, task_id: str) -> None:
+    for step in ENGINEERING_DONE:
+        step(conn, task_id)
 
 
 def _event_name(old: str, new: str) -> str | None:
@@ -355,9 +370,7 @@ def moved(
         return
     pipeline: Row = after.get("pipeline") or {}
     if new == "done" and pipeline.get("preset") == "engineering":
-        from .modules.support import support_hq
-
-        support_hq.engineering_finished(conn, after["id"])
+        engineering_finished(conn, str(after["id"]))
     from . import delivery, reconnects, rule_due, run_triggers
 
     reconnects_: Any = reconnects
@@ -380,17 +393,21 @@ def moved(
     if new in ("done", "closed"):
         deliveries: Any = delivery
         deliveries.task_closed(conn, before)
+        from . import thread_bot_status
+
+        statuses: Any = thread_bot_status
+        if old not in ("done", "closed"):  # a task that had ended already has no stopped wake left standing
+            statuses.send_for_task(conn, after["id"])  # a wake its run left stopped stops saying so
         _tell_requester(conn, after, actor, why)
         _tell_people(conn, after, actor, why)
         _report_back(conn, after, by, why, revision)
     H.event(conn, actor, "task.close" if new == "closed" else "task.update", after["id"], {"status": new, "note": why})
     H.recount(conn, [after.get("owner_id"), after.get("requester_id"), before.get("owner_id")])
     if new == "closed":
-        from . import email_sending
+        from . import channel_hooks
 
-        # An email still to go for it, or whose OK waits on it, is canceled with it (backend/email_sending.py).
-        mail: Any = email_sending
-        mail.task_closed(conn, after["id"])
+        # An email still to go for it, or whose OK waits on it, is canceled with it (backend/modules/channels/mail/email_sending.py).
+        channel_hooks.mail().task_closed(conn, after["id"])
         # Last, so a wake this move queued is stopped too. The run that makes the close is never stopped.
         H.stop_ended_work(conn, actor, after["id"], "closed")
 

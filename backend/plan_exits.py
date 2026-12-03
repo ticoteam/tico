@@ -2,14 +2,16 @@
 """One exit computer for a person's saved plans."""
 
 import json
+from contextlib import AbstractContextManager
 from sqlite3 import Connection, OperationalError
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from fastapi import Query, Request
 
-from . import access, hubdb
+from . import access, api_routing, hubdb
 from .api_contract import api_v2, error
 from .auth import Identity
+from .deps import Injected
 from .models import ID, Contract
 from .read_cache import one, readiness
 from .store import Problem
@@ -462,139 +464,156 @@ def _eligible(c: Connection, person_id: str, who: Identity) -> tuple[str, tuple[
     )
 
 
-def install(app: Any, store: Any, auth: Any, mutate: Any) -> None:
+_ROUTING_PATH = "/api/v2/settings/plan-exit-routing"
+_ADMIN_ONLY = {"403": error("Only a company admin may manage plan exit routing")}
+_PATH = "/api/v2/model-subscriptions/plan-exits/{person}"
+_ERRORS = {"404": error("Personal plan pool not found")}
+
+router = api_routing.router()
+
+
+@router.get(
+    _ROUTING_PATH,
+    **api_v2(
+        "Model subscriptions",
+        "getPlanExitRouting",
+        "Read company plan exit routing",
+        ChangeRouting,
+        responses=_ADMIN_ONLY,
+    ),
+)
+def get_routing(request: Request, deps: Injected) -> Row:
+    store = deps.store
+    auth = deps.auth
     from . import model_subscriptions
 
     subs: Any = model_subscriptions
-    _reader = subs._reader
+    who = request.state.identity
+    with cast("AbstractContextManager[Connection]", store.read()) as c:
+        auth.sync_access(c)  # pyright: ignore[reportUnknownMemberType]
+        if not subs._may_manage(auth, who):
+            raise Problem("forbidden", "Only a company admin may manage plan exit routing", 403)
+        return {"enabled": enabled(c)}
 
-    routing_path = "/api/v2/settings/plan-exit-routing"
-    admin_only = {"403": error("Only a company admin may manage plan exit routing")}
 
-    @app.get(
-        routing_path,
-        **api_v2(
-            "Model subscriptions",
-            "getPlanExitRouting",
-            "Read company plan exit routing",
-            ChangeRouting,
-            responses=admin_only,
-        ),
-    )
-    def get_routing(request: Request) -> Row:
-        who = request.state.identity
-        with store.read() as c:
-            auth.sync_access(c)
-            if not subs._may_manage(auth, who):
-                raise Problem("forbidden", "Only a company admin may manage plan exit routing", 403)
-            return {"enabled": enabled(c)}
+@router.put(
+    _ROUTING_PATH,
+    **api_v2(
+        "Model subscriptions",
+        "setPlanExitRouting",
+        "Set company plan exit routing",
+        ChangeRouting,
+        responses={**_ADMIN_ONLY, "503": error("The screen relay is unavailable")},
+    ),
+)
+def put_routing(request: Request, body: ChangeRouting, deps: Injected) -> Row:
+    auth = deps.auth
+    mutate = deps.mutate
+    from . import model_subscriptions
 
-    @app.put(
-        routing_path,
-        **api_v2(
-            "Model subscriptions",
-            "setPlanExitRouting",
-            "Set company plan exit routing",
-            ChangeRouting,
-            responses={**admin_only, "503": error("The screen relay is unavailable")},
-        ),
-    )
-    def put_routing(request: Request, body: ChangeRouting) -> Row:
-        who = request.state.identity
+    subs: Any = model_subscriptions
+    who = request.state.identity
 
-        def check(c: Connection) -> None:
-            auth.sync_access(c)
-            if not subs._may_manage(auth, who):
-                raise Problem("forbidden", "Only a company admin may manage plan exit routing", 403)
+    def check(c: Connection) -> None:
+        auth.sync_access(c)  # pyright: ignore[reportUnknownMemberType]
+        if not subs._may_manage(auth, who):
+            raise Problem("forbidden", "Only a company admin may manage plan exit routing", 403)
 
-        def work(c: Connection) -> Row:
-            if body.enabled and not enabled(c):
-                relay = getattr(c, "screen_sessions", None)
-                if not relay or not relay.healthy:
-                    raise Problem(
-                        "screen_relay_unavailable",
-                        "Plan exit routing requires a healthy screen relay. Try again shortly.",
-                        503,
-                    )
-            set_enabled(c, body.enabled, who.actor)
-            return {"enabled": body.enabled}
-
-        answer: Row = mutate(request, body, work, check=check)
-        return answer
-
-    path = "/api/v2/model-subscriptions/plan-exits/{person}"
-    errors = {"404": error("Personal plan pool not found")}
-
-    @app.get(
-        path,
-        **api_v2(
-            "Model subscriptions",
-            "getPlanExit",
-            "Read the exit for a person's plan pool",
-            "PlanExitSettings",
-            responses=errors,
-        ),
-    )
-    def get_exit(request: Request, person: ID, after: str = Query("", max_length=200)) -> Row:
-        who = request.state.identity
-        _reader(who)
-        with store.read_transaction() as c:
-            person_id = _person(person)
-            result = _view(_exit(c, person_id), auth, who)
-            computers: list[Row] = []
-            if result["can_change"]:
-                eligible, args = _eligible(c, person_id, who)
-                computers = [
-                    dict(row)
-                    for row in c.execute(
-                        "SELECT id,label" + eligible + " AND id>? ORDER BY id LIMIT ?", (*args, after, PAGE_SIZE + 1)
-                    )
-                ]
-            return {
-                **result,
-                "computers": computers[:PAGE_SIZE],
-                "next_after": computers[PAGE_SIZE - 1]["id"] if len(computers) > PAGE_SIZE else None,
-            }
-
-    @app.put(
-        path,
-        **api_v2(
-            "Model subscriptions",
-            "setPlanExit",
-            "Change the exit computer for a person's plan pool",
-            "PlanExit",
-            responses={
-                **errors,
-                "403": error(
-                    "The pool owner may choose a computer they can use. An admin may choose one the owner owns."
-                ),
-            },
-        ),
-    )
-    def set_exit(request: Request, person: ID, body: ChangeExit) -> Row:
-        who = request.state.identity
-        _reader(who)
-
-        def check(c: Connection) -> None:
-            auth.sync_access(c)
-            _exit(c, _person(person))  # a missing pool is a 404 for everyone
-            if not _may_change(auth, who, _person(person)):
-                raise Problem("forbidden", "Only the pool owner or an admin can change its exit", 403)
-
-        def work(c: Connection) -> Row:
-            person_id = _person(person)
-            _exit(c, person_id)
-            eligible, args = _eligible(c, person_id, who)
-            if not c.execute("SELECT 1" + eligible + " AND id=?", (*args, body.runner_id)).fetchone():
-                detail = (
-                    "Choose a registered computer you can use"
-                    if who.actor == f"human:{person_id}"
-                    else "Choose a registered computer owned by the pool owner"
+    def work(c: Connection) -> Row:
+        if body.enabled and not enabled(c):
+            relay = getattr(c, "screen_sessions", None)
+            if not relay or not relay.healthy:
+                raise Problem(
+                    "screen_relay_unavailable",
+                    "Plan exit routing requires a healthy screen relay. Try again shortly.",
+                    503,
                 )
-                raise Problem("forbidden", detail, 403)
-            if _save(c, person_id, body.runner_id):
-                H.event(c, who.actor, "subscription.plan_exit", person_id, {"runner_id": body.runner_id})
-            return _view(_exit(c, person_id), auth, who)
+        set_enabled(c, body.enabled, who.actor)
+        return {"enabled": body.enabled}
 
-        result: Row = mutate(request, body, work, check=check)
-        return result
+    answer: Row = mutate(request, body, work, check=check)
+    return answer
+
+
+@router.get(
+    _PATH,
+    **api_v2(
+        "Model subscriptions",
+        "getPlanExit",
+        "Read the exit for a person's plan pool",
+        "PlanExitSettings",
+        responses={**_ERRORS, "403": error("forbidden: only a person reads the company's subscriptions")},
+    ),
+)
+def get_exit(request: Request, person: ID, deps: Injected, after: str = Query("", max_length=200)) -> Row:
+    store = deps.store
+    auth = deps.auth
+    from . import model_subscriptions
+
+    subs: Any = model_subscriptions
+    who = request.state.identity
+    subs._reader(who)
+    with cast("AbstractContextManager[Connection]", store.read_transaction()) as c:
+        person_id = _person(person)
+        result = _view(_exit(c, person_id), auth, who)
+        computers: list[Row] = []
+        if result["can_change"]:
+            eligible, args = _eligible(c, person_id, who)
+            computers = [
+                dict(row)
+                for row in c.execute(
+                    "SELECT id,label" + eligible + " AND id>? ORDER BY id LIMIT ?", (*args, after, PAGE_SIZE + 1)
+                )
+            ]
+        return {
+            **result,
+            "computers": computers[:PAGE_SIZE],
+            "next_after": computers[PAGE_SIZE - 1]["id"] if len(computers) > PAGE_SIZE else None,
+        }
+
+
+@router.put(
+    _PATH,
+    **api_v2(
+        "Model subscriptions",
+        "setPlanExit",
+        "Change the exit computer for a person's plan pool",
+        "PlanExit",
+        responses={
+            **_ERRORS,
+            "403": error("The pool owner may choose a computer they can use. An admin may choose one the owner owns."),
+        },
+    ),
+)
+def set_exit(request: Request, person: ID, body: ChangeExit, deps: Injected) -> Row:
+    auth = deps.auth
+    mutate = deps.mutate
+    from . import model_subscriptions
+
+    subs: Any = model_subscriptions
+    who = request.state.identity
+    subs._reader(who)
+
+    def check(c: Connection) -> None:
+        auth.sync_access(c)  # pyright: ignore[reportUnknownMemberType]
+        _exit(c, _person(person))  # a missing pool is a 404 for everyone
+        if not _may_change(auth, who, _person(person)):
+            raise Problem("forbidden", "Only the pool owner or an admin can change its exit", 403)
+
+    def work(c: Connection) -> Row:
+        person_id = _person(person)
+        _exit(c, person_id)
+        eligible, args = _eligible(c, person_id, who)
+        if not c.execute("SELECT 1" + eligible + " AND id=?", (*args, body.runner_id)).fetchone():
+            detail = (
+                "Choose a registered computer you can use"
+                if who.actor == f"human:{person_id}"
+                else "Choose a registered computer owned by the pool owner"
+            )
+            raise Problem("forbidden", detail, 403)
+        if _save(c, person_id, body.runner_id):
+            H.event(c, who.actor, "subscription.plan_exit", person_id, {"runner_id": body.runner_id})
+        return _view(_exit(c, person_id), auth, who)
+
+    result: Row = mutate(request, body, work, check=check)
+    return result

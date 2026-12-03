@@ -10,7 +10,6 @@ from clients.catalog import free_slug, slug_from_name
 from . import access as Access
 from . import strategy_acts as CA
 from . import strategy_bot
-from . import message_bots as MessageBots
 from . import bot_access as BA
 from . import models as M
 from . import runner_online
@@ -729,9 +728,9 @@ class SettingsAdmin:
             # so a seat's default may still follow it (repositories.untouched).
             access = {"mode": "all", "all_access": config.get("repo_all_access")}
             H.event(c, who.actor, "bot.repos_changed", bot_id, {"before": None, "after": access, "default": True})
-        from .finance import actions as FA
+        from . import org_hooks
 
-        FA.revalidate_org(c)  # a new bot joins the org chart Finance's grants follow (spec 7.5)
+        org_hooks.changed(c)  # a new bot joins the org chart Finance's grants follow (spec 7.5)
         if body.template:
             self._private_pipelines(c)
         if not body.model and config.get("gateway"):
@@ -869,7 +868,6 @@ class SettingsAdmin:
             if card.get("session"):
                 declared["session"] = card["session"]
             BS.write(c, bot_id, declared)
-            MessageBots.link(c, who.actor, bot_id, who.actor)  # Agent Ops built it for them: it is their message bot
         self._note_making_task(c, bot_id)
         return {**result, **self.definition(c, bot_id), "created": True}
 
@@ -1260,9 +1258,9 @@ class SettingsAdmin:
         roster = self._roster(c)
         for slug in entries:
             c.execute("UPDATE bot_config SET team=? WHERE bot=?", (P.team_of(slug, entries, roster), slug))
-        from .finance import actions as FA
+        from . import org_hooks
 
-        FA.revalidate_org(c)  # a bot's manager and team are part of the org chart (spec 7.5)
+        org_hooks.changed(c)  # a bot's manager and team are part of the org chart (spec 7.5)
         from . import groups
 
         groups.leads_follow(c, "bot:" + bot)  # a new manager can take a bot out of the group it leads
@@ -1956,7 +1954,7 @@ class SettingsAdmin:
                 asked[level]["bots"] = [
                     (H.resolve_bot(c, ref) or {}).get("id", ref) for ref in asked[level].get("bots") or []
                 ]
-        doc = BA.parse(asked, people, set(self.team_names(c)), {row["id"] for row in H.bots(c)})
+        doc = BA.parse(asked, people, set(self.team_names(c)), {row["id"] for row in H.bot_roster(c)})
         before = self.snapshot(c, bot, "access")
         if before == doc:
             raise Problem("unchanged", "That is already who has access", 409)
@@ -2322,7 +2320,7 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     declared.pop("branch_previous_status", None)
     declared["status"] = "archived"
     c.execute("UPDATE bots SET state='archived' WHERE id=?", (bot,))
-    from . import pages
+    from . import issue_sync, pages
 
     pages.forget_audience_member(c, actor, "bots", bot)
     BS.write(c, bot, declared, ts)
@@ -2389,6 +2387,8 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
         asker = owner_heir if heir == H.assistant_actor(c) and H.task_private(c, task) else heir
         H._task_event(c, task["id"], actor, "requester", gone, asker, why)
         c.execute("UPDATE tasks SET requester_id=?,updated_at=? WHERE id=?", (asker, ts, task["id"]))
+    # A sync it answered for passes to someone still here: after its tasks went to the heir, so the heir comes first.
+    issue_sync.owner_gone(c, gone)
     H._recount(c, "bot:" + bot)
     H._recount(c, heir)
     # Its tasks' reconnect cards retired as they changed hands; a card for its own account on another bot's task too.
@@ -2400,9 +2400,9 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     loaded = P.load(roster or {"people": H.humans(c)})
     for slug in entries:
         c.execute("UPDATE bot_config SET team=? WHERE bot=?", (P.team_of(slug, entries, loaded), slug))
-    from .finance import actions as FA
+    from . import org_hooks
 
-    FA.revalidate_org(c)  # an archived bot leaves the org chart and its reports move (spec 7.5)
+    org_hooks.changed(c)  # an archived bot leaves the org chart and its reports move (spec 7.5)
     H.event(c, actor, "bot.archived", bot, {"successor": successor or None, "heir": heir, "previous": previous})
     H.setup_finished(c, bot, archived=True)
     result = {"bot": bot, "status": "archived", "successor": successor or None}
@@ -2444,7 +2444,7 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
 
 
 def _set_parent(c, actor, bot, parent, ts):
-    row = c.execute(BS.ONE_SQL, (bot,)).fetchone()
+    row = BS.one(c, bot)
     declared = _json(row["config"], {}) or {}
     declared["reports_to"] = parent
     from .report_order import arrive
@@ -2456,6 +2456,6 @@ def _set_parent(c, actor, bot, parent, ts):
         "definition_updated_at=?,definition_updated_by=? WHERE bot=?",
         (parent, ts, actor, bot),
     )
-    from .finance import actions as FA
+    from . import org_hooks
 
-    FA.revalidate_org(c)  # a bot's manager is part of the org chart Finance's grants follow (spec 7.5)
+    org_hooks.changed(c)  # a bot's manager is part of the org chart Finance's grants follow (spec 7.5)

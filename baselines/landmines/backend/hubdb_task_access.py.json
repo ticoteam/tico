@@ -1,0 +1,5 @@
+{
+  "backend/hubdb_task_access.py": {
+    "no-wide-select-star": 1
+  }
+}

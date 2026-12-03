@@ -122,7 +122,8 @@ export function reportCallToDesktop(live: boolean): void {
     Each is sent only when it changed. Signed out keeps the company's stored name and email and clears the count. */
 export function reportToDesktop(s: DesktopSelf): void {
   const t = desktop();
-  if (!t || s.signedIn === null) return;
+  // The small call window's page is not the company's main page: the app takes these only from the main one.
+  if (!t || s.signedIn === null || isCallWindow(window.location.pathname, window.location.search)) return;
   const needs = !s.signedIn ? 0 : s.needs === undefined ? null : Math.max(0, Math.floor(s.needs) || 0);
   if (needs !== null && needs !== told.badge) {
     told.badge = needs;
@@ -139,10 +140,14 @@ export function reportToDesktop(s: DesktopSelf): void {
   // signed out: the row keeps the name and email it had, so the person sees which account to sign back in to
   void t.companies.list().then(
     (all) => {
+      if (told.self !== 'out') return;
       const me = all.find((c) => c.self);
       t.companies.reportSelf({ name: me?.name || s.name, email: me?.email ?? '', signedOut: true });
     },
-    () => t.companies.reportSelf({ name: s.name, email: '', signedOut: true }),
+    () => {
+      if (told.self !== 'out') return;
+      t.companies.reportSelf({ name: s.name, email: '', signedOut: true });
+    },
   );
 }
 
@@ -173,7 +178,10 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
   returnTo = onReturn;
   const t = desktop();
   if (!t || offState) return () => undefined;
+  let alive = true;
+  let sawEvent = false;
   offState = t.callWindow.onState((st) => {
+    sawEvent = true;
     const id = callWin.id;
     if (st === 'open') return setCallWin({ id, open: true });
     setCallWin({ id: null, open: false });
@@ -182,11 +190,12 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
   // A page that loaded again (a link from the small window, a deep link) learns which call is out there.
   void t.callWindow.current?.().then(
     (id) => {
-      if (id && !callWin.open) setCallWin({ id, open: true });
+      if (alive && !sawEvent && id && !callWin.open) setCallWin({ id, open: true });
     },
     () => undefined,
   );
   return () => {
+    alive = false;
     offState?.();
     offState = null;
     returnTo = null;
@@ -197,8 +206,20 @@ export function watchCallWindow(onReturn: (id: string) => void): () => void {
 export async function openCallWindow(id: string): Promise<void> {
   const t = desktop();
   if (!t) throw new Error('only the desktop app opens a call in its own window');
+  const before = callWin;
   callWin = { id, open: callWin.open };
-  await t.callWindow.open(id);
+  try {
+    await t.callWindow.open(id);
+  } catch (error) {
+    // The app may have ended the old window before this open failed: ask it which call is out. An older app
+    // without that answer leaves what was shown.
+    const out = await t.callWindow.current?.().catch(() => undefined);
+    setCallWin(out === undefined ? before : out ? { id: out, open: true } : { id: null, open: false });
+    throw error;
+  }
+  // What the main process sent while it opened (an older app replacing a window here says 'closed' first, which
+  // forgets the id) is settled now: this call is the one out.
+  setCallWin({ id, open: true });
 }
 
 /** The small window's own controls: keep it above other windows, or close it. */

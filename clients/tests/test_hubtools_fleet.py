@@ -119,19 +119,19 @@ def test_org_order_reads_and_sets_and_agent_ops_sets_as_the_requester():
 
 def test_tool_add_and_remove_are_the_requesters_when_agent_ops_calls_them():
     fn = hubtools.BY_NAME
-    entry = {"bot": "inbox-manager", "service": "gmail", "can": "read,draft,send", "identity": "a@acme.example"}
+    entry = {"bot": "cara-mail", "service": "gmail", "can": "read,draft,send", "identity": "a@acme.example"}
     person, agent_ops = _Groups(), _Groups("bot:botops")
     fn["tico_tool_add"]["fn"](person, entry)
-    fn["tico_tool_remove"]["fn"](person, {"bot": "inbox-manager", "id": "gmail"})
+    fn["tico_tool_remove"]["fn"](person, {"bot": "cara-mail", "id": "gmail"})
     assert [c[:2] for c in person.calls if c[1] != "me"] == [
-        ("POST", "bots/inbox-manager/tools"),
-        ("POST", "bots/inbox-manager/tools/gmail/delete"),
+        ("POST", "bots/cara-mail/tools"),
+        ("POST", "bots/cara-mail/tools/gmail/delete"),
     ]
     fn["tico_tool_add"]["fn"](agent_ops, entry)
-    fn["tico_tool_remove"]["fn"](agent_ops, {"bot": "inbox-manager", "id": "gmail"})
+    fn["tico_tool_remove"]["fn"](agent_ops, {"bot": "cara-mail", "id": "gmail"})
     assert [c[:2] + (c[3],) for c in agent_ops.calls if c[1] != "me"] == [
-        ("POST", "bots/inbox-manager/tools", True),
-        ("POST", "bots/inbox-manager/tools/gmail/delete", True),
+        ("POST", "bots/cara-mail/tools", True),
+        ("POST", "bots/cara-mail/tools/gmail/delete", True),
     ]
     # Since #3844 a bot may register and change its own tools (the server decides whose), so bots are offered it too.
     assert {"botops", "bot"} <= set(hubtools.offered_to(fn["tico_tool_add"]))
@@ -141,7 +141,7 @@ def test_tool_update_changes_only_what_is_sent_and_is_the_requesters_when_agent_
     fn = hubtools.BY_NAME
     person, agent_ops = _Groups(), _Groups("bot:botops")
     args = {
-        "bot": "inbox-manager",
+        "bot": "cara-mail",
         "id": "gmail",
         "can": "read, draft,send",
         "scope": ["mailbox=a@acme.example", "sites="],
@@ -151,16 +151,16 @@ def test_tool_update_changes_only_what_is_sent_and_is_the_requesters_when_agent_
     assert [c for c in person.calls if c[1] != "me"] == [
         (
             "POST",
-            "bots/inbox-manager/tools/gmail/update",
+            "bots/cara-mail/tools/gmail/update",
             {"can": ["read", "draft", "send"], "scope": {"mailbox": "a@acme.example", "sites": ""}, "note": ""},
         )
     ]
-    fn["tico_tool_update"]["fn"](agent_ops, {"bot": "inbox-manager", "id": "gmail", "note": "sends on Fridays"})
+    fn["tico_tool_update"]["fn"](agent_ops, {"bot": "cara-mail", "id": "gmail", "note": "sends on Fridays"})
     assert [c for c in agent_ops.calls if c[1] != "me"] == [
-        ("POST", "bots/inbox-manager/tools/gmail/update", {"note": "sends on Fridays"}, True)
+        ("POST", "bots/cara-mail/tools/gmail/update", {"note": "sends on Fridays"}, True)
     ]
     try:
-        fn["tico_tool_update"]["fn"](person, {"bot": "inbox-manager", "id": "gmail"})
+        fn["tico_tool_update"]["fn"](person, {"bot": "cara-mail", "id": "gmail"})
         raise AssertionError("an update that changes nothing is refused")
     except ValueError as exc:
         assert "Say what changes" in str(exc)

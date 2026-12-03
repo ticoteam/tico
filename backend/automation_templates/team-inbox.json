@@ -1,0 +1,96 @@
+{
+  "id": "team-inbox",
+  "name": "Team inbox",
+  "summary": "A shared team inbox. Deterministic rules settle promotions, receipts, auto-replies, invoices and legal demands on arrival with zero LLM cost; a scheduled sweep routes the rest to owning team bots and hands surviving threads to the owning bot.",
+  "destinations": [
+    {"id": "me", "name": "Me", "color": "amber",
+     "then": [{"do": "leave_for_you", "args": {}}]},
+    {"id": "support", "name": "Support", "color": "teal",
+     "then": [{"do": "create_task", "args": {
+       "title": "Customer: {{message.subject}}",
+       "body": "From {{message.from}}.",
+       "owner": {"role": "support_lead"}}}]},
+    {"id": "sales", "name": "Sales", "color": "blue",
+     "then": [{"do": "create_task", "args": {
+       "title": "Lead: {{message.subject}}",
+       "body": "From {{message.from}}.",
+       "owner": {"role": "sales_lead"}}}]},
+    {"id": "legal", "name": "Legal", "color": "orange",
+     "then": [{"do": "create_task", "args": {
+       "title": "Legal: {{message.subject}}",
+       "body": "From {{message.from}}. Read the thread before anything is sent.",
+       "owner": {"role": "legal_lead"}}}]},
+    {"id": "finance", "name": "Finance", "color": "green",
+     "then": [{"do": "create_task", "args": {
+       "title": "Billing: {{message.subject}}",
+       "body": "From {{message.from}}.",
+       "owner": {"role": "finance_lead"}}}]},
+    {"id": "engineering", "name": "Engineering", "color": "violet",
+     "then": [{"do": "create_task", "args": {
+       "title": "Bug or product issue: {{message.subject}}",
+       "body": "From {{message.from}}.",
+       "owner": {"role": "engineering_manager"}}}]},
+    {"id": "archive", "name": "Archive", "color": "gray",
+     "then": [{"do": "archive", "args": {}}]}
+  ],
+  "steps": [
+    {"id": "rules", "type": "filter", "rules": [
+      {"when": [
+        {"field": "message.subject", "op": "matches", "value": "subpoena|lawsuit|cease and desist"},
+        {"field": "message.snippet", "op": "matches", "value": "subpoena|lawsuit|cease and desist"}],
+       "match": "any",
+       "then": [{"do": "label", "args": {"name": "STARRED"}}, {"do": "label", "args": {"name": "Tico/Routed"}}],
+       "to": "legal", "next": "end", "stop": true},
+      {"when": [{"field": "message.from_domain", "op": "matches", "value": "^(github\\.com|linear\\.app|sentry\\.io)$"}],
+       "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
+       "to": "engineering", "next": "end", "stop": true},
+      {"when": [{"field": "message.category", "op": "matches", "value": "^(promotions|social|forums)$"}],
+       "to": "archive", "next": "end", "stop": true},
+      {"when": [{"field": "message.subject", "op": "matches", "value": "receipt|your order|payment received|order confirmation"}],
+       "to": "archive", "next": "end", "stop": true},
+      {"when": [{"field": "message.subject", "op": "matches", "value": "invoice|statement|wire transfer|\\bACH\\b|payment due"},
+                {"field": "message.snippet", "op": "matches", "value": "invoice|statement|wire transfer|\\bACH\\b|payment due"}],
+       "match": "any", "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
+       "to": "finance", "next": "end", "stop": true},
+      {"when": [{"field": "message.subject", "op": "matches", "value": "out of office|auto-reply|automatic reply|undeliverable|delivery status notification|b2b contact list"}],
+       "to": "archive", "next": "end", "stop": true}
+    ]}
+  ],
+  "sweep": {
+    "times": ["08:00", "11:30", "14:30", "17:00"],
+    "weekend_times": ["10:00"],
+    "tz": "America/Los_Angeles",
+    "steps": [
+      {"id": "sweep_find", "type": "find", "source": "mail", "query": "in:inbox -label:Tico/Briefed -label:Tico/Routed", "limit": 50},
+      {"id": "sweep_decide", "type": "decide", "out": "q", "questions": {
+        "customer": {"type": "noul", "instructions": "Is an existing customer asking for help with the product or their account?"},
+        "lead": {"type": "noul", "instructions": "Is someone who is not yet a customer asking about buying, pricing, a quote or a demo?"},
+        "legal": {"type": "noul", "instructions": "Is it a legal matter: a contract, privacy request, subpoena, demand or compliance question?"},
+        "billing": {"type": "noul", "instructions": "Is it about money: a charge, an invoice, a refund or a payment?"},
+        "bug": {"type": "noul", "instructions": "Is it a bug report or a product problem?"},
+        "nothing": {"type": "noul", "instructions": "Is it spam, a cold vendor pitch, a newsletter, or something that needs nothing from anyone?"}}},
+      {"id": "sweep_route", "type": "filter", "rules": [
+        {"when": [{"field": "q.customer", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
+         "to": "support", "next": "end", "stop": true},
+        {"when": [{"field": "q.lead", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
+         "to": "sales", "next": "end", "stop": true},
+        {"when": [{"field": "q.legal", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
+         "to": "legal", "next": "end", "stop": true},
+        {"when": [{"field": "q.billing", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
+         "to": "finance", "next": "end", "stop": true},
+        {"when": [{"field": "q.bug", "op": "is", "value": "yes", "min": 0.75}],
+         "then": [{"do": "label", "args": {"name": "Tico/Routed"}}],
+         "to": "engineering", "next": "end", "stop": true},
+        {"when": [{"field": "q.nothing", "op": "is", "value": "yes", "min": 0.75}],
+         "to": "archive", "next": "end", "stop": true}
+      ]},
+      {"id": "sweep_gather", "type": "gather", "out": "digest"},
+      {"id": "sweep_brief", "type": "bot_turn", "bot": "bot:owner",
+       "prompt": "Work this shared team inbox following your work-a-team-inbox skill. Review the gathered threads from headers and snippets first; open `tico email thread` only to draft a reply or resolve ambiguity. Route anything belonging to another team as a task, save replies as Gmail drafts with square-bracket gaps for missing facts, prices, dates or commitments (never send), and label processed threads Tico/Briefed.\n\nThreads to review ({{digest.count}}):\n{{digest.items}}"}
+    ]
+  }
+}

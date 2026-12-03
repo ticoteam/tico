@@ -95,3 +95,10 @@ def test_a_release_has_a_computers_binary_once_its_checksum_file_lists_it(tmp_pa
     assert engine.published("v0.3.48", env, name=mac) is False  # published before its Mac binaries
     (release / engine.SUMS).write_text(f"{'1' * 64}  tico-runner-linux-x86_64.gz\n{'2' * 64}  {mac}\n")
     assert engine.published("0.3.48", env, name=mac) is True
+
+
+def test_tico_task_worktree_reads_the_version_the_shim_imports():
+    """clients/runner_binary.py reads RUNNER_VERSION from version.py's line (clients/ may not import it)."""
+    from clients import runner_binary
+
+    assert runner_binary.runner_version(runner_binary.ROOT) == RUNNER_VERSION

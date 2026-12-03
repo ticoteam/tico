@@ -25,17 +25,23 @@ import time
 import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
+import sqlite3
+from contextlib import AbstractContextManager
 
 import jwt
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from pydantic import Field
 
+from . import api_routing
 from . import models as M
 from . import outbound_http, routines
+from .credentials import administrator, require_admin
+from .deps import Injected
 from .store import H, Problem
 
 WORKSPACE_SCOPES = {
@@ -48,7 +54,7 @@ READ_ONLY_SCOPES = {
     "gmail": ["https://www.googleapis.com/auth/gmail.readonly"],
     "calendar": ["https://www.googleapis.com/auth/calendar.readonly"],
 }
-# Google Meet calls in threads (backend/calls.py, docs/meet.md): Tico makes a space as the caller and reads who is in it.
+# Google Meet calls in threads (backend/modules/channels/calls/calls.py, docs/meet.md): Tico makes a space as the caller and reads who is in it.
 # This scope covers only the spaces Tico made. It is asked for in the setup link and proved by the check, but it is not
 # one of What Tico may do: a key without it keeps narrowing as before, and Meet calls stay off for it (`meet_ready`).
 MEET_SCOPE = "https://www.googleapis.com/auth/meetings.space.created"
@@ -57,7 +63,7 @@ MEET_SCOPES = {"meet": [MEET_SCOPE]}
 MEET_PROBE = "https://meet.googleapis.com/v2/spaces/tico-scope-check-0"
 # What Tico may do in Google beyond reading (Tools > Settings > Email), one JSON row in registry_metadata. Each is on until an
 # admin turns it off. Organize mail and Send mail both need gmail.modify (Google has no narrower scope Tico uses), so
-# Send mail is also held in Tico: off, no bot sends (backend/mailbox_access.py, backend/email_sending.py).
+# Send mail is also held in Tico: off, no bot sends (backend/modules/channels/mail/mailbox_access.py, backend/modules/channels/mail/email_sending.py).
 PERMISSIONS_KEY = "google_permissions"
 PERMISSIONS = ("organize_mail", "send_mail", "change_calendar")
 TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -165,7 +171,7 @@ def authorized(row):
 def minting_scopes(service, may, row):
     """What a token for `service` is minted with on `row`: What Tico may do narrows it only to scopes the key was
     authorized for, since Google refuses any other (unauthorized_client). A key authorized for the write scope only
-    keeps minting it; the server then holds What Tico may do itself (backend/mailbox_access.py caps each action)."""
+    keeps minting it; the server then holds What Tico may do itself (backend/modules/channels/mail/mailbox_access.py caps each action)."""
     wanted, held = workspace_scopes(service, may), set(authorized(row))
     if set(wanted) <= held or not set(WORKSPACE_SCOPES[service]) <= held:
         return wanted
@@ -316,7 +322,7 @@ def authority(c, mailbox):
 
 def workspace_mailboxes(c):
     """Known active Workspace mailboxes that need a sync even without a message bot. Awaiting people stay private."""
-    from . import mailbox_access
+    from . import channel_hooks
 
     row, live = active(c), _live_mailboxes(c)
     if not row:
@@ -327,10 +333,38 @@ def workspace_mailboxes(c):
         for box in c.execute(
             "SELECT address,person_id,kind FROM mailboxes WHERE status='active' AND provider=? "
             "AND (kind='shared' OR person_id IS NOT NULL) ORDER BY address",
-            (mailbox_access.PROVIDER,),
+            (channel_hooks.MAILBOX_PROVIDER,),
         )
         if (box["kind"] == "shared" or box["person_id"] in people) and _decide(box["address"], row, live) == "workspace"
     ]
+
+
+def ensure_mailboxes(c, people=None):
+    """Each person on the team whose own email the active Workspace key covers gets their own mailbox row, so the server
+    watches it (backend/gmail_watch.py `due`) with no message bot. `people` narrows it to those roster people. People
+    who left are skipped; a mailbox awaiting its person, or one stopped, is left as it is. Returns the rows."""
+    from . import channel_hooks
+
+    row = active(c)
+    if not row:
+        return []
+    listed = people if people is not None else routines._roster(c).get("people") or []
+    wanted = [
+        (p["id"], str(p.get("email") or "").strip().lower())
+        for p in listed
+        if not p.get("hidden") and not p.get("directory_left") and _domain(p.get("email")) == row["domain"]
+    ]
+    return channel_hooks.mail().ensure_own_mailboxes(c, wanted, connection="workspace", created_by="google_workspace")
+
+
+def backfill_mailboxes(c):
+    """Each person a live Connect Google grant or the active Workspace key covers has their own mailbox row: a start job
+    for mailboxes connected before connecting made one (backend/start_jobs.py). Idempotent: an existing row is kept."""
+    from . import channel_hooks
+
+    granted = [(box["person_id"], box["address"]) for box in personal_mailboxes(c)]
+    made = channel_hooks.mail().ensure_own_mailboxes(c, granted, connection="personal", created_by="google_connect")
+    return made + ensure_mailboxes(c)
 
 
 def _fail(status, body):
@@ -440,6 +474,9 @@ def forget_tokens():
     """Drop every cached token: the key was replaced or removed, or the Workspace was disconnected."""
     with _LOCK:
         _CACHE.clear()
+    from . import google_mcp
+
+    google_mcp.clear_cache()
 
 
 def oauth_client(c, settings):
@@ -670,19 +707,36 @@ def _store_pending(c, fields, domain, generation, actor):
 
 
 def _mailboxes_on(c, domain):
-    return sorted(
-        {str(box["address"]).lower() for box in routines.message_bot_mailboxes(c) if _domain(box["address"]) == domain}
-    )
+    """The mailboxes on `domain` a check may ask Google about: each active one Tico knows (a team member's own or a
+    shared inbox; one awaiting its person stays private), each message bot's, and each team member's own email, since
+    the key watches every one of those once it works. A mailbox stopped in Tico is never asked about."""
+    from . import channel_hooks
+
+    roster = routines._roster(c)
+    found = {str(box["address"]).lower() for box in channel_hooks.mail().person_mailboxes(c, roster)}
+    found |= {
+        str(box["address"]).lower()
+        for box in c.execute(
+            "SELECT address FROM mailboxes WHERE status='active' AND (kind='shared' OR person_id IS NOT NULL)"
+        )
+    }
+    found |= {
+        str(p.get("email") or "").strip().lower()
+        for p in roster.get("people") or []
+        if not p.get("hidden") and not p.get("directory_left")
+    }
+    found -= {str(r[0]).lower() for r in c.execute("SELECT address FROM mailboxes WHERE status='stopped'")}
+    return sorted(box for box in found if "@" in box and _domain(box) == domain)
 
 
 def _probe_mailbox(c, who, row, requested):
-    """The mailbox a check asks Google about: the admin's pick (validated: a message bot mailbox on the domain), else
+    """The mailbox a check asks Google about: the admin's pick (validated: a mailbox on the domain Tico knows), else
     the one the last check used, the admin's own when it is covered, else the first covered one."""
     covered = _mailboxes_on(c, row["domain"])
     if requested:
         box = _address(requested)
         if box not in covered:
-            raise Problem("mailbox", "Pick a message bot mailbox on " + row["domain"], 422)
+            raise Problem("mailbox", "Pick a team mailbox on " + row["domain"], 422)
         return box
     if row.get("probe_mailbox") in covered:
         return row["probe_mailbox"]
@@ -698,7 +752,7 @@ def _probe_mailbox(c, who, row, requested):
         return own
     if covered:
         return covered[0]
-    raise Problem("mailbox", "No message bot mailbox is on " + row["domain"] + " yet", 422)
+    raise Problem("mailbox", "No mailbox on " + row["domain"] + " is connected yet", 422)
 
 
 MESSAGES = {
@@ -801,6 +855,13 @@ def _settle(c, row, mailbox, ok, kind, message, actor, scopes=None):
             (message, now, mailbox, now, row["id"], row["revision"]),
         )
     H.event(c, actor, "google.workspace.check", mailbox, {"ok": bool(ok), "kind": kind or ""})
+    if ok:
+        ensure_mailboxes(c)  # the key works: each team member's mailbox it covers is watched from now on
+    if ok and was_pending:
+        from . import connect_cards
+
+        # The admin who connected it: the bot that showed them a Connect card checks it and confirms.
+        connect_cards.connected(c, str(actor), "the " + str(current["domain"]) + " Workspace")
     return True
 
 
@@ -1043,254 +1104,306 @@ def team_statuses(c, after=""):
     return {"people": page, "more": more, "next": page[-1]["person_id"] if more else None}
 
 
-def install(app, store):
-    """Tools > Settings > Email's Workspace routes. Installed after install_credentials, so the vault is there to seal with.
+def wire(app: FastAPI) -> None:
+    """Tools > Settings > Email's Workspace routes. Installed after credentials.wire, so the vault is there to seal with.
     None of them goes through `mutate`: each one checks its own rights (an admin, or a setup code)."""
-    from .credentials import administrator, require_admin
-
     use_vault(app.state.vault)
-    settings = store.settings
 
-    def _upload(raw, code, who):
-        """The key upload, from a setup command (`code`) or an admin session (`who`). Synchronous: runs in a thread."""
-        if code is None:
-            with store.transaction() as c:
-                require_admin(c, who, settings.credential_admins)
-                payload = _parse_upload(raw)
-                domain = clean_domain(payload.get("domain"))
-                fields = validate_key(payload.get("key"))
-                return _store_pending(c, fields, domain, _issue(c), who.actor)
-        now = time.time()
-        _check_locked(now)
+
+def _upload(store, settings, raw, code, who):
+    """The key upload, from a setup command (`code`) or an admin session (`who`). Synchronous: runs in a thread."""
+    if code is None:
         with store.transaction() as c:
-            row = _code_row(c, code)
-            stamp = H.now()
-            # The code is read before the body is looked at, so a bad body cannot dodge the bad-code count.
-            if row is None or row["used_at"] is not None or row["expires_at"] <= stamp:
-                _bad_code(now)
-                raise Problem(
-                    "setup_code",
-                    "That setup code is not valid. Run the setup command again from Tools > Settings > Email.",
-                    401,
-                )
+            require_admin(c, who, settings.credential_admins)
             payload = _parse_upload(raw)
+            domain = clean_domain(payload.get("domain"))
             fields = validate_key(payload.get("key"))
-            if not _admin_of(c, row["created_by"], settings.credential_admins):
-                raise Problem(
-                    "forbidden", "The person who made this setup command is no longer a credential administrator", 403
-                )
-            if row["generation"] < _newest(c):
-                raise Problem(
-                    "superseded",
-                    "A newer setup command was made. Run the newest one from Tools > Settings > Email.",
-                    409,
-                )
-            if not _consume_code(c, row["code_hash"], stamp):
-                _bad_code(now)
-                raise Problem("setup_code", "That setup code was just used. Run the setup command again.", 401)
-            return _store_pending(c, fields, row["domain"], row["generation"], row["created_by"])
-
-    @app.get(GOOGLE_PATH)
-    def workspace_status(request: Request):
-        """Tools > Settings > Email for whoever is signed in: the Workspace key, a replacement waiting, the OAuth client, and
-        whether this person's own mailbox is covered by the key (`me` is null for anyone who is not a person here)."""
-        from .google_connect import mailbox_for, require_self
-
-        who = request.state.identity
-        with store.read() as c:
-            workspace, waiting = _pair(c)
-            try:
-                mailbox = str(mailbox_for(c, require_self(who))[0]).lower()
-                me = {"mailbox": mailbox, "covered_by_workspace": covers(c, mailbox)}
-            except Problem:
-                me = None
-            return {
-                "can_admin": administrator(c, who, settings.credential_admins),
-                "workspace": workspace,
-                "pending": waiting,
-                "oauth": _oauth_view(c, settings),
-                "me": me,
-                "permissions": permissions(c),
-                # `newest` lets the page drop a setup command another admin's newer one superseded.
-                "setup": {"base": settings.runner_url, "reachable": _reachable(settings), "newest": _newest(c)},
-            }
-
-    @app.put(PERMISSIONS_PATH)
-    def set_permissions(request: Request, body: PermissionsBody):
-        """What Tico may do in Google, for the whole company: an admin acting as themselves (Send mail lets bots
-        write to outside parties, so no bot, Agent Ops or the Assistant sets it, as with a bot's own Mail sending)."""
-        from .mail_settings import require_person
-
-        who = request.state.identity
-        require_person(who)
-        chosen = {name: bool(getattr(body, name)) for name in PERMISSIONS}
-        with store.transaction() as c:
-            require_admin(c, who, settings.credential_admins)
-            c.execute(
-                "INSERT INTO registry_metadata(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET "
-                "value=excluded.value",
-                (PERMISSIONS_KEY, json.dumps(chosen)),
+            return _store_pending(c, fields, domain, _issue(c), who.actor)
+    now = time.time()
+    _check_locked(now)
+    with store.transaction() as c:
+        row = _code_row(c, code)
+        stamp = H.now()
+        # The code is read before the body is looked at, so a bad body cannot dodge the bad-code count.
+        if row is None or row["used_at"] is not None or row["expires_at"] <= stamp:
+            _bad_code(now)
+            raise Problem(
+                "setup_code",
+                "That setup code is not valid. Run the setup command again from Tools > Settings > Email.",
+                401,
             )
-            H.event(c, who.actor, "google.permissions.set", "", chosen)
-        with store.read() as c:
-            return {"permissions": permissions(c)}
-
-    @app.get(PEOPLE_PATH)
-    def team_google(request: Request, after: str = ""):
-        """Tools > Settings > Email's team list, for an admin: each person with a mailbox, and whether it is connected
-        (`connected`, `none`, `pending`, `failing`, or `workspace` when the Workspace key covers it). A page at a
-        time: `after` is the `next` of the page before."""
-        who = request.state.identity
-        with store.read() as c:
-            if not administrator(c, who, settings.credential_admins):
-                raise Problem("forbidden", "Only an admin sees the team's Google connections", 403)
-            return team_statuses(c, after.strip())
-
-    @app.post(CODE_PATH)
-    def make_setup_code(request: Request, body: DomainBody):
-        """A setup command for one Workspace domain: its code lasts thirty minutes and works once."""
-        who = request.state.identity
-        with store.transaction() as c:
-            require_admin(c, who, settings.credential_admins)
-            domain = clean_domain(body.domain)
-            code = secrets.token_urlsafe(32)
-            now = H.now()
-            expires = H.shift(now, seconds=CODE_SECONDS)
-            generation = _issue(c)
-            c.execute(
-                "INSERT INTO google_setup_codes(code_hash,domain,created_by,created_at,expires_at,used_at,generation) "
-                "VALUES(?,?,?,?,?,NULL,?)",
-                (code_hash(code), domain, who.actor, now, expires, generation),
+        payload = _parse_upload(raw)
+        fields = validate_key(payload.get("key"))
+        if not _admin_of(c, row["created_by"], settings.credential_admins):
+            raise Problem(
+                "forbidden", "The person who made this setup command is no longer a credential administrator", 403
             )
-            H.event(c, who.actor, "google.workspace.setup_code", domain, {"generation": generation})
-        return {"code": code, "command": command(settings, code), "expires_at": expires, "generation": generation}
+        if row["generation"] < _newest(c):
+            raise Problem(
+                "superseded",
+                "A newer setup command was made. Run the newest one from Tools > Settings > Email.",
+                409,
+            )
+        if not _consume_code(c, row["code_hash"], stamp):
+            _bad_code(now)
+            raise Problem("setup_code", "That setup code was just used. Run the setup command again.", 401)
+        return _store_pending(c, fields, row["domain"], row["generation"], row["created_by"])
 
-    @app.get(SETUP_PATH, include_in_schema=False)
-    def setup_script():
-        """scripts/google-setup.sh with this server's address and the install's label filled in. Public: it carries
-        nothing secret, and the code is typed in the command, not in the script."""
+
+router = api_routing.router()
+
+
+@router.get(GOOGLE_PATH)
+def workspace_status(request: Request, deps: Injected):
+    """Tools > Settings > Email for whoever is signed in: the Workspace key, a replacement waiting, the OAuth client, and
+    whether this person's own mailbox is covered by the key (`me` is null for anyone who is not a person here)."""
+    store = deps.store
+    settings = store.settings
+    from .google_connect import mailbox_for, require_self
+
+    who = request.state.identity
+    with store.read() as c:
+        workspace, waiting = _pair(c)
         try:
-            text = SCRIPT.read_text()
-        except OSError:
-            raise Problem("not_built", "The setup script is not built on this server yet", 503) from None
-        from . import census
-
-        with store.read() as c:
-            install_id = census.install_id_if_set(c)
-        if not install_id:  # only the first request of an install writes (census makes the id)
-            with store.transaction() as c:
-                install_id = census.install_id_in(c)
-        label = hashlib.sha256(install_id.encode()).hexdigest()[:12]
-        text = text.replace("__TICO_BASE__", settings.runner_url).replace("__TICO_INSTALL__", label)
-        return Response(content=text, media_type="text/x-shellscript")
-
-    @app.post(KEY_PATH)
-    async def upload_key(request: Request):
-        """The Workspace's service-account key: from a setup command (`Authorization: Setup <code>`), or an admin's
-        session with a `domain`. The key is validated, sealed, and kept pending until its check passes."""
-        raw = await request.body()
-        code = setup_code(request)
-        who = getattr(request.state, "identity", None)
-        return await asyncio.to_thread(_upload, raw, code, who)
-
-    @app.post(KEEP_PATH, include_in_schema=False)
-    def keep_key(request: Request):
-        """After an upload, the setup script asks which key ids to keep. Only for the code that made the upload, within
-        USED_CODE_SECONDS of it. `latest` is false once a newer setup command exists: the script then deletes nothing."""
-        code = setup_code(request)
-        now = time.time()
-        _check_locked(now)
-        with store.read() as c:
-            row = _code_row(c, code)
-            if row is None:
-                _bad_code(now)
-                raise Problem(
-                    "setup_code",
-                    "That setup code is not valid. Run the setup command again from Tools > Settings > Email.",
-                    401,
-                )
-            used = _epoch(row["used_at"]) if row["used_at"] else None
-            if used is None or now - used > USED_CODE_SECONDS:
-                raise Problem(
-                    "forbidden", "This setup command has no upload to keep keys for, or its window has passed", 403
-                )
-            # The same test as the upload: a removed admin's code gets no key ids.
-            if not _admin_of(c, row["created_by"], settings.credential_admins):
-                raise Problem(
-                    "forbidden", "The person who made this setup command is no longer a credential administrator", 403
-                )
-            return {"latest": row["generation"] >= _newest(c), "keep_key_ids": _keep_ids(c)}
-
-    @app.post(CHECK_PATH)
-    def check_key(request: Request, body: CheckBody | None = None):
-        """Asks Google whether the pending key (or the active one) works for one message bot mailbox: Gmail's profile
-        and Calendar's list, read only. A passing pending key becomes the active one."""
-        who = request.state.identity
-        requested = body.mailbox if body and body.mailbox else None
-        with store.read() as c:
-            require_admin(c, who, settings.credential_admins)
-            row = pending(c) or active(c)
-            if row is None:
-                raise Problem("not_connected", "No Google Workspace key is set up yet", 409)
-            mailbox = _probe_mailbox(c, who, row, requested)
-        settled, ok, kind, message = run_check(store, row, mailbox, who.actor)
-        if not settled:
-            raise Problem("changed", "The Workspace key changed while it was checked. Check again.", 409)
-        with store.read() as c:
-            workspace, _ = _pair(c)
+            mailbox = str(mailbox_for(c, require_self(who))[0]).lower()
+            me = {"mailbox": mailbox, "covered_by_workspace": covers(c, mailbox)}
+        except Problem:
+            me = None
         return {
-            "ok": bool(ok),
-            "mailbox": mailbox,
-            "error_kind": kind or None,
-            "message": message or "Google accepts this key for this mailbox.",
+            "can_admin": administrator(c, who, settings.credential_admins),
             "workspace": workspace,
+            "pending": waiting,
+            "oauth": _oauth_view(c, settings),
+            "me": me,
+            "permissions": permissions(c),
+            # `newest` lets the page drop a setup command another admin's newer one superseded.
+            "setup": {"base": settings.runner_url, "reachable": _reachable(settings), "newest": _newest(c)},
         }
 
-    @app.delete(WORKSPACE_PATH)
-    def disconnect_workspace(request: Request):
-        """Removes the Workspace key, active and pending. Personal grants (Connect Google) are not touched."""
-        who = request.state.identity
-        with store.transaction() as c:
-            require_admin(c, who, settings.credential_admins)
-            removed = c.execute("DELETE FROM google_workspaces").rowcount
-            H.event(c, who.actor, "google.workspace.disconnect", "", {"rows": removed})
-        forget_tokens()
-        return {"ok": True}
 
-    @app.put(OAUTH_PATH)
-    def set_oauth_client(request: Request, body: OAuthClientBody):
-        """The OAuth client for Connect Google, when the server's environment has none. A replaced client marks the
-        grants made with another client as needing a new sign-in (`reconnect`); rows with no recorded client are left."""
-        who = request.state.identity
-        if settings.google_oauth_client_id and settings.google_oauth_client_secret:
+@router.put(PERMISSIONS_PATH)
+def set_permissions(request: Request, body: PermissionsBody, deps: Injected):
+    """What Tico may do in Google, for the whole company: an admin acting as themselves (Send mail lets bots
+    write to outside parties, so no bot, Agent Ops or the Assistant sets it, as with a bot's own Mail sending)."""
+    store = deps.store
+    settings = store.settings
+    from . import channel_hooks
+
+    who = request.state.identity
+    channel_hooks.mail().require_person(who)
+    chosen = {name: bool(getattr(body, name)) for name in PERMISSIONS}
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        require_admin(c, who, settings.credential_admins)
+        c.execute(
+            "INSERT INTO registry_metadata(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (PERMISSIONS_KEY, json.dumps(chosen)),
+        )
+        H.event(c, who.actor, "google.permissions.set", "", chosen)
+    with store.read() as c:
+        return {"permissions": permissions(c)}
+
+
+def reads_team(c, who, admins):
+    """Whether `who` reads the team's Google connections: an admin, and the built-ins that look after them, Agent Ops
+    and the Tools page's owner, on their own or acting for a person. Each row is a name, a mailbox and its status:
+    never mail, never a token."""
+    from . import tools_delegation
+
+    if administrator(c, who, admins) or who.via in tools_delegation.DELEGATE_VIAS:
+        return True
+    return who.role == "bot" and (
+        who.actor == H.bot_actor(H.FLEET_MAINTAINER) or tools_delegation.is_tools_owner(c, who.actor)
+    )
+
+
+@router.get(PEOPLE_PATH)
+def team_google(request: Request, deps: Injected, after: str = ""):
+    """Tools > Settings > Email's team list, for an admin, Agent Ops and the Tools Owner (`reads_team`): each person
+    with a mailbox, and whether it is connected (`connected`, `none`, `pending`, `failing`, or `workspace` when the
+    Workspace key covers it). A page at a time: `after` is the `next` of the page before."""
+    store = deps.store
+    settings = store.settings
+    who = request.state.identity
+    with store.read() as c:
+        if not reads_team(c, who, settings.credential_admins):
+            raise Problem("forbidden", "Only an admin sees the team's Google connections", 403)
+        return team_statuses(c, after.strip())
+
+
+@router.post(CODE_PATH)
+def make_setup_code(request: Request, body: DomainBody, deps: Injected):
+    """A setup command for one Workspace domain: its code lasts thirty minutes and works once."""
+    store = deps.store
+    settings = store.settings
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        require_admin(c, who, settings.credential_admins)
+        domain = clean_domain(body.domain)
+        code = secrets.token_urlsafe(32)
+        now = H.now()
+        expires = H.shift(now, seconds=CODE_SECONDS)
+        generation = _issue(c)
+        c.execute(
+            "INSERT INTO google_setup_codes(code_hash,domain,created_by,created_at,expires_at,used_at,generation) "
+            "VALUES(?,?,?,?,?,NULL,?)",
+            (code_hash(code), domain, who.actor, now, expires, generation),
+        )
+        H.event(c, who.actor, "google.workspace.setup_code", domain, {"generation": generation})
+    return {"code": code, "command": command(settings, code), "expires_at": expires, "generation": generation}
+
+
+@router.get(SETUP_PATH, include_in_schema=False)
+def setup_script(deps: Injected):
+    """scripts/google-setup.sh with this server's address and the install's label filled in. Public: it carries
+    nothing secret, and the code is typed in the command, not in the script."""
+    store = deps.store
+    settings = store.settings
+    try:
+        text = SCRIPT.read_text()
+    except OSError:
+        raise Problem("not_built", "The setup script is not built on this server yet", 503) from None
+    from . import census
+
+    with store.read() as c:
+        install_id = census.install_id_if_set(c)
+    if not install_id:  # only the first request of an install writes (census makes the id)
+        with store.transaction() as c:
+            install_id = census.install_id_in(c)
+    label = hashlib.sha256(install_id.encode()).hexdigest()[:12]
+    text = text.replace("__TICO_BASE__", settings.runner_url).replace("__TICO_INSTALL__", label)
+    return Response(content=text, media_type="text/x-shellscript")
+
+
+@router.post(KEY_PATH)
+async def upload_key(request: Request, deps: Injected):
+    """The Workspace's service-account key: from a setup command (`Authorization: Setup <code>`), or an admin's
+    session with a `domain`. The key is validated, sealed, and kept pending until its check passes."""
+    store = deps.store
+    settings = store.settings
+    raw = await request.body()
+    code = setup_code(request)
+    who = getattr(request.state, "identity", None)
+    return await asyncio.to_thread(_upload, store, settings, raw, code, who)
+
+
+@router.post(KEEP_PATH, include_in_schema=False)
+def keep_key(request: Request, deps: Injected):
+    """After an upload, the setup script asks which key ids to keep. Only for the code that made the upload, within
+    USED_CODE_SECONDS of it. `latest` is false once a newer setup command exists: the script then deletes nothing."""
+    store = deps.store
+    settings = store.settings
+    code = setup_code(request)
+    now = time.time()
+    _check_locked(now)
+    with store.read() as c:
+        row = _code_row(c, code)
+        if row is None:
+            _bad_code(now)
             raise Problem(
-                "env_client", "This server's environment sets the Google app, so it cannot be changed here", 409
+                "setup_code",
+                "That setup code is not valid. Run the setup command again from Tools > Settings > Email.",
+                401,
             )
-        with store.transaction() as c:
-            require_admin(c, who, settings.credential_admins)
-            sealed = _cipher().seal(c, OAUTH_CONTEXT, body.client_secret)
-            now = H.now()
-            c.execute(
-                "INSERT INTO google_oauth_clients(singleton,client_id,secret_sealed,revision,updated_by,updated_at) "
-                "VALUES(1,?,?,1,?,?) ON CONFLICT(singleton) DO UPDATE SET client_id=excluded.client_id,"
-                "secret_sealed=excluded.secret_sealed,revision=google_oauth_clients.revision+1,"
-                "updated_by=excluded.updated_by,updated_at=excluded.updated_at",
-                (body.client_id, sealed, who.actor, now),
+        used = _epoch(row["used_at"]) if row["used_at"] else None
+        if used is None or now - used > USED_CODE_SECONDS:
+            raise Problem(
+                "forbidden", "This setup command has no upload to keep keys for, or its window has passed", 403
             )
-            marked = c.execute(
-                "UPDATE google_connects SET status='failed',kind='reconnect',message=NULL,hint=NULL,"
-                "updated_at=? WHERE status IN ('connected','failed') AND grant_sealed IS NOT NULL AND "
-                "client_id IS NOT NULL AND client_id<>?",
-                (now, body.client_id),
-            ).rowcount
-            H.event(c, who.actor, "google.oauth_client.set", body.client_id, {"reconnect": marked})
-            return {"oauth": _oauth_view(c, settings)}
+        # The same test as the upload: a removed admin's code gets no key ids.
+        if not _admin_of(c, row["created_by"], settings.credential_admins):
+            raise Problem(
+                "forbidden", "The person who made this setup command is no longer a credential administrator", 403
+            )
+        return {"latest": row["generation"] >= _newest(c), "keep_key_ids": _keep_ids(c)}
 
-    @app.delete(OAUTH_PATH)
-    def remove_oauth_client(request: Request):
-        who = request.state.identity
-        with store.transaction() as c:
-            require_admin(c, who, settings.credential_admins)
-            c.execute("DELETE FROM google_oauth_clients WHERE singleton=1")
-            H.event(c, who.actor, "google.oauth_client.remove", "", {})
-            return {"oauth": _oauth_view(c, settings)}
+
+@router.post(CHECK_PATH)
+def check_key(request: Request, deps: Injected, body: CheckBody | None = None):
+    """Asks Google whether the pending key (or the active one) works for one team mailbox: Gmail's profile
+    and Calendar's list, read only. A passing pending key becomes the active one."""
+    store = deps.store
+    settings = store.settings
+    who = request.state.identity
+    requested = body.mailbox if body and body.mailbox else None
+    with store.read() as c:
+        require_admin(c, who, settings.credential_admins)
+        row = pending(c) or active(c)
+        if row is None:
+            raise Problem("not_connected", "No Google Workspace key is set up yet", 409)
+        mailbox = _probe_mailbox(c, who, row, requested)
+    settled, ok, kind, message = run_check(store, row, mailbox, who.actor)
+    if not settled:
+        raise Problem("changed", "The Workspace key changed while it was checked. Check again.", 409)
+    with store.read() as c:
+        workspace, _ = _pair(c)
+    return {
+        "ok": bool(ok),
+        "mailbox": mailbox,
+        "error_kind": kind or None,
+        "message": message or "Google accepts this key for this mailbox.",
+        "workspace": workspace,
+    }
+
+
+@router.delete(WORKSPACE_PATH)
+def disconnect_workspace(request: Request, deps: Injected):
+    """Removes the Workspace key, active and pending. Personal grants (Connect Google) are not touched."""
+    store = deps.store
+    settings = store.settings
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        require_admin(c, who, settings.credential_admins)
+        removed = c.execute("DELETE FROM google_workspaces").rowcount
+        H.event(c, who.actor, "google.workspace.disconnect", "", {"rows": removed})
+    forget_tokens()
+    return {"ok": True}
+
+
+@router.put(OAUTH_PATH)
+def set_oauth_client(request: Request, body: OAuthClientBody, deps: Injected):
+    """The OAuth client for Connect Google, when the server's environment has none. A replaced client marks the
+    grants made with another client as needing a new sign-in (`reconnect`); rows with no recorded client are left."""
+    store = deps.store
+    settings = store.settings
+    who = request.state.identity
+    if settings.google_oauth_client_id and settings.google_oauth_client_secret:
+        raise Problem("env_client", "This server's environment sets the Google app, so it cannot be changed here", 409)
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        require_admin(c, who, settings.credential_admins)
+        sealed = _cipher().seal(c, OAUTH_CONTEXT, body.client_secret)
+        now = H.now()
+        c.execute(
+            "INSERT INTO google_oauth_clients(singleton,client_id,secret_sealed,revision,updated_by,updated_at) "
+            "VALUES(1,?,?,1,?,?) ON CONFLICT(singleton) DO UPDATE SET client_id=excluded.client_id,"
+            "secret_sealed=excluded.secret_sealed,revision=google_oauth_clients.revision+1,"
+            "updated_by=excluded.updated_by,updated_at=excluded.updated_at",
+            (body.client_id, sealed, who.actor, now),
+        )
+        marked = c.execute(
+            "UPDATE google_connects SET status='failed',kind='reconnect',message=NULL,hint=NULL,"
+            "updated_at=? WHERE status IN ('connected','failed') AND grant_sealed IS NOT NULL AND "
+            "client_id IS NOT NULL AND client_id<>?",
+            (now, body.client_id),
+        ).rowcount
+        H.event(c, who.actor, "google.oauth_client.set", body.client_id, {"reconnect": marked})
+    from . import google_mcp
+
+    google_mcp.clear_cache()
+    with store.read() as c:
+        return {"oauth": _oauth_view(c, settings)}
+
+
+@router.delete(OAUTH_PATH)
+def remove_oauth_client(request: Request, deps: Injected):
+    store = deps.store
+    settings = store.settings
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        require_admin(c, who, settings.credential_admins)
+        c.execute("DELETE FROM google_oauth_clients WHERE singleton=1")
+        H.event(c, who.actor, "google.oauth_client.remove", "", {})
+    from . import google_mcp
+
+    google_mcp.clear_cache()
+    with store.read() as c:
+        return {"oauth": _oauth_view(c, settings)}

@@ -8,9 +8,11 @@ at dispatch; revocation stops queued work. The scheduler owns one bounded worker
 import hashlib
 import re
 import logging
+import sqlite3
 import threading
 import time
 from datetime import timedelta
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -25,6 +27,13 @@ from .models import Contract
 from .store import H, Problem
 from .api_contract import api_v2
 from clients.gateway import user_agent
+from . import api_routing
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .auth import Auth
+    from .config import Settings
+    from .store import Store
 
 TRANSPORT = None
 MAX_RESPONSE = 32768
@@ -565,137 +574,172 @@ def legal_mail(c, auth, task_id, mail_id):
         enqueue(c, ident, "legal_mail", task_id, "legal-mail:" + mail_id, True)
 
 
-def install(app, store, settings, auth, mutate):
-    service = Alerts(app, store, settings, auth)
-    app.state.personal_alerts = service
+def wire(app: Any, *, store: Store, settings: Settings, auth: Auth) -> None:
+    """The app's alert service, on `app.state.personal_alerts`: the heartbeat's pass and these routes use it."""
+    app.state.personal_alerts = Alerts(app, store, settings, auth)
 
-    def own(request):
-        who = request.state.identity
-        ident = person(who)
-        with store.read() as c:
-            validate_identity(c, who)
-        return ident
 
-    @app.get(
-        "/api/v2/alerts/me",
-        **api_v2(
-            "Alerts",
-            "getMyAlerts",
-            "Your phone, consent, preferences and last ten alert outcomes; people acting as themselves only",
-            "PersonalAlerts",
-        ),
-    )
-    def get_me(request: Request):
-        return service.view(own(request))
+def _own(store, request):
+    who = request.state.identity
+    ident = person(who)
+    with store.read() as c:
+        validate_identity(c, who)
+    return ident
 
-    @app.put(
-        "/api/v2/alerts/me",
-        **api_v2(
-            "Alerts",
-            "setMyAlerts",
-            "Choose overdue-task, legal-mail and managed-bot stall alerts, quiet hours, timezone, emergency exception and monthly cap",
-            "PersonalAlerts",
-        ),
-    )
-    def put_me(request: Request, body: Preferences):
-        ident = own(request)
-        with service.lock:
-            return mutate(request, body, lambda c: update(c, ident, body, auth))
 
-    @app.post(
-        "/api/v2/alerts/me/phone",
-        **api_v2(
-            "Alerts",
-            "verifyMyAlertPhone",
-            "Send a free verification code to your own US/Canada phone with SMS and optional call consent",
-            "AlertPhoneCode",
-        ),
-    )
-    def add_phone(request: Request, body: Phone):
-        return service.phone(own(request), body)
+router = api_routing.router()
 
-    @app.post(
-        "/api/v2/alerts/me/phone/confirm",
-        **api_v2("Alerts", "confirmMyAlertPhone", "Confirm your own phone using its six-digit code", "PersonalAlerts"),
-    )
-    def confirm_phone(request: Request, body: Confirmation):
-        return service.confirm(own(request), body)
 
-    @app.delete(
-        "/api/v2/alerts/me/phone",
-        **api_v2(
-            "Alerts",
-            "removeMyAlertPhone",
-            "Revoke your phone and stop queued alerts; retry removal if HQ is unavailable",
-            "PersonalAlerts",
-        ),
-    )
-    def delete_phone(request: Request):
-        return service.remove(own(request))
+@router.get(
+    "/api/v2/alerts/me",
+    **api_v2(
+        "Alerts",
+        "getMyAlerts",
+        "Your phone, consent, preferences and last ten alert outcomes; people acting as themselves only",
+        "PersonalAlerts",
+    ),
+)
+def get_me(request: Request, deps: Injected):
+    store = deps.store
+    service: Alerts = request.app.state.personal_alerts
+    return service.view(_own(store, request))
 
-    @app.post(
-        "/api/v2/alerts/me/test",
-        **api_v2(
-            "Alerts",
-            "testMyAlerts",
-            "Send a test for $1 paid by the company; accept_charge and a stable Idempotency-Key required; the monthly caps apply",
-            "AlertTest",
-        ),
-    )
-    def test(request: Request, body: TestAlert):
-        ident = own(request)
-        if not body.accept_charge:
-            raise Problem("charge_required", "A test costs the company $1 when accepted", 422)
-        key = request.headers.get("Idempotency-Key", "")
-        if not re.fullmatch(r"[\x21-\x7e]{1,200}", key):
-            raise Problem("idempotency_key_required", "Send an Idempotency-Key for a paid test", 422)
-        with service.lock:
-            with store.transaction() as c:
-                alert = enqueue(c, ident, "test", "", "test:" + key)
-                if not alert:
-                    raise Problem("unverified_phone", "Verify your own phone first", 409)
-            return service.dispatch(alert)
 
-    def admin(request):
-        own(request)
-        if auth.company_role(request.state.identity) not in ("owner", "admin"):
-            raise Problem("forbidden", "Only an owner or admin changes the company alert cap", 403)
+@router.put(
+    "/api/v2/alerts/me",
+    **api_v2(
+        "Alerts",
+        "setMyAlerts",
+        "Choose overdue-task, legal-mail and managed-bot stall alerts, quiet hours, timezone, emergency exception and monthly cap",
+        "PersonalAlerts",
+    ),
+)
+def put_me(request: Request, body: Preferences, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    service: Alerts = request.app.state.personal_alerts
+    ident = _own(store, request)
+    with service.lock:
+        return mutate(request, body, lambda c: update(c, ident, body, auth))
 
-    @app.get(
-        "/api/v2/alerts/company",
-        **api_v2(
-            "Alerts",
-            "getAlertCompanyCap",
-            "Company monthly alert cap and accepted/reserved spend, in USD; owner/admin",
-            "AlertCompanyCap",
-        ),
-    )
-    def get_company(request: Request):
-        admin(request)
-        with store.read() as c:
-            return {
-                "monthly_cap": c.execute("SELECT monthly_cap FROM alert_company_settings WHERE id=1").fetchone()[0],
-                "monthly_spend": spend(c),
-                "price_usd": 1,
-            }
 
-    @app.put(
-        "/api/v2/alerts/company",
-        **api_v2(
-            "Alerts",
-            "setAlertCompanyCap",
-            "Set the company monthly alert cap in USD (zero disables paid alerts); owner/admin",
-            "AlertCompanyCap",
-        ),
-    )
-    def put_company(request: Request, body: CompanyCap):
-        admin(request)
+@router.post(
+    "/api/v2/alerts/me/phone",
+    **api_v2(
+        "Alerts",
+        "verifyMyAlertPhone",
+        "Send a free verification code to your own US/Canada phone with SMS and optional call consent",
+        "AlertPhoneCode",
+    ),
+)
+def add_phone(request: Request, body: Phone, deps: Injected):
+    store = deps.store
+    service: Alerts = request.app.state.personal_alerts
+    return service.phone(_own(store, request), body)
 
-        def write(c):
-            c.execute("UPDATE alert_company_settings SET monthly_cap=? WHERE id=1", (body.monthly_cap,))
-            c.execute("UPDATE personal_alerts SET next_attempt_at=NULL WHERE state='pending'")
-            H.event(c, request.state.identity.actor, "alerts.company_cap", "", {"monthly_cap": body.monthly_cap})
-            return {"monthly_cap": body.monthly_cap, "monthly_spend": spend(c), "price_usd": 1}
 
-        with service.lock:
-            return mutate(request, body, write)
+@router.post(
+    "/api/v2/alerts/me/phone/confirm",
+    **api_v2("Alerts", "confirmMyAlertPhone", "Confirm your own phone using its six-digit code", "PersonalAlerts"),
+)
+def confirm_phone(request: Request, body: Confirmation, deps: Injected):
+    store = deps.store
+    service: Alerts = request.app.state.personal_alerts
+    return service.confirm(_own(store, request), body)
+
+
+@router.delete(
+    "/api/v2/alerts/me/phone",
+    **api_v2(
+        "Alerts",
+        "removeMyAlertPhone",
+        "Revoke your phone and stop queued alerts; retry removal if HQ is unavailable",
+        "PersonalAlerts",
+    ),
+)
+def delete_phone(request: Request, deps: Injected):
+    store = deps.store
+    service: Alerts = request.app.state.personal_alerts
+    return service.remove(_own(store, request))
+
+
+@router.post(
+    "/api/v2/alerts/me/test",
+    **api_v2(
+        "Alerts",
+        "testMyAlerts",
+        "Send a test for $1 paid by the company; accept_charge and a stable Idempotency-Key required; the monthly caps apply",
+        "AlertTest",
+    ),
+)
+def test(request: Request, body: TestAlert, deps: Injected):
+    store = deps.store
+    service: Alerts = request.app.state.personal_alerts
+    ident = _own(store, request)
+    if not body.accept_charge:
+        raise Problem("charge_required", "A test costs the company $1 when accepted", 422)
+    key = request.headers.get("Idempotency-Key", "")
+    if not re.fullmatch(r"[\x21-\x7e]{1,200}", key):
+        raise Problem("idempotency_key_required", "Send an Idempotency-Key for a paid test", 422)
+    with service.lock:
+        with store.transaction() as c:
+            alert = enqueue(c, ident, "test", "", "test:" + key)
+            if not alert:
+                raise Problem("unverified_phone", "Verify your own phone first", 409)
+        return service.dispatch(alert)
+
+
+def _admin(store, auth, request):
+    _own(store, request)
+    if auth.company_role(request.state.identity) not in ("owner", "admin"):
+        raise Problem("forbidden", "Only an owner or admin changes the company alert cap", 403)
+
+
+@router.get(
+    "/api/v2/alerts/company",
+    **api_v2(
+        "Alerts",
+        "getAlertCompanyCap",
+        "Company monthly alert cap and accepted/reserved spend, in USD; owner/admin",
+        "AlertCompanyCap",
+    ),
+)
+def get_company(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    _admin(store, auth, request)
+    with store.read() as c:
+        return {
+            "monthly_cap": cast(
+                sqlite3.Row, c.execute("SELECT monthly_cap FROM alert_company_settings WHERE id=1").fetchone()
+            )[0],
+            "monthly_spend": spend(c),
+            "price_usd": 1,
+        }
+
+
+@router.put(
+    "/api/v2/alerts/company",
+    **api_v2(
+        "Alerts",
+        "setAlertCompanyCap",
+        "Set the company monthly alert cap in USD (zero disables paid alerts); owner/admin",
+        "AlertCompanyCap",
+    ),
+)
+def put_company(request: Request, body: CompanyCap, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    service: Alerts = request.app.state.personal_alerts
+    _admin(store, auth, request)
+
+    def write(c):
+        c.execute("UPDATE alert_company_settings SET monthly_cap=? WHERE id=1", (body.monthly_cap,))
+        c.execute("UPDATE personal_alerts SET next_attempt_at=NULL WHERE state='pending'")
+        H.event(c, request.state.identity.actor, "alerts.company_cap", "", {"monthly_cap": body.monthly_cap})
+        return {"monthly_cap": body.monthly_cap, "monthly_spend": spend(c), "price_usd": 1}
+
+    with service.lock:
+        return mutate(request, body, write)

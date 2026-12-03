@@ -2,7 +2,9 @@
 p99 per route and people's routes on their own (P06, docs/observability.md "People's browser timings")."""
 
 import json
+import re
 import time
+from pathlib import Path
 
 import pytest
 import yaml
@@ -241,3 +243,15 @@ def test_people_only_lists_the_browsers_timing_sends_apart(tmp_path):
     assert [r["route"] for r in people["routes"]] == ["GET /api/v2/tasks/{tid}"]
     assert people["web_timings"]["n"] == 500 and people["n"] == 600
     assert "web_timings" not in everyone and len(everyone["routes"]) == 2
+
+
+def test_every_screen_the_web_app_sends_is_one_the_server_keeps():
+    # One unknown screen refuses the browser's whole batch (web_timings), so web/src/data/vitals.ts may only name
+    # screens from WEB_SCREENS, with their placeholders.
+    source = (Path(__file__).resolve().parents[2] / "web" / "src" / "data" / "vitals.ts").read_text()
+    screens = re.findall(r"'([a-z-]+)'", re.search(r"const SCREENS = new Set\(\[(.*?)\]\)", source).group(1))
+    placeholders = dict(re.findall(r"(\w+): '(:\w+)'", re.search(r"const PLACEHOLDERS[^{]*\{(.*?)\}", source).group(1)))
+    assert "home" in screens and "tasks" in screens
+    for screen in screens:
+        assert "/" + screen in flight.WEB_ROUTES, screen
+        assert f"/{screen}/{placeholders.get(screen, ':sub')}" in flight.WEB_ROUTES, screen

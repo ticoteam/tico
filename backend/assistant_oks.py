@@ -369,6 +369,9 @@ router = api_routing.router()
         "Whether your Assistant gives OKs for you when you tell it to, and whether this caller may change it (only "
         "your own click in Tico: never your Assistant, Agent Ops or a personal token)",
         "AssistantOkSettingsResult",
+        responses={
+            "403": error("forbidden: only a person has this setting"),
+        },
     ),
 )
 def assistant_settings_show(request: Request, deps: Injected) -> Row:

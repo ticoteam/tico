@@ -12,6 +12,8 @@ from datetime import timezone
 
 from fastapi import Request
 
+from . import api_routing
+from .deps import Injected
 from .store import H, Problem
 from . import login_holds, run_diagnostics, runs, start_places, task_privacy as privacy
 from .turns import TOOL_START, TOOL_BACKGROUNDED, clip, seconds
@@ -414,13 +416,17 @@ def run_view(c, auth, who, tid):
     return {"task_id": tid, "checkpoint": checkpoint, "runs": out}
 
 
-def install(app, store, auth):
-    @app.get("/api/v2/tasks/{tid}/run-view")
-    def task_run_view(request: Request, tid: str):
-        """The task's attempts, subagents, background work and checkpoint. Readable by whoever can read the task;
-        an attempt the reader cannot read on its own (it carried a private task they cannot see) is left out."""
-        who = request.state.identity
-        with store.read() as c:
-            tid = auth.resolve_task(c, who, tid)
-            auth.task(c, who, tid)
-            return run_view(c, auth, who, tid)
+router = api_routing.router()
+
+
+@router.get("/api/v2/tasks/{tid}/run-view")
+def task_run_view(request: Request, tid: str, deps: Injected):
+    """The task's attempts, subagents, background work and checkpoint. Readable by whoever can read the task;
+    an attempt the reader cannot read on its own (it carried a private task they cannot see) is left out."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    with store.read() as c:
+        tid = auth.resolve_task(c, who, tid)
+        auth.task(c, who, tid)
+        return run_view(c, auth, who, tid)

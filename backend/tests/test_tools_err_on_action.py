@@ -248,11 +248,15 @@ def test_the_assistant_gives_a_bot_a_key_as_its_person_and_a_persons_access_stay
     assert level(api, tid, "bot:cpo", "read", token)["level"] == "read"
     done = [e for e in events(api, "tool.access_set") if e["subject"] == "bot:cpo"][-1]
     assert done["actor"] == "human:ana" and done["via"] == "assistant"
+    # Another person's access is theirs to give: the grant is refused with the fix, never carded.
     refused = api.post(f"/api/v2/credentials/{cid}/grants", json={"subject": "human:ben"}, headers=headers(token))
-    assert refused.status_code == 403 and refused.json()["error"]["code"] == "confirm_required", refused.text
-    # A value never goes through the chat.
-    blocked = api.post(f"/api/v2/api-tools/{tid}/keys", json={"name": "Again", "value": SECRET}, headers=headers(token))
-    assert blocked.status_code == 403
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "forbidden", refused.text
+    assert "own tap" in refused.json()["error"]["detail"]
+    # The gate stores a key the person gives in chat, but a CRM tool's keys stay the person's own (rule P): the route
+    # refuses, and never echoes the value.
+    stored = api.post(f"/api/v2/api-tools/{tid}/keys", json={"name": "Again", "value": SECRET}, headers=headers(token))
+    assert stored.status_code == 403 and "CRM" in stored.json()["error"]["detail"], stored.text
+    assert SECRET not in stored.text
 
 
 def test_the_assistant_opens_a_key_card_for_a_bot_in_its_persons_chat(api):

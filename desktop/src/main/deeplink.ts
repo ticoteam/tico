@@ -25,7 +25,8 @@ export function parseDeepLink(
   }
   if (link.protocol !== 'tico:' || raw.length > 4096) return null;
 
-  if (link.hostname === 'open') {
+  // A non-special scheme keeps the host's case as given: TICO://OPEN?u= is the same link.
+  if (link.hostname.toLowerCase() === 'open') {
     const u = link.searchParams.get('u');
     if (!u) return { kind: 'focus' };
     const address = checkAddress(u);
@@ -48,7 +49,7 @@ export function parseDeepLink(
   if (/%2f|%5c/i.test(path) || path.split('/').some((s) => s === '..' || s === '.')) return { kind: 'focus' };
   let target: URL;
   try {
-    target = new URL(APP_PATH + path + link.search, active.origin);
+    target = new URL(APP_PATH + path + link.search + link.hash, active.origin);
   } catch {
     return { kind: 'focus' };
   }

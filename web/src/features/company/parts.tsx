@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { refusal as shared, useAction, type Result } from '@/actions';
 import { ApiError } from '@/api/client';
-import { useActor } from '@/data';
+import { useActorIdentity, useWorking } from '@/data/directory';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { FoldButton } from '@/kit/SectionHead';
 import { toast, type ToastInput } from '@/kit/Toast';
@@ -15,14 +15,15 @@ const bare = (id: string) => id.slice(id.indexOf(':') + 1);
 
 /** A teammate's face by actor id ('human:<id>', 'bot:<slug>', or a bare slug). */
 export function Face({ id, size = 22, live }: { id: string | null | undefined; size?: AvatarSize; live?: boolean }) {
-  const a = useActor(id);
+  const a = useActorIdentity(id);
+  const working = useWorking(id ?? '');
   if (!id) return null;
-  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? bare(id)} hue={a?.hue} size={size} live={live ?? a?.working} />;
+  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? bare(id)} hue={a?.hue} size={size} live={live ?? working} />;
 }
 
 /** A teammate's name by actor id. */
 export function NameOf({ id }: { id: string | null | undefined }) {
-  const a = useActor(id);
+  const a = useActorIdentity(id);
   return <>{a?.name ?? (id ? bare(id) : '')}</>;
 }
 
@@ -124,21 +125,28 @@ export function amount(value: number | null | undefined, unit = ''): string {
   if (value == null || !Number.isFinite(value)) return '';
   const u = unit.trim();
   const whole = Number.isInteger(value) || (!!u && !SYMBOLS.has(u) && COUNT_WORDS.test(u));
-  const text = whole ? Math.round(value).toLocaleString('en-US') : (Math.round(value * 10) / 10).toLocaleString('en-US', { maximumFractionDigits: 1 });
-  if (!u) return text;
-  if (u === '%' || u === 'pp') return text + u;
-  if (u === '$' || u === '€' || u === '£') return u + text;
-  return `${text} ${u}`;
+  const abs = Math.abs(value);
+  const rounded = whole ? Math.round(abs) : Math.round(abs * 10) / 10;
+  const sign = value < 0 && rounded > 0 ? '−' : '';
+  const text = whole ? rounded.toLocaleString('en-US') : rounded.toLocaleString('en-US', { maximumFractionDigits: 1 });
+  if (!u) return sign + text;
+  if (u === '%' || u === 'pp') return sign + text + u;
+  if (u === '$' || u === '€' || u === '£') return sign + u + text;
+  return `${sign}${text} ${u}`;
 }
 
-/** Dollars, whole: '$1,284'. Money from a figure, not from a ledger, so no cents. */
-export const usd = (v: number) => `$${Math.round(v).toLocaleString('en-US')}`;
+/** Dollars, whole: '$1,284', '−$500'. Money from a figure, not from a ledger, so no cents. */
+export function usd(v: number): string {
+  const rounded = Math.round(Math.abs(v));
+  return `${v < 0 && rounded > 0 ? '−' : ''}$${rounded.toLocaleString('en-US')}`;
+}
 
 /** A short dollar figure for a strip: '$2.4B', '$310M', '$48k'. */
 export function usdShort(v: number): string {
   const a = Math.abs(v);
-  if (a >= 1e9) return `$${(v / 1e9).toFixed(1).replace(/\.0$/, '')}B`;
-  if (a >= 1e6) return `$${(v / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
-  if (a >= 1e4) return `$${Math.round(v / 1e3)}k`;
+  const sign = v < 0 ? '−' : '';
+  if (a >= 1e9) return `${sign}$${(a / 1e9).toFixed(1).replace(/\.0$/, '')}B`;
+  if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
+  if (a >= 1e4) return `${sign}$${Math.round(a / 1e3)}k`;
   return usd(v);
 }

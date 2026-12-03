@@ -1,6 +1,12 @@
 """Task reads, writes, run models and org-rule replays."""
 
 import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from . import api_routing
+from .deps import Injected, of as deps_of
 from . import views
 from . import read_cache
 from . import person_asks
@@ -44,38 +50,112 @@ class ClaimGone(Exception):
     write: the write is rolled back and the route judges the filing before trying again."""
 
 
-from .api_answers.tasks import TaskDetail, TaskResult, TaskRunModelResult
+from .api_answers.tasks import TaskDeleted, TaskDetail, TaskResult, TaskRunModelResult
 
 from . import models as M
 from .api_contract import api_v2
 from fastapi import Request
 
 
-def register(app, auth, mutate, settings_admin):
-    @app.post(
-        "/api/v2/tasks/{tid}/model",
-        **api_v2(
-            "Tasks",
-            "setTaskModel",
-            "Set the model this task's runs use, with its effort and harness (backend/task_run_models.py): an absent `model` keeps it and changes only what is named, and a null `model` clears it so the bot's task model runs the task again. Whoever may change the bot's model may change this; a bot never does. Its `readiness` says whether the bot's computer can run it now",
-            TaskRunModelResult,
-        ),
+@dataclass(frozen=True)
+class Services:
+    """What this module's routes take that Deps (backend/deps.py) does not carry: services built in create_app, and
+    the closures `core` builds that the routes share with the rest of create_app."""
+
+    cap_before_preflight: Callable[..., Any]
+    held_item: Callable[..., Any]
+    mover: Callable[..., Any]
+    person_only: Callable[..., Any]
+    prefetch_close: Callable[..., Any]
+    routed_preview: Callable[..., Any]
+    rule_check: Callable[..., Any]
+    rule_create_text: Callable[..., Any]
+    rule_public: Callable[..., Any]
+    rule_target: Callable[..., Any]
+    rule_update_check: Callable[..., Any]
+    saved_retry: Callable[..., Any]
+    settings_admin: Any
+    task_create: Callable[..., Any]
+    task_update_one: Callable[..., Any]
+    task_view: Callable[..., Any]
+    visual_view: Callable[..., Any]
+
+
+def wire(
+    app: Any,
+    *,
+    cap_before_preflight: Callable[..., Any],
+    held_item: Callable[..., Any],
+    mover: Callable[..., Any],
+    person_only: Callable[..., Any],
+    prefetch_close: Callable[..., Any],
+    routed_preview: Callable[..., Any],
+    rule_check: Callable[..., Any],
+    rule_create_text: Callable[..., Any],
+    rule_public: Callable[..., Any],
+    rule_target: Callable[..., Any],
+    rule_update_check: Callable[..., Any],
+    saved_retry: Callable[..., Any],
+    settings_admin: Any,
+    task_create: Callable[..., Any],
+    task_update_one: Callable[..., Any],
+    task_view: Callable[..., Any],
+    visual_view: Callable[..., Any],
+) -> None:
+    app.state.task_actions_routes_services = Services(
+        cap_before_preflight=cap_before_preflight,
+        held_item=held_item,
+        mover=mover,
+        person_only=person_only,
+        prefetch_close=prefetch_close,
+        routed_preview=routed_preview,
+        rule_check=rule_check,
+        rule_create_text=rule_create_text,
+        rule_public=rule_public,
+        rule_target=rule_target,
+        rule_update_check=rule_update_check,
+        saved_retry=saved_retry,
+        settings_admin=settings_admin,
+        task_create=task_create,
+        task_update_one=task_update_one,
+        task_view=task_view,
+        visual_view=visual_view,
     )
-    def task_run_model(request: Request, tid: str, body: M.TaskRunModel):
-        """The model this task's runs use, with its effort and harness (backend/task_run_models.py). An absent
-        `model` keeps it and changes only what is named; a null `model` clears it, so the bot's task model runs
-        the task again.
-        Whoever may change the bot's model may change this, and a bot never does. `readiness` says whether the bot's
-        computer can run it now; `warning` is plain words for a cheaper pick on a bot that sends, spends, publishes or
-        writes. It still saves."""
 
-        def work(c):
-            who = request.state.identity
-            task_id = auth.resolve_task(c, who, tid)
-            auth.task(c, who, task_id)
-            return settings_admin.set_task_run_model(c, who, task_id, body)
 
-        return mutate(request, body, work)
+def services(request: Request) -> Services:
+    return request.app.state.task_actions_routes_services
+
+
+# POST /api/v2/tasks/{tid}/model, added where `core` added it: after the bulk routes, before the pipelines'.
+model_router = api_routing.router()
+
+
+@model_router.post(
+    "/api/v2/tasks/{tid}/model",
+    **api_v2(
+        "Tasks",
+        "setTaskModel",
+        "Set the model this task's runs use, with its effort and harness (backend/task_run_models.py): an absent `model` keeps it and changes only what is named, and a null `model` clears it so the bot's task model runs the task again. Whoever may change the bot's model may change this; a bot never does. Its `readiness` says whether the bot's computer can run it now",
+        TaskRunModelResult,
+    ),
+)
+def task_run_model(request: Request, tid: str, body: M.TaskRunModel, deps: Injected):
+    """The model this task's runs use, with its effort and harness (backend/task_run_models.py). An absent
+    `model` keeps it and changes only what is named; a null `model` clears it, so the bot's task model runs
+    the task again.
+    Whoever may change the bot's model may change this, and a bot never does. `readiness` says whether the bot's
+    computer can run it now; `warning` is plain words for a cheaper pick on a bot that sends, spends, publishes or
+    writes. It still saves."""
+    settings_admin = services(request).settings_admin
+
+    def work(c):
+        who = request.state.identity
+        task_id = deps.auth.resolve_task(c, who, tid)
+        deps.auth.task(c, who, task_id)
+        return settings_admin.set_task_run_model(c, who, task_id, body)
+
+    return deps.mutate(request, body, work)
 
 
 def filed_for(c, who, person, message_id):
@@ -98,7 +178,7 @@ def filed_for(c, who, person, message_id):
 ROUTED_HELD = "Held by a company rule; file it without route or assign someone"
 
 
-def register_core(
+def core(
     app,
     assistant_direct,
     assistant_instruction,
@@ -128,6 +208,9 @@ def register_core(
     visible_tasks,
     visual_view,
 ):
+    """Builds the task closures create_app shares, and adds the task routes with the task route modules' in their
+    order: this module's routers go in among the other modules' routes where its old routes stood."""
+
     def task_filters(
         c,
         owner=None,
@@ -217,297 +300,15 @@ def register_core(
                 found[ident] = None
         return typed, found
 
-    task_list_routes.register(
-        app, auth, mutate, rule_check, rule_target, store, task_filters, task_idents, visible_tasks
+    task_list_routes.wire(
+        app,
+        rule_check=rule_check,
+        rule_target=rule_target,
+        task_filters=task_filters,
+        task_idents=task_idents,
+        visible_tasks=visible_tasks,
     )
-
-    @app.get(
-        "/api/v2/tasks/{tid}",
-        **api_v2(
-            "Tasks",
-            "getTask",
-            "A task with its history, comments and messages: where it is (pipeline, stage), whose turn it is, what it takes to leave its stage (to_leave, each requirement with what the reader may do), the next stage and the tasks it filed",
-            TaskDetail,
-        ),
-    )
-    def task(request: Request, tid: str):
-        from .github import refresh_task_prs
-
-        # One snapshot finds the task, checks the reader and reads it. The PR refresh runs apart and this answer serves
-        # the stored PR state either way, so it is scheduled once the reader is known to read the task.
-        with store.read_transaction() as c:
-            tid = auth.resolve_task(c, request.state.identity, tid)
-            row = auth.task(c, request.state.identity, tid)
-            refresh_task_prs(app.state.github_app, tid)
-            # A bot task now lives in the bot's chat room. Only this task's messages
-            # come back here; the rest of that room stays on Chat.
-            who = request.state.identity
-            # Each related task is read under the reader's own rule: reading this one grants no other.
-            related_sql = auth.task_sql(c, who)
-            child_rows = H._rows(
-                c.execute(
-                    # A check sub-task's role (backend/check_models.py): the task page shows a second review's state.
-                    "SELECT id,title,status,owner_id,"
-                    "(SELECT role FROM task_check_models m WHERE m.task_id=tasks.id) AS role FROM tasks WHERE id IN ("
-                    + TR.CHILD_IDS
-                    + ") AND ("
-                    + related_sql
-                    + ") ORDER BY (rank IS NULL), rank, created_at",
-                    (tid,),
-                )
-            )
-            child_refs = H.ticket_refs(c, [t["id"] for t in child_rows])
-            children = [
-                {
-                    "id": t["id"],
-                    "title": t["title"],
-                    "status": t["status"],
-                    "owner_id": t["owner_id"],
-                    **child_refs[t["id"]],
-                    **({"role": t["role"]} if t["role"] else {}),
-                }
-                for t in child_rows
-            ]
-            # The parent ticket, when there is one. Its title is given only when the reader may read it: auth.task
-            # refuses a task the reader cannot see, and then the parent is null.
-            parent = None
-            parent_id = TR.parent_of(c, tid)
-            if parent_id:
-                try:
-                    parent_row = auth.task(c, who, parent_id)
-                except Problem:
-                    parent_row = None
-                if parent_row:
-                    parent = {"id": parent_id, "title": parent_row["title"], **H.ticket_refs(c, [parent_id])[parent_id]}
-            from .chat_goals import may_direct
-            from .task_reads import comment_rights
-            from .task_calls import can_work
-            from .views import task_wait
-
-            try:
-                comment_rights(c, auth, who, tid)
-                can_comment = True
-            except Problem:
-                can_comment = False
-            from . import task_reads
-
-            history = task_reads.readable_history(c, auth, who, H.task_history(c, tid, provenance=True), related_sql)
-            lines = SRC.lookup(c, SRC.actors_of(history))
-            from . import assistant_oks
-
-            for event in history:
-                event["source"] = SRC.source_of(lines, event)  # reads `data`, which the answer leaves out
-                # An OK the person's Assistant gave on their word: their words, and the link to them for a reader of
-                # that chat (backend/assistant_oks.py `shown_delegation`).
-                if lent := assistant_oks.shown_delegation(c, auth, who, event):
-                    event["delegation"] = lent
-                event.pop("data", None)
-            # An ask's words come from the pages it showed (body_sources): a reader who may not open one reads none.
-            from .files import readable_page_refs
-
-            history = readable_page_refs(c, auth, auth.run_viewer(c, who), history)
-            for event in history:
-                if isinstance(event, dict):
-                    event.pop("body_sources", None)
-            return {
-                "task": {
-                    **task_view(row, c, visible_sql=related_sql, who=who),
-                    # Nobody follows a task (backend/task_followers.py): kept empty for older clients.
-                    "followers": [],
-                    # Its documents, newest change first, with approval marks from this snapshot.
-                    "documents": task_documents.listing(c, app.state.files, who, tid),
-                    # Its label, as hubdb.ticket_refs says it ("O561"), from the row already read.
-                    "label": f"{row['prefix']}{row['number']}"
-                    if row.get("prefix") and row.get("number") is not None
-                    else None,
-                },
-                "events": history,
-                "can_comment": can_comment,
-                # Whether this reader may message an agent's session on it (`to` on POST .../comments; may_direct).
-                "can_direct": can_comment and (who.role == "bot" or may_direct(c, who, row)),
-                "children": children,
-                "parent": parent,
-                # The task page reads as its session's chat: each bot reply carries the run behind it (`run`,
-                # the steps one click away) and `execution` is the run it follows while it works: the owner's,
-                # or the one for a person's message, whichever bot that went to. `comment_to` is who the reader's
-                # next comment reaches, so the composer says before sending when no bot will hear it.
-                "comments": visual_view(
-                    c, who, turn_work.annotate(c, auth, who, H.task_comments(c, tid, actor=privacy.actor(who)))
-                ),
-                "execution": task_execution(c, who, row),
-                # Each agent on the task with its own session view (one row per agent, `session=` on the timeline).
-                "sessions": task_sessions(c, who, row),
-                "comment_to": comment_to(c, who, row) if can_comment else None,
-                "comment_delivery": delivery_choices(c, who, row) if can_comment else None,
-                "mover": mover(c, request.state.identity),
-                # Whether this reader may close it now: the check a close itself makes (task_calls.can_work), so the
-                # approval card offers Close to whoever the server would let close it, a pipeline's manager included.
-                "can_close": row["status"] == "open" and can_work(c, who.actor, row, mover(c, who) or None),
-                "waiting_for": task_wait(c, tid, settings),
-                "runs": task_runs(c, who, tid),
-                # The model a bot's check subtask runs on (backend/check_models.py), or null.
-                "check_model": H.check_model(c, tid),
-                # The task's own model (backend/task_run_models.py), or null when its runs use the bot's task model.
-                "run_model": task_run_models.of(c, tid),
-                # Whether this reader may set that model: the answer POST /v2/tasks/{id}/model gives, so the task
-                # page offers its form to whoever the server would accept. A person's task has no model to set.
-                "can_set_run_model": H.is_bot(row["owner_id"])
-                and task_run_models.may_set(c, auth, who, H.actor_id(row["owner_id"])),
-                # The agent Tico stopped that this task is the Needs-you item for, when the reader may release it
-                # (backend/bot_stops.py): the page puts its Release in place. Null on every other task.
-                "stopped_agent": bot_stops.stopped_on(c, auth, settings_admin, who, tid),
-                **privacy.page(c, who, row["conversation_id"], task_id=tid, auth=auth),
-            }
-
-    @app.get("/api/v2/tasks/{tid}/execution")
-    def task_execution_read(request: Request, tid: str, agent: str | None = None):
-        """The run the task's page follows (`execution` of GET /api/v2/tasks/{tid}, the same value), alone: the page
-        reads it as the run's steps come in, without reading the whole task each time. `agent`: that agent's run on
-        the task instead, which its session view follows."""
-        who = request.state.identity
-        with store.read_transaction() as c:
-            row = auth.task(c, who, auth.resolve_task(c, who, tid))
-            if not agent:
-                return {"execution": task_execution(c, who, row)}
-            bot = H.resolve_actor(c, agent)
-            if not H.is_bot(bot) or teammate_access.Known(c, who, auth).unseen_of([bot]):
-                return {"execution": None}
-            return {"execution": task_execution(c, who, row, bot)}
-
-    # One row per agent on a task: the holder when an agent, every agent with a stamped message on its thread, every
-    # agent woken there by an @mention or a reply (its deliveries, on messages not deleted), every agent with a run on
-    # the task or a job waiting on its thread. `last_seq` is the newest message its session view shows
-    # (threads.session_sql: stamped for it, or an @mention of it), NULL when it shows none yet. Each part reads by index
-    # (messages_session_agent covers the first; message_deliveries_thread, attempts_task, and jobs_queued first:
-    # the waiting jobs are few, the thread's messages many, so CROSS JOIN keeps that order).
-    SESSIONS_SQL = (
-        "SELECT agent, MAX(seq), MIN(n) FROM ("
-        "SELECT session_agent_id AS agent, MAX(seq) AS seq, 1 AS n FROM messages WHERE conversation_id=? "
-        "AND session_agent_id IS NOT NULL AND deleted_at IS NULL GROUP BY session_agent_id "
-        "UNION ALL SELECT d.recipient, MAX(CASE WHEN d.reason='mention' THEN m.seq END), 1 FROM message_deliveries d "
-        "JOIN messages m ON m.id=d.message_id WHERE d.thread_id=? AND d.recipient LIKE 'bot:%' "
-        "AND d.reason IN ('mention','reply') AND m.deleted_at IS NULL GROUP BY d.recipient "
-        "UNION ALL SELECT DISTINCT 'bot:'||bot_id, NULL, 1 FROM attempts WHERE task_id=? "
-        "UNION ALL SELECT DISTINCT 'bot:'||j.bot_id, NULL, 1 FROM jobs j CROSS JOIN messages m ON m.id=j.message_id "
-        "WHERE j.state='queued' AND m.conversation_id=? "
-        "UNION ALL SELECT ?, NULL, 0 WHERE ? LIKE 'bot:%'"
-        ") GROUP BY agent ORDER BY MIN(n), MAX(seq) DESC, agent"
-    )
-
-    def task_sessions(c, who, row):
-        """[{agent, last_seq}] the agents on the task with a session view (`SESSIONS_SQL`), the holder first, only those
-        the reader may be told of (teammate_access). Empty for a task with no thread of its own."""
-        cid = task_followers.thread_id(c, row)
-        if not cid:
-            return []
-        owner = row["owner_id"] or ""
-        found = [(r[0], r[1]) for r in c.execute(SESSIONS_SQL, (cid, cid, row["id"], cid, owner, owner))]
-        unseen = teammate_access.Known(c, who, auth).unseen_of([a for a, _ in found])
-        return [{"agent": a, "last_seq": seq} for a, seq in found if a not in unseen]
-
-    def task_execution(c, who, row, agent=None):
-        """The run the task's page follows in its own room, as a conversation snapshot shows it, or None: the owning
-        bot's newest run, or a newer one for a message a person sent there, whichever bot it was routed to (the bot
-        that asked a person's task, say). Another bot's run for a bot's comment is not it. A task still in a chat
-        room (filed into a chat before task rooms) shows none: that room's runs are the chat's, and reading the task
-        does not let one read the chat."""
-        cid, owner = row["conversation_id"], str(row["owner_id"] or "")
-        room = H.conversation(c, cid) if cid else None
-        if not room or room.get("task_id") != row["id"]:
-            return None
-        from .views import conversation_execution
-
-        bot = agent or (owner if H.is_bot(owner) else None)
-        # One agent's session follows that agent's runs only; the task's own view also follows a person's message.
-        return conversation_execution(
-            c, cid, who, settings, bot=bot.removeprefix("bot:") if bot else None, auth=auth, people=not agent
-        )
-
-    def comment_bot(c, row):
-        """The bot holding the task, which a goal (`delivery="goal"`) is set for and whose harness the composer's
-        choices describe. A plain comment wakes nobody (threads.plan), so this is never who a comment reaches. None
-        when a person or nobody holds it, or its bot may not read it."""
-        owner = row["owner_id"]
-        return owner if H.is_bot(owner) and H.task_private_readable(c, owner, row) else None
-
-    def comment_way_for(c, who, row):
-        """The way a reader's comment with none named goes: Steer (D13) for whoever may direct the task's bots
-        (chat_goals.may_direct), else Defer never, so a reader never spends a bot's turns on a task that isn't
-        theirs."""
-        from .chat_goals import may_direct
-
-        return ("steer", None) if who.role == "bot" or may_direct(c, who, row) else ("defer", delivery.NEVER)
-
-    def comment_to(c, who, row):
-        """Who a plain comment from this reader wakes: nobody, as a task's comments are a log (threads.plan); an
-        @mention or a Reply reaches whom it names. Kept in its old shape for older clients. None for a bot reader."""
-        if who.role == "bot":
-            return None
-        return {"bot": None, "wakes": False, "mention": []}
-
-    def delivery_choices(c, who, row):
-        """How this reader's comment can reach the task's bots (docs/tasks.md, backend/delivery.py): `default`, the way
-        a comment with none named goes (steer or defer; null when no bot follows the task) and `default_for`, a default
-        defer's deadline (never); `steer` and `queue`, whether the reader may wake them (chat_goals.may_direct;
-        anyone may defer); `steers`, whether the first bot's harness writes a steer into its running turn; `goal`,
-        whether the reader may set the task session's goal (chat_goals.own_room and chat_goals.may_set). None for a
-        bot reader."""
-        if who.role == "bot":
-            return None
-        bot = comment_bot(c, row)
-        if not bot:
-            return {
-                "default": None,
-                "default_for": None,
-                "steer": False,
-                "queue": False,
-                "steers": False,
-                "goal": False,
-            }
-        way, defer_for = comment_way_for(c, who, row)
-        config = read_cache.one(c, BS.ONE_SQL, (H.actor_id(bot),))
-        config = json.loads(config[0] or "{}") if config else {}
-        from .harnesses import steers
-        from .chat_goals import may_direct, may_set, own_room
-
-        directs = may_direct(c, who, row)
-        return {
-            "default": way,
-            "default_for": defer_for if way == "defer" else None,
-            "steer": directs,
-            "queue": directs,
-            "steers": steers(config, config.get("runtime")),
-            "goal": own_room(c, row) and may_set(c, auth, who, row["conversation_id"]),
-        }
-
-    def task_runs(c, who, tid, limit=200):
-        """The runs that worked this task, each with the model that actually ran it (`ran_on`). A review that
-        weighs who built what reads this, never the bot's configured model: a fallback turn ran elsewhere."""
-        from .usage_records import ran_on
-
-        actor = privacy.actor(who)
-        rows = H._rows(
-            c.execute(
-                "SELECT id,bot_id AS bot,created_at AS started_at,settled_at AS finished_at,exit "
-                "FROM attempts WHERE task_id=? AND (job_id IS NULL OR trigger IS NOT NULL) "
-                "ORDER BY created_at DESC LIMIT ?",
-                (tid, limit),
-            )
-        )
-        privacy.prime_attempts(c, [r["id"] for r in rows])
-        rows = [r for r in rows if privacy.attempt_readable(c, actor, r["id"])]
-        made = ran_on(c, [r["id"] for r in rows])
-        return [
-            {
-                "run": r["id"],
-                "bot": r["bot"],
-                "started_at": r["started_at"],
-                "finished_at": r["finished_at"],
-                "outcome": r["exit"],
-                "ran_on": made[r["id"]],
-            }
-            for r in rows
-        ]
+    api_routing.include(app, task_list_routes.router)
 
     def check_choice(c, who, body, owner, parent_id):
         """The check model a bot's subtask asks for (backend/check_models.py), or Problem. Only a bot files one, as
@@ -551,9 +352,12 @@ def register_core(
         judged=True,
         routed_to=None,
         close_read=None,
+        housekeeping=False,
     ):
         """`POST /api/v2/tasks`: the task is made and put in the first stage of its pipeline (H.task_create). A task
         for a bot wakes it; `wake_refs` go on that wake (an auto dream's release policy, backend/dream_auto.py).
+        `housekeeping` is the server's own upkeep filed on `who`'s rights (an auto dream): Tico is its requester and the
+        task is routine (H.task_create). No route passes it: a request body never sets either.
         `routed_to`: the person the route's org rule check judged as the recipient of a `route: true` create; a
         routed create the check judged for nobody is refused (409), never filed to someone it did not judge."""
         source = who
@@ -634,16 +438,16 @@ def register_core(
             body = body.model_copy(update={"owner": who.actor})
         original = auth.target(c, who, body.owner, need="write")
         owner = auth.target(c, who, route(c, who.actor, original), need="write")
-        from . import meeting_audience
+        from .channel_hooks import MEETING_AUDIENCE_REFUSAL, calls
 
         meeting_participants = (
-            meeting_audience.check(c, auth, who, owner, live_id=body.live_meeting_id, roles=body.roles)
+            calls().check_audience(c, auth, who, owner, live_id=body.live_meeting_id, roles=body.roles)
             if body.live_meeting_id
             else None
         )
         if meeting_participants is not None:
             if body.visibility == "public":
-                raise Problem("meeting_audience", meeting_audience.REFUSAL, 409)
+                raise Problem("meeting_audience", MEETING_AUDIENCE_REFUSAL, 409)
             body = body.model_copy(update={"private": True})
         if not found:
             task_caps.check(c, who.actor, owner)  # the first hub check on a send (CONTRACT §1): nothing is written
@@ -798,6 +602,8 @@ def register_core(
         if body.for_actor:
             # A bot files a person's own ask: the person asked for it, so it is theirs (Ideas: say it once, #227).
             requester_actor = filed_for(c, who, body.for_actor, body.from_message)
+        if housekeeping:
+            requester_actor = H.TICO_ACTOR
         # The person's own Assistant turn files their private handoff as them (privacy.as_the_person): the Assistant
         # stays out of it, so it is no participant to require.
         person = privacy.as_the_person(who) if private else None
@@ -823,6 +629,7 @@ def register_core(
                 parent_id,
                 requester_actor=requester_actor,
                 requester_said=bool(body.for_actor),
+                housekeeping=housekeeping,
                 visibility=body.visibility,
                 public_title=body.public_title,
                 public_summary=body.public_summary,
@@ -973,7 +780,7 @@ def register_core(
         if body.live_meeting_id:
             filed_task = H.task(c, row["id"])
             assert filed_task is not None  # the task this call just filed
-            meeting_audience.check(
+            calls().check_audience(
                 c,
                 auth,
                 who,
@@ -984,7 +791,7 @@ def register_core(
                 requester=filed_task["requester_id"],
             )
             c.execute("UPDATE tasks SET live_meeting_id=? WHERE id=?", (body.live_meeting_id, row["id"]))
-            meeting_audience.grant(c, row["id"], meeting_participants, who.actor)
+            calls().grant_audience(c, row["id"], meeting_participants, who.actor)
         # The old `human` field is the `human` role: checked against `roles` first, then written once the task entered its
         # first stage, so the person is judged on the privacy it has there. Filing it is the right to name them, as it
         # was for the Human; `roles` keeps its own check.
@@ -1048,104 +855,6 @@ def register_core(
         ask ingest does not judge it again (a retry makes no judge call, and so writes no second row either)."""
         with store.read() as c:
             return store.saved(c, who, request.url.path, request.headers.get("idempotency-key"))
-
-    @app.post(
-        "/api/v2/tasks", **api_v2("Tasks", "createTask", "Create a task", TaskResult, responses={"422": ASK_REFUSED})
-    )
-    def create_task(request: Request, body: M.TaskFile):
-        who = request.state.identity
-        if who.via == "botops" and who.role == "bot" and H.is_bot(who.task_actor) and who.task_actor != who.actor:
-            # Agent Ops filing for a bot that asked it: a bot's request lends nothing, so Agent Ops files the task as itself,
-            # with its own rights, and is its requester (who filed it).
-            who = Identity(who.task_actor, "bot", runner_id=who.runner_id, attempt_id=who.attempt_id, agent=who.agent)
-            request.state.identity = who
-        # A create carrying a person's request reads the item as that person, at the write: its cap is checked as ever.
-        # A routed create's person is picked first (a saved retry's answer comes back without one), so the cap, reach
-        # and the org rule check below are for them.
-        saved = saved_retry(request, who)
-
-        def check_for(person):
-            owner = person or body.owner
-            cap_before_preflight(request, who, owner, body.parent, body.primary_link, body.request_id)
-            if saved and body.route:
-                return None
-            result = rule_check(
-                who,
-                "task_create",
-                rule_create_text(body),
-                lambda c: [
-                    rule_target(c, who, owner),
-                    *(org_rule_check.company(c) if rule_public(body) else []),
-                ],
-            )
-            if body.route and org_rule_check.holds(result):
-                raise Problem("route", ROUTED_HELD, 422)
-            return result
-
-        routed_to = None if saved else routed_preview(who, body)
-        rc = None if body.route else check_for(None)
-
-        def lookup_close():
-            nonlocal routed_to
-            # A routed preview also checks whether the task can be routed at all, including its privacy.
-            read = prefetch_close(body) if not body.route or routed_to else None
-            if body.route and read and read.fields:
-                person = routed_preview(who, body, read)
-                if person and person != routed_to:
-                    routed_to = person
-            return read
-
-        # A write the rule check holds, a saved retry, or a create whose item a task already holds (nothing is filed)
-        # skips ask ingest's call.
-        with store.read() as c:
-            held = bool(body.primary_link) and _held_item(c, who, body.primary_link) is not None
-        close_read = None if saved or held or org_rule_check.holds(rc) else lookup_close()
-        if body.route:
-            rc = check_for(routed_to)
-        ingest = (
-            None
-            if org_rule_check.holds(rc) or saved_retry(request, who) or held
-            else ask_ingest.preflight(store, app.state.judge, request.state.identity, body.owner, body.title, body.body)
-        )
-        # The hash leaves both out when absent (M.TaskFile.model_dump), as before they existed; a create saved while
-        # only `primary_link` existed hashed it as null.
-        plain = body.primary_link is None and body.primary_status is None
-        legacy = {**body.model_dump(), "primary_link": None} if plain else None
-
-        def attempt(ingest, judged):
-            return ask_ingest.judged(
-                store,
-                ingest,
-                lambda: mutate(
-                    request,
-                    body,
-                    lambda c: task_create(
-                        c,
-                        request.state.identity,
-                        body,
-                        ingest=ingest,
-                        rule=rc,
-                        judged=judged,
-                        routed_to=routed_to,
-                        close_read=close_read,
-                    ),
-                    receipt=handoff_receipt(request.state.identity),
-                    retry_body=lambda _c, _result: legacy,
-                ),
-            )
-
-        try:
-            return attempt(ingest, not held or org_rule_check.holds(rc))  # a held create is never judged
-        except ClaimGone:  # the task holding the item went before the write: judge the filing, then file it
-            if body.route:
-                routed_to = routed_preview(who, body)
-            close_read = lookup_close()
-            if body.route:
-                rc = check_for(routed_to)
-            judged = ask_ingest.preflight(
-                store, app.state.judge, request.state.identity, body.owner, body.title, body.body
-            )
-            return attempt(judged, True)
 
     def prefetch_close(body):
         if body.entity or not body.primary_link or body.primary_status or body.private is True or body.live_meeting_id:
@@ -1221,12 +930,6 @@ def register_core(
             return False
         return True
 
-    def handoff_receipt(who):
-        """Who reads back a task the person's own Assistant turn filed (privacy.as_the_person): the person, when it is
-        private, first time and on a retry; the turn's own identity is still the one validated under the write lock."""
-        person = privacy.as_the_person(who)
-        return (lambda made: person if (made.get("task") or {}).get("private") else None) if person else None
-
     def rule_prepare_task(store_, bot, replay):
         body = replay.get("body") or {}
         ingest = ask_ingest.preflight(
@@ -1251,16 +954,6 @@ def register_core(
             rule=org_rule_check.decided(gate),
             close_read=close_read,
         )
-
-    @app.post("/api/v2/tasks/dry-run", **api_v2("Tasks", "checkTask", "The checks a create would fail; writes nothing"))
-    def task_dry_run(request: Request, body: M.TaskFile):
-        """The checks a create would fail, nothing written and no refusal counted."""
-        from .mcp import task_dry_run as check
-
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return check(c, auth, who, body)
 
     def for_entity(c, who, ref):
         """The Contacts entity a task names (`entity`): its id as the caller sees it, a merged one's kept entity, or ""
@@ -1356,21 +1049,6 @@ def register_core(
             **org_rule_check.answer(rule_gate),
         }
 
-    @app.post(
-        "/api/v2/tasks/{tid}",
-        **api_v2(
-            "Tasks",
-            "updateTask",
-            "Edit a task's fields (title, due, labels, privacy, goal, note); a task has no description. A bot sends the version it was shown (409 task_changed otherwise); a person may leave it out. Where it is and who has it change by done, move and owner",
-            TaskResult,
-            responses={"422": ASK_REFUSED},
-        ),
-    )
-    def update_task(request: Request, tid: str, body: M.TaskUpdate):
-        caller = request.state.identity
-        rc = rule_update_check(caller, tid, body)
-        return mutate(request, body, lambda c: task_update_one(c, caller, tid, body, rule=rc))
-
     @org_rule_check.replayer("task_update")
     def rule_replay_update(c, bot, hold, replay, ingest, gate=None):
         held = dict(replay["body"])
@@ -1399,13 +1077,36 @@ def register_core(
             kind="task",
         )
 
-    task_bulk_routes.register(app, auth, mover, mutate, store, task_filters, task_idents, task_view)
+    wire(
+        app,
+        cap_before_preflight=cap_before_preflight,
+        held_item=_held_item,
+        mover=mover,
+        person_only=person_only,
+        prefetch_close=prefetch_close,
+        routed_preview=routed_preview,
+        rule_check=rule_check,
+        rule_create_text=rule_create_text,
+        rule_public=rule_public,
+        rule_target=rule_target,
+        rule_update_check=rule_update_check,
+        saved_retry=saved_retry,
+        settings_admin=settings_admin,
+        task_create=task_create,
+        task_update_one=task_update_one,
+        task_view=task_view,
+        visual_view=visual_view,
+    )
+    api_routing.include(app, router)  # after the task list's routes (task_list_routes), as the reads and writes were
 
-    register(app, auth, mutate, settings_admin)
-    task_pipelines_routes.register(app, auth, mutate, store)
-    task_factories_routes.register(app, auth, mutate, store)
-    preferences_routes.register(app, auth, mutate, store)
-    release_schedule_routes.register(app, auth, mutate, store)
+    task_bulk_routes.wire(app, mover=mover, task_filters=task_filters, task_idents=task_idents, task_view=task_view)
+    api_routing.include(app, task_bulk_routes.router)
+
+    api_routing.include(app, model_router)
+    api_routing.include(app, task_pipelines_routes.router)
+    api_routing.include(app, task_factories_routes.router)
+    api_routing.include(app, preferences_routes.router)
+    api_routing.include(app, release_schedule_routes.router)
 
     def readable_task(who, tid):
         """The task `who` may read, or None: what an ingest preflight outside the write judges."""
@@ -1415,57 +1116,529 @@ def register_core(
             except Problem:
                 return None
 
-    task_comments_routes.register(
+    task_comments_routes.wire(
         app,
-        auth,
-        comment_bot,
-        comment_way_for,
-        mover,
-        mutate,
-        rule_check,
-        rule_comment_audience,
-        send,
-        settings,
-        store,
-        task_place,
-        visual_view,
+        comment_bot=comment_bot,
+        comment_way_for=comment_way_for,
+        mover=mover,
+        rule_check=rule_check,
+        rule_comment_audience=rule_comment_audience,
+        send=send,
+        task_place=task_place,
+        visual_view=visual_view,
     )
+    api_routing.include(app, task_comments_routes.router)
 
-    task_followers_routes.register(
-        app, auth, mover, mutate, rule_check, rule_task_audience, store, task_place, visual_view
+    task_followers_routes.wire(
+        app,
+        mover=mover,
+        rule_check=rule_check,
+        rule_task_audience=rule_task_audience,
+        task_place=task_place,
+        visual_view=visual_view,
     )
+    api_routing.include(app, task_followers_routes.router)
 
-    @app.post(
-        "/api/v2/tasks/{tid}/delete",
-        **api_v2(
-            "Tasks",
-            "deleteTask",
-            "Delete a task made by mistake, with its conversation, to the trash: its human requester or a mover, signed in as themselves, whatever bots did on it: that work stays in place, hidden until a restore",
-        ),
-    )
-    def task_delete(request: Request, tid: str, body: M.Empty):
-        """A person deletes a task: its human requester, or anyone who may move any task. Bots and
-        delegated sessions close instead. Closing reads as finished work, so a person can always delete,
-        whatever bots did on the task: that work stays in place, unreadable while the task is gone
-        (task_delete.delete_tasks keep_work). The task goes to the trash, from which it can be restored."""
-        who = request.state.identity
-        person_only(who, "deletes a task; close it instead")
-
-        def work(c):
-            from .task_delete import delete_tasks
-
-            task_id = auth.resolve_task(c, who, tid)
-            row = auth.task(c, who, task_id)
-            if row["requester_id"] != who.actor and not mover(c, who):
-                raise Problem(
-                    "forbidden", "Only the task's requester, or someone who may move any task, deletes it", 403
-                )
-            report = delete_tasks(c, [task_id], apply=True, actor=who.actor, keep_work=True)
-            if not report["applied"]:
-                reasons = ", ".join(sorted(report["refused"])) or "unknown task"
-                raise Problem("has_work", "This task carries work (" + reasons + "); close it instead", 409)
-            return {"deleted": task_id}
-
-        return mutate(request, body, work)
+    api_routing.include(app, delete_router)  # after the followers' routes (task_followers_routes)
 
     return cap_before_preflight, create_task, handoff_preflight, saved_retry, task_create
+
+
+# The task reads and writes `core` adds after the task list's routes: GET and POST /api/v2/tasks/{tid}, its execution,
+# POST /api/v2/tasks and its dry run.
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/tasks/{tid}",
+    **api_v2(
+        "Tasks",
+        "getTask",
+        "A task with its history, comments and messages: where it is (pipeline, stage), whose turn it is, what it takes to leave its stage (to_leave, each requirement with what the reader may do), the next stage and the tasks it filed",
+        TaskDetail,
+    ),
+)
+def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | None = None):
+    """`view=detail`: the task page's read. It leaves out what that page reads elsewhere (its comments and messages
+    come from the thread's timeline, its run from /execution) or never shows (its runs, who a comment reaches, what it
+    waits for), so a click on a task reads the task alone; the answer's shape is the same, those fields empty."""
+    from .github import refresh_task_prs
+
+    auth, settings, store = deps.auth, deps.settings, deps.store
+    s = services(request)
+
+    # One snapshot finds the task, checks the reader and reads it. The PR refresh runs apart and this answer serves
+    # the stored PR state either way, so it is scheduled once the reader is known to read the task.
+    with store.read_transaction() as c:
+        tid = auth.resolve_task(c, request.state.identity, tid)
+        row = auth.task(c, request.state.identity, tid)
+        refresh_task_prs(request.app.state.github_app, tid)
+        # A bot task now lives in the bot's chat room. Only this task's messages
+        # come back here; the rest of that room stays on Chat.
+        who = request.state.identity
+        # Each related task is read under the reader's own rule: reading this one grants no other.
+        related_sql = auth.task_sql(c, who)
+        child_rows = H._rows(
+            c.execute(
+                # A check sub-task's role (backend/check_models.py): the task page shows a second review's state.
+                "SELECT id,title,status,owner_id,"
+                "(SELECT role FROM task_check_models m WHERE m.task_id=tasks.id) AS role FROM tasks WHERE id IN ("
+                + TR.CHILD_IDS
+                + ") AND ("
+                + related_sql
+                + ") ORDER BY (rank IS NULL), rank, created_at",
+                (tid,),
+            )
+        )
+        child_refs = H.ticket_refs(c, [t["id"] for t in child_rows])
+        children = [
+            {
+                "id": t["id"],
+                "title": t["title"],
+                "status": t["status"],
+                "owner_id": t["owner_id"],
+                **child_refs[t["id"]],
+                **({"role": t["role"]} if t["role"] else {}),
+            }
+            for t in child_rows
+        ]
+        # The parent ticket, when there is one. Its title is given only when the reader may read it: auth.task
+        # refuses a task the reader cannot see, and then the parent is null.
+        parent = None
+        parent_id = TR.parent_of(c, tid)
+        if parent_id:
+            try:
+                parent_row = auth.task(c, who, parent_id)
+            except Problem:
+                parent_row = None
+            if parent_row:
+                parent = {"id": parent_id, "title": parent_row["title"], **H.ticket_refs(c, [parent_id])[parent_id]}
+        from .chat_goals import may_direct
+        from .task_reads import comment_rights
+        from .task_calls import can_work
+        from .views import task_wait
+
+        try:
+            comment_rights(c, auth, who, tid)
+            can_comment = True
+        except Problem:
+            can_comment = False
+        from . import task_reads
+
+        history = task_reads.readable_history(c, auth, who, H.task_history(c, tid, provenance=True), related_sql)
+        history = task_reads.move_facts(c, history)
+        lines = SRC.lookup(c, SRC.actors_of(history))
+        from . import assistant_oks
+
+        for event in history:
+            event["source"] = SRC.source_of(lines, event)  # reads `data`, which the answer leaves out
+            # An OK the person's Assistant gave on their word: their words, and the link to them for a reader of
+            # that chat (backend/assistant_oks.py `shown_delegation`).
+            if lent := assistant_oks.shown_delegation(c, auth, who, event):
+                event["delegation"] = lent
+            event.pop("data", None)
+        # An ask's words come from the pages it showed (body_sources): a reader who may not open one reads none.
+        from .files import readable_page_refs
+
+        history = readable_page_refs(c, auth, auth.run_viewer(c, who), history)
+        for event in history:
+            if isinstance(event, dict):
+                event.pop("body_sources", None)
+        cid = row["conversation_id"]
+        # Whether the task's chat is its own thread (a task filed in its owner's main chat is not): the page opens
+        # its timeline on this without reading the thread first.
+        own_thread = bool(cid) and ((H.conversation(c, cid) or {}).get("task_id") == tid)
+        slim = view == "detail"
+        return {
+            "task": {
+                **s.task_view(row, c, visible_sql=related_sql, who=who),
+                # Nobody follows a task (backend/task_followers.py): kept empty for older clients.
+                "followers": [],
+                # Its documents, newest change first, with approval marks from this snapshot.
+                "documents": task_documents.listing(c, request.app.state.files, who, tid),
+                # Its label, as hubdb.ticket_refs says it ("O561"), from the row already read.
+                "label": f"{row['prefix']}{row['number']}"
+                if row.get("prefix") and row.get("number") is not None
+                else None,
+            },
+            "events": history,
+            "can_comment": can_comment,
+            # Whether this reader may message an agent's session on it (`to` on POST .../comments; may_direct).
+            "can_direct": can_comment and (who.role == "bot" or may_direct(c, who, row)),
+            "children": children,
+            "parent": parent,
+            # The task page reads as its session's chat: each bot reply carries the run behind it (`run`,
+            # the steps one click away) and `execution` is the run it follows while it works: the owner's,
+            # or the one for a person's message, whichever bot that went to. `comment_to` is who the reader's
+            # next comment reaches, so the composer says before sending when no bot will hear it.
+            "comments": []
+            if slim
+            else s.visual_view(
+                c, who, turn_work.annotate(c, auth, who, H.task_comments(c, tid, actor=privacy.actor(who)))
+            ),
+            "execution": None if slim else task_execution(c, auth, settings, who, row),
+            # Each agent on the task with its own session view (one row per agent, `session=` on the timeline).
+            "sessions": task_sessions(c, auth, who, row),
+            "comment_to": comment_to(c, who, row) if can_comment and not slim else None,
+            "comment_delivery": delivery_choices(c, auth, who, row) if can_comment and not slim else None,
+            "own_thread": own_thread,
+            "mover": s.mover(c, request.state.identity),
+            # Whether this reader may close it now: the check a close itself makes (task_calls.can_work), so the
+            # approval card offers Close to whoever the server would let close it, a pipeline's manager included.
+            "can_close": row["status"] == "open" and can_work(c, who.actor, row, s.mover(c, who) or None),
+            "waiting_for": None if slim else task_wait(c, tid, settings),
+            "runs": [] if slim else task_runs(c, who, tid),
+            # The model a bot's check subtask runs on (backend/check_models.py), or null.
+            "check_model": H.check_model(c, tid),
+            # The task's own model (backend/task_run_models.py), or null when its runs use the bot's task model.
+            "run_model": task_run_models.of(c, tid),
+            # Whether this reader may set that model: the answer POST /v2/tasks/{id}/model gives, so the task
+            # page offers its form to whoever the server would accept. A person's task has no model to set.
+            "can_set_run_model": H.is_bot(row["owner_id"])
+            and task_run_models.may_set(c, auth, who, H.actor_id(row["owner_id"])),
+            # The agent Tico stopped that this task is the Needs-you item for, when the reader may release it
+            # (backend/bot_stops.py): the page puts its Release in place. Null on every other task.
+            "stopped_agent": bot_stops.stopped_on(c, auth, s.settings_admin, who, tid),
+            **(
+                {"messages": [], "has_more": False, "next_before": None}
+                if slim
+                else privacy.page(c, who, cid, task_id=tid, auth=auth)
+            ),
+        }
+
+
+@router.get("/api/v2/tasks/{tid}/execution")
+def task_execution_read(request: Request, tid: str, deps: Injected, agent: str | None = None):
+    """The run the task's page follows (`execution` of GET /api/v2/tasks/{tid}, the same value), alone: the page
+    reads it as the run's steps come in, without reading the whole task each time. `agent`: that agent's run on
+    the task instead, which its session view follows."""
+    auth = deps.auth
+    who = request.state.identity
+    with deps.store.read_transaction() as c:
+        row = auth.task(c, who, auth.resolve_task(c, who, tid))
+        if not agent:
+            return {"execution": task_execution(c, auth, deps.settings, who, row)}
+        bot = H.resolve_actor(c, agent)
+        if not H.is_bot(bot) or teammate_access.Known(c, who, auth).unseen_of([bot]):
+            return {"execution": None}
+        return {"execution": task_execution(c, auth, deps.settings, who, row, bot)}
+
+
+# One row per agent on a task: the holder when an agent, every agent with a stamped message on its thread, every
+# agent woken there by an @mention or a reply (its deliveries, on messages not deleted), every agent with a run on
+# the task or a job waiting on its thread. `last_seq` is the newest message its session view shows
+# (threads.session_sql: stamped for it, or an @mention of it), NULL when it shows none yet. Each part reads by index
+# (messages_session_agent covers the first; message_deliveries_thread, attempts_task, and jobs_queued first:
+# the waiting jobs are few, the thread's messages many, so CROSS JOIN keeps that order).
+SESSIONS_SQL = (
+    "SELECT agent, MAX(seq), MIN(n) FROM ("
+    "SELECT session_agent_id AS agent, MAX(seq) AS seq, 1 AS n FROM messages WHERE conversation_id=? "
+    "AND session_agent_id IS NOT NULL AND deleted_at IS NULL GROUP BY session_agent_id "
+    "UNION ALL SELECT d.recipient, MAX(CASE WHEN d.reason='mention' THEN m.seq END), 1 FROM message_deliveries d "
+    "JOIN messages m ON m.id=d.message_id WHERE d.thread_id=? AND d.recipient LIKE 'bot:%' "
+    "AND d.reason IN ('mention','reply') AND m.deleted_at IS NULL GROUP BY d.recipient "
+    "UNION ALL SELECT DISTINCT 'bot:'||bot_id, NULL, 1 FROM attempts WHERE task_id=? "
+    "UNION ALL SELECT DISTINCT 'bot:'||j.bot_id, NULL, 1 FROM jobs j CROSS JOIN messages m ON m.id=j.message_id "
+    "WHERE j.state='queued' AND m.conversation_id=? "
+    "UNION ALL SELECT ?, NULL, 0 WHERE ? LIKE 'bot:%'"
+    ") GROUP BY agent ORDER BY MIN(n), MAX(seq) DESC, agent"
+)
+
+
+def task_sessions(c, auth, who, row):
+    """[{agent, last_seq}] the agents on the task with a session view (`SESSIONS_SQL`), the holder first, only those
+    the reader may be told of (teammate_access). Empty for a task with no thread of its own."""
+    cid = task_followers.thread_id(c, row)
+    if not cid:
+        return []
+    owner = row["owner_id"] or ""
+    found = [(r[0], r[1]) for r in c.execute(SESSIONS_SQL, (cid, cid, row["id"], cid, owner, owner))]
+    unseen = teammate_access.Known(c, who, auth).unseen_of([a for a, _ in found])
+    return [{"agent": a, "last_seq": seq} for a, seq in found if a not in unseen]
+
+
+def task_execution(c, auth, settings, who, row, agent=None):
+    """The run the task's page follows in its own room, as a conversation snapshot shows it, or None: the owning
+    bot's newest run, or a newer one for a message a person sent there, whichever bot it was routed to (the bot
+    that asked a person's task, say). Another bot's run for a bot's comment is not it. A task still in a chat
+    room (filed into a chat before task rooms) shows none: that room's runs are the chat's, and reading the task
+    does not let one read the chat."""
+    cid, owner = row["conversation_id"], str(row["owner_id"] or "")
+    room = H.conversation(c, cid) if cid else None
+    if not room or room.get("task_id") != row["id"]:
+        return None
+    from .views import conversation_execution
+
+    bot = agent or (owner if H.is_bot(owner) else None)
+    # One agent's session follows that agent's runs only; the task's own view also follows a person's message.
+    return conversation_execution(
+        c, cid, who, settings, bot=bot.removeprefix("bot:") if bot else None, auth=auth, people=not agent
+    )
+
+
+def comment_bot(c, row):
+    """The bot holding the task, which a goal (`delivery="goal"`) is set for and whose harness the composer's
+    choices describe. A plain comment wakes nobody (threads.plan), so this is never who a comment reaches. None
+    when a person or nobody holds it, or its bot may not read it."""
+    owner = row["owner_id"]
+    return owner if H.is_bot(owner) and H.task_private_readable(c, owner, row) else None
+
+
+def comment_way_for(c, who, row):
+    """The way a reader's comment with none named goes: Steer (D13) for whoever may direct the task's bots
+    (chat_goals.may_direct), else Defer never, so a reader never spends a bot's turns on a task that isn't
+    theirs."""
+    from .chat_goals import may_direct
+
+    return ("steer", None) if who.role == "bot" or may_direct(c, who, row) else ("defer", delivery.NEVER)
+
+
+def comment_to(c, who, row):
+    """Who a plain comment from this reader wakes: nobody, as a task's comments are a log (threads.plan); an
+    @mention or a Reply reaches whom it names. Kept in its old shape for older clients. None for a bot reader."""
+    if who.role == "bot":
+        return None
+    return {"bot": None, "wakes": False, "mention": []}
+
+
+def delivery_choices(c, auth, who, row):
+    """How this reader's comment can reach the task's bots (docs/tasks.md, backend/delivery.py): `default`, the way
+    a comment with none named goes (steer or defer; null when no bot follows the task) and `default_for`, a default
+    defer's deadline (never); `steer` and `queue`, whether the reader may wake them (chat_goals.may_direct;
+    anyone may defer); `steers`, whether the first bot's harness writes a steer into its running turn; `goal`,
+    whether the reader may set the task session's goal (chat_goals.own_room and chat_goals.may_set). None for a
+    bot reader."""
+    if who.role == "bot":
+        return None
+    bot = comment_bot(c, row)
+    if not bot:
+        return {
+            "default": None,
+            "default_for": None,
+            "steer": False,
+            "queue": False,
+            "steers": False,
+            "goal": False,
+        }
+    way, defer_for = comment_way_for(c, who, row)
+    config = read_cache.one(c, BS.ONE_SQL, (H.actor_id(bot),))
+    config = json.loads(config[0] or "{}") if config else {}
+    from .harnesses import steers
+    from .chat_goals import may_direct, may_set, own_room
+
+    directs = may_direct(c, who, row)
+    return {
+        "default": way,
+        "default_for": defer_for if way == "defer" else None,
+        "steer": directs,
+        "queue": directs,
+        "steers": steers(config, config.get("runtime")),
+        "goal": own_room(c, row) and may_set(c, auth, who, row["conversation_id"]),
+    }
+
+
+def task_runs(c, who, tid, limit=200):
+    """The runs that worked this task, each with the model that actually ran it (`ran_on`). A review that
+    weighs who built what reads this, never the bot's configured model: a fallback turn ran elsewhere."""
+    from .usage_records import ran_on
+
+    actor = privacy.actor(who)
+    rows = H._rows(
+        c.execute(
+            "SELECT id,bot_id AS bot,created_at AS started_at,settled_at AS finished_at,exit "
+            "FROM attempts WHERE task_id=? AND (job_id IS NULL OR trigger IS NOT NULL) "
+            "ORDER BY created_at DESC LIMIT ?",
+            (tid, limit),
+        )
+    )
+    privacy.prime_attempts(c, [r["id"] for r in rows])
+    rows = [r for r in rows if privacy.attempt_readable(c, actor, r["id"])]
+    made = ran_on(c, [r["id"] for r in rows])
+    return [
+        {
+            "run": r["id"],
+            "bot": r["bot"],
+            "started_at": r["started_at"],
+            "finished_at": r["finished_at"],
+            "outcome": r["exit"],
+            "ran_on": made[r["id"]],
+        }
+        for r in rows
+    ]
+
+
+@router.post(
+    "/api/v2/tasks", **api_v2("Tasks", "createTask", "Create a task", TaskResult, responses={"422": ASK_REFUSED})
+)
+def create_task(request: Request, body: M.TaskFile):
+    deps = deps_of(request)  # also called as itself, create_task(request, body), by the routes that file a task
+    s = services(request)
+    store = deps.store
+    who = request.state.identity
+    if who.via == "botops" and who.role == "bot" and H.is_bot(who.task_actor) and who.task_actor != who.actor:
+        # Agent Ops filing for a bot that asked it: a bot's request lends nothing, so Agent Ops files the task as itself,
+        # with its own rights, and is its requester (who filed it).
+        who = Identity(who.task_actor, "bot", runner_id=who.runner_id, attempt_id=who.attempt_id, agent=who.agent)
+        request.state.identity = who
+    # A create carrying a person's request reads the item as that person, at the write: its cap is checked as ever.
+    # A routed create's person is picked first (a saved retry's answer comes back without one), so the cap, reach
+    # and the org rule check below are for them.
+    saved = s.saved_retry(request, who)
+
+    def check_for(person):
+        owner = person or body.owner
+        s.cap_before_preflight(request, who, owner, body.parent, body.primary_link, body.request_id)
+        if saved and body.route:
+            return None
+        result = s.rule_check(
+            who,
+            "task_create",
+            s.rule_create_text(body),
+            lambda c: [
+                s.rule_target(c, who, owner),
+                *(org_rule_check.company(c) if s.rule_public(body) else []),
+            ],
+        )
+        if body.route and org_rule_check.holds(result):
+            raise Problem("route", ROUTED_HELD, 422)
+        return result
+
+    routed_to = None if saved else s.routed_preview(who, body)
+    rc = None if body.route else check_for(None)
+
+    def lookup_close():
+        nonlocal routed_to
+        # A routed preview also checks whether the task can be routed at all, including its privacy.
+        read = s.prefetch_close(body) if not body.route or routed_to else None
+        if body.route and read and read.fields:
+            person = s.routed_preview(who, body, read)
+            if person and person != routed_to:
+                routed_to = person
+        return read
+
+    # A write the rule check holds, a saved retry, or a create whose item a task already holds (nothing is filed)
+    # skips ask ingest's call.
+    with store.read() as c:
+        held = bool(body.primary_link) and s.held_item(c, who, body.primary_link) is not None
+    close_read = None if saved or held or org_rule_check.holds(rc) else lookup_close()
+    if body.route:
+        rc = check_for(routed_to)
+    ingest = (
+        None
+        if org_rule_check.holds(rc) or s.saved_retry(request, who) or held
+        else ask_ingest.preflight(
+            store, request.app.state.judge, request.state.identity, body.owner, body.title, body.body
+        )
+    )
+    # The hash leaves both out when absent (M.TaskFile.model_dump), as before they existed; a create saved while
+    # only `primary_link` existed hashed it as null.
+    plain = body.primary_link is None and body.primary_status is None
+    legacy = {**body.model_dump(), "primary_link": None} if plain else None
+
+    def attempt(ingest, judged):
+        return ask_ingest.judged(
+            store,
+            ingest,
+            lambda: deps.mutate(
+                request,
+                body,
+                lambda c: s.task_create(
+                    c,
+                    request.state.identity,
+                    body,
+                    ingest=ingest,
+                    rule=rc,
+                    judged=judged,
+                    routed_to=routed_to,
+                    close_read=close_read,
+                ),
+                receipt=handoff_receipt(request.state.identity),
+                retry_body=lambda _c, _result: legacy,
+            ),
+        )
+
+    try:
+        return attempt(ingest, not held or org_rule_check.holds(rc))  # a held create is never judged
+    except ClaimGone:  # the task holding the item went before the write: judge the filing, then file it
+        if body.route:
+            routed_to = s.routed_preview(who, body)
+        close_read = lookup_close()
+        if body.route:
+            rc = check_for(routed_to)
+        judged = ask_ingest.preflight(
+            store, request.app.state.judge, request.state.identity, body.owner, body.title, body.body
+        )
+        return attempt(judged, True)
+
+
+def handoff_receipt(who):
+    """Who reads back a task the person's own Assistant turn filed (privacy.as_the_person): the person, when it is
+    private, first time and on a retry; the turn's own identity is still the one validated under the write lock."""
+    person = privacy.as_the_person(who)
+    return (lambda made: person if (made.get("task") or {}).get("private") else None) if person else None
+
+
+@router.post("/api/v2/tasks/dry-run", **api_v2("Tasks", "checkTask", "The checks a create would fail; writes nothing"))
+def task_dry_run(request: Request, body: M.TaskFile, deps: Injected):
+    """The checks a create would fail, nothing written and no refusal counted."""
+    from .mcp import task_dry_run as check
+
+    who = request.state.identity
+    deps.auth.domain(who)
+    with deps.store.read() as c:
+        return check(c, deps.auth, who, body)
+
+
+@router.post(
+    "/api/v2/tasks/{tid}",
+    **api_v2(
+        "Tasks",
+        "updateTask",
+        "Edit a task's fields (title, due, labels, privacy, goal, note); a task has no description. A bot sends the version it was shown (409 task_changed otherwise); a person may leave it out. Where it is and who has it change by done, move and owner",
+        TaskResult,
+        responses={"422": ASK_REFUSED},
+    ),
+)
+def update_task(request: Request, tid: str, body: M.TaskUpdate, deps: Injected):
+    s = services(request)
+    caller = request.state.identity
+    rc = s.rule_update_check(caller, tid, body)
+    return deps.mutate(request, body, lambda c: s.task_update_one(c, caller, tid, body, rule=rc))
+
+
+# POST /api/v2/tasks/{tid}/delete, the last route `core` adds.
+delete_router = api_routing.router()
+
+
+@delete_router.post(
+    "/api/v2/tasks/{tid}/delete",
+    **api_v2(
+        "Tasks",
+        "deleteTask",
+        "Delete a task made by mistake, with its conversation, to the trash: its human requester or a mover, signed in as themselves, whatever bots did on it: that work stays in place, hidden until a restore",
+        TaskDeleted,
+    ),
+)
+def task_delete(request: Request, tid: str, body: M.Empty, deps: Injected):
+    """A person deletes a task: its human requester, or anyone who may move any task. Bots and
+    delegated sessions close instead. Closing reads as finished work, so a person can always delete,
+    whatever bots did on the task: that work stays in place, unreadable while the task is gone
+    (task_delete.delete_tasks keep_work). The task goes to the trash, from which it can be restored."""
+    who = request.state.identity
+    s = services(request)
+    s.person_only(who, "deletes a task; close it instead")
+
+    def work(c):
+        from .task_delete import delete_tasks
+
+        task_id = deps.auth.resolve_task(c, who, tid)
+        row = deps.auth.task(c, who, task_id)
+        if row["requester_id"] != who.actor and not s.mover(c, who):
+            raise Problem("forbidden", "Only the task's requester, or someone who may move any task, deletes it", 403)
+        report = delete_tasks(c, [task_id], apply=True, actor=who.actor, keep_work=True)
+        if not report["applied"]:
+            reasons = ", ".join(sorted(report["refused"])) or "unknown task"
+            raise Problem("has_work", "This task carries work (" + reasons + "); close it instead", 409)
+        return {"deleted": task_id}
+
+    return deps.mutate(request, body, work)

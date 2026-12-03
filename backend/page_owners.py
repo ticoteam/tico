@@ -43,7 +43,7 @@ KEY = "page_owners"
 # to an IT Support Specialist a company hired when it has no Tools Owner, and only then to the General Manager.
 # Rules and Risk are the Legal Owner's (Rules merged into Legal, Nov 21); the built-in Rules Owner still reads the
 # documents added to Rules (backend/counsel.py), but it owns no page.
-# A personal page (Calendar, Mail, Needs you, Learned, Account, Flow) has no key: its chat is Tico itself. Neither does a
+# A personal page (Calendar, Mail, Needs you, Learned, Flow) has no key: its chat is Tico itself. Neither does a
 # page whose chat IS the page (a teammate's page, a thread, a task, a call) or the style guide.
 PAGES: dict[str, dict[str, str]] = {
     "tasks": {"name": "Tasks", "default": "general-manager"},  # a pipeline's own manager answers while one is shown
@@ -70,9 +70,7 @@ PAGES: dict[str, dict[str, str]] = {
     },  # with its keys and inboxes: who sets up tools, keys and levels
     "messaging": {"name": "Messaging", "default": "general-manager"},
     "tags": {"name": "Tags", "default": "general-manager"},
-    "settings": {"name": "Settings", "default": "botops"},
-    "computers": {"name": "Computers", "default": "botops"},  # Settings > Computers, a computer's screen
-    "changelog": {"name": "Changelog", "default": "updates-owner"},  # Settings > Changelog
+    "settings": {"name": "Settings", "default": "botops"},  # every Settings section (General through Changelog)
 }
 # Every company has the General Manager (onboarding.complete_company): the owner of last resort, to chat with only.
 FALLBACK = "general-manager"

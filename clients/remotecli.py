@@ -404,6 +404,7 @@ def run(args, who=None):
                 "fyi": args.fyi,
                 "conversation_id": args.conversation,
                 "refs": args.ref or [],
+                **({"shows": args.show} if getattr(args, "show", None) else {}),
                 "command": getattr(args, "command", False),
                 "steer": getattr(args, "steer", False),
                 "needs_action": getattr(args, "needs_action", False),

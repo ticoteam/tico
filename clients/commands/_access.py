@@ -71,6 +71,7 @@ for _spec in hubtools_org.TOOLS:
 # A write the Assistant may make on its own (backend/assistant.py write_allowed): anything else it proposes.
 ASSISTANT_WRITES = {
     "tico_email_cancel",
+    "tico_email_draft",  # creating a draft delivers nothing (backend/assistant.py)
     "tico_email_draft_update",  # changing a draft delivers nothing (backend/assistant.py)
     "tico_goal_read_back",
     "tico_goal_save",
@@ -117,7 +118,7 @@ ASSISTANT_WRITES.update('tico_email_' + action for action in EMAIL_ORGANIZE)
 
 
 # The email reads are everyone's: a person, the Assistant and a bot, at the mailbox level the server checks
-# (backend/mail.py), so they take the default audience.
+# (backend/modules/channels/mail/mail.py), so they take the default audience.
 AUDIENCE = {
     "tico_settings_plan_exit_routing": ("owner", "admin"),
     "tico_settings_burst_rehome": ("owner", "admin"),
@@ -283,7 +284,7 @@ AUDIENCE = {
     "tico_changelog_list": HUMANS_AND_ASSISTANT,
     "tico_changelog_mark_read": HUMANS_AND_ASSISTANT,
     "tico_proposal_decide": HUMANS_AND_ASSISTANT,
-    "tico_bot_mail": PEOPLE,  # backend/mail_settings.py: a person only
+    "tico_bot_mail": PEOPLE,  # backend/modules/channels/mail/mail_settings.py: a person only
     # Feedback is a person's own (backend/modules/feedback/feedback.py refuses a bot); a rule draft spends on a model, so no bot asks.
     **{
         name: PEOPLE
@@ -350,9 +351,9 @@ COUNSEL_TOOLS = frozenset(
 )
 
 
-# The tools whose route the Assistant's own turn may never make (backend/assistant.py `NEVER`): a credential, a key, a
-# sign-in, a support report, SQL, a message's redaction. The server refuses them on a turn whatever is offered; they are
-# not offered to the Assistant either, so the live Assistant is shown what its gate admits and nothing else.
+# The tools the Assistant's turn is not offered: what only the person does signed in (backend/assistant.py `PERSON`),
+# and reads or rarer writes kept off its listing for its size. The server's gate decides what a turn may make whatever
+# is offered.
 # A tool added here is one the Assistant may not run; what it is listed is ASSISTANT_TOOLS.
 ASSISTANT_HIDDEN = frozenset(
     {
@@ -368,11 +369,10 @@ ASSISTANT_HIDDEN = frozenset(
         "tico_growth_segment_set",  # the Growth Manager's and an admin's setup, not a person's Assistant; same cap
         "tico_growth_rows_push",  # the Growth Manager's pushes, not a person's Assistant; same cap
         "tico_growth_costs_push",  # the same
-        "tico_credential_grant",
+        "tico_credential_grant",  # credential set grants the bot it names; another bot is the Tools Owner's (job 45)
         "tico_tools_propose_grant",  # the Tools owner proposes key grants in its own chat; never the Assistant
         "tico_credential_revoke",
         "tico_credential_delete",
-        "tico_credential_set",
         "tico_credential_import",
         "tico_agent_pair_approve",
         "tico_agent_pair_decline",
@@ -413,6 +413,8 @@ ASSISTANT_HIDDEN = frozenset(
 # backend/tests/test_assistant_acts_as_you.py checks that every tool the template runs is here.
 ASSISTANT_TOOLS = frozenset(
     {
+        # A key the person gives in chat: stored for a bot and granted, never read back (backend/assistant.py `allowed`).
+        "tico_credential_set",
         # Tasks, the person's Needs you and undo (always listed).
         "tico_task_create",
         "tico_task_list",
@@ -433,6 +435,7 @@ ASSISTANT_TOOLS = frozenset(
         # Its own proposals, what it learned, and the morning message.
         "tico_assistant_propose",
         "tico_assistant_learn",
+        "tico_assistant_learned",
         "tico_assistant_morning",
         # Looking things up.
         "tico_whoami",
@@ -457,6 +460,8 @@ ASSISTANT_TOOLS = frozenset(
         "tico_meeting_pending",
         "tico_meeting_approve",
         "tico_tool_list",
+        "tico_tool_index",
+        "tico_tool_google",
         # Goals and strategy (the owner's read-back).
         "tico_goal_list",
         "tico_goal_show",
@@ -473,6 +478,7 @@ ASSISTANT_TOOLS = frozenset(
         "tico_bot_owners",
         "tico_automation_list",
         "tico_automation_get",
+        "tico_automation_recent_runs",
         "tico_automation_create",
         "tico_automation_update",
         "tico_automation_versions",
@@ -503,6 +509,7 @@ ASSISTANT_TOOLS = frozenset(
         "tico_email_search",
         "tico_email_thread",
         "tico_email_message",
+        "tico_email_draft",
         "tico_email_archive",
         "tico_email_unarchive",
         "tico_email_label",
@@ -644,10 +651,21 @@ def offered_to(tool_):
 UNLISTED = frozenset({"tico_finance_card_fill"})
 
 
-def listing(local=False, kind=None, profile=None):
+# The tools of an optional module a company can turn off (backend/module_state.py), by the module that defines them:
+# where the company runs the module off, no list shows them and a call by name is refused.
+MODULE_TOOLS = {"finance": "clients.commands.finance"}
+
+
+def module_of(tool):
+    """The optional module (MODULE_TOOLS) a tool belongs to, or None for a tool every company has."""
+    defined_in = getattr(tool.get("fn"), "__module__", "")
+    return next((module for module, source in MODULE_TOOLS.items() if defined_in == source), None)
+
+
+def listing(local=False, kind=None, profile=None, off=frozenset()):
     """`tools/list` payload: the public fields of every tool this server may offer this kind of caller (all of them
-    when the kind is not known), never an UNLISTED one, the Assistant only ASSISTANT_TOOLS, and with a profile only its
-    list (PROFILES). Sorted by name, so the order never depends on where a tool is defined (and `tico_<noun>_<verb>`
+    when the kind is not known), never an UNLISTED one nor one of a module the company runs `off`, the Assistant only
+    ASSISTANT_TOOLS, and with a profile only its list (PROFILES). Sorted by name, so the order never depends on where a tool is defined (and `tico_<noun>_<verb>`
     names keep a noun's tools together). Only the Assistant's listing is compacted (_advertised): every other caller gets the full schema, which
     a caller checks (backend/tests/test_mcp.py)."""
     compact = kind == "assistant"
@@ -659,6 +677,7 @@ def listing(local=False, kind=None, profile=None):
         }
         for t in sorted(TOOLS, key=lambda t: t["name"])
         if t["name"] not in UNLISTED
+        and module_of(t) not in off
         and (local or not t.get("local"))
         and (kind is None or kind in offered_to(t))
         and (kind != "assistant" or t["name"] in ASSISTANT_TOOLS)

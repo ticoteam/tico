@@ -11,14 +11,25 @@ and add a learning; only the owner deletes one. Nothing secret is in these files
 
 import logging
 import re
+import sqlite3
+from contextlib import AbstractContextManager
 from pathlib import Path
 
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, cast
+
 import yaml
-from fastapi import Request
+from fastapi import FastAPI, Request
 from pydantic import Field
 
+from . import api_routing
+from .deps import Injected, of
 from .models import Contract
 from .store import H, Problem
+
+if TYPE_CHECKING:
+    from .credentials import Vault
+    from .store import Store
 
 KINDS = ("api", "sql", "browser", "mail", "cli")
 WRITES = ("never", "approval", "allowed")
@@ -294,6 +305,7 @@ def custom_page(item):
         "writes": "allowed"
         if any(verb not in READ_VERBS for connection in item["connections"] for verb in connection["can"])
         else "never",
+        "owner": "owner",
         "owner_id": "owner",
         "aliases": [],
         "queries": [],
@@ -360,159 +372,193 @@ class DatabaseQuery(Contract):
     collection: str | None = Field(default=None, max_length=120)
 
 
-def install_integrations(app, store, auth, mutate):
+@dataclass(frozen=True)
+class Services:
+    """The app's Catalog, read where the old install stood (also app.state.integrations)."""
+
+    catalog: Catalog
+
+
+def wire(app: FastAPI, store: Store) -> None:
     company = store.settings.company_integrations_dir or store.settings.registry_dir / "integrations"
     catalog = app.state.integrations = Catalog(store.settings.integrations_dir, company)
+    app.state.integrations_services = Services(catalog=catalog)
 
-    def named(c, page):
-        """`owner: owner` is a role, so a shipped page never names anyone; serve the company owner's name."""
-        if str(page.get("owner", "")).strip().lower() != "owner":
-            return page
-        row = (
-            c.execute("SELECT name FROM humans WHERE id=?", (auth.owner_id(c),)).fetchone()
-            if auth.owner_id(c)
-            else None
-        )
-        return page | {"owner_id": (row and row["name"]) or store.settings.owner_email or "owner"}
 
-    def retained(service):
-        return {
-            **custom_page({"service": service, "title": service, "connections": [], "bots": []}),
-            "summary": "Tool removed",
-            "status": "removed",
-            "read_only": True,
-            "body": "This tool is no longer declared. Its learnings are kept here.",
-        }
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.integrations_services
+    return services
 
-    def resolve(service, who):
-        try:
-            return catalog.resolve(service)
-        except Problem as exc:
-            if exc.code != "not_found":
-                raise
-            with store.read() as c:
-                item = inventory(c, store.settings, auth, who, catalog.loaded[1]).get(service)
-                if (
-                    not item
-                    and c.execute(
-                        "SELECT 1 FROM learnings WHERE integration=? AND deleted_at IS NULL LIMIT 1", (service,)
-                    ).fetchone()
-                ):
-                    return retained(service)
-            if item:
-                return custom_page(item)
+
+router = api_routing.router()
+
+
+def _named(request: Request, c, page):
+    """`owner: owner` is a role, so a shipped page never names anyone; serve the company owner's name."""
+    store, auth = of(request).store, of(request).auth
+    if str(page.get("owner", "")).strip().lower() != "owner":
+        return page
+    row = c.execute("SELECT name FROM humans WHERE id=?", (auth.owner_id(c),)).fetchone() if auth.owner_id(c) else None
+    return page | {"owner_id": (row and row["name"]) or store.settings.owner_email or "owner"}
+
+
+def _retained(service):
+    return {
+        **custom_page({"service": service, "title": service, "connections": [], "bots": []}),
+        "summary": "Tool removed",
+        "status": "removed",
+        "read_only": True,
+        "body": "This tool is no longer declared. Its learnings are kept here.",
+    }
+
+
+def _resolve(request: Request, service, who):
+    store, auth, catalog = of(request).store, of(request).auth, _services(request).catalog
+    try:
+        return catalog.resolve(service)
+    except Problem as exc:
+        if exc.code != "not_found":
             raise
+        with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+            item = inventory(c, store.settings, auth, who, catalog.loaded[1]).get(service)
+            if (
+                not item
+                and c.execute(
+                    "SELECT 1 FROM learnings WHERE integration=? AND deleted_at IS NULL LIMIT 1", (service,)
+                ).fetchone()
+            ):
+                return _retained(service)
+        if item:
+            return custom_page(item)
+        raise
 
-    @app.post("/api/v2/databases/audit")
-    def database_audit(request: Request, body: DatabaseQuery):
-        """The runner records each company-database query here before it shows the rows."""
-        who = request.state.identity
-        auth.domain(who)
 
-        def work(c):
-            # Param names, not values: a value may be the very thing the query looks up.
-            H.event(c, who.actor, "db.query", body.database, body.model_dump(exclude={"database"}))
-            return {"ok": True}
+@router.post("/api/v2/databases/audit")
+def database_audit(request: Request, body: DatabaseQuery, deps: Injected):
+    """The runner records each company-database query here before it shows the rows."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
 
-        return mutate(request, body, work)
-
-    @app.get("/api/v2/tools")
-    def integrations(request: Request):
-        with store.read() as c:
-            counts = learning_counts(c)
-            connected = inventory(c, store.settings, auth, request.state.identity, catalog.loaded[1])
-            # A page keeps its own title; the bots' entries add who uses it and how that is going.
-            items = [
-                named(c, item)
-                | {
-                    key: value
-                    for key, value in connected.get(
-                        item["service"], {"status": "not_configured", "bots": [], "connections": []}
-                    ).items()
-                    if key != "title"
-                }
-                for item in catalog.listing()
-            ]
-            known = {item["service"] for item in items}
-            items += [named(c, custom_page(item)) for service, item in connected.items() if service not in known]
-            present = {item["service"] for item in items}
-            items += [named(c, retained(service)) for service in counts if service not in present]
-        for item in items:
-            for connection in item["connections"]:
-                connection["write"] = write_level(connection["can"], item["writes"])
-        return {
-            "label": "Available tools",
-            "integrations": [item | {"learning_count": counts.get(item["service"], 0)} for item in items],
-        }
-
-    @app.get("/api/v2/tools/{service}")
-    def integration(request: Request, service: str):
-        from . import api_tools
-
-        who = request.state.identity
-        vault = getattr(app.state, "vault", None)
-        admins = vault.admins if vault is not None else store.settings.credential_admins
-        try:
-            page = resolve(service, who)
-        except Problem as exc:
-            # An MCP server kept in Tools (no catalog page, no bot.yaml entry) still shows its Only reads marks.
-            with store.read() as c:
-                marks = api_tools.only_reads_named(c, who, service, admins, auth)
-            if exc.code != "not_found" or not marks:
-                raise
-            item = {"service": marks[0]["tool_id"], "title": marks[0]["tool"], "connections": [], "bots": []}
-            page = custom_page(item) | {"kind": "mcp", "summary": "An MCP server kept in Tools"}
-        with store.read() as c:
-            notes = learnings(c, page["service"])
-            page = named(c, page)
-            marks = api_tools.only_reads_named(c, who, service, admins, auth)
-            if not marks and page["service"] != service:
-                marks = api_tools.only_reads_named(c, who, page["service"], admins, auth)
-        return {**page, "learnings": notes, "only_reads": marks}
-
-    @app.get("/api/v2/tools/{service}/queries")
-    @app.get("/api/v2/integrations/{service}/queries", deprecated=True)  # rc.1 CLI (dbquery)
-    def queries(request: Request, service: str, term: str = "", id: str | None = None):
-        """The catalog search `tico tool query-search` does, served so every client reads alike."""
-        from clients.hubtools import query_search
-
-        page = resolve(service, request.state.identity)
-        if id:
-            for query in page["queries"]:
-                if query["id"] == id:
-                    return query
-            raise Problem("not_found", f"No query {id} under {page['service']}", 404)
-        return {"service": page["service"], "queries": query_search(page["queries"], term)}
-
-    @app.post("/api/v2/tools/{service}/learnings")
-    def learn(request: Request, service: str, body: Learning):
-        who = request.state.identity
-        auth.domain(who)
-        page = resolve(service, request.state.identity)
-
-        def work(c):
-            if page.get("read_only"):
-                raise Problem("removed", "This tool was removed; its existing learnings are still available", 409)
-            return add_learning(c, who, page["service"], body.text)
-
-        return mutate(request, body, work)
-
-    @app.post("/api/v2/tools/{service}/learnings/{lid}/delete")
-    def forget(request: Request, service: str, lid: str):
-        who = request.state.identity
-        if who.role != "owner":
-            raise Problem("forbidden", "Only the owner deletes a learning", 403)
-        try:
-            service = catalog.resolve(service)["service"]
-        except Problem as exc:
-            if exc.code != "not_found":
-                raise
-        with store.transaction() as c:
-            row = c.execute(
-                "SELECT id FROM learnings WHERE id=? AND integration=? AND deleted_at IS NULL", (lid, service)
-            ).fetchone()
-            if not row:
-                raise Problem("not_found", "Learning not found", 404)
-            c.execute("UPDATE learnings SET deleted_at=? WHERE id=?", (H.now(), lid))
-            H.event(c, who.actor, "learning.delete", service, {"id": lid})
+    def work(c):
+        # Param names, not values: a value may be the very thing the query looks up.
+        H.event(c, who.actor, "db.query", body.database, body.model_dump(exclude={"database"}))
         return {"ok": True}
+
+    return mutate(request, body, work)
+
+
+@router.get("/api/v2/tools")
+def integrations(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    catalog = _services(request).catalog
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        counts = learning_counts(c)
+        connected = inventory(c, store.settings, auth, request.state.identity, catalog.loaded[1])
+        # A page keeps its own title; the bots' entries add who uses it and how that is going.
+        items = [
+            _named(request, c, item)
+            | {
+                key: value
+                for key, value in connected.get(
+                    item["service"], {"status": "not_configured", "bots": [], "connections": []}
+                ).items()
+                if key != "title"
+            }
+            for item in catalog.listing()
+        ]
+        known = {item["service"] for item in items}
+        items += [_named(request, c, custom_page(item)) for service, item in connected.items() if service not in known]
+        present = {item["service"] for item in items}
+        items += [_named(request, c, _retained(service)) for service in counts if service not in present]
+    for item in items:
+        for connection in item["connections"]:
+            connection["write"] = write_level(connection["can"], item["writes"])
+    return {
+        "label": "Available tools",
+        "integrations": [item | {"learning_count": counts.get(item["service"], 0)} for item in items],
+    }
+
+
+@router.get("/api/v2/tools/{service}")
+def integration(request: Request, service: str, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    from . import api_tools
+
+    who = request.state.identity
+    vault: Vault | None = getattr(request.app.state, "vault", None)
+    admins = vault.admins if vault is not None else store.settings.credential_admins
+    try:
+        page = _resolve(request, service, who)
+    except Problem as exc:
+        # An MCP server kept in Tools (no catalog page, no bot.yaml entry) still shows its Only reads marks.
+        with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+            marks = api_tools.only_reads_named(c, who, service, admins, auth)
+        if exc.code != "not_found" or not marks:
+            raise
+        item = {"service": marks[0]["tool_id"], "title": marks[0]["tool"], "connections": [], "bots": []}
+        page = custom_page(item) | {"kind": "mcp", "summary": "An MCP server kept in Tools"}
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        notes = learnings(c, page["service"])
+        page = _named(request, c, page)
+        marks = api_tools.only_reads_named(c, who, service, admins, auth)
+        if not marks and page["service"] != service:
+            marks = api_tools.only_reads_named(c, who, page["service"], admins, auth)
+    return {**page, "learnings": notes, "only_reads": marks}
+
+
+@router.get("/api/v2/tools/{service}/queries")
+@router.get("/api/v2/integrations/{service}/queries", deprecated=True)  # rc.1 CLI (dbquery)
+def queries(request: Request, service: str, term: str = "", id: str | None = None):
+    """The catalog search `tico tool query-search` does, served so every client reads alike."""
+    from clients.hubtools import query_search
+
+    page = _resolve(request, service, request.state.identity)
+    if id:
+        for query in page["queries"]:
+            if query["id"] == id:
+                return query
+        raise Problem("not_found", f"No query {id} under {page['service']}", 404)
+    return {"service": page["service"], "queries": query_search(page["queries"], term)}
+
+
+@router.post("/api/v2/tools/{service}/learnings")
+def learn(request: Request, service: str, body: Learning, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+    auth.domain(who)
+    page = _resolve(request, service, request.state.identity)
+
+    def work(c):
+        if page.get("read_only"):
+            raise Problem("removed", "This tool was removed; its existing learnings are still available", 409)
+        return add_learning(c, who, page["service"], body.text)
+
+    return mutate(request, body, work)
+
+
+@router.post("/api/v2/tools/{service}/learnings/{lid}/delete")
+def forget(request: Request, service: str, lid: str, deps: Injected):
+    store = deps.store
+    catalog = _services(request).catalog
+    who = request.state.identity
+    if who.role != "owner":
+        raise Problem("forbidden", "Only the owner deletes a learning", 403)
+    try:
+        service = catalog.resolve(service)["service"]
+    except Problem as exc:
+        if exc.code != "not_found":
+            raise
+    with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        row = c.execute(
+            "SELECT id FROM learnings WHERE id=? AND integration=? AND deleted_at IS NULL", (lid, service)
+        ).fetchone()
+        if not row:
+            raise Problem("not_found", "Learning not found", 404)
+        c.execute("UPDATE learnings SET deleted_at=? WHERE id=?", (H.now(), lid))
+        H.event(c, who.actor, "learning.delete", service, {"id": lid})
+    return {"ok": True}

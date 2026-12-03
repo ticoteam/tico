@@ -63,6 +63,8 @@ STEP_LIMIT = REPEATS * RUN_LIMIT + 10  # seconds one probe may take, its checkou
 BISECT_LIMIT = 15 * 60  # seconds a whole bisect may take
 PYTEST_FAILED = re.compile(r"\bFAILED (\S+::\S+)")
 PYTEST_NODE = re.compile(r"\S+\.py::\S+$")
+# Playwright list/summary failure lines (without assuming a named project prefix like [chromium]).
+PLAYWRIGHT_FAILED = re.compile(r"(?:^\s*\d+\)\s+(?:\[[^\]]+\]\s+›\s+)?|✘\s+\d+\s+)(\S+\.ts:\d+:\d+\s+›\s+.+)$")
 MESSAGE_PR = re.compile(r"Merge pull request #(\d+)\b|\(#(\d+)\)\s*$")
 STATE = re.compile(r"<!-- main-red-state (\{[^\n]*\}) -->")
 
@@ -191,6 +193,16 @@ def defined_at(git, sha, test):
 def failing_tests(log):
     """The failing tests a job's log names, in order: its pytest FAILED lines."""
     return list(dict.fromkeys(match.group(1) for line in log.splitlines() if (match := PYTEST_FAILED.search(line))))
+
+
+def playwright_failures(log):
+    """Failing Playwright test titles in order from a web-journeys log (kept out of pytest bisect)."""
+    found = []
+    for line in log.splitlines():
+        clean_line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        if match := PLAYWRIGHT_FAILED.search(clean_line):
+            found.append(match.group(1).strip())
+    return list(dict.fromkeys(found))
 
 
 def message_numbers(subject):
@@ -520,7 +532,8 @@ def render(report):
         lines += ["", "### Likely flaky"] + ["- `%s`: %s" % item for item in flaky]
     if report["unattributed"]:
         lines += ["", "### Not attributed"] + [
-            "- %s: no test named in the log" % name for name in report["unattributed"]
+            "- %s" % name if ": " in name else "- %s: no test named in the log" % name
+            for name in report["unattributed"]
         ]
     state = {
         "baseline": report["baseline"],
@@ -543,12 +556,17 @@ def red(api, run, runs, git, root, dry_run, bisecting=False):
     tests, unattributed = {}, []
     for job in failed_jobs(api, run["id"]):
         try:
-            names = failing_tests(api.text("actions/jobs/%d/logs" % job["id"]))
+            log_text = api.text("actions/jobs/%d/logs" % job["id"])
+            names = failing_tests(log_text)
         except (OSError, urllib.error.URLError) as exc:
             unattributed.append("%s (log unreadable: %s)" % (job["name"], exc))
             continue
         if names:
             tests.update(dict.fromkeys(names))
+        elif job["name"] == "web-journeys":
+            pw = playwright_failures(log_text)
+            detail = "; ".join(pw[:5]) if pw else (job.get("html_url") or "no test named in the log")
+            unattributed.append("%s: %s" % (job["name"], detail))
         else:
             unattributed.append(job["name"])
     graph = checks.DependencyMap(Path(root)) if tests else None

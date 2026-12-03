@@ -12,8 +12,8 @@ import yaml
 from fastapi.testclient import TestClient
 
 from backend import hubdb as H
-from backend import slack_app
-from backend import slack_gateway as G
+from backend.modules.channels.slack import slack_app
+from backend.modules.channels.slack import slack_gateway as G
 from backend.app import create_app
 from backend.auth import Identity
 from backend.config import Settings
@@ -94,6 +94,16 @@ def api(tmp_path):
         yield client
 
 
+def test_the_manifest_route_serves_the_committed_manifest(api):
+    """Settings > Slack hands the owner connectors/slack-app-manifest.json to paste into Slack. slack_app.py finds it
+    from its own path, so a move of the module must still reach the repository's connectors/ folder."""
+    committed = json.loads((ROOT / "connectors" / "slack-app-manifest.json").read_text())
+    got = api.get("/api/v2/slack/manifest", headers=h())
+    assert got.status_code == 200, got.text
+    assert got.json()["display_information"] == committed["display_information"]
+    assert got.json()["settings"]["socket_mode_enabled"] is True
+
+
 def h(who="owner-test"):
     return {"Authorization": "Bearer " + who}
 
@@ -131,7 +141,7 @@ def test_tokens_are_sealed_never_returned_and_never_logged(api, caplog, tmp_path
         assert res.status_code == 404 and BOT not in res.text, (res.request.url, res.text)
     # Any path that opens a credential by an id it was handed: a service row opens only through `open_service`.
     from backend.credentials import Vault
-    from backend.finance.store import tico
+    from backend.modules.finance.finance.store import tico
     from backend.store import Problem
 
     vault = api.app_state.vault
@@ -433,3 +443,18 @@ def test_the_waiting_gateway_reports_a_refused_start_and_a_failed_socket_then_co
     ]
     assert pins == [("T0FAKE1", "A0FAKE1")] * 2 and len(recovered) == 2
     assert FakeClient.instances[-1].closed and "Socket Mode connected" in caplog.text
+
+
+def test_the_standalone_gateway_registers_the_channels_before_it_reads_a_message(tmp_path, monkeypatch):
+    """`python -m backend.slack_gateway` runs without create_app: its own start fills Core's channel hooks, or a stored
+    message's automation check (channel_hooks.slack()) raises and the message is marked processed unanswered."""
+    from backend import channel_hooks
+    from backend.modules.channels import registration
+
+    monkeypatch.setattr(channel_hooks, "_slack", None)
+    monkeypatch.setattr(channel_hooks, "_calendar", None)
+    monkeypatch.setenv("TICO_DB", str(tmp_path / "hub.db"))
+    monkeypatch.delenv("TICO_SLACK_GATEWAY_ENABLED", raising=False)
+    assert G.main([]) == 0  # the gateway is off: it registered, then stopped
+    assert channel_hooks.slack() is registration.SLACK
+    assert channel_hooks.calendar() is registration.CALENDAR

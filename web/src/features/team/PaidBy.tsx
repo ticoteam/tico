@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
-import type { AgentSubscriptionList, ModelSubscription } from '@/api/schema';
+import type { AgentSubscriptionList, ListedModelSubscription } from '@/api/schema';
 import { meQuery, useActor } from '@/data';
 import { subscriptionsQuery } from '@/features/settings/routing';
 import { Menu, MenuGroup, MenuItem, MenuRule } from '@/kit/Menu';
@@ -13,10 +13,10 @@ import { paidByQuery, setPaidBy, type PayerPick } from './queries';
 const TOOLS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', cursor: 'Cursor', musecode: 'Muse Code' };
 type Tool = keyof typeof TOOLS;
 const isTool = (runtime: string): runtime is Tool => Object.hasOwn(TOOLS, runtime);
-const isPlan = (provider: ModelSubscription) => provider.kind.endsWith('_login') || provider.kind === 'claude_token';
+const isPlan = (provider: ListedModelSubscription) => provider.kind.endsWith('_login') || provider.kind === 'claude_token';
 
-type Pool = { id: string; name: string; providers: ModelSubscription[] };
-function poolsOf(providers: ModelSubscription[], mine?: string): Pool[] {
+type Pool = { id: string; name: string; providers: ListedModelSubscription[] };
+function poolsOf(providers: ListedModelSubscription[], mine?: string): Pool[] {
   const pools = new Map<string, Pool>();
   for (const provider of providers) {
     let pool = pools.get(provider.owner_id);

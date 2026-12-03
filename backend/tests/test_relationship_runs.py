@@ -7,7 +7,6 @@ from backend import (
     execution,
     gateway_connection,
     holds,
-    mailbox_access,
     model_subscriptions,
     models_preset,
     outside_intake,
@@ -15,6 +14,7 @@ from backend import (
     relationship_runs as runs,
     threads,
 )
+from backend.modules.channels.mail import mailbox_access
 from backend.auth import Identity
 from backend.entities import store as entities
 from backend.store import H

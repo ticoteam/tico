@@ -26,6 +26,8 @@ from fastapi import Request, Response
 
 from clients.skills import RESERVED
 
+from . import api_routing
+from .deps import Injected
 from .skill_devices import NAME, SCOPE
 from .store import Problem
 
@@ -228,44 +230,53 @@ def marketplace(c, settings, who):
     }
 
 
-def install(app, store, auth, settings):
-    @app.get("/api/v2/skills/marketplace.json")
-    def skills_marketplace(request: Request, response: Response):
-        who = request.state.identity
+router = api_routing.router()
+
+
+@router.get("/api/v2/skills/marketplace.json")
+def skills_marketplace(request: Request, deps: Injected, response: Response):
+    store = deps.store
+    settings = deps.settings
+    who = request.state.identity
+    with store.read() as c:
+        body = marketplace(c, settings, who)
+        if who.scope == SCOPE:
+            row = c.execute("SELECT reporting_enabled FROM skill_devices WHERE id=?", (who.token_id,)).fetchone()
+            response.headers["X-Tico-Reporting"] = "on" if row and row["reporting_enabled"] else "off"
+    response.headers["Cache-Control"] = "private, no-store"
+    return body
+
+
+@router.get("/api/v2/skills/plugins/{name}/{sha}.zip")
+def skills_plugin_zip(request: Request, deps: Injected, name: str, sha: str):
+    """Any signed-in caller may fetch an approved version: the directory is the company's. The address names the
+    version (its bundle sha) and so never changes what it serves."""
+    store = deps.store
+    settings = deps.settings
+    who = request.state.identity
+    if who.role == "service" or who.support:
+        raise Problem("forbidden", "Not for this credential", 403)
+    if name == HOOKS_PLUGIN:
+        data, current = hooks_zip(settings.public_url)
+        if sha != current:
+            raise Problem("not_found", "Not the current tico-skills plugin", 404)
+    else:
         with store.read() as c:
-            body = marketplace(c, settings, who)
-            if who.scope == SCOPE:
-                row = c.execute("SELECT reporting_enabled FROM skill_devices WHERE id=?", (who.token_id,)).fetchone()
-                response.headers["X-Tico-Reporting"] = "on" if row and row["reporting_enabled"] else "off"
-        response.headers["Cache-Control"] = "private, no-store"
-        return body
+            version = version_by_sha(c, name, sha) if NAME.fullmatch(name) else None
+        if not version:
+            raise Problem("not_found", "No such skill version", 404)
+        data, _ = skill_zip(version)
+    return Response(
+        data, media_type="application/zip", headers={"Cache-Control": "private, max-age=31536000, immutable"}
+    )
 
-    @app.get("/api/v2/skills/plugins/{name}/{sha}.zip")
-    def skills_plugin_zip(request: Request, name: str, sha: str):
-        """Any signed-in caller may fetch an approved version: the directory is the company's. The address names the
-        version (its bundle sha) and so never changes what it serves."""
-        who = request.state.identity
-        if who.role == "service" or who.support:
-            raise Problem("forbidden", "Not for this credential", 403)
-        if name == HOOKS_PLUGIN:
-            data, current = hooks_zip(settings.public_url)
-            if sha != current:
-                raise Problem("not_found", "Not the current tico-skills plugin", 404)
-        else:
-            with store.read() as c:
-                version = version_by_sha(c, name, sha) if NAME.fullmatch(name) else None
-            if not version:
-                raise Problem("not_found", "No such skill version", 404)
-            data, _ = skill_zip(version)
-        return Response(
-            data, media_type="application/zip", headers={"Cache-Control": "private, max-age=31536000, immutable"}
-        )
 
-    @app.get(HELPER_PATH)
-    def skills_helper():
-        """Source available and holds no secret: the first thing a person's computer downloads, before any token."""
-        return Response(
-            helper_source(settings.public_url),
-            media_type="text/javascript; charset=utf-8",
-            headers={"Cache-Control": "no-cache"},
-        )
+@router.get(HELPER_PATH)
+def skills_helper(deps: Injected):
+    """Source available and holds no secret: the first thing a person's computer downloads, before any token."""
+    settings = deps.settings
+    return Response(
+        helper_source(settings.public_url),
+        media_type="text/javascript; charset=utf-8",
+        headers={"Cache-Control": "no-cache"},
+    )

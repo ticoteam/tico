@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from backend import hubdb as H, letters as L, task_asks
+from backend import hubdb as H, task_asks
+from backend.modules.channels.mail import letters as L
 from backend.tests.helpers.api import get, post, put, headers  # noqa: F401
 from backend.tests.helpers.agents import hermes_bot, credential, bot_id
 from backend.tests.helpers.mcp import call

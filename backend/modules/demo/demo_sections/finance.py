@@ -4,18 +4,19 @@ first rule proposal, made four days before it, waits for Ana's OK.
 
 The books are dated from the build's own moment (`b.now`): the previous full month, then this month up to the build, so
 the app's default month always has numbers. Nothing is dated after the build (`Calendar.at` stops at it). Every entry
-goes through the Finance actions the app runs (`FA.act`) with an explicit `at`, and Gateway usage is posted the way
-Gateway usage is (`FA.post_entry`, source "usage"). Finance's own clock is never read. The hub's clock is set to the day
+goes through the Finance actions the app runs (`act`) with an explicit `at`, and Gateway usage is posted the way
+Gateway usage is (`post_entry`, source "usage"). Finance's own clock is never read. The hub's clock is set to the day
 of each hub stamp (tasks, asks) with `_hub_clock`. Nothing reaches a bank, a payment processor or a mailbox:
 invoices are sent by hand and the book has no bank feed.
+
+Finance is reached through the store's Finance (backend/area_hooks.py `demo_books`), never imported: where the
+company runs Finance off there are no books to build, and this section writes nothing.
 """
 
 import contextlib
 from datetime import date, datetime, timedelta, timezone
 
-from backend import bookkeeper, hubdb
-from backend.finance import actions as FA
-from backend.finance import reads as RD
+from backend import area_hooks, hubdb
 
 OWNER = "human:ana"
 FINANCE_OWNER = "bot:finance-owner"
@@ -409,11 +410,16 @@ def _hub_clock(b, days):
 def _codes(c, cal):
     """Account id by chart code, for this book, read through Finance's reads (the books as the Company page reads them,
     at the build's moment)."""
-    return {a.code: a.id for a in RD.book_view(c, cal.at(cal.now.date())).accounts.values()}
+    return {a.code: a.id for a in _fin(c).book_view(c, cal.at(cal.now.date())).accounts.values()}
+
+
+def _fin(c):
+    """The Finance actions the books are built with, or None where Finance is off (backend/area_hooks.py)."""
+    return area_hooks.finance().demo_books(c)
 
 
 def _act(c, cal, who, kind, payload, tag, when, expect="committed"):
-    res = FA.act(c, who, kind, payload, f"demo-finance:{tag}", at=cal.at(when))
+    res = _fin(c).act(c, who, kind, payload, f"demo-finance:{tag}", at=cal.at(when))
     if res.status != expect:
         raise AssertionError(f"finance demo: {tag} ({kind}) was {res.status}: {res.reason}")
     return res
@@ -453,12 +459,13 @@ def _resolve(value, codes):
 
 def _setup(c, cal):
     opened = cal.opening()
-    FA.ensure_setup(c, CONTENT["owner_email"], cal.at(opened, hour=8))
-    bookkeeper.grant_defaults(c)
-    bookkeeper.seed_bot_payment_rule(c, cal.at(opened, hour=8))  # as an install: a bot pays on its own up to $1,000
+    books = _fin(c)
+    books.ensure_setup(c, CONTENT["owner_email"], cal.at(opened, hour=8))
+    books.grant_defaults(c)
+    books.seed_bot_payment_rule(c, cal.at(opened, hour=8))  # as an install: a bot pays on its own up to $1,000
     # The Finance Owner sees the books by default, before its first entry: a journal line on an account the poster
     # cannot see is refused (handlers.may_write).
-    if bookkeeper.grant_view(c, OWNER, cal.at(opened, hour=8)) is None:
+    if books.grant_view(c, OWNER, cal.at(opened, hour=8)) is None:
         raise AssertionError("finance demo: the Finance Owner was not given its default view")
     _act(c, cal, OWNER, "right_grant", {"teammate": ACCOUNTS_PAYABLE, "right": "finance.ap"}, "right-ap", opened)
     for who in (ACCOUNTS_PAYABLE,):
@@ -566,7 +573,7 @@ def _books(c, cal):
     use = CONTENT["usage"]
     lines = [_line(codes["5100"], amount, "AI services", {"teammate": who}) for who, amount in use["by_teammate"]]
     lines.append(_line(codes["1100"], -sum(amount for _, amount in use["by_teammate"]), "Gateway credit used"))
-    FA.post_entry(
+    _fin(c).post_entry(
         c,
         {
             "date": cal.day(use["date"]).isoformat(),
@@ -703,6 +710,8 @@ def _propose_rule(c, cal, rule):
 
 
 def seed(b):
+    if b.write(_fin) is None:
+        return  # Finance is off for this company: no books
     cal = Calendar(b.now)
     b.write(lambda c: _setup(c, cal))
     b.write(lambda c: _books(c, cal))

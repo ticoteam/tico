@@ -51,8 +51,8 @@ concurrency:
 
 jobs:
   # The ceiling on full validations: at most 10 a UTC day, manual dispatches included, counted from GitHub before any
-  # RunsOn VM starts. A hard backstop: the automatic train already dispatches at most one full validation a day
-  # (scripts/release_increment.py full_within_day). Incremental runs are not counted; every job that starts a VM waits here.
+  # RunsOn VM starts. A hard backstop: the automatic train cuts at 4 PT windows a day (07:00, 11:00, 15:00, 21:00 PT)
+  # and pre-checks < 9 full runs/day UTC. Incremental runs are not counted; every job that starts a VM waits here.
   ceiling:
     runs-on: ubuntu-24.04
     permissions:
@@ -699,31 +699,66 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # The hot reads and writes on a company-sized database with ANALYZE statistics (scripts/check_scale_plans.py), planned
+  # as an install that has run PRAGMA optimize plans them: each must seek its index, never scan a big table, sort in a
+  # temp B-tree for ORDER BY or run a correlated subquery. An empty test database plans differently: status_moved began
+  # at every open task inside the writer once the statistics existed, and every plan test passed. Part of the verdict,
+  # in every validation; one hosted VM, under a minute.
+  scale-plans:
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.candidate.outputs.sha }}
+          persist-credentials: false
+      - id: has
+        # A candidate frozen before the check has nothing to run.
+        run: |
+          if [ -f scripts/check_scale_plans.py ]; then echo "check=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::this candidate predates scripts/check_scale_plans.py; its plans at scale were not checked"; fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.has.outputs.check == 'true'
+        with:
+          python-version: '3.15'
+      - name: Install the server's Python packages
+        if: steps.has.outputs.check == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/scale-venv"
+          python3 -m pip install --disable-pip-version-check uv==0.13.9
+          python3 -m uv pip install --python "$RUNNER_TEMP/scale-venv/bin/python" -r backend/requirements.txt
+      - name: Hot query plans on a company-sized database
+        if: steps.has.outputs.check == 'true'
+        run: '"$RUNNER_TEMP/scale-venv/bin/python" scripts/check_scale_plans.py'
+
   # The one verdict: the release passes only when every part, the web journeys and the Linux binaries and images passed.
   release-check:
-    needs: [gate, images, web-journeys]
+    needs: [gate, images, web-journeys, scale-plans]
     if: always()
     # Only compares results: GitHub-hosted starts in seconds, where a RunsOn VM boots for ~20 s at the run's very end.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       # A neutral name: the step list must not read "passed" on a red gate. The exit code is the verdict.
-      - name: Release gate verdict (needs gate, images and web journeys to succeed)
+      - name: Release gate verdict (needs gate, images, web journeys and scale plans to succeed)
         env:
           GATE: ${{ needs.gate.result }}
           IMAGES: ${{ needs.images.result }}
           WEB: ${{ needs.web-journeys.result }}
+          SCALE: ${{ needs.scale-plans.result }}
         run: |
-          echo "Release gate parts: $GATE; images: $IMAGES; web journeys: $WEB"
+          echo "Release gate parts: $GATE; images: $IMAGES; web journeys: $WEB; scale plans: $SCALE"
           failed=""
           test "$GATE" = success || failed="$failed gate ($GATE)"
           test "$IMAGES" = success || failed="$failed images ($IMAGES)"
           test "$WEB" = success || failed="$failed web journeys ($WEB)"
+          test "$SCALE" = success || failed="$failed scale plans ($SCALE)"
           if [ -n "$failed" ]; then
             echo "::error::Release gate failed:$failed"
             exit 1
           fi
-          echo "Release gate passed: gate, images and web journeys succeeded"
+          echo "Release gate passed: gate, images, web journeys and scale plans succeeded"
 
   # The train dispatches this workflow with GITHUB_TOKEN, and GitHub starts no workflow_run for a run that token started,
   # so main-red.yml never heard of the train's validations (none ran from Nov 16 to Nov 18). A dispatch from GITHUB_TOKEN

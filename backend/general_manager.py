@@ -24,10 +24,21 @@ one absorbs the next report (its body is replaced and the bot is woken only when
 up. The wake is the routine's: `trigger="schedule"`, `refs.wake="task_manager_report"` (backend/run_triggers.py)."""
 
 import sqlite3
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
+from fastapi import FastAPI, Request
+
+from . import api_routing
 from . import hubdb as H
+from . import models as M
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
+
+if TYPE_CHECKING:
+    from .onboarding import Onboarding
+    from .settings_admin import SettingsAdmin
 
 SLUG = "general-manager"
 NAME = "General Manager"
@@ -519,74 +530,98 @@ def view(c, settings):
 
 
 # ----------------------------------------------------------------------------- routes
-def install(app, store, auth, mutate, onboarding, settings_admin, settings):
-    from fastapi import Request
+@dataclass(frozen=True)
+class Services:
+    onboarding: "Onboarding"
+    settings_admin: "SettingsAdmin"
 
-    from . import models as M
 
-    def person(request):
-        who = request.state.identity
-        auth.domain(who)
-        if who.role not in ("owner", "human", "bot"):
-            raise Problem("forbidden", "People and bots read this", 403)
-        return who
+def wire(app: FastAPI, *, onboarding: "Onboarding", settings_admin: "SettingsAdmin") -> None:
+    """What turning the General Manager on and off takes besides Deps, kept on the app where the old install call
+    stood."""
+    app.state.general_manager_services = Services(onboarding=onboarding, settings_admin=settings_admin)
 
-    @app.get(
-        "/api/v2/general-manager",
-        **api_v2(
-            "Health",
-            "getGeneralManager",
-            "People and bots: whether the General Manager is on, its hourly report's switch, schedule and last run, and each department's last check and open check task",
-        ),
-    )
-    def general_manager(request: Request):
-        """Whether the General Manager is on, the routine's switch and schedule, and for each department how many items its
-        last check found and its open Task check task (a task a reader may not open is left out)."""
-        who = person(request)
-        with store.read() as c:
-            out = view(c, settings)
-            for row in out["departments"]:
-                if row["task"] and not _can_open(c, auth, who, row["task"]["id"]):
-                    row["task"] = None
-            return out
 
-    @app.post(
-        "/api/v2/general-manager/turn-on",
-        **api_v2(
-            "Health",
-            "turnOnGeneralManager",
-            "Owner only: add the General Manager from the catalog (or wake a paused one) and activate it",
-        ),
-    )
-    def turn_on(request: Request, body: M.Empty):
-        who = request.state.identity
-        if who.role != "owner":
-            raise Problem("forbidden", "Only the owner turns the " + NAME + " back on", 403)
-        return mutate(request, body, lambda c: onboarding.turn_on_general_manager(c, who))
+def _services(request: Request) -> Services:
+    return request.app.state.general_manager_services
 
-    @app.post(
-        "/api/v2/general-manager/turn-off",
-        **api_v2("Health", "turnOffGeneralManager", "Owner only: pause the General Manager"),
-    )
-    def turn_off(request: Request, body: M.Empty):
-        who = request.state.identity
-        if who.role != "owner":
-            raise Problem("forbidden", "Only the owner pauses the " + NAME, 403)
 
-        def work(c):
-            row = H.bot(c, SLUG)
-            if not row or row["state"] != "active":
-                return {"bot": SLUG, "state": row["state"] if row else "absent"}
-            settings_admin.update_bot(
-                c,
-                who,
-                SLUG,
-                M.BotDefinitionUpdate(status="paused", expected_revision=settings_admin._config(c, SLUG)["revision"]),
-            )
-            H.event(c, who.actor, "task_manager.turned_off", SLUG, {})
-            return {"bot": SLUG, "state": H.bot(c, SLUG)["state"]}
+def _person(request, auth):
+    who = request.state.identity
+    auth.domain(who)
+    if who.role not in ("owner", "human", "bot"):
+        raise Problem("forbidden", "People and bots read this", 403)
+    return who
 
-        return mutate(request, body, work)
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/general-manager",
+    **api_v2(
+        "Health",
+        "getGeneralManager",
+        "People and bots: whether the General Manager is on, its hourly report's switch, schedule and last run, and each department's last check and open check task",
+    ),
+)
+def general_manager(request: Request, deps: Injected):
+    """Whether the General Manager is on, the routine's switch and schedule, and for each department how many items its
+    last check found and its open Task check task (a task a reader may not open is left out)."""
+    store = deps.store
+    auth = deps.auth
+    settings = deps.settings
+    who = _person(request, auth)
+    with store.read() as c:
+        out = view(c, settings)
+        for row in out["departments"]:
+            if row["task"] and not _can_open(c, auth, who, row["task"]["id"]):
+                row["task"] = None
+        return out
+
+
+@router.post(
+    "/api/v2/general-manager/turn-on",
+    **api_v2(
+        "Health",
+        "turnOnGeneralManager",
+        "Owner only: add the General Manager from the catalog (or wake a paused one) and activate it",
+    ),
+)
+def turn_on(request: Request, body: M.Empty, deps: Injected):
+    mutate = deps.mutate
+    onboarding = _services(request).onboarding
+    who = request.state.identity
+    if who.role != "owner":
+        raise Problem("forbidden", "Only the owner turns the " + NAME + " back on", 403)
+    return mutate(request, body, lambda c: onboarding.turn_on_general_manager(c, who))
+
+
+@router.post(
+    "/api/v2/general-manager/turn-off",
+    **api_v2("Health", "turnOffGeneralManager", "Owner only: pause the General Manager"),
+)
+def turn_off(request: Request, body: M.Empty, deps: Injected):
+    mutate = deps.mutate
+    settings_admin = _services(request).settings_admin
+    who = request.state.identity
+    if who.role != "owner":
+        raise Problem("forbidden", "Only the owner pauses the " + NAME, 403)
+
+    def work(c):
+        row = H.bot(c, SLUG)
+        if not row or row["state"] != "active":
+            return {"bot": SLUG, "state": row["state"] if row else "absent"}
+        settings_admin.update_bot(
+            c,
+            who,
+            SLUG,
+            M.BotDefinitionUpdate(status="paused", expected_revision=settings_admin._config(c, SLUG)["revision"]),
+        )
+        H.event(c, who.actor, "task_manager.turned_off", SLUG, {})
+        return {"bot": SLUG, "state": H.bot(c, SLUG)["state"]}
+
+    return mutate(request, body, work)
 
 
 def _can_open(c, auth, who, task_id):

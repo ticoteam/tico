@@ -66,12 +66,13 @@ def from_hours(conn: Any, person: Row, at: datetime) -> str:
     """On inside the person's effective working hours, in Calendar's zone for them (calendar_api.effective_zone, the
     function Calendar reads); async outside. A Google zone Calendar would have to ask Google for now is unknown: then
     the person is on."""
-    from . import calendar_api
+    from . import channel_hooks
 
-    zone = calendar_api.person_zone(conn, str(person["id"]))
+    calendar = channel_hooks.calendar()
+    zone = calendar.person_zone(conn, str(person["id"]))
     if zone is None:
         return ON
-    return ON if calendar_api.working_at(person, at, zone) else ASYNC
+    return ON if calendar.working_at(person, at, zone) else ASYNC
 
 
 def _set_now(person: Row, at: datetime) -> str:

@@ -48,7 +48,7 @@ themselves and never do their team's work.
 
 Five Managers (Product, Engineering, Growth, Success and Corporate) are also `lead: true`. Each has its team's bots under it, runs its team's week, routes the team's work to its owners and manages its team's pipelines: when a task stops, the Manager decides what happens to it. Product and Growth take no group's head seat.
 
-Roles are real job titles on the team chart; built-in bots (Assistant, Agent Ops, Librarian, Strategy Owner, General Manager, Finance Owner, Rules Owner, Design Owner, Updates Owner, Automations Owner and Tools Owner) and message bots (Inbox Manager) have plain
+Roles are real job titles on the team chart; built-in bots (Assistant, Agent Ops, Librarian, Strategy Owner, General Manager, Finance Owner, Rules Owner, Design Owner, Updates Owner, Automations Owner and Tools Owner) have plain
 function names and live outside it.
 
 The built-ins are not in any group and no template duplicates them: the Librarian owns the docs, the FAQ and the answers
@@ -239,12 +239,9 @@ To run these bots as one team that builds, reviews, tests and releases software,
 
 ### Message bots
 
-A message bot serves one human rather than doing a group's job, so its card says `kind: helper` and has no group, pack,
-head or `suggest`. Finish setup offers it on its own, off by default, beside the team chart rather than in it.
-
-| Icon | Template | Name | What it does | Needs |
-|---|---|---|---|---|
-| `inbox` | `inbox-manager` | Inbox Manager | A morning brief over one human's mailbox, draft replies until sending is on, what needs them | A Google Workspace mailbox for that human |
+The catalog has no message bot template. A person's own inbox is their Assistant's work with the inbox's Message
+automation ("set up my inbox"); a bot made from the retired Inbox Manager template keeps working as that person's
+message bot.
 
 ### Leadership (extra, not offered by the picker)
 
@@ -286,7 +283,7 @@ A starter's own prompt is not the gate. What the platform does, checked for ever
 
 | It might | The gate | Where |
 |---|---|---|
-| Send, reply to or forward email | Every send goes through Tico's send queue on the server, which checks the bot's level on the mailbox and decides the send under its sending policy (On their own, Ask first or Never, set in Tico) with an undo window; under Ask first a person approves it. The starters declare `read` and `draft` only; a test refuses `send` in any starter's `access:` | `backend/email_sending.py`, `backend/mailbox_access.py`, `clients/tests/test_catalog.py` |
+| Send, reply to or forward email | Every send goes through Tico's send queue on the server, which checks the bot's level on the mailbox and decides the send under its sending policy (On their own, Ask first or Never, set in Tico) with an undo window; under Ask first a person approves it. The starters declare `read` and `draft` only; a test refuses `send` in any starter's `access:` | `backend/modules/channels/mail/email_sending.py`, `backend/modules/channels/mail/mailbox_access.py`, `clients/tests/test_catalog.py` |
 | Post to Slack | A post needs the `post` verb in the bot's Slack access, and the channel must be on the Slack channel list (Tools > Slack) with posting on, which it is unless an owner or admin turned it off; reading grants no posting right. Externally shared channels are always refused. The starters declare Slack read only, commented out until the owner connects it | [Slack gateway](slack-gateway.md) |
 | Comment on or label a GitHub issue, or review a pull request | **Added in this release.** The team's GitHub App token carries Issues: write, so nothing but a prompt stood between the QA Engineer (`qa-owner`) and a public comment. Its access is now `read`. It leaves proposed labels and comments with the exact commands on the task; writes need the corresponding Tool access. Senior Software Engineer, Release Owner, Technical Writer, Security Engineer, DevOps Engineer and Head of Engineering read GitHub the same way: `read` access, so a review is a draft on the task that a human posts. Turning writing on is the owner's edit of `bot.yaml`, described in a comment there. The gate is the read-only access declared, the absence of any default write credential to a product repository, and the prompt | `templates/catalog/qa-owner`, `clients/tests/test_catalog.py` |
 | Invite someone to a calendar event | Any address may be invited. Set `TICO_BLOCK_EXTERNAL_INVITES=1` to limit bots to humans on the team roster (`403 external_attendee` otherwise); an invitation to anyone else is then a human's act | `backend/connectors.py`, `backend/tests/test_security_review.py` |
@@ -294,7 +291,7 @@ A starter's own prompt is not the gate. What the platform does, checked for ever
 | Change a record in a CRM, the support tool, the books or a repository | The starters declare no such access. Sales Operations Manager reads the CRM and only lists the fixes; the finance roles read exports and never post, pay or send with the Tools shipped in their templates. A requested change needs that Tool's declared write access | the card |
 | Act on a public review surface | Reputation Manager declares `read` on its review surfaces and on Slack, and keeps `act` and `post` as a commented block the owner enables when it is needed; until then it drafts the requested batch | `templates/catalog/reputation-manager`, `clients/tests/test_catalog.py` |
 
-No template declares a `send`, `write`, `modify` or `delete` verb in `tools:`, and the template test fails one that does. A template's `.claude/settings.json` holds only `deny` rules: Claude Code runs every turn with `bypassPermissions`, so an allow list would change nothing. Every bot gets the catalog's base file, which denies only what cannot be undone or is a credential: force pushes (a `--force-with-lease` push is allowed), `gh repo delete`, making a repository public, `gh release delete`, `gh run delete`, `gh cache delete`, `gh issue delete`, `gh secret`, `gh variable`, and `gh workflow enable` and `disable`. Merging, tagging, releasing and `gh api` are ordinary work and are not denied: where Tico's merge queue merges, a bot's instructions say to leave merging to the queue; where a company merges and releases another way (its own skill or playbook, git-flow, no queue), the bot merges, tags and releases as that says, never with red checks.
+No template declares a `send`, `write`, `modify` or `delete` verb in `tools:`, and the template test fails one that does. A template's `.claude/settings.json` holds only `deny` rules: Claude Code runs every turn with `bypassPermissions`, so an allow list would change nothing. Where a managed or repository setting sets `disableBypassPermissionsMode`, the turn runs in `auto` instead, or in `default` where `disableAutoMode` is set too; in `default` a tool that needs approval is denied. Every bot gets the catalog's base file, which denies only what cannot be undone or is a credential: force pushes (a `--force-with-lease` push is allowed), `gh repo delete`, making a repository public, `gh release delete`, `gh run delete`, `gh cache delete`, `gh issue delete`, `gh secret`, `gh variable`, and `gh workflow enable` and `disable`. Merging, tagging, releasing and `gh api` are ordinary work and are not denied: where Tico's merge queue merges, a bot's instructions say to leave merging to the queue; where a company merges and releases another way (its own skill or playbook, git-flow, no queue), the bot merges, tags and releases as that says, never with red checks.
 
 When a person later gives such a bot write access but leaves the template's denies in place, Health shows **Harness
 permissions**: the bot, the repositories it may write to and the `gh` or `git` commands its `.claude/settings.json` still
@@ -315,7 +312,7 @@ templates add these fields to the existing ones (`template`, `slug`, `name`, `su
 | `group` | One of the ids in `templates/groups.yaml` (`sales`, `marketing`, `support`, `finance`, `operations`, `legal`, `hr`, `product`, `engineering`), or `leadership` for the extra. What the team builder groups by |
 | `lead` | `true` on exactly one template per group: its head, the template `groups.yaml` names as `head`. The template test requires exactly one and that they agree |
 | `team_templates` | Heads only: every other template in the group. What the head hires from |
-| `kind` | `helper` for a message bot template that serves one human (the Inbox Manager): no group, pack, head or `suggest`, and never on the team chart. Every other template is a role and leaves it out |
+| `kind` | `helper` for a template that serves one human or sits outside the team: no group, pack, head or `suggest`, and never on the team chart. Every other template is a role and leaves it out |
 | `icon` | A Material Symbols name that fits the role |
 | `suggest` | `default` (pre-checked for most teams), `common` or `niche` |
 | `tags` | Short lowercase keywords a briefing answer is matched against: `b2b`, `b2c`, `saas`, `ecommerce`, `retail`, `services`, `enterprise`, `smb`, `outbound`, `content`, `paid-ads`, `field-service` and the role's own words |
@@ -606,8 +603,6 @@ routine, and ask Agent Ops to set it up only after the owner says yes.
 - Chief of Staff: the weekly Monday and Friday rhythm and three to five priorities, from
   [First Round Review on the chief of staff role](https://review.firstround.com/how-to-be-an-exceptional-chief-of-staff-advice-for-scaling-impact-at-startups/)
   and [McKinsey on being a great chief of staff](https://www.mckinsey.com/capabilities/strategy-and-corporate-finance/our-insights/how-to-be-a-better-chief-of-staff).
-- Inbox Manager: the four Ds (do, delegate, defer, delete), a handful of labels, and set review times, from
-  [Superhuman on executive email management](https://blog.superhuman.com/executive-email-management/).
 - Strategy Analyst: three to five objectives with about three measurable key results each, grading on a 0 to 1 scale with 0.6 to 0.7 as healthy for stretch goals, outcomes not activities, and mid-quarter check-ins, from [Google re:Work, Set goals with OKRs](https://rework.withgoogle.com/intl/en/guides/set-goals-with-okrs).
 
 ## Adding your own

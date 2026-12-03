@@ -39,7 +39,7 @@ def _ask_id(c, task, asked):
 
 
 def _start(c):
-    return B.start(c, ANA.actor, {}, reader=ANA.actor)
+    return B.start(c, ANA.actor, [], reader=ANA.actor)
 
 
 def test_a_batch_holds_what_bots_ask_and_commit_applies_it_through_the_task_calls(c):
@@ -220,3 +220,128 @@ def test_the_cli_and_the_mcp_tool_offer_the_decisions_the_server_takes():
     respond = sub(hubcli.parser(), "needs-you", "respond")
     (decision,) = [a for a in respond._actions if a.dest == "decision"]
     assert set(decision.choices) == taken
+
+
+def _asked(api, title="Run the LinkedIn ads"):
+    with api.app.state.store.transaction() as c:
+        made = H.task_create(c, "human:ana", title, "Q4.", "bot:finance", lint=False)
+        H.task_ask(
+            c,
+            "bot:finance",
+            made["id"],
+            "human:ana",
+            "Spend $1,200?",
+            kind="ok",
+            shows=X.shown(c),
+            seen_version=made["version"],
+        )
+
+
+def _open_batches(api):
+    with api.app.state.store.read() as c:
+        return [r[0] for r in c.execute("SELECT id FROM batches WHERE person='human:ana' AND state='open'")]
+
+
+def test_starting_a_batch_reads_the_fleet_outside_the_write_lock_and_a_second_start_resumes_it(api, monkeypatch):
+    """The fleet's alerts and the candidates are read before the write transaction, which held every writer 30-38 s
+    when they were read inside it (TIDY). A second start resumes the open batch; a retried key answers the same."""
+    from backend import views
+    from backend.tests.helpers.api import post
+
+    _asked(api)
+    reads = []
+    for module, name in ((B, "fleet_alerts"), (B, "candidates")):
+        real = getattr(module, name)
+
+        def spy(c, *args, _real=real, _name=name, **kw):
+            reads.append((_name, bool(getattr(c, "write_transaction", False))))
+            return _real(c, *args, **kw)
+
+        monkeypatch.setattr(module, name, spy)
+
+    def whole(*_args, **_kw):
+        raise AssertionError("a start reads the alerts alone, not the whole fleet snapshot")
+
+    monkeypatch.setattr(views, "fleet_snapshot", whole)
+    first = post(api, "batch", {}, key="start-1")
+    assert first["total"] >= 1 and not first["resumed"]
+    assert ("fleet_alerts", False) in reads and ("candidates", False) in reads
+    assert not any(locked for _, locked in reads)
+    reads.clear()
+    again = post(api, "batch", {}, key="start-2")
+    assert again["resumed"] and again["id"] == first["id"]
+    assert not any(name == "fleet_alerts" for name, _ in reads)  # a resume reads no alerts
+    assert post(api, "batch", {}, key="start-1")["id"] == first["id"]
+    assert _open_batches(api) == [first["id"]]
+
+
+def test_a_batch_started_while_another_start_was_reading_is_resumed_never_doubled(api, monkeypatch):
+    """Two starts at once: the one that reads first and writes second finds the other's batch under the write lock
+    and resumes it."""
+    from backend.tests.helpers.api import post
+
+    _asked(api)
+    real, raced = B.prepare, []
+
+    def prepare(c, actor, reader=None):
+        found = real(c, actor, reader)
+        if not raced:
+            with api.app.state.store.transaction() as w:
+                raced.append(B.start(w, actor, [], reader=reader, found=real(w, actor, reader))["id"])
+        return found
+
+    monkeypatch.setattr(B, "prepare", prepare)
+    started = post(api, "batch", {})
+    assert started["resumed"] and started["id"] == raced[0]
+    assert _open_batches(api) == raced
+
+
+def test_a_retried_start_replays_its_answer_without_reading_the_fleet_or_the_candidates(api, monkeypatch):
+    """A retry of a start already answered (the same Idempotency-Key) is replayed from its saved answer: it read the
+    fleet's alerts (every open task) and the candidates again first, only for `mutate` to throw them away."""
+    from backend import views
+    from backend.tests.helpers.api import post
+
+    _asked(api)
+    first = post(api, "batch", {}, key="start-once")
+    assert first["total"] >= 1 and not first["resumed"]
+
+    def refused(*_args, **_kw):
+        raise AssertionError("a replay reads the fleet or the candidates")
+
+    monkeypatch.setattr(views, "fleet_snapshot", refused)
+    monkeypatch.setattr(B, "fleet_alerts", refused)
+    monkeypatch.setattr(B, "prepare", refused)
+    assert post(api, "batch", {}, key="start-once") == first
+    assert _open_batches(api) == [first["id"]]
+
+
+def test_a_commit_reads_the_next_lineup_after_its_write_and_a_retry_reads_it_afresh(api, monkeypatch):
+    """The commit's next line-up is a read of all of Needs you: read after the durable write commits, never under its
+    lock, and not saved in the receipt, so a retried key answers the commit's own result with the line-up as it is
+    now."""
+    from backend.tests.helpers.api import post
+
+    _asked(api)
+    bid = post(api, "batch", {})["id"]
+    post(api, f"batch/{bid}/respond", {"kind": "decide", "decision": "ok", "text": ""})
+    real, reads = B.candidates, []
+
+    def spy(c, *args, **kw):
+        reads.append(bool(getattr(c, "write_transaction", False)))
+        return real(c, *args, **kw)
+
+    monkeypatch.setattr(B, "candidates", spy)
+    done = post(api, f"batch/{bid}/commit", {}, key="commit-1")
+    assert done["committed"] and reads == [False], reads
+    assert done["lineup"] == [] and done["up_next"] is None
+    with api.app.state.store.read() as c:
+        (saved,) = c.execute("SELECT response FROM idempotency WHERE key='commit-1'").fetchone()
+    assert "lineup" not in saved
+    _asked(api, "Plan the spring ads")  # something new waits on her since
+    again = post(api, f"batch/{bid}/commit", {}, key="commit-1")
+    assert reads == [False, False], reads
+    assert {k: v for k, v in again.items() if k not in ("lineup", "up_next")} == {
+        k: v for k, v in done.items() if k not in ("lineup", "up_next")
+    }
+    assert [g["who"] for g in again["lineup"]] == ["bot:finance"] and again["up_next"]["who"] == "bot:finance"

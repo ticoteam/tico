@@ -314,3 +314,22 @@ def test_the_latest_failed_start_is_not_hidden_by_an_older_held_run(api):
     stop = status(api)["last_stop"]
     assert stop["run_id"] == "new-start" and stop["kind"] == "never_started"
     assert stop["action"] is None and "newer Computer" in stop["text"]
+
+
+def summary(api, attempt):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT summary FROM attempts WHERE id=?", (attempt["id"],)).fetchone()[0]
+
+
+def test_a_lapsed_run_keeps_why_it_lapsed_and_says_no_heartbeat_only_when_nothing_is_known(api):
+    """The run's summary was a bare "Runner lease expired" whatever ended it, which hid the real reason."""
+    machine, _, never = setup_attempt(api)
+    lapse(api, never)
+    assert summary(api, never) == RD.LAPSED + "."
+    with api.app.state.store.transaction() as c:
+        start_wait_over(c)
+    ready(api, machine, ["ops"])
+    started = claim(api, machine)
+    post(api, f"attempts/{started['id']}/started", {"thread_id": "t-" + started["id"]}, machine["token"])
+    lapse(api, started)
+    assert summary(api, started) == "Runner lease expired (no heartbeat)"

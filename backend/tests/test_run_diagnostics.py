@@ -504,3 +504,21 @@ def test_a_clean_stop_reports_its_saved_diagnostic_even_with_no_reply(api):
 def test_slack_tokens_are_scrubbed():
     for token in ("xoxb-1234567-abcdefg", "xoxp-12-34-abcdef", "xapp-1-A01-123-abcdef"):
         assert run_diagnostics.scrub(f"auth failed for {token} now") == "auth failed for [redacted] now"
+
+
+def test_the_minute_sweep_keeps_a_stalled_runs_first_mark_and_writes_nothing_when_nothing_moved(api):
+    """A run already marked stalled keeps the time it was first marked, and a sweep with nothing new to mark or age out
+    changes no row: it runs every minute under the write lock."""
+    machine, _, a = start(api)
+    t0 = H.now()
+    silent_since(api, a['id'], t0)
+    since = H.shift(t0, days=-1)
+    first = H.shift(t0, minutes=6)
+    with api.app.state.store.transaction() as c:
+        run_diagnostics.sweep(c, first, since)
+    with api.app.state.store.transaction() as c:
+        before = c.execute('SELECT total_changes()').fetchone()[0]
+        run_diagnostics.sweep(c, H.shift(t0, minutes=7), since)
+        assert c.execute('SELECT total_changes()').fetchone()[0] == before
+        stalled = c.execute('SELECT stalled_at FROM attempt_diagnostics WHERE attempt_id=?', (a['id'],)).fetchone()[0]
+    assert stalled == first

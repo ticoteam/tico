@@ -1,4 +1,4 @@
-"""The Bookkeeper (backend/bookkeeper.py, docs/bookkeeper.md) and the bills address (backend/bills_address.py): built in
+"""The Bookkeeper (backend/modules/finance/bookkeeper.py, docs/bookkeeper.md) and the bills address (backend/modules/finance/bills_address.py): built in
 once Finance is set up, outside the org chart, with exactly its default Finance rights; an hourly check that opens one
 task only when the queue has news (no task, no model call otherwise); emailed bills land once. Synthetic fixtures."""
 
@@ -9,11 +9,12 @@ from types import SimpleNamespace
 
 import yaml
 
-from backend import bills_address as BA
-from backend import bookkeeper as BK
-from backend import groups, postal_mail
-from backend.finance import actions as FA
-from backend.finance import reads as FR
+from backend.modules.finance import bills_address as BA
+from backend.modules.finance import bookkeeper as BK
+from backend import groups
+from backend.modules.channels.mail import postal_mail
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import reads as FR
 from backend.onboarding import helper_templates
 from backend.store import H
 from backend.tests.helpers.onboarding import environment, signed_in
@@ -93,7 +94,7 @@ def test_an_install_from_before_rules_gets_that_one_right_once(environment):
 
 
 def _view(c):
-    from backend.finance.context import load
+    from backend.modules.finance.finance.context import load
 
     return load(c).view(BK.ACTOR)
 
@@ -109,7 +110,7 @@ def _granted_events(c):
 
 
 def _private_payroll(c):
-    from backend.finance.context import owner as finance_owner
+    from backend.modules.finance.finance.context import owner as finance_owner
 
     owner = finance_owner(c)
     made = FA.act(c, owner, "account_create", {"code": "6500", "name": "Salaries", "type": "expense"}, "acct-6500")
@@ -152,9 +153,9 @@ def test_a_new_install_lets_the_finance_owner_see_the_books_but_not_private_payr
 def test_the_default_view_stops_standing_when_the_company_changes_owner(environment):
     from dataclasses import replace
 
-    from backend.finance.context import load
-    from backend.finance.core import view as VW
-    from backend.finance.store import access as SA
+    from backend.modules.finance.finance.context import load
+    from backend.modules.finance.finance.core import view as VW
+    from backend.modules.finance.finance.store import access as SA
 
     api = built(environment)
     ensure(api)
@@ -482,10 +483,10 @@ def test_only_the_failed_bills_the_body_lists_are_reported(environment, monkeypa
 
 
 def test_the_tick_that_sets_finance_up_builds_the_bookkeeper_too(environment):
-    """Finance set up by the hourly scheduler tick (not at a start) builds the Bookkeeper in that same tick. The
-    scheduler gets the onboarding and auth the app built it with (backend/app.py), else the Bookkeeper waited for the
-    next restart or a computer's enrollment."""
-    from backend.scheduler import Scheduler
+    """Finance set up by Finance upkeep's hourly setup step (not at a start) builds the Bookkeeper in that same pass.
+    The upkeep gets the onboarding and auth the app built (backend/modules/finance/finance/lifespan.py, from the lifespan's run), else
+    the Bookkeeper waited for the next restart or a computer's enrollment."""
+    from backend.modules.finance.finance import lifespan
 
     api = built(environment)
     store = api.app.state.store
@@ -497,11 +498,8 @@ def test_the_tick_that_sets_finance_up_builds_the_bookkeeper_too(environment):
 
     with store.read() as c:
         assert not FR.is_set_up(c) and granted(c) == set()
-    failures = []
-    Scheduler(
-        store, api.app.state.execution, onboarding=api.app.state.onboarding, auth=api.app.state.auth
-    ).finance_tick(H.parse_ts(H.now()), failures)
-    assert failures == []
+    upkeep = lifespan.Upkeep(store, onboarding=api.app.state.onboarding, auth=api.app.state.auth)
+    assert upkeep.tick(H.parse_ts(H.now())) == []
     with store.read() as c:
         assert FR.is_set_up(c) and granted(c) == DEFAULT_RIGHTS
 

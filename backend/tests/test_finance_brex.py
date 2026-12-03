@@ -18,13 +18,13 @@ from typing import Any
 import httpx
 import pytest
 
-from backend.finance import actions as FA
-from backend.finance import brex, brex_sync, cards, sync, tab
-from backend.finance.core import feeds as F
-from backend.finance.core.errors import FinanceError
-from backend.finance.context import load
-from backend.finance.mercury import Answer
-from backend.finance.store import banking as store_banking
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import brex, brex_sync, cards, sync, tab
+from backend.modules.finance.finance.core import feeds as F
+from backend.modules.finance.finance.core.errors import FinanceError
+from backend.modules.finance.finance.context import load
+from backend.modules.finance.finance.mercury import Answer
+from backend.modules.finance.finance.store import banking as store_banking
 from backend.tests.helpers.api import get, headers  # noqa: F401
 from backend.tests.helpers.finance_banking import _txn
 from backend.tests.helpers.finance_fixtures import AT, OWNER, FakeMercury, account, act, books, finance_template, store
@@ -1086,7 +1086,7 @@ def test_a_debit_on_other_expenses_by_a_contact_default_or_with_a_refund_is_not_
 
 
 def test_a_card_account_with_no_connection_never_looks_across(books):
-    from backend.finance import banking
+    from backend.modules.finance.finance import banking
 
     _mercury, fake = _paid_from_mercury(books, "2026-10-08")
     fake.card_txns.append(card_txn("ctx_pay", "COLLECTION", 50_000, day="2026-10-10"))
@@ -1102,3 +1102,45 @@ def test_a_card_account_with_no_connection_never_looks_across(books):
         money = c.execute("SELECT * FROM fin_money_accounts WHERE id=?", (str(row["money_account_id"]),)).fetchone()
         assert banking._card_payment(load(c, AT), row, money, across=True) is False
         assert _on_other(c, "mp-0")
+
+
+@pytest.mark.parametrize("fail_read", [False, True])
+def test_disconnected_brex_connection_is_not_resurrected_by_inflight_sync_or_failed(books, fail_read):
+    """A Brex connection disconnected while a sync pass is in flight stays disconnected with no next_sync_at
+    and no spurious sync_failed event, whether the pass finishes cleanly, hits an API error, or calls _failed."""
+    fake = FakeBrex()
+    cid = connect_brex(books, fake)
+    real_cash = fake.cash_accounts
+    disconnected = False
+
+    def disconnect_mid_sync(cursor=None):
+        nonlocal disconnected
+        if not disconnected:
+            disconnected = True
+            with books.transaction() as c:
+                assert act(c, OWNER, "connection_disconnect", {"connection_id": cid}).status == "committed"
+        if fail_read:
+            return Answer(500, {"message": "brex down"})
+        return real_cash(cursor)
+
+    fake.cash_accounts = disconnect_mid_sync  # type: ignore[method-assign]
+    assert brex_sync.connection(books, None, cid, make=lambda _t: fake, at=AT) == "gone"
+    with books.read() as c:
+        row = c.execute("SELECT status, next_sync_at FROM fin_connections WHERE id=?", (cid,)).fetchone()
+        assert tuple(row) == ("disconnected", None)
+        assert (
+            c.execute(
+                "SELECT count(*) FROM fin_events WHERE name='finance.sync.failed' AND subject=?", (cid,)
+            ).fetchone()[0]
+            == 0
+        )
+    brex_sync._failed(books, cid, "late failure", LATER[0], "active")
+    with books.read() as c:
+        row = c.execute("SELECT status, next_sync_at FROM fin_connections WHERE id=?", (cid,)).fetchone()
+        assert tuple(row) == ("disconnected", None)
+        assert (
+            c.execute(
+                "SELECT count(*) FROM fin_events WHERE name='finance.sync.failed' AND subject=?", (cid,)
+            ).fetchone()[0]
+            == 0
+        )

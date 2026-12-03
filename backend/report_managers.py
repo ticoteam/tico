@@ -26,7 +26,7 @@ def manages(c, slug):
     """Whether bot `slug` manages its direct reports now: the team rule and its own switch both on."""
     if not team_rules.load(c)["managers_manage_reports"]:
         return False
-    row = c.execute(BS.ONE_SQL, (slug,)).fetchone()
+    row = BS.one(c, slug)
     return bool(row) and switch_on(json.loads(row["config"]) if row["config"] else {})
 
 

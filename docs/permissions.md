@@ -240,6 +240,11 @@ The product favours getting going fast, and the owner tightens it later. Setting
 
 Only the Owner changes them, directly in Settings or by asking Agent Ops to act with the Owner's rights.
 
+`task_stale_hours` (6 by default, 1 to 168) is a number the owner sets the same way, through `PUT /api/v2/access/rules`
+or Agent Ops: an open task with no update for that many hours counts as stale. An agent's status dots no longer show
+it: they are amber and show only the tasks that wait on you. Every member reads
+it in `GET /api/v2/config`. A task's update is any change to it, including a new comment that shows on the task.
+
 **Groups.** A group is a sub-team of humans and bots, and groups nest ([the team chart](org-chart.md)). Owners and admins add, rename, move
 and remove groups and put humans and bots in them; members read them. A group is an access audience, so moving a human or a bot into a
 group, or a group under another, can change who reads a bot. Agent Ops does this as the person who asked it (`POST`, `PATCH` and `DELETE`
@@ -369,8 +374,8 @@ approved. See [Skills: Screening](skills.md#screening).
 
 An endpoint is an address Tico posts events to ([API](api.md#outgoing-webhooks)).
 
-- **People** make and manage their own endpoints; the owner and admins manage every one. Agent Ops acting for a person has that
-  person's rights.
+- **People** make and manage their own endpoints; the owner and admins may pause or delete any one, and only its maker edits,
+  turns on, tests or resends it, since it sends what its maker may read. Agent Ops acting for a person has that person's rights.
 - **A bot** cannot make one on its own. Its request asks a person for an OK of those exact details, and the endpoint is
   made, owned by the person who OK'd it from its preview, when the bot repeats the call. A bot sees every endpoint
   without its full address, and changes none.
@@ -851,7 +856,7 @@ Personal API tokens, the MCP tools and the Assistant act as the human, with the 
 rotating a bot's agent credential, approving a pairing and making a SCIM token. A service key made with a token stops
 working when that token is revoked or expires ([Service keys](service-keys.md)). A token still enrolls the person's own computers (the code lasts 15 minutes) and
 stores, grants and reveals Credentials as the human may. The owner and the Admins see every person's tokens (Settings >
-Computers > API tokens, `GET /api/v2/access/tokens`, never the secret) and revoke any of them; a member sees and revokes
+Account > API tokens, `GET /api/v2/access/tokens`, never the secret) and revoke any of them; a member sees and revokes
 only their own.
 
 ## What each answer looks like

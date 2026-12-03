@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from clients.provider_values import email_of, https_url, moment, people, text  # noqa: F401 (importers read them here)
 from clients.tico import APIError
 
 from ..outage import log
@@ -68,49 +69,9 @@ def load_env(path):
     return values
 
 
-def moment(value, default=None):
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        try:
-            return datetime.fromtimestamp(value / 1000 if value > 1e11 else value, timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            return default
-    try:
-        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
-    except (TypeError, ValueError):
-        return default
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-
-
-def text(value, limit=500):
-    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
-
-
-def email_of(value):
-    value = str(value or "").strip().lower()
-    return value if re.fullmatch(r"[^@\s<>]{1,64}@[^@\s<>]{1,255}", value) else ""
-
-
-def https_url(value):
-    value = str(value or "").strip()
-    return value if re.fullmatch(r"https://[^\s<>]{1,480}", value) else ""
-
-
 def safe_id(value):
     """The hub keeps A-Za-z0-9_.:@/- ; provider ids that use base64 characters are mapped, not hashed."""
     return re.sub(r"[^A-Za-z0-9_.:@/-]", "", str(value or "").replace("+", "-").replace("=", ""))[:200]
-
-
-def people(*entries):
-    """Participants for the hub: unique, emails when known, at most 100."""
-    out, seen = [], set()
-    for entry in entries:
-        name, email = entry if isinstance(entry, tuple) else ("", entry)
-        email, name = email_of(email), text(name, 120)
-        key = email or name.lower()
-        if key and key not in seen:
-            seen.add(key)
-            out.append({"name": name, "email": email} if email and name else email or name)
-    return out[:100]
 
 
 def turns_of(rows, merge_gap_ms=8000):

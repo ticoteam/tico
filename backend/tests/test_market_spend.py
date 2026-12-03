@@ -1,9 +1,9 @@
-"""The market by spend (backend/market_spend.py): the definition, segments, sized with cited estimates, figures and the
+"""The market by spend (backend/modules/market/market_spend.py): the definition, segments, sized with cited estimates, figures and the
 sources catalog. Examples use Acme and Northwind."""
 
 import pytest
 
-from backend import market_spend as MS
+from backend.modules.market import market_spend as MS
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, post, put, setup_attempt  # noqa: F401
@@ -449,7 +449,7 @@ def test_the_librarians_question_mark_shows_on_the_spend_view_and_a_comment_answ
     shown = get(api, "market/spend")["sizing"]
     assert shown["turn"] == "person" and shown["ask"]["kind"] == "question" and shown["ask"]["mark_id"] == mark["id"]
     assert shown["ask"]["line"] == "Which country should we size first?" and shown["ask"]["requirement_id"] is None
-    post(api, f"tasks/{task_id}/comments", {"text": "The US"})
+    post(api, f"tasks/{task_id}/comments", {"text": "The US", "ask": Q.wait_id(mark)})  # her answer to it by name
     after = get(api, "market/spend")["sizing"]
     assert after["ask"] is None and after["turn"] == "working"
 
@@ -486,7 +486,7 @@ def test_the_value_chain_puts_each_neighbour_in_its_layer_and_caps_a_layer(api, 
         post(api, "market/edges", {"src": src, "rel": rel, "dst": dst, "evidence_ids": [proof], "properties": props})
 
     with api.app.state.store.transaction() as c:
-        from backend import market as MK
+        from backend.modules.market import market as MK
 
         MK.create_entity(
             c, "human:ana", type="organization", name="Our company", entity_id=MK.OWN_COMPANY_ID, evidence_ids=[proof]

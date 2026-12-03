@@ -1,6 +1,6 @@
-import type { QueryKey } from '@tanstack/react-query';
+import { hashKey, type QueryKey } from '@tanstack/react-query';
 import { newId } from '@/lib/ids';
-import { hold, isNetworkError, isOffline } from './held';
+import { hold, isNetworkError, isOffline, sessionEpoch, shouldHold } from './held';
 import { queryClient } from './query-client';
 
 export { isNetworkError };
@@ -36,6 +36,9 @@ export interface Write<T> {
    * and a refusal is said beside them rather than in a row that has gone.
    */
   wait?: boolean;
+  /** The Idempotency-Key to send it with: the same one again for a resend of the same thing after an answer that never
+      came (a form's Create pressed again), so the server does it once. A fresh one when left out. */
+  idempotencyKey?: string;
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
@@ -53,12 +56,12 @@ const quiet = new Set<string>();
 /**
  * Mark a key root as having no live topic (goals, KPIs, budgets, finance, records: README). Its keys are read
  * again after the person's own writes (below), when the stream is back after being down (live/stream.ts), and on
- * page open when older than QUIET_STALE_MS. Nothing polls. A query's own staleTime still wins (a version never
- * changes: Infinity).
+ * page open when older than `staleTime` (QUIET_STALE_MS unless a live signal of its own keeps it current). Nothing
+ * polls. A query's own staleTime still wins (a version never changes: Infinity).
  */
-export function quietRoot(root: string): void {
+export function quietRoot(root: string, staleTime = QUIET_STALE_MS): void {
   quiet.add(root);
-  queryClient.setQueryDefaults([root], { staleTime: QUIET_STALE_MS });
+  queryClient.setQueryDefaults([root], { staleTime });
 }
 
 export const isQuiet = (key: QueryKey): boolean => typeof key[0] === 'string' && quiet.has(key[0]);
@@ -66,6 +69,23 @@ export const isQuiet = (key: QueryKey): boolean => typeof key[0] === 'string' &&
 /** Read the quiet areas on screen again (the stream is back). */
 export function refetchQuiet(): void {
   for (const root of quiet) void queryClient.invalidateQueries({ queryKey: [root], refetchType: 'active' });
+}
+
+interface PendingEntry {
+  tainted: boolean;
+}
+const activeWrites = new Map<string, PendingEntry[]>();
+
+function finishEntry(keyHash: string, entry: PendingEntry, failed: boolean): void {
+  const list = activeWrites.get(keyHash);
+  if (!list) return;
+  const idx = list.indexOf(entry);
+  if (idx < 0) return;
+  if (failed) {
+    for (let i = idx + 1; i < list.length; i++) list[i]!.tainted = true;
+  }
+  list.splice(idx, 1);
+  if (!list.length) activeWrites.delete(keyHash);
 }
 
 /**
@@ -77,29 +97,48 @@ export async function write<T>(w: Write<T>): Promise<T> {
   const holdable = w.offline === 'hold';
   if (isOffline() && !holdable) throw new NeedsConnection();
   const keys = keysOf(w.key);
-  const idem = newId();
+  const idem = w.idempotencyKey ?? newId();
+  // The session this write belongs to: after a sign-out its answer, or its refusal, touches no cache (the cleared one
+  // now belongs to whoever signs in next).
+  const epoch = sessionEpoch();
   const show = (queryKey: QueryKey) => {
     // A read in flight would land over the change: cancel it (the stream or a later read brings it back).
     void queryClient.cancelQueries({ queryKey });
     const before = queryClient.getQueryData(queryKey);
     const after = queryClient.setQueryData(queryKey, w.optimistic);
-    return { queryKey, before, after };
+    const keyHash = hashKey(queryKey);
+    const entry: PendingEntry = { tainted: false };
+    if (!w.wait) {
+      const list = activeWrites.get(keyHash);
+      if (list) list.push(entry);
+      else activeWrites.set(keyHash, [entry]);
+    }
+    return { queryKey, keyHash, before, after, entry };
   };
   const shown = w.wait ? [] : keys.map(show);
   const send = () => w.send(idem);
   let answer: T;
   try {
-    answer = await (isOffline() ? hold(send) : send().catch((err: unknown) => (holdable && isNetworkError(err) ? hold(send) : Promise.reject(err))));
+    answer = await (holdable && shouldHold() ? hold(send) : send().catch((err: unknown) => (holdable && isNetworkError(err) && sessionEpoch() === epoch ? hold(send) : Promise.reject(err))));
   } catch (err) {
-    for (const { queryKey, before, after } of shown) {
+    if (sessionEpoch() !== epoch) {
+      // nothing of it is shown any more: a later session's writes on the key are not tainted by it
+      for (const { keyHash, entry } of shown) finishEntry(keyHash, entry, false);
+      throw err;
+    }
+    for (const { queryKey, keyHash, before, after, entry } of shown) {
+      finishEntry(keyHash, entry, true);
+      const current = queryClient.getQueryData(queryKey);
       // Nothing was read here before: what shows is made up. setQueryData(undefined) does nothing, so reset it
-      // (an open view reads it again).
+      // only when nothing else populated or changed the key since.
       if (before === undefined) {
-        void queryClient.resetQueries({ queryKey, exact: true });
+        if (current === after && !entry.tainted) void queryClient.resetQueries({ queryKey, exact: true });
+        else if (w.revert) queryClient.setQueryData(queryKey, (c: unknown) => (w.revert as NonNullable<Write<T>['revert']>)(c, err));
+        else void queryClient.invalidateQueries({ queryKey });
         continue;
       }
-      if (w.revert) queryClient.setQueryData(queryKey, (current: unknown) => (w.revert as NonNullable<Write<T>['revert']>)(current, err));
-      else if (queryClient.getQueryData(queryKey) === after) queryClient.setQueryData(queryKey, before);
+      if (w.revert) queryClient.setQueryData(queryKey, (c: unknown) => (w.revert as NonNullable<Write<T>['revert']>)(c, err));
+      else if (!entry.tainted && current === after) queryClient.setQueryData(queryKey, before);
       else void queryClient.invalidateQueries({ queryKey });
       // Changed meanwhile by someone else (409): read the truth.
       if (conflict(err)) void queryClient.invalidateQueries({ queryKey });
@@ -107,6 +146,8 @@ export async function write<T>(w: Write<T>): Promise<T> {
     if (w.wait && conflict(err)) for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
     throw err;
   }
+  for (const { keyHash, entry } of shown) finishEntry(keyHash, entry, false);
+  if (sessionEpoch() !== epoch) return answer;
   for (const queryKey of keys) {
     // Only what was read: a change shown after the answer never makes up a list that was not on screen.
     if (w.wait && queryClient.getQueryData(queryKey) !== undefined) show(queryKey);

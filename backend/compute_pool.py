@@ -3,10 +3,11 @@
 
 import hashlib
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import Request
 
 from clients import harness_manifests
 
@@ -23,13 +24,17 @@ from . import (
     store,
     task_reads,
 )
+from . import api_routing
 from .api_contract import api_v2, error
 from .auth import Identity
+from .deps import Injected
 from .store import H as _H
 from .store import Problem, encode
 
 if TYPE_CHECKING:
     from .agent_subscriptions import Payment
+    from .auth import Auth
+    from .deps import Deps
     from .config import Settings
     from .execution import Execution
 
@@ -611,82 +616,122 @@ def resume_return(c: Connection, execution: "Execution | None", runner: str, pen
         return_guests(c, runner)
 
 
-def install(app: FastAPI, store: Any, auth: Any, mutate: Any) -> None:
-    from . import cloud_machines, events, model_subscriptions
+def _check(auth: "Auth", denied: str, c: Connection, who: Identity) -> None:
+    from . import model_subscriptions
+
+    auth.sync_access(c)  # pyright: ignore[reportUnknownMemberType] - Auth is untyped
+    if not model_subscriptions._may_manage(auth, who):  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - uses the same company settings access rule as plan exits
+        raise Problem("forbidden", denied, 403)
+
+
+def _denied(name: str) -> str:
+    return f"Only a company admin may manage {name}"
+
+
+def _get_setting(request: Request, deps: "Deps", setting: str, name: str) -> dict[str, bool]:
+    store = deps.store
+    auth = deps.auth
+    with cast("AbstractContextManager[Connection]", store.read()) as c:
+        _check(auth, _denied(name), c, request.state.identity)
+        return {"enabled": plan_exits.stored_flags(c, setting).get(setting) == "true"}
+
+
+def _put_setting(
+    request: Request, deps: "Deps", body: plan_exits.ChangeRouting, setting: str, name: str
+) -> dict[str, bool]:
+    from . import cloud_machines, events
 
     machines: Any = cloud_machines
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
 
-    def register(setting: str, slug: str, name: str, operation: str) -> None:
-        path = "/api/v2/settings/" + slug
-        denied = f"Only a company admin may manage {name}"
-        forbidden = {"403": error(denied)}
-
-        def check(c: Connection, who: Identity) -> None:
-            auth.sync_access(c)
-            if not model_subscriptions._may_manage(auth, who):  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - uses the same company settings access rule as plan exits
-                raise Problem("forbidden", denied, 403)
-
-        @app.get(
-            path,
-            **api_v2(
-                "Computers", "get" + operation, f"Read company {name}", plan_exits.ChangeRouting, responses=forbidden
-            ),
-        )
-        def get_setting(request: Request) -> dict[str, bool]:
-            with store.read() as c:
-                check(c, request.state.identity)
-                return {"enabled": plan_exits.stored_flags(c, setting).get(setting) == "true"}
-
-        @app.put(
-            path,
-            **api_v2(
-                "Computers",
-                "set" + operation,
-                f"Set company {name}",
-                plan_exits.ChangeRouting,
-                responses={
-                    **forbidden,
-                    **(
-                        {"409": error("Burst re-home or the HQ daily budget is missing")}
-                        if setting == AUTOSCALE
-                        else {}
-                    ),
-                },
-            ),
-        )
-        def put_setting(request: Request, body: plan_exits.ChangeRouting) -> dict[str, bool]:
-            def work(c: Connection) -> dict[str, bool]:
-                if setting == AUTOSCALE and body.enabled:
-                    flags = plan_exits.stored_flags(c, SETTING, AUTOSCALE)
-                    if flags.get(SETTING) != "true":
-                        raise Problem("burst_rehome_required", "Enable Burst re-home before autoscaling.", 409)
-                    if not machines.burst_budget(c):
-                        raise Problem("daily_budget_required", "Configure a daily Burst budget in HQ first.", 409)
-                    if flags.get(AUTOSCALE) != "true":
-                        c.execute(
-                            "DELETE FROM registry_metadata WHERE key IN (?,?)",
-                            (machines.BURST_FAILURES, machines.BURST_NEXT),
-                        )
+    def work(c: Connection) -> dict[str, bool]:
+        if setting == AUTOSCALE and body.enabled:
+            flags = plan_exits.stored_flags(c, SETTING, AUTOSCALE)
+            if flags.get(SETTING) != "true":
+                raise Problem("burst_rehome_required", "Enable Burst re-home before autoscaling.", 409)
+            if not machines.burst_budget(c):
+                raise Problem("daily_budget_required", "Configure a daily Burst budget in HQ first.", 409)
+            if flags.get(AUTOSCALE) != "true":
                 c.execute(
-                    "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (setting, "true" if body.enabled else "false"),
+                    "DELETE FROM registry_metadata WHERE key IN (?,?)",
+                    (machines.BURST_FAILURES, machines.BURST_NEXT),
                 )
-                if setting == SETTING:
-                    pooled: Any = c  # the store adds after-commit hooks to its pooled connections
-                    after_commit: list[Callable[[], None]] = pooled.after_commit
-                    after_commit.append(lambda: store.set_burst_rehome(body.enabled))
-                    if not body.enabled:
-                        c.execute("UPDATE registry_metadata SET value='false' WHERE key=?", (AUTOSCALE,))
-                if not body.enabled:
-                    machines.drain_managed_burst(c)
-                events.tell_runners(  # pyright: ignore[reportUnknownMemberType] - the runner event dispatcher is untyped
-                    c, "assignments", "SELECT runner_id AS rid FROM cloud_machines WHERE bot GLOB '_burst:[0-9]*'"
-                )
-                H.event(c, request.state.identity.actor, "settings." + setting, setting, {"enabled": body.enabled})
-                return {"enabled": body.enabled}
+        c.execute(
+            "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (setting, "true" if body.enabled else "false"),
+        )
+        if setting == SETTING:
+            pooled: Any = c  # the store adds after-commit hooks to its pooled connections
+            after_commit: list[Callable[[], None]] = pooled.after_commit
+            after_commit.append(lambda: store.set_burst_rehome(body.enabled))  # pyright: ignore[reportUnknownMemberType] - Store is untyped
+            if not body.enabled:
+                c.execute("UPDATE registry_metadata SET value='false' WHERE key=?", (AUTOSCALE,))
+        if not body.enabled:
+            machines.drain_managed_burst(c)
+        events.tell_runners(  # pyright: ignore[reportUnknownMemberType] - the runner event dispatcher is untyped
+            c, "assignments", "SELECT runner_id AS rid FROM cloud_machines WHERE bot GLOB '_burst:[0-9]*'"
+        )
+        H.event(c, request.state.identity.actor, "settings." + setting, setting, {"enabled": body.enabled})
+        return {"enabled": body.enabled}
 
-            check_write: Callable[[Connection], None] = lambda c: check(c, request.state.identity)
-            return mutate(request, body, work, check=check_write)
+    check_write: Callable[[Connection], None] = lambda c: _check(auth, _denied(name), c, request.state.identity)
+    return mutate(request, body, work, check=check_write)
 
-    register(SETTING, "burst-rehome", "Burst re-home", "BurstRehome")
-    register(AUTOSCALE, "burst-autoscale", "Burst autoscaling", "BurstAutoscale")
+
+def get_burst_rehome(request: Request, deps: Injected) -> dict[str, bool]:
+    return _get_setting(request, deps, SETTING, "Burst re-home")
+
+
+def put_burst_rehome(request: Request, deps: Injected, body: plan_exits.ChangeRouting) -> dict[str, bool]:
+    return _put_setting(request, deps, body, SETTING, "Burst re-home")
+
+
+def get_burst_autoscale(request: Request, deps: Injected) -> dict[str, bool]:
+    return _get_setting(request, deps, AUTOSCALE, "Burst autoscaling")
+
+
+def put_burst_autoscale(request: Request, deps: Injected, body: plan_exits.ChangeRouting) -> dict[str, bool]:
+    return _put_setting(request, deps, body, AUTOSCALE, "Burst autoscaling")
+
+
+router = api_routing.router()
+
+
+def _register(
+    setting: str,
+    slug: str,
+    name: str,
+    operation: str,
+    get_setting: Callable[..., dict[str, bool]],
+    put_setting: Callable[..., dict[str, bool]],
+) -> None:
+    """A company setting's read and write, under the route names the install's closures had (get_setting,
+    put_setting)."""
+    path = "/api/v2/settings/" + slug
+    denied = _denied(name)
+    forbidden = {"403": error(denied)}
+    router.get(
+        path,
+        **api_v2("Computers", "get" + operation, f"Read company {name}", plan_exits.ChangeRouting, responses=forbidden),
+        name="get_setting",
+    )(get_setting)
+    router.put(
+        path,
+        **api_v2(
+            "Computers",
+            "set" + operation,
+            f"Set company {name}",
+            plan_exits.ChangeRouting,
+            responses={
+                **forbidden,
+                **({"409": error("Burst re-home or the HQ daily budget is missing")} if setting == AUTOSCALE else {}),
+            },
+        ),
+        name="put_setting",
+    )(put_setting)
+
+
+_register(SETTING, "burst-rehome", "Burst re-home", "BurstRehome", get_burst_rehome, put_burst_rehome)
+_register(AUTOSCALE, "burst-autoscale", "Burst autoscaling", "BurstAutoscale", get_burst_autoscale, put_burst_autoscale)

@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import company_file as C
-from backend import market_spend as MS
+from backend.modules.market import market_spend as MS
 from backend import people_remove, views
 from backend.app import create_app
 from backend.auth import Identity
@@ -1980,9 +1980,10 @@ def test_the_finance_owner_keeps_its_corporate_seat_and_moves_under_the_corporat
     assert stored_line(api, "finance-owner") == hired.json()["bot"]
 
 
-def swarm_text(drafts=None):
+def swarm_text(drafts=None, named=None):
     """A format 0.4 file: the Assistant, Agent Ops, a Content Owner seat and an Email Owner seat, a goal, Priya with the
-    email the visitor typed (she holds no seat), the agents' drafts (waiting, approved and skipped) and two rules said."""
+    email the visitor typed (she holds no seat), the agents' drafts (waiting, approved and skipped) and two rules said.
+    With `named`, the tools the visitor named too (format 0.5)."""
     draft = C.blank()
     draft["company"]["signals"] = ["sells_services"]
     draft = C.Turn(draft).finish()
@@ -2022,12 +2023,28 @@ def swarm_text(drafts=None):
         statuses = {"d2": "approved", "d3": "approved", "d4": "skipped"}
         for row in draft["drafts"]:
             row["status"] = statuses.get(row["id"], "waiting")
+    if named:
+        draft["tools"] = {"mode": "custom", "connect": ["mail"], "named": named}
     return C.to_yaml(draft)
+
+
+def test_a_0_5_file_imports_its_0_4_work_and_keeps_the_tools_it_names_for_setup(environment):
+    """Format 0.5 is 0.4 plus the tools the visitor named: the drafts, the said rules and Priya's email still import, and
+    the setup record keeps the tools (`company_import.tools`) for setup in the app to offer connecting."""
+    api = environment()
+    named = [{"id": "gmail", "name": "Gmail"}, {"id": "shopify", "name": "Shopify"}, {"id": "linear", "name": "Linear"}]
+    text = swarm_text(named=named)
+    assert "version: 0.5" in text
+    summary = preview_and_import(api, text)
+    assert summary["drafts"] == {"waiting": 2, "approved": 2, "skipped": 1, "unowned": 0} and len(summary["said"]) == 2
+    record = api.get("/api/v2/setup", headers=signed_in()).json()["company_import"]
+    assert record["tools"] == named and record["drafts"]["waiting"] == 2 and record["said"] == 2
+    assert [(p["name"], p.get("email")) for p in record["people"]] == [("Priya", "priya@acme.example")]
 
 
 def test_a_0_4_file_imports_its_drafts_as_tasks_its_asks_once_and_its_said_rules_as_company_rules(environment):
     """Each draft not skipped is a task owned by the agent that drafted it, on its goal, with the draft as the agent's own
-    message: a waiting one asks the owner Send / Edit / Later in Needs you, an approved one asks nothing. The seats whose
+    message: a waiting one asks the owner Approve / Edit / Drop in Needs you, an approved one asks nothing. The seats whose
     agents drafted go live to hold them. The said rules are company rules by the owner, in their words. Priya is kept to
     invite with her email, not invited. Importing the same file again makes nothing twice."""
     from backend import company_import as CI
@@ -2066,7 +2083,7 @@ def test_a_0_4_file_imports_its_drafts_as_tasks_its_asks_once_and_its_said_rules
     assert "Our spring list." in said[tasks["Spring blends"]["id"]]["body"]
     marks = rows(api, "SELECT task_id,person_id,choices,cleared_at FROM question_marks")
     assert sorted((m["task_id"], m["person_id"], json.loads(m["choices"]), m["cleared_at"]) for m in marks) == sorted(
-        (tasks[title]["id"], "human:owner", ["Send", "Edit", "Later"], None)
+        (tasks[title]["id"], "human:owner", ["Approve", "Edit", "Drop"], None)
         for title in ("Welcome email", "Tools to connect")
     )
     needs = api.get("/api/v2/needs-you", headers=signed_in())
@@ -2079,7 +2096,7 @@ def test_a_0_4_file_imports_its_drafts_as_tasks_its_asks_once_and_its_said_rules
     ]
     assert all(json.loads(r["who"])["all_bots"] for r in rules)
     record = api.get("/api/v2/setup", headers=signed_in()).json()["company_import"]
-    assert record["drafts"]["waiting"] == 2 and record["said"] == 2
+    assert record["drafts"]["waiting"] == 2 and record["said"] == 2 and "tools" not in record
     assert [(p["name"], p.get("email"), p.get("invited_at")) for p in record["people"]] == [
         ("Priya", "priya@acme.example", None)
     ]
@@ -2193,11 +2210,12 @@ def test_drafts_that_share_a_title_all_import_and_their_words_reach_nobody(envir
     assert any("[key removed]" in m["body"] for m in body) and not any("hunter2pass" in m["body"] for m in body)
 
 
-def test_only_the_owners_send_on_its_card_releases_a_waiting_draft(environment, monkeypatch):
+def test_only_the_owners_approve_on_its_card_releases_a_waiting_draft(environment, monkeypatch):
     """The server holds a waiting draft's task (backend/setup_drafts.py): the claim starts no run of its agent on it, the
-    owner's own messages included. Words never release it: "Send me a preview first", a typed "Send" and Agent Ops
-    tapping Send in the owner's name all leave it waiting, with no wake, and the card is asked again. The owner's own
-    tap of Send on the card does, once a plan is connected ("Connect your plan first" before), and wakes the agent once."""
+    owner's own messages included. Words never release it: "Approve after a preview", a typed "Approve" and Agent Ops
+    tapping Approve in the owner's name all leave it waiting, with no wake, and the card is asked again. The owner's own
+    tap of Approve on the card does, once a plan is connected ("Connect your plan first" before), and wakes the agent
+    once."""
     from backend import execution, question_marks, setup_drafts
 
     api = environment()
@@ -2233,27 +2251,63 @@ def test_only_the_owners_send_on_its_card_releases_a_waiting_draft(environment, 
         return rows(api, "SELECT status FROM setup_drafts WHERE task_id='%s'" % task)[0]["status"]
 
     sent = "SELECT id FROM messages WHERE body LIKE '%s%%'" % setup_drafts.SENT[:40]
-    say("Send me a preview first", ask=card())
+    say("Approve after a preview", ask=card())
     assert status() == "waiting" and not rows(api, sent)
     assert refusals() and set(refusals()) == {setup_drafts.DRAFT_WAIT}
-    say("Send")  # typed, not the card's
+    say("Approve")  # typed, not the card's
     assert status() == "waiting" and not rows(api, sent)
-    with api.app.state.store.transaction() as c:  # Agent Ops tapping Send in the owner's name
+    with api.app.state.store.transaction() as c:  # Agent Ops tapping Approve in the owner's name
         token = H.VIA.set("botops")
         try:
             with question_marks.answering(card()[len("qmark:") :]):
-                H.task_comment(c, "human:owner", task, "Send")
+                H.task_comment(c, "human:owner", task, "Approve")
         finally:
             H.VIA.reset(token)
     assert status() == "waiting" and not rows(api, sent)
-    refused = say("Send", ask=card(), code=409)
+    refused = say("Approve", ask=card(), code=409)
     assert refused.json()["error"]["detail"] == setup_drafts.NO_PLAN and status() == "waiting"
     monkeypatch.setattr(setup_drafts, "plan_connected", lambda c: True)
-    say("Send", ask=card())
+    say("Approve", ask=card())
     assert status() == "approved" and len(rows(api, sent)) == 1
     assert setup_drafts.DRAFT_WAIT not in refusals()
-    say("Send")
+    say("Approve")
     assert len(rows(api, sent)) == 1
+
+
+def test_a_card_asked_before_approve_still_releases_on_send_and_later_drops_it(environment, monkeypatch):
+    """Tasks imported before Approve keep their Send / Edit / Later card: Later leaves it waiting with no card asked again,
+    and Send on a card that offers it approves the draft."""
+    from backend import setup_drafts
+
+    api = environment()
+    preview_and_import(api, swarm_text())
+    monkeypatch.setattr(setup_drafts, "plan_connected", lambda c: True)
+    task = rows(api, "SELECT id, conversation_id FROM tasks WHERE title='Tools to connect'")[0]
+    bot = rows(api, "SELECT bot_id FROM setup_drafts WHERE task_id='%s'" % task["id"])[0]["bot_id"]
+    with api.app.state.store.transaction() as c:  # its computer brought it up
+        c.execute("UPDATE bots SET state='active' WHERE id=?", (bot_ids(api)["agent-ops"],))
+
+    def legacy_card():
+        with api.app.state.store.transaction() as c:  # it replaces the agent's open card there
+            mark = setup_drafts.ask(
+                c, bot, task["id"], "human:owner", "Send this draft?", "", choices=("Send", "Edit", "Later")
+            )
+        return "qmark:" + mark["id"]
+
+    def say(text, card):
+        said = api.post(f"/api/v2/tasks/{task['id']}/comments", json={"text": text, "ask": card}, headers=signed_in())
+        assert said.status_code in (200, 201), said.text
+
+    def open_cards():
+        return rows(api, "SELECT id FROM question_marks WHERE task_id='%s' AND cleared_at IS NULL" % task["id"])
+
+    def status():
+        return rows(api, "SELECT status FROM setup_drafts WHERE task_id='%s'" % task["id"])[0]["status"]
+
+    say("Later", legacy_card())
+    assert status() == "waiting" and not open_cards()
+    say("Send", legacy_card())
+    assert status() == "approved"
 
 
 def test_a_setup_drafts_turn_gets_no_gateway_fallback():

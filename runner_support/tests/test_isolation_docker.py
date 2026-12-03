@@ -23,14 +23,16 @@ from pathlib import Path
 
 import pytest
 
+from backend.tests.helpers.wait import wait_for
+
 pytestmark = pytest.mark.slow  # Docker: opt-in
 
 IMAGE = os.environ.get("TICO_RUNNER_TEST_IMAGE", "").strip()
 HERE = Path(__file__).parent / "isolation"
 
 
-def docker(*args, **kwargs):
-    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=300, **kwargs)
+def docker(*args, timeout=300, **kwargs):
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, **kwargs)
 
 
 @pytest.fixture(scope="module")
@@ -374,6 +376,7 @@ def harnesses():
                 "harness": runtime,
                 "runtime": runtime,
                 "host": manifest["host"],
+                "protocol": manifest.get("protocol"),
                 "executable": manifest["executable"],
                 "bot": "acme-" + "".join(c if c.isalnum() else "-" for c in runtime),
                 "version_args": (manifest.get("version") or {}).get("args") or ["--version"],
@@ -467,6 +470,7 @@ class Stack:
         spec = {
             h["executable"]: {
                 "host": h["host"],
+                "protocol": h["protocol"],
                 "version_args": h["version_args"],
                 "version": "9.9.9 (fake)",
                 "status": h["status"],
@@ -525,17 +529,27 @@ class Stack:
         return ids
 
     def completions(self, ids):
-        deadline = time.monotonic() + WAIT_SECONDS
-        while True:
-            listed = docker("exec", self.hub, "ls", "/work/done").stdout.split()
+        listed, deadline = [], time.monotonic() + WAIT_SECONDS
+
+        def left():  # each Docker call gets what is left of the wait, so none runs on past it
+            return max(deadline - time.monotonic(), 1)
+
+        def settled():
+            listed[:] = docker("exec", self.hub, "ls", "/work/done", timeout=left()).stdout.split()
             if all(f"{aid}.json" in listed for aid in ids):
-                break
+                return True
             if time.monotonic() > deadline:
-                pending = [aid for aid in ids if f"{aid}.json" not in listed]
-                raise AssertionError(f"turns {pending} did not finish in {WAIT_SECONDS} s\n{self.logs()}")
-            if docker("inspect", "-f", "{{.State.Running}}", self.runner).stdout.strip() != "true":
-                break  # the runner stopped: nothing more will finish, and the caller reports the turns missing
-            time.sleep(2)
+                return False  # out of time: the turns still missing are reported below
+            # The runner stopped: nothing more will finish, and the caller reports the turns missing.
+            return docker("inspect", "-f", "{{.State.Running}}", self.runner, timeout=left()).stdout.strip() != "true"
+
+        try:
+            wait_for(
+                settled, "every turn finished", seconds=WAIT_SECONDS, every=2, ignoring=(subprocess.TimeoutExpired,)
+            )
+        except AssertionError:
+            pending = [aid for aid in ids if f"{aid}.json" not in listed]
+            raise AssertionError(f"turns {pending} did not finish in {WAIT_SECONDS} s\n{self.logs()}") from None
         return {
             aid: json.loads(self.must("exec", self.hub, "cat", f"/work/done/{aid}.json") or "null") or {}
             for aid in ids

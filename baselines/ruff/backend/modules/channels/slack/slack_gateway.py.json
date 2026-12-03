@@ -1,0 +1,6 @@
+{
+  "backend/modules/channels/slack/slack_gateway.py": {
+    "BLE001": 13,
+    "S110": 1
+  }
+}

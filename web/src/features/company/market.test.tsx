@@ -381,3 +381,39 @@ describe('Market set-up @s329', () => {
     await waitFor(() => expect(toasts).toHaveBeenCalledWith({ text: 'The Librarian is not running yet', kind: 'failed' }));
   });
 });
+
+describe('Market external URL validation', () => {
+  it('blocks non-http(s) URLs in estimate evidence, param sources, and buyer posts', async () => {
+    serve(nothing);
+    const badSpend: MarketSpend = {
+      ...spend,
+      segments: [
+        {
+          ...spend.segments![0]!,
+          estimates: [
+            {
+              id: 'z1',
+              method: 'bottom_up',
+              status: 'proposed',
+              spend_usd: 12_000_000,
+              params: { vans_per_city: { value: 4000, source: 'javascript:alert(1)' } },
+              evidence: [{ source_url: 'javascript:alert(2)', quote: 'Quoted figure' }],
+            },
+          ],
+        },
+      ],
+    };
+    market({ spend: badSpend });
+    queryClient.setQueryData<ListeningStats>(listeningStatsQuery.queryKey, {
+      daily: [],
+      recent: [{ item_id: 'p1', text: 'Unsafe post', source: 'Reddit', url: 'javascript:alert(3)' }],
+    });
+
+    show(<StrategyPage tab="market" search={{ panel: 'segment:s1' }} />, at('segment:s1'));
+    expect(await screen.findByText('Quoted figure')).toBeTruthy();
+    expect(screen.getByText('Unsafe post')).toBeTruthy();
+
+    const badLinks = Array.from(document.querySelectorAll('a[href]')).filter((a) => !/^(\/|https?:\/\/)/i.test(a.getAttribute('href') ?? ''));
+    expect(badLinks).toEqual([]);
+  });
+});

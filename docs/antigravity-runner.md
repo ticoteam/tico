@@ -18,14 +18,17 @@ Tico runs `agy` the way T3 Code does: `agy acp --gemini-dir <home> --app-data-di
 (JSON-RPC over its input and output). `<home>` is the bot's own `~/.gemini` on the computer's own sign-in, and a plan
 turn's own home on a plan; only `agy acp` takes its home from that flag (headless `agy -p` and `agy models` read
 `$HOME/.gemini` whatever `GEMINI_HOME` says). It runs with `GEMINI_HOME` set to that home, no `BROWSER`, unbuffered
-output, a `TMPDIR` of its own (where it unpacks its runtime, about 1 GB, on every start) in the runner's own
-`tico-agy-<uid>` folder of the system's temp folder (a sign-in's `agy` too), removed once it has exited. Each folder's
-lock beside it is held while it is in use, so the next runner start clears only what a killed run left there, never a
-folder another live runner of the same user holds, and, on Linux, a CA bundle when none is set. A new process says
+output and, on Linux, a CA bundle when none is set. It keeps the turn's own `TMPDIR`, as T3 Code's has since 30 Nov
+2026: `agy` and every shell command it runs see the same temp folder as the bot's Claude or Codex turns, and what they
+leave there outlives the process. A sign-in check's `agy` works in a folder of the runner's own `tico-agy-<uid>` folder
+in the system's temp folder, removed once it has exited; its lock beside it is held while it is in use, so the next
+runner start clears only what a killed check, or a release that still gave each `agy` its own `TMPDIR` there, left,
+never a folder another live runner of the same user holds. A new process says
 `initialize`, `authenticate` (a plan turn with the Google account's method; any other with the computer's own: a
 `GEMINI_API_KEY` signs in with the Gemini API key, a `GOOGLE_API_KEY` or Application Default Credentials (`AGY_ADC_AUTH`,
 `GOOGLE_APPLICATION_CREDENTIALS`) with Google Cloud, else the Google account), resumes the thread's conversation (`session/resume`)
-or begins one (`session/new`, given the bot's MCP servers of a transport `agy` offers, none so far), sets the model
+or begins one (`session/new`, given Tico's own tools as a stdio MCP server, as T3 Code passes its own, and the bot's
+MCP servers of a transport `agy` offers, none so far), sets the model
 and thinking level as the session's config options when the session offers them (else `agy`'s own stay), and sends `session/prompt`; tool permissions are given as asked.
 A sign-in `agy` has not got (`Authentication required`, or "No browser is available here") fails the turn as a
 sign-in, and `QUOTA_EXHAUSTED` (or a typed `refusal`) as a usage limit. `agy` streams a failed model call as chat
@@ -72,9 +75,10 @@ thread, holding its conversation open, in the runner's session keeper (`keeper.r
 least 8). The hub still claims, starts and completes each message; only the process is reused, and the turn's timings
 say `warm: true`. The thread's next turn goes straight to `session/prompt` there, setting the model and thinking level
 on the live session first when they changed. The runner releases a kept process after 2 minutes unused (checked every 15 seconds, so a plan removed meanwhile
-can be held up to about 2 minutes 15 seconds plus the process's stop; T3's idle timeout. A late reply is `agy`'s one
-background work: from its first words or a permission it asks, through its wake, to the turn that wake starts, the
-process stays up to 30 minutes, not the keeper's general 4 hours for other harnesses' background work), when the keeper is full (oldest first), when it stops, and when a turn would start `agy`
+can be held up to about 2 minutes 15 seconds plus the process's stop; T3's idle timeout. Its background work keeps it
+longer: a command, schedule or child agent still running, below, up to the keeper's 4 hours (checked every 2 minutes),
+and a late reply, from its first words or a permission it asks, through its wake, to the turn that wake starts, up to
+30 minutes), when the keeper is full (oldest first), when it stops, and when a turn would start `agy`
 differently (another home, environment, folder or MCP servers, or another plan or a sign-in the plan was handed again:
 a turn no longer handed the plan never goes on in its process): that turn starts a new one. The turn's own token and
 its turn-limit scope (`TICO_TURN_SCOPE`) are not compared: on a computer with turn limits the process stays in the
@@ -110,6 +114,25 @@ given the whole prompt and the conversation's recent history when there is one; 
 the new one has worked, and the next turn is told the history again unless this one was and succeeded. Nothing runs
 twice. When `agy` exits, whatever of its process group is left (a tool it started) is stopped too; a tool it left
 running when its turn ended keeps running while the process is kept.
+
+A command `agy` leaves running when it answers the prompt (one that is not a daemon), its own `schedule` call, or a
+child agent it launched that is still at work keeps the turn open, as T3 Code does: `agy` replies by itself once that
+ends, with no prompt open, and that reply is the turn's, in the same thread; the turn ends once nothing is left running
+and the reply has ended (its closing `usage_update`), or 10 seconds after the last one ended with no reply begun. Only
+the turn's own work holds it: a command an earlier turn left running does not. What it asks meanwhile is answered as
+during the prompt. `agy` says nothing over ACP of a child agent's end, so the turn reads `agy`'s own records of it under
+`antigravity-acp/brain/` (as T3 Code does: a child is at work until it reports in its parent's inbox, is killed or is
+parked; every 5 seconds, bounded in size, never through a link). A schedule or child is waited for until it ends, the
+turn is stopped or the run's time is up. As `agy` can lose a command's end, a turn waiting only on commands with nothing
+heard for 30 minutes ends as completed; the process stays past the idle time while that work runs, and what it says
+after the turn ended goes to the thread as a late reply, above. A Stop while the turn waits ends it at once and sends `session/cancel`, which stops
+that work in `agy`.
+
+A message a person sends while the prompt runs goes to `agy` 1.5.0 or later (by `initialize`'s version) as another
+`session/prompt`, which it takes as a steer: it answers the running prompt and carries the turn on under the new one,
+its tools and subagents left alone (T3 Code's; stopping and starting again would stop them). The turn ends with `agy`'s
+answer to the last prompt, its usage that of all of them. Once the prompt is answered (a turn waiting on a command
+included), or on an older `agy`, the message waits for a turn of its own.
 
 Only the initial run gets the recent conversation bootstrap (up to 30 messages).
 Later runs send messages after the last successfully delivered human request,

@@ -10,7 +10,9 @@ baselines/ruff (scripts/baseline_files.py), and the count of each (file, rule) m
 
     python3 scripts/landmines.py --check                     compare every count with its baseline, and check LESSONS.md
     python3 scripts/landmines.py --check --base origin/main  also fail when a baseline count is higher than on the ref
-                                                             (a file git sees as renamed keeps its old path's count)
+                                                             (a file git sees as renamed keeps its old path's count,
+                                                             and a Core file's imports of a module since moved under
+                                                             backend/modules/ leave its core-imports-app count)
     python3 scripts/landmines.py --write                     record today's counts (ban rules are never recorded)
     python3 scripts/landmines.py --lessons                   check skills/honest-code/LESSONS.md alone
 
@@ -19,12 +21,13 @@ line say so). There is no inline opt-out: a line a rule should not match is fixe
 A rule the --base ref's copy of this script does not have yet may bring its own baseline: that is how a rule starts.
 
 Four rules hold the architecture rather than the tests (CLAUDE.md, "Refactor rules"): Core code in backend/ imports no
-Non-Core module, Core imports nothing under backend/modules/ (the Non-Core home) outside backend/app.py and
-backend/api_routing.py, backend/ and clients/ import no more runner_support, and runner_support/ gets no new file. The
-import rules read import statements token by token (one hit per Non-Core module a statement imports). The new-file rule compares
-the tracked paths with the --base ref's tree, so it runs only with --base, as CI runs it. Two bans keep retired things
-out: no-flight-in-hub (the flight recorder's tables are made only in hub.flight.db) and no-tauri (desktop/, Electron, is
-the one desktop app).
+Non-Core module, Core imports nothing under backend/modules/ (the Non-Core home; a ban, as every module there registers)
+outside backend/app.py, backend/api_routing.py and the demo command (backend/demo/__main__.py, every module but
+Growth), backend/ and clients/ import no more runner_support, and
+runner_support/ gets no new file. The import rules read import statements token by token (one hit per Non-Core module a
+statement imports). The new-file rule compares the tracked paths with the --base ref's tree, so it runs only with
+--base, as CI runs it. Two bans keep retired things out: no-flight-in-hub (the flight recorder's tables are made only in
+hub.flight.db) and no-tauri (desktop/, Electron, is the one desktop app).
 
 Three more hold the lifespan and the routes, read from the syntax tree with each scope's imports: backend/app.py starts
 no raw asyncio task (its loops are lifespan workers), backend/ adds no install(app, ...) / register*(app, ...) closure
@@ -35,6 +38,16 @@ One keeps backend/hubdb.py from growing back: its top-level functions are a ratc
 database helper goes into a domain module (backend/hubdb_<domain>.py) that hubdb re-exports, and each domain moved out
 lowers the count. With --base, a function whose name the base's hubdb.py does not have fails too, so deleting one
 function cannot pay for a new one.
+
+Three ratchets hold state races a model checker found (docs/formal-verification.md): an UPDATE of jobs keyed by
+message_id without attempt_id (read in backend SQL strings and .sql files), HeaderMap .get() of X-Forwarded-For or
+Connection in relay-rs/src/ (they may come as several lines: get_all), and a web/src/live/ timer handle assigned again
+with no clearTimeout of it just before.
+
+Three hold performance: no eager import.meta.glob over a wildcard in web/src/ (a ban; an exact file list may stay
+eager, and web/src/actions/all.ts is tooling), no SELECT * or x.* of a wide table (tasks, messages, bot_files,
+fin_feed_txns) in shipped backend SQL strings (a ratchet), and no new useActor/useActors in web/src/features/ and
+web/src/conversation/ (a ratchet: they draw again on each agent's turn).
 """
 
 import argparse
@@ -91,13 +104,15 @@ def big_t(match):
 
 
 # Product areas outside Tico's Core. Core backend code may not import them; they may import Core and each other. Matched
-# against the first name under backend/ (a module or a package). finance.actions is the one bridge Core may import: the
-# agent budget's hold and settle on a run (execution.finance_run_hold) and Finance's setup and grants go through it.
+# against the first name under backend/ (a module or a package). Core reaches Finance through backend/area_hooks.py and
+# the registries Finance fills (webhook_hooks, rules, custody_hooks). Finance (finance, finance_routes,
+# finance_ads_routes, bookkeeper, bills_address; A-4) moved to backend/modules/finance/ and the channel names (calendar_
+# to gcal_) to backend/modules/channels/ (C-4c). Their names stay here, so a new file under one of them at the top of
+# backend/ is Non-Core too; Core imports of the moved ones are core-imports-module, a ban.
 NON_CORE = re.compile(
     r"finance\w*|bookkeeper|bills_address|growth\w*|market\w*|lenses|calendar_\w+|call\w*"
-    r"|live_meetings|meeting\w*|mail\w*|email_\w+|letters|postal_mail|slack_\w+|granola_mcp"
+    r"|live_meetings|meeting\w*|mail\w*|email_\w+|letters|postal_mail|slack_\w+|granola_mcp|gcal_\w+"
 )
-CORE_BRIDGE = ("finance", "actions")
 
 
 # backend/modules/: the home of Non-Core modules (backend/modules/__init__.py). Every package under it is Non-Core, and
@@ -106,9 +121,10 @@ CORE_BRIDGE = ("finance", "actions")
 # Core files may import from backend/modules/.
 MODULES = "modules"
 MODULE_REGISTRARS = {"backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"}
-# Growth (backend/modules/growth/) is wired into Core by these three files only: the demo entry point does not wire it,
-# and the scheduler runs its sync. The scheduler's other module imports stay on core-imports-module.
-GROWTH_WIRING = {"backend/app.py", "backend/scheduler.py", "backend/api_routing.py"}
+# Growth (backend/modules/growth/) registers through these two only: the demo entry point registers other modules.
+GROWTH_REGISTRARS = {"backend/app.py", "backend/api_routing.py"}
+GROWTH = "growth"
+APP_RULE = "core-imports-app"
 
 
 def py_prod(path):
@@ -218,40 +234,46 @@ def imports_matching(path, text, wanted):
     return lines
 
 
-def non_core_package(parts):
-    """Whether an absolute target is in a package under backend/modules/ that NON_CORE names (backend.modules.growth):
-    an area that was Non-Core before it moved keeps its Core imports on core-imports-app, one hit per module."""
-    return len(parts) > 2 and parts[:2] == ["backend", MODULES] and bool(NON_CORE.fullmatch(parts[2]))
-
-
 def non_core_module(parts):
-    if non_core_package(parts):
-        return ".".join(parts[1:4])
     if len(parts) < 2 or parts[0] != "backend" or not NON_CORE.fullmatch(parts[1]):
-        return None
-    if tuple(parts[1:3]) == CORE_BRIDGE:
         return None
     return parts[1]
 
 
 def core_imports_app(path, text):
-    """Growth's wiring (GROWTH_WIRING) may import backend/modules/growth/; every other Core file counts it here."""
-    wiring = path in GROWTH_WIRING
-    return imports_matching(
-        path, text, lambda parts: None if wiring and non_core_package(parts) else non_core_module(parts)
-    )
+    return imports_matching(path, text, non_core_module)
 
 
 def module_package(parts):
     """The package under backend/modules/ an absolute import target names ("support" for backend.modules.support.x),
     or "modules" for backend.modules itself."""
-    if len(parts) < 2 or parts[:2] != ["backend", MODULES] or non_core_package(parts):
-        return None  # a package NON_CORE names is counted once, by core-imports-app
+    if len(parts) < 2 or parts[:2] != ["backend", MODULES]:
+        return None
     return parts[2] if len(parts) > 2 else MODULES
 
 
 def core_imports_module(path, text):
+    """A registrar (MODULE_REGISTRARS) may import every module it registers; the demo command does not register Growth,
+    so its Growth imports count. Every other Core file counts them all."""
+    if path in GROWTH_REGISTRARS:
+        return []
+    if path in MODULE_REGISTRARS:
+        return imports_matching(path, text, lambda parts: GROWTH if module_package(parts) == GROWTH else None)
     return imports_matching(path, text, module_package)
+
+
+FINANCE = "finance"
+
+
+def module_outside_finance(path):
+    """Shipped Python under backend/modules/ that is not Finance's own package (backend/modules/finance/)."""
+    parts = path.split("/")
+    return len(parts) >= 3 and parts[:2] == ["backend", MODULES] and parts[2] != FINANCE and py_prod(path)
+
+
+def module_imports_finance(path, text):
+    """Each import of Finance's package (backend/modules/finance/ or anything in it), eager or inside a function."""
+    return imports_matching(path, text, lambda parts: FINANCE if parts[:3] == ["backend", MODULES, FINANCE] else None)
 
 
 def runner_support_imports(path, text):
@@ -658,6 +680,499 @@ def new_hubdb_defs(root, base):
     ]
 
 
+# Three state races a model checker found (docs/formal-verification.md, formal/), each a one-line shape a reader misses.
+#
+# A job row moves from one attempt to the next while the message it answers stays the same, so an UPDATE of jobs keyed
+# by message_id alone also rewrites the job a newer attempt now runs: a late completion of attempt 1 marked attempt 2's
+# running job completed (ExecutionSteerAndClaim.tla, NoLiveJobClobber). Read in SQL text: a Python string (an f-string's
+# holes read as ?) in shipped backend code, or a .sql file under backend/.
+JOBS_UPDATE = re.compile(r'\bUPDATE\s+(?:jobs\b|"jobs")', re.I)
+JOBS_WHERE = re.compile(r"\bWHERE\b(.*)", re.I | re.S)
+# The key, bare or qualified (jobs.message_id, j.message_id); a trigger's NEW.message_id or OLD.message_id is a value.
+JOBS_KEY = re.compile(r'(?<![.\w"])(?:"?(\w+)"?\.)?"?message_id\b', re.I)
+# What makes the statement safe is a conjunct the whole WHERE requires: the attempt that owns the job, or
+# state='queued' (a queued job belongs to no attempt yet: a requeue clears attempt_id). One inside an OR, a
+# parenthesised OR, or a comment guards nothing.
+JOBS_GUARD = re.compile(
+    r"""(?:"?\w+"?\.)?"?attempt_id"?\s*(?:=|\bIS\b(?!\s+NOT\b)|\bIN\b)(?!\s*(?:"?\w+"?\.)?"?attempt_id\b)"""
+    r"""|(?:"?\w+"?\.)?"?state"?\s*=\s*'queued'\s*(?:$|\b(?:RETURNING|ORDER|LIMIT)\b)""",
+    re.I | re.S,
+)
+
+
+def jobs_sql_scope(path):
+    return path.startswith("backend/") and (py_prod(path) or (path.endswith(".sql") and "/tests/" not in path))
+
+
+def _conjuncts(clause):
+    """The parts of a WHERE clause joined by AND at the top level, each with its outer parentheses taken off, or None
+    when an OR sits at the top level (then no one part is required)."""
+    parts, depth, start, quoted, i = [], 0, 0, False, 0
+    while i < len(clause):
+        ch = clause[i]
+        if ch == "'":
+            quoted = not quoted
+        elif not quoted and ch in "()":
+            depth += 1 if ch == "(" else -1
+        elif not quoted and depth == 0:
+            word = re.match(r"\b(AND|OR)\b", clause[i:], re.I) if (i == 0 or not clause[i - 1].isalnum()) else None
+            if word and word.group(1).upper() == "OR":
+                return None
+            if word:
+                parts.append(clause[start:i])
+                start = i = i + 3
+                continue
+        i += 1
+    parts.append(clause[start:])
+    out = []
+    for part in parts:
+        part = part.strip()
+        inner = _conjuncts(part[1:-1]) if _wrapped(part) else None
+        # A parenthesised AND requires each of its parts; one holding an OR stays whole and guards nothing.
+        out.extend(inner if inner is not None else [part])
+    return out
+
+
+def _wrapped(part):
+    """Whether one pair of parentheses encloses all of `part`."""
+    if not (part.startswith("(") and part.endswith(")")):
+        return False
+    depth, quoted = 0, False
+    for i, ch in enumerate(part):
+        if ch == "'":
+            quoted = not quoted
+        elif not quoted and ch in "()":
+            depth += 1 if ch == "(" else -1
+            if depth == 0:
+                return i == len(part) - 1
+    return False
+
+
+def _statement_end(sql, start):
+    """The offset of the `;` that ends the statement at `start`, outside quoted text, or len(sql)."""
+    quoted = False
+    for i in range(start, len(sql)):
+        if sql[i] == "'":
+            quoted = not quoted
+        elif sql[i] == ";" and not quoted:
+            return i
+    return len(sql)
+
+
+def _without_subqueries(clause):
+    """`clause` with each parenthesised SELECT blanked: its columns are the subquery's, not the update's."""
+    out = list(clause)
+    for match in re.finditer(r"\(\s*SELECT\b", clause, re.I):
+        depth, i = 0, match.start()
+        while i < len(clause):
+            depth += {"(": 1, ")": -1}.get(clause[i], 0)
+            if depth == 0:
+                break
+            i += 1
+        for j in range(match.start() + 1, i):
+            if out[j] != "\n":
+                out[j] = " "
+    return "".join(out)
+
+
+def _blank_sql_comments(sql):
+    """`sql` as code alone, line breaks kept: each comment outside quoted text turned to spaces, and the text of each
+    '...' literal too (its quotes kept), so a `--`, `;`, `(` or WHERE in a literal is text. 'queued' stays: the guard
+    reads it."""
+    out, i, quote = list(sql), 0, None
+    while i < len(sql):
+        ch = sql[i]
+        if quote:
+            if ch == quote:
+                quote = None
+            elif quote == "'" and ch != "\n":
+                out[i] = " "
+        elif ch == "'" and sql.startswith("'queued'", i):
+            i += len("'queued'")
+            continue
+        elif ch in "'\"":
+            quote = ch
+        elif sql.startswith("--", i) or sql.startswith("/*", i):
+            end = sql.find("\n", i) if ch == "-" else sql.find("*/", i + 2)
+            end = len(sql) if end < 0 else end + (0 if ch == "-" else 2)
+            for j in range(i, end):
+                if out[j] != "\n":
+                    out[j] = " "
+            i = end
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _jobs_offsets(sql):
+    """The offset of each `UPDATE jobs` statement in `sql` whose WHERE names message_id and requires neither the
+    attempt nor state='queued' (SQL comments read as blanks)."""
+    sql = _blank_sql_comments(sql)
+    found = []
+    for match in JOBS_UPDATE.finditer(sql):
+        where = JOBS_WHERE.search(sql[match.end() : _statement_end(sql, match.end())])
+        clause = _without_subqueries(where.group(1) if where else "")
+        if not any((key.group(1) or "").upper() not in ("NEW", "OLD") for key in JOBS_KEY.finditer(clause)):
+            continue
+        parts = _conjuncts(clause) or []
+        if not any(JOBS_GUARD.match(part) for part in parts):
+            found.append(match.start())
+    return found
+
+
+def _sql_strings(tree):
+    """(line, text) of each string in the tree that is not a docstring; an f-string is one string, its holes as ?."""
+    docs, inner, out = set(), set(), []
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and body:
+            first = body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                docs.add(id(first.value))
+        if isinstance(node, ast.JoinedStr):
+            inner.update(id(value) for value in node.values)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs | inner:
+            out.append((node.lineno, node.value))
+        elif isinstance(node, ast.JoinedStr):
+            text = "".join(v.value if isinstance(v, ast.Constant) else "?" for v in node.values)
+            out.append((node.lineno, text))
+    return out
+
+
+def jobs_by_message(path, text):
+    """The line each such statement starts on."""
+    if path.endswith(".sql"):
+        sql = _blank_sql_comments(text)
+        return [sql.count("\n", 0, at) + 1 for at in _jobs_offsets(sql)]
+    tree = parsed(text)
+    if tree is None:
+        return []
+    return sorted(line + value.count("\n", 0, at) for line, value in _sql_strings(tree) for at in _jobs_offsets(value))
+
+
+# A proxy may send X-Forwarded-For and Connection as several header lines; HeaderMap::get reads only the first, so a
+# client's own first line hides the proxy's address and a second Connection line's hop headers go through. Read every
+# line with get_all (FV-3).
+RELAY_SINGLE_GET = re.compile(
+    r"""\.get\(\s*(?:"(?i:x-forwarded-for|connection)"|(?:\w+::)*(?:X_FORWARDED_FOR|CONNECTION)\b)"""
+)
+
+
+# A JS/TS or Rust block comment: blanked, line breaks kept, before a scan for calls it may hold as text.
+JS_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+
+
+def relay_source(path):
+    return path.startswith("relay-rs/src/") and path.endswith(".rs")
+
+
+def relay_gets(path, text):
+    """The line each single-value read starts on, read across line breaks (rustfmt wraps long calls)."""
+    joined = "\n".join(script_lines(JS_BLOCK_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text)))
+    return sorted({joined.count("\n", 0, m.start()) + 1 for m in RELAY_SINGLE_GET.finditer(joined)})
+
+
+# A timer handle assigned again while the old timer may still be pending leaves the old one running: it fires after
+# stopLive() and opens a second stream (LiveStream.tla, AtMostOneRetryTimer). The assignment, which may wrap after its
+# `=`, needs a clearTimeout of the same handle that always runs first: a statement of its own at the assignment's
+# indent within LIVE_CLEAR_LINES lines above it with no line between at a smaller indent (that would be a block the
+# clear sat in), or first on the assignment's own line. `if (x) clearTimeout(t)` may not run. A const or let is a new
+# handle, not a hit.
+LIVE_TIMER = re.compile(
+    r"(?<![\w.])(?<!const )(?<!let )(?<!var )(\w*[Tt]imer)\s*=\s*(?:(?:window|globalThis)\.)?setTimeout\("
+)
+LIVE_CLEAR_LINES = 3
+
+
+def live_source(path):
+    return path.startswith("web/src/live/") and path.endswith((".ts", ".tsx")) and ".test." not in path
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def live_timers(path, text):
+    # A clear inside a block comment never runs: blank whole block comments first, keeping the line count.
+    lines = script_lines(JS_BLOCK_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), text))
+    joined = "\n".join(lines)
+    found = set()
+    for match in LIVE_TIMER.finditer(joined):
+        number = joined.count("\n", 0, match.start()) + 1
+        line = lines[number - 1]
+        clear = re.compile(rf"^\s*clearTimeout\(\s*{re.escape(match.group(1))}\s*\);?\s*$")
+        # An earlier assignment of the same handle in between: the clear above it covered that one, not this.
+        reassigned = re.compile(rf"(?<![\w.]){re.escape(match.group(1))}\s*=(?!=)")
+        if clear.match(joined[joined.rfind("\n", 0, match.start()) + 1 : match.start()]):
+            continue
+        own, cleared = _indent(line), False
+        for back in range(number - 2, max(-1, number - 2 - LIVE_CLEAR_LINES), -1):
+            above = lines[back]
+            if clear.match(above) and _indent(above) == own:
+                cleared = True
+                break
+            # An await between them lets another call of the function clear and set the handle in the gap.
+            if reassigned.search(above) or re.search(r"\bawait\b", above):
+                break
+            if above.strip() and _indent(above) < own:
+                break
+        if not cleared:
+            found.add(number)
+    return sorted(found)
+
+
+# Three performance shapes, each one an audit found slowing a live install and fixed site by site.
+#
+# An eager import.meta.glob over a wildcard puts every file it matches into the bundle the app loads before its first
+# paint. An exact list of files is a static import by another name and may stay eager (the actions the app needs in
+# the press that asks, the search providers ready the moment search opens). web/src/actions/all.ts is tooling only.
+EAGER_GLOB_TOOLING = "web/src/actions/all.ts"
+GLOB_CALL = re.compile(r"\bimport\.meta\.glob\b")
+JS_STRING = re.compile(r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`""")
+GLOB_WILDCARD = re.compile(r"[*?{\[]")
+EAGER_TRUE = re.compile(r"\beager\s*:\s*true\b")
+
+
+def eager_glob_scope(path):
+    return (
+        path.startswith("web/src/")
+        and path.endswith((".ts", ".tsx"))
+        and ".test." not in path
+        and path != EAGER_GLOB_TOOLING
+    )
+
+
+def _call_arguments(text, start):
+    """The top-level arguments of the call whose `(` is the first one at or after `start`, as source text, and the
+    offset just past its `)`; strings are skipped whole, so a `,` or `)` in a path is text."""
+    open_at = text.find("(", start)
+    if open_at < 0:
+        return [], len(text)
+    args, depth, begin, i = [], 0, open_at + 1, open_at
+    while i < len(text):
+        quoted = JS_STRING.match(text, i) if text[i] in "'\"`" else None
+        if quoted:
+            i = quoted.end()
+            continue
+        ch = text[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                args.append(text[begin:i])
+                return [arg for arg in args if arg.strip()], i + 1
+        elif ch == "," and depth == 1:
+            args.append(text[begin:i])
+            begin = i + 1
+        i += 1
+    return [arg for arg in args if arg.strip()], len(text)
+
+
+# After one of these a `/` starts a regular expression, not a division.
+JS_BEFORE_REGEX = frozenset("(,=:[!&|?{};+-*%<>~^")
+JS_REGEX_WORDS = frozenset("return typeof case in of delete void throw new yield await else do".split())
+JS_WORD = re.compile(r"[\w$]+")
+
+
+def _blank_js_comments(text, strings=False):
+    """`text` with each // and /* */ comment turned to spaces, line breaks kept, and with `strings` the text of each
+    string, template literal and regular expression too (quotes and a template's ${...} code kept), so what is left is
+    code alone. Read as a small lexer: a glob's own path ('/src/*/x.ts') holds a `/*` that is text, a regular
+    expression may hold a quote or a backtick, and a template literal holds code in its holes."""
+    out, n = list(text), len(text)
+
+    def blank(a, b):
+        for j in range(a, b) if strings else ():
+            if out[j] != "\n":
+                out[j] = " "
+
+    def template(i):
+        """From inside a template literal at `i`: the offset after its closing backtick, or after the `${` of a hole
+        (pushed on `holes`)."""
+        begin = i
+        while i < n:
+            if text[i] == "\\":
+                i += 2
+            elif text[i] == "`":
+                blank(begin, i)
+                return i + 1
+            elif text.startswith("${", i):
+                blank(begin, i)
+                holes.append(0)
+                return i + 2
+            else:
+                i += 1
+        blank(begin, n)
+        return n
+
+    holes, last, i = [], "", 0  # holes: brace depth in each open template hole; last: the code token before i
+    while i < n:
+        ch = text[i]
+        if ch in "{}" and holes:
+            if ch == "}" and holes[-1] == 0:
+                holes.pop()
+                i, last = template(i + 1), "a"
+                continue
+            holes[-1] += 1 if ch == "{" else -1
+        if text.startswith("//", i) or text.startswith("/*", i):
+            line = text[i + 1] == "/"
+            end = text.find("\n", i) if line else text.find("*/", i + 2)
+            end = n if end < 0 else end + (0 if line else 2)
+            for j in range(i, end):
+                if out[j] != "\n":
+                    out[j] = " "
+            i = end
+        elif ch == "`":
+            i, last = template(i + 1), "a"
+        elif ch in "'\"":
+            quoted = JS_STRING.match(text, i)
+            if quoted:  # an apostrophe in JSX text closes nothing on its line: it is text
+                blank(i + 1, quoted.end() - 1)
+                i, last = quoted.end(), "a"
+            else:
+                i += 1
+        elif ch == "/" and (last in JS_BEFORE_REGEX or last in JS_REGEX_WORDS or not last) and text[i - 1] != "<":
+            j, in_class = i + 1, False
+            while j < n and text[j] != "\n" and (text[j] != "/" or in_class):
+                in_class = (in_class or text[j] == "[") and text[j] != "]"
+                j += 2 if text[j] == "\\" else 1
+            if j < n and text[j] == "/" and text[i + 1] != ">":
+                blank(i + 1, j)
+                i, last = j + 1, "a"
+            else:
+                i, last = i + 1, ch
+        elif word := JS_WORD.match(text, i):
+            i, last = word.end(), word.group()
+        else:
+            last = last if ch.isspace() else ch
+            i += 1
+    return "".join(out)
+
+
+def eager_globs(path, text):
+    """The line of each `import.meta.glob(patterns, { eager: true })` whose patterns (a string or an array of them,
+    over any number of lines) hold a wildcard; a `!` pattern only takes files away. Comments and strings are not code:
+    a call is found in the code alone and its patterns read where only the comments are blanked (same offsets)."""
+    joined = _blank_js_comments(text)
+    found = set()
+    for match in GLOB_CALL.finditer(_blank_js_comments(text, strings=True)):
+        args, _ = _call_arguments(joined, match.end())
+        if len(args) < 2 or not EAGER_TRUE.search(",".join(args[1:])):
+            continue
+        patterns = [s.group()[1:-1] for s in JS_STRING.finditer(args[0])]
+        if any(GLOB_WILDCARD.search(p) for p in patterns if not p.startswith("!")):
+            found.add(joined.count("\n", 0, match.start()) + 1)
+    return sorted(found)
+
+
+# The tables whose rows carry large text and JSON (a message's body and refs, a task's checkpoint, a file's text, a
+# bank line's raw payload): `*` on one reads every column of every row the query touches.
+WIDE_TABLES = frozenset({"tasks", "messages", "bot_files", "fin_feed_txns"})
+SQL_SELECT = re.compile(r"\bSELECT\b", re.I)
+SQL_FROM_END = re.compile(r"\b(?:WHERE|GROUP|ORDER|LIMIT|HAVING|WINDOW|UNION|INTERSECT|EXCEPT|RETURNING)\b|;", re.I)
+# A word after a table that is the next clause's keyword is not its alias: `FROM jobs JOIN messages` names two tables.
+SQL_NOT_ALIAS = (
+    "AS|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|FULL|NATURAL|ON|USING|WHERE|GROUP|ORDER|LIMIT|HAVING|UNION|EXCEPT|INTERSECT"
+    "|WINDOW|SET|VALUES|INDEXED"
+)
+SQL_TABLE = re.compile(
+    rf'(?:\bFROM\b|\bJOIN\b|,)\s*"?(\w+|\?)"?(?:\s+(?:AS\s+)?(?!(?:{SQL_NOT_ALIAS})\b)"?(\w+)"?)?', re.I
+)
+SQL_LEAD = re.compile(r"^\s*(?:DISTINCT|ALL)\b", re.I)
+SQL_STAR = re.compile(r'^\s*(?:"?(\w+)"?\s*\.\s*)?\*\s*$')
+
+
+def wide_select_scope(path):
+    return path.startswith("backend/") and py_prod(path) and not path.startswith("backend/migrations/")
+
+
+def _word(ch):
+    return ch.isalnum() or ch == "_"
+
+
+def _top_level(sql, start, stop):
+    """`sql[start:]` up to the first match of `stop` outside parentheses, with each parenthesised part blanked (a
+    subquery is read at its own SELECT), and the offset where it ended; it ends too where a `)` closes the
+    enclosing subquery."""
+    out, depth, i = [], 0, start
+    while i < len(sql):
+        ch = sql[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and (hit := stop.match(sql, i)) and not (ch.isalnum() and i and _word(sql[i - 1])):
+            return "".join(out), hit.start()
+        out.append(ch if depth == 0 and ch != ")" else " ")
+        i += 1
+    return "".join(out), i
+
+
+def _wide_star_offsets(sql):
+    """The offset of each SELECT whose list holds `*` over a wide table in its FROM, or `x.*` where x is a wide table
+    or the alias FROM or JOIN gives one. An alias with no table in the string (an f-string's hole reads as ?) is read
+    by its own name."""
+    sql = _blank_sql_comments(sql)
+    found = []
+    for select in SQL_SELECT.finditer(sql):
+        items, at = _top_level(sql, select.end(), re.compile(r"FROM\b", re.I))
+        if at >= len(sql) or not sql[at:].upper().startswith("FROM"):
+            continue
+        source, _ = _top_level(sql, at, SQL_FROM_END)
+        tables = {}
+        for named in SQL_TABLE.finditer(source):
+            tables.setdefault(named.group(1).lower(), named.group(1).lower())
+            if named.group(2):
+                tables.setdefault(named.group(2).lower(), named.group(1).lower())
+        for item in SQL_LEAD.sub("", items).split(","):
+            star = SQL_STAR.match(item)
+            if not star:
+                continue
+            if star.group(1) is None:
+                wide = any(table in WIDE_TABLES for table in tables.values())
+            else:
+                alias = star.group(1).lower()
+                table = tables.get(alias, "?")
+                wide = table in WIDE_TABLES or (table == "?" and alias in WIDE_TABLES)
+            if wide:
+                found.append(select.start())
+                break
+    return found
+
+
+def wide_selects(path, text):
+    """The line of each such SELECT in a string of shipped backend Python (a docstring is prose, not a query)."""
+    tree = parsed(text)
+    if tree is None:
+        return []
+    return sorted(
+        {line + value.count("\n", 0, at) for line, value in _sql_strings(tree) for at in _wide_star_offsets(value)}
+    )
+
+
+# useActor and useActors hand back each actor with its status line, so every component reading them draws again on each
+# agent's turn. Feature and conversation code that shows names and faces reads identities and the working mark instead.
+VOLATILE_ACTOR = re.compile(r"(?<![\w.$])useActors?\(")
+
+
+def volatile_actors(path, text):
+    """The line of each call in code: a call in a comment or a string (`// replaces useActor(id)`) is not one."""
+    lines = _blank_js_comments(text, strings=True).splitlines()
+    return [number for number, line in enumerate(lines, 1) if VOLATILE_ACTOR.search(line)]
+
+
+def volatile_actor_scope(path):
+    return (
+        path.startswith(("web/src/features/", "web/src/conversation/"))
+        and path.endswith((".ts", ".tsx"))
+        and ".test." not in path
+    )
+
+
 @dataclass
 class Rule:
     id: str
@@ -801,20 +1316,33 @@ RULES = [
         [],
         "Core imports a Non-Core module (Finance, Growth, Market, Calendar, Calls, Meetings, Mail, Letters, Slack, "
         "Granola, the company page, lenses). Core never imports Non-Core: the module registers itself with Core "
-        "(a route, a worker, an event handler) or Core calls it through finance.actions, the one bridge.",
+        "(a route, a worker, an event handler, or a hook in backend/area_hooks.py that Core calls).",
         "L37",
         find=core_imports_app,
     ),
     Rule(
         "core-imports-module",
-        "ratchet",
-        core_without_registrars,
+        "ban",
+        core_backend,
         [],
-        "Core imports a module under backend/modules/ (Support, Feedback, Demo). Core never imports one: the module "
+        "Core imports a module under backend/modules/ (Support, Feedback, Demo, Growth, Market, and the channels: Mail, "
+        "Calls, Meetings, Slack, Calendar). Core never imports one: the module "
         "registers itself with Core (a route, a worker, an event handler) in backend/app.py or backend/api_routing.py, "
-        "the only Core files that may import from backend/modules/.",
+        "the only Core files that may import from backend/modules/, besides the demo command "
+        "(backend/demo/__main__.py), which may import every module but Growth.",
         "L37",
         find=core_imports_module,
+    ),
+    Rule(
+        "module-imports-finance",
+        "ban",
+        module_outside_finance,
+        [],
+        "A module imports Finance (backend/modules/finance/). Finance can be off for a company, so another module "
+        "(Growth, Mail, the Demo, ...) never imports it, eagerly or inside a function: it calls the store's Finance "
+        "through backend/area_hooks.py `finance()`, which answers as Off where the company runs Finance off.",
+        "L37",
+        find=module_imports_finance,
     ),
     Rule(
         "no-flight-in-hub",
@@ -881,6 +1409,72 @@ RULES = [
         "callers read it as H.<name>. Moving a function out lowers the count: run --write in the same commit.",
         "L43",
         find=hubdb_defs,
+    ),
+    Rule(
+        "jobs-update-by-message-without-attempt",
+        "ratchet",
+        jobs_sql_scope,
+        [],
+        "An UPDATE of jobs keyed by message_id needs AND attempt_id=? as a condition the whole WHERE requires: a job moves to a newer attempt while its message "
+        "stays, so a late write from the old attempt rewrites the job the new one runs (formal/"
+        "ExecutionSteerAndClaim.tla, NoLiveJobClobber). Key it by id, or add the attempt that owns it.",
+        "L47",
+        find=jobs_by_message,
+    ),
+    Rule(
+        "relay-single-header-get",
+        "ratchet",
+        relay_source,
+        [],
+        "X-Forwarded-For and Connection may come as several header lines and .get() reads only the first: a client's "
+        "own line hides the proxy's address, and a second Connection line's hop headers pass through. Read them all "
+        "with headers.get_all(...).",
+        "L48",
+        find=relay_gets,
+    ),
+    Rule(
+        "live-timer-reassigned-uncleared",
+        "ratchet",
+        live_source,
+        [],
+        "A timer handle in web/src/live/ is assigned while the old timer may be pending: the old one still fires, after "
+        "stopLive() or beside the new one (formal/LiveStream.tla, AtMostOneRetryTimer). Call clearTimeout(<handle>) "
+        "as its own statement in the same block, within 3 lines before the assignment (never under an if).",
+        "L49",
+        find=live_timers,
+    ),
+    Rule(
+        "no-eager-glob",
+        "ban",
+        eager_glob_scope,
+        [],
+        "An eager import.meta.glob over a wildcard pulls every file it matches, each feature's module with all it "
+        "imports, into the startup bundle the app loads before its first paint. Glob without eager and load each "
+        "area's file the first time it is asked for, as web/src/actions/registry.ts does from web/src/actions/owners.ts; "
+        "only an exact list of files the app needs at once may stay eager, and tooling that wants every file goes in "
+        f"{EAGER_GLOB_TOOLING}.",
+        find=eager_globs,
+    ),
+    Rule(
+        "no-wide-select-star",
+        "ratchet",
+        wide_select_scope,
+        [],
+        "SELECT * (or x.*) on tasks, messages, bot_files or fin_feed_txns reads every column of every row it touches, "
+        "large text and JSON included (body, raw, text, checkpoint). Select the columns the caller reads: a slim "
+        "projection such as FEED_SLIM_COLUMNS (finance/store/banking.py) or SLIM_TASK_COLUMNS (backend/waiting_on.py), "
+        "or a slim message column list. Slimming a site lowers the count: run --write in the same commit.",
+        find=wide_selects,
+    ),
+    Rule(
+        "no-volatile-use-actor",
+        "ratchet",
+        volatile_actor_scope,
+        [],
+        "useActor and useActors return each actor with its live status line, so the component draws again on every "
+        "agent's turn. Where the status or focus text is not shown, read useActorIdentity(id) or useIdentities() and "
+        "useWorking(id) from @/data/directory: they change only when who someone is, or whether they work, changes.",
+        find=volatile_actors,
     ),
 ]
 BY_ID = {rule.id: rule for rule in RULES}
@@ -1071,7 +1665,7 @@ def rules_at(ref):
 
 def renames_since(root, ref):
     """{old path: new path} for each file git sees as renamed between `ref` and the working tree, so a moved file keeps
-    its base counts (scripts/check_pyright_ratchet.py reads renames the same way)."""
+    its base counts (scripts/check_ty_ratchet.py reads renames the same way)."""
     done = baseline_files.git(root, "diff", "--name-status", "-M", ref)
     renames = {}
     for line in done.stdout.splitlines() if done.returncode == 0 else []:
@@ -1081,9 +1675,46 @@ def renames_since(root, ref):
     return renames
 
 
-def growth(baseline, base_baseline, base_rules, renames=None):
+def moved_imports(root, ref, renames, paths):
+    """How a move under backend/modules/ shifts the core-imports-app allowance of each Core file in `paths`, as
+    {path: {rule id: change}}. `renames` maps old paths to new ones since `ref`.
+
+    A Core file's imports of a module that moved (backend/mail.py to backend/modules/channels/mail/mail.py) counted as
+    core-imports-app on the base and are core-imports-module now, a ban: nothing carries over, so the move fails until
+    Core reaches the module through its registration. The file's core-imports-app allowance loses each base hit that
+    only those modules made, so the freed slot takes no new Non-Core import."""
+    moved = {}
+    for old, new in renames.items():
+        if (
+            old.startswith("backend/")
+            and not old.startswith(f"backend/{MODULES}/")
+            and new.startswith(f"backend/{MODULES}/")
+        ):
+            dotted = [p.removesuffix(".py").removesuffix("/__init__").replace("/", ".") for p in (old, new)]
+            moved[dotted[0]] = dotted[1]
+
+    def named(parts, names):
+        return next((name for k in range(2, len(parts) + 1) if (name := ".".join(parts[:k])) in names), None)
+
+    before = {new: old for old, new in renames.items()}
+    found = {}
+    for path in paths if moved else ():
+        old = before.get(path, path)
+        text = baseline_files.show_at(root, ref, old)
+        if not text:
+            continue
+        if not any(named(resolve(old, target).split("."), moved) for _, _, target in import_statements(text)):
+            continue
+        kept = imports_matching(old, text, lambda parts: None if named(parts, moved) else non_core_module(parts))
+        if change := len(kept) - len(core_imports_app(old, text)):
+            found[path] = {APP_RULE: change}
+    return found
+
+
+def growth(baseline, base_baseline, base_rules, renames=None, moved_in=None):
     """A baseline count higher than on the base, for a rule the base already has. A file renamed since the base
-    (`renames`, old path to new) is held to its old path's counts."""
+    (`renames`, old path to new) is held to its old path's counts. `moved_in` (moved_imports) shifts a Core file's
+    allowance when modules it imported moved under backend/modules/."""
     if base_rules is None:
         return []
     carried = {(renames or {}).get(path, path): rules for path, rules in base_baseline.items()}
@@ -1093,6 +1724,8 @@ def growth(baseline, base_baseline, base_rules, renames=None):
             if rule_id not in base_rules:
                 continue
             before = carried.get(path, {}).get(rule_id, 0)
+            # A move never leaves a rule below zero (an import the base's rules did not count is not taken twice).
+            before = max(0, before + (moved_in or {}).get(path, {}).get(rule_id, 0))
             if count > before:
                 problems.append(
                     f"{rule_id}: the baseline for {path} grew from {before} to {count}. A baseline only goes down. "
@@ -1201,7 +1834,12 @@ def check(base):
     baseline = read_baseline()
     problems = compare(found, baseline)
     if base:
-        problems += growth(baseline, baseline_at(base), rules_at(base), renames_since(ROOT, base))
+        renames = renames_since(ROOT, base)
+        base_baseline = baseline_at(base)
+        importers = {renames.get(path, path) for path, rules in base_baseline.items() if rules.get(APP_RULE)}
+        problems += growth(
+            baseline, base_baseline, rules_at(base), renames, moved_imports(ROOT, base, renames, sorted(importers))
+        )
         problems += new_hubdb_defs(ROOT, base)
     problems += check_lessons()
     return problems

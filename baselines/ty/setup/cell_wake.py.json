@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "setup/cell_wake.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 21,
+        "endColumn": 40,
+        "lineCount": 1
+      },
+      {
+        "rule": "incompatible-method-override",
+        "startColumn": 8,
+        "endColumn": 32,
+        "lineCount": 1
+      }
+    ]
+  }
+}

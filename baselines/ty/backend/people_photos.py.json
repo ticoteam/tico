@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "files": {
+    "backend/people_photos.py": [
+      {
+        "rule": "import-not-found",
+        "startColumn": 13,
+        "endColumn": 26,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 13,
+        "endColumn": 38,
+        "lineCount": 1
+      }
+    ]
+  }
+}

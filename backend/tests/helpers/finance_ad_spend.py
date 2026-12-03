@@ -8,8 +8,8 @@ from typing import Any
 import httpx
 
 from backend.credentials import Vault
-from backend.finance import ad_import as AI
-from backend.finance.store import ads as SA
+from backend.modules.finance.finance import ad_import as AI
+from backend.modules.finance.finance.store import ads as SA
 from backend.store import Store
 from backend.tests.helpers.finance_fixtures import AT, OWNER
 

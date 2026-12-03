@@ -150,6 +150,14 @@ enable_apis() {
     iam.googleapis.com --project="$PROJECT" </dev/null >/dev/null 2>"$TMP/apis.err" ||
     die "Could not turn on the Google APIs. $(first_line "$TMP/apis.err")"
   say "Turned on Gmail, Calendar, Meet, Organization Policy and IAM"
+  if gcloud services enable gmailmcp.googleapis.com calendarmcp.googleapis.com \
+    --project="$PROJECT" </dev/null >/dev/null 2>"$TMP/mcp-apis.err"; then
+    say "Turned on Gmail MCP and Calendar MCP"
+  else
+    say "Note: could not enable Gmail MCP (gmailmcp.googleapis.com) and Calendar MCP (calendarmcp.googleapis.com)."
+    say "If your organization restricts Workspace MCP APIs, ask an admin to allow them before Feb 1, 2027"
+    say "(Workspace AI Tools Addendum). Tico works without them; they add per-user MCP access to Gmail and Calendar."
+  fi
 }
 
 ensure_service_account() {

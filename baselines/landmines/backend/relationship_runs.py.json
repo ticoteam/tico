@@ -1,0 +1,5 @@
+{
+  "backend/relationship_runs.py": {
+    "no-wide-select-star": 2
+  }
+}

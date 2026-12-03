@@ -14,14 +14,14 @@ import pytest
 
 from backend import hook_relay, outbound_http
 from backend import trigger_presets as P
-from backend.finance import books_link, books_sync
-from backend.finance import qbo as QC
-from backend.finance.core import mirror as M
-from backend.finance.core import qbo as Q
-from backend.finance.store import banking as SK
-from backend.finance.store import ledger as SL
-from backend.finance.store import mirror as SX
-from backend.finance.store import tico as T
+from backend.modules.finance.finance import books_link, books_sync
+from backend.modules.finance.finance import qbo as QC
+from backend.modules.finance.finance.core import mirror as M
+from backend.modules.finance.finance.core import qbo as Q
+from backend.modules.finance.finance.store import banking as SK
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.store import mirror as SX
+from backend.modules.finance.finance.store import tico as T
 from backend.tests.helpers.finance_fixtures import AT, OWNER, books, finance_template, store
 
 LATER = "2026-10-15T12:40:00Z"
@@ -274,7 +274,7 @@ def _link() -> hook_relay.Link:
 def test_claim_stores_the_pair_in_the_vault_and_refresh_rotates_it_before_use(books, monkeypatch):
     hq = FakeHQ(_tokens("access-1", "ref-1"), _tokens("access-2", "ref-2", "2026-10-15T13:30:00Z"))
     monkeypatch.setattr(hook_relay.Link, "call", hq.as_link_call())
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     cid = books_link.connect_claim(
         books,
         vault,
@@ -312,7 +312,7 @@ def test_a_refused_refresh_asks_for_a_reconnect_once_and_nothing_retries_it(book
         _tokens("acc-1", "ref-1"), hook_relay.Failed("reconnect_required", 409, {"error": "reconnect_required"})
     )
     monkeypatch.setattr(hook_relay.Link, "call", hq.as_link_call())
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     cid = books_link.connect_claim(
         books,
         vault,
@@ -334,7 +334,7 @@ def test_a_refused_refresh_asks_for_a_reconnect_once_and_nothing_retries_it(book
 def test_disconnect_drops_the_vault_rows_only_after_hq_confirms(books, monkeypatch):
     hq = FakeHQ(_tokens("acc-1", "ref-1"), {"ok": True, "disconnected": True})
     monkeypatch.setattr(hook_relay.Link, "call", hq.as_link_call())
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     cid = books_link.connect_claim(
         books,
         vault,
@@ -387,7 +387,7 @@ def test_a_failed_vault_write_is_tried_again_with_the_pair_still_in_hand(books, 
         real_save(c, cid, tokens, by=by, at=at)
 
     monkeypatch.setattr(books_link, "save", flaky)
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     cid = _claim(books, vault)
     assert len(tries) == 2
     with books.read() as c:
@@ -407,7 +407,7 @@ def test_a_vault_write_that_fails_twice_leaves_a_reconnect_and_one_needs_you_ite
     monkeypatch.setattr(books_link, "save", down)
     monkeypatch.setattr(T, "needs_you", lambda c, person, title, body: asks.append((person, title)))
     with pytest.raises(books_link.ReconnectRequired) as err:
-        _claim(books, T._VAULT[0])
+        _claim(books, books.credential_vault)
     assert err.value.code == "vault_write_failed"
     assert asks == [(OWNER, "Connect quickbooks again")]
     with books.read() as c:
@@ -418,7 +418,7 @@ def test_a_vault_write_that_fails_twice_leaves_a_reconnect_and_one_needs_you_ite
 def test_a_refresh_hq_holds_no_grant_for_asks_for_a_reconnect_and_is_not_retried(books, monkeypatch):
     hq = FakeHQ(_tokens("acc-1", "ref-1"), hook_relay.Failed("not_connected", 404, {"error": "not_connected"}))
     monkeypatch.setattr(hook_relay.Link, "call", hq.as_link_call())
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     cid = _claim(books, vault)
     with pytest.raises(books_link.ReconnectRequired):
         books_link.access_token(books, vault, _link(), cid, "quickbooks", now=LATER, force=True)
@@ -441,7 +441,7 @@ def test_a_refresh_with_a_pair_already_rotated_is_tried_once_more_with_the_vault
 
     hq = FakeHQ(_tokens("acc-1", "ref-1"), rotated_elsewhere, _tokens("acc-3", "ref-3", "2026-10-15T14:30:00Z"))
     monkeypatch.setattr(hook_relay.Link, "call", hq.as_link_call())
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     cid = _claim(books, vault)
     assert books_link.access_token(books, vault, _link(), cid, "quickbooks", now=LATER, force=True) == "acc-3"
     refreshes = [call["body"]["refresh_token"] for call in hq.calls if call["path"].endswith("/refresh")]
@@ -550,7 +550,7 @@ def test_a_relayed_quickbooks_payload_in_no_known_shape_is_refused_logged_and_wa
     _realm_123(books)
     rung: list[int] = []
     monkeypatch.setattr(books_sync, "ring", lambda: rung.append(1))
-    with caplog.at_level(logging.WARNING, logger="backend.finance.books_sync"):
+    with caplog.at_level(logging.WARNING, logger="backend.modules.finance.finance.books_sync"):
         with books.transaction() as c:
             assert books_sync.delivery(c, "intuit", _envelope(external_id="evt-x", payload=payload)) == "refused"
     assert rung == []

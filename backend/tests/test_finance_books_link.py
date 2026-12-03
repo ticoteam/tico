@@ -10,11 +10,11 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from backend import company_server, hook_relay
-from backend.finance import actions as FA
-from backend.finance import books_link
-from backend.finance.store import banking as SK
-from backend.finance.store import mirror as SX
-from backend.finance.store import tico as T
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import books_link
+from backend.modules.finance.finance.store import banking as SK
+from backend.modules.finance.finance.store import mirror as SX
+from backend.modules.finance.finance.store import tico as T
 from backend.tests.helpers.api import get, headers  # noqa: F401
 from backend.tests.helpers.hook_relay import hq, service  # noqa: F401
 from backend.tests.helpers.finance_fixtures import AT, OWNER, act, books, finance_template, store  # noqa: F401
@@ -140,7 +140,7 @@ def test_a_return_is_claimed_only_by_the_person_who_started_the_consent_and_once
         return_base="https://tico.acme.example" + BOOKS_RETURN.rstrip("/"),
     )
     flow = str(hq.calls[0][1]["return_to"]).rsplit("/", 1)[1]
-    vault = T._VAULT[0]
+    vault = store.credential_vault
     with pytest.raises(books_link.NotStarted):
         books_link.finish(
             store, vault, LINK, flow=flow, user="human:ben", outcome="connected", reason="", claim_id="clm_1"
@@ -167,7 +167,7 @@ def _claimed(books: Any, vault: object) -> str:
 
 
 def test_a_consent_for_a_company_already_connected_repairs_that_connection(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     other = {**tokens("acc-4", "ref-4"), "realm_id": "456"}
     hq = HQ(claim=[tokens("acc-1", "ref-1"), tokens("acc-3", "ref-3"), other, other], disconnect=[{"ok": True}])
     monkeypatch.setattr(books_link, "_call", hq)
@@ -196,7 +196,7 @@ def test_a_consent_for_a_company_already_connected_repairs_that_connection(books
 
 
 def test_a_refresh_whose_vault_write_fails_once_keeps_the_connection_active(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     hq = HQ(claim=[tokens("acc-1", "ref-1")], refresh=[tokens("acc-2", "ref-2", "2026-10-15T13:30:00Z")])
     monkeypatch.setattr(books_link, "_call", hq)
     cid = _claimed(books, vault)
@@ -218,7 +218,7 @@ def test_a_refresh_whose_vault_write_fails_once_keeps_the_connection_active(book
 
 
 def test_a_refresh_whose_vault_write_always_fails_asks_for_a_reconnect_and_raises(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     hq = HQ(claim=[tokens("acc-1", "ref-1")], refresh=[tokens("acc-2", "ref-2", "2026-10-15T13:30:00Z")])
     monkeypatch.setattr(books_link, "_call", hq)
     cid = _claimed(books, vault)
@@ -240,7 +240,7 @@ def test_a_refresh_whose_vault_write_always_fails_asks_for_a_reconnect_and_raise
 
 
 def test_a_disconnect_HQ_no_longer_holds_a_grant_for_still_drops_the_local_tokens(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     hq = HQ(claim=[tokens("acc-1", "ref-1")], disconnect=[books_link.ReconnectRequired("reconnect_required")])
     monkeypatch.setattr(books_link, "_call", hq)
     cid = _claimed(books, vault)
@@ -349,7 +349,7 @@ def test_hq_codes_decide_what_a_refusal_means_for_the_install(monkeypatch):
 
 
 def test_a_xero_disconnect_sends_the_install_access_token_and_drops_its_own_connection(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     wire = wired(
         monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1"))], disconnect=[ok({"ok": True, "disconnected": True})]
     )
@@ -364,7 +364,7 @@ def test_a_xero_disconnect_sends_the_install_access_token_and_drops_its_own_conn
 
 
 def test_a_xero_disconnect_refused_as_access_expired_refreshes_once_and_asks_again(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     wire = wired(
         monkeypatch,
         claim=[ok(xero_tokens("acc-1", "ref-1"))],
@@ -381,7 +381,7 @@ def test_a_xero_disconnect_refused_as_access_expired_refreshes_once_and_asks_aga
 
 
 def test_a_xero_disconnect_still_refused_as_access_expired_after_a_refresh_keeps_the_connection(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     wire = wired(
         monkeypatch,
         claim=[ok(xero_tokens("acc-1", "ref-1"))],
@@ -399,7 +399,7 @@ def test_a_xero_disconnect_still_refused_as_access_expired_after_a_refresh_keeps
 
 
 def test_a_disconnect_HQ_cannot_finish_keeps_the_connection_and_a_second_try_takes_it_off(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     wire = wired(
         monkeypatch,
         claim=[ok(tokens("acc-1", "ref-1"))],
@@ -422,7 +422,7 @@ def test_a_disconnect_HQ_cannot_finish_keeps_the_connection_and_a_second_try_tak
 def test_a_consent_HQ_refuses_as_connected_elsewhere_makes_no_connection_and_says_why(books, monkeypatch):
     wired(monkeypatch, claim=[err(409, "connected_elsewhere")])
     with pytest.raises(books_link.BrokerFailed) as refused:
-        _claimed_xero(books, T._VAULT[0])
+        _claimed_xero(books, books.credential_vault)
     assert refused.value.code == "connected_elsewhere" and not isinstance(refused.value, books_link.ReconnectRequired)
     with books.read() as c:
         assert c.execute("SELECT count(*) FROM fin_connections").fetchone()[0] == 0
@@ -544,7 +544,7 @@ def test_a_disconnect_that_HQ_refuses_keeps_the_connection_once_the_retried_writ
     assert r.json()["error"]["retryable"] is True
     with store.read() as c:
         assert SX.books_status(c, cid) == "active"
-        assert T.credential_secret(c, T._VAULT[0], str(SX.books_settings(c, cid)["refresh"])) == "ref-2"
+        assert T.credential_secret(c, store.credential_vault, str(SX.books_settings(c, cid)["refresh"])) == "ref-2"
 
 
 # ------------------------------------------------------------------------------------ one organisation per install
@@ -562,7 +562,7 @@ def _refusal(replacement_: dict[str, Any] | None = None) -> tuple[int, dict[str,
 
 
 def test_already_connected_with_a_replacement_keeps_the_held_connection_on_the_new_pair(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     wire = wired(monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1")), _refusal(replacement())])
     cid = _claimed_xero(books, vault)
     with books.read() as c:
@@ -587,7 +587,7 @@ def test_already_connected_with_a_replacement_keeps_the_held_connection_on_the_n
 def test_already_connected_whose_ids_are_not_the_held_connections_saves_nothing(
     books, monkeypatch, changes: dict[str, Any]
 ):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     wired(monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1")), _refusal(replacement(**changes))])
     cid = _claimed_xero(books, vault)
     with books.read() as c:
@@ -602,7 +602,7 @@ def test_already_connected_whose_ids_are_not_the_held_connections_saves_nothing(
 
 
 def test_already_connected_without_a_replacement_changes_nothing(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     wired(monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1")), _refusal()])
     cid = _claimed_xero(books, vault)
     with books.read() as c:
@@ -618,7 +618,7 @@ def test_already_connected_without_a_replacement_changes_nothing(books, monkeypa
 
 
 def test_a_replacement_whose_vault_write_fails_once_still_lands(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     wired(monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1")), _refusal(replacement())])
     cid = _claimed_xero(books, vault)
     real_save, tries = books_link.save, []
@@ -639,7 +639,7 @@ def test_a_replacement_whose_vault_write_fails_once_still_lands(books, monkeypat
 
 
 def test_a_replacement_vault_write_that_always_fails_asks_to_connect_again(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     wired(monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1")), _refusal(replacement())])
     cid = _claimed_xero(books, vault)
     tries, asks = [], []
@@ -678,12 +678,14 @@ def test_a_return_refused_already_connected_says_so_and_the_held_connection_keep
     with store.read() as c:
         held = SX.books_connections(c)
         assert len(held) == 1
-        assert T.credential_secret(c, T._VAULT[0], str(SX.books_settings(c, held[0][0])["refresh"])) == "ref-2"
+        assert (
+            T.credential_secret(c, store.credential_vault, str(SX.books_settings(c, held[0][0])["refresh"])) == "ref-2"
+        )
 
 
 # ------------------------------------------------------------------------------ a refresh and a replacement interleaved
 def test_a_refresh_that_finishes_after_a_newer_pair_was_saved_drops_its_own_pair(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     wired(monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1"))])
     cid = _claimed_xero(books, vault)
 
@@ -703,7 +705,7 @@ def test_a_refresh_that_finishes_after_a_newer_pair_was_saved_drops_its_own_pair
 
 
 def test_a_replacement_waits_for_a_refresh_at_hq_and_the_newer_pair_is_the_one_kept(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     wired(monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1")), _refusal(replacement())])
     cid = _claimed_xero(books, vault)
     at_hq, release = threading.Event(), threading.Event()
@@ -787,14 +789,14 @@ def _fin_inbox(api: Any) -> int:
 
 def test_connecting_makes_the_books_trigger_that_takes_intuit_or_xero_calls(books, monkeypatch):
     monkeypatch.setattr(books_link, "_call", HQ(claim=[tokens("acc-1", "ref-1")]))
-    cid = _claimed(books, T._VAULT[0])
+    cid = _claimed(books, books.credential_vault)
     with books.read() as c:
         row = c.execute("SELECT preset, consumer, deleted_at FROM triggers WHERE id=?", (cid,)).fetchone()
     assert row is not None and tuple(row) == ("intuit", "finance", None)
 
 
 def test_the_books_pass_makes_a_missing_trigger_and_asks_hq_for_nothing(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     monkeypatch.setattr(books_link, "_call", HQ(claim=[tokens("acc-1", "ref-1")]))
     cid = _claimed(books, vault)
     with books.transaction() as c:
@@ -838,7 +840,7 @@ def test_a_finance_call_for_a_company_with_no_books_connection_is_acked_and_reco
 
 
 def test_disconnecting_takes_the_connections_trigger_with_it(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     hq = HQ(claim=[tokens("acc-1", "ref-1")], disconnect=[books_link.ReconnectRequired("reconnect_required")])
     monkeypatch.setattr(books_link, "_call", hq)
     cid = _claimed(books, vault)
@@ -851,7 +853,7 @@ def test_a_second_disconnect_after_a_reconnect_clears_the_local_part_again(books
     """A disconnect is keyed to the connection's current connect. After a reconnect of the same connection, its second
     disconnect is a new request: it clears the new credentials, the status and the trigger, and does not replay the
     first disconnect's result (which would leave the reconnected tokens and trigger in place)."""
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     hq = HQ(claim=[tokens("acc-1", "ref-1"), tokens("acc-2", "ref-2")], disconnect=[{"ok": True}, {"ok": True}])
     monkeypatch.setattr(books_link, "_call", hq)
     cid = _claimed(books, vault)
@@ -868,7 +870,7 @@ def test_a_second_disconnect_after_a_reconnect_clears_the_local_part_again(books
 
 
 def test_a_xero_consent_for_a_company_on_quickbooks_is_refused_and_HQ_takes_its_grant_off(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     monkeypatch.setattr(books_link, "_call", HQ(claim=[tokens("acc-1", "ref-1")]))
     _claimed(books, vault)
     hq = HQ(claim=[xero_tokens("acc-x", "ref-x")], disconnect=[{"ok": True, "disconnected": True}])
@@ -886,7 +888,7 @@ def test_a_xero_consent_for_a_company_on_quickbooks_is_refused_and_HQ_takes_its_
 
 
 def test_a_refused_second_connection_is_still_refused_when_HQ_cannot_take_its_grant_off(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     monkeypatch.setattr(books_link, "_call", HQ(claim=[tokens("acc-1", "ref-1")]))
     _claimed(books, vault)
     monkeypatch.setattr(
@@ -903,7 +905,7 @@ def test_a_refused_second_connection_is_still_refused_when_HQ_cannot_take_its_gr
 
 
 def test_a_disconnected_quickbooks_connection_does_not_stop_xero_connecting_the_same_company(books, monkeypatch):
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     monkeypatch.setattr(books_link, "_call", HQ(claim=[tokens("acc-1", "ref-1")], disconnect=[{"ok": True}]))
     qb = _claimed(books, vault)
     with books.transaction() as c:
@@ -924,7 +926,7 @@ def test_a_reconnect_of_the_same_quickbooks_company_brings_its_connection_back_w
     """§3.4: after a drop, connecting the same QuickBooks company again brings the company's own connection row back.
     Its refs, its change-feed cursor and its queued writes are still keyed to it, and it takes the new tokens. Another
     company never takes this row: it gets a connection of its own."""
-    vault = T._VAULT[0]
+    vault = books.credential_vault
     hq = HQ(
         claim=[tokens("acc-1", "ref-1"), tokens("acc-2", "ref-2"), tokens("acc-3", "ref-3")],
         disconnect=[{"ok": True}, {"ok": True}],
@@ -969,3 +971,203 @@ def test_a_reconnect_of_the_same_quickbooks_company_brings_its_connection_back_w
     with books.read() as c:
         assert [row[0] for row in SX.books_connections(c, "quickbooks")] == [cid]
         assert SX.books_settings(c, cid)["company_id"] == COMPANY
+
+
+def test_refresh_that_finishes_after_clear_local_does_not_resave_tokens_into_vault(books, monkeypatch):
+    """If clear_local() disconnects a connection while access_token() is at HQ, generation increments and
+    _save_rotated() refuses to re-save the rotated OAuth tokens into the vault."""
+    vault = books.credential_vault
+    wired(monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1"))])
+    cid = _claimed_xero(books, vault)
+
+    def refresh_while_disconnected(link, provider, company, refresh_token):
+        with books.transaction() as c:
+            books_link.clear_local(c, cid, now=AT)
+        return books_link._tokens(xero_tokens("acc-2", "ref-2"))
+
+    monkeypatch.setattr(books_link, "refresh", refresh_while_disconnected)
+    with pytest.raises(books_link.ReconnectRequired) as exc:
+        books_link.access_token(books, vault, LINK, cid, "xero", now=LATER, force=True)
+    assert exc.value.code == "disconnected"
+    with books.read() as c:
+        settings = SX.books_settings(c, cid)
+        assert SX.books_status(c, cid) == "disconnected"
+        assert settings["access"] == "" and settings["refresh"] == ""
+        assert c.execute("SELECT count(*) FROM credentials WHERE name LIKE 'xero %'").fetchone()[0] == 0
+
+
+def test_refresh_that_finishes_after_a_disconnect_and_reconnect_start_keeps_no_pair(books, monkeypatch):
+    """A refresh at HQ while the connection is disconnected and a connect reopens it (status reconnect, its own pair
+    not saved yet): clear_local moved the generation on, so the old refresh's pair is never saved."""
+    vault = books.credential_vault
+    wired(monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1"))])
+    cid = _claimed_xero(books, vault)
+
+    def refresh_across_a_reconnect(link, provider, company, refresh_token):
+        with books.transaction() as c:
+            books_link.clear_local(c, cid, now=AT)
+            SX.set_connection_status(c, cid, "reconnect", "vault_pending", AT, allow_from_disconnected=True)
+        return books_link._tokens(xero_tokens("acc-2", "ref-2"))
+
+    monkeypatch.setattr(books_link, "refresh", refresh_across_a_reconnect)
+    with pytest.raises(books_link.BrokerFailed):
+        books_link.access_token(books, vault, LINK, cid, "xero", now=LATER, force=True)
+    with books.read() as c:
+        settings = SX.books_settings(c, cid)
+        assert settings["access"] == "" and settings["refresh"] == ""
+        assert c.execute("SELECT count(*) FROM credentials WHERE name LIKE 'xero %'").fetchone()[0] == 0
+
+
+def test_refresh_reconnect_required_after_disconnect_does_not_overwrite_disconnected_status(books, monkeypatch):
+    """If HQ answers reconnect_required while the connection is already disconnected, access_token() does not
+    overwrite status='disconnected' with 'reconnect' or ask the owner to reconnect."""
+    vault = books.credential_vault
+    wired(monkeypatch, claim=[ok(xero_tokens("acc-1", "ref-1"))])
+    cid = _claimed_xero(books, vault)
+    asks: list[tuple[str, str]] = []
+    monkeypatch.setattr(T, "needs_you", lambda c, person, title, body: asks.append((person, title)))
+
+    def refresh_fails_after_disconnect(link, provider, company, refresh_token):
+        with books.transaction() as c:
+            books_link.clear_local(c, cid, now=AT)
+        raise books_link.ReconnectRequired("reconnect_required")
+
+    monkeypatch.setattr(books_link, "refresh", refresh_fails_after_disconnect)
+    with pytest.raises(books_link.ReconnectRequired):
+        books_link.access_token(books, vault, LINK, cid, "xero", now=LATER, force=True)
+    assert asks == []
+    with books.transaction() as c:
+        assert SX.books_status(c, cid) == "disconnected"
+        assert SX.set_connection_status(c, cid, "reconnect", "late_error", LATER) is False
+        assert SX.books_status(c, cid) == "disconnected"
+
+
+def test_concurrent_drop_waits_for_inflight_refresh_and_xero_disconnect_does_not_deadlock(books, monkeypatch):
+    """drop() holds _lock(cid) so an in-flight access_token() refresh finishes first, and a Xero disconnect that
+    refreshes on access_expired re-enters _lock(cid) without deadlocking."""
+    vault = books.credential_vault
+    hq = HQ(
+        claim=[xero_tokens("acc-1", "ref-1")],
+        refresh=[xero_tokens("acc-3", "ref-3")],
+        disconnect=[books_link.BrokerFailed("access_expired"), {"ok": True, "disconnected": True}],
+    )
+    monkeypatch.setattr(books_link, "_call", hq)
+    cid = _claimed_xero(books, vault)
+    at_hq, release = threading.Event(), threading.Event()
+    real_refresh = books_link.refresh
+    first_call = True
+
+    def slow_first_refresh(link, provider, company, refresh_token):
+        nonlocal first_call
+        if first_call:
+            first_call = False
+            at_hq.set()
+            assert release.wait(5)
+            return books_link._tokens(xero_tokens("acc-2", "ref-2"))
+        return real_refresh(link, provider, company, refresh_token)
+
+    monkeypatch.setattr(books_link, "refresh", slow_first_refresh)
+    done: dict[str, Any] = {}
+
+    def refresh_now():
+        done["access"] = books_link.access_token(books, vault, LINK, cid, "xero", now=LATER, force=True)
+
+    def drop_now():
+        books_link.drop(books, vault, LINK, cid, by=OWNER)
+        done["dropped"] = True
+
+    refresher = threading.Thread(target=refresh_now, daemon=True)
+    refresher.start()
+    assert at_hq.wait(5)
+    dropper = threading.Thread(target=drop_now, daemon=True)
+    dropper.start()
+    dropper.join(0.3)
+    assert dropper.is_alive()  # drop waits for the in-flight refresh holding _lock(cid)
+    release.set()
+    refresher.join(5)
+    dropper.join(5)
+    assert not refresher.is_alive() and not dropper.is_alive()
+    assert done == {"access": "acc-2", "dropped": True}
+    with books.read() as c:
+        assert SX.books_status(c, cid) == "disconnected"
+        assert c.execute("SELECT count(*) FROM credentials WHERE name LIKE 'xero %'").fetchone()[0] == 0
+
+
+def test_drop_revokes_with_the_pair_an_inflight_refresh_saved(books, monkeypatch):
+    """drop() waits on _lock(cid) for a refresh at HQ, even when its own revoke needs no refresh, so HQ is asked to
+    take off the pair the refresh saved, not the one it rotated away."""
+    vault = books.credential_vault
+    hq = HQ(claim=[xero_tokens("acc-1", "ref-1")], disconnect=[{"ok": True, "disconnected": True}])
+    monkeypatch.setattr(books_link, "_call", hq)
+    cid = _claimed_xero(books, vault)
+    at_hq, release = threading.Event(), threading.Event()
+
+    def slow_refresh(link, provider, company, refresh_token):
+        at_hq.set()
+        assert release.wait(5)
+        return books_link._tokens(xero_tokens("acc-2", "ref-2"))
+
+    monkeypatch.setattr(books_link, "refresh", slow_refresh)
+    refresher = threading.Thread(
+        target=lambda: books_link.access_token(books, vault, LINK, cid, "xero", now=LATER, force=True), daemon=True
+    )
+    refresher.start()
+    assert at_hq.wait(5)
+    dropper = threading.Thread(target=lambda: books_link.drop(books, vault, LINK, cid, by=OWNER), daemon=True)
+    dropper.start()
+    dropper.join(0.3)
+    assert [path for path, _ in hq.calls].count("oauth/xero/disconnect") == 0  # drop waits for the refresh
+    release.set()
+    refresher.join(5)
+    dropper.join(5)
+    assert not refresher.is_alive() and not dropper.is_alive()
+    sent = [body for path, body in hq.calls if path == "oauth/xero/disconnect"]
+    assert [(b["refresh_token"], b["access_token"]) for b in sent] == [("ref-2", "acc-2")]
+    with books.read() as c:
+        assert SX.books_status(c, cid) == "disconnected"
+        assert c.execute("SELECT count(*) FROM credentials WHERE name LIKE 'xero %'").fetchone()[0] == 0
+
+
+def test_access_token_of_a_disconnected_books_connection_asks_hq_nothing(books, monkeypatch):
+    """A sync that asks for a token after the books connection was disconnected gets ReconnectRequired, and neither
+    HQ nor the vault is touched, so the connection stays disconnected."""
+    vault = books.credential_vault
+    hq = HQ(claim=[xero_tokens("acc-1", "ref-1")])
+    monkeypatch.setattr(books_link, "_call", hq)
+    cid = _claimed_xero(books, vault)
+    with books.transaction() as c:
+        SX.disconnect(c, cid, AT)
+    before = len(hq.calls)
+    with pytest.raises(books_link.ReconnectRequired):
+        books_link.access_token(books, vault, LINK, cid, "xero", now=LATER, force=True)
+    assert len(hq.calls) == before
+    with books.read() as c:
+        assert SX.books_status(c, cid) == "disconnected"
+
+
+def test_disconnect_books_for_stopped_xero_book_with_expired_token_does_not_deadlock(books, monkeypatch):
+    """A stopped Xero book (status='disconnected' with tokens still held) refreshes its expired access token inside
+    disconnect_books() without deadlocking on _lock(cid) and clears local credentials once HQ drops the grant."""
+    vault = books.credential_vault
+    expired = {**tokens("acc-1", "ref-1"), "realm_id": None, "tenant_id": "ten-1"}  # due before LATER
+    hq = HQ(
+        claim=[expired],
+        refresh=[xero_tokens("acc-2", "ref-2")],
+        disconnect=[{"ok": True, "disconnected": True}],
+    )
+    monkeypatch.setattr(books_link, "_call", hq)
+    cid = _claimed_xero(books, vault)
+    with books.transaction() as c:
+        SX.disconnect(c, cid, AT)  # mirror_stop marks disconnected before _revoke_stopped runs
+    # A daemon thread, so a lock that is not reentrant fails the test instead of hanging the run.
+    worker = threading.Thread(
+        target=books_link.disconnect_books, args=(books, vault, LINK, cid, "xero"), kwargs={"now": LATER}, daemon=True
+    )
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive()
+    assert [path for path, _ in hq.calls].count("oauth/xero/refresh") == 1  # the refresh re-entered _lock(cid)
+    with books.read() as c:
+        assert SX.books_status(c, cid) == "disconnected"
+        assert SX.stopped_books_grants(c) == []
+        assert c.execute("SELECT count(*) FROM credentials WHERE name LIKE 'xero %'").fetchone()[0] == 0

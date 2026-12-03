@@ -1,4 +1,4 @@
-"""Invoice emails (backend/finance/delivery.py): a reminder or an invoice reaches the customer only under an OK of its
+"""Invoice emails (backend/modules/finance/finance/delivery.py): a reminder or an invoice reaches the customer only under an OK of its
 frozen send (backend/task_asks.py, `email_send:<id>`) that Finance asks for when the action commits, for these
 recipients and this exact text. The
 Bookkeeper sends it; Finance never does. A bot cannot issue or decide one; a failed send raises one Needs-you, and so does
@@ -14,12 +14,12 @@ import pytest
 
 from backend import bot_settings as BS
 from backend import hubdb as H
-from backend import mailbox_access as MA
+from backend.modules.channels.mail import mailbox_access as MA
 from backend import task_asks
-from backend.finance import actions as FA
-from backend.finance import delivery
-from backend.finance import jobs
-from backend.finance.core.errors import CONFLICT, DENIED, NOT_AVAILABLE, FinanceError
+from backend.modules.finance.finance import actions as FA
+from backend.modules.finance.finance import delivery
+from backend.modules.finance.finance import jobs
+from backend.modules.finance.finance.core.errors import CONFLICT, DENIED, NOT_AVAILABLE, FinanceError
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 from backend.tests.helpers.finance_oks import give
 
@@ -169,7 +169,7 @@ def test_a_bots_early_reminder_needs_no_finance_ok_and_waits_only_where_the_send
 
 
 def test_a_bots_early_reminder_goes_on_its_own_where_the_sending_policy_allows_and_is_recorded_delivered(books):
-    from backend import email_sending as S
+    from backend.modules.channels.mail import email_sending as S
     from backend.auth import Auth
 
     with books.transaction() as c:
@@ -235,7 +235,8 @@ def _sent_ids(c) -> list[str]:
 
 
 def _permit_send(c, row, found):
-    from backend import email_sending as S, outbound_email as OE
+    from backend import outbound_email as OE
+    from backend.modules.channels.mail import email_sending as S
 
     now = H.now()
     OE.queue(c, row["id"], now, S.dump(found))
@@ -247,7 +248,7 @@ def _permit_send(c, row, found):
 
 def _sends(books, c, send_id: str) -> None:
     """The queue lets a send the policy allowed go, and the provider takes it."""
-    from backend import email_sending as S
+    from backend.modules.channels.mail import email_sending as S
     from backend.auth import Auth
 
     long_ago = "2000-01-01T00:00:00.000000Z"  # earlier sends went out well before: no pacing wait
@@ -338,7 +339,7 @@ def test_an_early_reminder_asked_before_day_60_and_decided_after_it_asks_a_finan
 def test_a_policy_sent_reminder_that_the_queue_later_asks_about_shows_that_ok(books):
     """delivery.pending never puts a send id where an OK's id goes: a reminder the policy let go has no approval_id,
     and when the policy tightens before it goes, the queue's new OK is the one shown."""
-    from backend import email_sending as S
+    from backend.modules.channels.mail import email_sending as S
     from backend.auth import Auth
 
     with books.transaction() as c:
@@ -406,7 +407,7 @@ def test_a_failed_send_raises_one_needs_you_and_a_retry_that_delivers_clears_it(
 def _sent_by_the_queue(books, c, send_id: str, status: str, detail: str = "") -> dict:
     """The person OKs the frozen email from its preview, the queue claims the OK and hands the email to the provider,
     and the provider answers `status` (email_sending: _permit, then _finish)."""
-    from backend import email_sending as S
+    from backend.modules.channels.mail import email_sending as S
     from backend.auth import Auth, Identity
 
     auth = Auth(books)

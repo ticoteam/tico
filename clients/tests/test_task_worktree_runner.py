@@ -12,7 +12,7 @@ import pytest
 from clients import hubcli, remotecli
 from clients.commands import task_work
 from clients.tico import APIError
-from runner_support import engine
+from clients import runner_binary as RB
 
 
 def fake_runner(folder, out="", err="", code=0, name="tico-runner"):
@@ -50,7 +50,7 @@ def test_the_runner_gets_the_operation_task_and_value_and_its_last_line_is_the_a
     assert task_work.worktree("add", "-odd/name", "t7") == {"link_id": "L1", "state": "present"}
     assert (folder / "argv").read_text().split("\n")[:-1] == ["worktree", "add", "--task", "t7", "--", "-odd/name"]
     # The runner keeps worktrees out of this checkout wherever its binary lives.
-    assert (folder / "root").read_text() == str(engine.ROOT)
+    assert (folder / "root").read_text() == str(RB.ROOT)
     task_work.worktree("attach", "tasks/x/product")
     assert (folder / "argv").read_text().split("\n")[:-1] == ["worktree", "attach", "--", "tasks/x/product"]
 
@@ -143,11 +143,11 @@ def test_the_mcp_tools_run_the_same_command(monkeypatch):
 
 def test_the_binary_is_the_checkouts_then_the_turns_runner_then_any_other(monkeypatch, tmp_path):
     current = fake_runner(tmp_path / "current")
-    monkeypatch.setattr(engine, "ready", lambda env, root: current)
+    monkeypatch.setattr(RB, "ready", lambda env, root: current)
     assert task_work.runner_binary({}, tmp_path) == current
 
-    monkeypatch.setattr(engine, "ready", lambda env, root: None)
-    monkeypatch.setattr(engine, "candidates", lambda env, root: [tmp_path / "missing" / "tico-runner"])
+    monkeypatch.setattr(RB, "ready", lambda env, root: None)
+    monkeypatch.setattr(RB, "candidates", lambda env, root: [tmp_path / "missing" / "tico-runner"])
     # The turn's `gh` is a link to the runner that started it.
     turn_runner = fake_runner(tmp_path / "runner")
     shim = tmp_path / "shim"

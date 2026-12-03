@@ -2,7 +2,7 @@
 backend/tests/fixtures/vendors/ (the same fixtures and source notes as test_vendor_contracts.py).
 
 These readers are Finance's own core layer, so their contracts sit with Finance's tests: scripts/finance_lint.py lets
-test_finance_* files import backend/finance/core, and no other test file may. No network: block_outside_network is on.
+test_finance_* files import backend/modules/finance/finance/core, and no other test file may. No network: block_outside_network is on.
 """
 
 import json
@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from backend.finance.core import mirror as M
-from backend.finance.core import qbo, xero
+from backend.modules.finance.finance.core import mirror as M
+from backend.modules.finance.finance.core import qbo, xero
 from backend.tests.live import block_outside_network
 
 FIXTURES = Path(__file__).parent / "fixtures" / "vendors"
@@ -29,7 +29,7 @@ def recorded(name):
     return {key: value for key, value in data.items() if key != "_source"}
 
 
-# -- QuickBooks Online: entity rows (backend/finance/core/qbo.py records) ----------------------------------------------
+# -- QuickBooks Online: entity rows (backend/modules/finance/finance/core/qbo.py records) ----------------------------------------------
 
 
 def test_a_quickbooks_account_is_read_by_its_entity_fields():
@@ -55,7 +55,7 @@ def test_a_quickbooks_change_feed_deletion_keeps_only_its_identity():
     assert (made.kind, made.external_id, made.revision, made.deleted) == ("Vendor", "57", "2", True)
 
 
-# -- Xero: contacts (backend/finance/core/xero.py contact_record, records) --------------------------------------------
+# -- Xero: contacts (backend/modules/finance/finance/core/xero.py contact_record, records) --------------------------------------------
 
 
 def test_a_xero_contact_is_a_supplier_with_its_email():

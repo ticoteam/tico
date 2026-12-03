@@ -8,16 +8,16 @@ from typing import Any
 
 import pytest
 
-from backend.finance import budgeting as BG
-from backend.finance import mirror
-from backend.finance import qbo as QC
-from backend.finance.core import mirror as M
-from backend.finance.core import qbo as Q
-from backend.finance.core import xero as X
-from backend.finance.core.errors import CONFLICT, NOT_FOUND, FinanceError
-from backend.finance.store import banking as SK
-from backend.finance.store import mirror as SX
-from backend.finance.store import purchasing as SP
+from backend.modules.finance.finance import budgeting as BG
+from backend.modules.finance.finance import mirror
+from backend.modules.finance.finance import qbo as QC
+from backend.modules.finance.finance.core import mirror as M
+from backend.modules.finance.finance.core import qbo as Q
+from backend.modules.finance.finance.core import xero as X
+from backend.modules.finance.finance.core.errors import CONFLICT, NOT_FOUND, FinanceError
+from backend.modules.finance.finance.store import banking as SK
+from backend.modules.finance.finance.store import mirror as SX
+from backend.modules.finance.finance.store import purchasing as SP
 from backend.records import reads as RR
 from backend.records import store as RS
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401

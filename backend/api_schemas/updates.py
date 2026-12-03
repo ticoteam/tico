@@ -1,11 +1,34 @@
 # pyright: strict
 """The answers of the Updates routes (backend/openapi_v2.py gathers them)."""
 
-from ._base import SCHEMAS, obj
+from ..api_contract import ref
+from ._base import SCHEMAS, items, obj
 
 SCHEMAS.update(
     {
-        "UpdateList": obj({"updates": "a", "unread": "i", "next_before": "n"}, required=["updates", "unread"]),
+        # An update as the list and its page read it (backend/updates.py): a bot's, or a person's own.
+        "UpdateView": obj(
+            {
+                "id": "s",
+                "bot": {"type": "string", "description": "An agent's slug, or human:<id>"},
+                "kind": "s",
+                "day": "s",
+                "headline": "s",
+                "body": "s",
+                "slides": {"type": ["object", "null"]},
+                "replies": "i",
+                "read": "b",
+                "archived": "b",
+                "created_at": "s",
+                "updated_at": "s",
+            },
+            required=["id", "bot", "kind", "created_at"],
+        ),
+        "UpdateList": obj(
+            {"updates": items(ref("UpdateView")), "unread": "i", "next_before": "n"}, required=["updates", "unread"]
+        ),
+        "UpdateDetail": obj({"update": ref("UpdateView"), "thread": "a"}),
+        "UpdatesMarked": obj({"marked": "i", "read": "b"}),
         "UpdateArchiveResult": obj(
             {"updated": "i", "archived": "b", "unread": "i"}, required=["updated", "archived", "unread"]
         ),

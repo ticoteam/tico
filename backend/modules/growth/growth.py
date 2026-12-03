@@ -29,9 +29,12 @@ from fastapi import Request
 from . import growth_finance as GF
 from . import growth_segments as SEG
 from . import growth_sync as GS
+from ... import api_routing
 from ... import hubdb as H
 from ... import models as M
 from ...brand import admin
+from ...deps import Injected
+from ...kpis import TREE_FIELDS
 from ...store import Problem
 
 UNKNOWN = "unknown"
@@ -66,7 +69,7 @@ ROLES = (
     "check_cost",
 )  # check_*: an outside total health compares
 STAGES = ("reach", "acquire", "activate", "retain", "refer")
-KPI_FIELDS = ("parent_kpi_id", "growth_role", "stage", "loop_name", "loop_step")
+KPI_FIELDS = TREE_FIELDS  # Core's kpis columns that Growth's tree writes (kpi_fields)
 
 
 # ----------------------------------------------------------------------------- economics (pure)
@@ -1185,419 +1188,518 @@ def kpi_fields(c, actor, kpi_id, fields):
 
 
 # ----------------------------------------------------------------------------- routes
-def install(app, store, auth, mutate):
-    from . import growth_brief as BRIEF
+def _answer(store, auth, who, out, seen=False):
+    """A read's answer with what the caller may do and Growth's setup (backend/modules/growth/growth_setup.py)."""
     from . import growth_setup as SETUP
-    from ...goal_routes import _hidden_owners, kpi_editable
 
-    def answer(who, out, seen=False):
-        """A read's answer with what the caller may do and Growth's setup (backend/modules/growth/growth_setup.py)."""
-        return SETUP.attach(store, auth, who, out, seen=seen)
+    return SETUP.attach(store, auth, who, out, seen=seen)
 
-    def wrote(c, who, result):
-        """After a write: the setup steps it finished get their first done date, and the answer says what is next,
-        so the four steps chain without a read between them."""
-        SETUP.record(c, who.actor)
-        return {**result, "setup": SETUP.block(c, auth, who)}
 
-    from . import growth_computed, growth_core, growth_customers, growth_proposals
+def _wrote(c, auth, who, result):
+    """After a write: the setup steps it finished get their first done date, and the answer says what is next,
+    so the four steps chain without a read between them."""
+    from . import growth_setup as SETUP
 
-    growth_customers.install(app, store, auth, mutate)  # customer facts in: load, delete
-    SEG.install(app, store, auth, mutate)  # who the team sells to
-    growth_computed.install(app, store, auth)  # cohorts computed from them
-    growth_core.install(app, store, auth, mutate)  # cohort rows, costs and the one read
+    SETUP.record(c, who.actor)
+    return {**result, "setup": SETUP.block(c, auth, who)}
 
-    def reader(who):
+
+def _reader(auth, who):
+    auth.domain(who)
+
+
+def _counted(store, who, view):
+    """A channel or segment read counted for the spec's first measure; never fails the read."""
+    from . import growth_brief as BRIEF
+
+    if getattr(who, "support", None):
+        return
+    try:
+        store.write(who, lambda w: BRIEF.count_read(w, who.actor, view))
+    except Exception:  # noqa: BLE001 - a count must never fail the read
+        logging.getLogger(__name__).warning("growth view read was not counted", exc_info=True)
+
+
+def _editor(c, auth, who, what):
+    """The owner, an admin or the Growth Manager (backend/modules/growth/growth_setup.py editor): it writes what people tell it."""
+    from . import growth_setup as SETUP
+
+    auth.domain(who)
+    if not SETUP.editor(auth, who, c):
+        raise Problem("forbidden", f"Only the owner, an admin or the Growth Manager {what}", 403)
+
+
+def _retirer(auth, who, what):
+    auth.domain(who)
+    if not admin(auth, who):
+        raise Problem("forbidden", f"Only the owner or an admin {what}", 403)
+
+
+router = api_routing.router()
+
+
+@router.get("/api/v2/growth/channels")
+def growth_channels(request: Request, deps: Injected, include_retired: bool = False):
+    """The channels, by sort then name. `may_edit`: the caller adds and changes any channel (owner or admin);
+    `you_may` says what the caller may do per action and `setup` what is left to set up (backend/modules/growth/growth_setup.py)."""
+    from . import growth_setup as SETUP
+
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        out = {"channels": channels(c, include_retired), "may_edit": SETUP.editor(auth, who, c)}
+    return _answer(store, auth, who, out)
+
+
+@router.get("/api/v2/growth/channels/{slug}")
+def growth_channel(request: Request, slug: str, deps: Injected):
+    """One channel, retired or not, with its open marketing tasks (`tasks`: labelled channel:<slug>, the ones the
+    reader may see), what the caller may do and what is left to set up."""
+    from . import growth_brief as BRIEF
+    from ...goal_routes import _hidden_owners
+
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        row = channel(c, slug)
+        if not row:
+            raise Problem("not_found", f"No channel {slug}", 404)
+        out = {
+            **channel_view(row),
+            "tasks": channel_tasks(c, auth, who, slug),
+            **BRIEF.channel(c, auth, who, row, _hidden_owners(c, auth, who)),
+        }
+    _counted(store, who, "channel")
+    return _answer(store, auth, who, out, seen=True)
+
+
+@router.get("/api/v2/growth/segments/{label}")
+def growth_segment(request: Request, label: str, deps: Injected):
+    """One segment's last 6 months from customer facts: new customers, kept at 30 and 90 days, LTV and the change
+    from the month before; a cohort under the minimum shows counts only. With segments, by slug or name: its rules,
+    channels, direct and loaded CAC, observed LTV and health (backend/modules/growth/growth_brief.py segment)."""
+    from . import growth_brief as BRIEF
+
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        out = BRIEF.segment(c, auth, who, label)
+    _counted(store, who, "segment")
+    return _answer(store, auth, who, out)
+
+
+@router.get("/api/v2/growth/view-reads")
+def growth_view_reads(request: Request, deps: Injected, days: int = 30):
+    """How often each caller read a channel or segment view in the last `days` days, and in how many runs."""
+    from . import growth_brief as BRIEF
+
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        return BRIEF.reads(c, max(1, min(int(days), 366)))
+
+
+@router.post("/api/v2/growth/channels")
+def growth_channel_add(request: Request, body: M.GrowthChannelCreate, deps: Injected):
+    """Owner or admin: a new channel."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        _editor(c, auth, who, "adds a channel")
+        return _wrote(c, auth, who, channel_create(c, who.actor, body))
+
+    return mutate(request, body, work)
+
+
+@router.patch("/api/v2/growth/channels/{slug}")
+def growth_channel_update(request: Request, slug: str, body: M.GrowthChannelUpdate, deps: Injected):
+    """Owner or admin: any field. The bot that owns the channel: its why, stage, budget and input KPI."""
+    from . import growth_setup as SETUP
+
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
         auth.domain(who)
-
-    def counted(who, view):
-        """A channel or segment read counted for the spec's first measure; never fails the read."""
-        if getattr(who, "support", None):
-            return
-        try:
-            store.write(who, lambda w: BRIEF.count_read(w, who.actor, view))
-        except Exception:  # noqa: BLE001 - a count must never fail the read
-            logging.getLogger(__name__).warning("growth view read was not counted", exc_info=True)
-
-    def editor(c, who, what):
-        """The owner, an admin or the Growth Manager (backend/modules/growth/growth_setup.py editor): it writes what people tell it."""
-        auth.domain(who)
+        fields = {k: getattr(body, k) for k in body.model_fields_set}
         if not SETUP.editor(auth, who, c):
-            raise Problem("forbidden", f"Only the owner, an admin or the Growth Manager {what}", 403)
-
-    def retirer(who, what):
-        auth.domain(who)
-        if not admin(auth, who):
-            raise Problem("forbidden", f"Only the owner or an admin {what}", 403)
-
-    @app.get("/api/v2/growth/channels")
-    def growth_channels(request: Request, include_retired: bool = False):
-        """The channels, by sort then name. `may_edit`: the caller adds and changes any channel (owner or admin);
-        `you_may` says what the caller may do per action and `setup` what is left to set up (backend/modules/growth/growth_setup.py)."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            out = {"channels": channels(c, include_retired), "may_edit": SETUP.editor(auth, who, c)}
-        return answer(who, out)
-
-    @app.get("/api/v2/growth/channels/{slug}")
-    def growth_channel(request: Request, slug: str):
-        """One channel, retired or not, with its open marketing tasks (`tasks`: labelled channel:<slug>, the ones the
-        reader may see), what the caller may do and what is left to set up."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
             row = channel(c, slug)
             if not row:
                 raise Problem("not_found", f"No channel {slug}", 404)
-            out = {
-                **channel_view(row),
-                "tasks": channel_tasks(c, auth, who, slug),
-                **BRIEF.channel(c, auth, who, row, _hidden_owners(c, auth, who)),
-            }
-        counted(who, "channel")
-        return answer(who, out, seen=True)
+            if who.role != "bot" or row["owner_ref"] != who.actor:
+                raise Problem("forbidden", "Only the owner, an admin or the bot that owns the channel changes it", 403)
+            if set(fields) - OWNER_PATCH:
+                raise Problem(
+                    "forbidden",
+                    "The bot that owns a channel changes its why, stage, budget_month and input_kpi_id; "
+                    "an admin changes the rest",
+                    403,
+                )
+        return _wrote(c, auth, who, channel_update(c, who.actor, slug, fields))
 
-    @app.get("/api/v2/growth/segments/{label}")
-    def growth_segment(request: Request, label: str):
-        """One segment's last 6 months from customer facts: new customers, kept at 30 and 90 days, LTV and the change
-        from the month before; a cohort under the minimum shows counts only. With segments, by slug or name: its rules,
-        channels, direct and loaded CAC, observed LTV and health (backend/modules/growth/growth_brief.py segment)."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            out = BRIEF.segment(c, auth, who, label)
-        counted(who, "segment")
-        return answer(who, out)
+    return mutate(request, body, work)
 
-    @app.get("/api/v2/growth/view-reads")
-    def growth_view_reads(request: Request, days: int = 30):
-        """How often each caller read a channel or segment view in the last `days` days, and in how many runs."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            return BRIEF.reads(c, max(1, min(int(days), 366)))
 
-    @app.post("/api/v2/growth/channels")
-    def growth_channel_add(request: Request, body: M.GrowthChannelCreate):
-        """Owner or admin: a new channel."""
-        who = request.state.identity
+@router.post("/api/v2/growth/channels/{slug}/retire")
+def growth_channel_retire(request: Request, slug: str, body: M.Empty, deps: Injected):
+    """Owner or admin: retire a channel; its cohorts stay."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        def work(c):
-            editor(c, who, "adds a channel")
-            return wrote(c, who, channel_create(c, who.actor, body))
+    def work(c):
+        _retirer(auth, who, "retires a channel")
+        return channel_retire(c, who.actor, slug)
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
 
-    @app.patch("/api/v2/growth/channels/{slug}")
-    def growth_channel_update(request: Request, slug: str, body: M.GrowthChannelUpdate):
-        """Owner or admin: any field. The bot that owns the channel: its why, stage, budget and input KPI."""
-        who = request.state.identity
 
-        def work(c):
-            auth.domain(who)
-            fields = {k: getattr(body, k) for k in body.model_fields_set}
-            if not SETUP.editor(auth, who, c):
-                row = channel(c, slug)
-                if not row:
-                    raise Problem("not_found", f"No channel {slug}", 404)
-                if who.role != "bot" or row["owner_ref"] != who.actor:
-                    raise Problem(
-                        "forbidden", "Only the owner, an admin or the bot that owns the channel changes it", 403
-                    )
-                if set(fields) - OWNER_PATCH:
-                    raise Problem(
-                        "forbidden",
-                        "The bot that owns a channel changes its why, stage, budget_month and input_kpi_id; "
-                        "an admin changes the rest",
-                        403,
-                    )
-            return wrote(c, who, channel_update(c, who.actor, slug, fields))
+@router.post("/api/v2/growth/proposals")
+def growth_propose(request: Request, body: M.GrowthProposal, deps: Injected):
+    """A bot: a channel, a source or both that it will own, asked as an OK of the owner (or the admin `ask` names).
+    Nothing is added until that person OKs it from its preview; then Tico adds it as them and tells the bot
+    (backend/modules/growth/growth_proposals.py)."""
+    from . import growth_proposals
 
-        return mutate(request, body, work)
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.post("/api/v2/growth/channels/{slug}/retire")
-    def growth_channel_retire(request: Request, slug: str, body: M.Empty):
-        """Owner or admin: retire a channel; its cohorts stay."""
-        who = request.state.identity
+    def work(c):
+        _reader(auth, who)
+        return growth_proposals.propose(c, who, body, getattr(request.app.state, "integrations", None))
 
-        def work(c):
-            retirer(who, "retires a channel")
-            return channel_retire(c, who.actor, slug)
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.post("/api/v2/growth/proposals")
-    def growth_propose(request: Request, body: M.GrowthProposal):
-        """A bot: a channel, a source or both that it will own, asked as an OK of the owner (or the admin `ask` names).
-        Nothing is added until that person OKs it from its preview; then Tico adds it as them and tells the bot
-        (backend/modules/growth/growth_proposals.py)."""
-        who = request.state.identity
+@router.get("/api/v2/growth/sources")
+def growth_sources(request: Request, deps: Injected, include_retired: bool = False):
+    """Where each number's truth lives, and the things two live sources both claim. `may_edit`: the caller
+    changes sources (owner or admin); `you_may` per action, `setup` what is left to set up."""
+    from . import growth_setup as SETUP
 
-        def work(c):
-            reader(who)
-            return growth_proposals.propose(c, who, body, getattr(request.app.state, "integrations", None))
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        out = {**sources(c, include_retired), "may_edit": SETUP.editor(auth, who, c)}
+    return _answer(store, auth, who, out)
 
-        return mutate(request, body, work)
 
-    @app.get("/api/v2/growth/sources")
-    def growth_sources(request: Request, include_retired: bool = False):
-        """Where each number's truth lives, and the things two live sources both claim. `may_edit`: the caller
-        changes sources (owner or admin); `you_may` per action, `setup` what is left to set up."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            out = {**sources(c, include_retired), "may_edit": SETUP.editor(auth, who, c)}
-        return answer(who, out)
+@router.post("/api/v2/growth/sources")
+def growth_source_add(request: Request, body: M.GrowthSourceCreate, deps: Injected):
+    """Owner or admin: a new source of truth."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.post("/api/v2/growth/sources")
-    def growth_source_add(request: Request, body: M.GrowthSourceCreate):
-        """Owner or admin: a new source of truth."""
-        who = request.state.identity
+    def work(c):
+        _editor(c, auth, who, "adds a source")
+        return _wrote(
+            c, auth, who, source_create(c, who.actor, body, getattr(request.app.state, "integrations", None), who)
+        )
 
-        def work(c):
-            editor(c, who, "adds a source")
-            return wrote(
-                c, who, source_create(c, who.actor, body, getattr(request.app.state, "integrations", None), who)
-            )
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.patch("/api/v2/growth/sources/{sid}")
-    def growth_source_update(request: Request, sid: str, body: M.GrowthSourceUpdate):
-        """Owner or admin: change a source."""
-        who = request.state.identity
+@router.patch("/api/v2/growth/sources/{sid}")
+def growth_source_update(request: Request, sid: str, body: M.GrowthSourceUpdate, deps: Injected):
+    """Owner or admin: change a source."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        def work(c):
-            editor(c, who, "changes a source")
-            if {"sync_kind", "sync_map"} & body.model_fields_set:
-                row = H._one(c, "SELECT * FROM gtm_sources WHERE id=?", (sid,))
-                if row and (GS.is_customers(row) or row.get("sync_kind") == "db_query"):
-                    # Remapping a customers source deletes its customer facts; switching a database source's kind
-                    # deletes its daily run, which may be another bot's automation.
-                    retirer(who, "changes what a customers or database source fetches")
-            return wrote(
+    def work(c):
+        _editor(c, auth, who, "changes a source")
+        if {"sync_kind", "sync_map"} & body.model_fields_set:
+            row = H._one(c, "SELECT * FROM gtm_sources WHERE id=?", (sid,))
+            if row and (GS.is_customers(row) or row.get("sync_kind") == "db_query"):
+                # Remapping a customers source deletes its customer facts; switching a database source's kind
+                # deletes its daily run, which may be another bot's automation.
+                _retirer(auth, who, "changes what a customers or database source fetches")
+        return _wrote(
+            c,
+            auth,
+            who,
+            source_update(
                 c,
-                who,
-                source_update(
-                    c,
-                    who.actor,
-                    sid,
-                    {k: getattr(body, k) for k in body.model_fields_set},
-                    catalog=getattr(request.app.state, "integrations", None),
-                    who=who,
-                ),
-            )
+                who.actor,
+                sid,
+                {k: getattr(body, k) for k in body.model_fields_set},
+                catalog=getattr(request.app.state, "integrations", None),
+                who=who,
+            ),
+        )
 
-        return mutate(request, body, work)
+    return mutate(request, body, work)
 
-    @app.post("/api/v2/growth/sources/{sid}/retire")
-    def growth_source_retire(request: Request, sid: str, body: M.Empty):
-        """Owner or admin: retire a source."""
-        who = request.state.identity
 
-        def work(c):
-            retirer(who, "retires a source")
-            return source_update(c, who.actor, sid, {}, retire=True)
+@router.post("/api/v2/growth/sources/{sid}/retire")
+def growth_source_retire(request: Request, sid: str, body: M.Empty, deps: Injected):
+    """Owner or admin: retire a source."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        return mutate(request, body, work)
+    def work(c):
+        _retirer(auth, who, "retires a source")
+        return source_update(c, who.actor, sid, {}, retire=True)
 
-    @app.post("/api/v2/growth/sources/{sid}/rows")
-    def growth_source_rows(request: Request, sid: str, body: M.GrowthSourceRows):
-        """Owner, admin or the source's own owner: one run of a synced source from a CSV, rows, or the error its
-        fetch ended with. A run that cannot write answers ok false with the reason; nothing it wrote changes."""
-        who = request.state.identity
+    return mutate(request, body, work)
 
-        def work(c):
-            auth.domain(who)
-            row = GS.may_run(c, sid, who.actor, admin(auth, who))
-            sent = [k for k in ("csv", "rows", "error") if getattr(body, k) is not None]
-            if len(sent) != 1:
-                raise Problem("validation", "Send one of csv, rows or error", 422)
-            return GS.run(c, who.actor, row, rows=body.rows, csv_text=body.csv, error=body.error)
 
-        return mutate(request, body, work)
+@router.post("/api/v2/growth/sources/{sid}/rows")
+def growth_source_rows(request: Request, sid: str, body: M.GrowthSourceRows, deps: Injected):
+    """Owner, admin or the source's own owner: one run of a synced source from a CSV, rows, or the error its
+    fetch ended with. A run that cannot write answers ok false with the reason; nothing it wrote changes."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.post("/api/v2/growth/sources/{sid}/address")
-    def growth_source_address(request: Request, sid: str, body: M.Empty):
-        """Owner, admin or the source's own owner: a signed address for a file source, so a script can post its CSV.
-        The old one stops working; the address and its signing secret are shown this once."""
-        who = request.state.identity
+    def work(c):
+        auth.domain(who)
+        row = GS.may_run(c, sid, who.actor, admin(auth, who))
+        sent = [k for k in ("csv", "rows", "error") if getattr(body, k) is not None]
+        if len(sent) != 1:
+            raise Problem("validation", "Send one of csv, rows or error", 422)
+        return GS.run(c, who.actor, row, rows=body.rows, csv_text=body.csv, error=body.error)
 
-        def work(c):
-            auth.domain(who)
-            row = GS.may_run(c, sid, who.actor, admin(auth, who))
-            if row["sync_kind"] != "file":
-                raise Problem("validation", "Only a file source has an address", 422)
-            secret = secrets.token_urlsafe(32)
-            GS.keep_secret(c, request.app.state.vault.cipher, sid, secret, who.actor)
-            H.event(c, who.actor, "growth.source.address", sid, {})
-            return {
-                "source": sid,
-                "address": request.app.state.store.settings.public_url.rstrip("/") + GS.IN_PATH + sid,
-                "signing_secret": secret,
-                "signed_with": "HMAC-SHA256 of the body in the X-Signature header, as sha256=<hex>",
-            }
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.post(GS.IN_PATH + "{sid}")
-    async def growth_source_post(request: Request, sid: str):
-        """A signed address: a script posts a CSV (the request body) with `X-Signature: sha256=<hmac of the body>`. A
-        bad or missing signature is refused and writes nothing; a good one runs the source as an upload does."""
-        raw = await request.body()
-        if len(raw) > GS.PAYLOAD_MAX:
-            raise Problem("too_large", f"The file is over {GS.PAYLOAD_MAX // 1000} KB", 413)
-        signature = request.headers.get("x-signature", "")
-        vault = request.app.state.vault
+@router.post("/api/v2/growth/sources/{sid}/address")
+def growth_source_address(request: Request, sid: str, body: M.Empty, deps: Injected):
+    """Owner, admin or the source's own owner: a signed address for a file source, so a script can post its CSV.
+    The old one stops working; the address and its signing secret are shown this once."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        def take():
-            with store.transaction() as c:
-                row = H._one(c, "SELECT * FROM gtm_sources WHERE id=?", (sid,))
-                secret = GS.open_secret(c, vault.cipher, sid) if row else None
-                if not row or not secret or row.get("sync_kind") != "file" or row.get("retired_at"):
-                    raise Problem("not_found", "No such address", 404)
-                if not GS.signed(secret, raw, signature):
-                    raise Problem("unauthorized", "The signature does not match the body", 401)
-                try:
-                    text = raw.decode("utf-8-sig")
-                except UnicodeDecodeError:
-                    raise Problem("validation", "The file is not UTF-8 text", 422) from None
-                return GS.run(c, row.get("owner_ref") or H.TICO_ACTOR, row, csv_text=text)
+    def work(c):
+        auth.domain(who)
+        row = GS.may_run(c, sid, who.actor, admin(auth, who))
+        if row["sync_kind"] != "file":
+            raise Problem("validation", "Only a file source has an address", 422)
+        secret = secrets.token_urlsafe(32)
+        GS.keep_secret(c, request.app.state.vault.cipher, sid, secret, who.actor)
+        H.event(c, who.actor, "growth.source.address", sid, {})
+        return {
+            "source": sid,
+            "address": request.app.state.store.settings.public_url.rstrip("/") + GS.IN_PATH + sid,
+            "signing_secret": secret,
+            "signed_with": "HMAC-SHA256 of the body in the X-Signature header, as sha256=<hex>",
+        }
 
-        return await asyncio.to_thread(take)
+    return mutate(request, body, work)
 
-    @app.post("/api/v2/growth/sources/{sid}/sync")
-    def growth_source_sync(request: Request, sid: str, body: M.Empty):
-        """Owner, admin or the source's own owner: run a synced source now. A file source runs its last file again
-        (after a remap, say)."""
-        who = request.state.identity
 
-        def work(c):
-            auth.domain(who)
-            row = GS.may_run(c, sid, who.actor, admin(auth, who))
-            if row["sync_kind"] == "file":
-                if not row.get("last_payload"):
-                    raise Problem(
-                        "conflict", f"{row['system']} has no file yet: send one with tico growth source push", 409
-                    )
-                return GS.run(c, who.actor, row, csv_text=row["last_payload"])
-            if row["sync_kind"] == "db_query":
-                return _start_db_run(c, who, row)
-            if row["sync_kind"] == GF.KIND:
-                return GF.sync(c, who.actor, row)
-            if row["sync_kind"] == "bot_cost":
-                rows, notes = GS.bot_cost_rows(c, first=not row.get("last_good_run_at"))
-                return GS.run(c, who.actor, row, rows=rows, notes=notes)
-            raise Problem("conflict", f"{row['system']} cannot be run from here yet", 409)
+@router.post(GS.IN_PATH + "{sid}")
+async def growth_source_post(request: Request, sid: str, deps: Injected):
+    """A signed address: a script posts a CSV (the request body) with `X-Signature: sha256=<hmac of the body>`. A
+    bad or missing signature is refused and writes nothing; a good one runs the source as an upload does."""
+    store = deps.store
+    raw = await request.body()
+    if len(raw) > GS.PAYLOAD_MAX:
+        raise Problem("too_large", f"The file is over {GS.PAYLOAD_MAX // 1000} KB", 413)
+    signature = request.headers.get("x-signature", "")
+    vault = request.app.state.vault
 
-        return mutate(request, body, work)
+    def take():
+        with store.transaction() as c:
+            row = H._one(c, "SELECT * FROM gtm_sources WHERE id=?", (sid,))
+            secret = GS.open_secret(c, vault.cipher, sid) if row else None
+            if not row or not secret or row.get("sync_kind") != "file" or row.get("retired_at"):
+                raise Problem("not_found", "No such address", 404)
+            if not GS.signed(secret, raw, signature):
+                raise Problem("unauthorized", "The signature does not match the body", 401)
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                raise Problem("validation", "The file is not UTF-8 text", 422) from None
+            return GS.run(c, row.get("owner_ref") or H.TICO_ACTOR, row, csv_text=text)
 
-    @app.get("/api/v2/growth/cohorts")
-    def growth_cohorts(
-        request: Request, channel: str | None = None, month: str | None = None, limit: int = COHORTS_PAGE
-    ):
-        """Monthly cohorts, newest month first; `channel=unknown` is the Unknown row. `you_may` and `setup` as the other
-        Growth reads."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            out = {"cohorts": cohorts(c, channel, month, limit)}
-        return answer(who, out)
+    return await asyncio.to_thread(take)
 
-    @app.put("/api/v2/growth/cohorts")
-    def growth_cohort_set(request: Request, body: M.GrowthCohortSet):
-        """Owner, admin or any bot: one channel's month, created or updated; only the fields sent change."""
-        who = request.state.identity
 
-        def work(c):
-            auth.domain(who)
-            if who.role != "bot" and not admin(auth, who):
-                raise Problem("forbidden", "The owner, an admin or a bot records a cohort", 403)
-            return wrote(c, who, cohort_set(c, who.actor, body))
+@router.post("/api/v2/growth/sources/{sid}/sync")
+def growth_source_sync(request: Request, sid: str, body: M.Empty, deps: Injected):
+    """Owner, admin or the source's own owner: run a synced source now. A file source runs its last file again
+    (after a remap, say)."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-        return mutate(request, body, work)
+    def work(c):
+        auth.domain(who)
+        row = GS.may_run(c, sid, who.actor, admin(auth, who))
+        if row["sync_kind"] == "file":
+            if not row.get("last_payload"):
+                raise Problem(
+                    "conflict", f"{row['system']} has no file yet: send one with tico growth source push", 409
+                )
+            return GS.run(c, who.actor, row, csv_text=row["last_payload"])
+        if row["sync_kind"] == "db_query":
+            return _start_db_run(c, who, row)
+        if row["sync_kind"] == GF.KIND:
+            return GF.sync(c, who.actor, row)
+        if row["sync_kind"] == "bot_cost":
+            rows, notes = GS.bot_cost_rows(c, first=not row.get("last_good_run_at"))
+            return GS.run(c, who.actor, row, rows=rows, notes=notes)
+        raise Problem("conflict", f"{row['system']} cannot be run from here yet", 409)
 
-    @app.post("/api/v2/growth/cohorts/conflicts")
-    def growth_cohort_conflict(request: Request, body: M.GrowthConflictResolve):
-        """The source's owner, an admin or the Growth Manager (which asks whoever typed it): a number someone typed as
-        actual that a synced source disagrees with. Keep
-        the typed number (the source's value is not raised again) or use the source's (it then belongs to it). With
-        `against: computed` (or `keep: computed`), the channel's owner, an admin or the Growth Manager: a typed actual that differs from the
-        figure computed from customer facts; keep typed or computed, and the choice holds across later loads."""
-        who = request.state.identity
+    return mutate(request, body, work)
 
-        def work(c):
-            auth.domain(who)
-            slug = body.channel if body.channel not in (None, "", UNKNOWN) else None
-            if body.keep == "computed" or body.against == "computed":
-                # A typed actual beside the figure computed from customer facts: the channel's owner chooses.
-                return choose(c, who.actor, SETUP.editor(auth, who, c), slug, body.month, body.field, body.keep)
-            channel_id = ""
-            if slug:
-                found = channel(c, slug)
-                if not found:
-                    raise Problem("not_found", f"No channel {slug}", 404)
-                channel_id = found["id"]
-            row = H._one(
-                c, "SELECT id FROM growth_cohorts WHERE coalesce(channel_id,'')=? AND month=?", (channel_id, body.month)
-            )
-            if not row:
-                raise Problem("not_found", f"No numbers for {slug or UNKNOWN} in {body.month}", 404)
-            return GS.resolve(c, who.actor, SETUP.editor(auth, who, c), row["id"], body.field, body.keep)
 
-        return mutate(request, body, work)
+@router.get("/api/v2/growth/cohorts")
+def growth_cohorts(
+    request: Request, deps: Injected, channel: str | None = None, month: str | None = None, limit: int = COHORTS_PAGE
+):
+    """Monthly cohorts, newest month first; `channel=unknown` is the Unknown row. `you_may` and `setup` as the other
+    Growth reads."""
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        out = {"cohorts": cohorts(c, channel, month, limit)}
+    return _answer(store, auth, who, out)
 
-    @app.get("/api/v2/growth/economics")
-    def growth_economics(request: Request, month: str | None = None):
-        """CAC, LTV and payback per channel for one month (the latest by default), the total and the guardrails;
-        `you_may` and `setup` as the other Growth reads."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            out = economics(c, month, _hidden_owners(c, auth, who))
-        return answer(who, out, seen=True)
 
-    @app.get("/api/v2/growth/settings")
-    def growth_settings(request: Request):
-        """The unit counted, the default revenue and margin. `may_edit`: the caller changes them (owner or admin);
-        `you_may` per action, `setup` what is left to set up."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            out = {**settings(c), "may_edit": SETUP.editor(auth, who, c)}
-        return answer(who, out)
+@router.put("/api/v2/growth/cohorts")
+def growth_cohort_set(request: Request, body: M.GrowthCohortSet, deps: Injected):
+    """Owner, admin or any bot: one channel's month, created or updated; only the fields sent change."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
 
-    @app.put("/api/v2/growth/settings")
-    def growth_settings_update(request: Request, body: M.GrowthSettingsUpdate):
-        """Owner or admin: only the fields sent change."""
-        who = request.state.identity
+    def work(c):
+        auth.domain(who)
+        if who.role != "bot" and not admin(auth, who):
+            raise Problem("forbidden", "The owner, an admin or a bot records a cohort", 403)
+        return _wrote(c, auth, who, cohort_set(c, who.actor, body))
 
-        def work(c):
-            editor(c, who, "changes the growth settings")
-            if "key_readers" in body.model_fields_set:
-                retirer(who, "chooses who reads customer keys")
-            return wrote(c, who, settings_update(c, who.actor, {k: getattr(body, k) for k in body.model_fields_set}))
+    return mutate(request, body, work)
 
-        return mutate(request, body, work)
 
-    @app.get("/api/v2/growth/kpis")
-    def growth_kpis(request: Request):
-        """Every KPI the caller may read with its latest value, target and place in the KPI tree; `you_may` and `setup`
-        as the other Growth reads."""
-        who = request.state.identity
-        reader(who)
-        with store.read() as c:
-            out = kpis(c, _hidden_owners(c, auth, who), lambda record: kpi_editable(c, who, record))
-        return answer(who, out)
+@router.post("/api/v2/growth/cohorts/conflicts")
+def growth_cohort_conflict(request: Request, body: M.GrowthConflictResolve, deps: Injected):
+    """The source's owner, an admin or the Growth Manager (which asks whoever typed it): a number someone typed as
+    actual that a synced source disagrees with. Keep
+    the typed number (the source's value is not raised again) or use the source's (it then belongs to it). With
+    `against: computed` (or `keep: computed`), the channel's owner, an admin or the Growth Manager: a typed actual that differs from the
+    figure computed from customer facts; keep typed or computed, and the choice holds across later loads."""
+    from . import growth_setup as SETUP
 
-    @app.get("/api/v2/growth/setup")
-    def growth_setup(request: Request):
-        """Growth's first run: the four steps (settings, a channel, its source, its first month), when each was first
-        done, the next one with its CLI command and MCP tool and whether the caller may do it (else who may), what the
-        caller may do per action, and when the team first opened Growth and first saw its numbers."""
-        who = request.state.identity
-        reader(who)
-        answer(who, {})  # the first open, when it is one
-        with store.read() as c:
-            return SETUP.show(c, auth, who)
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        auth.domain(who)
+        slug = body.channel if body.channel not in (None, "", UNKNOWN) else None
+        if body.keep == "computed" or body.against == "computed":
+            # A typed actual beside the figure computed from customer facts: the channel's owner chooses.
+            return choose(c, who.actor, SETUP.editor(auth, who, c), slug, body.month, body.field, body.keep)
+        channel_id = ""
+        if slug:
+            found = channel(c, slug)
+            if not found:
+                raise Problem("not_found", f"No channel {slug}", 404)
+            channel_id = found["id"]
+        row = H._one(
+            c, "SELECT id FROM growth_cohorts WHERE coalesce(channel_id,'')=? AND month=?", (channel_id, body.month)
+        )
+        if not row:
+            raise Problem("not_found", f"No numbers for {slug or UNKNOWN} in {body.month}", 404)
+        return GS.resolve(c, who.actor, SETUP.editor(auth, who, c), row["id"], body.field, body.keep)
+
+    return mutate(request, body, work)
+
+
+@router.get("/api/v2/growth/economics")
+def growth_economics(request: Request, deps: Injected, month: str | None = None):
+    """CAC, LTV and payback per channel for one month (the latest by default), the total and the guardrails;
+    `you_may` and `setup` as the other Growth reads."""
+    from ...goal_routes import _hidden_owners
+
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        out = economics(c, month, _hidden_owners(c, auth, who))
+    return _answer(store, auth, who, out, seen=True)
+
+
+@router.get("/api/v2/growth/settings")
+def growth_settings(request: Request, deps: Injected):
+    """The unit counted, the default revenue and margin. `may_edit`: the caller changes them (owner or admin);
+    `you_may` per action, `setup` what is left to set up."""
+    from . import growth_setup as SETUP
+
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        out = {**settings(c), "may_edit": SETUP.editor(auth, who, c)}
+    return _answer(store, auth, who, out)
+
+
+@router.put("/api/v2/growth/settings")
+def growth_settings_update(request: Request, body: M.GrowthSettingsUpdate, deps: Injected):
+    """Owner or admin: only the fields sent change."""
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        _editor(c, auth, who, "changes the growth settings")
+        if "key_readers" in body.model_fields_set:
+            _retirer(auth, who, "chooses who reads customer keys")
+        return _wrote(c, auth, who, settings_update(c, who.actor, {k: getattr(body, k) for k in body.model_fields_set}))
+
+    return mutate(request, body, work)
+
+
+@router.get("/api/v2/growth/kpis")
+def growth_kpis(request: Request, deps: Injected):
+    """Every KPI the caller may read with its latest value, target and place in the KPI tree; `you_may` and `setup`
+    as the other Growth reads."""
+    from ...goal_routes import _hidden_owners, kpi_editable
+
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    with store.read() as c:
+        out = kpis(c, _hidden_owners(c, auth, who), lambda record: kpi_editable(c, who, record))
+    return _answer(store, auth, who, out)
+
+
+@router.get("/api/v2/growth/setup")
+def growth_setup(request: Request, deps: Injected):
+    """Growth's first run: the four steps (settings, a channel, its source, its first month), when each was first
+    done, the next one with its CLI command and MCP tool and whether the caller may do it (else who may), what the
+    caller may do per action, and when the team first opened Growth and first saw its numbers."""
+    from . import growth_setup as SETUP
+
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    _reader(auth, who)
+    _answer(store, auth, who, {})  # the first open, when it is one
+    with store.read() as c:
+        return SETUP.show(c, auth, who)

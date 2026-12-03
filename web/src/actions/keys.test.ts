@@ -67,6 +67,55 @@ describe('shortcuts', () => {
     expect(() => table(act('a.b', { 'mod+w': {} }))).toThrow(/kept by the browser/);
     expect(() => table(act('a.b', { '[': {} }), act('c.d', { '[': {} }))).toThrow(/on both a.b and c.d/);
   });
+
+  it('blocks non-search global shortcuts when a dialog, alertdialog, or viewer is open, while allowing search.open', () => {
+    listen(
+      table(
+        act('shell.fold', { '[': { sheet: 'menu' }, 'mod+j': { sheet: 'tico' } }),
+        act('shell.recentViews', { 'g r': {} }),
+        act('search.open', { 'mod+k': {} }),
+      ),
+    );
+    for (const setup of [
+      () => {
+        const el = document.body.appendChild(document.createElement('div'));
+        el.setAttribute('role', 'dialog');
+        return el;
+      },
+      () => {
+        const el = document.body.appendChild(document.createElement('div'));
+        el.setAttribute('role', 'alertdialog');
+        return el;
+      },
+      () => {
+        const el = document.body.appendChild(document.createElement('div'));
+        el.className = 'vw';
+        return el;
+      },
+    ]) {
+      fired.length = 0;
+      const modal = setup();
+      const btn = modal.appendChild(document.createElement('button'));
+      press(btn, '[');
+      press(btn, 'j', { metaKey: true });
+      press(btn, 'g');
+      press(btn, 'r');
+      press(document.body, '[');
+      expect(fired).toEqual([]);
+      press(btn, 'k', { metaKey: true });
+      expect(fired.map((f) => f.id)).toEqual(['search.open']);
+      modal.remove();
+    }
+
+    // A phone card (.ly[role="dialog"]) is not a modal blocker
+    fired.length = 0;
+    const card = document.body.appendChild(document.createElement('section'));
+    card.className = 'ly ly-tico is-up';
+    card.setAttribute('role', 'dialog');
+    press(card, 'j', { metaKey: true });
+    expect(fired.map((f) => f.id)).toEqual(['shell.fold']);
+    card.remove();
+  });
 });
 
 describe('with a task open over the page', () => {

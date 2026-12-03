@@ -23,10 +23,18 @@ else:
     import flake_detect
 
 ROOT = Path(__file__).resolve().parents[1]
-# Checks whose inputs arrive through an HTTP request or catalog discovery.
+# Checks whose inputs arrive through an HTTP request or catalog discovery, or through a facade: the threads split's
+# modules reach their tests through backend/threads.py's re-exports (test_gmail_watch.py builds its root with
+# threads._insert_thread, now in thread_create.py), and threads.py is a hub the map does not follow.
+_THREAD_SQL = ("backend/tests/test_sql_parity.py",)
 CHECK_ALSO = {
-    "backend/threads.py": ("backend/tests/test_sql_parity.py",),
+    "backend/threads.py": _THREAD_SQL,
+    "backend/thread_record.py": _THREAD_SQL,
+    "backend/thread_post.py": _THREAD_SQL,
+    "backend/thread_create.py": (*_THREAD_SQL, "backend/tests/test_gmail_watch.py"),
     "templates/catalog/*/card.yaml": ("backend/tests/test_recruiting.py",),
+    # operation_issues builds the issues Health lists; test_health.py reads them through the endpoint, two hops away.
+    "backend/views_machines.py": ("backend/tests/test_health.py",),
 }
 
 
@@ -1018,7 +1026,7 @@ CADDY_ROOTS = ("backend/caddy_assets.py", "backend/tests/test_caddy_container.py
 # listed for it, and no other test. The generic data path would instead run every module that globs *.json on an
 # unknown folder, and those reach conftest: one baseline piece selected 930 Python tests. The gates do not depend on
 # this table. The static job in .github/workflows/pr-checks.yml runs scripts/lint.sh (ruff against its baseline) and
-# scripts/check_types.sh (basedpyright against its baseline) on every pull request that is not a draft, and on every
+# scripts/check_types.sh (ty against its baseline) on every pull request that is not a draft, and on every
 # merge group. A draft skips the static job until it is marked ready. The table chooses only the tests.
 OWNED_DATA = {
     # The advisory gate's inventories and dispositions, and its pre-#4077 fixture (scripts/osv_gate.py).
@@ -1026,7 +1034,7 @@ OWNED_DATA = {
     "scripts/tests/fixtures/advisories/": ("scripts/tests/test_osv_gate.py",),
     "baselines/": (
         "scripts/tests/test_lint_baseline.py",  # scripts/lint_baseline.py: baselines/ruff
-        "scripts/tests/test_pyright_baseline.py",  # scripts/pyright_baseline.py and check_pyright_ratchet.py
+        "scripts/tests/test_ty_baseline.py",  # scripts/ty_baseline.py and check_ty_ratchet.py
         "scripts/tests/test_baseline_files.py",  # scripts/baseline_files.py: the folders the two scripts share
     ),
 }
@@ -1541,8 +1549,9 @@ def image_checks(changed, root=ROOT):
     subprocess.run([sys.executable, "-c", found.group(1)], cwd=root, check=True)
 
 
-# The Rust lint job checks its own folders, so a merge queue group starts its VM only when its change touches one
-# (scripts/rust_checks.sh lists the Rust crates). A diff that could not be read runs every job here.
+# The Rust lint, desktop and advisories jobs check their own folders, so a pull request or merge queue group starts a
+# VM only when its change touches one (scripts/rust_checks.sh lists the Rust crates; desktop/ is the Electron shell).
+# A diff that could not be read runs every job here.
 # The advisories job (scripts/osv_gate.py) scans the dependency inputs: the Python, npm and Cargo locks, both vendor
 # folders, the vendor and uv inventories and the dispositions in scripts/advisories/, and the gate, its pinned scanner and
 # its fixture. A uv pin a script changes reaches it through scripts/advisories/tools.json, which the drift gate
@@ -1555,6 +1564,7 @@ QUEUE_JOB_PATHS = {
         r"(.*/)?(requirements[^/]*\.txt|package-lock\.json|Cargo\.lock)$|templates/employee-repo/ui/vendor/"
         r"|scripts/advisories/|scripts/tests/fixtures/advisories/|scripts/osv_gate\.py$|scripts/pinned_tool\.sh$"
     ),
+    "desktop": re.compile(r"desktop/"),
 }
 
 
@@ -1591,11 +1601,32 @@ def queue_jobs(changed):
 NARROW = {"pull_request": {"depth": 1, "shards": 10}, "merge_group": {"depth": 2, "shards": 19}}
 NARROW_SHARD_SECONDS = JOB_SECONDS
 HUB_TEST_USERS = 40
-# The queue follows these hubs to their direct tests for changes to the corresponding inputs, up to three hops.
+# The queue follows these hubs to their direct tests for changes to the corresponding inputs, up to three hops. The
+# threads split's modules (thread_record, thread_post, thread_create) were threads.py, whose direct tests (delivery
+# among them) a change to that code ran before the split.
 QUEUE_HUB_INPUTS = {
-    "backend/threads.py": "backend/thread_attention.py",
-    "backend/store.py": "backend/threads.py",
-    "backend/hubdb.py": "backend/waiting_on.py",
+    "backend/threads.py": (
+        "backend/thread_attention.py",
+        "backend/thread_record.py",
+        "backend/thread_post.py",
+        "backend/thread_create.py",
+    ),
+    "backend/store.py": ("backend/threads.py",),
+    "backend/hubdb.py": ("backend/waiting_on.py",),
+}
+# Modules split out of one that re-exports every name they define, so callers still import them through it. A light plan
+# takes an edit to one as an edit to that module. backend/models.py's request models (M-9a): models.py is no hub, and
+# through it alone an edit to TaskCreate's new home reached 22 tests on a pull request instead of 49, and 64 in the queue
+# instead of 488. backend/views.py's computers, chat runs and Needs you (M-8a): views.py is a hub the map does not
+# follow, and an edit to one module reached about half its pull request plan and a quarter of its queue plan.
+SPLIT_FROM = {
+    "backend/models_base.py": "backend/models.py",
+    "backend/models_tasks.py": "backend/models.py",
+    "backend/models_goals.py": "backend/models.py",
+    "backend/models_team.py": "backend/models.py",
+    "backend/views_machines.py": "backend/views.py",
+    "backend/views_conversations.py": "backend/views.py",
+    "backend/views_needs.py": "backend/views.py",
 }
 TIMINGS_FILE = "scripts/test-timings.json"
 
@@ -1697,13 +1728,14 @@ def narrow(picked, changed, event, added=None, root=ROOT, graph=None):
         return picked
     mode = NARROW[event]
     names = [n for n in changed if not unread(n)]
+    names += sorted({SPLIT_FROM[n] for n in names if n in SPLIT_FROM} - set(names))
     level, linked, hub_linked = {}, set(), set()
     if names:
         graph = graph or DependencyMap(root)
         level = reach_levels(names, mode["depth"], added, root, graph)
         if event == "merge_group":
-            for hub, source in QUEUE_HUB_INPUTS.items():
-                if source in names and (hop := level.get(hub)) in (1, 2):
+            for hub, sources in QUEUE_HUB_INPUTS.items():
+                if any(source in names for source in sources) and (hop := level.get(hub)) in (1, 2):
                     for test in graph.run_by.get(hub, ()):
                         if is_test(test):
                             level[test] = min(level.get(test, hop + 1), hop + 1)

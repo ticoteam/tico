@@ -378,7 +378,18 @@ def imports_from(source, dest):
         tree = ast.parse((ROOT / source).read_text(encoding="utf-8"))
     except (OSError, SyntaxError, UnicodeDecodeError):
         return False
-    return any(isinstance(n, ast.ImportFrom) and n.module == module for n in ast.walk(tree))
+    return any(isinstance(n, ast.ImportFrom) and imported_module(source, n) == module for n in ast.walk(tree))
+
+
+def imported_module(source, node):
+    """The dotted module an `ImportFrom` in the file `source` names, a relative one (`from .part import x`, level 1)
+    resolved against the package `source` is in."""
+    if not node.level:
+        return node.module
+    package = source[: -len(".py")].replace("/", ".").split(".")[:-1]
+    if node.level > 1:
+        package = package[: -(node.level - 1)]
+    return ".".join([*package, *([node.module] if node.module else [])])
 
 
 def split_out(old_ignores, new_ignores, old_counts, new_counts):
@@ -409,6 +420,15 @@ def carry_moves(old_ignores, new_ignores, ref):
     return renamed(old_ignores, moved_since(ref, {path for path, _ in new_ignores}))
 
 
+def config_settings(ruff_text):
+    """Global ignore codes and file exclude patterns declared in ruff.toml."""
+    parsed = tomllib.loads(ruff_text) if ruff_text.strip() else {}
+    config = parsed.get("lint", {})
+    global_ignores = set(config.get("ignore", [])) | set(config.get("extend-ignore", []))
+    excludes = set(parsed.get("exclude", [])) | set(parsed.get("extend-exclude", [])) | set(config.get("exclude", []))
+    return global_ignores, excludes
+
+
 def suppression_set(ruff_text, pairs):
     """Every rule code that is switched off somewhere: per-file ignores, the baseline's `pairs`, and rules missing from
     `select`."""
@@ -422,30 +442,39 @@ def suppression_set(ruff_text, pairs):
 
 def counts_at(ref):
     """{(file, rule): count} at git ref, in either layout: the single counts file of before the split, else the pieces.
-    None when the ref has neither."""
+    Empty dict when the ref has no baseline entries yet; raises RuntimeError on git read failure."""
     old = baseline_files.show_at(ROOT, ref, OLD_COUNTS_NAME)
     if old is not None:
         return load_counts(old)
-    texts = baseline_files.pieces_at(ROOT, ref, LAYOUT)
-    if not texts:
-        return None
+    listed = baseline_files.git(ROOT, "ls-tree", "-r", "-z", "--name-only", ref, "--", LAYOUT, text=False)
+    if listed.returncode != 0:
+        raise RuntimeError(f"git ls-tree failed for {ref}: {listed.stderr.decode(errors='replace').strip()}")
+    names = sorted(name for name in listed.stdout.decode().split("\0") if name.endswith(".json"))
     counts = {}
-    for text in texts:
-        counts.update(load_counts(text))
+    for blob in baseline_files.blobs_at(ROOT, ref, names):
+        counts.update(load_counts(blob.decode("utf-8")))
     return counts
 
 
 def check_growth(ref):
     """Fail when the baseline grew against `ref`. A rule that `ref` does not select yet may bring its own baseline;
     every other suppression, and every count, may only stay the same or go down."""
-    old_counts = counts_at(ref)
-    if old_counts is None:
-        print(f"lint: {ref} has no ruff baseline yet; growth check skipped", flush=True)
+    if baseline_files.git(ROOT, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
+        return [f"lint: unknown git ref {ref!r}"]
+    old_config = baseline_files.show_at(ROOT, ref, RULES_NAME)
+    if old_config is None:
+        print(f"lint: {ref} has no {RULES_NAME} yet; growth check skipped", flush=True)
         return []
-    old_config = baseline_files.show_at(ROOT, ref, "ruff.toml") or ""
+    try:
+        old_counts = counts_at(ref)
+    except RuntimeError as exc:
+        return [f"lint: could not read baseline at {ref}: {exc}"]
+    new_config = config_file().read_text(encoding="utf-8")
     new_counts = read_counts()
-    new_ignores, new_select = suppression_set(config_file().read_text(encoding="utf-8"), set(new_counts))
+    new_ignores, new_select = suppression_set(new_config, set(new_counts))
     old_ignores, old_select = suppression_set(old_config, set(old_counts))
+    new_global_ignores, new_excludes = config_settings(new_config)
+    old_global_ignores, old_excludes = config_settings(old_config)
     moves = moved_since(ref, {path for path, _ in new_ignores})
     old_ignores = renamed(old_ignores, moves)
 
@@ -456,6 +485,10 @@ def check_growth(ref):
     splits, problems = split_out(old_ignores, new_ignores, old_counts, collections.Counter(new_counts))
     for code in sorted(old_select - new_select):
         problems.append(f"rule removed from ruff.toml select: {code}")
+    for code in sorted(new_global_ignores - old_global_ignores):
+        problems.append(f"global ignore added to ruff.toml: {code}")
+    for pattern in sorted(new_excludes - old_excludes):
+        problems.append(f"exclude added to ruff.toml: {pattern}")
     for path, code in sorted(new_ignores - old_ignores):
         if not introduced(code) and (path, code) not in splits:
             problems.append(f"new suppression: {code} in {path} (fix it, or get it reviewed as a baseline change)")

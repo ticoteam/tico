@@ -1,0 +1,26 @@
+[
+ {
+  "kind": "delta",
+  "text": "Still holding until the outage clears.",
+  "delta_kind": "text"
+ },
+ {
+  "kind": "delta",
+  "text": "\n\nStill holding: nothing changed.",
+  "delta_kind": "text"
+ },
+ {
+  "kind": "message",
+  "text": "Still holding until the outage clears.\n\nStill holding: nothing changed.",
+  "final": true
+ },
+ {
+  "kind": "turn_completed",
+  "status": "completed",
+  "stop_reason": "end_turn"
+ },
+ {
+  "kind": "status",
+  "state": "idle"
+ }
+]

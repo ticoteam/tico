@@ -1,44 +1,29 @@
 [
  {
-  "kind": "status",
-  "state": "active"
- },
- {
-  "kind": "message",
+  "kind": "delta",
   "text": "Checking the files.",
-  "final": false
+  "delta_kind": "text"
  },
  {
   "kind": "tool",
-  "name": "readToolCall",
-  "tool": "readToolCall",
-  "phase": "tool_execution_start"
+  "tool": "read",
+  "status": "started",
+  "item_id": "tool_1"
+ },
+ {
+  "kind": "delta",
+  "text": "Acme reply.",
+  "delta_kind": "text"
  },
  {
   "kind": "message",
   "text": "Acme reply.",
-  "final": false
- },
- {
-  "kind": "tokens",
-  "input": 14,
-  "output": 2,
-  "total": 16,
-  "usage": {
-   "input": 14,
-   "cached": 3,
-   "cache_write": 1,
-   "output": 2
-  }
- },
- {
-  "kind": "message",
-  "text": "Checking the files.\n\nAcme reply.",
   "final": true
  },
  {
   "kind": "turn_completed",
-  "status": "completed"
+  "status": "completed",
+  "stop_reason": "end_turn"
  },
  {
   "kind": "status",

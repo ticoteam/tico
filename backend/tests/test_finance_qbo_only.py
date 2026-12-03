@@ -5,11 +5,11 @@ expense entries as charges. Tico never writes any of this to the provider: no ou
 import sqlite3
 from typing import Any
 
-from backend.finance import reads as FR
-from backend.finance.core import mirror as M
-from backend.finance.store import ledger as SL
-from backend.finance.core.errors import DENIED, INVALID
-from backend.finance.store import attribution as ATT
+from backend.modules.finance.finance import reads as FR
+from backend.modules.finance.finance.core import mirror as M
+from backend.modules.finance.finance.store import ledger as SL
+from backend.modules.finance.finance.core.errors import DENIED, INVALID
+from backend.modules.finance.finance.store import attribution as ATT
 from backend.tests.helpers.finance_fixtures import AT, OWNER, account, act, books, finance_template, store  # noqa: F401
 from backend.tests.helpers.finance_mirror import FakeBooks, _bank_row, _connection, _drain, _local, _mirror, acct
 

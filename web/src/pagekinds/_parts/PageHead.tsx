@@ -1,10 +1,10 @@
 import { Link, useLocation, useRouter, type LinkProps } from '@tanstack/react-router';
-import { use, useEffect, useState } from 'react';
+import { use, useEffect, useState, type ReactNode } from 'react';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { InViewer } from '@/kit/Viewer';
 import { stepBackIs, watchSteps } from '@/lib';
-import { upOf, useSheet, useTrail } from '@/shell';
+import { upOf, useSheet, useTrail, type TrailPart } from '@/shell';
 import { showPageName } from '@/tico/pageName';
 import type { HeadProps } from '@/pagekinds/types';
 import { EditableTitle } from './EditableTitle';
@@ -31,7 +31,7 @@ function closeArtifact(router: AppRouter, up: string | undefined) {
  * controls, "⋯" last, then a button for each sheet the frame tucked behind the page, then ✕ when the page was opened
  * from a thread (`close`). On a phone, Back goes one step up the trail, or where the page says (`onBack`).
  */
-export function PageHead({ title, path, lead, after, actions, search, more, onRename, sub, size, onBack, close }: PageHeadProps) {
+export function PageHead({ title, path, lead, after, actions, search, more, onRename, sub, size, onBack, close, crumb, crumbUp }: PageHeadProps) {
   const sheet = useSheet();
   const router = useRouter();
   // a page over another (a task open over it) leaves that page's name, and its ✕: the layer's Close is the way out
@@ -39,10 +39,13 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
   const opened = useLocation({ select: (l) => (l.search as Record<string, unknown>).via === 'thread' });
   const closes = close ?? (opened && !over);
   const big = size === 'large' ? 't-figure' : undefined;
-  const back = upOf(useTrail());
+  const trail = useTrail();
+  const back = upOf(trail);
   // the page's own way back (an open task's) also closes it when it was opened from a thread
   const leave = onBack ?? (() => closeArtifact(router, back?.to));
-  const [renaming, setRenaming] = useState(false);
+  const headKey = path || title;
+  const [renamingFor, setRenamingFor] = useState<string | null>(null);
+  const renaming = renamingFor === headKey;
   // a name that arrives after the route drew (its data came later, a rename) reaches the tab title and the page a message to Tico names
   useEffect(() => (over ? undefined : showPageName(title)), [title, over]);
   useEffect(() => watchSteps(router), [router]);
@@ -53,7 +56,7 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
         <button type="button" className="ib back pk-back" onClick={leave} aria-label="Back" title="Back">
           <Icon name="chevron" className="flip" />
         </button>
-      ) : back ? (
+      ) : back && !crumb ? (
         <Link
           className="ib back pk-back"
           to={to(back.to)}
@@ -61,7 +64,7 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
           title={`Back to ${back.label}`}
           onClick={(e) => {
             // the page before is this very page: back to it as it was left (its view, filters and place)
-            if (!stepBackIs(router, back.to)) return;
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0 || !stepBackIs(router, back.to)) return;
             e.preventDefault();
             router.history.back();
           }}
@@ -70,36 +73,41 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
         </Link>
       ) : null}
       {lead}
-      <div className="pk-title">
-        {sub && <div className="tv-where pk-where">{sub}</div>}
-        {onRename && renaming ? (
-          <h1 data-target={`page:${path}`} className={big}>
-            <EditableTitle
+      {crumb ? (
+        <Crumb up={crumbUp ?? trail.at(-2)} title={title} path={path} current={crumb === true ? title : crumb} />
+      ) : (
+        <div className="pk-title">
+          {sub && <div className="tv-where pk-where">{sub}</div>}
+          {onRename && renaming ? (
+            <h1 data-target={`page:${path}`} className={big}>
+              <EditableTitle
+                key={headKey}
+                title={title}
+                label="Title"
+                onDone={(next) => {
+                  setRenamingFor(null);
+                  if (next && next !== title) onRename(next);
+                }}
+              />
+            </h1>
+          ) : onRename ? (
+            <h1
+              data-target={`page:${path}`}
               title={title}
-              label="Title"
-              onDone={(next) => {
-                setRenaming(false);
-                if (next && next !== title) onRename(next);
-              }}
-            />
-          </h1>
-        ) : onRename ? (
-          <h1
-            data-target={`page:${path}`}
-            title={title}
-            className={big ? `is-editable ${big}` : 'is-editable'}
-            tabIndex={0}
-            onClick={() => setRenaming(true)}
-            onKeyDown={(e) => e.key === 'Enter' && setRenaming(true)}
-          >
-            {title}
-          </h1>
-        ) : (
-          <h1 data-target={`page:${path}`} title={title} className={big}>
-            {title}
-          </h1>
-        )}
-      </div>
+              className={big ? `is-editable ${big}` : 'is-editable'}
+              tabIndex={0}
+              onClick={() => setRenamingFor(headKey)}
+              onKeyDown={(e) => e.key === 'Enter' && setRenamingFor(headKey)}
+            >
+              {title}
+            </h1>
+          ) : (
+            <h1 data-target={`page:${path}`} title={title} className={big}>
+              {title}
+            </h1>
+          )}
+        </div>
+      )}
       {after}
       <span className="grow" />
       {(search || actions) && (
@@ -114,5 +122,37 @@ export function PageHead({ title, path, lead, after, actions, search, more, onRe
       ))}
       {closes && <IconButton icon="close" label="Close" quiet className="pk-close" onClick={leave} />}
     </header>
+  );
+}
+
+/** "Tasks › Dev": the step above, then the page, one line at one size. The step above goes back to it as it was left
+    when it is the page before in history (its view, filters and place), else to its address. */
+function Crumb({ up, title, path, current }: { up: TrailPart | undefined; title: string; path: string; current: ReactNode }) {
+  const router = useRouter();
+  return (
+    <nav className="pk-crumb" aria-label="Breadcrumb">
+      {up?.to && (
+        <>
+          <Link
+            className="pk-crumb-up"
+            to={to(up.to)}
+            title={`Back to ${up.label}`}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0 || !stepBackIs(router, up.to!)) return;
+              e.preventDefault();
+              router.history.back();
+            }}
+          >
+            {up.label}
+          </Link>
+          <span className="pk-crumb-sep" aria-hidden="true">
+            ›
+          </span>
+        </>
+      )}
+      <h1 data-target={`page:${path}`} title={title} aria-current="page">
+        {current}
+      </h1>
+    </nav>
   );
 }

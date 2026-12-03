@@ -117,7 +117,9 @@ def post(api, path, body, token="ana-test", key=None, expected=200):
             "task",
             "readback",
             "sent_as",
-        }:  # a relation write reads back what it stored
+            "moved",
+            "version",
+        }:  # a relation write reads back what it stored; a move says it was saved and at which version
             return data["task"]
     return data
 

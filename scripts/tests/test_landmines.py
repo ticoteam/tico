@@ -93,6 +93,7 @@ def test_each_rule_finds_its_bad_case_and_not_its_good_one(rule, path, bad, good
 
 
 CORE = "backend/tasks.py"
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize(
@@ -111,8 +112,10 @@ CORE = "backend/tasks.py"
             "def f():\n    import runner_rs_bridge\n",
         ),
         ("core-imports-app", CORE, "from .mail import send\n", "from .people import roster\n"),
-        ("core-imports-app", CORE, "from .finance.reads import bills_email\n", "from .finance import actions as FA\n"),
-        ("core-imports-app", CORE, "from .finance import reads as FR\n", "from .finance.actions import run_hold\n"),
+        ("core-imports-app", CORE, "from .finance.reads import bills_email\n", "from .area_hooks import finance\n"),
+        # finance.actions is Finance like the rest of it (A-3b deleted the one bridge): Core reaches it through a hook.
+        ("core-imports-app", CORE, "from .finance import actions as FA\n", "from . import area_hooks\n"),
+        ("core-imports-app", CORE, "from .finance.actions import run_hold\n", "from .area_hooks import finance_of\n"),
         ("core-imports-app", CORE, "from .mail_lib.parse import parts\n", "from .tasks_lib import parts\n"),
         ("core-imports-app", CORE, "from backend import calls\n", "from backend import cards\n"),
         ("core-imports-app", CORE, "import backend.slack_app\n", "import backend.slack\n"),
@@ -538,7 +541,8 @@ def test_core_imports_app_names_every_non_core_family():
     families = (
         "finance bookkeeper bills_address growth growth_sync market marketing_tasks market_sources lenses "
         "calendar_api call_notes calls live_meetings meetings meeting_items mail mail_lib mailboxes mailbox_access "
-        "email_sending letters postal_mail slack_app granola_mcp finance_routes finance_ads_routes call_ring callbacks"
+        "email_sending letters postal_mail slack_app granola_mcp gcal_live gcal_watch finance_routes finance_ads_routes call_ring "
+        "callbacks"
     ).split()
     assert hits(CORE, "".join(f"from . import {name}\n" for name in families)) == {"core-imports-app": len(families)}
     core = "tasks people entities turn_budgets calendar emails settings_admin".split()
@@ -554,6 +558,32 @@ def test_core_imports_app_reads_only_core_backend_code():
         "clients/x.py",
     ):
         assert "core-imports-app" not in hits(path, text), path
+
+
+# The Core files whose Finance calls moved onto registries Finance fills (A-3b): webhook presets and deliveries
+# (backend/webhook_hooks.py), rule actions (backend/rules.py register_event_action) and custody
+# (backend/custody_hooks.py). None imports any of Finance, finance.actions included.
+OFF_FINANCE = (
+    "backend/trigger_presets.py",
+    "backend/triggers.py",
+    "backend/hook_relay.py",
+    "backend/rules.py",
+    "backend/api_tools.py",
+    "backend/vault_rotate.py",
+    "backend/devcopy.py",
+    "backend/store.py",
+)
+
+
+@pytest.mark.parametrize("path", OFF_FINANCE)
+def test_core_files_on_finance_registries_import_nothing_of_finance(path):
+    text = (ROOT / path).read_text()
+    found = [
+        (number, target)
+        for _index, number, target in landmines.import_statements(text)
+        if landmines.resolve(path, target).split(".")[:2] == ["backend", "finance"]
+    ]
+    assert found == [], f"{path} imports Finance: {found}"
 
 
 def test_core_imports_module_counts_each_module_package_core_imports():
@@ -586,7 +616,9 @@ def test_core_imports_module_lets_registration_and_the_modules_themselves_import
         assert "core-imports-module" not in hits(path, text), path
 
 
-def test_a_core_import_of_growth_under_backend_modules_stays_on_core_imports_app():
+def test_a_core_import_of_growth_under_backend_modules_counts_on_core_imports_module():
+    """Growth is a module like the others (task 4702): a Core import of it counts on core-imports-module, one hit per
+    statement, and no longer on core-imports-app."""
     text = (
         "from .modules.growth import growth_sync as GS\n"
         "from .modules.growth.growth_setup import attach\n"
@@ -595,24 +627,121 @@ def test_a_core_import_of_growth_under_backend_modules_stays_on_core_imports_app
         "import backend.modules.growth.growth_line\n"
         "from .modules import growth\n"
     )
-    assert hits(CORE, text) == {"core-imports-app": 7}  # one rule, one hit per module, as before the move
+    assert hits(CORE, text) == {"core-imports-module": 6}
     assert hits(CORE, "from .modules.growth import growth\nfrom .modules.support import support\n") == {
-        "core-imports-app": 1,
-        "core-imports-module": 1,
+        "core-imports-module": 2
     }
 
 
-def test_only_growth_wiring_may_import_growth_under_backend_modules_and_nothing_else_non_core():
+def test_only_app_and_api_routing_may_import_growth_under_backend_modules():
+    """Growth registers through backend/app.py and backend/api_routing.py only. The scheduler is not a registrar, and
+    the demo command registers other modules, not Growth."""
     growth = "from backend.modules.growth.growth import install\nfrom backend.modules.growth import growth_numbers\n"
-    for path in ("backend/app.py", "backend/scheduler.py", "backend/api_routing.py"):
+    for path in ("backend/app.py", "backend/api_routing.py"):
         assert hits(path, growth) == {}, path
         assert hits(path, "from backend.finance_routes import install\n") == {"core-imports-app": 1}, path
-    # The demo entry point registers other modules, not Growth; the scheduler wires Growth and nothing else.
-    for path in ("backend/demo/__main__.py", "backend/cards.py"):
-        assert hits(path, growth) == {"core-imports-app": 2}, path
-    assert hits("backend/scheduler.py", "from backend.modules.support import support\n") == {"core-imports-module": 1}
+    for path in ("backend/scheduler.py", "backend/demo/__main__.py", "backend/cards.py"):
+        assert hits(path, growth) == {"core-imports-module": 2}, path
+    assert hits("backend/demo/__main__.py", "from backend.modules.support import support\n") == {}
     for path in ("backend/modules/growth/growth_finance.py", "backend/modules/growth/__init__.py"):
         assert hits(path, "from ...finance.store import ads\nfrom ... import mail\nfrom . import growth_sync\n") == {}
+
+
+def test_no_module_but_finance_imports_finance_eagerly_or_inside_a_function():
+    """Finance can be off for a company (task 5713): Growth, Mail and the Demo reach it through backend/area_hooks.py,
+    and each import of its package from another module counts, one hit per statement."""
+    text = (
+        "from backend.modules.finance.finance.context import load\n"
+        "from backend.modules.finance.finance.store import ads as SA\n"
+        "import backend.modules.finance.registration\n"
+        "def wire():\n"
+        "    from backend.modules.finance.finance import ad_import\n"
+    )
+    for path in (
+        "backend/modules/growth/growth_finance.py",
+        "backend/modules/channels/mail/email_sending.py",
+        "backend/modules/demo/demo_sections/finance.py",
+    ):
+        assert hits(path, text) == {"module-imports-finance": 4}, path
+    for path in ("backend/modules/finance/registration.py", "backend/tests/test_growth_finance.py", "backend/app.py"):
+        assert "module-imports-finance" not in hits(path, text), path
+    relative = "from ..finance.finance.context import load\ndef wire():\n    from ..finance.finance import ad_import\n"
+    assert hits("backend/modules/growth/growth_finance.py", relative) == {"module-imports-finance": 2}
+    assert hits("backend/modules/channels/mail/email_sending.py", "from ...finance import delivery\n") == {
+        "module-imports-finance": 1
+    }
+    calls = "from backend import area_hooks\nfrom ..demo_sections import growth\n"
+    assert hits("backend/modules/demo/demo_sections/finance.py", calls) == {}
+
+
+@pytest.mark.parametrize(
+    "path", ["backend/scheduler.py", "backend/cards.py", "backend/task_asks.py", "backend/kpis.py"]
+)
+def test_a_new_growth_import_in_a_core_file_that_is_not_a_registrar_fails_the_check(path):
+    """Against the baselines in this tree, one more Core import of backend/modules/growth/ in a Core file is a
+    problem, the scheduler included (task 4702)."""
+    root = Path(__file__).resolve().parents[2]
+    text = (root / path).read_text(encoding="utf-8") + "\n\ndef later():\n    from .modules.growth import growth\n"
+    found = landmines.hits_in(path, text, landmines.RULES)
+    baseline = {k: v for k, v in landmines.read_baseline().items() if k == path}
+    problems = landmines.compare({path: found}, baseline)
+    assert [p for p in problems if p.startswith(f"core-imports-module: {path} has ")], problems
+
+
+def module_packages():
+    """Each package under backend/modules/, and each channel under backend/modules/channels/, as a dotted name."""
+    modules = ROOT / "backend" / landmines.MODULES
+    found = sorted(modules.glob("*/__init__.py")) + sorted(modules.glob("channels/*/__init__.py"))
+    return [init.parent.relative_to(ROOT).as_posix().replace("/", ".") for init in found]
+
+
+def test_core_imports_module_is_a_ban_on_every_package_under_backend_modules():
+    """Every module reaches Core only through its registration (C-4c and C-4b, tasks 4543, 4702, 4703, 4719, 4720 and
+    4721), so a new Core import of any package under backend/modules/ fails whatever a baseline says. The registrars
+    may import what they register: backend/demo/__main__.py registers all but Growth."""
+    assert landmines.BY_ID["core-imports-module"].mode == "ban"
+    packages = module_packages()
+    assert {
+        "backend.modules.support",
+        "backend.modules.growth",
+        "backend.modules.channels.mail",
+        "backend.modules.market",
+    } <= set(packages)
+    for package in packages:
+        text = f"from {package} import x\n"
+        found = {CORE: landmines.hits_in(CORE, text, landmines.RULES)}
+        assert {rule: len(lines) for rule, lines in found[CORE].items()} == {"core-imports-module": 1}, package
+        problems = landmines.compare(found, {CORE: {"core-imports-module": 1}})
+        assert any("core-imports-module is a ban and has no baseline" in p for p in problems), package
+        assert any("has 1, its baseline allows 0" in p for p in problems), package
+        for path in ("backend/app.py", "backend/api_routing.py"):
+            assert hits(path, text) == {}, (path, package)
+        demo = {} if package != "backend.modules.growth" else {"core-imports-module": 1}
+        assert hits("backend/demo/__main__.py", text) == demo, package
+
+
+def test_a_counted_non_core_import_swapped_for_a_module_import_fails():
+    """A Core file with a core-imports-app allowance (a Finance import) that swaps it for a Growth import keeps its
+    import count but fails: the module import is a ban hit, and the freed allowance is stale (Reviewer 2 on #5577)."""
+    path = "backend/execution.py"
+    found = {path: landmines.hits_in(path, "from .modules.growth import growth\n", landmines.RULES)}
+    problems = landmines.compare(found, {path: {"core-imports-app": 1}})
+    assert any(p.startswith(f"core-imports-module: {path} has 1, its baseline allows 0") for p in problems), problems
+    assert any(p.startswith(f"core-imports-app: {path} now has 0") for p in problems), problems
+
+
+def test_no_core_file_imports_a_module_outside_the_registrars():
+    """The tree holds the ban: no Core file outside the registrars imports a package under backend/modules/."""
+    tracked = subprocess.run(
+        ["git", "ls-files", "backend"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    found = [
+        f"{path}:{line}"
+        for path in tracked
+        if landmines.core_without_registrars(path)
+        for line in landmines.core_imports_module(path, (ROOT / path).read_text(encoding="utf-8"))
+    ]
+    assert found == []
 
 
 def test_a_module_under_backend_modules_is_not_core():
@@ -621,6 +750,47 @@ def test_a_module_under_backend_modules_is_not_core():
         assert hits(path, text) == {}, path
         assert hits(path, "from ...growth import x\nfrom .. import demo_content\n") == {}, path
     assert hits(CORE, text) == {"core-imports-app": 3}
+
+
+def test_finance_under_backend_modules_is_a_module_and_its_old_names_stay_non_core():
+    """A-4 moved Finance into backend/modules/finance/. A Core import of it is core-imports-module, a ban, except in the
+    registrars; a new finance*.py, bookkeeper or bills_address at the top of backend/ is still Non-Core, so a Core
+    import of one counts, and the file itself is not Core."""
+    moved = (
+        "from .modules.finance import registration\n"
+        "from backend.modules.finance.finance import actions\n"
+        "from .modules.finance import bookkeeper\n"
+    )
+    assert hits(CORE, moved) == {"core-imports-module": 3}
+    for path in ("backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"):
+        assert hits(path, moved) == {}, path
+    assert hits(CORE, "from . import finance_extra, bookkeeper, bills_address\nfrom .finance import x\n") == {
+        "core-imports-app": 4
+    }
+    for path in ("backend/finance_extra.py", "backend/bookkeeper.py", "backend/finance/x.py"):
+        assert not landmines.core_backend(path), path
+
+
+def test_market_under_backend_modules_is_a_module_and_its_old_names_stay_non_core():
+    """M-2 moved the rest of Market (market.py, market_spend.py, market_watch.py, market_briefing.py and the spend
+    catalog) into backend/modules/market/. A Core import of it is core-imports-module, a ban, except in the registrars;
+    a new market*.py at the top of backend/ is still Non-Core, so a Core import of one counts, and the file is not Core."""
+    root = Path(__file__).resolve().parents[2]
+    for name in ("market.py", "market_spend.py", "market_watch.py", "market_briefing.py", "registration.py"):
+        assert (root / "backend/modules/market" / name).exists(), name
+        assert not landmines.core_backend("backend/modules/market/" + name), name
+    assert (root / "backend/modules/market/market_sources/catalog.yaml").exists()
+    assert sorted(p.name for p in (root / "backend").glob("market*")) == []
+    moved = (
+        "from .modules.market import registration\n"
+        "from backend.modules.market.market import find\n"
+        "from .modules.market import market_spend, market_watch\n"
+    )
+    assert hits(CORE, moved) == {"core-imports-module": 3}  # one hit per import statement
+    for path in ("backend/app.py", "backend/api_routing.py", "backend/demo/__main__.py"):
+        assert hits(path, moved) == {}, path
+    assert hits(CORE, "from . import market_extra, market_watch\n") == {"core-imports-app": 2}
+    assert not landmines.core_backend("backend/market_extra.py")
 
 
 def test_a_core_module_named_like_a_module_package_is_not_one():
@@ -791,6 +961,83 @@ def test_renames_since_reads_git_renames_against_the_base(tmp_path):
     assert landmines.renames_since(tmp_path, "base") == {"backend/support.py": "backend/modules/support/support.py"}
 
 
+def test_a_core_import_of_a_module_moved_into_backend_modules_takes_its_core_imports_app_slot_with_it():
+    """C-4c: Core's imports of Mail and the other channels counted as core-imports-app until the channels moved into
+    backend/modules/channels/. The core-imports-app slots they held go with them, and nothing carries over to
+    core-imports-module, a ban."""
+    base = {CORE: {"core-imports-app": 2}}
+    rules = {"core-imports-app", "core-imports-module"}
+    shift = {CORE: {"core-imports-app": -2}}
+    assert landmines.growth({}, base, rules, moved_in=shift) == []
+    # A new Finance import in the slot the moved channel import left behind is new.
+    problems = landmines.growth({CORE: {"core-imports-app": 1}}, base, rules, moved_in=shift)
+    assert len(problems) == 1 and "core-imports-app" in problems[0] and "grew from 0 to 1" in problems[0]
+    deeper = {CORE: {"core-imports-app": -3}}  # more taken away than the base counted
+    problems = landmines.growth({CORE: {"core-imports-app": 1}}, base, rules, moved_in=deeper)
+    assert len(problems) == 1 and "grew from 0 to 1" in problems[0]
+
+
+def test_moved_imports_counts_the_base_imports_of_modules_that_moved_into_backend_modules(tmp_path):
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.email", "t@example.com")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "backend/mail_lib").mkdir(parents=True)
+    body = "".join(f"def f{i}():\n    return {i}\n" for i in range(40))
+    for name in ("mail.py", "mailboxes.py", "mail_lib/compose.py", "growth.py"):
+        (tmp_path / "backend" / name).write_text(body)
+    (tmp_path / "backend/tasks.py").write_text(
+        "from . import hubdb, mail, mailboxes\nfrom .mail_lib.compose import f1\nfrom . import growth\n"
+    )
+    (tmp_path / "backend/people.py").write_text("from . import hubdb\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "branch", "base")
+    (tmp_path / "backend/modules/channels/mail/mail_lib").mkdir(parents=True)
+    for name in ("mail.py", "mailboxes.py", "mail_lib/compose.py"):
+        git(tmp_path, "mv", f"backend/{name}", f"backend/modules/channels/mail/{name}")
+    (tmp_path / "backend/tasks.py").write_text(
+        "from . import hubdb\nfrom .modules.channels.mail import mail, mailboxes\n"
+        "from .modules.channels.mail.mail_lib.compose import f1\nfrom . import growth\n"
+    )
+    (tmp_path / "backend/people.py").write_text("from . import hubdb\nfrom .modules.channels.mail import mail\n")
+    git(tmp_path, "add", "-A")
+    renames = landmines.renames_since(tmp_path, "base")
+    paths = ["backend/tasks.py", "backend/people.py"]
+    # tasks.py imported three moved modules (growth did not move): its three core-imports-app hits on them (mail,
+    # mailboxes, mail_lib) leave that rule's allowance with it. people.py imported none, so it has nothing to shift.
+    shift = {"backend/tasks.py": {"core-imports-app": -3}}
+    assert landmines.moved_imports(tmp_path, "base", renames, paths) == shift
+    # Its imports at the new paths are core-imports-module hits, a ban: the move fails until they are gone.
+    for path in paths:
+        found = {path: landmines.hits_in(path, (tmp_path / path).read_text(), landmines.RULES)}
+        assert any(p.startswith(f"core-imports-module: {path} has") for p in landmines.compare(found, {})), path
+
+
+def test_a_registrar_loses_exactly_its_moved_imports_from_core_imports_app(tmp_path):
+    """core-imports-app does not count backend/app.py's import of Growth under backend/modules/. The allowance a move
+    takes away is counted the same way: one Growth import and one moved Mail import take away one slot, not zero, so
+    no spare slot is left for a new Non-Core import."""
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.email", "t@example.com")
+    git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "backend/modules/growth").mkdir(parents=True)
+    (tmp_path / "backend/modules/growth/growth_sync.py").write_text("x = 1\n")
+    (tmp_path / "backend/mail.py").write_text("".join(f"def f{i}():\n    return {i}\n" for i in range(40)))
+    (tmp_path / "backend/app.py").write_text("from .modules.growth import growth_sync\nfrom . import mail\n")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "base")
+    git(tmp_path, "branch", "base")
+    (tmp_path / "backend/modules/channels/mail").mkdir(parents=True)
+    git(tmp_path, "mv", "backend/mail.py", "backend/modules/channels/mail/mail.py")
+    (tmp_path / "backend/app.py").write_text(
+        "from .modules.growth import growth_sync\nfrom .modules.channels.mail import mail\n"
+    )
+    git(tmp_path, "add", "-A")
+    renames = landmines.renames_since(tmp_path, "base")
+    shift = landmines.moved_imports(tmp_path, "base", renames, ["backend/app.py"])
+    assert shift["backend/app.py"]["core-imports-app"] == -1
+
+
 def test_rules_at_reads_the_rule_ids_from_a_copy_of_this_script():
     source = Path(landmines.__file__).read_text(encoding="utf-8")
     ids = set(__import__("re").findall(r'^\s*Rule\(\s*\n\s*"([a-z0-9-]+)"', source, __import__("re").M))
@@ -839,6 +1086,9 @@ def test_a_true_lessons_table_passes():
         "L41",
         "L42",
         "L43",
+        "L47",
+        "L48",
+        "L49",
     )  # the real rules cite rows this one-row table does not have
     assert [p for p in lesson_problems(text) if not any(i in p for i in cited_elsewhere)] == []
 
@@ -989,3 +1239,545 @@ def test_no_hubdb_at_the_base_means_nothing_is_new(tmp_path):
     (tmp_path / "backend").mkdir()
     (tmp_path / HUBDB).write_text("def a(conn):\n    pass\n")
     assert landmines.new_hubdb_defs(tmp_path, "base") == []
+
+
+def test_the_scheduler_automation_steps_and_vault_rotation_import_no_finance_or_market():
+    """They reach Finance, the Finance Owner and Market through backend/area_hooks.py (C-5b), and vault_rotate reaches
+    Growth's sealed secret through Growth's registration: none imports anything core-imports-app counts."""
+    root = Path(__file__).resolve().parents[2]
+    for path in ("backend/scheduler.py", "backend/automation_actions.py", "backend/vault_rotate.py"):
+        assert landmines.core_imports_app(path, (root / path).read_text(encoding="utf-8")) == [], path
+
+
+def test_company_import_listening_librarian_and_inbound_import_no_finance_or_market():
+    """They reach Market and the bills address through backend/area_hooks.py, and the Market code they held (the
+    Strategy page's market cards, the company file's market part) lives in Market's package, backend/modules/market/,
+    so none of them counts on core-imports-app (C-5d)."""
+    root = Path(__file__).resolve().parents[2]
+    for path in ("backend/company_import.py", "backend/listening.py", "backend/librarian.py", "backend/inbound.py"):
+        assert landmines.core_imports_app(path, (root / path).read_text(encoding="utf-8")) == [], path
+    assert not (root / "backend/strategy_market.py").exists()
+    for name in ("market_strategy.py", "market_company_file.py"):
+        assert (root / "backend/modules/market" / name).exists(), name
+        assert not (root / "backend" / name).exists(), name
+        assert not landmines.core_backend("backend/modules/market/" + name)
+
+
+def test_only_the_composition_root_imports_an_app_area():
+    """Every other Core file reaches Finance, the Finance Owner, Market and the lenses through backend/area_hooks.py
+    (C-5e): backend/app.py, which builds and starts the app, is the only Core file left that core-imports-app counts,
+    and only for its two lenses imports: app.py's three Finance route imports moved under backend/modules/finance/
+    (A-4) and its four Market route imports under backend/modules/market/ (M-2), where a registrar's import is not
+    counted, and backend/store.py's start reaches Market through its hook (M-1)."""
+    root = Path(__file__).resolve().parents[2]
+    hits = {}
+    for file in sorted((root / "backend").rglob("*.py")):
+        path = file.relative_to(root).as_posix()
+        if not landmines.core_backend(path):  # core-imports-app's scope
+            continue
+        if found := landmines.core_imports_app(path, file.read_text(encoding="utf-8")):
+            hits[path] = len(found)
+    assert hits == {"backend/app.py": 2}
+
+
+# The three state-race rules: each was a bug a model checker found (docs/formal-verification.md).
+JOBS = "backend/execution.py"
+RELAY = "relay-rs/src/gateway.rs"
+LIVE = "web/src/live/stream.ts"
+
+
+@pytest.mark.parametrize(
+    ("rule", "path", "bad", "good"),
+    [
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=?", (state, mid))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND attempt_id=?", (state, mid, aid))\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute(\n    "UPDATE jobs SET state=?,attempt_id=? "\n    "WHERE message_id=?",\n    (s, aid, mid),\n)\n',
+            'c.execute("UPDATE jobs SET state=?,attempt_id=? WHERE id=?", (s, aid, job_id))\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute(f"UPDATE jobs SET state=\'canceled\' WHERE message_id IN ({marks})", ids)\n',
+            'c.execute(f"UPDATE jobs SET state=\'canceled\' WHERE attempt_id=? AND message_id IN ({marks})", ids)\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            "backend/migrations/20990101000000_jobs.sql",
+            "UPDATE jobs\n  SET state = 'queued'\n  WHERE message_id = 'm1';\n",
+            "UPDATE jobs SET state = 'queued' WHERE id = 'j1';\nSELECT * FROM jobs WHERE message_id = 'm1';\n",
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=\'canceled\' WHERE message_id=? AND state IN (\'queued\',\'input\')", (m,))\n',
+            'c.execute("UPDATE jobs SET state=\'canceled\' WHERE message_id=? AND state=\'queued\'", (m,))\n',
+        ),
+        (
+            "relay-single-header-get",
+            RELAY,
+            '    let chain = headers\n        .get("x-forwarded-for")\n        .and_then(|h| h.to_str().ok());\n',
+            '    let chain = headers\n        .get_all("x-forwarded-for")\n        .iter();\n',
+        ),
+        (
+            "relay-single-header-get",
+            RELAY,
+            '    let connection = headers.get("Connection").and_then(|v| v.to_str().ok());\n',
+            '    let host = headers.get("host").and_then(|v| v.to_str().ok());\n',
+        ),
+        (
+            "relay-single-header-get",
+            RELAY,
+            "    let connection = headers.get(header::CONNECTION);\n",
+            "    for value in headers.get_all(header::CONNECTION) {}\n",
+        ),
+        (
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  source.onerror = () => {\n    down(source);\n    retryTimer = setTimeout(connect, wait);\n  };\n",
+            "  source.onerror = () => {\n    clearTimeout(retryTimer);\n    retryTimer = setTimeout(connect, wait);\n  };\n",
+        ),
+        (
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  if (reconnect && !es) retryTimer = setTimeout(connect, 5000);\n",
+            "  clearTimeout(restartTimer);\n  restartTimer = window.setTimeout(connect, RESTART_MS);\n",
+        ),
+        (
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  offlineTimer = window.setTimeout(goOffline, OFFLINE_MS);\n",
+            "  const once = setTimeout(goOffline, OFFLINE_MS);\n",
+        ),
+    ],
+)
+def test_each_state_race_rule_finds_its_bad_case_and_not_its_good_one(rule, path, bad, good):
+    assert hits(path, bad).get(rule) == 1
+    assert rule not in hits(path, good)
+
+
+def test_jobs_update_rule_reads_sql_not_prose_and_only_shipped_backend_code():
+    prose = '"""UPDATE jobs SET state=? WHERE message_id=? is the bug this module avoids."""\n# UPDATE jobs WHERE message_id=?\n'
+    assert "jobs-update-by-message-without-attempt" not in hits(JOBS, prose)
+    sql = 'c.execute("UPDATE jobs SET state=? WHERE message_id=?", (s, m))\n'
+    assert "jobs-update-by-message-without-attempt" not in hits("backend/tests/test_execution.py", sql)
+    assert "jobs-update-by-message-without-attempt" not in hits("clients/thing.py", sql)
+
+
+def test_jobs_update_rule_names_the_line_each_statement_starts_on():
+    text = 'x = 1\nc.execute(\n    "UPDATE jobs SET state=? "\n    "WHERE message_id=?",\n    (s, m),\n)\n'
+    assert landmines.hits_in(JOBS, text, landmines.RULES)["jobs-update-by-message-without-attempt"][0][0] == 3
+
+
+def test_jobs_update_rule_counts_each_statement_of_a_multi_statement_string():
+    text = '"""\nUPDATE jobs SET held=1 WHERE message_id=NEW.id;\nUPDATE jobs SET held=0 WHERE id=NEW.id;\nUPDATE jobs SET x=1 WHERE message_id=?;\n"""\nX = 1\n'
+    # a module docstring is prose; the same text assigned to a name is SQL
+    assert "jobs-update-by-message-without-attempt" not in hits(JOBS, text)
+    assert hits(JOBS, "TRIGGER = " + text).get("jobs-update-by-message-without-attempt") == 2
+
+
+@pytest.mark.parametrize(
+    ("rule", "path", "bad", "good"),
+    [
+        (  # a qualified column is the same key
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=\'completed\' WHERE jobs.message_id=?", (m,))\n',
+            'c.execute("UPDATE jobs SET state=\'completed\' WHERE jobs.message_id=? AND jobs.attempt_id=?", (m, a))\n',
+        ),
+        (  # an attempt predicate that also admits other rows is no guard
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND (attempt_id=? OR attempt_id IS NULL)", (s, m, a))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE (message_id=?) AND (attempt_id=?)", (s, m, a))\n',
+        ),
+        (  # nor is one an OR arm steps around
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND attempt_id=? OR message_id=?", (s, m, a, m))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND attempt_id IS ?", (s, m, a))\n',
+        ),
+        (  # an attempt named only in a comment
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=\'completed\' WHERE message_id=? -- attempt_id is unavailable", (m,))\n',
+            'c.execute("UPDATE jobs SET state=\'completed\' WHERE message_id=? AND attempt_id=? -- the owner", (m, a))\n',
+        ),
+        (  # queued only when every row it can touch is queued
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND (state=\'queued\' OR state=\'running\')", (s, m))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE state = \'queued\' AND message_id=?", (s, m))\n',
+        ),
+        (  # a trigger's NEW.message_id is the value, not the key
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET held=1 WHERE j.message_id=NEW.id")\n',
+            'c.execute("UPDATE jobs SET held=1 WHERE id=NEW.message_id")\n',
+        ),
+        (  # a subquery's message_id keys the subquery, not the update
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET held=0 WHERE (message_id=? OR id=?)", (m, j))\n',
+            'c.execute("UPDATE jobs SET held=0 WHERE id=? AND EXISTS(SELECT 1 FROM jobs o WHERE o.message_id=?)", (j, m))\n',
+        ),
+        (  # a semicolon inside a literal does not end the statement; a whole parenthesised AND still guards
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET error=\'retry; later\' WHERE message_id=?", (m,))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE (message_id=? AND attempt_id=?)", (s, m, a))\n',
+        ),
+        (  # a -- inside a literal is text, not a comment that hides the WHERE; a quoted attempt column still guards
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET error=\'-- retry\' WHERE message_id=?", (m,))\n',
+            'c.execute(\'UPDATE jobs SET state=? WHERE "message_id"=? AND "attempt_id"=?\', (s, m, a))\n',
+        ),
+        (  # a quoted message column is the same key
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute(\'UPDATE jobs SET state=? WHERE "jobs"."message_id"=?\', (s, m))\n',
+            'c.execute(\'UPDATE jobs SET state=? WHERE "jobs"."message_id"=? AND "jobs"."attempt_id"=?\', (s, m, a))\n',
+        ),
+        (  # a clear inside a block comment never runs
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  /*\n  clearTimeout(retryTimer);\n  */\n  retryTimer = setTimeout(connect, wait);\n",
+            "  /* the old timer goes first */\n  clearTimeout(retryTimer);\n  retryTimer = setTimeout(connect, wait);\n",
+        ),
+        (  # the quoted table is the same table; a parenthesis inside a literal opens no subquery
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute(\'UPDATE "jobs" SET state=? WHERE message_id=?\', (s, m))\n',
+            'c.execute(\'UPDATE "jobs_archive" SET state=? WHERE message_id=?\', (s, m))\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET held=0 WHERE EXISTS (SELECT \'(\') AND message_id=?", (m,))\n',
+            'c.execute("UPDATE jobs SET held=0 WHERE EXISTS (SELECT \'(\') AND message_id=? AND attempt_id=?", (m, a))\n',
+        ),
+        (  # a row compared with itself checks no caller's attempt; a WHERE inside a literal is text
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND attempt_id=attempt_id", (s, m))\n',
+            'c.execute("UPDATE jobs SET error=\'WHERE\' WHERE message_id=? AND attempt_id=?", (m, a))\n',
+        ),
+        (
+            "jobs-update-by-message-without-attempt",
+            JOBS,
+            'c.execute("UPDATE jobs SET error=\'WHERE\' WHERE message_id=?", (m,))\n',
+            'c.execute("UPDATE jobs SET state=? WHERE message_id=? AND jobs.attempt_id = ?", (s, m, a))\n',
+        ),
+        (  # an await between the clear and the assignment lets another call set its own timer in the gap
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  clearTimeout(retryTimer);\n  await prepare();\n  retryTimer = setTimeout(connect, wait);\n",
+            "  await prepare();\n  clearTimeout(retryTimer);\n  retryTimer = setTimeout(connect, wait);\n",
+        ),
+        (  # a Rust block comment is documentation, not a header read
+            "relay-single-header-get",
+            RELAY,
+            "    let connection = headers.get(header::CONNECTION);\n",
+            "    /*\n    headers.get(header::CONNECTION)\n    */\n    let connection = headers.get_all(header::CONNECTION);\n",
+        ),
+        (  # a clear covers the next assignment only
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  clearTimeout(retryTimer);\n  retryTimer = setTimeout(first, wait);\n  retryTimer = setTimeout(second, wait);\n",
+            "  clearTimeout(retryTimer);\n  retryTimer = setTimeout(first, wait);\n  clearTimeout(retryTimer);\n  retryTimer = setTimeout(second, wait);\n",
+        ),
+        (  # rustfmt wraps a long call
+            "relay-single-header-get",
+            RELAY,
+            "    let connection = headers.get(\n        header::CONNECTION,\n    );\n",
+            "    let connection = headers.get_all(\n        header::CONNECTION,\n    );\n",
+        ),
+        (
+            "relay-single-header-get",
+            RELAY,
+            '    let chain = request.headers().get(\n        "x-forwarded-for"\n    );\n',
+            '    let chain = request.headers().get(\n        "x-request-id"\n    );\n',
+        ),
+        (  # a clear that may not run
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  if (reset) clearTimeout(retryTimer);\n  retryTimer = setTimeout(connect, wait);\n",
+            "  clearTimeout(retryTimer);\n  if (reset) wait = 0;\n  retryTimer = setTimeout(connect, wait);\n",
+        ),
+        (
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  if (reset) {\n    clearTimeout(retryTimer);\n  }\n  retryTimer = setTimeout(connect, wait);\n",
+            "  if (reset) {\n    clearTimeout(retryTimer);\n    retryTimer = setTimeout(connect, wait);\n  }\n",
+        ),
+        (  # an assignment wrapped after the equals sign
+            "live-timer-reassigned-uncleared",
+            LIVE,
+            "  retryTimer =\n    setTimeout(connect, wait);\n",
+            "  clearTimeout(retryTimer);\n  retryTimer =\n    setTimeout(connect, wait);\n",
+        ),
+    ],
+)
+def test_each_state_race_rule_finds_the_spellings_review_found(rule, path, bad, good):
+    assert hits(path, bad).get(rule) == 1
+    assert rule not in hits(path, good)
+
+
+def test_a_wrapped_hit_is_reported_on_the_line_it_starts():
+    relay = "fn f() {\n    let c = headers.get(\n        header::CONNECTION,\n    );\n}\n"
+    assert landmines.hits_in(RELAY, relay, landmines.RULES)["relay-single-header-get"][0][0] == 2
+    live = "x();\nretryTimer =\n  setTimeout(connect, wait);\n"
+    assert landmines.hits_in(LIVE, live, landmines.RULES)["live-timer-reassigned-uncleared"][0][0] == 2
+
+
+def test_relay_rule_reads_only_relay_source_and_not_comments():
+    line = '    let c = headers.get("connection");\n'
+    assert "relay-single-header-get" not in hits("runner-rs/src/main.rs", line)
+    assert "relay-single-header-get" not in hits(RELAY, '    // headers.get("connection") reads only the first\n')
+
+
+def test_live_timer_rule_reads_only_the_live_folder_and_not_comments():
+    line = "  retryTimer = setTimeout(connect, wait);\n"
+    assert "live-timer-reassigned-uncleared" not in hits("web/src/features/calls/session.ts", line)
+    assert "live-timer-reassigned-uncleared" not in hits(LIVE, "  // retryTimer = setTimeout(connect, wait);\n")
+    assert "live-timer-reassigned-uncleared" not in hits("web/src/live/stream.test.ts", line)
+
+
+def test_live_timer_rule_needs_the_clear_of_the_same_timer():
+    text = "  clearTimeout(restartTimer);\n  retryTimer = setTimeout(connect, wait);\n"
+    assert hits(LIVE, text).get("live-timer-reassigned-uncleared") == 1
+
+
+def test_live_timer_rule_wants_the_clear_close_to_the_assignment():
+    far = "  clearTimeout(retryTimer);\n  a();\n  b();\n  c();\n  d();\n  retryTimer = setTimeout(connect, wait);\n"
+    assert hits(LIVE, far).get("live-timer-reassigned-uncleared") == 1
+    near = "  clearTimeout(retryTimer);\n  a();\n  retryTimer = setTimeout(connect, wait);\n"
+    assert "live-timer-reassigned-uncleared" not in hits(LIVE, near)
+
+
+WEB = "web/src/features/notes/load.ts"
+SQL = "backend/notes.py"
+PANEL = "web/src/features/notes/NotesPanel.tsx"
+PERF_RULES = ("no-eager-glob", "no-wide-select-star", "no-volatile-use-actor")
+
+
+@pytest.mark.parametrize(
+    ("rule", "path", "bad", "good"),
+    [
+        (
+            "no-eager-glob",
+            WEB,
+            "const all = import.meta.glob('/src/features/*/panel.ts', { eager: true });\n",
+            "const all = import.meta.glob('/src/features/*/panel.ts');\n",
+        ),
+        (
+            "no-eager-glob",
+            WEB,
+            "const all = import.meta.glob<Record<string, unknown>>(\n  ['/src/*/actions.ts', '!/src/x/actions.ts'],\n"
+            "  {\n    import: 'default',\n    eager: true,\n  },\n);\n",
+            "const near = import.meta.glob<Record<string, unknown>>(['/src/search/people.ts', '/src/search/pages.ts'], "
+            "{ eager: true });\n",
+        ),
+        (
+            "no-eager-glob",
+            WEB,
+            "const icons = import.meta.glob('/src/icons/**/*.{svg,png}', { eager: true, query: '?url' });\n",
+            "const icons = import.meta.glob('/src/icons/**/*.{svg,png}', { eager: false });\n",
+        ),
+        (
+            "no-eager-glob",
+            WEB,
+            "const one = import.meta.glob(['/src/features/notes/a.ts', '/src/features/[ab]*/b.ts'], { eager: true });\n",
+            "const one = import.meta.glob(['/src/features/notes/a.ts', '!/src/features/*/b.ts'], { eager: true });\n",
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            'rows = c.execute("SELECT * FROM messages WHERE conversation_id=?", (cid,))\n',
+            'rows = c.execute("SELECT id, sender_id, created_at FROM messages WHERE conversation_id=?", (cid,))\n',
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            'row = c.execute("SELECT DISTINCT * FROM tasks WHERE id=?", (tid,))\n',
+            'row = c.execute("SELECT DISTINCT * FROM task_tags WHERE task_id=?", (tid,))\n',
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            'rows = c.execute("SELECT j.id AS job_id, m.* FROM jobs j JOIN messages m ON m.id=j.message_id")\n',
+            'rows = c.execute("SELECT j.*, m.id AS message_id FROM jobs j JOIN messages m ON m.id=j.message_id")\n',
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            'q = f"SELECT tasks.* FROM {VISIBLE} tasks JOIN task_tags tt ON tt.task_id=tasks.id WHERE tt.tag=?"\n',
+            'q = f"SELECT tt.* FROM {VISIBLE} tasks JOIN task_tags tt ON tt.task_id=tasks.id WHERE tt.tag=?"\n',
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            "q = (\n    \"SELECT f.*, p.cadence FROM pages p \"\n    \"JOIN bot_files AS f ON f.id=p.file_id WHERE p.file_id=?\"\n)\n",
+            "q = (\n    \"SELECT p.*, f.title FROM pages p \"\n    \"JOIN bot_files AS f ON f.id=p.file_id WHERE p.file_id=?\"\n)\n",
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            "q = 'select rowid, * from \"fin_feed_txns\" where money_account_id=?'\n",
+            "q = 'select count(*), max(txn_date) from fin_feed_txns where money_account_id=?'\n",
+        ),
+        (
+            "no-wide-select-star",
+            SQL,
+            'q = "SELECT id FROM jobs WHERE message_id IN (SELECT * FROM messages WHERE kind=?)"\n',
+            'q = "SELECT * FROM jobs WHERE message_id IN (SELECT id FROM messages WHERE kind=?)"\n',
+        ),
+        (
+            "no-volatile-use-actor",
+            PANEL,
+            "  const who = useActor(note.author_id);\n",
+            "  const who = useActorIdentity(note.author_id);\n",
+        ),
+        (
+            "no-volatile-use-actor",
+            "web/src/conversation/Header.tsx",
+            "  const agents = useActors().filter((a) => a.kind === 'agent');\n",
+            "  const count = useActorCount();\n",
+        ),
+    ],
+)
+def test_each_performance_rule_finds_its_bad_case_and_not_its_good_one(rule, path, bad, good):
+    assert hits(path, bad).get(rule) == 1
+    assert rule not in hits(path, good)
+
+
+def test_eager_glob_rule_skips_tooling_tests_comments_and_other_folders():
+    line = "const all = import.meta.glob('/src/features/*/actions.ts', { eager: true });\n"
+    assert hits(WEB, line).get("no-eager-glob") == 1
+    for path in ("web/src/actions/all.ts", "web/src/features/notes/load.test.ts", "web/scripts/gen.ts", "e2e/x.ts"):
+        assert "no-eager-glob" not in hits(path, line), path
+    assert "no-eager-glob" not in hits(WEB, "// " + line)
+    assert "no-eager-glob" not in hits(WEB, "/* old:\n" + line + "*/\n")
+
+
+def test_eager_glob_rule_reads_a_slash_star_in_a_glob_path_as_text_not_a_comment():
+    text = (
+        "const near = import.meta.glob(['/src/search/people.ts'], { eager: true });\n"
+        "const far = import.meta.glob('/src/features/*/search.ts', { eager: true });\n"
+        "/** The providers on hand now. */\n"
+        "export const lazy = import.meta.glob('/src/*/actions.ts', { eager: true }); // and */ here\n"
+    )
+    assert [n for n, _ in landmines.hits_in(WEB, text, landmines.RULES)["no-eager-glob"]] == [2, 4]
+
+
+def test_eager_glob_rule_reports_the_line_the_glob_starts_on_and_a_ban_fails_any_hit():
+    text = "const x = 1;\nconst all = import.meta.glob(\n  '/src/features/*/panel.ts',\n  { eager: true },\n);\n"
+    found = landmines.hits_in(WEB, text, landmines.RULES)
+    assert found["no-eager-glob"] == [(2, "const all = import.meta.glob(")]
+    problems = landmines.compare({WEB: dict(found)}, {})
+    assert len(problems) == 1 and problems[0].startswith("no-eager-glob: ") and "startup bundle" in problems[0]
+
+
+def test_wide_select_rule_reads_sql_not_prose_and_only_shipped_backend_code():
+    prose = '"""SELECT * FROM messages reads the body of every row."""\n# SELECT * FROM tasks\nX = 1\n'
+    assert "no-wide-select-star" not in hits(SQL, prose)
+    sql = 'c.execute("SELECT * FROM bot_files WHERE id=?", (fid,))\n'
+    for path in ("backend/tests/test_notes.py", "backend/migrations/20260101000000_x.py", "clients/x.py"):
+        assert "no-wide-select-star" not in hits(path, sql), path
+    assert "no-wide-select-star" not in hits(SQL, 'c.execute("SELECT * FROM tasks_archive WHERE id=?", (t,))\n')
+    assert "no-wide-select-star" not in hits(SQL, 'c.execute("SELECT * FROM jobs WHERE note=\'FROM tasks\'")\n')
+
+
+def test_wide_select_rule_resolves_each_alias_to_its_own_table():
+    tasks_alias = 'q = "SELECT a.* FROM tasks t JOIN attempts a ON a.task_id=t.id"\n'
+    assert "no-wide-select-star" not in hits(SQL, tasks_alias)
+    renamed = 'q = "SELECT tasks.* FROM jobs tasks WHERE tasks.id=?"\n'
+    assert "no-wide-select-star" not in hits(SQL, renamed)
+    star_over_join = 'q = "SELECT * FROM jobs j JOIN messages m ON m.id=j.message_id"\n'
+    assert hits(SQL, star_over_join).get("no-wide-select-star") == 1
+
+
+def test_wide_select_rule_counts_one_hit_per_line_and_each_union_part():
+    union = 'q = "SELECT f.* FROM bot_files f WHERE f.a=? UNION SELECT f.* FROM bot_files f WHERE f.b=?"\n'
+    assert hits(SQL, union).get("no-wide-select-star") == 1
+    two = 'q = """\nSELECT m.* FROM messages m WHERE m.id=?;\nSELECT * FROM tasks WHERE id=?;\n"""\n'
+    assert [n for n, _ in landmines.hits_in(SQL, two, landmines.RULES)["no-wide-select-star"]] == [2, 3]
+
+
+def test_volatile_actor_rule_reads_only_features_and_conversation_code():
+    line = "  const who = useActor(id);\n"
+    for path in ("web/src/shell/Header.tsx", "web/src/data/directory.ts", "web/src/features/notes/Panel.test.tsx"):
+        assert "no-volatile-use-actor" not in hits(path, line), path
+    assert "no-volatile-use-actor" not in hits(PANEL, "import { useActor, useActors } from '@/data/directory';\n")
+    assert "no-volatile-use-actor" not in hits(PANEL, "  // useActor(id) draws on every turn\n")
+    assert "no-volatile-use-actor" not in hits(PANEL, "  const who = directory.useActor(id);\n")
+
+
+def test_a_new_volatile_actor_call_above_the_baseline_fails_and_says_what_to_use():
+    found = landmines.hits_in(PANEL, "const a = useActor(x);\nconst b = useActor(y);\n", landmines.RULES)
+    problems = landmines.compare({PANEL: dict(found)}, {PANEL: {"no-volatile-use-actor": 1}})
+    assert len(problems) == 1 and "has 2, its baseline allows 1" in problems[0] and "useActorIdentity" in problems[0]
+
+
+def test_the_real_performance_counts_equal_their_baselines():
+    rules = [landmines.BY_ID[rule] for rule in PERF_RULES]
+    found = landmines.counts_of(landmines.scan(rules))
+    baseline = {
+        path: {rule: n for rule, n in counts.items() if rule in PERF_RULES}
+        for path, counts in landmines.read_baseline().items()
+    }
+    assert {p: c for p, c in found.items() if c} == {p: c for p, c in baseline.items() if c}
+
+
+def test_eager_glob_rule_skips_a_glob_written_inside_a_string():
+    text = "const help = \"import.meta.glob('/src/*/x.ts', { eager: true })\";\nconst tip = `import.meta.glob('/src/*/y.ts', { eager: true })`;\n"
+    assert "no-eager-glob" not in hits(WEB, text)
+    assert hits(WEB, text + "const all = import.meta.glob('/src/*/x.ts', { eager: true });\n").get("no-eager-glob") == 1
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM jobs JOIN messages ON messages.id=jobs.message_id",
+        "SELECT * FROM jobs LEFT JOIN messages ON messages.id=jobs.message_id",
+        "SELECT * FROM jobs CROSS JOIN tasks WHERE tasks.id=?",
+        "SELECT messages.* FROM jobs INNER JOIN messages USING (id)",
+    ],
+)
+def test_wide_select_rule_reads_a_join_keyword_as_a_keyword_not_an_alias(sql):
+    assert hits(SQL, f'q = "{sql}"\n').get("no-wide-select-star") == 1
+
+
+def test_wide_select_rule_keeps_explicit_aliases_after_the_keyword_fix():
+    assert (
+        hits(SQL, 'q = "SELECT m.* FROM jobs j JOIN messages AS m ON m.id=j.message_id"\n').get("no-wide-select-star")
+        == 1
+    )
+    assert "no-wide-select-star" not in hits(
+        SQL, 'q = "SELECT j.* FROM jobs AS j JOIN messages m ON m.id=j.message_id"\n'
+    )
+
+
+def test_volatile_actor_rule_skips_a_call_in_a_trailing_comment_or_a_string():
+    assert "no-volatile-use-actor" not in hits(PANEL, "  const who = useActorIdentity(id); // replaces useActor(id)\n")
+    assert "no-volatile-use-actor" not in hits(PANEL, "  const hint = \"useActor(id)\";\n  /* useActors() */\n")
+    assert hits(PANEL, "  const who = useActor(id); // 'useActor(x)'\n").get("no-volatile-use-actor") == 1
+
+
+def test_volatile_actor_rule_reads_code_after_a_regex_with_a_backtick_and_inside_template_holes():
+    text = (
+        "const fenced = /```|~~~/m.test(words);\n"
+        "const tag = `by ${useActor(id)?.name ?? `someone`}`;\n"
+        "const ratio = a / b; const c = d / e;\n"
+        "const el = <b className={x} />;\n"
+        "const who = useActor(id);\n"
+    )
+    assert [n for n, _ in landmines.hits_in(PANEL, text, landmines.RULES)["no-volatile-use-actor"]] == [2, 5]
+    assert landmines.volatile_actors(PANEL, "const s = `useActor(${x})`;\n") == []

@@ -1,9 +1,9 @@
 """A bot's "send without approval" switch is its layer of the one sending policy, set only by a person who manages the
-bot (backend/mail_settings.py over backend/email_sending.py). A bot, or Agent Ops in its own run or acting for a person,
+bot (backend/modules/channels/mail/mail_settings.py over backend/modules/channels/mail/email_sending.py). A bot, or Agent Ops in its own run or acting for a person,
 cannot set it, and bot.yaml asks for nothing.
 """
 
-from backend import email_sending as S
+from backend.modules.channels.mail import email_sending as S
 from backend.tests.helpers.api import get, headers, setup_attempt  # noqa: F401
 from backend.tests.helpers.agent_ops_parity import _wake, act
 from backend.tests.helpers.member_bots import agent_ops, finish, turn  # noqa: F401  (fixture)

@@ -30,9 +30,10 @@ from datetime import datetime, timezone
 from typing import Literal
 
 import httpx
+from fastapi import Request
 from pydantic import Field
 
-from backend import background, team_rules
+from backend import api_routing, background, team_rules
 from . import support
 from backend.auth import Identity
 from backend.models import Contract
@@ -271,9 +272,10 @@ def _ticket(store, row):
         return c.execute("SELECT * FROM support_tickets WHERE id=?", (row["ticket_id"],)).fetchone()
 
 
-def _tell_hq_ended(app, row):
-    """Best effort: HQ also ends it on its own clock and on the next pull."""
-    ticket = _ticket(app.state.store, row)
+def _tell_hq_ended(app, row, ticket=None):
+    """Best effort: HQ also ends it on its own clock and on the next pull. `ticket`: the ticket as the caller read it,
+    for a session whose local ticket may be gone."""
+    ticket = ticket or _ticket(app.state.store, row)
     if not ticket or not row["hq_session"]:
         return
     try:
@@ -409,7 +411,15 @@ def _work(app):
     while True:
         try:
             if not pull_once(app):
-                return
+                with _worker_lock:
+                    with app.state.store.read() as c:
+                        still_live = bool(live(c))
+                    if still_live:
+                        delay = 1
+                        continue
+                    if _runtime["worker"] is threading.current_thread():
+                        _runtime["worker"] = None
+                    return
             delay = 1
         except Exception as exc:  # HQ down or refusing: wait longer each time, up to five minutes
             log.warning("Support access link to HQ failed: %s", type(exc).__name__)
@@ -519,27 +529,51 @@ class Access:
             # HQ's session id is the id here too, so this install's log and events match HQ and admin.
             sid = session
             token = TOKEN_PREFIX + secrets.token_urlsafe(32)
-            with self.store.transaction() as c:
-                if c.execute("SELECT 1 FROM support_access WHERE id=?", (sid,)).fetchone():
-                    raise Problem(
-                        "support_unreachable",
-                        "Could not reach Tico support. Try again in a moment.",
-                        502,
-                        retryable=True,
+            duplicate_sid = False
+            try:
+                with self.store.transaction() as c:
+                    # First: an id this install already holds is another start's session, never one to end.
+                    if c.execute("SELECT 1 FROM support_access WHERE id=?", (sid,)).fetchone():
+                        duplicate_sid = True
+                        raise Problem(
+                            "support_unreachable",
+                            "Could not reach Tico support. Try again in a moment.",
+                            502,
+                            retryable=True,
+                        )
+                    require_on(self.settings, c)
+                    current_ticket = c.execute(
+                        "SELECT * FROM support_tickets WHERE id=? AND actor=?", (body.ticket_id, who.actor)
+                    ).fetchone()
+                    if not current_ticket:
+                        raise Problem("not_found", "Ticket not found", 404)
+                    if current_ticket["status"] not in ("open", "answered"):
+                        raise Problem("support_closed", "This request is closed. Start a new one first.", 409)
+                    if live(c):
+                        raise Problem("support_access_live", "Tico support already has access. Stop it first.", 409)
+                    c.execute(
+                        "INSERT INTO support_access(id,ticket_id,tier,started_by,started_at,expires_at,token_hash,"
+                        "hq_session) VALUES(?,?,?,?,?,?,?,?)",
+                        (sid, current_ticket["id"], body.tier, who.actor, now, expires, digest(token), session),
                     )
-                c.execute(
-                    "INSERT INTO support_access(id,ticket_id,tier,started_by,started_at,expires_at,token_hash,"
-                    "hq_session) VALUES(?,?,?,?,?,?,?,?)",
-                    (sid, ticket["id"], body.tier, who.actor, now, expires, digest(token), session),
-                )
-                H.event(
-                    c,
-                    who.actor,
-                    "support_access.started",
-                    sid,
-                    {"ticket_id": ticket["id"], "hq_ticket": ticket["hq_id"], "tier": body.tier, "hours": body.hours},
-                )
-                made = view(c, c.execute("SELECT * FROM support_access WHERE id=?", (sid,)).fetchone())
+                    H.event(
+                        c,
+                        who.actor,
+                        "support_access.started",
+                        sid,
+                        {
+                            "ticket_id": current_ticket["id"],
+                            "hq_ticket": current_ticket["hq_id"],
+                            "tier": body.tier,
+                            "hours": body.hours,
+                        },
+                    )
+                    made = view(c, c.execute("SELECT * FROM support_access WHERE id=?", (sid,)).fetchone())
+            except Exception:
+                if not duplicate_sid and not support.off_reason(self.settings):
+                    # The ticket as read before HQ was asked: one deleted meanwhile still has its HQ session ended.
+                    _tell_hq_ended(self.app, {"ticket_id": ticket["id"], "hq_session": session}, ticket=ticket)
+                raise
             _tokens[sid] = token
         wake(self.app)
         return made
@@ -576,27 +610,37 @@ class Access:
             return {"session": view(c, row), "log": [dict(r) for r in rows]}
 
 
-def install(app, store, settings, auth):
-    from fastapi import Request
+def wire(app):
+    """The app's Access, made once per app where the old install stood (its lock holds one live session per install);
+    the routes below read it from `app.state.support_access`."""
+    deps = app.state.deps
+    app.state.support_access = Access(app, deps.store, deps.settings, deps.auth)
 
-    access = Access(app, store, settings, auth)
 
-    @app.get("/api/v2/support/access")
-    def support_access_status(request: Request):
-        """Whether Tico support has access now (the banner every person sees), the button under a request, and the
-        sessions started from this person's requests (each request's log)."""
-        return access.status(request.state.identity)
+router = api_routing.router()
 
-    @app.post("/api/v2/support/access")
-    def support_access_start(request: Request, body: AccessStart):
-        return access.start(request.state.identity, body)
 
-    @app.post("/api/v2/support/access/{sid}/stop")
-    def support_access_stop(request: Request, sid: str):
-        return access.stop(request.state.identity, sid)
+@router.get("/api/v2/support/access")
+def support_access_status(request: Request):
+    """Whether Tico support has access now (the banner every person sees), the button under a request, and the
+    sessions started from this person's requests (each request's log)."""
+    access: Access = request.app.state.support_access
+    return access.status(request.state.identity)
 
-    @app.get("/api/v2/support/access/{sid}/log")
-    def support_access_log(request: Request, sid: str):
-        return access.log(request.state.identity, sid)
 
-    return access
+@router.post("/api/v2/support/access")
+def support_access_start(request: Request, body: AccessStart):
+    access: Access = request.app.state.support_access
+    return access.start(request.state.identity, body)
+
+
+@router.post("/api/v2/support/access/{sid}/stop")
+def support_access_stop(request: Request, sid: str):
+    access: Access = request.app.state.support_access
+    return access.stop(request.state.identity, sid)
+
+
+@router.get("/api/v2/support/access/{sid}/log")
+def support_access_log(request: Request, sid: str):
+    access: Access = request.app.state.support_access
+    return access.log(request.state.identity, sid)

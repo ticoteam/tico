@@ -330,7 +330,7 @@ def test_a_manager_keeps_its_edits_on_a_private_pipeline_with_tasks(c):
 
 # ----------------------------------------------------------------------------- the Bookkeeper's own tasks
 def test_the_bookkeepers_own_tasks_land_in_finance_and_a_persons_do_not(c):
-    from backend import bookkeeper as B
+    from backend.modules.finance import bookkeeper as B
 
     _bot(c, "finance-owner", "finance-owner")
     c.execute("UPDATE bot_config SET reports_to='human:privacy-lead' WHERE bot='finance-owner'")

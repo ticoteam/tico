@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
-import { configQuery, meQuery, useActor } from '@/data';
+import { copyText } from '@/lib/clipboard';
+import { clearHeld, configQuery, forgetRecentViews, meQuery, useActor } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -31,7 +32,6 @@ import {
   assistantOksQuery,
   supportAccessQuery,
   type AccessFull,
-  type ScreeningFull,
   directorySyncQuery,
   humansQuery,
   pageOwnersQuery,
@@ -45,6 +45,7 @@ import {
   type DirectorySynced,
   type DirectoryView,
   type PageOwnerRow,
+  type ScreenDoor,
   type ScreenMode,
 } from './queries';
 
@@ -241,6 +242,8 @@ function EmailDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) {
     // This browser signed in with the old address: a proxy session signs in again as the new one.
     if ((me.data as { proxy_session?: boolean } | undefined)?.proxy_session) {
       await tellDesktopSigningOut();
+      clearHeld();
+      forgetRecentViews();
       window.location.assign('/api/v2/logout');
     } else window.location.assign('/');
   };
@@ -485,22 +488,41 @@ const KEY_FIELDS: Record<'google' | 'entra', [keyof DirectoryCredentials, string
 
 function DirectorySync() {
   const sync = useQuery({ ...directorySyncQuery, retry: false });
-  return sync.data ? <SyncForm key={sync.data.revision} v={sync.data} /> : null;
+  // A new SCIM token is shown once: it lives here, above SyncForm's revision key, and nowhere else.
+  const [token, setToken] = useState<string | null>(null);
+  if (!sync.data) return null;
+  return (
+    <>
+      <SyncForm key={sync.data.revision} v={sync.data} onToken={setToken} />
+      <Dialog
+        open={token != null}
+        onOpenChange={(o) => !o && setToken(null)}
+        title="Directory token"
+        description="Copy it now. It is not shown again."
+        actions={
+          <Button variant="primary" onClick={() => setToken(null)}>
+            Done
+          </Button>
+        }
+      >
+        <code className="fs-code">{token}</code>
+      </Dialog>
+    </>
+  );
 }
 
-function SyncForm({ v }: { v: DirectoryView }) {
+function SyncForm({ v, onToken }: { v: DirectoryView; onToken: (token: string) => void }) {
   const [source, setSource] = useState<DirectorySource>(v.source);
   const [cred, setCred] = useState<DirectoryCredentials>({});
-  // A new SCIM token is shown once: it lives here, in this component's state, and nowhere else.
-  const [token, setToken] = useState<string | null>(null);
   const [preview, setPreview] = useState<DirectoryPreview | null>(null);
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const keyed = source === 'google' || source === 'entra' ? source : null;
-  const asking = keyed && !v.credentials[keyed]?.configured ? KEY_FIELDS[keyed] : [];
+  const fieldsFor = (to: DirectorySource) => ((to === 'google' || to === 'entra') && !v.credentials[to]?.configured ? KEY_FIELDS[to] : []);
+  const asking = fieldsFor(source);
   const typed = asking.every(([k]) => (cred[k] ?? '').trim());
 
   const save = async (to: DirectorySource) => {
+    const fields = fieldsFor(to);
     setBusy(true);
     const r = await run(
       'settings.saveDirectory',
@@ -511,24 +533,26 @@ function SyncForm({ v }: { v: DirectoryView }) {
         groups: v.filter.groups,
         orgUnits: v.filter.org_units,
         domains: v.filter.domains,
-        ...(asking.length && to ? { credentials: Object.fromEntries(asking.map(([k]) => [k, (cred[k] ?? '').trim()])) } : {}),
+        ...(fields.length ? { credentials: Object.fromEntries(fields.map(([k]) => [k, (cred[k] ?? '').trim()])) } : {}),
       },
       { via: 'click' },
     );
     setBusy(false);
+    if (!r.ok) setSource(v.source);
     toast(r.ok ? { text: r.did ?? 'Saved', kind: 'done' } : refusal(r, "Couldn't save"));
   };
-  // A source that needs a key saves once the key is typed; the others save as they are picked.
+  // A source that needs a key (or a first SCIM token) waits until it is set; the others save as they are picked.
   const pick = (to: DirectorySource) => {
     setSource(to);
-    const needsKey = (to === 'google' || to === 'entra') && !v.credentials[to]?.configured;
-    if (!needsKey) void save(to);
+    const needsSetup = fieldsFor(to).length > 0 || (to === 'scim' && !v.scim.enabled);
+    if (!needsSetup) void save(to);
   };
   const makeToken = async () => {
     const r = await run('settings.scimToken', {}, { via: 'click' });
     const made = r.ok ? (r.out as { token?: string } | undefined)?.token : undefined;
-    if (made) setToken(made);
-    else toast(refusal(r, "Couldn't make a token"));
+    if (!made) return toast(refusal(r, "Couldn't make a token"));
+    onToken(made);
+    if (v.source !== 'scim') await save('scim');
   };
   const look = async () => {
     const r = await run('settings.previewDirectory', {}, { via: 'click' });
@@ -564,7 +588,7 @@ function SyncForm({ v }: { v: DirectoryView }) {
         {v.source && (
           <Line label="Last sync">
             {last}
-            <Verb onClick={() => void look()}>Sync now</Verb>
+            {v.source !== 'scim' && <Verb onClick={() => void look()}>Sync now</Verb>}
           </Line>
         )}
       </Facts>
@@ -587,40 +611,25 @@ function SyncForm({ v }: { v: DirectoryView }) {
         </div>
       )}
       <Dialog
-        open={token != null}
-        onOpenChange={(o) => !o && setToken(null)}
-        title="Directory token"
-        description="Copy it now. It is not shown again."
+        open={Boolean(p)}
+        onOpenChange={(o) => !o && setPreview(null)}
+        title="Sync now"
+        description={p ? `${p.adds.length} join, ${p.updates.length} change, ${p.restores.length} come back, ${p.leaves.length} leave.` : ''}
         actions={
-          <Button variant="primary" onClick={() => setToken(null)}>
-            Done
-          </Button>
+          <>
+            <Button variant="quiet" onClick={() => setPreview(null)}>
+              Cancel
+            </Button>
+            <Button variant="primary" busy={busy} disabled={!any || (needs && !reviewed)} onClick={() => apply()}>
+              Apply
+            </Button>
+          </>
         }
       >
-        <code className="fs-code">{token}</code>
+        {/* who loses their sign-in is the part to check by name */}
+        {p && p.leaves.length > 0 && <p className="fact-dim set-leaves">{p.leaves.map((r) => r.email).join(', ')}</p>}
+        {p && needs && <Checkbox label="I checked this list" checked={reviewed} onCheckedChange={setReviewed} />}
       </Dialog>
-      {p && (
-        <Dialog
-          open
-          onOpenChange={(o) => !o && setPreview(null)}
-          title="Sync now"
-          description={`${p.adds.length} join, ${p.updates.length} change, ${p.restores.length} come back, ${p.leaves.length} leave.`}
-          actions={
-            <>
-              <Button variant="quiet" onClick={() => setPreview(null)}>
-                Cancel
-              </Button>
-              <Button variant="primary" busy={busy} disabled={!any || (needs && !reviewed)} onClick={() => apply()}>
-                Apply
-              </Button>
-            </>
-          }
-        >
-          {/* who loses their sign-in is the part to check by name */}
-          {p.leaves.length > 0 && <p className="fact-dim set-leaves">{p.leaves.map((r) => r.email).join(', ')}</p>}
-          {needs && <Checkbox label="I checked this list" checked={reviewed} onCheckedChange={setReviewed} />}
-        </Dialog>
-      )}
     </Section>
   );
 }
@@ -660,6 +669,14 @@ function Tokens() {
     setLabel('');
     // The secret is shown once, here, and never read back.
     setShown((r.out as { token?: string } | undefined)?.token ?? null);
+  };
+  const copyShown = async (text: string, close: boolean) => {
+    const ok = await copyText(text);
+    if (!ok) {
+      toast({ text: "Couldn't copy to clipboard", kind: 'failed' });
+      return;
+    }
+    if (close) setShown(null);
   };
   return (
     <Section
@@ -748,17 +765,10 @@ function Tokens() {
         description="Copy it now. It is not shown again."
         actions={
           <>
-            <Button variant="quiet" onClick={() => navigator.clipboard?.writeText(line)}>
+            <Button variant="quiet" onClick={() => line && void copyShown(line, false)}>
               Copy line
             </Button>
-            <Button
-              variant="primary"
-              icon="copy"
-              onClick={() => {
-                if (shown) void navigator.clipboard?.writeText(shown);
-                setShown(null);
-              }}
-            >
+            <Button variant="primary" icon="copy" onClick={() => shown && void copyShown(shown, true)}>
               Copy
             </Button>
           </>
@@ -846,10 +856,10 @@ export function Security() {
   const screening = useQuery(screeningQuery);
   const support = useQuery(supportQuery);
   const letIn = useQuery({ ...supportAccessQuery, retry: false });
-  const v = screening.data as ScreeningFull | undefined;
+  const v = screening.data;
   if (!v) return null;
   // One choice for every door but mail, which has its own.
-  const others = Object.keys(v.modes).filter((d) => d !== 'mail');
+  const others = (Object.keys(v.modes) as ScreenDoor[]).filter((d) => d !== 'mail');
   return (
     <>
       <Section name="Screening" target="setting:screening">

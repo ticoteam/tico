@@ -37,6 +37,11 @@
 .setup-row+.setup-row{border-top:1px solid var(--line)}
 .setup-row b{font-weight:var(--w-strong)}
 .setup-sub{color:var(--muted);font-size:var(--t-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* a step's tile (Email, a tool), its done mark, and its name over its line */
+.setup-tile,.setup-mark{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:var(--r-chip);background:var(--well);font-size:var(--t-xs);font-weight:var(--w-strong)}
+.setup-mark{border-radius:var(--r-pill);background:var(--fill);color:var(--on-fill)}
+.setup-mark.is-skipped{background:var(--well);color:var(--muted)}
+.setup-what{display:grid;min-width:0;margin-right:auto}
 .setup-card>.btn-quiet{justify-self:start;margin-left:calc(var(--s-3) * -1)}
 .setup-key{display:grid;gap:var(--s-2)}
 .setup-acts{display:flex;justify-content:flex-end;gap:var(--s-2)}

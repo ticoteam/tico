@@ -65,6 +65,9 @@ SAMPLE_EVERY = timedelta(hours=1)
 SPEND_MIN = timedelta(hours=1)  # the shortest stretch a spend is read from
 _MISSING = object()
 _guard = threading.Lock()
+# Guards the store's copy (`current`): a first read from the database fills it only while it is still unset, so it never
+# puts an older word over one `apply` kept meanwhile.
+_copy = threading.Lock()
 _busy = False  # a sync thread is running
 _again = False  # asked while one ran: one more sync after it (the key may have changed meanwhile)
 
@@ -181,7 +184,10 @@ def current(store):
     if found is _MISSING:
         with store.read() as c:
             found = state(c)
-        store._cloud_access = found
+        with _copy:
+            if getattr(store, "_cloud_access", _MISSING) is _MISSING:
+                store._cloud_access = found
+            found = store._cloud_access
     return found
 
 
@@ -277,8 +283,15 @@ def apply(store, cloud, at=None):
                     "spend_day_micros": kept["spend_day_micros"],
                 },
             )
-    store._cloud_access = kept
-    return store._cloud_access
+
+        # The copy changes as the write commits, while the writer is still held: an answer committed later always
+        # lands after it, so an older answer can never overwrite a newer one there.
+        def keep():
+            with _copy:
+                store._cloud_access = kept
+
+        c.after_commit.append(keep)
+    return kept
 
 
 def from_billing(store, answer):

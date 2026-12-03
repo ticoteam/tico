@@ -13,11 +13,18 @@ button.row-more{width:100%;border:0;background:none;font:inherit;font-size:var(-
 
 /* a row's or a card's "⋯": shown under a pointer and on focus, over the row's right end */
 .tk-item{position:relative}
-.tk-item>.tk-more{position:absolute;top:50%;right:0;margin-top:calc(var(--ctl-sm)/-2);opacity:0}
+/* unseen, it takes no press: a tap at a card's corner opens the card, never a menu nobody could see */
+.tk-item>.tk-more{position:absolute;top:50%;right:0;margin-top:calc(var(--ctl-sm)/-2);opacity:0;pointer-events:none}
 .tk-item>.card~.tk-more{top:6px;right:6px;margin-top:0}
-.tk-item:hover>.tk-more,.tk-item>.tk-more:focus-visible,.tk-item>.tk-more[aria-expanded="true"]{opacity:1}
+.tk-item:hover>.tk-more,.tk-item>.tk-more:focus-visible,.tk-item>.tk-more[aria-expanded="true"]{opacity:1;pointer-events:auto}
+/* a touch screen has no pointer to hover with: there it always shows, as a stage head's do */
+@media (hover:none){.tk-item>.tk-more{opacity:1;pointer-events:auto}}
 .tk-item:hover>.row{--surface:var(--hover);background:var(--hover)}
 .tk-item>.tk-more:not(:hover){background:var(--surface)}
+/* a card's "⋯" is its sibling, not its child: it takes the card's surface (raised, hovered, picked), never the column's */
+.tk-item>.card~.tk-more:not(:hover){background:var(--raised)}
+.tk-item:has(>.card:is(:hover,.is-hover))>.tk-more:not(:hover){background:var(--raised-hover)}
+.tk-item:has(>.card.is-selected)>.tk-more:not(:hover){background:var(--selected)}
 .col[data-drop]{border-radius:var(--r-ctl);background:var(--well)}
 
 /* an age of a date ("Nov 16") is wider than the mock's "2d": the column grows, it never runs into the card's edge */
@@ -73,7 +80,11 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 
 /* Archived: a row names its stage (list.css) */
 .is-arch .row-title{color:var(--ink-2)}
+.arch-done{display:inline-grid;place-items:center;color:var(--muted)}
+.arch-done .ico{width:14px;height:14px}
+/* paid shots to reconcile take an auto track of their own, so the row stays one line */
 :where(html:not([data-layout="cards"])) .task.is-arch{grid-template-columns:24px minmax(0,1fr) 104px var(--av-sm) 38px}
+:where(html:not([data-layout="cards"])) .task.is-arch:has(>.pill){grid-template-columns:24px minmax(0,1fr) 104px auto var(--av-sm) 38px}
 :where(html[data-layout="cards"]) .task.is-arch .row-stage{grid-area:pills;padding:0}
 
 /* Edit pipeline: the stages in order down one line; a side stage hangs off it (more.css) */
@@ -144,44 +155,42 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 .rq-form{display:grid;gap:var(--s-3)}
 
 
-.flow-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+/* the end column is as wide as Why here's ⓘ at least, so an ask's row (no ⓘ) ends its age where a task's row does */
+.flow-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(var(--ctl-sm),auto);align-items:center}
 .flow-reason{align-self:center;max-width:24ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-sm);color:var(--muted)}
 .flow-why{display:grid;gap:var(--s-2);max-width:min(36ch,85vw);padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-3)}
 .flow-archive{margin-top:var(--s-3)}
 .flow-archive .stage .stage-head{padding-inline-start:calc(var(--page-x) + var(--s-2))}
 .flow-shelf-state{padding-inline-start:var(--page-x);color:var(--muted)}
 :where(html[data-layout="cards"]) .flow-reason{max-width:none;white-space:normal}
+/* a ❓'s row says its question whole, over as many lines as it takes; its face and age stay on its first line */
+.flow-row.is-q .task{height:auto;min-height:var(--row);align-items:start}
+:where(html:not([data-layout="cards"])) .flow-row.is-q .task{padding-block:var(--s-1h)}
+.flow-row.is-q .task .row-title{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 
-/* Flow's requests (FlowPage Requests): each card on the page's edge, one under another */
 /* Mine: one list in Tico's order (NeedsYouPage.tsx); while Tico sorts it, the rows past the top few wait, dimmed */
-.flow-request{padding:var(--s-1) var(--page-x)}
 .flow-contact{align-self:center;max-width:16ch;overflow:hidden;text-overflow:ellipsis}
 .flow-wait{opacity:.45}
 .flow-sorting{min-height:1lh;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
-:where(html[data-layout="cards"]) .flow-request .answer.askcard{padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3h)}
+/* An ask with no task: its sheet over For you (AskSheet.tsx). Who asks and when on one line over the title; the
+   sheet's grid spaces the body, so the card's own margins go */
+.ask-sheet-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;font-size:var(--t-sm);color:var(--muted)}
+.ask-sheet :is(.askcard-what,.askcard-field,.askcard-rows,.askcard-help,.an-err){margin:0}
+.ask-sheet .askcard-help{justify-self:start}
 /* a task row's ❓ card right under its title, answered there; the row carries the Dot */
 .flow-card{padding:0 var(--page-x) var(--s-2)}
 .flow-card:empty{display:none}
-.flow-card .askcard-top>.dot.flow{display:none}
 :where(html[data-layout="cards"]) .flow-card .answer.askcard{padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3h)}
 /* on a phone a ❓'s reply box takes its own line, so its answers keep theirs whole */
 :where(html[data-layout="cards"]) .flow-card .askcard-reply{flex-basis:100%;height:44px}
 /* and its answers share a line while they fit, each wrapping whole onto the next rather than squeezed into a column */
 :where(html[data-layout="cards"]) .flow-card .an-row .btn.askcard-choice{flex:1 0 auto}
 
-/* Needs you on top of Tasks: Mine's rows straight under the section's head; its head links the other views. On a
-   phone a row's Why here sits at the end of its second line, so the title keeps the row's width. */
+/* For you on Tasks: Mine's rows straight under the pills. On a phone Why here's ⓘ keeps a whole tap in the row's end
+   slot, apart from the swipe; an ask's row keeps the same slot, so their ages line up. */
 .ny-list{display:contents}
-:where(html[data-layout="cards"]) .ny-list .flow-row{display:block;position:relative}
-:where(html[data-layout="cards"]) .ny-list .flow-row .task .row-pills{display:flex;min-height:1lh;padding-inline-end:calc(var(--s-10) + var(--s-6))}
-:where(html[data-layout="cards"]) .ny-list .flow-row>.btn{position:absolute;inset-inline-end:0;bottom:var(--s-1);height:auto;padding-block:var(--s-2);font-size:var(--t-sm)}
-/* Tasks' pipelines: a name and its manager, the name on the section's line (no mark) */
-.pipe{grid-template-columns:24px minmax(0,1fr) var(--av-sm)}
-:where(html[data-layout="cards"]) .pipe{grid-template-columns:minmax(0,1fr) var(--av-sm)}
-:where(html[data-layout="cards"]) .pipe .row-mark{display:none}
-.ny-views{font-size:var(--t-sm);color:var(--muted);white-space:nowrap;padding-inline-end:var(--s-2)}
-.ny-views a{color:inherit}
-.ny-views a:hover{color:var(--ink)}
+:where(html[data-layout="cards"]) .flow-row{grid-template-columns:minmax(0,1fr) minmax(var(--tap),auto)}
+:where(html[data-layout="cards"]) .flow-row>.flow-why-btn{width:var(--tap);height:var(--tap)}
 
 /* The board's Log (⋯ › Log): one line per change, newest first; a save's other changes open under it. */
 .board-log-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-3); max-height: 60vh; overflow: auto; }
@@ -190,3 +199,20 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 .board-log-more:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .board-log-changes { margin: var(--s-1) 0 0; padding-left: var(--s-3); }
 .board-log-when, .board-log-why, .board-log-none { color: var(--muted); font-size: var(--t-sm); }
+
+/* The Add sheet (P9): the title, a description of one to three lines, then the defaults as chips and Add on one line.
+   Its name is read aloud only; the title field is what it shows first. */
+.new-sheet>h2:first-child{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.new-form{display:grid;gap:var(--s-2)}
+.new-about.field.is-area{min-height:0}
+.new-about.field.is-area textarea{min-height:0;max-height:3lh;overflow-y:auto}
+.new-foot{display:flex;align-items:center;gap:var(--s-2);margin-top:var(--s-1)}
+.new-chips{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);margin-left:var(--s-1h)}
+.new-chips .dd{margin:0;background:var(--well-2)}
+/* a phone: the sheet's handle (its hidden title cannot carry it), and its foot above the keyboard (--kb, NewTask) */
+html[data-layout="cards"] .modal.new-sheet::before{content:""}
+html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) + var(--kb,0px))}
+
+/* Swipe (swipe.tsx): a stage row's ← → sit before its "⋯"; Move anyway lists what the stage still needs */
+.sw:has(.tk-item){--sw-end:calc(var(--ctl-sm) + var(--s-1))}
+.sw-missing{margin:0;padding-inline-start:var(--s-5);color:var(--muted)}

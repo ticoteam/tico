@@ -1,0 +1,25 @@
+{
+  "version": 0,
+  "files": {
+    "backend/modules/market/market.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 8,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 8,
+        "endColumn": 30,
+        "lineCount": 1
+      }
+    ]
+  }
+}

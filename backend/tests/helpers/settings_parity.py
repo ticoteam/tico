@@ -216,6 +216,8 @@ def _target(e, objects, person):
 def _allowed(c, e, role, person):
     if e.who == "owner":
         return role == "owner"
+    if e.who == "maker":  # the objects below are Ana's, and only their maker changes them
+        return role == "owner"
     if e.who == "admin" or e.who in MANAGERS:
         return role in ("owner", "admin")
     if e.who == "mover":

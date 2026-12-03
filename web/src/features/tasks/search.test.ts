@@ -1,9 +1,14 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { registry } from '@/actions';
+import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { loadAllActions, registry, type Ctx } from '@/actions';
 import { directoryQuery, queryClient, type Actor } from '@/data';
 import type { SearchHit } from '@/search/define';
 import { inOrder, listParams, pipelinesQuery, type Pipeline } from './queries';
-import { pipelinesSearch, sortOf, tasksSearch, validateRoadmapSearch, validateTasksSearch } from './search';
+import { NEW_TITLE, pipelinesSearch, sortOf, tasksSearch, validateRoadmapSearch, validateTasksSearch } from './search';
+
+// every area's actions, as Search loads them on its first open
+beforeAll(async () => {
+  await loadAllActions();
+});
 
 // Made-up rows only.
 const sig = () => new AbortController().signal;
@@ -49,22 +54,69 @@ describe('tasks search', () => {
     expect(await pipelinesSearch.find('', sig())).toEqual([]);
   });
 
-  it('finds a task by the id its board shows (G35001), first, and by the words as well', async () => {
+  it('finds a task by the id its board shows (G35001), by its exact number, first, and by the words as well', async () => {
     queryClient.setQueryData(pipelinesQuery.queryKey, [pipeline]);
     const asked: string[] = [];
     vi.stubGlobal('fetch', async (url: string) => {
-      const words = new URL(url, 'http://x').searchParams.get('search') ?? '';
+      const params = new URL(url, 'http://x').searchParams;
+      const words = params.get('search') ?? `number=${params.get('number')}`;
       if (url.startsWith('/api/v2/tasks?')) asked.push(words);
-      const tasks = words === '35001' ? [{ id: 't1', number: 35001, title: 'Frost dates', pipeline_id: 'p1', stage_id: 's1', owner_id: null }] : [];
+      const tasks = params.get('number') === '35001' ? [{ id: 't1', number: 35001, title: 'Frost dates', pipeline_id: 'p1', stage_id: 's1', owner_id: null }] : [];
       return new Response(JSON.stringify({ tasks }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
     const hits = await tasksSearch.find('G35001', sig());
-    expect(asked.sort()).toEqual(['35001', 'G35001']);
+    expect(asked.sort()).toEqual(['G35001', 'number=35001']);
     expect(hits.map((h) => [h.title, h.name])).toEqual([['Frost dates', 'G35001']]);
     // words that only look like an id ("v2") are words
     asked.length = 0;
     await tasksSearch.find('v2', sig());
     expect(asked).toEqual(['v2']);
+  });
+
+  it('says which hits are done or closed, their number, and their pipeline for rows that share a title', async () => {
+    queryClient.setQueryData(pipelinesQuery.queryKey, [pipeline]);
+    vi.stubGlobal('fetch', async () => {
+      const tasks = [
+        { id: 't7', number: 7, title: 'Frost dates', status: 'open', pipeline_id: 'p1', stage_id: 's1', owner_id: null },
+        { id: 't8', number: 8, title: 'Frost dates', status: 'done', pipeline_id: 'p1', stage_id: null, owner_id: null },
+        { id: 't9', number: 9, title: 'Frost cloth', status: 'closed', pipeline_id: null, stage_id: null, owner_id: null },
+      ];
+      return new Response(JSON.stringify({ tasks }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    const hits = await tasksSearch.find('frost', sig());
+    expect(hits.map((h) => [h.number, h.ended, h.aside])).toEqual([
+      [7, undefined, 'Garden'],
+      [8, 'done', 'Garden'],
+      [9, 'closed', undefined],
+    ]);
+  });
+
+  it('asks for the server’s search ranking, and reads the plain search from a server without it', async () => {
+    queryClient.setQueryData(pipelinesQuery.queryKey, [pipeline]);
+    queryClient.setQueryData(directoryQuery.queryKey, { actors: [], byId: {} });
+    const asked: (string | null)[] = [];
+    let ranks: 'yes' | 'no words' | 'unknown' = 'no words';
+    vi.stubGlobal('fetch', async (url: string) => {
+      const rank = new URL(url, 'http://x').searchParams.get('rank');
+      if (url.startsWith('/api/v2/tasks?')) asked.push(rank);
+      const json = { 'Content-Type': 'application/json' };
+      if (rank && ranks === 'unknown')
+        return new Response(JSON.stringify({ error: { code: 'filter', detail: 'Unknown filter: rank.' } }), { status: 422, headers: json });
+      if (rank && ranks === 'no words')
+        return new Response(JSON.stringify({ error: { code: 'rank', detail: 'rank=search is one page of a search' } }), { status: 422, headers: json });
+      return new Response(JSON.stringify({ tasks: [{ id: 't7', number: 7, title: 'Frost dates', pipeline_id: null, stage_id: null, owner_id: null }] }), { status: 200, headers: json });
+    });
+    // words the server cannot rank: read plainly this once, ranked again the next time
+    expect((await tasksSearch.find('--', sig())).map((h) => h.title)).toEqual(['Frost dates']);
+    ranks = 'yes';
+    await tasksSearch.find('frost', sig());
+    expect(asked).toEqual(['search', null, 'search']);
+    // a server from before the ranking: the plain search, and it is not asked for again
+    asked.length = 0;
+    ranks = 'unknown';
+    expect((await tasksSearch.find('frost cloth', sig())).map((h) => h.title)).toEqual(['Frost dates']);
+    await tasksSearch.find('frost dates', sig());
+    expect(asked).toEqual(['search', null, null]);
   });
 
   it('finds nothing for no words, without asking', async () => {
@@ -76,6 +128,17 @@ describe('tasks search', () => {
 });
 
 describe('the tasks address', () => {
+  it('opens the New task box with the words search’s Add carries in the step’s state, not in the address', async () => {
+    queryClient.setQueryData(pipelinesQuery.queryKey, [pipeline]);
+    const navigate = vi.fn(async () => {});
+    const ctx = { router: { navigate }, queryClient, via: 'search' } as unknown as Ctx;
+    await registry.get('tasks.compose')!.run(ctx, { title: '  web sentry dsn  ' });
+    expect(navigate).toHaveBeenCalledWith({ to: '/tasks/p1', search: { new: 1 }, state: { [NEW_TITLE]: 'web sentry dsn' } });
+    navigate.mockClear();
+    await registry.get('tasks.compose')!.run(ctx, {});
+    expect(navigate).toHaveBeenCalledWith({ to: '/tasks/p1', search: { new: 1 } });
+  });
+
   it('keeps new=1 (the New task box up) on a pipeline, not on the Roadmap', () => {
     expect(validateTasksSearch({ new: '1', q: 'frost' })).toEqual({ q: 'frost', new: 1 });
     expect(validateTasksSearch({ new: 'yes' })).toEqual({});

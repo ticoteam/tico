@@ -15,16 +15,18 @@ import hashlib
 import json
 import os
 import time
+from dataclasses import dataclass
 from email.message import Message
 from pathlib import PurePosixPath
 from urllib.parse import parse_qsl
 
 import httpx
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from clients import hubtools
 from clients.tico import STREAM_WAIT, MultipartBody, gateway_data_timeout, gmail_read_timeout, inbound_wait_timeout
+from . import api_routing
 from .store import Problem
 
 PATH = "/api/v2/mcp"
@@ -317,40 +319,59 @@ def hubtools_key():
     return str(uuid.uuid4())
 
 
-def install_mcp(app, settings):
-    base_url = settings.public_url or "http://127.0.0.1"
+@dataclass(frozen=True)
+class Services:
+    base_url: str
 
-    @app.get(PATH)
-    def mcp_stream(request: Request):
-        return Response(status_code=405, headers={"Allow": "POST"})
 
-    @app.post(PATH)
-    async def mcp(request: Request):
-        try:
-            message = json.loads(await request.body() or b"null")
-        except ValueError:
-            return JSONResponse(
-                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}, status_code=400
-            )
-        if not isinstance(message, dict):
-            return JSONResponse(
-                {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Send one JSON-RPC message"}},
-                status_code=400,
-            )
-        api = InProcessApi(app, asyncio.get_running_loop(), request.headers.get("authorization", ""), base_url)
-        who = getattr(request.state, "identity", None)
-        kind = caller_kind(app.state.auth, who) if who else None
-        profile = None
-        if kind == "bot" and message.get("method") == "tools/list":
-            profile = await asyncio.to_thread(_profile_of, app, who)
-        protocol = hubtools.Protocol(api, api_error=ApiProblem, kind=kind, profile=profile)
-        started = time.monotonic()
-        reply = await asyncio.to_thread(protocol.handle, message)
-        if reply is None:
-            return Response(status_code=202)
-        if message.get("method") == "tools/call":
-            await asyncio.to_thread(record_call, app, request, message, reply, time.monotonic() - started)
-        return JSONResponse(reply)
+def wire(app: FastAPI) -> None:
+    """The address in-process calls are made to, kept on the app where the old install call stood."""
+    settings = app.state.deps.settings
+    app.state.mcp_services = Services(base_url=settings.public_url or "http://127.0.0.1")
+
+
+def _services(request: Request) -> Services:
+    return request.app.state.mcp_services
+
+
+router = api_routing.router()
+
+
+@router.get(PATH)
+def mcp_stream(request: Request):
+    return Response(status_code=405, headers={"Allow": "POST"})
+
+
+@router.post(PATH)
+async def mcp(request: Request):
+    app = request.app
+    base_url = _services(request).base_url
+    try:
+        message = json.loads(await request.body() or b"null")
+    except ValueError:
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}, status_code=400
+        )
+    if not isinstance(message, dict):
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Send one JSON-RPC message"}},
+            status_code=400,
+        )
+    api = InProcessApi(app, asyncio.get_running_loop(), request.headers.get("authorization", ""), base_url)
+    who = getattr(request.state, "identity", None)
+    kind = caller_kind(app.state.auth, who) if who else None
+    profile = None
+    if kind == "bot" and message.get("method") == "tools/list":
+        profile = await asyncio.to_thread(_profile_of, app, who)
+    off = frozenset(m for m, mode in (getattr(app.state, "module_boot", None) or {}).items() if mode == "off")
+    protocol = hubtools.Protocol(api, api_error=ApiProblem, kind=kind, profile=profile, off=off)
+    started = time.monotonic()
+    reply = await asyncio.to_thread(protocol.handle, message)
+    if reply is None:
+        return Response(status_code=202)
+    if message.get("method") == "tools/call":
+        await asyncio.to_thread(record_call, app, request, message, reply, time.monotonic() - started)
+    return JSONResponse(reply)
 
 
 def record_call(app, request, message, reply, seconds):

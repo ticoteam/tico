@@ -8,9 +8,6 @@
       ".github/workflows/pr-checks.yml": [
         "0.13.9"
       ],
-      ".github/workflows/release-shots.yml": [
-        "0.13.9"
-      ],
       "Dockerfile": [
         "0.13.9"
       ],

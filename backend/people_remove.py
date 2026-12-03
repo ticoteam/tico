@@ -4,8 +4,11 @@ Mark as left keeps a person and their history forever. Remove is for a left pers
 names them except their own roster and `humans` rows and what goes with those (a never-used API token, a sent
 invite, their address on the allow list). Anything else that names them, as `human:<id>` or their bare id, is
 history and keeps them as left: something they did (an event they are the actor of, a message, a task, an
-approval, a meeting, a token used once), or something someone filed for them. A directory-synced person stays too:
-the next sync would only bring them back.
+approval, a meeting, a token used once), or something someone filed for them, such as a bot they own
+(`bot_config.bot_owners` and `owner_ids`, JSON lists of bare ids). A directory-synced person stays too: the next sync
+would only bring them back. Where they are only named in an audience (a page's, a bot's `bot_config.access`, a person's
+or group's `teammate_accesses`) the name goes with them: their id is the local part of their address, so whoever is
+added later at it gets the same id and must not inherit what they were let into.
 
 `history` reads every table, so it runs in a read snapshot before the write; the write rechecks the indexed
 kinds (`recent_history`) that could have appeared in between, and SQLite's foreign keys refuse the rest. The
@@ -29,6 +32,9 @@ SKIP_TABLES = ("humans", "idempotency", "principals")
 OWN_COLUMNS = {("human_tokens", "human"), ("plan_exits", "person_id"), ("seats", "reports_to")}
 # Settings that name them and are rewritten by `remove`.
 OWN_SETTINGS = (Access.ACCESS, "people", "invites")
+# JSON lists that name a bot's owners by bare id, which the generic read below (an exact value, or `"human:<id>"`
+# inside text) does not find.
+OWNER_LISTS = ("bot_owners", "owner_ids")
 
 
 def _ids(pid):
@@ -61,6 +67,9 @@ def history(c, pid):
     quoted = '"' + ids[1] + '"'
     if c.execute("SELECT 1 FROM human_tokens WHERE human=? AND last_used_at IS NOT NULL", (pid,)).fetchone():
         return "human_tokens.last_used_at"
+    for col in OWNER_LISTS:
+        if c.execute(_OWNS.format(col=col), ids).fetchone():
+            return "bot_config." + col
     for table in sorted(set(data_tables(c)) - set(SKIP_TABLES)):
         columns = [
             row[1] for row in c.execute(f"PRAGMA table_info({quote(table)})") if (table, row[1]) not in OWN_COLUMNS
@@ -86,6 +95,12 @@ def history(c, pid):
     return ""
 
 
+_OWNS = (
+    "SELECT 1 FROM bot_config b WHERE json_valid(b.{col}) AND json_type(b.{col})='array' "
+    "AND EXISTS (SELECT 1 FROM json_each(b.{col}) WHERE value IN (?,?)) LIMIT 1"
+)
+
+
 def check(person):
     """Why `person` (a roster row) cannot be removed whatever their history, or ''."""
     if not person.get("hidden"):
@@ -104,13 +119,27 @@ def remove(c, actor, roster, person):
     """Delete `person` and what goes with them, in the caller's transaction. Refuses when history appeared since
     `history` was read. The audit event keeps their name and address, since nothing else does."""
     pid = person["id"]
+    ids = _ids(pid)
     if check(person):
         raise Problem("not_removable", check(person), 409)
     if recent_history(c, pid):
         raise Problem("has_history", KEEPS, 409)
     from . import pages
+    from . import teammate_access
 
     pages.forget_audience_member(c, actor, "people", pid)
+    teammate_access.forget_audience_member(c, actor, "people", pid, "person-removed")
+    # A bot owner named since `history` was read (it counts as history) is dropped, not left for the next person at
+    # this address.
+    for col in OWNER_LISTS:
+        for bot, raw in c.execute(f"SELECT bot, {col} FROM bot_config WHERE {col} IS NOT NULL").fetchall():
+            try:
+                before = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(before, list) and any(v in ids for v in before):
+                after = [v for v in before if v not in ids]
+                c.execute(f"UPDATE bot_config SET {col}=?,revision=revision+1 WHERE bot=?", (json.dumps(after), bot))
     people = [p for p in roster["people"] if p["id"] != pid]
     people = [{**p, "reports_to": person.get("reports_to") or ""} if p.get("reports_to") == pid else p for p in people]
     Access.save_roster(c, {**roster, "people": people})
@@ -130,6 +159,9 @@ def remove(c, actor, roster, person):
     )
     c.execute("DELETE FROM plan_exits WHERE person_id=?", (pid,))
     c.execute("DELETE FROM humans WHERE id=?", (pid,))
+    from . import issue_sync
+
+    issue_sync.owner_gone(c, "human:" + pid)  # a sync they answered for passes to someone still here
     sent = invites.sent(c)
     if pid in sent:
         sent.pop(pid)

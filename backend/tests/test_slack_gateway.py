@@ -1,4 +1,4 @@
-"""The Slack gateway (`backend/slack_gateway.py`, `docs/slack-gateway.md`).
+"""The Slack gateway (`backend/modules/channels/slack/slack_gateway.py`, `docs/slack-gateway.md`).
 
 Slack and the judge are fakes; nothing here touches the network. The events, threads, posts,
 conversations, messages and jobs go through the real store and write layer, because the
@@ -16,8 +16,8 @@ import pytest
 
 from backend import outbound_actions as OA, outbound_slack as OS
 from backend import hubdb as H
-from backend import slack_gateway as G
-from backend import slack_requests as SR
+from backend.modules.channels.slack import slack_gateway as G
+from backend.modules.channels.slack import slack_requests as SR
 from backend.config import Settings
 from backend.store import Store, encode
 from clients import judge as J
@@ -561,7 +561,22 @@ def test_redaction_scrubs_legacy_only_posts_and_preserves_receipts(gateway, hub,
         assert "Frozen legacy reply" not in saved["metadata"] and not saved["payload"]
 
 
-@pytest.mark.filterwarnings("ignore:.*backend.slack_gateway.*found in sys.modules:RuntimeWarning")
+def test_python_m_backend_slack_gateway_still_starts_the_gateway(monkeypatch):
+    """The gateway's command keeps its name after the move into backend/modules/channels/slack/: the systemd unit on
+    gateway hosts, the Docker `slack` service and the docs run `python -m backend.slack_gateway`."""
+    import runpy
+    import sys
+
+    started = []
+    monkeypatch.setattr(sys, "argv", ["slack_gateway", "--check"])
+    monkeypatch.setattr(G, "main", lambda: started.append(sys.argv[1:]) or 0)
+    exited = []
+    monkeypatch.setattr(sys, "exit", exited.append)
+    runpy.run_module("backend.slack_gateway", run_name="__main__")
+    assert started == [["--check"]] and exited == [0]
+
+
+@pytest.mark.filterwarnings("ignore:.*slack_gateway.*found in sys.modules:RuntimeWarning")
 def test_module_entrypoint_requeues_a_slack_429(gateway, hub, monkeypatch):
     import runpy
     import sys
@@ -574,7 +589,7 @@ def test_module_entrypoint_requeues_a_slack_429(gateway, hub, monkeypatch):
     monkeypatch.setattr(Settings, "from_env", lambda: SimpleNamespace(slack_gateway_enabled=False))
     exited = []
     monkeypatch.setattr(sys, "exit", exited.append)
-    production = runpy.run_module("backend.slack_gateway", run_name="__main__")
+    production = runpy.run_module("backend.modules.channels.slack.slack_gateway", run_name="__main__")
     assert exited == [0]
     mid = routed_reply(gateway, hub)
     gateway.mirror()

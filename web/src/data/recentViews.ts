@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { readPref, removePref, usePref, writePref } from '@/prefs';
+import { configQuery, offView } from './config';
+import { onConnectionStatus } from './held';
+import { queryClient } from './query-client';
 
 /* Recent views: the last views a person opened, newest first, for the top bar's Recent views button (shell/Recent.tsx)
    and for Search with nothing typed. Kept on this device, for this person in this company, under one versioned key:
@@ -79,6 +82,13 @@ export function setRecentHere(who: string, open: string): void {
 }
 
 const out = (r: RecentView) => gone.has(r.key) || r.key === fault || (r.key.startsWith('task:') && gone.has(`task:${taskIn(r.to)}`));
+
+/** Whose lists these are now (`<company>\0<person id>`, '' before the root knows): Search keeps its own Recent for the
+    same person alone. */
+export const recentWho = (): string => here.who;
+
+/** The app learned this view is gone (deleted, not found, no access) in this load. */
+export const isGoneView = (key: string): boolean => gone.has(key);
 
 /** The address's path as one key: without the app's base and a closing slash. */
 export const pageKey = (path: string): string => `page:${path.replace(/^\/next(?=\/|$)/, '').replace(/(.)\/+$/, '$1') || '/'}`;
@@ -174,7 +184,15 @@ export function forgetRecentViews(): void {
   gone.clear();
 }
 
-const shown = (rows: RecentView[], open: string) => rows.filter((r) => r.key !== open && !gone.has(r.key)).slice(0, RECENT_VIEWS);
+onConnectionStatus((s) => {
+  if (s === 'signed-out') forgetRecentViews();
+});
+
+/** A view of a module this company runs off (Company › Finance where Finance is off): kept, never listed. */
+export const isOffView = (key: string): boolean => offView(key, queryClient.getQueryData(configQuery.queryKey));
+
+const shown = (rows: RecentView[], open: string) =>
+  rows.filter((r) => r.key !== open && !gone.has(r.key) && !isOffView(r.key)).slice(0, RECENT_VIEWS);
 
 /** The rows the list shows: the views before the open one, newest first, at most RECENT_VIEWS. */
 export function useRecentViews(): RecentView[] {

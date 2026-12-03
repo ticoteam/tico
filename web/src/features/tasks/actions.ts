@@ -22,13 +22,15 @@ import {
   type Skipped,
 } from './queries';
 import { firstPipeline } from './home';
-import { VIEW_PREF } from './search';
+import { NEW_TITLE, VIEW_PREF } from './search';
 import { createTag, createTaggedTask, moreTagTasks, saveTag, tagKeyOf } from './queries';
 
 const pipeline = z.string().check(z.minLength(1), z.maxLength(100), z.describe('a pipeline id'));
 const task = z.string().check(z.minLength(1), z.maxLength(100), z.describe('a task id'));
 const tasks = z.array(task).check(z.maxLength(500));
 const actor = z.string().check(z.minLength(1), z.maxLength(120), z.describe('an actor id: human:<id> or bot:<slug>'));
+/** A create's Idempotency-Key: the same one again files it once (a resend after an answer that never came). */
+const once = z.optional(z.string().check(z.minLength(1), z.maxLength(200), z.describe('a request key: sent again with the same task, it is filed once')));
 const where = (p: string) => `/tasks/${encodeURIComponent(p)}`;
 
 /** A pipeline's page (`/tasks/<pipeline>`) or the Roadmap is on screen, not a task or another page. */
@@ -76,19 +78,25 @@ export const openTasks = defineAction({
     })),
 });
 
-/** "New task" from search (or Tico): the pipeline opened last, with the New task box up. */
+/** "New task" from search (or Tico): the pipeline opened last, with the New task box up, its title what was searched
+    for when given. The title rides in the step's state, not the address: words typed into search stay out of links. */
 export const composeTask = defineAction({
   id: 'tasks.compose',
   title: 'New task',
   kind: 'view',
-  input: z.strictObject({ pipeline: z.optional(pipeline) }),
-  run: async ({ router, queryClient }, { pipeline: chosen }) => {
+  input: z.strictObject({
+    pipeline: z.optional(pipeline),
+    // not capped here: the words searched for open the box whole, and the box says when a title is too long to file
+    title: z.optional(z.string().check(z.describe('the title the New task box opens with'))),
+  }),
+  run: async ({ router, queryClient }, { pipeline: chosen, title }) => {
     const to = chosen ?? firstPipeline(await queryClient.ensureQueryData(pipelinesQuery));
-    await router.navigate(to ? { to: where(to), search: { new: 1 } as never } : { to: '/tasks' });
+    const state = title?.trim() ? { [NEW_TITLE]: title.trim() } : undefined;
+    await router.navigate(to ? { to: where(to), search: { new: 1 } as never, ...(state && { state: state as never }) } : { to: '/tasks' });
   },
   did: () => 'Opened New task',
   target: () => ({ kind: 'tasks', id: 'new' }),
-  offer: () => [{ input: {} as { pipeline?: string } }],
+  offer: () => [{ input: {} as { pipeline?: string; title?: string } }],
 });
 
 /** Board or list is remembered per pipeline; Archived is a place to look, so going back finds the view it left. */
@@ -99,13 +107,16 @@ export const setView = defineAction({
   input: z.strictObject({ pipeline, view: z.enum(['board', 'list', 'archived'] as const) }),
   run: async ({ router }, { pipeline, view }) => {
     if (view !== 'archived') writePref(`${VIEW_PREF}:${pipeline}`, view);
-    await router.navigate({ to: where(pipeline), search: (prev: Record<string, unknown>) => ({ ...prev, view }) });
+    // a view is All's: a pill open goes back to All
+    await router.navigate({ to: where(pipeline), search: (prev: Record<string, unknown>) => ({ ...prev, view, pill: undefined, stage: undefined }) });
   },
   did: ({ view }) => (view === 'archived' ? 'Opened Archived' : view === 'board' ? 'Switched Tasks to a board' : 'Switched Tasks to a list'),
   target: ({ view }) => ({ kind: 'tasks', id: view === 'archived' ? 'archived' : 'view' }),
 });
 
 const clearable = <T extends z.core.SomeType>(sch: T) => z.optional(z.nullable(sch));
+/** A new task's first message, what it is about (the API's `message`). */
+const message = clearable(z.string().check(z.minLength(1), z.maxLength(200_000), z.describe('what the task is about: its first message')));
 
 /** Sets or clears filters on the pipeline on screen, or on the list beside a task open under it; null clears one.
     Filters replace the address, they do not push. */
@@ -175,9 +186,11 @@ export const create = defineAction({
     pipeline,
     owner: clearable(actor),
     stage: clearable(z.string().check(z.minLength(1), z.maxLength(100), z.describe('a stage id'))),
+    message,
+    once,
   }),
-  run: async (_ctx, input) => {
-    const { task, notMoved } = await said(() => createTask(input, listsOf(input.pipeline)), "Couldn't create the task");
+  run: async (_ctx, { once, ...input }) => {
+    const { task, notMoved } = await said(() => createTask(input, listsOf(input.pipeline), once), "Couldn't create the task");
     if (notMoved) toast(reason(notMoved, 'Filed in the first stage'));
     return task;
   },
@@ -509,8 +522,8 @@ export const newTaggedTask = defineAction({
   id: 'tags.newTask',
   title: 'New task with a tag on it',
   kind: 'change',
-  input: z.strictObject({ tag: tagId, key: z.string().check(z.minLength(1), z.maxLength(120), z.describe("the tag's key")), title: z.string().check(z.minLength(1), z.maxLength(300)), pipeline, owner: clearable(actor) }),
-  run: (_ctx, { tag, key, ...input }) => said(() => createTaggedTask(tag, key, input), "Couldn't create the task"),
+  input: z.strictObject({ tag: tagId, key: z.string().check(z.minLength(1), z.maxLength(120), z.describe("the tag's key")), title: z.string().check(z.minLength(1), z.maxLength(300)), pipeline, owner: clearable(actor), message, once }),
+  run: (_ctx, { tag, key, once, ...input }) => said(() => createTaggedTask(tag, key, input, once), "Couldn't create the task"),
   did: (_input, out) => (out?.number ? `Filed #${out.number}` : 'Filed a task'),
   target: (_input, out) => (out ? { kind: 'task', id: out.number ?? out.id } : null),
 });

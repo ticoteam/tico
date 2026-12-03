@@ -59,12 +59,14 @@ from typing import Any, cast
 
 from fastapi import Request
 
+from ... import api_routing
 from ... import brand as _brand_untyped
 from . import growth as _growth_untyped
 from . import growth_customers as GC
 from . import growth_finance as GF
 from . import growth_sync as GS
 from ... import hubdb as _hubdb_untyped
+from ...deps import Injected
 from ...store import Problem
 
 G: Any = _growth_untyped
@@ -708,23 +710,28 @@ def computed(
     return out
 
 
-def install(app: Any, store: Any, auth: Any) -> None:
-    @app.get("/api/v2/growth/computed")
-    def growth_computed(  # pyright: ignore[reportUnusedFunction]
-        request: Request,
-        by: str = "channel",
-        grain: str = "month",
-        month: str | None = None,
-        week: str | None = None,
-        channel: str | None = None,
-        segment: str | None = None,
-        plan: str | None = None,
-        customers: bool = False,
-    ) -> Row:
-        """Cohorts computed from customer facts, cut `by` channel, segment, plan or all, at `grain` week or month, each
-        figure with its count, denominator, status and origin. `customers`: the rule behind each retention figure and,
-        for the owner, admins and the key readers, the customer keys."""
-        who = request.state.identity
-        auth.domain(who)
-        with store.read() as c:
-            return computed(c, auth, who, by, grain, month, week, channel, segment, plan, customers)
+router = api_routing.router()
+
+
+@router.get("/api/v2/growth/computed")
+def growth_computed(
+    request: Request,
+    deps: Injected,
+    by: str = "channel",
+    grain: str = "month",
+    month: str | None = None,
+    week: str | None = None,
+    channel: str | None = None,
+    segment: str | None = None,
+    plan: str | None = None,
+    customers: bool = False,
+) -> Row:
+    """Cohorts computed from customer facts, cut `by` channel, segment, plan or all, at `grain` week or month, each
+    figure with its count, denominator, status and origin. `customers`: the rule behind each retention figure and,
+    for the owner, admins and the key readers, the customer keys."""
+    store: Any = deps.store
+    auth: Any = deps.auth
+    who = request.state.identity
+    auth.domain(who)
+    with store.read() as c:
+        return computed(c, auth, who, by, grain, month, week, channel, segment, plan, customers)

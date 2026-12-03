@@ -5,6 +5,7 @@ On v0.4.14 the write lock was held for up to a minute: renewals reached the serv
 
 from backend.store import H, Problem
 from backend.tests.helpers.api import claim, expire, headers, post, setup_attempt  # noqa: F401
+from backend.tests.helpers.wait import wait_for
 
 
 def lock_timeout(*args, **kwargs):
@@ -59,8 +60,6 @@ def test_an_event_batch_that_reached_a_busy_server_keeps_the_turn(api, monkeypat
 def test_a_renewal_that_waited_past_the_lease_is_still_accepted(api, monkeypatch):
     """The renewal reached the server while the lease was live and got the lock only after it lapsed. Judged by
     when it arrived, it renews; judged by when it ran, it was refused and the runner stopped a live turn."""
-    import time
-
     r, _, a = setup_attempt(api)
     post(api, f"attempts/{a['id']}/started", {"thread_id": "late-lock"}, r["token"])
     execution, store = api.app.state.execution, api.app.state.store
@@ -68,8 +67,10 @@ def test_a_renewal_that_waited_past_the_lease_is_still_accepted(api, monkeypatch
 
     def after_the_lock_wait(c, who, aid, **kwargs):
         if not kwargs.get("if_fresh"):
-            c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (H.now(), aid))
-            time.sleep(0.01)
+            # The lease runs out a microsecond after the call arrived, and the renewal runs once the clock is past that.
+            lapsed = H.shift(kwargs.get("arrived") or H.now(), microseconds=1)
+            wait_for(lambda: H.now() > lapsed, "the clock passed the lease's end")
+            c.execute("UPDATE attempts SET lease_until=? WHERE id=?", (lapsed, aid))
         return original(c, who, aid, **kwargs)
 
     monkeypatch.setattr(execution, "renew", after_the_lock_wait)

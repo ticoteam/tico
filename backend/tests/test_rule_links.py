@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from backend import email_sending as S
+from backend.modules.channels.mail import email_sending as S
 from backend import org_rule_check as K
 from backend import rule_links as L
 from backend.auth import Identity

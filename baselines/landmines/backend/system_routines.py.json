@@ -1,6 +1,0 @@
-{
-  "backend/system_routines.py": {
-    "core-imports-app": 1,
-    "no-install-closure": 1
-  }
-}

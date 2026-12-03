@@ -310,3 +310,18 @@ def test_the_import_tool_asks_as_the_requester_and_waits_for_the_computer(api, a
 
 
 # ------------------------------------------------------------------ readiness counts a vault grant
+
+
+def test_an_import_completes_with_the_vault_the_routes_were_set_up_with(api, monkeypatch):
+    """A whole import, asked for and reported by the computer, writes through the vault the app made where the
+    credential routes were added: a later app.state.vault is not the one it reads or writes."""
+    local(api)
+    machine = runner(api, label="Jira Mac")
+    assign(api, machine, "finance")
+    ready(api, machine, ["finance"])
+    monkeypatch.setattr(api.app.state, "vault", object())
+    asked = post(api, "credential-imports", {"env": "JIRA_BASIC_AUTH", "bot": "finance"}, "ana-test")
+    computer_reads(api, machine, {"JIRA_BASIC_AUTH": JIRA})
+    done = get(api, f"credential-imports/{asked['id']}", "ana-test")
+    assert done["state"] == "done" and done["credential_id"], done
+    assert post(api, f"credentials/{done['credential_id']}/reveal", {})["value"] == JIRA

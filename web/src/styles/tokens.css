@@ -140,6 +140,7 @@
   --seg-on:#FFFFFF;        /* the chosen segment */
   --knob:#FFFFFF;
   --dot:#4F9C71;--dot-hi:#5AA87C;--dot-lo:#468D65;--dot-shadow:rgba(0,0,0,.2);--on-dot:#0B0B0B;   /* the Dot: the only jade */
+  --st-ask:#E39A0B;--st-done:#2F8F5B;   /* the one dot, waits on you; a finished task's ✓ line */
   --work:#3B3B3B;--work-rest:rgba(59,59,59,.3);   /* the working ring: its head and its track */
   --focus:#111111;
   --av-bg:.925 .042;--av-fg:.37 .09;         /* an avatar: lightness and chroma; the hue is the teammate's */
@@ -182,6 +183,7 @@
   --seg-on:#383838;
   --knob:#F2F2F2;
   --dot:#56A578;--dot-hi:#5FB083;--dot-lo:#4D966C;--dot-shadow:rgba(0,0,0,.5);--on-dot:#0B0B0B;
+  --st-ask:#E39A0B;--st-done:#5DBB84;
   --work:#C8C8C8;--work-rest:rgba(200,200,200,.3);
   --focus:#F2F2F2;
   --av-bg:.335 .052;--av-fg:.9 .06;

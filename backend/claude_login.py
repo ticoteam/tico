@@ -42,18 +42,25 @@ a few days before (`login_expires_at`).
 
 import json
 import random
+import sqlite3
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
 from collections.abc import Callable, Iterable
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from fastapi import Request
-from pydantic import Field, SecretStr
+from pydantic import AfterValidator, Field, SecretStr
 
 from clients import harness_manifests as _manifests
 
+from . import api_routing
 from . import hubdb as _hubdb
 from . import models as M, plan_exits
+from .deps import Injected
 from .store import Problem
+
+if TYPE_CHECKING:
+    from .credentials import Vault
 
 Row = dict[str, Any]
 H: Any = _hubdb  # untyped helpers: their rows are `Row`
@@ -932,7 +939,13 @@ def _usage_jobs(c: Any, vault: Any, runner_id: str, write: bool, exits: Row, kin
         if codex:
             if not (access := _MS().codex_access(secret)):
                 continue
-            auth = {"provider": "codex", "token": access["access_token"], "account_id": access["account_id"]}
+            # `models`: the computer also lists the plan's Codex models (model/list), kept by `usage_result`.
+            auth = {
+                "provider": "codex",
+                "token": access["access_token"],
+                "account_id": access["account_id"],
+                "models": True,
+            }
         else:
             auth = {"token": json.loads(secret)["claudeAiOauth"]["accessToken"]}
         out.append(
@@ -944,6 +957,15 @@ def _usage_jobs(c: Any, vault: Any, runner_id: str, write: bool, exits: Row, kin
             }
         )
     return out
+
+
+def _aware(text: object) -> datetime | None:
+    """An ISO instant that carries its offset, in UTC; None for anything else, a time with no zone included."""
+    try:
+        at = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return at.astimezone(timezone.utc) if at.tzinfo else None
 
 
 def _instant(text: object, within: timedelta) -> str | None:
@@ -985,9 +1007,50 @@ def near(meta: Row) -> bool:
     return False
 
 
+def reset_credits(meta: Row, since: datetime) -> Row | None:
+    """The plan's reset credits as Settings > Models shows them, from its last usage read (`usage_result`): each kind
+    of reset it can use, with how many and when the soonest of them expires. The read keeps one option per kind and
+    expiry, so grants that have expired since the read are dropped one by one and the rest of their kind stays; None
+    when the read was taken before `since` or nothing is left. Showing only: nothing redeems one."""
+    kept = meta.get("reset_credits")
+    if not isinstance(kept, dict):
+        return None
+    read = cast(Row, kept)
+    taken = H.parse_ts(read.get("reported_at"))
+    if taken is None or taken < since:
+        return None
+    now = datetime.now(timezone.utc)
+
+    def live(at: object) -> bool:
+        # A stamp with no zone (kept before it was refused) never compares with `now`: it counts as expired.
+        when = _aware(at) if isinstance(at, str) else None
+        return at is None or (when is not None and when > now)
+
+    kept_options: list[Row] = read.get("options") or []
+    kinds: dict[str, Row] = {}
+    for o in kept_options:
+        ends = o.get("expires_at")
+        if not live(ends):
+            continue
+        kind = kinds.setdefault(o["kind"], {"kind": o["kind"], "count": 0, "expires_at": None})
+        kind["count"] += o["count"]
+        at = _aware(ends) if isinstance(ends, str) else None
+        soonest = _aware(kind["expires_at"]) if kind["expires_at"] else None
+        if at and (soonest is None or at < soonest):
+            kind["expires_at"] = ends
+    if not kinds:
+        return None
+    nxt = read.get("next_expires_at")
+    return {
+        "available": sum(k["count"] for k in kinds.values()),
+        "next_expires_at": nxt if nxt is not None and live(nxt) else None,
+        "options": list(kinds.values()),
+    }
+
+
 def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
     """A computer's answer to a usage read. A read kept for its plan replaces the plan's reading (the week, the 5-hour
-    window, each model's week), unless the plan's account changed since it was asked; a refused read (429) waits as long
+    window, each model's week, its reset credits), unless the plan's account changed since it was asked; a refused read (429) waits as long
     as it was told; any other failure backs off. Never a Reconnect."""
     sub = H._one(c, "SELECT * FROM model_subscriptions WHERE id=?", (sid,))
     value = _usage_meta(c, sid)
@@ -1022,6 +1085,10 @@ def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
             value["reading"] = {**week, **mark}
             value["five_hour"] = {**five, **mark} if five else None
             value["models"] = models
+            credits = body.reset_credits
+            value["reset_credits"] = {**credits.model_dump(), "reported_at": now} if credits else None
+            if body.codex_models is not None and sub["kind"] == "codex_login":
+                value["codex_models"] = [m.model_dump() for m in body.codex_models]
             value["near"] = top >= NEAR or (bool(value.get("near")) and top >= CLEAR)
         schedule.update(
             failures=0, read_at=now, next_at=H.shift(now, seconds=USAGE_EVERY + random.randint(0, USAGE_JITTER))
@@ -1045,6 +1112,42 @@ def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
     SR = _SR()
 
     return SR.plan_view(value)
+
+
+def codex_catalog(c: Any, rows: Iterable[Row]) -> list[Row]:
+    """`rows` (the model table) as a ChatGPT plan can run them. Once any connected plan's computer has listed its Codex
+    models (`usage_result`), a Codex row is offered only if one of them lists it, with the efforts both that list and
+    the row take (a bot is never set to one the table refuses), and the plan's default where the row takes it, else
+    the row's, else the first offered. A row no connected plan lists, or none of whose efforts it lists, is marked
+    `deprecated`, as a retired one is: no picker offers it, and a bot already on it still shows it. With no list yet (no plan, or only older computers) every row stays as it is; an empty list offers no Codex row. Other runtimes' rows are
+    left alone."""
+    listed: dict[str, Row] = {}
+    reported = False  # a plan that listed no model it runs still says so: then no Codex row is offered
+    connected = "SELECT id FROM model_subscriptions WHERE kind='codex_login' AND status<>'needs_reconnect'"
+    for sub in c.execute(connected).fetchall():
+        kept: list[Row] | None = _usage_meta(c, sub["id"]).get("codex_models")
+        if kept is None:
+            continue
+        reported = True
+        for m in kept:
+            seen = listed.setdefault(str(m["slug"]), {"efforts": [], "default_effort": m.get("default_effort")})
+            efforts: list[str] = m.get("efforts") or []
+            seen["efforts"] += [e for e in efforts if e not in seen["efforts"]]
+    if not reported:
+        return list(rows)
+    out: list[Row] = []
+    for row in rows:
+        if row.get("runtime") != "codex":
+            out.append(row)
+            continue
+        plan = listed.get(row["id"])
+        takes = tuple(e for e in row.get("efforts") or () if plan and e in plan["efforts"])
+        if plan is None or not takes:
+            out.append({**row, "deprecated": True})
+            continue
+        default = next(e for e in (plan["default_effort"], row.get("default_effort"), takes[0]) if e in takes)
+        out.append({**row, "efforts": takes, "default_effort": default})
+    return out
 
 
 def reset_usage(c: Any, sid: str) -> None:
@@ -1082,12 +1185,51 @@ class ModelWindow(Window):
     model: str = Field(min_length=1, max_length=80)
 
 
+def _stamp(text: str) -> str:
+    if _aware(text) is None:
+        raise ValueError("an ISO instant with its offset")
+    return text
+
+
+# An expiry the runner sends: an ISO instant with its offset, so it always compares with an aware now.
+Stamp = Annotated[str, Field(max_length=40), AfterValidator(_stamp)]
+
+
+class ResetOption(M.Contract):
+    """One kind of reset a plan's credits give (runner-rs claude_login.rs `grant_kind`): its 5-hour window, its week,
+    a Fable reset (gives back what Fable used of the week) or both windows."""
+
+    kind: Literal["session", "weekly", "fable", "full"]
+    # The runner caps a grant at 1,000 resets and reads at most 100 grants; one option adds up a kind's grants that
+    # expire together.
+    count: int = Field(ge=1, le=100_000)
+    expires_at: Stamp | None = None
+
+
+class ResetCredits(M.Contract):
+    available: int = Field(ge=0, le=100_000)
+    next_expires_at: Stamp | None = None
+    # One per kind and expiry, so at most one per grant the runner reads (runner-rs claude_login.rs MAX_GRANTS).
+    options: list[ResetOption] = Field(default_factory=list, max_length=100)
+
+
+class CodexModel(M.Contract):
+    """One model a ChatGPT plan's Codex lists (model/list, hidden ones left out), with the efforts it takes."""
+
+    slug: M.ID
+    efforts: list[Annotated[str, Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
+    default_effort: str | None = Field(default=None, max_length=20)
+
+
 class UsageResult(M.Contract):
     id: M.ID
     state: Literal["succeeded", "failed", "limited"]
     seven_day: Window | None = None
     five_hour: Window | None = None
     models: list[ModelWindow] = Field(default_factory=list, max_length=20)
+    reset_credits: ResetCredits | None = None
+    # A codex read's model list, sent only when its job asked (`models`); None from a computer that did not list.
+    codex_models: list[CodexModel] | None = Field(default=None, max_length=100)
     retry_after: int | None = Field(default=None, ge=0, le=10 * RETRY_AFTER_CAP)
 
 
@@ -1156,59 +1298,71 @@ def poll(c: Any, vault: Any, runner_id: str, body: "Poll", write: bool = True) -
     }
 
 
-def install(app: Any, store: Any) -> None:
-    """Runner routes. Not through `mutate`: a login or token is kept in no request receipt."""
+def _runner_only(c: Any, who: Any) -> None:
+    if (
+        who.role != "runner"
+        or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
+    ):
+        raise Problem("forbidden", "Only a registered computer may send this", 403)
 
-    def runner_only(c: Any, who: Any) -> None:
-        if (
-            who.role != "runner"
-            or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
-        ):
-            raise Problem("forbidden", "Only a registered computer may send this", 403)
 
-    @app.post("/api/v2/runner-claude-logins")
-    def runner_poll(request: Request, body: Poll) -> Row:
-        who = request.state.identity
-        # Every computer polls every few minutes and most polls change nothing: answered from a read snapshot, off the
-        # write lock. One that comes to a write (a turn's revision to move, a lease to take or keep, a usage read to
-        # ask) is decided again whole under the write lock, as before, so no two computers take the same lease.
-        vault = app.state.vault
-        for first in (True, False):
-            with store.read_transaction() as c:
-                runner_only(c, who)
-                try:
-                    result = poll(c, vault, who.runner_id, body, write=False)
-                    if store.plan_exit_current(c):
-                        return result
-                    break  # cutover committed while this read was open; decide again under the writer lock
-                except _Write as why:
-                    key = why.key
-            # The vault's key not in memory yet (a restart): loaded here, outside the write lock (KMS), so neither the
-            # read again nor the write path below loads it under the lock.
-            if not first or getattr(vault.cipher, "cached", True) is not None:
-                break
+def _vault(request: Request) -> "Vault":
+    vault: Vault = request.app.state.vault
+    return vault
+
+
+# Runner routes. Not through `mutate`: a login or token is kept in no request receipt.
+router = api_routing.router()
+
+
+@router.post("/api/v2/runner-claude-logins")
+def runner_poll(request: Request, body: Poll, deps: Injected) -> Row:
+    store = deps.store
+    who = request.state.identity
+    # Every computer polls every few minutes and most polls change nothing: answered from a read snapshot, off the
+    # write lock. One that comes to a write (a turn's revision to move, a lease to take or keep, a usage read to
+    # ask) is decided again whole under the write lock, as before, so no two computers take the same lease.
+    vault = _vault(request)
+    for first in (True, False):
+        with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+            _runner_only(c, who)
             try:
-                vault.cipher.prepare(store)
-            except Exception:
-                if key:
-                    raise  # the poll hands a plan's value out: refused as the write path would refuse it, unlocked
-                break  # the write path loads it, and refuses as it always has
-            if not key:
-                break  # a write is due anyway: under the lock, with the key now in memory
-        with store.transaction() as c:
-            runner_only(c, who)
-            return poll(c, vault, who.runner_id, body)
+                result = poll(c, vault, who.runner_id, body, write=False)
+                if store.plan_exit_current(c):  # pyright: ignore[reportUnknownMemberType] - Store.plan_exit_current is untyped
+                    return result
+                break  # cutover committed while this read was open; decide again under the writer lock
+            except _Write as why:
+                key = why.key
+        # The vault's key not in memory yet (a restart): loaded here, outside the write lock (KMS), so neither the
+        # read again nor the write path below loads it under the lock.
+        if not first or getattr(vault.cipher, "cached", True) is not None:  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType] - Vault.cipher is set untyped
+            break
+        try:
+            vault.cipher.prepare(store)  # pyright: ignore[reportUnknownMemberType] - Vault.cipher is set untyped
+        except Exception:
+            if key:
+                raise  # the poll hands a plan's value out: refused as the write path would refuse it, unlocked
+            break  # the write path loads it, and refuses as it always has
+        if not key:
+            break  # a write is due anyway: under the lock, with the key now in memory
+    with store.transaction() as c:
+        _runner_only(c, who)
+        return poll(c, vault, who.runner_id, body)
 
-    @app.post("/api/v2/runner-claude-logins/{sid}/refreshed")
-    def runner_refreshed(request: Request, sid: str, body: RefreshResult) -> Row:
-        who = request.state.identity
-        with store.transaction() as c:
-            runner_only(c, who)
-            return refresh_result(c, app.state.vault, who.runner_id, sid, body)
 
-    @app.post("/api/v2/runner-claude-logins/{sid}/usage")
-    def runner_usage(request: Request, sid: str, body: UsageResult) -> Any:
-        who = request.state.identity
-        with store.transaction() as c:
-            runner_only(c, who)
-            return usage_result(c, who.runner_id, sid, body)
+@router.post("/api/v2/runner-claude-logins/{sid}/refreshed")
+def runner_refreshed(request: Request, sid: str, body: RefreshResult, deps: Injected) -> Row:
+    store = deps.store
+    who = request.state.identity
+    with store.transaction() as c:
+        _runner_only(c, who)
+        return refresh_result(c, _vault(request), who.runner_id, sid, body)
+
+
+@router.post("/api/v2/runner-claude-logins/{sid}/usage")
+def runner_usage(request: Request, sid: str, body: UsageResult, deps: Injected) -> Any:
+    store = deps.store
+    who = request.state.identity
+    with store.transaction() as c:
+        _runner_only(c, who)
+        return usage_result(c, who.runner_id, sid, body)

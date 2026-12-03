@@ -227,7 +227,7 @@ def check(c, who, auth, settings):
                             "missing_credential",
                             HIGH,
                             f"{name} needs {what}: Tico has no Google access for its mailbox.",
-                            "connect Google in Tools > Settings > Email and give the bot its mailbox (docs/mail.md)",
+                            "connect Google in Library > Tools > Email (Connect Workspace) and give the bot its mailbox (docs/mail.md)",
                         )
                         continue
                     add(

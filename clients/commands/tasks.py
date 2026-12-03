@@ -45,7 +45,7 @@ def task_context(api, args):
 
 def same_people(readers, shared):
     """Whether `readers` and `shared_with` (either may be left out) name the same people, in any order and with spaces
-    trimmed, as the server compares them (backend/models.py one_reader_list)."""
+    trimmed, as the server compares them (backend/models_tasks.py one_reader_list)."""
     if readers is None or shared is None:
         return True
     return sorted(str(x).strip() for x in readers) == sorted(str(x).strip() for x in shared)
@@ -203,7 +203,7 @@ def task_create(api, args):
     if not same_people(readers, shared):
         raise ValueError("shared_with and readers are one list, and these differ: give one")
     if chosen := (readers if readers is not None else shared):
-        # Sent as `readers`, the name every server takes (backend/models.py one_reader_list).
+        # Sent as `readers`, the name every server takes (backend/models_tasks.py one_reader_list).
         body["readers"] = list(chosen)
     if args.get("private") is not None:
         body["private"] = args["private"]

@@ -19,14 +19,16 @@ from typing import Literal
 from urllib.parse import quote, urlencode, urlparse
 
 import httpx
-from fastapi import Query, Request
+from fastapi import FastAPI, Query, Request
 from pydantic import ConfigDict, Field, ValidationError
 
 from clients.gateway import user_agent
 
 from .auth import validate_identity
+from . import api_routing
 from . import outbound_tls
 from .models import Contract
+from .deps import Injected
 from .store import H, Problem, encode
 from .api_contract import KEYLESS, api_v2, error
 
@@ -195,7 +197,7 @@ class Inbound:
         self.wake_mail = lambda: None  # the physical-mail drain's kick, set by install
         self.blobs = self.files = lambda: None  # the blob store and Library, for the bills address; set by install
         self.key = os.environ.get('TICO_INBOUND_KEY', '').strip()
-        from .modules.support.support import hq_url
+        from .census import hq_url
 
         self.url = (os.environ.get('TICO_INBOUND_URL', '').strip() or hq_url()).rstrip('/')
         self.off = settings.demo or settings.demo_build or settings.rehearsal or not self.key
@@ -711,7 +713,8 @@ class Inbound:
         deliveries = page.get('deliveries', [])
         if len(deliveries) > 50 or len(encode(page).encode()) > 1024 * 1024:
             raise ValueError('invalid_delivery_page')
-        from . import bills_address, postal_mail
+        from . import area_hooks
+        from . import channel_hooks
 
         kicked = False
         with self.store.transaction() as c:
@@ -755,11 +758,11 @@ class Inbound:
                         'keeper',
                         revision=0,
                     )
-                    # A scan another mail provider emailed to the mail-intake inbox becomes a letter (backend/postal_mail.py).
-                    if postal_mail.emailed(c, item):
+                    # A scan another mail provider emailed to the mail-intake inbox becomes a letter (backend/modules/channels/mail/postal_mail.py).
+                    if channel_hooks.mail().scan_emailed(c, item):
                         kicked = True
-                    # A bill emailed to the bills address waits for the drain below (backend/bills_address.py).
-                    bills_address.emailed(c, item)
+                    # A bill emailed to the bills address waits for the drain below (backend/modules/finance/bills_address.py).
+                    area_hooks.finance().bill_emailed(c, item)
             # Keep cumulative gap summaries; the cursor commit and gap update are atomic with messages.
             old = json.loads(sync['gaps'])
             gaps = {(g['inbox_id'], g['from'], g['to']): g for g in old + page.get('gaps', [])}
@@ -802,31 +805,24 @@ class Inbound:
             self.expire()
         self.sync()
         # Bills from the bills address: their bytes come from HQ like the messages, then become draft bills.
-        from . import bills_address
+        from . import area_hooks
 
-        bills_address.drain(self, self.store, self.blobs(), self.files())
+        area_hooks.finance().bills_drain(self, self.store, self.blobs(), self.files())
 
-    async def loop(self, stop):
-        while not stop.is_set():
-            # Each pass is one run of Inbound mail (Settings > Routines), on a server whose timers run; a copy with
-            # them off (a rehearsal, the tests) still keeps its retention, unrecorded.
-            from . import system_routines as SR
+    def periodic(self):
+        """Inbound mail's loop (backend/loops.py): a pass at once, then one every 15 s. A failed pass is dropped: its
+        stable error code is in Settings, never message content or a supplier traceback, and the next pass tries again."""
+        from . import loops
 
-            timers = getattr(self.settings, 'scheduler_enabled', False) and not getattr(
-                self.settings, 'rehearsal', False
-            )
-            try:
-                await (
-                    asyncio.to_thread(SR.pass_of, self.store, 'inbound_mail', self.tick)
-                    if timers
-                    else asyncio.to_thread(self.tick)
-                )
-            except Exception:
-                pass  # stable error code in Settings, never message content or a supplier traceback
-            try:
-                await asyncio.wait_for(stop.wait(), 15)
-            except TimeoutError:
-                pass
+        return loops.Periodic('inbound', self.one_pass, every=15)
+
+    def one_pass(self):
+        # Each pass is one run of Inbound mail (Settings > Routines), on a server whose timers run; a copy with them off
+        # (a rehearsal, the tests) still keeps its retention, unrecorded.
+        from . import system_routines as SR
+
+        timers = getattr(self.settings, 'scheduler_enabled', False) and not getattr(self.settings, 'rehearsal', False)
+        return SR.pass_of(self.store, 'inbound_mail', self.tick) if timers else self.tick()
 
 
 COMPANY_CONNECTION_BODY = {
@@ -860,229 +856,270 @@ COMPANY_CONNECTION_DESCRIPTION = (
 )
 
 
-def install(app, store, settings, auth):
-    service = Inbound(store, settings, auth)
+def wire(app: FastAPI) -> Inbound:
+    """The app's Inbound, made where the old install stood: its lifespan loop and the routes below read it from
+    `app.state.inbound`."""
+    deps = app.state.deps
+    service = Inbound(deps.store, deps.settings, deps.auth)
     service.judge = lambda: getattr(app.state, 'judge', None)
     service.wake_mail = lambda: getattr(app.state, 'postal_mail', None) and app.state.postal_mail.kick()
     service.blobs = lambda: getattr(app.state, 'blobs', None)
     service.files = lambda: getattr(app.state, 'files', None)
     app.state.inbound = service
-
-    @app.post(
-        '/api/v2/inbound/company-connection',
-        **api_v2(
-            "Inbound",
-            "connectInboundCompany",
-            "A direct human owner or admin previews and connects Inbox to a portal company",
-            "InboundCompanyConnection",
-            description=COMPANY_CONNECTION_DESCRIPTION,
-            request_body=COMPANY_CONNECTION_BODY,
-            responses={
-                code: error(detail)
-                for code, detail in [
-                    ('403', 'Direct human management or portal authorization required'),
-                    ('409', 'Missing saved identity, expired code or conflicting connection'),
-                    ('503', 'Inbox connection unavailable; reconcile the same code in its original lifetime'),
-                ]
-            },
-            idempotency='Optional. Retry the same action and code; HQ rechecks the current grant, role, session and original expiry without readoption.',
-        ),
-    )
-    async def company_connection(request: Request):
-        # Authenticate before parsing; ordinary validation errors can reveal supplied secrets.
-        who = request.state.identity
-        service.connection_actor(who)
-        try:
-            if request.headers.get('content-type', '').split(';', 1)[0] != 'application/json':
-                raise ValueError()
-            raw = bytearray()
-            async for chunk in request.stream():
-                if len(raw) + len(chunk) > 2048:
-                    raise ValueError()
-                raw.extend(chunk)
-            body = CompanyConnection.model_validate(connection_json(raw))
-        except (ValueError, TypeError, ValidationError, RecursionError):
-            raise Problem('inbox_connection_invalid', 'Enter the connection code from the portal.', 422) from None
-        return await service.company_connection(who, body)
-
-    @app.get(
-        '/api/v2/inbound/inboxes',
-        **api_v2("Inbound", "listInboundInboxes", "Company email and phone inboxes", "InboundInboxes"),
-    )
-    def inboxes(
-        request: Request, after: str = Query(default='', max_length=64), limit: int = Query(default=100, ge=1, le=100)
-    ):
-        return service.list_inboxes(request.state.identity, after, limit)
-
-    @app.post(
-        '/api/v2/inbound/inboxes',
-        **api_v2(
-            "Inbound", "createInboundInbox", "Create a free email inbox; SMS creation requires a phone approval request"
-        ),
-    )
-    def create(request: Request, body: Create):
-        return service.create(request.state.identity, body, request.headers.get('Idempotency-Key'))
-
-    @app.patch(
-        '/api/v2/inbound/inboxes/{ident}',
-        **api_v2(
-            "Inbound", "editInboundInbox", "Rename an inbox across connected interfaces and save local dependencies"
-        ),
-    )
-    def edit(request: Request, ident: str, body: Edit):
-        return service.edit(request.state.identity, ident, body)
-
-    @app.put(
-        '/api/v2/inbound/inboxes/{ident}/audience',
-        **api_v2(
-            "Inbound",
-            "setInboundInboxAudience",
-            "An owner or admin sets who reads an inbox: company, or team with group_id (that group and the groups under it)",
-            "InboundInbox",
-            idempotency=KEYLESS,
-        ),
-    )
-    def audience(request: Request, ident: str, body: InboxAudience):
-        """Who reads the inbox: `company` (everyone) or `team` with `group_id` (that group and the groups under it).
-        The owner and admins always read it. Owner and admins only."""
-        return service.set_audience(request.state.identity, ident, body)
-
-    @app.post(
-        '/api/v2/inbound/inboxes/{ident}/release',
-        **api_v2("Inbound", "releaseInboundInbox", "An admin retires email or cancels phone renewal"),
-    )
-    def release(request: Request, ident: str, body: Release):
-        return service.release(request.state.identity, ident, body.confirm)
-
-    @app.get(
-        '/api/v2/inbound/phone-quote',
-        **api_v2("Inbound", "quoteInboundPhone", "A current monthly US mobile rental quote"),
-    )
-    def quote(request: Request):
-        with store.read_transaction() as c:
-            permit(c, request.state.identity, admin=True, auth=auth)
-        return service.remote('GET', 'phone-quote')
-
-    @app.get(
-        '/api/v2/inbound/phone-requests',
-        **api_v2(
-            "Inbound",
-            "listInboundPhoneRequests",
-            "An owner or admin lists phone approval requests",
-            "InboundPhoneRequests",
-        ),
-    )
-    def phone_requests(
-        request: Request, after: str = Query(default='', max_length=64), limit: int = Query(default=100, ge=1, le=100)
-    ):
-        return service.phone_requests(request.state.identity, after, limit)
-
-    @app.post(
-        '/api/v2/inbound/phone-requests',
-        **api_v2("Inbound", "requestInboundPhone", "An owner or admin requests a monthly mobile rental; no purchase"),
-    )
-    def request_phone(request: Request, body: PhoneRequest):
-        return service.phone_request(
-            request.state.identity, name=body.name, operation=request.headers.get('Idempotency-Key')
-        )
-
-    @app.post(
-        '/api/v2/inbound/phone-requests/{ident}/accept',
-        **api_v2(
-            "Inbound",
-            "acceptInboundPhoneQuote",
-            "An owner or admin accepts an exact quote for TICO review; no purchase",
-        ),
-    )
-    def accept_phone(request: Request, ident: str, body: AcceptPhone):
-        return service.phone_request(request.state.identity, ident=ident, action='accept', price=body.price_micros)
-
-    @app.post(
-        '/api/v2/inbound/phone-requests/{ident}/cancel',
-        **api_v2("Inbound", "cancelInboundPhoneRequest", "An owner or admin cancels a phone approval request"),
-    )
-    def cancel_phone(request: Request, ident: str):
-        return service.phone_request(request.state.identity, ident=ident, action='cancel')
-
-    @app.get(
-        '/api/v2/inbound/cursor',
-        **api_v2("Inbound", "getInboundCursor", "Capture a cursor before requesting a code", "InboundCursor"),
-    )
-    def cursor(request: Request, inbox_ids: str | None = Query(default=None, max_length=1000)):
-        return {
-            'cursor': service.listing(
-                request.state.identity, inbox_ids=inbox_ids.split(',') if inbox_ids is not None else None, limit=1
-            )['cursor']
-        }
-
-    @app.get(
-        '/api/v2/inbound/messages',
-        **api_v2("Inbound", "listInboundMessages", "Search one, many or all company inboxes", "InboundMessages"),
-    )
-    def messages(
-        request: Request,
-        inbox_ids: str | None = Query(default=None, max_length=1000),
-        kind: Literal['email', 'sms'] | None = None,
-        sender: str = Query(default='', max_length=200, alias='from'),
-        q: str = Query(default='', max_length=200),
-        has_code: bool = False,
-        after: int = Query(default=0, ge=0),
-        before: int = Query(default=0, ge=0),
-        limit: int = Query(default=50, ge=1, le=100),
-        spam: bool = False,
-    ):
-        return service.listing(
-            request.state.identity,
-            inbox_ids=inbox_ids.split(',') if inbox_ids is not None else None,
-            kind=kind,
-            sender=sender,
-            q=q,
-            has_code=has_code,
-            after=after,
-            before=before,
-            limit=limit,
-            spam=spam,
-        )
-
-    @app.get(
-        '/api/v2/inbound/messages/{ident}',
-        **api_v2("Inbound", "readInboundMessage", "Untrusted message text, up to 32 KB per page"),
-    )
-    def read(
-        request: Request,
-        ident: str,
-        offset: int = Query(default=0, ge=0),
-        max_chars: int = Query(default=32768, ge=1, le=32768),
-    ):
-        return service.read(request.state.identity, ident, offset, max_chars)
-
-    @app.get(
-        '/api/v2/inbound/messages/{ident}/code',
-        **api_v2("Inbound", "readInboundCode", "Extracted code for a specific message"),
-    )
-    def code(request: Request, ident: str):
-        return service.read(request.state.identity, ident, code=True)
-
-    @app.post(
-        '/api/v2/inbound/wait',
-        **api_v2("Inbound", "waitInboundMessages", "Non-consuming wait after a cursor", "InboundMessages"),
-    )
-    async def wait(request: Request, body: Wait):
-        until = asyncio.get_running_loop().time() + body.timeout
-        while True:
-            result = await asyncio.to_thread(
-                service.listing,
-                request.state.identity,
-                inbox_ids=body.inbox_ids,
-                after=body.after,
-                kind=body.kind,
-                sender=body.sender,
-                has_code=body.has_code,
-                limit=body.limit,
-                ascending=True,
-            )
-            if result['messages'] or asyncio.get_running_loop().time() >= until:
-                return result
-            await asyncio.sleep(0.5)
-
     return service
+
+
+router = api_routing.router()
+
+
+@router.post(
+    '/api/v2/inbound/company-connection',
+    **api_v2(
+        "Inbound",
+        "connectInboundCompany",
+        "A direct human owner or admin previews and connects Inbox to a portal company",
+        "InboundCompanyConnection",
+        description=COMPANY_CONNECTION_DESCRIPTION,
+        request_body=COMPANY_CONNECTION_BODY,
+        responses={
+            code: error(detail)
+            for code, detail in [
+                ('403', 'Direct human management or portal authorization required'),
+                ('409', 'Missing saved identity, expired code or conflicting connection'),
+                ('503', 'Inbox connection unavailable; reconcile the same code in its original lifetime'),
+            ]
+        },
+        idempotency='Optional. Retry the same action and code; HQ rechecks the current grant, role, session and original expiry without readoption.',
+    ),
+)
+async def company_connection(request: Request):
+    service: Inbound = request.app.state.inbound
+    # Authenticate before parsing; ordinary validation errors can reveal supplied secrets.
+    who = request.state.identity
+    service.connection_actor(who)
+    try:
+        if request.headers.get('content-type', '').split(';', 1)[0] != 'application/json':
+            raise ValueError()
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 2048:
+                raise ValueError()
+            raw.extend(chunk)
+        body = CompanyConnection.model_validate(connection_json(raw))
+    except (ValueError, TypeError, ValidationError, RecursionError):
+        raise Problem('inbox_connection_invalid', 'Enter the connection code from the portal.', 422) from None
+    return await service.company_connection(who, body)
+
+
+@router.get(
+    '/api/v2/inbound/inboxes',
+    **api_v2("Inbound", "listInboundInboxes", "Company email and phone inboxes", "InboundInboxes"),
+)
+def inboxes(
+    request: Request, after: str = Query(default='', max_length=64), limit: int = Query(default=100, ge=1, le=100)
+):
+    service: Inbound = request.app.state.inbound
+    return service.list_inboxes(request.state.identity, after, limit)
+
+
+@router.post(
+    '/api/v2/inbound/inboxes',
+    **api_v2(
+        "Inbound",
+        "createInboundInbox",
+        "Create a free email inbox; SMS creation requires a phone approval request",
+        "InboundInboxCreated",
+    ),
+)
+def create(request: Request, body: Create):
+    service: Inbound = request.app.state.inbound
+    return service.create(request.state.identity, body, request.headers.get('Idempotency-Key'))
+
+
+@router.patch(
+    '/api/v2/inbound/inboxes/{ident}',
+    **api_v2("Inbound", "editInboundInbox", "Rename an inbox across connected interfaces and save local dependencies"),
+)
+def edit(request: Request, ident: str, body: Edit):
+    service: Inbound = request.app.state.inbound
+    return service.edit(request.state.identity, ident, body)
+
+
+@router.put(
+    '/api/v2/inbound/inboxes/{ident}/audience',
+    **api_v2(
+        "Inbound",
+        "setInboundInboxAudience",
+        "An owner or admin sets who reads an inbox: company, or team with group_id (that group and the groups under it)",
+        "InboundInbox",
+        idempotency=KEYLESS,
+    ),
+)
+def audience(request: Request, ident: str, body: InboxAudience):
+    """Who reads the inbox: `company` (everyone) or `team` with `group_id` (that group and the groups under it).
+    The owner and admins always read it. Owner and admins only."""
+    service: Inbound = request.app.state.inbound
+    return service.set_audience(request.state.identity, ident, body)
+
+
+@router.post(
+    '/api/v2/inbound/inboxes/{ident}/release',
+    **api_v2("Inbound", "releaseInboundInbox", "An admin retires email or cancels phone renewal"),
+)
+def release(request: Request, ident: str, body: Release):
+    service: Inbound = request.app.state.inbound
+    return service.release(request.state.identity, ident, body.confirm)
+
+
+@router.get(
+    '/api/v2/inbound/phone-quote',
+    **api_v2("Inbound", "quoteInboundPhone", "A current monthly US mobile rental quote"),
+    name="quote",
+)
+def _route_quote(request: Request, deps: Injected):
+    store = deps.store
+    auth = deps.auth
+    service: Inbound = request.app.state.inbound
+    with store.read_transaction() as c:
+        permit(c, request.state.identity, admin=True, auth=auth)
+    return service.remote('GET', 'phone-quote')
+
+
+@router.get(
+    '/api/v2/inbound/phone-requests',
+    **api_v2(
+        "Inbound",
+        "listInboundPhoneRequests",
+        "An owner or admin lists phone approval requests",
+        "InboundPhoneRequests",
+    ),
+)
+def phone_requests(
+    request: Request, after: str = Query(default='', max_length=64), limit: int = Query(default=100, ge=1, le=100)
+):
+    service: Inbound = request.app.state.inbound
+    return service.phone_requests(request.state.identity, after, limit)
+
+
+@router.post(
+    '/api/v2/inbound/phone-requests',
+    **api_v2("Inbound", "requestInboundPhone", "An owner or admin requests a monthly mobile rental; no purchase"),
+)
+def request_phone(request: Request, body: PhoneRequest):
+    service: Inbound = request.app.state.inbound
+    return service.phone_request(
+        request.state.identity, name=body.name, operation=request.headers.get('Idempotency-Key')
+    )
+
+
+@router.post(
+    '/api/v2/inbound/phone-requests/{ident}/accept',
+    **api_v2(
+        "Inbound",
+        "acceptInboundPhoneQuote",
+        "An owner or admin accepts an exact quote for TICO review; no purchase",
+    ),
+)
+def accept_phone(request: Request, ident: str, body: AcceptPhone):
+    service: Inbound = request.app.state.inbound
+    return service.phone_request(request.state.identity, ident=ident, action='accept', price=body.price_micros)
+
+
+@router.post(
+    '/api/v2/inbound/phone-requests/{ident}/cancel',
+    **api_v2("Inbound", "cancelInboundPhoneRequest", "An owner or admin cancels a phone approval request"),
+)
+def cancel_phone(request: Request, ident: str):
+    service: Inbound = request.app.state.inbound
+    return service.phone_request(request.state.identity, ident=ident, action='cancel')
+
+
+@router.get(
+    '/api/v2/inbound/cursor',
+    **api_v2("Inbound", "getInboundCursor", "Capture a cursor before requesting a code", "InboundCursor"),
+)
+def cursor(request: Request, inbox_ids: str | None = Query(default=None, max_length=1000)):
+    service: Inbound = request.app.state.inbound
+    return {
+        'cursor': service.listing(
+            request.state.identity, inbox_ids=inbox_ids.split(',') if inbox_ids is not None else None, limit=1
+        )['cursor']
+    }
+
+
+@router.get(
+    '/api/v2/inbound/messages',
+    **api_v2("Inbound", "listInboundMessages", "Search one, many or all company inboxes", "InboundMessages"),
+)
+def messages(
+    request: Request,
+    inbox_ids: str | None = Query(default=None, max_length=1000),
+    kind: Literal['email', 'sms'] | None = None,
+    sender: str = Query(default='', max_length=200, alias='from'),
+    q: str = Query(default='', max_length=200),
+    has_code: bool = False,
+    after: int = Query(default=0, ge=0),
+    before: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=100),
+    spam: bool = False,
+):
+    service: Inbound = request.app.state.inbound
+    return service.listing(
+        request.state.identity,
+        inbox_ids=inbox_ids.split(',') if inbox_ids is not None else None,
+        kind=kind,
+        sender=sender,
+        q=q,
+        has_code=has_code,
+        after=after,
+        before=before,
+        limit=limit,
+        spam=spam,
+    )
+
+
+@router.get(
+    '/api/v2/inbound/messages/{ident}',
+    **api_v2("Inbound", "readInboundMessage", "Untrusted message text, up to 32 KB per page", "InboundMessageText"),
+)
+def read(
+    request: Request,
+    ident: str,
+    offset: int = Query(default=0, ge=0),
+    max_chars: int = Query(default=32768, ge=1, le=32768),
+):
+    service: Inbound = request.app.state.inbound
+    return service.read(request.state.identity, ident, offset, max_chars)
+
+
+@router.get(
+    '/api/v2/inbound/messages/{ident}/code',
+    **api_v2("Inbound", "readInboundCode", "Extracted code for a specific message", "InboundCode"),
+)
+def code(request: Request, ident: str):
+    service: Inbound = request.app.state.inbound
+    return service.read(request.state.identity, ident, code=True)
+
+
+@router.post(
+    '/api/v2/inbound/wait',
+    **api_v2("Inbound", "waitInboundMessages", "Non-consuming wait after a cursor", "InboundMessages"),
+)
+async def wait(request: Request, body: Wait):
+    service: Inbound = request.app.state.inbound
+    until = asyncio.get_running_loop().time() + body.timeout
+    while True:
+        result = await asyncio.to_thread(
+            service.listing,
+            request.state.identity,
+            inbox_ids=body.inbox_ids,
+            after=body.after,
+            kind=body.kind,
+            sender=body.sender,
+            has_code=body.has_code,
+            limit=body.limit,
+            ascending=True,
+        )
+        if result['messages'] or asyncio.get_running_loop().time() >= until:
+            return result
+        await asyncio.sleep(0.5)

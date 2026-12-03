@@ -1,22 +1,27 @@
 // One conversation for Tico's sheet, a second chat, a thread, a task's chat and an agent's page.
 import './conversation.css';
 
-export { Conversation, SideHead, type ConversationProps } from './Conversation';
+export { Conversation, SideHead, TicoDot, type ConversationProps } from './Conversation';
 export { Composer, type ComposerProps } from './Composer';
+export { AimContext, aimWords, useAimBox, type Aim, type AimChanges } from './aim';
+export { mentionText } from './mentions';
 export { Message, LiveRow, ReplyLine, type MessageProps } from './Message';
 export { replyingRows, useReplying, type Answering, type ShownIn } from './replying';
 export { MessageBones } from './Bones';
 export { SessionLine, type Session } from './Session';
+export { StatusDots, useDoneLines } from './StatusDots';
+export { GroupLine, BlockerLine, type FeedGroup, type FeedBlocker, type FeedLine } from './FeedLines';
 export { clock, dayKey, dayLabel, stamp } from './dates';
 export { DidLine, type DidLineProps } from '@/kit/DidLine';
 export { Outline, jumpTo, onJump, type OutlineProps } from './Outline';
-export { activityQuery, dropRun, liveQuery, waitsQuery, rowsOf, seedRun, timelineQuery, timelineKey, ticoRoomQuery, readTicoInfo, sendMessage, sendToDm, markRead, type TicoInfo, type TaskSend, type ThreadActivity } from './queries';
+export { activityQuery, dropRun, liveQuery, waitsQuery, rootOf, rowsOf, seedRun, timelineQuery, timelineKey, ticoRoomQuery, readTicoInfo, sendMessage, sendToDm, markRead, type TicoInfo, type TaskSend, type ThreadActivity } from './queries';
 export { tasksIn } from './links';
+export { windowOf, type StreamWindow } from './window';
 export { PageCard } from './Rich';
 export { LivePage, liveSrc, LIVE_SANDBOX } from './LivePage';
 export { AppActSheet } from './AppActSheet';
 export { RuleCheck, answerLine } from './RuleBreaks';
 export { agentWords } from './Quote';
-export type { Variant, ChatMessage, LiveRun, BotWait, RuleBreak } from './types';
+export type { Variant, ChatMessage, LiveRun, BotWait, RuleBreak, StreamAsk, StreamLine } from './types';
 export type { TimelineView } from '@/live';
 export type { FromPage } from '@/shell/pageOwner';

@@ -92,8 +92,10 @@ div.row{cursor:default}
 .open{--surface:var(--selected);margin:var(--s-0) 0 var(--s-2);padding-bottom:var(--s-1);border-radius:var(--r-row);background:var(--selected)}
 .open>.row:hover{background:none}
 .open>.row .row-title{font-weight:var(--w-strong)}
-.open-group{margin-top:var(--s-1);padding-top:var(--s-0);box-shadow:inset 0 1px 0 var(--line)}
-.open-foot{display:flex;gap:calc(var(--s-6) + var(--s-0));margin-top:var(--s-1h);padding:var(--s-1h) var(--s-2) var(--s-0);box-shadow:inset 0 1px 0 var(--line)}
+.open-group{margin-top:var(--s-1);padding-top:var(--s-0);box-shadow:inset 0 1px 0 var(--line-strong)}
+.open-foot{display:flex;gap:calc(var(--s-6) + var(--s-0));margin-top:var(--s-1h);padding:var(--s-1h) var(--s-2) var(--s-0);box-shadow:inset 0 1px 0 var(--line-strong)}
+/* on the open row's grey wash --line all but vanishes and --hover reads as a hole: one step up instead */
+.open :is(.fact.is-edit,.verb):hover{--surface:var(--raised-hover);background:var(--raised-hover)}
 .open-foot .verb,.foot .verb{font-weight:var(--w-text);color:var(--ink-2)}
 .open-foot .verb:hover,.foot .verb:hover{color:var(--ink)}
 /* the foot of a section: what cannot be taken back is a quiet verb here, never red */
@@ -255,7 +257,7 @@ html[data-layout="cards"] .g-hl .hl-act{justify-content:flex-start}
 html[data-layout="cards"] .g-host{--g:minmax(0,1fr) auto auto}
 html[data-layout="cards"] .list-tools .search{max-width:none}
 html[data-layout="cards"] .g-tok,html[data-layout="cards"] .g-cred{--g:minmax(0,1fr) auto}
-html[data-layout="cards"] .g-tok>:nth-child(n+3)>:nth-child(n+3),html[data-layout="cards"] .g-cred>:nth-child(n+3)>:nth-child(n+3){display:none}
+html[data-layout="cards"] .g-tok>:nth-child(2),html[data-layout="cards"] .g-tok>:nth-child(3),html[data-layout="cards"] .g-cred>:nth-child(2),html[data-layout="cards"] .g-cred>:nth-child(4){display:none}
 html[data-layout="cards"] .g-use{--g:var(--av-sm) minmax(0,1fr) auto}
 html[data-layout="cards"] .g-use>:nth-child(n+3):not(.is-strong){display:none}
 html[data-layout="cards"] .g-bots{--g:16px var(--av-sm) minmax(0,1fr) auto}
@@ -308,12 +310,15 @@ html[data-layout="cards"] .g-lim.is-pool .row-title{grid-area:av / av / name / n
 /* Usage: the chart's section stands on the page's edge, as the figures and the table do (more.js) */
 .usage-page .pk-chart{padding-left:0;padding-right:0}
 
-.provider-pool{margin-block:var(--s-3);border:1px solid var(--line);border-radius:var(--r-row)}
-.provider-pool-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--s-1) var(--s-3);padding:var(--s-2h);font-size:var(--t-sm);color:var(--muted)}
+/* Providers: one section whose pools are flush blocks on the rows' edge, a hairline between them; inside a sheet
+   nothing is a card (tokens.css). Add keeps the rows' right margin. */
+.provider-pools>.stage-head{padding-right:var(--s-2)}
+.provider-pool+.provider-pool{border-top:1px solid var(--line)}
+.provider-pool-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--s-1) var(--s-3);padding:var(--s-2h) var(--s-2);font-size:var(--t-sm);color:var(--muted)}
 .provider-pool-head .sec-name{color:var(--ink)}
 .provider-pool-count{margin-inline-start:auto}
-.provider-group-head{margin:0;padding:var(--s-1h) var(--s-2h) var(--s-1);border-top:1px solid var(--line);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted)}
-.pk-settings .row.g-provider{--g:minmax(0,1.4fr) minmax(140px,1.2fr) minmax(90px,auto) 28px;height:auto;min-height:var(--row);padding:var(--s-2) var(--s-2h);border-top:1px solid var(--line);border-radius:0;align-items:center}
+.provider-group-head{margin:0;padding:var(--s-1h) var(--s-2) var(--s-1);border-top:1px solid var(--line);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted)}
+.pk-settings .row.g-provider{--g:minmax(0,1.4fr) minmax(140px,1.2fr) minmax(90px,auto) 28px;height:auto;min-height:var(--row);padding:var(--s-2);border-top:1px solid var(--line);border-radius:0;align-items:center}
 .pk-settings .provider-group-head+.row.g-provider{border-top:0}
 .pk-settings .row.g-provider.has-agents{--g:minmax(0,1.3fr) minmax(120px,1.1fr) minmax(86px,auto) 96px 28px}
 .pk-settings .row.g-provider.has-kind{--g:minmax(0,1.3fr) 72px minmax(110px,1fr) minmax(86px,auto) 28px}

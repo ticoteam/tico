@@ -10,6 +10,7 @@
 *,*::before,*::after{box-sizing:border-box}
 *{margin:0}
 html,body{height:100%}
+html[data-hidden]{--loop:paused}
 body{background:var(--ground);color:var(--ink);font-family:var(--font-text);font-size:var(--t-base);font-weight:var(--w-text);line-height:var(--lh);font-feature-settings:var(--feat-text);   /* fixed: longhands, the open zero */
   -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 a{color:inherit;text-decoration:none}
@@ -18,6 +19,13 @@ button{cursor:pointer}
 b{font-weight:var(--w-strong)}
 :focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}   /* fixed: the focus tokens */
 .grow{flex:1}
+/* a head's status slot (SheetHead, ItemHead: the status dots): it takes the free width after the title, so the dots
+   size to it, and the list it opens drops from under the head */
+.head-status{flex:1 1 0;min-width:0;display:flex;align-items:center}
+/* while it shows dots, room for one and a "+N": the title truncates first, and the dots never run under the controls */
+.head-status:has(.sd){min-width:var(--s-12)}
+.head-status+.grow{flex:0 0 0}
+:is(.side-head,.tico-head,.conv-head):has(>.head-status){position:relative;z-index:var(--z-pop)}
 .only-phone,.ib.only-phone{display:none}
 .ico{width:16px;height:16px;stroke-width:1.6;flex:none;display:block}
 .flip{transform:rotate(180deg)}
@@ -35,7 +43,7 @@ b{font-weight:var(--w-strong)}
 .stuck{display:grid;place-items:center;width:18px;height:18px;color:var(--faint)}
 .stuck .ico{width:14px;height:14px;stroke-width:2}
 .typing{display:inline-flex;gap:3px;margin-left:8px;vertical-align:middle}
-.typing i{width:4px;height:4px;border-radius:50%;background:var(--ink-2);animation:typing 1.3s ease-in-out infinite}
+.typing i{width:4px;height:4px;border-radius:50%;background:var(--ink-2);animation:typing 1.3s ease-in-out infinite;animation-play-state:var(--loop,running)}
 .typing i:nth-child(2){animation-delay:.16s}.typing i:nth-child(3){animation-delay:.32s}
 @keyframes typing{0%,60%,100%{opacity:.3;transform:translateY(0)}30%{opacity:1;transform:translateY(-2px)}}
 
@@ -96,7 +104,7 @@ b{font-weight:var(--w-strong)}
 .nav-item{height:var(--ctl);display:flex;align-items:center;gap:10px;padding:0 10px 0 8px;border-radius:var(--r-ctl);color:var(--ink-2);transition:background var(--dur-fast) var(--ease)}
 .nav-item>.ico{width:18px;height:18px;color:var(--muted)}
 .nav-label{flex:1}
-.nav-item:hover,.tree-row:hover,.tree-team:hover,.nav-kid:hover{background:var(--well-2)}
+.nav-item:hover,.tree-row:hover,.tree-team:hover,.nav-kid:hover{background:var(--nav-hover)}
 .nav-item.is-active{background:var(--selected);color:var(--ink);font-weight:var(--w-strong)}
 .nav-item.is-active>.ico{color:var(--ink)}
 .nav-flow{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font-size:var(--t-xs);font-weight:var(--w-strong);font-variant-numeric:tabular-nums}
@@ -126,9 +134,20 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
   transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
 .scope-pick:hover{background:var(--hover);color:var(--ink)}
 .page-body{flex:1;min-height:0;overflow:auto;scrollbar-width:none}
-/* a list that runs past its sheet fades out, it is not cut */
-/* stylelint-disable-next-line color-no-hex -- mask */
-.tasks-body,.task-body,.tl-list,.nav-scroll{-webkit-mask-image:linear-gradient(#000 calc(100% - 28px),transparent);mask-image:linear-gradient(#000 calc(100% - 28px),transparent)}
+/* a list that runs past its sheet fades out while more is below, it is not cut; a list that fits, or one scrolled to its
+   end, shows its last row whole. The fade follows the list's own scroll; a browser without scroll-driven animation
+   draws no fade. */
+@property --fade-foot{syntax:"<length>";inherits:false;initial-value:0px}
+@keyframes fade-foot{from{--fade-foot:28px}to{--fade-foot:0px}}
+@supports (animation-timeline:scroll()){
+  /* a virtual list scrolls itself inside its page's body (.tl-vl, .up-vl, .lib-vl, .set-vl); the phone's menu is .m-scroll */
+  .tasks-body,.task-body,.tl-list,.nav-scroll,.ca-list,.pk-body,.board,.set-body,.tl-vl,.up-vl,.lib-vl,.set-vl,.m-scroll{
+    /* stylelint-disable-next-line color-no-hex -- mask */
+    -webkit-mask-image:linear-gradient(#000 calc(100% - var(--fade-foot)),transparent);
+    /* stylelint-disable-next-line color-no-hex -- mask */
+    mask-image:linear-gradient(#000 calc(100% - var(--fade-foot)),transparent);
+    animation:fade-foot linear both;animation-timeline:scroll(self block);animation-range:calc(100% - 28px) 100%}
+}
 
 /* rows: a title, an avatar, an age; state is a mark in the margin */
 .row{height:var(--row);display:grid;align-items:center;border-radius:var(--r-row);padding:0 8px;position:relative;transition:background var(--dur-fast) var(--ease)}
@@ -145,9 +164,10 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .stage-head.is-stuck{box-shadow:0 1px 0 var(--line)}
 .stage-head h2{font-family:var(--font-text);font-size:var(--t-sec);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink)}
 .stage-n{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums;position:relative;top:.5px}
-.task{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) 46px}   /* the age column holds "Nov 17" clear of the face */
+.task{grid-template-columns:24px minmax(0,1fr) fit-content(45%) var(--av-sm) 46px}   /* the age column holds "Nov 17" clear of the face; the pills never take more than 45% from the title */
 .row-mark{display:flex;align-items:center}
-.row-pills{display:flex;gap:6px;padding:0 14px 0 16px}
+.row-pills{display:flex;gap:6px;padding:0 14px 0 16px;min-width:0;overflow:hidden}
+.row-pills>.pill{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .stage-fold{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;min-height:var(--row);margin-top:6px;padding:8px 0 0 32px;border-top:1px solid var(--line);font-size:var(--t-sm);color:var(--muted)}
 .fold-label{color:var(--ink-2);font-weight:var(--w-strong)}
 .stage-fold a:hover{color:var(--ink)}
@@ -159,7 +179,7 @@ h1{font-family:var(--font-display);font-size:var(--t-title);font-weight:var(--w-
 .empty-art i{height:9px;border-radius:5px;background:var(--well-2)}
 .empty-art i:nth-child(2){opacity:.75}.empty-art i:nth-child(3){opacity:.5}.empty-art i:nth-child(4){opacity:.28}
 
-.sk{display:block;height:10px;border-radius:5px;background:var(--well-2);animation:rest var(--breathe) ease-in-out infinite}
+.sk{display:block;height:10px;border-radius:5px;background:var(--well-2);animation:rest var(--breathe) ease-in-out infinite;animation-play-state:var(--loop,running)}
 .sk-head{height:10px}
 .sk-av{width:var(--av-sm);height:var(--av-sm);border-radius:var(--r-bot)}
 .sk-age{width:20px;justify-self:end}
@@ -286,7 +306,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .li-mark .ico{width:13px;height:13px;stroke-width:2.2}
 .li.is-done .li-mark{color:var(--muted)}
 .li-main{min-width:0;display:grid;justify-items:start;gap:6px}
-.li-title{font-size:var(--t-sm);line-height:18px;color:var(--ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.li-title{max-width:100%;font-size:var(--t-sm);line-height:18px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .li.is-on .li-title{color:var(--ink);font-weight:var(--w-strong)}
 .li.is-done .li-title{color:var(--muted)}
 .li-who{display:flex;align-items:center;gap:6px;margin:-2px 0}
@@ -362,8 +382,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .toast button{height:var(--ctl);padding:0 10px;margin-left:10px;border:0;background:none;border-radius:var(--r-chip);color:var(--ink);font-weight:var(--w-strong)}
 .toast button:hover{background:var(--hover)}
 
-/* ---------- phone: one sheet, 44px targets, the five-slot bar, the task dock ---------- */
-.bar{display:none}
+/* ---------- phone: one sheet, 44px targets, the task dock ---------- */
 :where(html[data-layout="cards"]){
   .not-phone{display:none!important}
   .only-phone,.ib.only-phone{display:inline-grid}
@@ -375,16 +394,16 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .ib .ico{width:20px;height:20px}
   .btn{padding:0 14px}
   .scope-pick{padding:0 4px 0 8px;margin-left:0}
-  .page-body{padding-bottom:88px}
 
   .tasks-body{padding:0 8px 96px}
   .stage-head{height:40px;padding-left:8px}
   .task{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) 20px var(--av-sm) 46px;grid-template-areas:"title mark av age" "pills pills pills pills";padding:9px 8px;row-gap:6px}
-  .task .row-title{grid-area:title;white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;padding-right:10px}
+  /* one line: a title wraps only in the task view */
+  .task .row-title{grid-area:title;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35;padding-right:10px}
   .task .row-mark{grid-area:mark;justify-content:flex-start}
   .task .av{grid-area:av}
   .task .row-age{grid-area:age}
-  .task .row-pills{grid-area:pills;padding:0}
+  .task .row-pills{grid-area:pills;padding:0;flex-wrap:wrap;row-gap:var(--s-1)}
   .task .row-pills:empty{display:none}
   .stage-fold{padding-left:8px}
 
@@ -425,10 +444,6 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .tv.is-bare .tv-head{padding:0 16px}
   .tv.is-bare .chat-body{border-top:1px solid var(--line);margin-top:12px}
 
-  .bar{display:grid;grid-template-columns:repeat(5,1fr);align-items:center;position:fixed;left:10px;right:10px;bottom:10px;height:62px;padding:0 4px;border-radius:24px;z-index:20;
-    background:var(--raised);box-shadow:var(--lift-3)}
-  /* rows fade out before they reach the bar, so none shows in the gap under it */
-  body:has(.bar)::after{content:"";position:fixed;left:0;right:0;bottom:0;height:104px;z-index:19;pointer-events:none;background:linear-gradient(to bottom,transparent,var(--sheet) 58%)}
   .slot{height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border-radius:18px;color:var(--muted);font-size:var(--t-xs);line-height:1}
   .slot .ico{width:22px;height:22px}
   .slot.is-active{color:var(--ink);font-weight:var(--w-strong)}
@@ -454,7 +469,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .nav-item:focus-visible,.nav-kid:focus-visible,.tree-row:focus-visible,.tree-team:focus-visible,.assistant:focus-visible,.row:focus-visible,.li:focus-visible,.doc-tab:focus-visible,.menu a:focus-visible,.sr:focus-visible,.slot:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .doc-tab:focus-visible{border-radius:var(--r-chip)}
 .row:hover{--surface:var(--hover);background:var(--hover)}
-.tree-row:hover,.tree-team:hover,.nav-kid:hover,.assistant:hover,.li:hover,.li-pick:hover{background:var(--well-2)}
+.tree-row:hover,.tree-team:hover,.nav-kid:hover{background:var(--nav-hover)}
+.assistant:hover,.li:hover,.li-pick:hover{background:var(--well-2)}
 .tree-row.is-active{background:var(--selected)}
 .scope-pick:hover{background:var(--hover);color:var(--ink)}
 .doc-tab:hover{color:var(--ink)}
@@ -571,12 +587,18 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink-2);text-align:left;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
 .starter .ico{color:var(--faint)}
 .starter:hover{background:var(--hover);color:var(--ink)}
-.msg.is-failed .bubble{background:none;box-shadow:inset 0 0 0 1px var(--line-strong)}
-.msg-fail{display:flex;align-items:center;gap:var(--s-1);margin-top:var(--s-1);font-size:var(--t-xs);color:var(--ink-2)}
-.msg-fail .ico{width:13px;height:13px;stroke-width:2}
-.msg-fail button{height:20px;margin-left:var(--s-1);padding:0 var(--s-1);border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font-weight:var(--w-strong);position:relative}
-.msg-fail button::before{content:"";position:absolute;inset:-12px -8px}
-.msg-fail button:hover{background:var(--hover)}
+/* your bubble is muted until the server has it; one that failed stays, outlined, with one line under it */
+.msg.is-sending .bubble{opacity:.6}
+.msg.is-failed .bubble{background:none;box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink-2)}
+.msg-fail{display:flex;align-items:center;justify-content:flex-end;margin-top:var(--s-1);font-size:var(--t-xs);color:var(--muted);white-space:pre}
+/* A line's one action in its words ("Not sent · Retry", "Stopped before replying · Retry", "Held · why · Withdraw"):
+   ink, a step bolder, with a finger-sized hit area. */
+.line-act{display:inline;height:auto;padding:0;border:0;background:none;color:var(--ink);font:inherit;font-weight:var(--w-strong);position:relative;cursor:pointer}
+.line-act::before{content:"";position:absolute;inset:-12px -8px}
+.line-act:hover{text-decoration:underline;text-underline-offset:2px}
+.line-act:focus-visible{outline:var(--focus-ring);outline-offset:2px;border-radius:var(--r-chip)}
+.line-act:disabled{color:var(--muted);cursor:default;text-decoration:none}
+.line-act[aria-busy="true"]{pointer-events:none;animation:rest var(--breathe) ease-in-out infinite;animation-play-state:var(--loop,running)}
 .composer:focus-visible,.composer:focus-within{box-shadow:inset 0 0 0 1.5px var(--focus)}
 .composer.is-typing .composer-text{color:var(--ink)}
 .an-pill:hover{color:var(--ink)}

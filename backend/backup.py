@@ -134,7 +134,7 @@ def record_verified_blobs(source, bucket, items):
 # without them cannot open the credentials, or the GitHub App and directory sync secrets.
 KEY_FILES = ("credential.key", "github-app.key")
 # An older server's Slack key: put back from an older bundle, and carried only while the row it opens is left in the
-# database (replication.old_key_files); the gateway moves that row into the vault (backend/slack_app.py `load`).
+# database (replication.old_key_files); the gateway moves that row into the vault (backend/modules/channels/slack/slack_app.py `load`).
 OLD_KEY_FILES = replication.OLD_KEY_FILES
 KEY_BYTES = 32
 

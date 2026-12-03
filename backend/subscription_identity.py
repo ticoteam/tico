@@ -4,10 +4,12 @@ import json
 
 from fastapi import Request
 
+from . import api_routing
 from . import hubdb as H, models as M
 from .repositories import metadata, save_metadata
 from .store import Problem
 from .api_contract import api_v2
+from .deps import Injected
 
 
 def connection_id(runner, profile):
@@ -33,40 +35,44 @@ def usage_label(c, sid):
     return sid or 'Not recorded / not applicable'
 
 
-def install(app, store, auth, mutate):
-    @app.put(
-        '/api/v2/subscriptions/name',
-        **api_v2(
-            "Subscriptions",
-            "renameSubscription",
-            "Rename a subscription without changing its local login",
-            "SubscriptionIdentity",
-        ),
-    )
-    def rename(request: Request, body: M.SubscriptionNameEdit):
-        who = request.state.identity
+router = api_routing.router()
 
-        def work(c):
-            auth.domain(who)
-            runner = c.execute(
-                'SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL', (body.runner_id,)
-            ).fetchone()
-            if (
-                not runner
-                or who.role not in ('human', 'owner')
-                or not (auth.bot_admin(who) or runner['owner_id'] == H.actor_id(who.actor))
-            ):
-                raise Problem('forbidden', 'Only a computer operator or administrator can rename a subscription', 403)
-            if not c.execute(
-                'SELECT 1 FROM computer_profiles WHERE runner_id=? AND profile=?', (body.runner_id, body.profile)
-            ).fetchone():
-                raise Problem('not_found', 'Subscription not found on this computer', 404)
-            name = body.display_name.strip()
-            if not name:
-                raise Problem('invalid', 'Enter a subscription name', 422)
-            sid = connection_id(body.runner_id, body.profile)
-            save_metadata(c, sid, {'display_name': name})
-            H.event(c, who.actor, 'subscription.renamed', sid, {'display_name': name})
-            return identity(c, body.runner_id, body.profile)
 
-        return mutate(request, body, work)
+@router.put(
+    '/api/v2/subscriptions/name',
+    **api_v2(
+        "Subscriptions",
+        "renameSubscription",
+        "Rename a subscription without changing its local login",
+        "SubscriptionIdentity",
+    ),
+)
+def rename(request: Request, body: M.SubscriptionNameEdit, deps: Injected):
+    auth = deps.auth
+    mutate = deps.mutate
+    who = request.state.identity
+
+    def work(c):
+        auth.domain(who)
+        runner = c.execute(
+            'SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL', (body.runner_id,)
+        ).fetchone()
+        if (
+            not runner
+            or who.role not in ('human', 'owner')
+            or not (auth.bot_admin(who) or runner['owner_id'] == H.actor_id(who.actor))
+        ):
+            raise Problem('forbidden', 'Only a computer operator or administrator can rename a subscription', 403)
+        if not c.execute(
+            'SELECT 1 FROM computer_profiles WHERE runner_id=? AND profile=?', (body.runner_id, body.profile)
+        ).fetchone():
+            raise Problem('not_found', 'Subscription not found on this computer', 404)
+        name = body.display_name.strip()
+        if not name:
+            raise Problem('invalid', 'Enter a subscription name', 422)
+        sid = connection_id(body.runner_id, body.profile)
+        save_metadata(c, sid, {'display_name': name})
+        H.event(c, who.actor, 'subscription.renamed', sid, {'display_name': name})
+        return identity(c, body.runner_id, body.profile)
+
+    return mutate(request, body, work)

@@ -1,6 +1,6 @@
 """Helpers that other tests share, moved out of test_finance_payments.py so they import no test file."""
 
-from backend.finance.mercury import Answer
+from backend.modules.finance.finance.mercury import Answer
 from backend.tests.helpers.finance_fixtures import ACME_ADDRESS, AT, MERCURY, OWNER, account, act, sync_once
 
 
