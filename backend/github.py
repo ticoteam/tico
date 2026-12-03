@@ -1030,6 +1030,17 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
         H.event(c, H.TICO_ACTOR, "github.pull_request", task["id"], {"action": action, "url": url})
     _merge_wakes(c, merged, url)
     pr_match = PR_LINK.match(url)
+    if read_refresh and pr_match and links and pr.get("merged") and not pr.get("merged_at"):
+        from .item_sources import github as GS
+
+        # Conflict refresh stops reading merged links. Keep the metadata read due until GitHub supplies the time.
+        GS.save_and_settle(
+            c,
+            f"{pr_match.group(1)}/{pr_match.group(2)}",
+            int(pr_match.group(3)),
+            {"state": "merged", "queue_state": "none"},
+            GS.version_now(),
+        )
     if action == "closed" and pr_match:
         from .item_sources import github as GS
 

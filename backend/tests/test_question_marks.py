@@ -985,8 +985,8 @@ def test_snoozing_an_ok_leaves_its_question_snoozable(ruled):
     assert visible["id"] == approval["id"]
 
 
-@pytest.mark.parametrize("via_metadata", [False, True])
-def test_pr_merge_unblocks_bot_qa_and_redelivery_leaves_new_questions(c, general, time_machine, via_metadata):
+@pytest.mark.parametrize("source", ["webhook", "metadata", "refresh"])
+def test_pr_merge_unblocks_bot_qa_and_redelivery_leaves_new_questions(c, general, time_machine, source):
     from backend import github
     from backend.item_sources import github as github_items
 
@@ -1007,24 +1007,34 @@ def test_pr_merge_unblocks_bot_qa_and_redelivery_leaves_new_questions(c, general
     time_machine.shift(timedelta(seconds=1))
     merged_at = H.now()
 
+    def save_metadata(at):
+        github_items.save_and_settle(
+            c, "acme/app", 42, {"state": "merged", "merged_at": at}, github_items.version_now()
+        )
+
     def record_merge(at):
-        if via_metadata:
-            github_items.save_and_settle(
-                c, "acme/app", 42, {"state": "merged", "merged_at": at}, github_items.version_now()
-            )
+        if source == "metadata":
+            save_metadata(at)
         else:
             github.pull_request(
-                c, {"action": "closed", "pull_request": {"html_url": pr, "merged": True, "merged_at": at}}
+                c,
+                {
+                    "action": "refresh" if source == "refresh" else "closed",
+                    "pull_request": {"html_url": pr, "merged": True, "merged_at": at},
+                },
+                read_refresh=source == "refresh",
             )
 
     record_merge(None)
     assert Q.get(c, first["id"])["cleared_at"] is None
-    if via_metadata:
+    if source != "webhook":
         assert ("acme/app", 42) in github_items.due_reads(c, H.now())
         record_merge(None)
         assert ("acme/app", 42) in github_items.due_reads(c, H.now())
         assert Q.get(c, first["id"])["cleared_at"] is None
-    record_merge(merged_at)
+        save_metadata(merged_at)
+    else:
+        record_merge(merged_at)
     assert Q.get(c, first["id"])["cleared_reason"] == "pr_merged"
     assert ("acme/app", 42) not in github_items.due_reads(c, H.now())
     moved = H.task_done(c, BUILDER, task_id, "QA passed", _version(c, task_id))
