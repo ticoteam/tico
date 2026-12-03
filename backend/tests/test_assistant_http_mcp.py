@@ -1,0 +1,65 @@
+"""A person's Assistant reaches the hub's HTTP MCP server (POST /api/v2/mcp) whatever the switch "Assistant acts without
+asking" says: the switch is applied to each tool call inside, as on the direct API, never to the envelope."""
+
+import pytest
+
+from backend import updates
+from backend.tests.helpers.api import get, headers, put
+from backend.tests.helpers.assistant import assistant_turn
+from backend.tests.helpers.mcp import call, rpc
+
+
+@pytest.fixture(
+    params=[(False, False), (False, True), (True, False), (True, True)],
+    ids=["direct-off-api", "direct-off-mcp", "direct-on-api", "direct-on-mcp"],
+)
+def turn(api, request):
+    """The person's Assistant turn under one cell of the matrix: the switch on or off, by the direct API or HTTP MCP.
+    `write(path, body, tool, args)` makes one write through that transport and answers (refused?, result)."""
+    direct, over_mcp = request.param
+    put(api, "access/rules", {"assistant_direct": direct})
+    _, attempt = assistant_turn(api, "ben-test", "Mark my updates read, then create a task to review the budget.")
+    token = attempt["token"]
+
+    def write(path, body, tool, args):
+        if over_mcp:
+            err, result = call(api, tool, args, token=token)
+            return err, result["error"] if err else result
+        r = api.post("/api/v2/" + path, json=body, headers={**headers(token), "X-Tico-On-Behalf-Of": "turn"})
+        if r.status_code != 200:
+            return True, r.json()["error"]["code"]
+        return False, r.json()
+
+    return direct, over_mcp, token, write
+
+
+def test_the_persons_read_marks_run_on_every_transport_and_switch(api, turn):
+    _, _, _, write = turn
+    with api.app.state.store.transaction() as c:
+        update = updates.post(c, "human:ana", "- Team update")["id"]
+
+    body = {"ids": [update]}
+    assert write("updates/read", body, "tico_update_mark_read", body) == (False, {"marked": 1, "read": True})
+    assert get(api, f"updates/{update}", "ben-test")["update"]["read"]
+    assert not get(api, f"updates/{update}", "cara-test")["update"]["read"]
+
+
+@pytest.mark.parametrize("direct", [False, True], ids=["direct-off", "direct-on"])
+def test_the_tool_listing_answers_on_every_switch(api, direct):
+    put(api, "access/rules", {"assistant_direct": direct})
+    _, attempt = assistant_turn(api, "ben-test", "What can you do for me?")
+    token = attempt["token"]
+    tools = {tool["name"] for tool in rpc(api, "tools/list", token=token)["result"]["tools"]}
+    assert {"tico_assistant_propose", "tico_task_create"} <= tools
+
+
+def test_a_write_the_switch_holds_back_is_refused_on_both_transports(api, turn):
+    direct, _, _, write = turn
+    before = get(api, "tasks?owner=ben", "ben-test")
+    body = {"title": "Review the budget", "owner": "ben"}
+    err, result = write("tasks", body, "tico_task_create", body)
+    if direct:
+        assert not err, result
+    else:
+        assert (err, result) == (True, "confirm_required")
+        assert get(api, "tasks?owner=ben", "ben-test") == before
