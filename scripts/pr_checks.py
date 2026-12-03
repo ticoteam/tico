@@ -925,6 +925,8 @@ class DependencyMap:
                     found.add(node.id)
                 elif isinstance(node, ast.Attribute):
                     found.add(node.attr)
+                elif isinstance(node, ast.alias):  # `from facade import waking as wake` uses waking
+                    found.update(node.name.split("."))
                 elif isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) < 200:
                     found.update(node.value.split("."))
             self._uses[path] = found
@@ -932,7 +934,8 @@ class DependencyMap:
 
     def rebinds(self, hub, name):
         """The names `hub` takes from module `name` and binds as its own, at its top level or in a class body:
-        `from .part import x`, or `x = part.x` / `x = staticmethod(_part.x)` after `from . import part as _part`."""
+        `from .part import x`, `x = part.x` / `x = staticmethod(_part.x)` after `from . import part as _part`, or
+        `y = staticmethod(_x)` after `from .part import x as _x`."""
         tree, found = self.quiet_parse(hub), set()
         if tree is None:
             return found
@@ -949,8 +952,9 @@ class DependencyMap:
                         aliases.add(alias.asname or alias.name)
                     elif self.modules.get(base) == name:
                         found.add(alias.asname or alias.name)
-        if not aliases:
+        if not aliases and not found:
             return found
+        symbols = set(found)  # names imported from the module itself, as bound here
         bodies = [tree.body, *(n.body for n in tree.body if isinstance(n, ast.ClassDef))]
         for node in (n for body in bodies for n in body):
             if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
@@ -958,7 +962,7 @@ class DependencyMap:
                     n.attr
                     for n in ast.walk(node.value)
                     if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in aliases
-                }
+                } | {n.id for n in ast.walk(node.value) if isinstance(n, ast.Name) and n.id in symbols}
                 if taken:
                     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                     found |= taken | {n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)}

@@ -3042,18 +3042,27 @@ def test_an_edit_behind_a_hub_runs_the_hubs_tests_that_use_a_name_it_defines(tmp
     smoke_tree(tmp_path)
     monkeypatch.setattr(checks, "HUB_TEST_USERS", 1)
     source(tmp_path, "backend/__init__.py", "")
-    source(tmp_path, "backend/split_part.py", "def waking(): pass\ndef _helper(): pass\n")
+    source(tmp_path, "backend/split_part.py", "def waking(): pass\ndef sleeping(): pass\n")
     source(tmp_path, "backend/other_part.py", "def unrelated(): pass\n")
     source(
         tmp_path,
         "backend/facade.py",
-        "from backend import split_part as _part, other_part\nclass Api:\n    waking = staticmethod(_part.waking)\n",
+        "from backend import split_part as _part, other_part\n"
+        "from backend.split_part import sleeping as _sleeping\n"
+        "waking = _part.waking\n"
+        "class Api:\n    waking = staticmethod(_part.waking)\n    renamed = staticmethod(_sleeping)\n",
     )
     calls = "backend/tests/test_calls_it.py"
+    aliased = "backend/tests/test_imports_it_aliased.py"
+    renamed = "backend/tests/test_calls_the_renamed.py"
     patches = "backend/tests/test_patches_it.py"
     neither = "backend/tests/test_neither.py"
     source(tmp_path, calls, "from backend import facade\ndef test_x(): facade.Api().waking()\n")
-    source(tmp_path, patches, "from backend import facade\ndef test_x(m): m.setattr('backend.split_part._helper', 1)\n")
+    source(tmp_path, aliased, "from backend.facade import waking as wake\ndef test_x(): wake()\n")
+    # A direct import the facade rebinds in a class body under another name.
+    source(tmp_path, renamed, "from backend import facade\ndef test_x(): facade.Api.renamed()\n")
+    # A monkeypatch target names the facade's re-export, not the split module (the module scanner links that itself).
+    source(tmp_path, patches, "from backend import facade\ndef test_x(m): m.setattr('backend.facade.Api.renamed', 1)\n")
     source(tmp_path, neither, "from backend import facade\ndef test_x(): facade.Api()\n")
     graph = checks.DependencyMap(tmp_path)
 
@@ -3063,11 +3072,13 @@ def test_an_edit_behind_a_hub_runs_the_hubs_tests_that_use_a_name_it_defines(tmp
 
     for event in checks.NARROW:
         plan = selected("backend/split_part.py", event)
-        assert {calls, patches} <= set(plan["python"]), event
+        assert {calls, aliased, renamed, patches} <= set(plan["python"]), event
         assert neither not in plan["python"], event
         assert plan["narrow"]["tier"][calls] < plan["narrow"]["tier"].get(neither, 99), event
         # A module none of whose names a test uses adds no test through the hub.
-        assert not {calls, patches, neither} & set(selected("backend/other_part.py", event)["python"]), event
+        assert not {calls, aliased, renamed, patches, neither} & set(
+            selected("backend/other_part.py", event)["python"]
+        ), event
 
 
 @pytest.mark.parametrize(
