@@ -1,11 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys, queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
-import { listParams, loadMoreOf, pipelinesQuery, shelfParams, type Pipeline, type Requester, type TaskItem } from './queries';
+import { listParams, pipelinesQuery, shelfParams, type Pipeline, type Requester, type TaskItem } from './queries';
 import { RequestersDialog } from './Requesters';
 import { RoadmapPage } from './RoadmapPage';
 
@@ -98,12 +98,34 @@ describe('Roadmap @s2', () => {
     show(<RoadmapPage search={{}} />, '/roadmap');
     expect(await screen.findByRole('link', { name: /Cached feature/ })).toBeTruthy();
 
-    await act(() => loadMoreOf(params, { showListFault: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'More tasks' }));
     expect(await screen.findByText("Open features didn't load · no access")).toBeTruthy();
     expect(screen.queryByRole('link', { name: /Cached feature/ })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('link', { name: /Cached feature/ })).toBeTruthy();
+  });
+
+  it('hides refused Shipped rows and retries them independently', async () => {
+    const shippedFeature = task('t1', 1, 'Import receipts', 'done', { status: 'done' });
+    const first = { tasks: [shippedFeature], cursor: 'c1', next_after: 'next', counts: { total: 3 } };
+    serve((url) => url.includes('after=next')
+      ? { status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } }
+      : { status: 200, body: first });
+    seed([task('t3', 3, 'Review invoices', 'build')]);
+    queryClient.setQueryData(keys.tasks.list(shelfParams('feat', 'done', {})), first);
+    show(<RoadmapPage search={{}} />, '/roadmap');
+
+    const shipped = await screen.findByRole('region', { name: 'Shipped' });
+    fireEvent.click(within(shipped).getByRole('button', { name: /^Shipped/ }));
+    expect(within(shipped).getByRole('link', { name: /Import receipts/ })).toBeTruthy();
+    fireEvent.click(within(shipped).getByRole('button', { name: 'More tasks' }));
+    expect(await screen.findByText("Shipped features didn't load · no access")).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Shipped' })).toBeNull();
+    expect(screen.getByRole('link', { name: /Review invoices/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('link', { name: /Import receipts/ })).toBeTruthy();
   });
 
   it('can load the next page of shipped features', async () => {

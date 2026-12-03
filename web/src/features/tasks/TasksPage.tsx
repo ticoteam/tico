@@ -170,11 +170,11 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
 
   return (
     <>
-      {hidden ? (
-        <List {...page} sections={<ReadFault what="Tasks" reads={[read]} />} />
-      ) : pills.on !== 'all' && body ? (
+      {pills.on !== 'all' && body ? (
         // a pill is one list, whichever view All has: its rows, no section head, its count in the pill
         <List {...page} sections={<PillRows on={pills.on} body={body} filters={filters} />} />
+      ) : hidden ? (
+        <List {...page} sections={<ReadFault what="Tasks" reads={[read]} />} />
       ) : view === 'board' ? (
         <Board {...page} columns={bare || (body ? <Columns {...body} /> : null)} />
       ) : (
@@ -202,7 +202,7 @@ function ArchivedPage({ pipeline, p, search, head }: Omit<PageProps, 'pipes'>) {
   const filters: Filters = filtersOf(search);
   const shelves = useShelves(pipeline, filters);
   const edit = useAction('tasks.editPipeline');
-  const empty = !p || (Object.values(shelves).every((x) => !x.tasks.length) && !isFiltered(filters));
+  const empty = !p || (Object.values(shelves).every((read) => !faultHides(read) && !read.data.tasks.length) && !isFiltered(filters));
   const [finding, setFinding] = useState(false);
   return (
     <List
@@ -258,9 +258,10 @@ function usePills(pipeline: string, p: Pipeline | undefined, search: TasksSearch
     done: useQuery({ ...shelfCountQuery(pipeline, 'done', filters), enabled: !!p && openShelf !== 'done' }).data,
     closed: useQuery({ ...shelfCountQuery(pipeline, 'closed', filters), enabled: !!p && openShelf !== 'closed' }).data,
   };
-  const open = useQuery({ ...shelfQuery(pipeline, openShelf ?? 'done', filters), enabled: !!p && !!openShelf }).data;
+  const open = useQuery({ ...shelfQuery(pipeline, openShelf ?? 'done', filters), enabled: !!p && !!openShelf });
   // the open stage's own read (StageRows): its count is that read's, the same selection as its rows
-  const staged = useQuery({ ...stageTasksQuery(pipeline, stage?.id ?? '', filters), enabled: !!p && !!stage }).data;
+  const stageRead = useQuery({ ...stageTasksQuery(pipeline, stage?.id ?? '', filters), enabled: !!p && !!stage });
+  const staged = stageRead.data;
   if (!p) return { on: 'all' as const, tabs: undefined };
   const to = `/tasks/${encodeURIComponent(pipeline)}`;
   // the address's filters and view go with every pill
@@ -278,11 +279,11 @@ function usePills(pipeline: string, p: Pipeline | undefined, search: TasksSearch
     ...p.stages.flatMap((s, i) => {
       const here = typeof on === 'object' && 'stage' in on && on.stage.id === s.id;
       const own = here && staged ? (stageCount(staged, s.id, staged.tasks.length) ?? (staged.next_after ? undefined : staged.tasks.length)) : undefined;
-      const n = own ?? stageCounts[i] ?? loaded.get(s.id) ?? 0;
-      return n > 0 || here ? [{ label: s.name, to, search: { ...keep, stage: s.id }, on: here, count: shown(n), target: `stage:${s.id}` }] : [];
+      const n = here && faultHides(stageRead) ? undefined : own ?? stageCounts[i] ?? loaded.get(s.id) ?? 0;
+      return (n ?? 0) > 0 || here ? [{ label: s.name, to, search: { ...keep, stage: s.id }, on: here, count: shown(n), target: `stage:${s.id}` }] : [];
     }),
     ...SHELF_PILLS.flatMap(({ shelf, label, always }) => {
-      const n = openShelf === shelf ? shelfTotal(open) : probes[shelf];
+      const n = openShelf === shelf ? (faultHides(open) ? undefined : shelfTotal(open.data)) : probes[shelf];
       return always || (n ?? 0) > 0 || isOn(shelf) ? [{ label, to, search: { ...keep, pill: shelf }, on: isOn(shelf), count: shown(n), target: `tasks:${shelf}` }] : [];
     }),
   ];
@@ -721,7 +722,7 @@ function StageRows({ p, needs, picking, toggle, stage, filters }: BodyProps & { 
   const cards = useCards();
   const read = useQuery(stageTasksQuery(p.id, stage.id, filters));
   if (read.isPending) return <p className="flow-shelf-state" role="status">Loading</p>;
-  if (read.isError)
+  if (faultHides(read) || !read.data)
     return (
       <p className="flow-shelf-state">
         <ReadFault what={stage.name} reads={[read]} inline />

@@ -13,11 +13,10 @@ import { forgetPlaces, hearListClicks, openTasksOver } from '@/lib';
 import { writePref } from '@/prefs';
 import { dragTo } from '@/test/drag';
 import type * as VirtualListModule from '@/kit/VirtualList';
-import { ArchivedSections } from './Archived';
 import { leaveNeedsYou, needsYouWithout, useNeedsYou } from './needs';
 import { NeedsYouPage } from './NeedsYouPage';
 import { NeedsYouViews } from './NeedsYouViews';
-import { flowCountQuery, flowListParams, flowListQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, STATUS_BACKSTOP_MS, useFlowCountRefresh, type Pipeline, type TaskItem } from './queries';
+import { flowCountQuery, flowListParams, flowListQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, shelfQuery, STATUS_BACKSTOP_MS, useFlowCountRefresh, type Pipeline, type TaskItem } from './queries';
 import { TasksPage } from './TasksPage';
 import { NEW_TITLE } from './search';
 
@@ -587,8 +586,11 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     document.documentElement.dataset.layout = 'cards';
     try {
       const archived = Array.from({ length: 101 }, (_, i) => task(`d${i}`, i + 1, `Archived task ${i + 1}`, 'sd', { status: 'done' }));
-      const empty = { tasks: [], cursor: 'c' };
-      show(<ArchivedSections p={PIPE} filters={{}} shelves={{ snoozed: empty, done: { ...empty, tasks: archived }, closed: empty }} />, '/tasks/eng');
+      seed([]);
+      queryClient.setQueryData(shelfQuery('eng', 'snoozed', {}).queryKey, { tasks: [], cursor: 'c' });
+      queryClient.setQueryData(shelfQuery('eng', 'done', {}).queryKey, { tasks: archived, cursor: 'c' });
+      queryClient.setQueryData(shelfQuery('eng', 'closed', {}).queryKey, { tasks: [], cursor: 'c' });
+      show(<TasksPage pipeline="eng" search={{ view: 'archived' }} />, '/tasks/eng?view=archived');
       fireEvent.click(await screen.findByRole('button', { name: '91 more' }));
       const [, second] = screen.getAllByRole('listitem');
       expect(second?.style.transform).toContain(', 68px,');
@@ -607,8 +609,11 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     document.head.append(style);
     try {
       const done = [task('d1', 1, 'Paid shots', 'sd', { status: 'done', reconcile: { who: 'human:me', line: 'Reconcile 2 shots' } }), task('d2', 2, 'Plain', 'sd', { status: 'done' })];
-      const empty = { tasks: [], cursor: 'c' };
-      show(<ArchivedSections p={PIPE} filters={{}} shelves={{ snoozed: empty, done: { ...empty, tasks: done }, closed: empty }} />, '/tasks/eng');
+      seed([]);
+      queryClient.setQueryData(shelfQuery('eng', 'snoozed', {}).queryKey, { tasks: [], cursor: 'c' });
+      queryClient.setQueryData(shelfQuery('eng', 'done', {}).queryKey, { tasks: done, cursor: 'c' });
+      queryClient.setQueryData(shelfQuery('eng', 'closed', {}).queryKey, { tasks: [], cursor: 'c' });
+      show(<TasksPage pipeline="eng" search={{ view: 'archived' }} />, '/tasks/eng?view=archived');
       const paid = (await screen.findByTitle('Paid shots')).closest('.task') as HTMLElement;
       const plain = screen.getByTitle('Plain').closest('.task') as HTMLElement;
       // jsdom computes no grid: the tracks are the last tasks.css rule that sets them and matches the row, one per cell
@@ -1660,7 +1665,7 @@ describe('an approved email on its card @s0', () => {
       : { status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } });
 
     const refresh = refreshLoaded(params);
-    await loadMoreOf(params, { showListFault: true });
+    await loadMoreOf(params);
     expect(queryClient.getQueryState(listKey)?.status).toBe('error');
 
     answer({ status: 200, body: { tasks: [{ ...row, status_line: 'paused' }] } });
@@ -1700,24 +1705,27 @@ describe('a list in made order (the list beside an open task, Newest)', () => {
     }
   });
 
-  it('shows the shared refusal and retries from Tasks after a cache-only update during More', async () => {
-    const params = listParams('eng', {});
+  it.each(['list', 'board'] as const)('hides refused %s rows even after a cache-only update during More', async (view) => {
     const row = task('a1', 7, 'Cached task', 's1');
-    const first = { tasks: [row], cursor: 'c1', next_after: 'p2' };
-    let refuse!: (r: Reply) => void;
+    const first = {
+      tasks: [row],
+      cursor: 'c1',
+      ...(view === 'board' ? { stageAfter: { s1: 'p2' } } : { next_after: 'p2' }),
+    };
+    let refuse: ((r: Reply) => void) | undefined;
     serve((url) => url.includes('after=p2')
       ? new Promise<Reply>((done) => (refuse = done))
       : { status: 200, body: first });
     seed([row]);
     queryClient.setQueryData(listKey, first);
-    show(<TasksPage pipeline="eng" search={{ view: 'board' }} />, '/tasks/eng?view=board');
+    show(<TasksPage pipeline="eng" search={{ view }} />, `/tasks/eng?view=${view}`);
     expect(await screen.findByTitle('Cached task')).toBeTruthy();
 
+    fireEvent.click(await screen.findByRole('button', { name: 'More tasks' }));
+    await waitFor(() => expect(refuse).toBeDefined());
     await act(async () => {
-      const more = loadMoreOf(params, { showListFault: true });
       queryClient.setQueryData(listKey, { ...first, tasks: [{ ...row, title: 'Patched while paging' }] });
-      refuse({ status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } });
-      await more;
+      refuse?.({ status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } });
     });
 
     expect(await screen.findByText("Tasks didn't load · no access")).toBeTruthy();
@@ -1736,7 +1744,7 @@ describe('a list in made order (the list beside an open task, Newest)', () => {
       ? new Promise<Reply>((done) => (refuse = done))
       : { status: 200, body: first });
 
-    const more = loadMoreOf(params, { showListFault: true });
+    const more = loadMoreOf(params);
     await queryClient.fetchQuery({ ...query, staleTime: 0 });
     refuse({ status: 403, body: { error: { code: 'forbidden', detail: 'No access' } } });
     await more;

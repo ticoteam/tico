@@ -289,7 +289,7 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
           <Row key={t.id} to={taskTo(pipeline, numberOf(t))} n={numberOf(t)} on={isOpen(t, open)} title={t.title} mark={waitsOnMe(t, needs) ? <FlowMark size={10} /> : null} who={t.owner_id} at={t.stage_since ?? t.updated_at} />
         ))}
         {!failed && more ? (
-          <button className="li li-more" type="button" onClick={() => void loadMore(pipeline, filters, { showListFault: true })}>
+          <button className="li li-more" type="button" onClick={() => void loadMore(pipeline, filters)}>
             <span className="li-mark" />
             <span className="li-title">More tasks</span>
           </button>

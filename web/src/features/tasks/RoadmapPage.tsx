@@ -54,15 +54,16 @@ function Roadmap({ p, pipes, search }: { p: Pipeline; pipes: readonly Pipeline[]
   const filters = filtersOf(search);
   const open = useSuspenseQuery(pipelineTasksQuery(p.id, filters));
   const hidden = faultHides(open);
-  const shipped = useSuspenseQuery(shelfQuery(p.id, 'done', filters)).data;
+  const shipped = useSuspenseQuery(shelfQuery(p.id, 'done', filters));
+  const shippedHidden = faultHides(shipped);
   const needs = useNeedsYou();
   const [folds, setFolds] = usePref<Horizon[]>(FOLD_PREF, ['shipped']);
   const [adding, setAdding] = useState(false);
   const requesters = useAction('tasks.openRequesters');
 
   const rows = hidden ? [] : open.data.tasks;
-  const done = shipped.tasks;
-  const none = !hidden && !rows.length && !done.length && !isFiltered(filters);
+  const done = shippedHidden ? [] : shipped.data.tasks;
+  const none = !hidden && !shippedHidden && !rows.length && !done.length && !isFiltered(filters);
 
   const fold = (h: Horizon, isOpen: boolean) => setFolds(isOpen ? folds.filter((x) => x !== h) : [...folds, h]);
   const openTask = search.requesters ? [...rows, ...done].find((t) => t.id === search.requesters) : undefined;
@@ -89,7 +90,20 @@ function Roadmap({ p, pipes, search }: { p: Pipeline; pipes: readonly Pipeline[]
         sections={
           <>
             {hidden && <ReadFault what="Open features" reads={[open]} inline />}
-            <Horizons p={p} rows={rows} done={done} needs={needs} folds={folds} fold={fold} cut={!hidden && !!open.data.next_after} shippedCut={!!shipped.next_after} shippedCount={shelfTotal(shipped)} filters={filters} />
+            <Horizons
+              p={p}
+              rows={rows}
+              done={done}
+              needs={needs}
+              folds={folds}
+              fold={fold}
+              cut={!hidden && !!open.data.next_after}
+              shippedHidden={shippedHidden}
+              shippedCut={!shippedHidden && !!shipped.data.next_after}
+              shippedCount={shippedHidden ? undefined : shelfTotal(shipped.data)}
+              filters={filters}
+            />
+            {shippedHidden && <ReadFault what="Shipped features" reads={[shipped]} inline />}
           </>
         }
       />
@@ -156,13 +170,14 @@ interface HorizonsProps {
   fold: (h: Horizon, open: boolean) => void;
   /** The server holds more open features than were read. */
   cut: boolean;
+  shippedHidden: boolean;
   shippedCut: boolean;
   /** How many shipped, past what was read too; none when unknown. */
   shippedCount: number | undefined;
   filters: Filters;
 }
 
-function Horizons({ p, rows, done, needs, folds, fold, cut, shippedCut, shippedCount, filters }: HorizonsProps) {
+function Horizons({ p, rows, done, needs, folds, fold, cut, shippedHidden, shippedCut, shippedCount, filters }: HorizonsProps) {
   const cards = useCards();
   const groups = { ...byHorizon(p, rows), shipped: [...done] };
   const more = cut ? () => void loadMore(p.id, filters) : undefined;
@@ -171,7 +186,7 @@ function Horizons({ p, rows, done, needs, folds, fold, cut, shippedCut, shippedC
     <>
       {HORIZONS.map(([h, name]) => {
         const list = groups[h];
-        if (!list.length && h !== 'shipped') return null;
+        if (h === 'shipped' ? shippedHidden : !list.length) return null;
         // A phone folds Shipped to one line that opens the pipeline's Archived (more.js: "14 since Oct 1").
         if (h === 'shipped' && cards && list.length) {
           const n = shippedCount ?? list.length;

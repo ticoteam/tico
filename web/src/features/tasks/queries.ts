@@ -311,78 +311,56 @@ export const taskHitsQuery = (words: string, limit: number) => {
 const loading = new Set<string>();
 
 /** The next page of a pipeline's open list, added to the same cache entry (so the stream keeps patching it). */
-export const loadMore = (pipeline: string, f: Filters, options?: { showListFault?: boolean }) =>
-  loadMoreOf(listParams(pipeline, f), options);
+export const loadMore = (pipeline: string, f: Filters) => loadMoreOf(listParams(pipeline, f));
 
 /** Load remaining rows for one stage into the pipeline's open list cache entry. */
-export async function loadStageMore(pipeline: string, stage: string, f: Filters): Promise<void> {
-  const params = listParams(pipeline, f);
-  const key = keys.tasks.list(params);
-  const id = `${JSON.stringify(key)}::${stage}`;
-  const have = queryClient.getQueryData<TaskPage>(key);
-  if (!have || loading.has(id)) return;
-  const cursor = have.stageAfter?.[stage];
-  if (cursor === null) return;
-  loading.add(id);
-  try {
-    const { per_stage_limit: _psl, counts: _c, ...base } = params;
-    const query: TaskListParams = { ...base, stage, limit: PAGE, ...(cursor ? { after: cursor } : {}) };
-    const page = await operation('GET /api/v2/tasks', { query });
-    const state = queryClient.getQueryState(key);
-    if (state && faultHides({ isError: state.status === 'error', error: state.error, data: state.data })) return;
-    queryClient.setQueryData<TaskPage>(key, (cur) => {
-      if (!cur || cur.cursor !== have.cursor || cur.stageAfter?.[stage] !== cursor) return cur;
-      const seen = new Set(cur.tasks.map((t) => t.id));
-      const fresh = page.tasks.filter((t) => !seen.has(t.id));
-      const counted = cur.counted && perStage(fresh, { ...cur.counted });
-      return {
-        ...cur,
-        tasks: [...cur.tasks, ...fresh],
-        stageAfter: { ...cur.stageAfter, [stage]: page.next_after ?? null },
-        ...(counted && { counted }),
-      };
-    });
-  } catch {
-    toast({ text: "Couldn't read more", kind: 'failed' });
-  } finally {
-    loading.delete(id);
-  }
-}
+export const loadStageMore = (pipeline: string, stage: string, f: Filters) => appendTaskPage(listParams(pipeline, f), stage);
 
 /** The next page of any list read with these params. */
-export async function loadMoreOf(params: TaskListParams, { showListFault = false } = {}): Promise<void> {
+export const loadMoreOf = (params: TaskListParams) => appendTaskPage(params);
+
+async function appendTaskPage(params: TaskListParams, stage?: string): Promise<void> {
   const key = keys.tasks.list(params);
-  const id = JSON.stringify(key);
-  const list = queryClient.getQueryCache().find<TaskPage>({ queryKey: key, exact: true });
+  const id = JSON.stringify([key, stage]);
+  const cache = queryClient.getQueryCache();
+  const list = cache.find<TaskPage>({ queryKey: key, exact: true });
   const have = list?.state.data;
-  if (!list || !have?.next_after || loading.has(id)) return;
+  if (!list || !have || loading.has(id)) return;
   const started = list.state;
   if (faultHides({ isError: started.status === 'error', error: started.error, data: have })) return;
+  const after = stage === undefined ? have.next_after : have.stageAfter?.[stage];
+  if (after === null || (stage === undefined && !after)) return;
+  const { per_stage_limit: _psl, counts: _c, ...base } = params;
+  const query = stage === undefined ? { ...params, after } : { ...base, stage, limit: PAGE, ...(after ? { after } : {}) };
   loading.add(id);
   let reread = false;
-  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+  const unsubscribe = cache.subscribe((event) => {
     if (event.query === list && event.type === 'updated' && event.action.type === 'success' && !event.action.manual) reread = true;
   });
   try {
-    const page = await operation('GET /api/v2/tasks', { query: { ...params, after: have.next_after } });
-    if (queryClient.getQueryCache().find({ queryKey: key, exact: true }) !== list) return;
+    const page = await operation('GET /api/v2/tasks', { query });
+    if (cache.find({ queryKey: key, exact: true }) !== list) return;
     const state = list.state;
     if (faultHides({ isError: state.status === 'error', error: state.error, data: state.data })) return;
     queryClient.setQueryData<TaskPage>(key, (cur) => {
-      // read again from its first page meanwhile (a live insert resets a list in made order): this page no longer
-      // starts where the list ends, so it is dropped rather than leave a hole
-      if (!cur || cur.next_after !== have.next_after) return cur;
+      if (!cur) return cur;
+      // A newer read can restart a list while this page is in flight.
+      if (stage === undefined ? cur.next_after !== after : cur.cursor !== have.cursor || cur.stageAfter?.[stage] !== after) return cur;
       const seen = new Set(cur.tasks.map((t) => t.id));
       const fresh = page.tasks.filter((t) => !seen.has(t.id));
-      // the server counted these already: they are not a change
       const counted = cur.counted && perStage(fresh, { ...cur.counted });
-      return { ...cur, tasks: [...cur.tasks, ...fresh], next_after: page.next_after ?? null, ...(counted && { counted }) };
+      const next = page.next_after ?? null;
+      return {
+        ...cur,
+        tasks: [...cur.tasks, ...fresh],
+        ...(stage === undefined ? { next_after: next } : { stageAfter: { ...cur.stageAfter, [stage]: next } }),
+        ...(counted && { counted }),
+      };
     });
   } catch (error) {
-    // The later page can refuse the list after its first page was read. Show that as the list's read fault.
-    if (showListFault && error instanceof Error && faultHides({ isError: true, error, data: have })) {
+    if (error instanceof Error && faultHides({ isError: true, error, data: have })) {
       // Only a successful list fetch supersedes a refusal. A live or optimistic write is not a read.
-      if (queryClient.getQueryCache().find({ queryKey: key, exact: true }) !== list) return;
+      if (cache.find({ queryKey: key, exact: true }) !== list) return;
       if (!reread) refuseCachedRead(list, error);
       else void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
     } else {
