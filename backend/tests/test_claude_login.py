@@ -563,14 +563,19 @@ def test_usage_is_read_on_a_schedule_waits_out_a_429_and_reports_all_windows(api
         CL._save_usage_meta(c, sid, meta)
     post(api, f"model-subscriptions/{sid}/usage-refresh", {})
     [job] = poll(api, m)["usage"]
+    # The computer also names the first model-scoped limit (runner-rs claude_login.rs `usage_of`).
+    assert job["scoped_model"] is True
     read = {
         "id": job["id"],
         "state": "succeeded",
         "seven_day": {"used_percent": 40, "resets_at": at(days=3)},
         "five_hour": {"used_percent": 96, "resets_at": at(hours=2)},
         "models": [{"model": "Opus", "used_percent": 70, "resets_at": at(days=3)}],
+        "scoped_model": "Opus",
     }
     post(api, f"runner-claude-logins/{sid}/usage", read, m["token"])
+    with api.app.state.store.read() as c:
+        assert CL._usage_meta(c, sid)["scoped_model"] == "Opus"
     [sub] = listed(api)
     usage = sub["usage"]
     assert (usage["window"], usage["used_pct"], usage["weekly_used_pct"]) == ("5h", 96, 40)

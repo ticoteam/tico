@@ -1411,14 +1411,8 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
         for m in (meta.get("models") or [] if sub["kind"] == "claude_login" else [])
         if isinstance(m, dict) and m.get("resets_at") and _at(m["resets_at"]) > now
     ]
-    # A turn's model-scoped week is the first model the plan's read listed (as T3 Code maps Claude's
-    # `seven_day_overage_included`): that row shows the turn's figure while the turn is newer than the read.
-    read_at = (SR.plan_reading(meta) or {}).get("reported_at")
-    if models and model_week and (not read_at or model_week[1] > _at(read_at)):
-        used, _, resets = model_week
-        models[0] = {**models[0], "used_percent": used, **({"resets_at": resets} if resets else {})}
     if windows is not None:
-        reported = read_at
+        reported = (SR.plan_reading(meta) or {}).get("reported_at")
         if reported and _at(reported) >= since:
             for model in models:
                 own = weekly_snapshot(
@@ -1432,6 +1426,9 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
                     windows.append(
                         ("model", model["model"], own["used_percent"], _at(model["resets_at"]), _at(reported))
                     )
+    models = _with_model_week(
+        models, meta.get("scoped_model"), (SR.plan_reading(meta) or {}).get("reported_at"), model_week
+    )
     credits = claude_login.reset_credits(meta, since) if sub["kind"] == "claude_login" else None
     extra = {
         **({"models": models} if models else {}),
@@ -1462,6 +1459,20 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
     if not any(model_login._online(runners[g["runner_id"]]) for g in readers):
         return reason("Its computers are offline")
     return reason("Waiting for a computer to report")
+
+
+def _with_model_week(models, named, read_at, model_week):
+    """The rows Settings > Models shows: a turn's model-scoped week (Claude's `seven_day_overage_included`) on the model
+    the plan's last read (taken at `read_at`) named first (`named`, its `scoped_model`, as T3 Code maps it), while the
+    turn is newer than that read. Shown
+    only: holds and routing keep the read's own figures (`windows`). A read that named none moves no row."""
+    if not model_week or (read_at and model_week[1] <= _at(read_at)):
+        return models
+    used, _, resets = model_week
+    return [
+        {**m, "used_percent": used, **({"resets_at": resets} if resets else {})} if m.get("model") == named else m
+        for m in models
+    ]
 
 
 def payment_item(c, sid):

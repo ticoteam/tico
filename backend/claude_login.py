@@ -950,7 +950,9 @@ def _usage_jobs(c: Any, vault: Any, runner_id: str, write: bool, exits: Row, kin
                 "models": True,
             }
         else:
-            auth = {"token": json.loads(secret)["claudeAiOauth"]["accessToken"]}
+            # `scoped_model`: the computer also names the first model-scoped limit the read lists, before it drops one
+            # that is inactive or has no reset: a turn's model-scoped week is that model's (model_subscriptions._plan_usage).
+            auth = {"token": json.loads(secret)["claudeAiOauth"]["accessToken"], "scoped_model": True}
         out.append(
             {
                 "id": request["id"],
@@ -1088,6 +1090,7 @@ def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
             value["reading"] = {**week, **mark}
             value["five_hour"] = {**five, **mark} if five else None
             value["models"] = models
+            value["scoped_model"] = body.scoped_model
             credits = body.reset_credits
             value["reset_credits"] = {**credits.model_dump(), "reported_at": now} if credits else None
             if body.codex_models is not None and sub["kind"] == "codex_login":
@@ -1231,6 +1234,8 @@ class UsageResult(M.Contract):
     five_hour: Window | None = None
     models: list[ModelWindow] = Field(default_factory=list, max_length=20)
     reset_credits: ResetCredits | None = None
+    # The first model-scoped limit's model, sent only when its job asked (`scoped_model`).
+    scoped_model: str | None = Field(default=None, max_length=80)
     # A codex read's model list, sent only when its job asked (`models`); None from a computer that did not list.
     codex_models: list[CodexModel] | None = Field(default=None, max_length=100)
     retry_after: int | None = Field(default=None, ge=0, le=10 * RETRY_AFTER_CAP)
