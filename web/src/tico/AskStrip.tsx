@@ -285,10 +285,28 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
   // current, so it reads again when the sheet opens.
   useFollow({ party: me }, FED);
   const flow = useQuery(flowQuery);
-  const lines = flow.data ? askLines(flow.data, room) : [];
+  const asked = flow.data ? askLines(flow.data, room) : [];
   const { rows: held, reads } = useOpenTasks(me);
   const heldFailed = reads.some((r) => r.isError && r.data === undefined);
-  const on = held ? followed(held, lines, me) : [];
+  const following = held ? followed(held, asked, me) : [];
+  // Rows a swipe or a button saved go at once: a snooze patches no list, and an ask's Done leaves Needs-you as it was
+  // until its next read. Each stays hidden until the data drops it, or Needs-you reads afresh (then the data says).
+  const [hidden, setHidden] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const stampRef = useRef(flow.dataUpdatedAt);
+  useLayoutEffect(() => {
+    stampRef.current = flow.dataUpdatedAt;
+  });
+  if (hidden.size) {
+    const here = new Set([...asked.map((l) => l.key), ...following.map((t) => `t:${t.id}`)]);
+    const keep = [...hidden].filter(([k, at]) => here.has(k) && at === flow.dataUpdatedAt);
+    if (keep.length !== hidden.size) setHidden(new Map(keep));
+  }
+  const hide = (key: string) => {
+    const at = stampRef.current;
+    setHidden((h) => new Map(h).set(key, at));
+  };
+  const lines = asked.filter((l) => !hidden.has(l.key));
+  const on = following.filter((t) => !hidden.has(`t:${t.id}`));
   const all = trackDots(lines, on);
   const rows = byWorker(trackRows(lines, on));
   const nums = new Map(on.map((t) => [t.id, t.number != null ? String(t.number) : undefined]));
@@ -415,6 +433,7 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
                     onStill={(on) => {
                       stillRef.current = on;
                     }}
+                    onDone={() => hide(r.key)}
                   >
                     {link}
                   </TrackSwipe>

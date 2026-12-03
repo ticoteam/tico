@@ -39,14 +39,20 @@ const NEEDS = [
     task: { id: 't0', number: 100, title: 'Task t0', pipeline_id: 'eng', stage_id: 'qa', owner_id: 'bot:qa', late: false, stuck: false },
   },
 ];
+// what Needs-you answers, and how often it was read
+let needs: object[] = NEEDS;
+let needsReads = 0;
 
 beforeEach(() => {
   vi.mocked(run).mockClear();
+  needs = NEEDS;
+  needsReads = 0;
   vi.stubGlobal('fetch', async (url: string) => {
     const u = new URL(String(url), 'http://x');
+    if (u.pathname === '/api/v2/needs-you') needsReads++;
     const body =
       u.pathname === '/api/v2/needs-you'
-        ? { items: NEEDS, next: null }
+        ? { items: needs, next: null }
         : u.pathname === '/api/v2/tasks'
           ? { tasks: u.searchParams.get('status') === 'open' ? TASKS : [], next_after: null }
           : {};
@@ -180,6 +186,18 @@ describe("Tico's tracker swipe", () => {
     expect(own.left?.label).toBe('Tomorrow');
     await own.left!.run();
     expect(run).toHaveBeenCalledExactlyOnceWith('task.snooze', { task: 't9', until: expect.any(String) }, { via: 'click' });
+  });
+
+  it('a Tomorrow swipe saved takes the row and its dot away at once, with no new read (a snooze patches no list)', async () => {
+    needs = [{ ...NEEDS[0], task: { ...NEEDS[0]!.task, owner_id: ANA } }];
+    const { page, button } = await opened();
+    fireEvent.click(button);
+    const reads = needsReads;
+    swipe(rowOf(page, 'Approve release 0?'), -140);
+    await waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith('task.snooze', { task: 't0', until: expect.any(String) }, { via: 'click' }));
+    await waitFor(() => expect(lines(page)).toEqual(['Task k2', 'Task k5', 'Task k1']));
+    await waitFor(() => expect(dots(page)).toEqual(['as-on:t:k2', 'as-on:t:k1', 'as-on:t:k5']));
+    expect(needsReads).toBe(reads);
   });
 
   it('shownOf: a leaving dot shows only where it was in sight, the last ones too as the strip empties', () => {

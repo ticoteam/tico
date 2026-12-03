@@ -10,7 +10,8 @@ import { swipeEnd, SWIPE_PX } from './tracker';
    optimistic patch drops the row, and the list closes the gap once (its FLIP). Short of it, the row springs back. A
    trackpad's sideways scroll never commits (its momentum could). The same two are buttons on the row while it is
    hovered or holds focus, which do it with no motion: `onStill(true)` as one starts, so the list moves nothing for
-   it, and `onStill(false)` if it is refused. A refusal puts the row back (the caller says why). */
+   it, and `onStill(false)` if it is refused. A refusal puts the row back (the caller says why); a save calls `onDone`,
+   so the list drops the row at once where no patch does (a snooze). */
 
 export interface TrackSide {
   /** The word under the row: "Done", "Tomorrow". */
@@ -44,11 +45,14 @@ export function TrackSwipe({
   right,
   left,
   onStill,
+  onDone,
   children,
 }: {
   right?: TrackSide;
   left?: TrackSide;
   onStill?: (on: boolean) => void;
+  /** Saved: the row may go (also after the list closed mid-fling). */
+  onDone?: () => void;
   children: ReactNode;
 }) {
   const [dx, setDx] = useState(0);
@@ -60,9 +64,9 @@ export function TrackSwipe({
   const swiped = useRef(false);
   const live = useRef(true);
   // what a change reads as it runs: the sides as drawn, and whether one already runs
-  const now = useRef({ right, left, busy, phase });
+  const now = useRef({ right, left, onDone, busy, phase });
   useLayoutEffect(() => {
-    now.current = { right, left, busy, phase };
+    now.current = { right, left, onDone, busy, phase };
   });
 
   useEffect(() => {
@@ -95,9 +99,10 @@ export function TrackSwipe({
       ok = false;
     }
     if (!ok && !fly) onStill?.(false);
+    if (ok) now.current.onDone?.();
     if (!live.current) return;
     setBusy(false);
-    // saved: the row stays out until the list drops it; refused: back in its place
+    // saved: the row stays out as the list drops it; refused: back in its place
     if (!ok) back();
   };
 
