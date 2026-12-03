@@ -178,7 +178,9 @@ describe('Search @s1209', () => {
       act(() => openSearch());
       const popup = await screen.findByRole('dialog', { name: 'Search' });
       vi.spyOn(screen.getByRole('button', { name: 'Search Fernhill', hidden: true }), 'getBoundingClientRect').mockReturnValue(new DOMRect(200, 8, 360, 32));
-      act(() => window.dispatchEvent(new Event('resize')));
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
       await waitFor(() => expect(popup.style.getPropertyValue('--pal-cx')).toBe('380px'));
       act(() => closeSearch());
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Search' })).toBeNull());
