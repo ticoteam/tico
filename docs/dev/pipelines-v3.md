@@ -1539,6 +1539,13 @@ late. Nothing depends on the exact 10 seconds.
   the page waits on the Builder ("Merge queue ran 463f2e7 and it failed (…): push a fix."), with the mover's note,
   until there are new commits, and then the rules above decide. A page attached on that visit is judged as any other.
   *Added Nov 13: four tasks went straight back to Merge and were queued again at the commit that had just failed.*
+- **Verified facts for skips** (backend/item_sources/github_facts.py). Beside a PR's metadata Tico can keep who applied
+  each label and when (`labels_meta`, read apart from the queue's read) and which paths the PR changes against where it
+  branched off, both sides of a rename (`paths_meta`, keyed by base and head commit). They are read only for the PRs a
+  registered demand names, at most 10 a pass, and fail closed: a label counts as a trusted review only when GitHub's
+  whole answer came back, an allowed reviewer who is not the PR's author or the coding bot applied it, and it came after
+  the head arrived; a `labeled`, `unlabeled` or `synchronize` webhook makes saved labels stale until the next read. A
+  file list GitHub cut short counts as touching every protected path (workflows, CODEOWNERS, migrations, rake tasks).
 - **A PR linked in Merge.** While a task is in a stage that queues PRs, only a person links another PR to it: a bot is
   told "Send the task back before linking another pull request.", and a bot's worktree branch PR is not linked there.
 - **`tico/merge-ok`.** Before queuing a PR, the server posts a check run `tico/merge-ok` = success on exactly the commit

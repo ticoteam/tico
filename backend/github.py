@@ -2753,6 +2753,16 @@ isMergeQueueEnabled autoMergeRequest{enabledAt} mergeable mergeStateStatus
 timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,
 AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{reason createdAt}
 ... on AutoMergeDisabledEvent{reason reasonCode createdAt}}}}}}"""
+# Who applied each of a PR's labels, and when its head arrived (item_sources/github_facts.py `labels_read_of`), apart from
+# FACT_READ so the queue's read stays one timeline item.
+LABELS_READ = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
+pullRequest(number:$number){headRefOid author{...A} commits(last:1){nodes{commit{oid committedDate}}}
+labels(first:100){pageInfo{hasNextPage} nodes{id name}}
+pushes:timelineItems(last:1,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{
+... on HeadRefForcePushedEvent{createdAt afterCommit{oid}}}}
+events:timelineItems(last:100,itemTypes:[LABELED_EVENT,UNLABELED_EVENT]){pageInfo{hasPreviousPage} nodes{__typename
+... on LabeledEvent{createdAt label{id name} actor{...A}} ... on UnlabeledEvent{createdAt label{id name} actor{...A}}}}}}}
+fragment A on Actor{__typename login ... on User{id} ... on Bot{id} ... on Mannequin{id}}"""
 FACT_ENQUEUE = """mutation($id:ID!,$head:GitObjectID!){
 enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){clientMutationId}}"""
 FACT_AUTO = """mutation($id:ID!,$head:GitObjectID!){
@@ -2968,6 +2978,35 @@ class AppGitHub:
             return {"diff_id": None, "commits": None, "files": None}
         path = f"/compare/{quote(base, safe='')}...{quote(sha, safe='')}"
         return GS.diff_of(self._get(repo, path, permissions).json() or {})
+
+    def read_pr_labels(self, repo, number):
+        from .item_sources import github_facts as GF
+
+        owner, name = repo.split("/", 1)
+        data, errors = self._graphql(
+            repo,
+            {"pull_requests": "read", "metadata": "read"},
+            LABELS_READ,
+            {"owner": owner, "name": name, "number": int(number)},
+        )
+        found = (data.get("repository") or {}).get("pullRequest")
+        if not found:
+            if errors and "Could not resolve" not in errors:
+                raise GitHubRefused(errors)
+            return None
+        return GF.labels_read_of(found, errors)
+
+    def pr_paths(self, repo, number, sha):
+        from .item_sources import github_facts as GF
+
+        permissions = {"contents": "read", "pull_requests": "read", "metadata": "read"}
+        base = str(
+            ((self._get(repo, f"/pulls/{int(number)}", permissions).json() or {}).get("base") or {}).get("ref") or ""
+        )
+        if not base:
+            return GF.paths_read_of(None, None, sha)
+        path = f"/compare/{quote(base, safe='')}...{quote(sha, safe='')}"
+        return GF.paths_read_of(self._get(repo, path, permissions).json() or {}, base, sha)
 
     # ------------------------------------------------------------------ the merge queue
     def ready(self, repo, number):

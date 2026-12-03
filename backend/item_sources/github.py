@@ -35,6 +35,7 @@ from .. import item_metadata as IM
 from .. import merge_order as MO
 from .. import source_actions as SA
 from .. import task_calls as TC
+from . import github_facts as GF
 from . import github_release as GR
 
 if TYPE_CHECKING:
@@ -263,6 +264,8 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
         "failing_check": merged.get("failing_check") if queue == "removed" else None,
         "failing_check_url": merged.get("failing_check_url") if queue == "removed" else None,
     }
+    # The verified facts beside the metadata (github_facts) are written by their own reads only: kept as they are.
+    values.update({name: old[name] for name in (GF.LABELS, GF.PATHS) if old and name in old})
     key = str(old["repo"]) if old else repo
     # Only a merge is for good: a closed PR can be reopened, so it stays read again while a task waits on it.
     return IM.save(conn, SOURCE, PR, pr_key(key, number), values, version, final=values["state"] == "merged")
@@ -862,6 +865,9 @@ def webhook(conn: "sqlite3.Connection", event: str, payload: Row, app_slug: str 
     out: list[str] = []
     if event == "pull_request":
         number = int(_obj(payload.get("pull_request")).get("number") or payload.get("number") or 0)
+        if number:
+            # Before anything else, and whatever its age: a late or reordered webhook still makes saved labels stale.
+            GF.invalidate(conn, repo, number, str(payload.get("action") or ""), version)
         if not number or not IM.linked(conn, SOURCE, PR, pr_key(repo, number)):
             return []
         metadata, removal = _pr_metadata_of(payload)
@@ -958,7 +964,8 @@ def refresh(store: Any, github: GitHub, now: str | None = None) -> int:
     version taken before its read. Also re-reads the releases of every release repo an open task waits on, and asks
     GitHub whether each waiting merge is in each newer release. A call GitHub fails is logged and left for the next
     pass: the metadata stays as it was, so what waits on it keeps waiting on GitHub. Then reads what new commits after a
-    person's OK change (`_refresh_diffs`). Returns how many PRs' metadata changed."""
+    person's OK change (`_refresh_diffs`) and the labels and paths a registered demand wants (github_facts). Returns
+    how many PRs' metadata changed."""
     H = _h()
     at: str = now or H.now()
     with store.transaction() as conn:
@@ -979,6 +986,7 @@ def refresh(store: Any, github: GitHub, now: str | None = None) -> int:
             changed += save_and_settle(conn, repo, number, vanished(pr(conn, repo, number), metadata), version)
     changed += _refresh_releases(store, github, at)
     _refresh_diffs(store, github)
+    GF.refresh_facts(store, github, at)
     return changed
 
 
