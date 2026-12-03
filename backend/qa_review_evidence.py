@@ -2,7 +2,7 @@
 """The reviews a QA page is judged against (task #6060): the task's accepted Review page and the second reviews
 recorded on it, so the decision model can check who found what instead of taking the QA page's word for it.
 
-- `refs` names that evidence (the Review page as `file_id@version`, each recorded second review as its task and the
+- `refs` names that evidence (the Review page as `file_id@version`, each recorded second review as its task, its state and the
   time its outcome was written). The verdict key carries it (page_verdicts.key_now), so a page judged without the
   evidence, or against an older Review page or outcome, is judged again.
 - `shown` is what the model reads beside the page (`work.context.recorded_reviews`): the Review page's text and each
@@ -77,7 +77,7 @@ def refs(conn: "sqlite3.Connection", task_id: str) -> Row:
     page = _review_page(conn, task_id)
     return {
         "review_page": f"{page[0]}@{page[1]}" if page else None,
-        "second_reviews": [[one["task"], one["at"]] for one in _second(conn, task_id)],
+        "second_reviews": [[one["task"], one["status"], one["at"]] for one in _second(conn, task_id)],
     }
 
 

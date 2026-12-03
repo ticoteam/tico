@@ -155,6 +155,18 @@ def test_a_qa_verdict_holds_only_under_the_records_it_was_judged_against(store, 
     assert _qa(store, row)[0] == R.NOT_MET
 
 
+def test_a_second_review_that_changes_state_with_the_same_outcome_judges_the_page_again(store, monkeypatch):
+    """The judge reads each second review's state, so the key holds it too: a review closed (its outcome and its time
+    unchanged) no longer vouches for a pass judged while it was open."""
+    row, pin, child = _setup(store, "Nothing blocking at the reviewed commit.")
+    _jev(store, monkeypatch)
+    before = _key(store, pin)
+    with store.transaction() as c:
+        E.move(c, child["id"], E.CLOSED, WRITER, "Not needed", E.task(c, child["id"])["version"])
+    assert _key(store, pin) != before
+    assert _qa(store, row)[0] == R.WAITING
+
+
 def test_a_page_with_no_recorded_reviews_on_its_task_is_shown_that_there_are_none(store, monkeypatch):
     with store.transaction() as c:
         X.pipeline(
