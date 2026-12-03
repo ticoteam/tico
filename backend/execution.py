@@ -2550,7 +2550,7 @@ class Execution:
         row = self.attempt(c, who, aid, active=False)
         if c.execute("SELECT 1 FROM events WHERE action='attempt.background-done' AND target=?", (aid,)).fetchone():
             return {"woke": False}
-        lines = []
+        lines, ends = [], []
         for cmd in body.commands:
             ended = (
                 "killed: ran over the run's time limit"
@@ -2564,11 +2564,16 @@ class Execution:
                 what += " (CI watch: " + ", ".join(f"{k} {v}" for k, v in cmd.ci_watch.items()) + ")"
             tail = cmd.tail.strip()
             lines.append(f"- {what}: {ended}" + (f"\n  Last output:\n```\n{tail}\n```" if tail else ""))
-        text = (
+            ends.append(f"- A background command: {ended}")
+        head = (
             "The background commands your earlier turn left running have ended. The runner kept them when that "
-            "turn ended on its wait (Claude may have said they did not finish; they did).\n" + "\n".join(lines)
+            "turn ended on its wait (Claude may have said they did not finish; they did).\n"
         )
-        woke = self._wake_after_turn(c, row, aid, text, "background-done", "background_done")
+        text = head + "\n".join(lines)
+        # Descriptions and output come from the attempt's own reading: a room that cannot read a private task the
+        # attempt read is told only how each command ended (privacy.require_destination, as the turn's own reply is).
+        bare = head + "\n".join(ends)
+        woke = self._wake_after_turn(c, row, aid, text, "background-done", "background_done", bare=bare)
         H.event(
             c,
             H.TICO_ACTOR,
@@ -2625,11 +2630,11 @@ class Execution:
         return {"woke": woke["woke"]}
 
     @staticmethod
-    def _wake_after_turn(c, row, aid, text, wake, trigger, bare=None):
+    def _wake_after_turn(c, row, aid, text, wake, trigger, *, bare):
         """One notice to the bot of attempt `row` in its turn's task conversation (else the conversation its message
-        came in), which wakes it under `wake`: unless the task has ended or the message is gone. With `bare`, the
-        notice says only that when its room could not read what the attempt read (a private task). Returns
-        `{woke, task}`."""
+        came in), which wakes it under `wake`: unless the task has ended or the message is gone. The notice says only
+        `bare` when its room could not read what the attempt read (a private task): every caller passes it, so none
+        skips the room check. Returns `{woke, task}`."""
         from . import run_triggers
         from .watchers import defang, live
 
@@ -2643,14 +2648,13 @@ class Execution:
             refs = {"task": task["id"]} if task else {}
             bot = "bot:" + row["bot_id"]
             conversation_id = task["conversation_id"] if task else (origin or {})["conversation_id"]
-            if bare is not None:
-                try:
-                    who = Identity(bot, "bot", attempt_id=aid)
-                    privacy.require_destination(c, who, bot, conversation_id, {**refs, "turn_id": aid})
-                except Problem as refusal:
-                    if refusal.code != "privacy":
-                        raise
-                    text = bare
+            try:
+                who = Identity(bot, "bot", attempt_id=aid)
+                privacy.require_destination(c, who, bot, conversation_id, {**refs, "turn_id": aid})
+            except Problem as refusal:
+                if refusal.code != "privacy":
+                    raise
+                text = bare
             with H.session_of(bot, H.TICO_ACTOR):  # its session's run notice on a task's thread
                 H.say(
                     c,
