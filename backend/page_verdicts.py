@@ -369,11 +369,15 @@ def recheck(store: Any) -> int:
         found = stale(c)
         keys: dict[tuple[str, int, str], None] = {}
         for pin, file_id, version, key in found:
-            c.execute(
-                "UPDATE requirement_pages SET judged_against=json_set(COALESCE(judged_against, '{}'), '$.judged_key', ?) "
-                "WHERE id=?",
-                (key, pin),
-            )
+            page = _one(c, "SELECT rubric_hash, judged_against FROM requirement_pages WHERE id=?", (pin,)) or {}
+            judged: Row = json.loads(page.get("judged_against") or "{}")
+            # Every key the pin was owed under before this one (`judged_keys`): a Review passed under one of them is
+            # still the review of its commit (task_requirements.REVIEWED_SQL), whatever it is owed under next.
+            was = judged_key(page)
+            before = [str(k) for k in judged.get("judged_keys") or []]
+            judged["judged_keys"] = before + ([was] if was and was != key and was not in before else [])
+            judged["judged_key"] = key
+            c.execute("UPDATE requirement_pages SET judged_against=? WHERE id=?", (json.dumps(judged), pin))
             keys.setdefault((file_id, version, key), None)
         for key in keys:
             row = owe(c, *key)

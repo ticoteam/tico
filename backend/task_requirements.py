@@ -1141,8 +1141,9 @@ def _sent_back(conn: "sqlite3.Connection", visit_id: str, requirement_id: str) -
     return {"by_id": str(found["by_id"]), "said": " ".join(str(found["notes"] or "").split())}
 
 
-# A Review is history once given: one passed under the key it was attached or last judged under counts, so a recheck
-# still pending (or sending it back under a changed check) does not erase the review of that commit.
+# A Review is history once given: one passed under any key its pin was attached, judged or rechecked under counts
+# (`judged_keys`, kept by page_verdicts.recheck), so a recheck still pending, or one sending it back under a changed
+# check, does not erase the review of that commit. The active gate reads only the key now (`_verdict_key`).
 # The heads each met Review page was for: a page `at_head` keeps the linked PRs' newest commits as they were when it was
 # attached (`item_versions`), and it counts where Jev passed it or someone OK'd that version. The last page of each
 # visit only: a replaced one was never the review.
@@ -1151,7 +1152,8 @@ REVIEWED_SQL = (
     "JOIN requirements r ON r.id = p.requirement_id WHERE v.task_id=? AND p.replaced_at IS NULL "
     "AND json_valid(r.settings) AND json_extract(r.settings, '$.at_head') "
     "AND (EXISTS (SELECT 1 FROM page_verdicts j WHERE j.file_id = p.file_id AND j.version = p.version "
-    f"AND j.rubric_hash IN (p.rubric_hash, {JUDGED_KEY}) AND j.verdict = 'met') "
+    f"AND (j.rubric_hash IN (p.rubric_hash, {JUDGED_KEY}) OR j.rubric_hash IN (SELECT value FROM "
+    "json_each(COALESCE(json_extract(p.judged_against, '$.judged_keys'), '[]')))) AND j.verdict = 'met') "
     "OR EXISTS (SELECT 1 FROM answers a WHERE a.visit_id = p.visit_id AND a.requirement_id = p.requirement_id "
     "AND a.page_version = p.version AND a.answer = 'ok' AND a.undone_at IS NULL))"
 )

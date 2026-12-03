@@ -497,3 +497,35 @@ def test_a_set_that_breaks_after_a_row_was_chosen_spends_none_of_its_tries(store
     monkeypatch.setattr(PJ, "judge_many", judge)
     assert len(_jev(store, monkeypatch)) == 1
     assert _standing(store, row, QA) == PASSED
+
+
+def test_a_review_passed_on_one_recheck_stays_the_review_after_the_next(company, monkeypatch):
+    """A Review page sent back under the key it was attached at, passed on a recheck, then owed again under a third
+    check: the pass in between is still the review of its commit, though it holds nothing for the check now."""
+    with company.transaction() as c:
+        _product, eng = T._filed_engineering(c)
+        T._move(c, eng, "engineering-build")
+        T._link_pr(c, eng, 12, "aaa")
+        T._push(c, 12, "aaa")
+        T._move(c, eng, "engineering-review-2")
+        task = E.task(c, eng)
+        rid = c.execute(
+            "SELECT id FROM requirements WHERE stage_id=? AND kind='page' AND withdrawn_at IS NULL", (task["stage_id"],)
+        ).fetchone()[0]
+        X.stub_document(c, eng, rid, "f-rev2", "bot:rev-b", 1)
+        c.execute(
+            "INSERT INTO requirement_pages (id, visit_id, requirement_id, file_id, version, item_versions, "
+            "attached_by_id, rubric_hash, created_at) VALUES (?,?,?,'f-rev2',1,?,'bot:rev-b','before',?)",
+            (H.new_id(), task["visit"]["id"], rid, json.dumps(F.heads(c, eng)), H.now()),
+        )
+        V.record(c, V.owe(c, "f-rev2", 1, "before")["id"], {"verdict": "not_met", "p": 0.1, "reason": "stale"})
+    assert V.recheck(company) == 1
+    with company.transaction() as c:
+        owed = next(v for v in V.owed(c, H.shift(H.now(), seconds=1)) if v["file_id"] == "f-rev2")
+        V.record(c, owed["id"], {"verdict": "met", "p": 0.9, "reason": "Reviewed"})
+    _reword(monkeypatch)
+    assert V.recheck(company) == 1, "owed again under the reworded questions"
+    with company.transaction() as c:
+        T._push(c, 12, "bbb")
+    with company.read_transaction() as c:
+        assert R._new_heads(c, E.task(c, eng)) == [(f"{T.REPO}#12", "bbb")]
