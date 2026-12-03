@@ -3,7 +3,8 @@
 
 A page names only its owner. The bar is the viewer's own private direct chat with that bot, the same one as on the bot's
 page, never a shared thread; a message sent from any page carries `from_page` (`check_from`: `refs.from_page` on a
-thread post, `from_page` on a post to the Assistant), which the bot's turn reads (runner-rs prompt.rs `from_page`).
+thread post, `from_page` on a post to the Assistant), which a page owner's turn reads and the Assistant's does not
+(runner-rs prompt.rs `from_page`).
 
 One owner per page, changeable on the agent's page, in Settings > General > Page owners or with
 `tico settings set pages.<page>.owner` by the owner or an admin. A page follows its owner at the next load, with no release. The choices are kept in
