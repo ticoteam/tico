@@ -1,5 +1,8 @@
 # pyright: strict
-"""A Claude plan signed in with a full login, as Orca and t3code sign one in: kind `claude_login` (backend/model_subscriptions.py).
+"""A Claude plan signed in with a full login: kind `claude_login` (backend/model_subscriptions.py).
+
+The login is made by `claude auth login --claudeai`, the sign-in command Orca and t3code rely on too; t3code has no
+Claude sign-in flow of its own.
 
 Connect runs `claude auth login --claudeai` on a Linux computer through the sign-in relay, in a home of its own, and the
 computer sends back the login (`claudeAiOauth` from `.credentials.json`) with the account it is (`oauthAccount` from

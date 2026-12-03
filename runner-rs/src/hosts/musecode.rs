@@ -1648,7 +1648,7 @@ mod tests {
         );
         // The readiness probe notes the version under the command every Muse turn starts with.
         let exe = crate::harness_tools::executable_for("musecode");
-        crate::hosts::note_version("musecode", "Muse Code 1.4.26 (1.4.26-R9400.1)").await;
+        crate::hosts::note_version("musecode", "Muse Code 1.4.26 (1.4.26-R9400.1)", None).await;
         let (tx, _rx) = mpsc::unbounded_channel();
         let runner_host = MuseCodeHost::new("assistant", vec![exe], None, dir.join("state"), tx);
         assert_eq!(servers(&runner_host).0, json!("optional"));

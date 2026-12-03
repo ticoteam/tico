@@ -121,6 +121,7 @@ async fn runtime_readiness_from(
         Some(profile.map_or_else(|| process.clone(), |p| p.environment(runtime, &process)));
     let env = env.as_ref();
     let mut version = String::new();
+    let mut stamp = None;
     let (authenticated, detail) = match &exe {
         None => ("missing", "Runtime executable is not on PATH".to_string()),
         Some(path) => {
@@ -140,7 +141,15 @@ async fn runtime_readiness_from(
             quiet.extend(crate::harness_tools::env_for(runtime));
             quiet.insert("NO_COLOR".into(), "1".into());
             let p = path.to_string_lossy().to_string();
-            if let Ok((true, out, err)) = run_env(&[&p, "--version"], 5, Some(&quiet)).await {
+            // Claude Code is given T3 Code's 20 s to answer; read as no version, its turns would lose their features.
+            let wait = if runtime == "claude" {
+                crate::hosts::claude::VERSION_WAIT.as_secs()
+            } else {
+                5
+            };
+            // The file is stamped before it answers, so one replaced meanwhile is read again at the turn's start.
+            stamp = crate::hosts::version_stamp(runtime);
+            if let Ok((true, out, err)) = run_env(&[&p, "--version"], wait, Some(&quiet)).await {
                 let text = if out.trim().is_empty() { err } else { out };
                 version = text
                     .trim()
@@ -157,7 +166,7 @@ async fn runtime_readiness_from(
     // A host's per-version facts (Claude Code's features) are read here, when its version is new, so a turn starts no
     // process for them.
     if exe.is_some() {
-        crate::hosts::note_version(runtime, &version).await;
+        crate::hosts::note_version(runtime, &version, stamp).await;
     }
     // Signed in but unable to save a session (Muse Code's data folder): no turn could run, so not ready, and no
     // fallback hop picks it. `data_problem` tells it from a sign-in that could not be checked, so the Computers page
@@ -2200,6 +2209,25 @@ pub(crate) mod probe_tests {
         std::env::set_var("PATH", before);
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(seen, ["missing", "ready", "ready"]);
+    }
+
+    /// A Claude Code slow to start still has its version read, as T3 Code waits 20 s for it: read as unknown, every
+    /// turn on it would run with steering and `--effort` off.
+    #[tokio::test]
+    async fn a_claude_code_slow_to_answer_its_version_still_reports_it() {
+        let _guard = PATH_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (_, before) = fake_runtimes(&root, "2.1.332");
+        crate::util::write_script(
+            &root.join("bin/claude"),
+            "#!/bin/sh\n[ \"$1\" = --version ] && sleep 6\necho '2.1.332 (Claude Code)'\n",
+        );
+        let sign = SignIn::new(&root);
+        let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
+        let row = runtime_readiness("claude", &sign, &client, &[], None).await;
+        std::env::set_var("PATH", before);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(row["version"], "2.1.332 (Claude Code)");
     }
 
     #[test]

@@ -98,6 +98,16 @@ const STEER_MIN_VERSION: (u64, u64, u64) = (2, 1, 296);
 const EFFORT_MIN_VERSION: (u64, u64, u64) = (2, 1, 38);
 /// The first Claude Code with `--thinking-display` (2.1.92 lacks it). Print mode reads the display from this flag only.
 const THINKING_DISPLAY_MIN_VERSION: (u64, u64, u64) = (2, 1, 94);
+/// The first Claude Code with `--name` (2.1.76, found in its published `cli.js`): named, a new session is not titled by
+/// a model request of Claude Code's own.
+const NAME_MIN_VERSION: (u64, u64, u64) = (2, 1, 76);
+/// How long `claude --version` may take, in the readiness probe and at a turn's first start: T3 Code's 20 s
+/// (ClaudeProvider.ts `CLAUDE_VERSION_CHECK_TIMEOUT_MS`). A slow start read as no version turns its features off.
+pub const VERSION_WAIT: Duration = Duration::from_secs(20);
+/// The tool-call limit of the `tico` MCP server, T3 Code's for its own server (`CLAUDE_T3_MCP_TOOL_TIMEOUT_MS`). For
+/// this stdio server it raises Claude Code's 30-minute idle limit to 65 minutes and lowers its wall-clock limit (about
+/// 28 hours when unset) to the same.
+const TICO_MCP_TOOL_TIMEOUT_MS: u64 = 65 * 60 * 1_000;
 /// The tools that start a subagent: `Agent`, called `Task` by older Claude Code.
 const AGENT_TOOLS: &[&str] = &["Agent", "Task"];
 /// The tools whose every call keeps running in the background.
@@ -199,7 +209,7 @@ pub async fn installed_version(cmd: &[String], flag: &str) -> String {
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output();
-    match tokio::time::timeout(Duration::from_secs(5), run).await {
+    match tokio::time::timeout(VERSION_WAIT, run).await {
         Ok(Ok(out)) if out.status.success() => {
             let stdout = String::from_utf8_lossy(&out.stdout).to_string();
             let text = if stdout.is_empty() {
@@ -1325,6 +1335,7 @@ struct Shared {
     effort: std::sync::atomic::AtomicBool,
     /// `--thinking-display` (Features::thinking_display).
     thinking_display: std::sync::atomic::AtomicBool,
+    name: std::sync::atomic::AtomicBool,
     inner: Mutex<Inner>,
     capture: Mutex<Option<Arc<crate::capture::Capture>>>,
     /// The run this host's turn belongs to, for its timing marks (flight.rs); empty until the runner names it.
@@ -1346,6 +1357,10 @@ struct Features {
     effort: bool,
     /// `--thinking-display` (THINKING_DISPLAY_MIN_VERSION), read the same way.
     thinking_display: bool,
+    /// `--name` (NAME_MIN_VERSION), read the same way.
+    name: bool,
+    /// The file the command ran when its version was read (`stamp`): the features hold only while it is the same.
+    stamp: Option<String>,
 }
 
 fn features() -> &'static Mutex<HashMap<Vec<String>, Features>> {
@@ -1362,25 +1377,59 @@ fn read_features(version: &str) -> Features {
         steer: own.is_some_and(|v| v >= STEER_MIN_VERSION),
         effort: own.is_some_and(|v| v >= EFFORT_MIN_VERSION),
         thinking_display: own.is_some_and(|v| v >= THINKING_DISPLAY_MIN_VERSION),
+        name: own.is_some_and(|v| v >= NAME_MIN_VERSION),
+        stamp: None,
     }
+}
+
+/// The file `cmd` runs, as it is now: its real path, device, inode, size and modification and change times. A Claude
+/// Code updated or rolled back at the same path is another file, so the features read for the old one are not used
+/// for it. None for a command not on PATH. A launcher in front of Claude Code (`npx`) is stamped as itself.
+pub fn stamp(cmd: &[String]) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let path = crate::env::which(cmd.first()?, &std::env::var("PATH").unwrap_or_default())?;
+    let real = std::fs::canonicalize(path).ok()?;
+    let m = std::fs::metadata(&real).ok()?;
+    Some(format!(
+        "{} {}:{} {} {}.{} {}.{}",
+        real.display(),
+        m.dev(),
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec()
+    ))
 }
 
 /// The readiness probe's version of the Claude Code at `cmd` (readiness::runtime_readiness): its features are read again
 /// only when that version differs from the one they were read at, so a turn never runs them itself.
+#[cfg(test)]
 pub async fn note_version(cmd: &[String], version: &str) {
-    if version.is_empty()
-        || features()
-            .lock()
-            .unwrap()
-            .get(cmd)
-            .is_some_and(|f| f.version == version)
+    note_version_of(cmd, version, stamp(cmd));
+}
+
+/// `note_version` for the file `stamp` names, taken before its version was read, so a file replaced meanwhile is never
+/// recorded with the old one's version.
+pub fn note_version_of(cmd: &[String], version: &str, stamp: Option<String>) {
+    if version.is_empty() {
+        return;
+    }
+    let mut cache = features().lock().unwrap();
+    if cache
+        .get(cmd)
+        .is_some_and(|f| f.version == version && f.stamp == stamp)
     {
         return;
     }
-    features()
-        .lock()
-        .unwrap()
-        .insert(cmd.to_vec(), read_features(version));
+    cache.insert(
+        cmd.to_vec(),
+        Features {
+            stamp,
+            ..read_features(version)
+        },
+    );
 }
 
 impl ClaudeHost {
@@ -1405,6 +1454,7 @@ impl ClaudeHost {
             steer: false.into(),
             effort: false.into(),
             thinking_display: false.into(),
+            name: false.into(),
             inner: Mutex::new(Inner::default()),
             capture: Mutex::new(None),
             attempt: Mutex::new(String::new()),
@@ -1462,12 +1512,22 @@ impl ClaudeHost {
     /// the probe has not read (none on a computer where it is installed) is read once for this turn.
     pub async fn start(&self) -> Result<(), HostError> {
         let key = self.0.cmd.clone();
-        let known = features().lock().unwrap().get(&key).cloned();
+        let now = stamp(&key);
+        let known = features()
+            .lock()
+            .unwrap()
+            .get(&key)
+            .filter(|f| f.stamp == now)
+            .cloned();
         let known = match known {
             Some(f) => f,
             None => {
-                // Before the first probe has read this command: read it once here, and keep it under its version.
-                let read = read_features(&installed_version(&key, "--version").await);
+                // Before the first probe has read this command, or once the file it runs has changed (an update or a
+                // rollback in place): read it here, and keep it under its version and that file.
+                let read = Features {
+                    stamp: now,
+                    ..read_features(&installed_version(&key, "--version").await)
+                };
                 features().lock().unwrap().insert(key.clone(), read.clone());
                 read
             }
@@ -1481,6 +1541,9 @@ impl ClaudeHost {
         self.0
             .thinking_display
             .store(known.thinking_display, std::sync::atomic::Ordering::Relaxed);
+        self.0
+            .name
+            .store(known.name, std::sync::atomic::Ordering::Relaxed);
         self.inner().up = true;
         Ok(())
     }
@@ -1810,7 +1873,8 @@ impl ClaudeHost {
         let mut servers = crate::mcp::claude_config(&t.settings.mcp_servers);
         // `--mcp-config` is on the command line, which any user on the computer can read: the hub's token and other
         // values go as `${VAR}`, which Claude expands from the turn's environment (`turn_env`).
-        if let Some(hub) = hub_mcp_server_by_name(&t.settings.env) {
+        if let Some(mut hub) = hub_mcp_server_by_name(&t.settings.env) {
+            hub["timeout"] = json!(TICO_MCP_TOOL_TIMEOUT_MS);
             servers.insert("tico".into(), hub);
         }
         // Only the hub, the bot's declared servers and the bot repo's own `.mcp.json`, for every bot:
@@ -1928,6 +1992,12 @@ impl ClaudeHost {
             argv.extend(["--settings".into(), path.display().to_string()]);
         } else if !flag.is_empty() {
             argv.extend(["--settings".into(), py_dumps(&Value::Object(flag))]);
+        }
+        // A new or forked session is named, so Claude Code makes no request of its own to title it (T3 Code passes
+        // `title` for this). The bot's name, never the task's title: any user on the computer can read a command line,
+        // and a task's title may be private. A resumed session keeps the name it has.
+        if !t.started && self.0.name.load(std::sync::atomic::Ordering::Relaxed) {
+            argv.extend(["--name".into(), format!("Tico {}", self.0.bot)]);
         }
         if let Some(from) = &t.fork_from {
             argv.extend([
@@ -7306,6 +7376,125 @@ cat >/dev/null"#;
         // Older than the flag (2.1.92), or a version that is not Claude Code's own: left out, so the turn starts.
         assert_eq!(display("2.1.92 (Claude Code)").await, None);
         assert_eq!(display("2.1.999").await, None);
+    }
+
+    /// `--name` of a new, a resumed and a forked turn on a Claude Code whose `--version` the probe read as `version`.
+    async fn session_names(version: &str) -> [Option<String>; 3] {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let cmd = vec![format!("claude-{}", uuid::Uuid::new_v4().simple())];
+        note_version(&cmd, version).await;
+        let host = ClaudeHost::new("acme", cmd, tx);
+        host.start().await.unwrap();
+        let settings = Settings::default();
+        let fresh = host.start_thread(&settings);
+        let resumed = host.resume_thread("saved-session", &settings);
+        let forked = host.start_thread_forked(&settings, "old-session");
+        [fresh, resumed, forked].map(|thread| {
+            let argv = host
+                .argv(&thread, &host.inner().threads[&thread].clone(), None)
+                .unwrap();
+            argv.iter()
+                .position(|a| a == "--name")
+                .map(|i| argv[i + 1].clone())
+        })
+    }
+
+    /// Named, Claude Code skips the request it would make to title the session (T3 Code passes `title` for the
+    /// same reason). The name is the bot's, never the task's title: any user on the computer can read a command line.
+    #[tokio::test]
+    async fn a_new_session_is_named_so_claude_code_asks_for_no_title() {
+        let named = Some("Tico acme".to_string());
+        assert_eq!(
+            session_names("2.1.332 (Claude Code)").await,
+            [named.clone(), None, named.clone()],
+            "a new and a forked session are named; a resumed one keeps its own"
+        );
+        assert_eq!(
+            session_names("2.1.76 (Claude Code)").await,
+            [named.clone(), None, named]
+        );
+        // Older than `--name`, or a version that is not Claude Code's own: left out, so the turn is not refused.
+        assert_eq!(
+            session_names("2.1.75 (Claude Code)").await,
+            [None, None, None]
+        );
+        assert_eq!(session_names("2.1.999").await, [None, None, None]);
+    }
+
+    /// A Claude Code rolled back in place (2.1.332 to 2.1.75 at the same path) after the probe read it is read again
+    /// before the next turn: the cached 2.1.332 features would pass `--name`, which 2.1.75 refuses before the session
+    /// starts.
+    #[tokio::test]
+    async fn a_claude_code_rolled_back_at_the_same_path_is_read_again_before_a_turn() {
+        let dir =
+            std::env::temp_dir().join(format!("claude-rollback-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("claude");
+        let cmd = vec![exe.display().to_string()];
+        let named = |cmd: Vec<String>| async move {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let host = ClaudeHost::new("acme", cmd, tx);
+            host.start().await.unwrap();
+            let thread = host.start_thread(&Settings::default());
+            let argv = host
+                .argv(&thread, &host.inner().threads[&thread].clone(), None)
+                .unwrap();
+            argv.iter().any(|a| a == "--name")
+        };
+        crate::util::write_script(&exe, "#!/bin/sh\necho '2.1.332 (Claude Code)'\n");
+        note_version(&cmd, &installed_version(&cmd, "--version").await).await;
+        assert!(named(cmd.clone()).await, "2.1.332 is named");
+        crate::util::write_script(&exe, "#!/bin/sh\necho '2.1.75 (Claude Code)'\n");
+        assert!(!named(cmd.clone()).await, "the rolled-back 2.1.75 is not");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A long tico call is not cut at Claude Code's default tool-call limit: the tico server gets 65 minutes, as T3 Code
+    /// gives its own server. A bot's declared server keeps whatever its own config says.
+    #[test]
+    fn the_tico_server_gives_a_tool_call_sixty_five_minutes() {
+        let dir =
+            std::env::temp_dir().join(format!("claude-mcp-wait-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme", vec!["claude".into()], tx);
+        let mut settings = Settings {
+            cwd: dir.display().to_string(),
+            mcp_servers: vec![
+                json!({"name": "linear", "transport": "http", "url": "https://mcp.invalid/mcp"}),
+            ],
+            ..Default::default()
+        };
+        for (k, v) in [
+            ("HUB_API_URL", "http://hub.invalid"),
+            ("HUB_TOKEN", "synthetic-token"),
+        ] {
+            settings.env.insert(k.into(), v.into());
+        }
+        let thread = host.start_thread(&settings);
+        let argv = host
+            .argv(&thread, &host.inner().threads[&thread].clone(), None)
+            .unwrap();
+        let config: Value =
+            serde_json::from_str(&argv[argv.iter().position(|a| a == "--mcp-config").unwrap() + 1])
+                .unwrap();
+        assert_eq!(config["mcpServers"]["tico"]["timeout"], json!(3_900_000));
+        assert_eq!(config["mcpServers"]["linear"].get("timeout"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Claude Code slow to start (a cold disk, a busy computer) still answers `--version` within T3 Code's 20 s;
+    /// read as unknown, it would run with steering and `--effort` off.
+    #[tokio::test]
+    async fn a_claude_code_slow_to_answer_its_version_is_still_read() {
+        let dir =
+            std::env::temp_dir().join(format!("claude-slow-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("claude");
+        crate::util::write_script(&exe, "#!/bin/sh\nsleep 6\necho '2.1.332 (Claude Code)'\n");
+        let version = installed_version(&[exe.display().to_string()], "--version").await;
+        assert_eq!(version, "2.1.332 (Claude Code)");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
