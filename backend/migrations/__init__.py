@@ -60,6 +60,7 @@ CUTOVER_PREREQUISITES = {
     "20261124054917_question_marks_cleared_message": ("20261117033356_question_marks.sql",),
     # Needs you's indexes, one on question_marks: the same.
     "20261201155248_needs_you_perf_indexes": ("20261117033356_question_marks.sql",),
+    "20261203135345_one_question_per_person_task": ("20261117033356_question_marks.sql",),
     # `bot_file_versions` columns in one order whichever runs first: preview_html_blob_ids adds its column before this.
     "20261125055503_page_kit": ("20261124213459_preview_html_blob_ids.sql",),
     # The same for page_apps' `app` column: after page_kit's (which brings preview_html_blob_ids' before its own).

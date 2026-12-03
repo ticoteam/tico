@@ -1,6 +1,7 @@
 """A bot's ❓ on its own chat message (backend/question_marks.py): it needs one named person's reply, files no task and
 sends nothing. Synthetic rows only: the fictional company's people and bots."""
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -918,3 +919,116 @@ def test_a_handoff_to_a_private_default_bot_leaves_the_tasks_below_and_their_que
     E.reassign(c, parent, "bot:counsel", ANA, "Counsel reviews it", seen_version=E.task(c, parent)["version"])
     assert H.task_private(c, H.task(c, parent)) and not H.task_private(c, H.task(c, child))
     assert Q.get(c, mark["id"])["cleared_reason"] is None
+
+
+def test_task_question_replaces_another_bots_question_for_the_same_person(c, general):
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    old = _ask(c, task_id)
+    other_person = _ask(c, task_id, bot="bot:reviewer", person="human:ben")
+    latest = _ask(c, task_id, bot=MANAGER, text="Should the note include the next milestone?")
+    assert Q.get(c, old["id"])["cleared_reason"] == "replaced"
+    assert "question" not in H.message(c, old["message_id"])["refs"]
+    assert latest["replaced"] is None  # The response exposes only the asking bot's own earlier words.
+    assert {m["id"] for m in _open(c, task_id)} == {latest["id"], other_person["id"]}
+
+    Q.give(c, other_person["id"], ANA, "human:ben")
+    [kept] = _open(c, task_id)
+    assert (kept["id"], kept["person_id"]) == (other_person["id"], ANA)
+    assert Q.get(c, latest["id"])["cleared_reason"] == "replaced"
+
+
+def test_needs_you_prefers_an_ok_and_approval_unblocks_qa(ruled):
+    api, _ = ruled
+    task_id = task_for_ops(api)["id"]
+    with api.app.state.store.transaction() as c:
+        mark = Q.ask(c, "bot:ops", task_id, ANA, ASKED, checked=False)
+
+    def needs():
+        return [i for i in get(api, "needs-you")["items"] if i.get("task_id") == task_id]
+
+    [question] = needs()
+    assert question["id"] == Q.wait_id(mark)
+    post(api, f"tasks/{task_id}/asks", {"to": "ana", "line": "Approve the launch note?", "kind": "ok"})
+    [ask] = needs()
+    assert ask["kind"] == "ask"
+    assert get(api, "needs-you?count=true")["count"] == len(get(api, "needs-you")["items"])
+    with api.app.state.store.transaction() as c:
+        assert Q.open_of(c, "bot:ops", task_id)["id"] == mark["id"]
+        H.task_answer(c, ANA, task_id, ask["requirement_id"], "ok", seen_version=_version(c, task_id), own_click=True)
+        assert Q.get(c, mark["id"])["cleared_reason"] == "approval"
+        # The bot can now complete its stage instead of being refused for an unanswered question.
+        H.task_done(c, "bot:ops", task_id, "Launch note reviewed", _version(c, task_id))
+    assert needs() == []
+
+
+@pytest.mark.parametrize("via_metadata", [False, True])
+def test_pr_merge_unblocks_bot_qa_and_redelivery_leaves_new_questions(c, general, time_machine, via_metadata):
+    from backend import github
+    from backend.item_sources import github as github_items
+
+    pipe = X.pipeline(
+        c,
+        "review",
+        "Review",
+        stages=(
+            {"name": "Bot QA", "owner": "assignee", "requirements": [{"kind": "owner_done"}]},
+            {"name": "Release", "owner": "assignee", "requirements": [{"kind": "owner_done"}]},
+        ),
+    )
+    task_id = X.new_task(c, ANA, "Ship the launch note", pipe["id"], assignee=BUILDER)["id"]
+    pr = "https://github.com/acme/app/pull/42"
+    X.github_installed(c, "acme/app")
+    H.task_link(c, ANA, task_id, pr)
+    first = _ask(c, task_id)
+    time_machine.shift(timedelta(seconds=1))
+    merged_at = H.now()
+
+    def record_merge():
+        if via_metadata:
+            github_items.save_and_settle(
+                c, "acme/app", 42, {"state": "merged", "merged_at": merged_at}, github_items.version_now()
+            )
+        else:
+            github.pull_request(
+                c, {"action": "closed", "pull_request": {"html_url": pr, "merged": True, "merged_at": merged_at}}
+            )
+
+    record_merge()
+    assert Q.get(c, first["id"])["cleared_reason"] == "pr_merged"
+    moved = H.task_done(c, BUILDER, task_id, "QA passed", _version(c, task_id))
+    assert moved["stage"]["name"] == "Release"
+
+    time_machine.shift(timedelta(seconds=1))
+    new = _ask(c, task_id, text="Should the release note mention the next milestone?")
+    record_merge()
+    assert Q.open_of(c, BUILDER, task_id)["id"] == new["id"]
+
+
+def test_needs_you_and_migration_fold_legacy_duplicate_marks(ruled):
+    from backend import migrations
+
+    api, _ = ruled
+    task_id = task_for_ops(api)["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("DROP INDEX question_marks_one_open_per_person_task")
+        first = Q.ask(c, "bot:ops", task_id, ANA, ASKED, checked=False)
+        latest = Q.ask(c, "bot:finance", task_id, ANA, "Should the note mention the venue?", checked=False)
+        c.execute(
+            "UPDATE question_marks SET created_at='2000-01-01T00:00:00Z', cleared_at=NULL, "
+            "cleared_by_id=NULL, cleared_reason=NULL WHERE id=?",
+            (first["id"],),
+        )
+        assert len(_open(c, task_id)) == 2
+
+    [item] = [i for i in get(api, "needs-you")["items"] if i.get("task_id") == task_id]
+    assert item["id"] == Q.wait_id(latest)
+
+    migration = migrations.DIRECTORY / "20261203135345_one_question_per_person_task.sql"
+    with api.app.state.store.transaction() as c:
+        for stmt in migrations.statements(migration.read_text(encoding="utf-8")):
+            c.execute(stmt)
+        [kept] = _open(c, task_id)
+        assert kept["id"] == latest["id"]
+        assert Q.get(c, first["id"])["cleared_reason"] == "replaced"
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute("UPDATE question_marks SET cleared_at=NULL WHERE id=?", (first["id"],))

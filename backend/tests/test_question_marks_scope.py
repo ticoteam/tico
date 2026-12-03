@@ -19,11 +19,11 @@ BUILDER, REVIEWER = "bot:builder", "bot:reviewer"
 
 
 def _two_asks(api):
-    """Ana's task, worked by ops; ops and finance each wait on her with a ❓ there. Every job so far is done."""
+    """Ana's task, worked by ops; ops waits on Ana and finance on Ben with a ❓ there. Every job so far is done."""
     task = task_for_ops(api)
     with api.app.state.store.transaction() as c:
         ops = Q.ask(c, "bot:ops", task["id"], "human:ana", "Should the note go out on Friday?", checked=False)
-        finance = Q.ask(c, "bot:finance", task["id"], "human:ana", "Should the invoice name the venue?", checked=False)
+        finance = Q.ask(c, "bot:finance", task["id"], "human:ben", "Should the invoice name the venue?", checked=False)
         c.execute("UPDATE jobs SET state='completed' WHERE state='queued'")
     return task, ops, finance
 
@@ -38,8 +38,8 @@ def _queued(api):
     return sorted(r["bot_id"] for r in sql(api, "SELECT bot_id FROM jobs WHERE state='queued'"))
 
 
-def _comment(api, task, **body):
-    return api.post(f"/api/v2/tasks/{task['id']}/comments", json=body, headers=headers("ana-test"))
+def _comment(api, task, token="ana-test", **body):
+    return api.post(f"/api/v2/tasks/{task['id']}/comments", json=body, headers=headers(token))
 
 
 def test_a_plain_comment_on_a_task_answers_no_question_and_wakes_no_asker(ruled):
@@ -54,7 +54,7 @@ def test_a_plain_comment_on_a_task_answers_no_question_and_wakes_no_asker(ruled)
 def test_an_answer_by_name_clears_that_question_alone_and_wakes_its_asker(ruled):
     api, _ = ruled
     task, ops, finance = _two_asks(api)
-    r = _comment(api, task, text="No venue.", ask=Q.wait_id(finance))
+    r = _comment(api, task, token="ben-test", text="No venue.", ask=Q.wait_id(finance))
     assert r.status_code == 200, r.text
     assert _cleared(api, ops, finance) == (None, "replied")
     assert _queued(api) == ["finance"]
@@ -76,11 +76,13 @@ def test_a_reply_to_a_questions_message_answers_that_question_alone(ruled):
 def test_an_ask_with_a_reply_to_another_message_is_refused_and_nothing_is_written(ruled):
     api, _ = ruled
     task, ops, finance = _two_asks(api)
-    r = _comment(api, task, text="No venue.", ask=Q.wait_id(finance), in_reply_to=ops["message_id"])
+    r = _comment(api, task, token="ben-test", text="No venue.", ask=Q.wait_id(finance), in_reply_to=ops["message_id"])
     assert r.status_code == 422, r.text
     assert _cleared(api, ops, finance) == (None, None)
     assert sql(api, "SELECT count(*) AS n FROM messages WHERE body='No venue.'")[0]["n"] == 0
-    r = _comment(api, task, text="No venue.", ask=Q.wait_id(finance), in_reply_to=finance["message_id"])
+    r = _comment(
+        api, task, token="ben-test", text="No venue.", ask=Q.wait_id(finance), in_reply_to=finance["message_id"]
+    )
     assert r.status_code == 200, r.text  # the Reply to that ❓'s own message: one answer
     assert _cleared(api, ops, finance) == (None, "replied")
 
@@ -201,17 +203,20 @@ def test_a_plain_reply_in_a_direct_chat_with_the_asker_answers_it(c):
 
 
 @pytest.mark.parametrize("via, answers", [("slack", True), ("assistant", True), ("token", False)])
-def test_a_plain_reply_on_a_task_from_slack_or_the_assistant_answers_each_question(c, via, answers):
-    """Slack and the Assistant carry no ❓ id, so their plain reply on a task answers each ❓ to the person there; a
-    reply with their token, like the app's, answers only one it names."""
+def test_a_plain_reply_on_a_task_from_slack_or_the_assistant_answers_its_own_question(c, via, answers):
+    """Slack and the Assistant carry no ❓ id, so their plain reply answers the question for that person.
+    A reply with a personal token needs to name the question."""
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     asks = [
-        Q.mark(c, bot, H.task_comment(c, bot, task_id, text, wake=False)["id"], ANA)
-        for bot, text in ((BUILDER, "Should the note go out on Friday?"), (REVIEWER, "Should it name the venue?"))
+        Q.mark(c, bot, H.task_comment(c, bot, task_id, text, wake=False)["id"], person)
+        for bot, text, person in (
+            (BUILDER, "Should the note go out on Friday?", ANA),
+            (REVIEWER, "Should it name the venue?", "human:ben"),
+        )
     ]
     token = H.VIA.set(via)
     try:
         H.task_comment(c, ANA, task_id, "Friday, no venue.")
     finally:
         H.VIA.reset(token)
-    assert _open(c, *asks) == (not answers, not answers)
+    assert _open(c, *asks) == (not answers, True)

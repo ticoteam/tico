@@ -532,7 +532,9 @@ def answer(
         out["answer_id"] = newest["id"]
         return out
     answer_id = _write(conn, row, requirement_id, by, value, notes, pinned)
-    if requirement["kind"] == "page" and requirement.get("stage_id") and value in (OK, NO):
+    if (requirement["kind"] == "ok" and value == OK) or (
+        requirement["kind"] == "page" and requirement.get("stage_id") and value in (OK, NO)
+    ):
         # The approval was the person's ask on this task: a bot's ❓ to them here clears with it (one card per person).
         question_marks.approval_answered(conn, task_id, str(by), answer_id)
     if requirement["kind"] == "owner_done":

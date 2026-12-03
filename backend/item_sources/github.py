@@ -643,16 +643,23 @@ def save_and_settle(conn: "sqlite3.Connection", repo: str, number: int, metadata
     if after["queue_state"] == "removed" and (not before or before.get("removed_at") != after["removed_at"]):
         removed(conn, after)
     tasks = linked_tasks(conn, repo, number)
+    newly_merged = after["state"] == "merged" and (not before or before.get("state") != "merged")
+    if newly_merged:
+        from .. import question_marks
+
+        merged_at = str(after.get("merged_at") or _h().now())
+        for task_id in tasks:
+            question_marks.pr_merged(conn, task_id, merged_at)
     metadata_changed(conn, tasks, after, before)
     checks_news(conn, tasks, after, before)
-    if after["state"] == "merged" and (not before or before.get("state") != "merged"):
+    if newly_merged:
         for row in _on_queueing_stage(conn, tasks):
             # A snoozed task does not move on: the merge ends a bot's snooze, so the nudge moves it.
             _end_bot_snooze(conn, row, f"{pr_ref(repo, number)} merged")
     if after["state"] in ("merged", "closed") and (not before or before.get("state") != after["state"]):
         named_pr_done(conn, repo, number, str(after["state"]))
     _nudge(conn, tasks)
-    if after["state"] == "merged" and (not before or before.get("state") != "merged"):
+    if newly_merged:
         # A task that goes after one of these is queued now, or its owner told (merge_order.release).
         MO.released_on_merge(conn, tasks, _engine().SYSTEM)
     if before and before.get("head_sha") and after.get("head_sha") != before["head_sha"] and after["state"] == "open":
