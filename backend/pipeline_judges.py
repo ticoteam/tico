@@ -929,6 +929,37 @@ def _asked(rubric: object, text: object = None) -> dict[str, Any]:
     return _questions(check, explain_parts(rubric), page_lines(text), added)
 
 
+# What `fingerprint` holds for the line a rubric asked whole rests on: READ's wording, with one stand-in line (the page's
+# own lines are its pinned version's, already in the verdict's key).
+_ANY_LINE = ["(a line of the page)"]
+
+
+def fingerprint(rubric: object) -> str:
+    """A digest of how a page is judged under a requirement with this rubric (task #5994): the questions Jev is asked
+    (`_asked`: its check's parts, or its whole question with the parts that explain it and READ), the shared question
+    set they are built from (QUESTION_SET, without its questions: what the caller states beside them), and the scoring
+    that turns the answers into a verdict (the check's bar, each part's own lines and `needs`; MET_AT and NOT_MET_AT for
+    a rubric asked whole). page_verdicts keys each verdict with it, so a verdict holds only under the check that gave
+    it: a change to any of these is another verdict, and another check's change leaves it as it was. A question set
+    that cannot be read is its own digest: every call would fail too."""
+    check, added = _split(rubric)
+    try:
+        shared = J.load_set(QUESTION_SET)
+        asked = _questions(check, explain_parts(rubric), _ANY_LINE if check is None else None, added)
+    except (JudgeError, OSError, ValueError):
+        return "unreadable"
+    if check is None:
+        scoring: dict[str, Any] = {"bar": [MET_AT, NOT_MET_AT]}
+    else:
+        scoring = {
+            "check": check,
+            "bar": list(BARS.get(check, (MET_AT, NOT_MET_AT))),
+            "parts": [[part.key, part.at, part.no_at, part.needs] for part in parts_of(check, added)],
+        }
+    held = {"set": {k: v for k, v in shared.items() if k != "questions"}, "questions": asked, "scoring": scoring}
+    return hashlib.sha256(json.dumps(held, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def _default_engine() -> "Callable[[str, dict[str, Any], dict[str, Any], str], dict[str, Any]] | None":
     """The engine a judge call uses when none is given: ENGINE when a test or harness set it, else the production engine on
     the installed store, else None (every call fails)."""

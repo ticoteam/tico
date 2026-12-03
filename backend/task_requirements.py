@@ -290,7 +290,7 @@ def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row]) -> None:
         return
     P.prime_live_documents(conn, approvals)  # a document approval's live pages in its role (`_page`)
     found = P.prime_current(conn, pairs)
-    V.prime(conn, [(str(p["file_id"]), int(p["version"]), str(p.get("rubric_hash") or "")) for p in found])
+    V.prime(conn, [(str(p["file_id"]), int(p["version"]), V.key_now(conn, p)) for p in found])
     prime_sent_back(conn, pairs)
     cast("Any", F).prime_prs(conn, paged)
 
@@ -868,7 +868,9 @@ def _one_page(
             document = document_of(requirement)
             line = sentences(line, DOCUMENT_OK_HINT.format(document=document) if document else PAGE_OK_HINT)
         return Standing(requirement, NOT_MET, owner, line)
-    verdict = V.get(conn, page["file_id"], page["version"], page.get("rubric_hash") or "")
+    # Under the check the page is judged by now: a verdict given under questions or scoring since changed holds
+    # nothing, and the Jev step owes it a new one (page_verdicts.key_now, recheck).
+    verdict = V.get(conn, page["file_id"], page["version"], V.key_now(conn, page, requirement))
     said = (verdict or {}).get("verdict")
     reasons = " ".join(str((verdict or {}).get("reasons") or "").split())
     if said is None:
