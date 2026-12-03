@@ -656,6 +656,10 @@ def words(c: Any, bot: str, kind: str, job: Row | None = None) -> str:
 
         found = company_pause.record(c)
         return company_pause.waiting_words(found) if found else ""
+    if kind == USAGE_LIMIT:
+        from . import queue_refusals
+
+        return str(cast(Any, queue_refusals).wait_words(c, bot, USAGE_LIMIT))
     return ""
 
 

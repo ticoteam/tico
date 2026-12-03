@@ -320,6 +320,10 @@ PERSON = [
         ("DELETE", r"/api/v2/system/storage"),
         ("POST", r"/api/v2/system/storage/move"),
         ("POST", r"/api/v2/strategy-bot/(checks|level)"),
+        # An owner's or admin's own: Letters out's settings and grants, Inbox linked to the company, the files' storage.
+        (None, r"/api/v2/letters/(settings|outboxes/[^/]+/grants/[^/]+/[^/]+|bots/[^/]+/settings)"),
+        ("POST", r"/api/v2/inbound/company-connection"),
+        ("PUT", r"/api/v2/system/storage"),
         # Raw SQL reads past the per-person privacy views, and the person's postal mail takes their own tap to lend.
         (None, r"/api/v2/sql"),
         (None, r"/api/v2/postal/addresses/[^/]+/grants/(bot|person)/[^/]+"),
@@ -345,6 +349,9 @@ CARD = [
         ("PUT", r"/api/v2/usage/limits(/[^/]+)?"),
         ("PUT", r"/api/v2/usage/pools/(company|groups/[^/]+)"),
         ("POST", r"/api/v2/bots/[^/]+/cloud-machine(/replace)?"),
+        # A hire spends on each seat it fills.
+        ("POST", r"/api/v2/seats/[^/]+/hire"),
+        ("POST", r"/api/v2/team-build/hire"),
         (None, r"/api/v2/cloud-machines/shared"),
         # Tico support's access to the company's computers: a card, as the support_access team rule is.
         ("PUT", r"/api/v2/cloud-machines/support"),

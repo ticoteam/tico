@@ -3,9 +3,17 @@ whatever they may do themselves, a send outside or a spend is a Confirm card, an
 secret, signs in to an outside account, enrolls a computer, or changes who owns the company. A key the person gives in
 chat is stored, never read back."""
 
+import re
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
-from backend import assistant
+from backend import assistant, team_build
+from backend.auth import Identity, delegated_unconfirmed
+from backend.modules.channels.mail import letters
+from backend.store import Problem
+from backend.tests.helpers.member_bots import agent_ops, turn as agent_ops_turn  # noqa: F401  (fixture)
 from backend.tests.helpers import credentials as creds
 from backend.tests.helpers.api import headers
 from backend.tests.helpers.assistant import assistant_turn
@@ -35,12 +43,15 @@ SECRET = "phx-synthetic-private-987654"
         ("POST", "/api/v2/access/humans/ben", {"team": "Ops"}, "run"),
         ("PUT", "/api/v2/access/rules", {"stale_review": False}, "run"),
         ("POST", "/api/v2/email/sends", {"to": "a@acme.example"}, "run"),
+        ("POST", "/api/v2/bots/ops/app-view", {"on": True}, "run"),
         # Card: a send outside as the person, money past its caps, a secret where nothing stores it.
         ("POST", "/api/v2/postal/orders", {}, "card"),
         ("POST", "/api/v2/slack/posts", {"text": "Hi"}, "card"),
         ("POST", "/api/v2/bots/ops/budget", {"daily": 100}, "card"),
         ("PUT", "/api/v2/usage/limits", {"daily": 100}, "card"),
         ("POST", "/api/v2/automations", {"name": "Fwd", "steps": [{"action": "forward"}]}, "card"),
+        ("POST", "/api/v2/seats/s1/hire", {"template": "researcher"}, "card"),
+        ("POST", "/api/v2/team-build/hire", {"team": "Ops", "picks": []}, "card"),
         ("POST", "/api/v2/tasks", ["not", "an", "object"], "run"),
         ("POST", "/api/v2/tasks/t1", {"status": "done", "api_key": "x"}, "card"),
         # Person: a secret read back, a sign-in, an enrollment, the company's owner, a deletion, an Admin.
@@ -61,6 +72,12 @@ SECRET = "phx-synthetic-private-987654"
         ("POST", "/api/v2/access/people/ben", {"bot_admin": True}, "person"),
         ("PUT", "/api/v2/access/rules", {"assistant_direct": False}, "person"),
         ("PUT", "/api/v2/assistant/settings", {"enabled": False}, "person"),
+        ("PUT", "/api/v2/letters/settings", {"mode": "approve"}, "person"),
+        ("PUT", "/api/v2/letters/outboxes/o1/grants/bot/ops", {}, "person"),
+        ("DELETE", "/api/v2/letters/outboxes/o1/grants/bot/ops", None, "person"),
+        ("PUT", "/api/v2/letters/bots/ops/settings", {"mode": "approve"}, "person"),
+        ("POST", "/api/v2/inbound/company-connection", {"code": "x"}, "person"),
+        ("PUT", "/api/v2/system/storage", {"bucket": "acme-files"}, "person"),
         ("GET", "/api/v2/tasks", None, "person"),
     ],
 )
@@ -180,3 +197,48 @@ def test_a_key_card_is_canceled_on_the_turn(api):
     cited, _ = turn_headers(api, "Never mind the analytics key")
     canceled = api.post(f"/api/v2/credential-requests/{card['id']}/cancel", json={}, headers=cited)
     assert canceled.status_code == 200 and canceled.json()["status"] == "canceled", canceled.text
+
+
+def test_the_assistant_turns_on_a_bots_app_view_but_agent_ops_needs_the_persons_click(api, agent_ops):
+    _, attempt = assistant_turn(api, "ana-test", "Let ops view the app")
+    cited = {**headers(attempt["token"]), "X-Tico-On-Behalf-Of": "turn"}
+    ran = api.post("/api/v2/bots/ops/app-view", json={"on": True}, headers=cited)
+    assert ran.status_code == 200, ran.text
+    lent = agent_ops_turn(api, agent_ops, person="ana-test", text="Let ops view the app")
+    refused = api.post(
+        "/api/v2/bots/ops/app-view",
+        json={"on": False},
+        headers={**headers(lent["token"]), "X-Tico-On-Behalf-Of": "turn"},
+    )
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "forbidden", refused.text
+
+
+def test_moved_guards_refuse_agent_ops_until_the_person_confirms(api):
+    auth = api.app.state.auth
+    lent = Identity("human:ana", "owner", via="botops")
+    assert delegated_unconfirmed(lent) and not delegated_unconfirmed(replace(lent, confirmed=True))
+    for guard in (team_build._may_build, lambda who: letters.require_admin(auth, who)):
+        with pytest.raises(Problem) as refused:
+            guard(lent)
+        assert refused.value.status == 403
+        guard(replace(lent, confirmed=True))  # the person's own click on its Confirm card
+        guard(Identity("human:ana", "owner", via="assistant"))  # met `allowed` at the door
+
+
+# The one place a write's delegate is judged: `assistant.allowed` for the Assistant's turns and the auth helpers for the
+# rest. A route that writes its own `who.via and not ... confirmed` slips past the classification.
+HAND_WRITTEN = re.compile(r"\.via and not .*confirmed|via == [\"']botops[\"'] and not .*confirmed")
+JUDGES = {"backend/assistant.py", "backend/auth.py"}
+
+
+def test_no_route_judges_a_delegate_by_hand():
+    root = Path(__file__).parents[2]
+    found = [
+        f"{path.relative_to(root)}:{n}"
+        for top in ("backend", "clients")
+        for path in sorted((root / top).rglob("*.py"))
+        if "tests" not in path.relative_to(root).parts and str(path.relative_to(root)) not in JUDGES
+        for n, line in enumerate(path.read_text().splitlines(), 1)
+        if HAND_WRITTEN.search(line)
+    ]
+    assert not found, found

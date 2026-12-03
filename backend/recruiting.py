@@ -32,6 +32,7 @@ from . import lifecycle
 from . import models as M
 from . import releases
 from . import recruit_rank as R
+from .auth import delegated_unconfirmed
 from .store import Problem
 from . import bot_settings as BS
 
@@ -947,8 +948,9 @@ def candidates(auth, onboarding, c, who, seat_id):
 # ------------------------------------------------------------------ 3. the pick
 def _may_hire(auth, c, who, row):
     """Whoever may change the seat picks for it: the owner, or a person it reports up to, in person or on a request
-    they confirmed. A bot never picks, and Agent Ops acting for someone does so only on their confirmed request."""
-    if who.role not in ("owner", "human") or (who.via and not who.confirmed):
+    they confirmed (a hire is a Confirm card for the Assistant, backend/assistant.py CARD). A bot never picks, and Agent
+    Ops acting for someone does so only on their confirmed request."""
+    if who.role not in ("owner", "human") or delegated_unconfirmed(who):
         raise Problem(
             "forbidden", "Only a person picks a candidate for a seat: the owner, or someone the seat reports up to", 403
         )

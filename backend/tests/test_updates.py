@@ -47,9 +47,12 @@ def test_update_requests_never_wake_counsel_which_cannot_publish(api, kind):
         assert H.RULES_OWNER not in updates.redo(c, kind, "2026-09-29")
         with pytest.raises(Problem):
             updates.redo(c, kind, "2026-09-29", [H.RULES_OWNER])
-        assert updates.settings(c, H.RULES_OWNER) == {"daily": False, "weekly": False}
+        assert updates.settings(c, H.RULES_OWNER) == {"daily": False, "weekly": False, "every_days": 7}
         with pytest.raises(Problem):
             updates.set_settings(c, H.RULES_OWNER, **{kind: True})
+        with pytest.raises(Problem) as refused:
+            updates.set_settings(c, H.RULES_OWNER, every_days=14)
+        assert refused.value.status == 422
 
 
 def test_an_old_queued_counsel_update_is_skipped_without_sending_a_request(api):

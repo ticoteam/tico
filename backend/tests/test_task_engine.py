@@ -457,6 +457,21 @@ def test_a_bot_cannot_close_a_persons_request_it_does_not_own_and_is_told_to_ask
     assert closed["status"] == "closed"
 
 
+@pytest.mark.parametrize(
+    "stage",
+    [{"name": "Sign off", "owner": ANA}, {"name": "Hand over", "owner": "bot:builder", "by_hand": True}],
+    ids=["a person's stage", "a stage moved by hand"],
+)
+def test_no_bot_closes_a_task_waiting_on_a_person_its_owner_included(c, general, stage):
+    X.pipeline(c, "manual", "Manual", (stage,))
+    waiting = X.new_task(c, "bot:manager", "Renew the Acme lease", "manual", assignee="bot:builder")
+    for bot in ("bot:builder", "bot:manager"):
+        with _refused("task_needs_person") as refused:
+            E.move(c, waiting["id"], E.CLOSED, bot, "Not needed", seen_version=waiting["version"])
+        assert f"waits on a person in {stage['name']}" in str(refused.value)
+    assert E.move(c, waiting["id"], E.CLOSED, ANA, "Not needed")["status"] == "closed", "a person closes it"
+
+
 def test_reopen_needs_a_note_and_goes_back_to_the_stage_the_task_left(c, build):
     row = X.new_task(c, ANA, "Build the importer", "eng")
     E.fill_open_slots(c)

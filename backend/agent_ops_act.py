@@ -11,7 +11,7 @@ Secrets go through Credentials, never arbitrary API request bodies.
 from dataclasses import replace
 from fastapi.responses import JSONResponse
 from . import team_rules, usage_limits
-from .auth import Identity
+from .auth import Identity, delegated_unconfirmed
 from .onboarding import AGENT_OPS
 from . import rooms
 from .message_via import is_delegated
@@ -2007,7 +2007,7 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
 
     def risky(who):
         """A delegated identity that has not been confirmed: Agent Ops acting for a person, before their click."""
-        return who.via == "botops" and not who.confirmed
+        return delegated_unconfirmed(who)
 
     return (
         act_for_requester,

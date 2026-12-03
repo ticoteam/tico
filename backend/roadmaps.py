@@ -18,6 +18,7 @@ from pydantic import Field
 from . import api_routing
 from .api_answers import roadmaps as A
 from . import hubdb as H
+from .auth import delegated_unconfirmed
 from .deps import Injected
 from .models import Contract
 from .store import Problem
@@ -428,7 +429,7 @@ def create_requester(request: Request, tid: str, body: RequesterInput, deps: Inj
             actor = H.resolve_actor(c, body.actor)
             if not actor or not (H.is_human(actor) or H.is_bot(actor)) or not H._actor_exists(c, actor):
                 raise Problem('identity', 'Teammate not found', 422)
-        if (actor != who.actor or not actor) and who.via == 'botops' and not who.confirmed:
+        if (actor != who.actor or not actor) and delegated_unconfirmed(who):
             # Agent Ops acting for a person adds a teammate or an outside contact only on that person's own tap.
             made = getattr(request.app.state, 'agent_ops_propose', None)
             if made:
@@ -464,7 +465,7 @@ def delete_requester(request: Request, tid: str, rid: str, body: Contract, deps:
         own = c.execute(
             'SELECT 1 FROM task_requesters WHERE task_id=? AND id=? AND actor=?', (row['id'], rid, who.actor)
         ).fetchone()
-        if not own and who.via == 'botops' and not who.confirmed:
+        if not own and delegated_unconfirmed(who):
             return request.app.state.agent_ops_propose(
                 c,
                 who,
@@ -492,7 +493,7 @@ def update_requester(request: Request, tid: str, rid: str, body: RequesterInput,
     def work(c):
         who = request.state.identity
         row = _task(auth, mover, c, who, tid, True)
-        if who.via == 'botops' and not who.confirmed:
+        if delegated_unconfirmed(who):
             return request.app.state.agent_ops_propose(
                 c,
                 who,

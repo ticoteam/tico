@@ -24,7 +24,7 @@ from pydantic import ConfigDict, Field, ValidationError
 
 from clients.gateway import user_agent
 
-from .auth import validate_identity
+from .auth import not_in_person, validate_identity
 from . import api_routing
 from . import outbound_tls
 from .models import Contract
@@ -294,7 +294,7 @@ class Inbound:
         if (
             who.role not in ('owner', 'human')
             or not who.actor.startswith('human:')
-            or (who.via and not (tap and who.confirmed))
+            or not_in_person(who, tap)
             or any((who.support, who.via_token, who.runner_id, who.attempt_id, who.agent, who.task_actor))
         ):
             raise forbidden

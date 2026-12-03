@@ -1388,9 +1388,24 @@ def _may_go_back_to(conn: "sqlite3.Connection", by: str, row: Row, target: Row) 
 def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
     """A bot can't close a person's request it does not own (C8): a task a person asked for that no task filed. It asks
     the person why it can't be done, and they close it or reassign it. A person closes anything; a bot closes its own
-    tasks (the person can reopen them), what a bot asked for and what a task filed."""
+    tasks (the person can reopen them), what a bot asked for and what a task filed. No bot closes a task while it waits
+    on a person: in a stage moved by hand or one a person owns, its owner bot included."""
+    if not is_bot(by):
+        return
+    stage = row.get("stage") or {}
+    if stage.get("by_hand") or is_human(stage.get("owner")):
+        _refuse(
+            conn,
+            by,
+            "task_needs_person",
+            f"This task waits on a person in {stage.get('name')}; ask them, or snooze it.",
+            row["id"],
+            row=row,
+            then=("ask", "snooze"),
+            version=row.get("version"),
+        )
     requester = row.get("requester_id")
-    if not is_bot(by) or not is_human(requester) or by == row.get("owner_id"):
+    if not is_human(requester) or by == row.get("owner_id"):
         return
     if conn.execute("SELECT 1 FROM links WHERE to_task_id=?", (row["id"],)).fetchone():
         return

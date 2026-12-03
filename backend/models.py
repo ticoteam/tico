@@ -2117,6 +2117,7 @@ class UpdateReply(Contract):
 class UpdateSettings(Contract):
     daily: bool | None = None
     weekly: bool | None = None
+    every_days: int | None = Field(default=None, ge=1, le=30)
 
 
 class PersonalTokenCreate(Contract):

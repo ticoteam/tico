@@ -59,6 +59,10 @@ RUN_LIMIT_S = 75 * 60  # a request whose run has not ended in this long is given
 PICKUP_LIMIT_S = 20 * 60  # ...and one no computer picked up in this long: move on (it may still post later)
 KINDS = ("daily", "weekly")
 MANAGER_WAIT_S = 90 * 60  # a manager waits this long for late reports, then writes with what it has
+# A queued request's reason while its bot waits out a usage limit or its Paid by plan: it stays queued, is asked once
+# the bot can run, and no manager waits on it.
+WAIT_PREFIX = "waiting: "
+PAYER_WAITS = ("payer_wait", "cooling_off")
 LEARNINGS_MAX = 15  # learnings a bot is handed in one request (the Learn step, PR5)
 # A linter checks the shape of every update. The feed is skimmed, so a wall of text comes back with how to write it, as a
 # warning on the accepted post (refused only when TICO_STYLE_LINT=refuse): rewriting cost bots whole runs. An empty update
@@ -127,28 +131,41 @@ def effective_kind(kind, slides, day=None):
     return kind or ("weekly" if slides else kind_for(day or today()))
 
 
+EVERY_DAYS = (1, 30)  # how often a bot writes its update, in days (update_settings.every_days)
+EVERY_DAYS_DEFAULT = 7
+
+
 def settings(c, bot):
     # The Rules Owner speaks only on the private task it was asked to read; it cannot publish an update.
     if bot == H.RULES_OWNER:
-        return {"daily": False, "weekly": False}
-    row = c.execute("SELECT daily, weekly FROM update_settings WHERE bot=?", (bot,)).fetchone()
-    return {"daily": bool(row["daily"]) if row else True, "weekly": bool(row["weekly"]) if row else True}
+        return {"daily": False, "weekly": False, "every_days": EVERY_DAYS_DEFAULT}
+    row = c.execute("SELECT daily, weekly, every_days FROM update_settings WHERE bot=?", (bot,)).fetchone()
+    if not row:
+        return {"daily": True, "weekly": True, "every_days": EVERY_DAYS_DEFAULT}
+    return {"daily": bool(row["daily"]), "weekly": bool(row["weekly"]), "every_days": row["every_days"]}
 
 
-def set_settings(c, bot, daily=None, weekly=None):
+def set_settings(c, bot, daily=None, weekly=None, every_days=None):
     now = settings(c, bot)
     daily = now["daily"] if daily is None else bool(daily)
     weekly = now["weekly"] if weekly is None else bool(weekly)
-    if bot == H.RULES_OWNER and (daily or weekly):
+    if bot == H.RULES_OWNER and (daily or weekly or every_days is not None):
         raise Problem(
             "updates_unavailable", "The Rules Owner speaks only on its own task and cannot publish updates", 422
         )
+    every_days = now["every_days"] if every_days is None else every_days
+    if (
+        isinstance(every_days, bool)
+        or not isinstance(every_days, int)
+        or not EVERY_DAYS[0] <= every_days <= EVERY_DAYS[1]
+    ):
+        raise Problem("every_days", "every_days is a whole number of days from 1 to 30", 422)
     c.execute(
-        "INSERT INTO update_settings(bot,daily,weekly) VALUES(?,?,?) ON CONFLICT(bot) DO UPDATE SET "
-        "daily=excluded.daily, weekly=excluded.weekly",
-        (bot, int(daily), int(weekly)),
+        "INSERT INTO update_settings(bot,daily,weekly,every_days) VALUES(?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
+        "daily=excluded.daily, weekly=excluded.weekly, every_days=excluded.every_days",
+        (bot, int(daily), int(weekly), every_days),
     )
-    return {"daily": daily, "weekly": weekly}
+    return {"daily": daily, "weekly": weekly, "every_days": every_days}
 
 
 # ----------------------------------------------------------------------------- the org chart
@@ -285,6 +302,8 @@ def _holding(c, row, chart=None, seen=frozenset()):
     rows = c.execute(
         f"SELECT * FROM update_queue WHERE kind=? AND day=? AND bot IN ({marks})", (row["kind"], row["day"], *reports)
     ).fetchall()
+    # A report waiting out a usage limit or its plan may wait all day: its manager writes without it.
+    rows = [r for r in rows if not (r["state"] == "queued" and (r["reason"] or "").startswith(WAIT_PREFIX))]
     if not any(r["state"] in ("queued", "sent") for r in rows):
         return False, False
     if any(
@@ -391,6 +410,24 @@ def _busy(c, bot):
         ).fetchone()
         is not None
     )
+
+
+def _would_wait(c, bot):
+    """The words for why this bot's next turn would wait now (a usage limit on the login it signs in with), else None.
+    Its Paid by plan's wait is per job, so it is judged on the sent job in `settle_sent`."""
+    from . import holds
+
+    if kind := holds.why(c, bot, kinds=(holds.USAGE_LIMIT,)):
+        return holds.words(c, bot, kind, None)
+    return None
+
+
+def _payer_waiting(c, bot):
+    """Whether the claim's last look at this bot's queued work found it waiting on its Paid by plan or a usage limit
+    (queue_refusals, the observation Health and the chat read)."""
+    from . import queue_refusals
+
+    return queue_refusals.state(c, bot).get("reason") in PAYER_WAITS
 
 
 def meeting_reader(who):
@@ -517,7 +554,8 @@ def settle_sent(c, row):
     if age > RUN_LIMIT_S + PICKUP_LIMIT_S:
         _finish(c, row, "missed", "its run did not end")
         return False
-    return True
+    # Released but refused for its plan or a usage limit: it starts when that clears, so the queue moves on meanwhile.
+    return not (job and job["state"] == "queued" and not job["held"] and _payer_waiting(c, row["bot"]))
 
 
 def learning_feedback(c, row, posted=None):
@@ -1256,6 +1294,11 @@ def dispatch(c, at=None, assistant=None, build=True):
             continue
         if _busy(c, row["bot"]):
             continue  # asked later today, once its run is over
+        if wait := _would_wait(c, row["bot"]):
+            c.execute("UPDATE update_queue SET reason=? WHERE id=?", (WAIT_PREFIX + wait, row["id"]))
+            continue  # stays queued with nothing sent: asked once it can run
+        if (row["reason"] or "").startswith(WAIT_PREFIX):
+            c.execute("UPDATE update_queue SET reason=NULL WHERE id=?", (row["id"],))
         chart = chart or _chart(c)
         if waits_on_reports(c, row, chart):
             continue  # asked once its reports are in, or the wait is up
@@ -1286,7 +1329,8 @@ def dispatch(c, at=None, assistant=None, build=True):
         return row["bot"]
     # A day that ends with bots never free leaves their requests behind; they are missed.
     for row in c.execute("SELECT * FROM update_queue WHERE state='queued' AND day<? AND redo=0", (day,)).fetchall():
-        _finish(c, row, "missed", "it was busy all day")
+        waited = (row["reason"] or "").startswith(WAIT_PREFIX)
+        _finish(c, row, "missed", row["reason"] if waited else "it was busy all day")
     return None
 
 

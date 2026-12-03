@@ -22,6 +22,7 @@ from pydantic import Field
 from . import api_routing
 from . import blob_s3
 from . import models as M
+from .auth import not_in_person
 from .blobs import Blobs, Location
 from .deps import Injected
 from .store import H, Problem
@@ -112,7 +113,7 @@ def view(c, settings, blobs):
 def require_owner(who, tap=False):
     """The owner, as themselves: never a bot, Agent Ops or the Assistant acting for them. `tap`: their own tap on a Confirm
     card counts too (a change with no secret in it; backend/assistant.py confirm)."""
-    if who.role != "owner" or (who.via and not (tap and who.confirmed)) or who.task_actor:
+    if who.role != "owner" or not_in_person(who, tap) or who.task_actor:
         raise Problem("forbidden", "Only the owner sets where the company's files are stored, signed in to Tico", 403)
 
 

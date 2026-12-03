@@ -438,7 +438,7 @@ def update_reply(request: Request, uid: str, body: M.UpdateReply, deps: Injected
 
 @router.get(
     "/api/v2/bots/{bot}/updates",
-    **api_v2("Updates", "getBotUpdateSettings", "A bot's daily and weekly update settings"),
+    **api_v2("Updates", "getBotUpdateSettings", "A bot's update settings: daily, weekly and every_days"),
 )
 def update_settings_show(request: Request, bot: str, deps: Injected):
     store = deps.store
@@ -460,7 +460,7 @@ def update_settings(request: Request, bot: str, body: M.UpdateSettings, deps: In
         nonlocal bot
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         may_edit_routines(c, who, bot)
-        return {"bot": bot, **updates.set_settings(c, bot, body.daily, body.weekly)}
+        return {"bot": bot, **updates.set_settings(c, bot, body.daily, body.weekly, body.every_days)}
 
     return mutate(request, body, work)
 

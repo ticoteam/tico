@@ -136,6 +136,19 @@ class Identity:
     view: str = ""
 
 
+def delegated_unconfirmed(who: Identity) -> bool:
+    """Agent Ops acting with a person's rights before the person's own click on its Confirm card. The Assistant's turns
+    are judged at the door (backend/assistant.py `allowed`), Agent Ops' are not, so a route that its class keeps from an
+    unconfirmed turn refuses this one itself."""
+    return who.via == "botops" and not who.confirmed
+
+
+def not_in_person(who: Identity, tap: bool = False) -> bool:
+    """Someone acting for the person (the Assistant, Agent Ops, a page's chat, a routine) rather than the person signed in,
+    unless `tap` admits the person's own tap on a Confirm card. For a guard shared by routes only the person reaches."""
+    return bool(who.via) and not (tap and who.confirmed)
+
+
 def touch(c, sql, args):
     """A last_used hint, written only if the database is free right now: on a pooled read connection (outside the
     writer gate) the 30 s busy timeout would otherwise hold every sign-in, SSE re-auth included, behind a writer."""
