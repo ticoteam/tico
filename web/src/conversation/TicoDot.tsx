@@ -26,7 +26,7 @@ export function useDot(doing: DotState | null): void {
 /** Tico's Dot while its chat is not drawn (the sheet folded and not opened yet): what the chat would show of Tico's
     runs and of a send on its way, from the live runs and the timeline already held, never reading the timeline. */
 export function TicoDot({ id }: { id: string }): null {
-  useFollow({ conversation: id });
+  useFollow({ thread: id });
   const held = useInfiniteQuery({ ...timelineQuery(id), enabled: false });
   useDot(dotFor(withUnsent(rowsOf(held.data), useUnsent(id)), useReplying(id)));
   return null;
