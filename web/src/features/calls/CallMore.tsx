@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Call } from '@/api/schema';
 import { useActors } from '@/data';
+import { nativeCalls } from '@/desktop';
 import { FilePreview } from '@/features/library/exports';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
@@ -9,7 +10,7 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuSub } from '@/kit/Menu';
 import { Face, press, useNameOf, type InCall } from './parts';
-import { attachScreen, type CallState } from './session';
+import { attachScreen, showScreen, type CallState } from './session';
 
 /* What a call does beyond mute and leave (old thread-call-live.ts callBarDraw, call-window.ts cwPop): share a screen,
    bring an agent in, and End for whoever started it. */
@@ -112,7 +113,12 @@ export function Shared({ c, s, who, me }: { c: Call; s: CallState; who: InCall[]
           {stage.kind === 'screen' ? (by === 'You' ? 'are sharing' : 'is sharing') : (stage.title ?? 'a file')}
         </figcaption>
         <div className="shot">
-          {stage.kind === 'screen' ? (
+          {stage.kind === 'screen' && nativeCalls() ? (
+            // the iPhone app draws the screen in its own full-screen sheet
+            <Button icon="expand" onClick={showScreen}>
+              View screen
+            </Button>
+          ) : stage.kind === 'screen' ? (
             <Screen key={`${s.sharing ? 'me' : (s.screen ?? '')}`} s={s} />
           ) : stage.no_access || !stage.file_id ? (
             <Empty title="You can't open this file" icon="lock" />

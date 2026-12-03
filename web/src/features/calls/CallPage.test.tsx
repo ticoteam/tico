@@ -6,7 +6,7 @@ import type { Call } from '@/api/schema';
 import { ActionsRoot, run } from '@/actions';
 import { ticoRoomQuery } from '@/conversation';
 import { queryClient } from '@/data';
-import { openCallWindow, watchCallWindow, type CallWindowState, type TicoDesktop } from '@/desktop';
+import { openCallWindow, watchCallWindow, type CallWindowState, type TicoDesktop, type TicoNativeCalls } from '@/desktop';
 import { Toasts } from '@/kit/Toast';
 import { dot } from '@/tico/dot';
 import './actions';
@@ -730,5 +730,76 @@ describe('The desktop app’s small call window', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back to the app' }));
     await waitFor(() => expect(t.callWindow.close).toHaveBeenCalledWith('return'));
     expect(posted.some((u) => u.endsWith(`/calls/${ROOM}/leave`))).toBe(true);
+  });
+});
+
+/* The iPhone app: `window.tico` with the native call and no small window or updater. */
+function fakeIPhone() {
+  const calls = {
+    join: vi.fn(async () => undefined),
+    leave: vi.fn(async () => undefined),
+    setMuted: vi.fn(async () => undefined),
+    showRoutes: vi.fn(),
+    showScreen: vi.fn(),
+    watchLevels: vi.fn(),
+    current: vi.fn(async (): Promise<Awaited<ReturnType<TicoNativeCalls['current']>>> => null),
+    onState: vi.fn(() => () => {}),
+  } satisfies TicoNativeCalls;
+  const t = {
+    version: '1.0',
+    platform: 'ios',
+    companies: { list: vi.fn(async () => []), switchTo: vi.fn(), add: vi.fn(), remove: vi.fn(), reportSelf: vi.fn(), onChange: vi.fn(() => () => {}) },
+    setBadge: vi.fn(),
+    calls,
+    haptic: vi.fn(),
+  } satisfies TicoDesktop;
+  (window as { tico?: TicoDesktop }).tico = t;
+  return { t, calls };
+}
+
+describe('The iPhone app’s call', () => {
+  afterEach(() => {
+    delete (window as { tico?: TicoDesktop }).tico;
+  });
+
+  it('joins through the app: no microphone or LiveKit here, no small window, Audio opens the route picker', async () => {
+    const { t, calls } = fakeIPhone();
+    show();
+    await joined();
+    expect(calls.join).toHaveBeenCalledWith({ callId: ROOM, url: 'wss://example.invalid', token: 'test-token', title: 'Pricing review', muted: false, me: 'human:me', attempt: expect.any(Number) });
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(lk.rooms).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Open in a small window' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Microphone' })).toBeNull();
+    expect(calls.watchLevels).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Audio' }));
+    expect(calls.showRoutes).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+    await waitFor(() => expect(calls.setMuted).toHaveBeenCalledWith(true));
+    expect(t.haptic).toHaveBeenCalledWith('medium');
+    fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
+    await waitFor(() => expect(posted.some((u) => u.endsWith(`/calls/${ROOM}/leave`))).toBe(true));
+    expect(calls.leave).toHaveBeenCalled();
+    expect(calls.watchLevels).toHaveBeenLastCalledWith(false);
+  });
+
+  it('a shared screen opens in the app’s own sheet instead of a video here', async () => {
+    const { calls } = fakeIPhone();
+    base = { stage: { kind: 'screen', by: 'human:ana' } as Call['stage'] };
+    queryClient.setQueryData(callQuery(ROOM).queryKey, call());
+    show();
+    await joined();
+    fireEvent.click(await screen.findByRole('button', { name: 'View screen' }));
+    expect(calls.showScreen).toHaveBeenCalledOnce();
+    expect(screen.queryByLabelText('Shared screen')).toBeNull();
+  });
+
+  it('the small window’s address waits for Join on the phone, which has no small window', async () => {
+    fakeIPhone();
+    show(`/call/${ROOM}?window=1`);
+    expect(await screen.findByRole('link', { name: 'Back to the app' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Join' })).toBeTruthy();
+    expect(posted.some((u) => u.endsWith(`/calls/${ROOM}/join`))).toBe(false);
+    expect(await run('shell.openCallWindow', { id: ROOM }, { via: 'click' })).toMatchObject({ ok: false });
   });
 });

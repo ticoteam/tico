@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { refusal, run } from '@/actions';
 import type { ReleaseOffer } from '@/data';
-import { desktopApp, useCallWindow, type UpdateState } from '@/desktop';
+import { desktop, desktopApp, useCallWindow, type UpdateState } from '@/desktop';
 import { isCallActive, useCall } from '@/features/calls/routing';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { toast } from '@/kit/Toast';
@@ -10,7 +10,8 @@ import { Line, SwitchLine, Verb, useVisible } from './parts';
 import { Version } from './Version';
 
 /* General › Tico (t-settings-general): the version this company runs. Inside the desktop app (a browser has no bridge)
-   also its update (restarting is refused while a call is on) and whether it opens at login: this computer's own. */
+   also its update (restarting is refused while a call is on) and whether it opens at login: this computer's own. The
+   iPhone app updates through the App Store and has neither, so it shows only its version. */
 
 const AFTER_CALL = 'Restart after the call ends';
 const vPrefix = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
@@ -20,10 +21,16 @@ export function TicoSection({ version, update, owner = false }: { version?: stri
     <Section name="Tico" target="setting:tico">
       <Facts label="Tico">
         {update ? <Version update={update} owner={owner} desktop={!!desktopApp()} /> : <LabelValue label="Version">{version}</LabelValue>}
-        {desktopApp() && <Desktop />}
+        {desktopApp() ? <Desktop /> : <AppVersion />}
       </Facts>
     </Section>
   );
+}
+
+/** The iPhone app has no updater or login item to show: only which build this is. */
+function AppVersion() {
+  const version = desktop()?.version;
+  return version ? <LabelValue label="App">{vPrefix(version)}</LabelValue> : null;
 }
 
 function Desktop() {

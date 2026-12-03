@@ -17,7 +17,7 @@ function bridge(open: (callId: string, send: Listener) => Promise<void>) {
       }),
       current: vi.fn(async () => null),
     },
-  } as unknown as TicoDesktop;
+  } as unknown as TicoDesktop & Required<Pick<TicoDesktop, 'callWindow'>>;
   (window as { tico?: TicoDesktop }).tico = t;
   return t;
 }

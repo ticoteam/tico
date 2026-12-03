@@ -2,7 +2,7 @@ import * as z from 'zod/mini';
 import { defineAction, run } from '@/actions';
 import { directoryQuery, meQuery } from '@/data';
 import { companiesBridge } from './companies';
-import { desktop, openCallWindow } from '@/desktop';
+import { haptic, hasCallWindow, openCallWindow } from '@/desktop';
 
 /* What the menu's own controls do, as actions so Tico can do them too: add a teammate from the Team section's plus,
    and, in the desktop app, switch to or add a company. The account menu's rows are other parts' actions
@@ -32,9 +32,10 @@ export const switchCompany = defineAction({
   kind: 'view',
   input: z.strictObject({ id: z.string().check(z.minLength(1), z.maxLength(200), z.describe("a company's id from the desktop app's list")) }),
   can: () => !!companiesBridge(),
-  run: async (_ctx, { id }) => {
+  run: async ({ via }, { id }) => {
     const b = companiesBridge();
     if (!b) throw new Error('only the desktop app holds other companies');
+    if (via !== 'tico') haptic('selection');
     await b.switchTo(id);
   },
   did: () => 'Switched company',
@@ -64,7 +65,7 @@ export const openCallInWindow = defineAction({
   kind: 'view',
   tico: false,
   input: z.strictObject({ id: z.string().check(z.minLength(1), z.maxLength(200), z.describe('a call id')) }),
-  can: () => !!desktop(),
+  can: () => hasCallWindow(),
   run: async ({ router, via }, { id }) => {
     await run('calls.leave', {}, { via });
     await openCallWindow(id);

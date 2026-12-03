@@ -2,7 +2,7 @@ import type { Call, MeetingImporterList } from '@/api/schema';
 import * as z from 'zod/mini';
 import { defineAction, type Ctx } from '@/actions';
 import { meQuery } from '@/data';
-import { callWindowControls, desktop, isCallWindow } from '@/desktop';
+import { callWindowControls, haptic, isCallWindow } from '@/desktop';
 import { TRANSCRIPT_SOURCE_IDS, VIEWS, type TranscriptSource } from './model';
 import {
   addToCall,
@@ -372,7 +372,10 @@ export const toggleMuteAction = defineAction({
   kind: 'change',
   tico: false,
   input: z.strictObject({}),
-  run: () => toggleMute(),
+  run: () => {
+    haptic('medium');
+    return toggleMute();
+  },
 });
 
 export const addPeople = defineAction({
@@ -449,13 +452,13 @@ export const backToApp = defineAction({
   kind: 'view',
   tico: false,
   input: z.strictObject({}),
-  can: (ctx) => !!desktop() && smallWindow(ctx),
+  can: (ctx) => !!callWindowControls() && smallWindow(ctx),
   run: async () => {
-    const t = desktop();
-    if (!t) throw new Error(NO_WINDOW);
+    const w = callWindowControls();
+    if (!w) throw new Error(NO_WINDOW);
     await leave();
     // 'return': the main window takes the call; a plain close() would end as 'closed' (left)
-    await t.callWindow.close('return');
+    await w.close('return');
   },
   did: () => 'Moved the call back to the app',
 });

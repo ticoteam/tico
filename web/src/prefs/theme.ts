@@ -9,10 +9,23 @@ export const THEME_KEY = 'theme.v1';
 const LIGHT = '(prefers-color-scheme: light)';
 const systemLight = () => typeof window.matchMedia === 'function' && window.matchMedia(LIGHT).matches;
 
-/** Dark unless chosen light, or "system" on a light device: what boot.js does. */
+/** The window's ground in each theme (styles/tokens.css --ground), for when the styles have not loaded. */
+const GROUND = { light: '#E9E9E9', dark: '#0B0B0B' } as const;
+
+/** Dark unless chosen light, or "system" on a light device: what boot.js does. The theme-color follows, so a browser's
+    bar and the iPhone app's own chrome (WKWebView themeColor) take the page's ground with no message of their own. */
 export function applyTheme(theme: unknown): void {
   const light = theme === 'light' || (theme === 'system' && systemLight());
-  document.documentElement.setAttribute('data-theme', light ? 'light' : 'dark');
+  const root = document.documentElement;
+  root.setAttribute('data-theme', light ? 'light' : 'dark');
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta) {
+    meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    document.head.append(meta);
+  }
+  const ground = getComputedStyle(root).getPropertyValue('--ground').trim();
+  meta.content = ground || GROUND[light ? 'light' : 'dark'];
 }
 
 /** Saves the choice on this device and applies it at once. */

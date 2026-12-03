@@ -22,7 +22,7 @@ import stat
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
 import jwt
@@ -49,6 +49,17 @@ LABEL = re.compile(r"[^\x00-\x1f\x7f<>]{1,40}")
 # and `POST /auth/token` exchanges the code (with the PKCE verifier) for a bearer session.
 TOKEN_PATH = "/auth/token"
 REVOKE_PATH = "/auth/token/revoke"
+# The iPhone app signs a company in from the system sign-in sheet: `/auth/login?next=tico://signin&code_challenge=`
+# ends the sheet on NATIVE_NEXT with the code in the fragment (or `#error=`), and the company's own web view then posts
+# the code and verifier to SESSION_PATH, which sets that web view's session cookie. The code is bound to NATIVE_ORIGIN:
+# no website can be that origin, so neither exchange takes the other's code.
+NATIVE_NEXT = "tico://signin"
+NATIVE_ORIGIN = "tico-app"
+SESSION_PATH = "/auth/session"
+# Its login-CSRF guard: a form or an image on another site cannot send a custom header, and a cross-origin script
+# cannot either, because backend/cors.py never allows it in a preflight.
+NATIVE_HEADER = "Tico-Native-Sign-In"
+SESSION_BODY_LIMIT = 4096
 BEARER_PREFIX = "tico_st_"
 CODE_WINDOW = 60
 CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -278,7 +289,7 @@ class Oidc:
         body = _b64(json.dumps(payload, separators=(",", ":")).encode())
         return body + "." + _b64(hmac.new(self.secret, body.encode(), hashlib.sha256).digest())
 
-    def _unsign(self, value):
+    def _unsign(self, value, allow_expired=False):
         body, _, mac = str(value or "").partition(".")
         good = _b64(hmac.new(self.secret, body.encode(), hashlib.sha256).digest())
         if not body or not hmac.compare_digest(mac, good):
@@ -287,7 +298,9 @@ class Oidc:
             payload = json.loads(_unb64(body))
         except ValueError:
             raise SignInError("login cookie is unreadable") from None
-        if not isinstance(payload, dict) or float(payload.get("e", 0)) < time.time():
+        if not isinstance(payload, dict):
+            raise SignInError("login cookie is unreadable")
+        if not allow_expired and float(payload.get("e", 0)) < time.time():
             raise SignInError("login expired")
         return payload
 
@@ -725,9 +738,24 @@ class Oidc:
         )
         return code
 
-    def redeem_code(self, c, code, verifier, origin):
-        """A bearer session for the code, once. The code is spent whether or not the rest checks out."""
+    def native_attempt(self, cookie):
+        """Whether the pending login in `cookie` is the iPhone app's: its failures go back to the app, not to a page.
+        An expired cookie still counts (its signature is checked, its deadline is not): it only says where the failure
+        goes, and finish() still refuses the login."""
+        try:
+            pending = self._unsign(cookie, allow_expired=True)
+        except SignInError:
+            return False
+        return pending.get("x") == NATIVE_NEXT and bool(pending.get("c"))
+
+    def redeem_code(self, c, code, verifier, origin, previous=""):
+        """A session for the code, once: (session id, person) or None. The code is spent whether or not the rest checks
+        out, except the iPhone app's code offered anywhere but its own exchange: anyone may call /auth/token, and
+        doing so must not burn the app's sign-in. `previous` is a session id the caller already held, dropped with the
+        new one."""
         row = c.execute("SELECT * FROM oidc_codes WHERE code_hash=?", (digest(code),)).fetchone()
+        if row and row["origin"] == NATIVE_ORIGIN and origin.lower() != NATIVE_ORIGIN:
+            return None
         if row:
             c.execute("DELETE FROM oidc_codes WHERE code_hash=?", (digest(code),))
         good = _b64(hashlib.sha256(verifier.encode()).digest()) if VERIFIER.fullmatch(verifier) else ""
@@ -739,7 +767,7 @@ class Oidc:
             or origin.lower() != row["origin"]
         ):
             return None
-        return self.start_session(c, row["human"], row["email"]), row["human"]
+        return self.start_session(c, row["human"], row["email"], previous), row["human"]
 
     def revoke_session(self, raw):
         with self.store.transaction() as c:
@@ -846,6 +874,20 @@ def _active(auth):
     return auth.proxy
 
 
+def _native_error(reason, email=""):
+    """Ends the iPhone app's sign-in sheet with what went wrong. A page there would trap the person in the sheet, and
+    its links would start over without the app's PKCE challenge."""
+    fragment = {"error": reason}
+    email = re.sub(r"[^\x21-\x7e]", "", str(email or ""))[:254]
+    if email:
+        fragment["email"] = email
+    return RedirectResponse(
+        NATIVE_NEXT + "#" + urlencode(fragment),
+        status_code=302,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
 def _canonical_entry(settings, request, path, query):
     # Existing single-host proxies may replace Host; canonical entry is opt-in with aliases.
     if not os.environ.get("TICO_DOMAIN_ALIASES", "").strip():
@@ -905,9 +947,10 @@ def login(
     settings = auth.settings
     oidc = _active(auth)
     challenge = ""
-    target = None if next.startswith("/") else oidc.frontend_target(next)
+    native = next == NATIVE_NEXT
+    target = None if next.startswith("/") else NATIVE_NEXT if native else oidc.frontend_target(next)
     if target or (code_challenge and not next.startswith("/")):
-        # A separate frontend: only an allowed origin, and only with a PKCE challenge.
+        # A separate frontend or the iPhone app: only an allowed origin, and only with a PKCE challenge.
         if not target or not CHALLENGE.fullmatch(code_challenge):
             return _page(
                 settings,
@@ -936,6 +979,8 @@ def login(
         url, cookie = oidc.begin(next, bool(fresh), challenge, prompt)
     except SignInError as exc:
         log.warning("sign-in could not start: %s", exc.reason)
+        if challenge and native:
+            return _native_error("unavailable")
         return _page(
             settings,
             502,
@@ -944,7 +989,10 @@ def login(
             (LOGIN_PATH, "Try again"),
         )
     response = RedirectResponse(url, status_code=302)
-    oidc.set_cookie(response, oidc.login_cookie, cookie, LOGIN_WINDOW)
+    # The app's cookie outlives its signed ten-minute deadline so a late callback still finds the attempt and sends the
+    # sheet back to the app with an error; finish() still refuses it past the deadline.
+    keep = LOGIN_WINDOW * 6 if native and challenge else LOGIN_WINDOW
+    oidc.set_cookie(response, oidc.login_cookie, cookie, keep)
     return response
 
 
@@ -980,6 +1028,7 @@ def callback(request: Request, deps: Injected):
     settings, store = auth.settings, auth.store
     oidc = _active(auth)
     jar = cookies(request.headers)
+    native = oidc.native_attempt(jar.get(oidc.login_cookie, ""))
     try:
         from . import access
 
@@ -992,7 +1041,7 @@ def callback(request: Request, deps: Injected):
             human = oidc.person(c, email, account)
             if challenge:
                 # No cookie for a frontend: it gets a code, in the fragment so no server or log sees it.
-                origin = "%s://%s" % urlparse(target)[:2]
+                origin = NATIVE_ORIGIN if target == NATIVE_NEXT else "%s://%s" % urlparse(target)[:2]
                 sid = None
                 code = oidc.issue_code(c, human, email, challenge, origin)
             else:
@@ -1001,32 +1050,38 @@ def callback(request: Request, deps: Injected):
         # The browser's old session (of whoever was signed in before) ends with this refusal.
         if jar.get(oidc.cookie):
             oidc.revoke_session(jar.get(oidc.cookie))
-        response = _page(
-            settings,
-            403,
-            "You're not on the list",
-            "You're signed in as <b>"
-            + html.escape(exc.email)
-            + "</b>, and that address is not on "
-            + html.escape(settings.company_name)
-            + "'s list for "
-            + html.escape(settings.app_name)
-            + ".",
-            (LOGIN_PATH + "?prompt=select_account", "Use another account"),
-        )
+        if native:
+            response = _native_error("not_on_roster", exc.email)
+        else:
+            response = _page(
+                settings,
+                403,
+                "You're not on the list",
+                "You're signed in as <b>"
+                + html.escape(exc.email)
+                + "</b>, and that address is not on "
+                + html.escape(settings.company_name)
+                + "'s list for "
+                + html.escape(settings.app_name)
+                + ".",
+                (LOGIN_PATH + "?prompt=select_account", "Use another account"),
+            )
         response.delete_cookie(oidc.login_cookie, path="/", secure=oidc.secure, httponly=True)
         response.delete_cookie(oidc.cookie, path="/", secure=oidc.secure, httponly=True)
         return response
     except SignInError as exc:
         log.warning("sign-in refused: %s", exc.reason)
-        response = _page(
-            settings,
-            exc.status,
-            "Sign-in did not complete",
-            "Your sign-in could not be confirmed. Start again; if it keeps failing, "
-            "check that you are using your work account.",
-            (LOGIN_PATH, "Try again"),
-        )
+        if native:
+            response = _native_error("failed")
+        else:
+            response = _page(
+                settings,
+                exc.status,
+                "Sign-in did not complete",
+                "Your sign-in could not be confirmed. Start again; if it keeps failing, "
+                "check that you are using your work account.",
+                (LOGIN_PATH, "Try again"),
+            )
         response.delete_cookie(oidc.login_cookie, path="/", secure=oidc.secure, httponly=True)
         return response
     if challenge:
@@ -1062,13 +1117,10 @@ async def token(request: Request, deps: Injected):
     if not isinstance(body, dict) or not all(isinstance(body.get(k), str) for k in ("code", "code_verifier")):
         raise Problem("invalid_request", "Send JSON with code and code_verifier", 400)
 
-    def redeem():
-        with store.transaction() as c:
-            return oidc.redeem_code(
-                c, body["code"][:200], body["code_verifier"][:200], request.headers.get("origin", "")
-            )
-
-    made = await asyncio.to_thread(redeem)
+    # A native code is the iPhone app's (SESSION_PATH): no website can be its origin, so an Origin header saying it is
+    # comes from no browser, and earns no bearer session.
+    origin = request.headers.get("origin", "")
+    made = await _redeem(oidc, store, body, "" if origin.lower() == NATIVE_ORIGIN else origin)
     if not made:
         raise Problem("invalid_grant", "The code is wrong, expired, already used, or from another app", 400)
     sid, human = made
@@ -1082,6 +1134,82 @@ async def token(request: Request, deps: Injected):
         },
         headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
     )
+
+
+async def _redeem(oidc, store, body, origin, previous=""):
+    """The one redemption both exchanges share: (session id, person) for a good code, else None. The code is spent
+    either way."""
+
+    def redeem():
+        with store.transaction() as c:
+            return oidc.redeem_code(c, body["code"][:200], body["code_verifier"][:200], origin, previous)
+
+    return await asyncio.to_thread(redeem)
+
+
+async def _session_body(request):
+    """The code, verifier and optional next of POST /auth/session, as JSON or a form, read to SESSION_BODY_LIMIT."""
+    chunks, total = [], 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > SESSION_BODY_LIMIT:
+            raise Problem("too_large", "The sign-in request exceeds its limit", 413)
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    try:
+        if kind == "application/json":
+            body = json.loads(raw)
+        elif kind == "application/x-www-form-urlencoded":
+            body = {k: v[0] for k, v in parse_qs(raw.decode(), keep_blank_values=True).items() if len(v) == 1}
+        else:
+            body = None
+    except (ValueError, UnicodeDecodeError):
+        body = None
+    if not isinstance(body, dict) or not all(isinstance(body.get(k), str) for k in ("code", "code_verifier")):
+        raise Problem("invalid_request", "Send code and code_verifier as JSON or a form", 400)
+    if not isinstance(body.get("next", ""), str):
+        raise Problem("invalid_request", "next is a path", 400)
+    return body
+
+
+def _native_request(request, settings):
+    """Whether POST /auth/session comes from the iPhone app's own web view on this server, which loads it itself. The
+    custom header is the guard: a form, a link or an image on another site cannot add it, and a script on another
+    origin cannot either, since backend/cors.py never allows it. A browser's own fetch metadata must agree."""
+    if request.headers.get(NATIVE_HEADER) != "1":
+        return False
+    if request.headers.get("sec-fetch-site", "").strip().lower() not in ("", "none", "same-origin"):
+        return False
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    public = urlparse(settings.public_url)
+    return origin.strip().rstrip("/").lower() == ("%s://%s" % (public.scheme, public.netloc)).lower()
+
+
+@router.post(SESSION_PATH)
+async def native_session(request: Request, deps: Injected):
+    """Spend the iPhone app's one-time code (from `/auth/login?next=tico://signin`) for this web view's session cookie,
+    then go to `next`. A session the web view already held is replaced, never kept beside the new one."""
+    from .auth import cookies
+
+    auth = deps.auth
+    settings, store = auth.settings, auth.store
+    oidc = _active(auth)
+    if not _native_request(request, settings):
+        raise Problem("origin", "Only the " + settings.app_name + " app signs in here", 403)
+    body = await _session_body(request)
+    made = await _redeem(oidc, store, body, NATIVE_ORIGIN, cookies(request.headers).get(oidc.cookie, ""))
+    if not made:
+        raise Problem("invalid_grant", "The code is wrong, expired, already used, or from another app", 400)
+    response = RedirectResponse(
+        safe_next(body.get("next", "")),
+        status_code=303,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+    oidc.set_cookie(response, oidc.cookie, made[0], settings.session_absolute_seconds)
+    return response
 
 
 @router.post(REVOKE_PATH, **api_v2("Session", "revokeSession", "Sign the bearer session out", "Revoked"))
