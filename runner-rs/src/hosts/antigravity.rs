@@ -4584,7 +4584,7 @@ for line in sys.stdin:
         let kid = "0b7c4e2a-1d3f-4a5b-9c6d-7e8f90a1b2c3";
         let write = |id: &str, folder: &str, name: &str, v: Value| {
             let dir = home.join(format!(
-                "antigravity-acp/brain/{id}/.system_generated/{folder}"
+                "{APP_DATA_DIR}/brain/{id}/.system_generated/{folder}"
             ));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(name), v.to_string()).unwrap();
