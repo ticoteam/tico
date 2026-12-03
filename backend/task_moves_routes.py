@@ -29,7 +29,6 @@ from . import setup_live as _setup_live
 from . import task_asks as _task_asks
 from . import task_caps as _task_caps
 from . import task_rule_gate as _task_rule_gate
-from . import stage_rules as _stage_rules
 from . import task_engine as _task_engine
 from . import task_privacy as _task_privacy
 from . import task_text_keys as _task_text_keys
@@ -51,7 +50,6 @@ setup_live: Any = _setup_live
 task_asks: Any = _task_asks
 task_caps: Any = _task_caps
 task_rule_gate: Any = _task_rule_gate
-stage_rules: Any = _stage_rules
 task_engine: Any = _task_engine
 privacy: Any = _task_privacy
 task_text_keys: Any = _task_text_keys
@@ -949,6 +947,10 @@ def _snooze_call(
 def _snooze_first(
     m: _Moves, c: Any, who: Any, task_id: str, body: M.TaskSnooze, params: Any, verdict: Any, replaying: bool
 ) -> bool:
+    # Past the pipeline's snooze limits is refused before a hold could keep it for a reviewer.
+    task_engine.refuse_snooze_over(
+        c, task_id, who.actor, parse_until(body.until), customer_wait=bool(body.wait_thread_id)
+    )
     if not replaying and org_rule_check.holds(verdict):
         _customer_wait(m, c, who, task_id, body)  # a hold can save the request for replay before snooze_call runs
     return False
@@ -969,40 +971,36 @@ _says("task_snooze", M.TaskSnooze, lambda body: [("Why", body.why)], _snooze_cal
 def task_snooze(request: Request, tid: str, body: M.TaskSnooze, deps: Injected):
     """Set a task aside in its stage until a date, or with none."""
     m = _moves(request, deps)
-    until = parse_until(body.until)  # a bad date is refused before anything is checked
-    if not body.wait_thread_id:
-        _snooze_rules(m, request, tid, body, until)
+    parse_until(body.until)  # a bad date is refused before anything is checked
+    _snooze_over_refused(m, request, tid, body)
     return _checked(m, request, tid, body, "task_snooze")
 
 
-def _snooze_rules(m: _Moves, request: Request, tid: str, body: Any, until: Any) -> None:
-    """The stage rules on a bot's snooze with a Jev question (Snooze only for a real wait), asked once for all of
-    them, outside the store's write (stage_rules.judge_snooze). A Block is written on the task's history, naming
-    the rule, and the snooze is refused with its reason. Jev off or failing lets the snooze go."""
-    auth = m.deps.auth
+def _snooze_over_refused(m: _Moves, request: Request, tid: str, body: M.TaskSnooze) -> None:
+    """A bot's snooze past its pipeline's limits (task_engine.snooze_limit) is refused before the rule check's model
+    call, with what to do instead, and nothing is written but the refusal. The write checks it again, so a task that
+    changed in between is told to try again rather than snoozed past them."""
     store = m.deps.store
-    caller = request.state.identity
-    if not H.is_bot(caller.actor) or getattr(body, "on_behalf_of", None):
-        return  # a person's snooze, or one made for a person, is not judged
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
-        try:
-            task_id = cast(str, auth.resolve_task(c, caller, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
-            row = cast(Row, auth.task(c, caller, task_id))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
-        except Problem:
-            return  # the write itself says what is wrong
-        row = H.task(c, task_id) or row
-        if row.get("status") != "open":
-            return
-        found, asked = stage_rules.snooze_rules(c, row, caller.actor, body.why or "", until)
-    found = found or stage_rules.ask_snooze(row, body.why or "", until, asked, store=store)
-    if not found:
+    auth = m.deps.auth
+    if body.wait_thread_id:
+        return  # a customer wait has its own limit
+    until = parse_until(body.until)
+    try:
+        with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+            who = _acting(m, c, request.state.identity, body)
+            task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
+            auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+            over = task_engine.snooze_over(c, task_id, who.actor, until)
+    except (Problem, H.Refused):
+        return  # the write itself says why
+    if not over:
         return
-    rule, line = found
-    with store.transaction() as c:
-        stage_rules.record(c, task_id, rule, line, caller.actor, data={"why": body.why or "", "until": until or ""})
-    # The bot is told what to do instead, at this version: depend on the task it waits for, or ask the person.
-    extra = {"next": task_engine._then(row, "depends", "ask"), "version": row.get("version")}
-    raise Problem("task_stage_rule", task_engine.refusal_line(rule, line), 409, extra=extra)
+
+    def refuse(c: Any, who: Any, task_id: str) -> None:
+        task_engine.refuse_snooze_over(c, task_id, who.actor, until)
+        raise Problem("task_changed", task_rule_gate.CHANGED, 409, retryable=True)
+
+    _work(m, request, tid, body, refuse)
 
 
 def _unsnooze_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, params: Any, ingest: Any) -> Any:

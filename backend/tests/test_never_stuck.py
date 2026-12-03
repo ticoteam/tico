@@ -21,6 +21,8 @@ from backend.tests.helpers import engine as X
 ANA = X.ANA
 BUILDER, MANAGER, REVIEWER = "bot:builder", "bot:manager", "bot:reviewer"
 START = datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc)
+# What a stopped task's bot asks a person who reads it when no quiet timer reaches a manager (never_stuck.STUCK_ASK).
+STUCK = "I'm stuck on To do: I stopped 3 times without finishing. Can you help or tell me what to do?"
 
 
 @pytest.fixture
@@ -125,16 +127,15 @@ def test_a_bot_that_stops_early_gets_three_tries_then_its_manager_bot_then_the_l
     assert later(seconds=1) == {"woken": 1} and _ladder(c, task_id) == ("manager", 3)
     X.ran(c, task_id, MANAGER)
     assert later(seconds=120) == {"to_person": 1} and _ladder(c, task_id)[0] == "person"
-    # The ladder rests: the task stays with its bot, in no person's list, and nothing wakes the bot again.
-    assert [(w.who, w.line) for w in W.waiting_on(c, task_id)] == [(BUILDER, "Say when the work is done")]
-    assert W.needs(c, ANA) == []
+    # The ladder rests and nothing wakes the bot again. No quiet timer covers its stage, so the bot that stalled asks a
+    # person who reads it what to do, with a ❓ on the task (never_stuck.ask_person), and no manager is told.
+    assert [(w.who, w.line) for w in W.waiting_on(c, task_id)] == [(ANA, STUCK)]
+    assert [n["task_id"] for n in W.needs(c, ANA)] == [task_id]
     assert later(hours=5) == {} and later(days=9) == {}
-    # Quiet for 6 hours: the built-in Quiet bot tasks rule told the manager, in its batched wake.
-    told = c.execute("SELECT body FROM messages WHERE body LIKE 'Stage rules: 1 task%'").fetchall()
-    assert len(told) == 1 and "Write the launch note" in told[0][0]
+    assert not c.execute("SELECT 1 FROM messages WHERE body LIKE 'Stage rules:%'").fetchone()
     assert _said(c, task_id, BUILDER)[1:] == [
         *(f"You stopped before this task was finished. Try {n} of 3." for n in (1, 2, 3)),
-    ]  # no Late wake once the ladder rests at level person: no run of it could start (the manager was told above)
+    ]  # no timer wake once the ladder rests at level person: no run of it could start
     assert _said(c, task_id, MANAGER) == [
         "builder stopped 3 times without finishing it. It is yours now: do it, reassign it, ask a person, snooze it "
         "or close it. Try 1 of 3.",
@@ -359,7 +360,8 @@ def test_with_no_manager_bot_that_can_run_the_ladder_rests_at_once(c, general, l
     X.ran(c, task_id, BUILDER)
     c.execute("UPDATE bots SET state='paused' WHERE id='manager'")
     assert later(seconds=120) == {"to_person": 1}
-    assert _states(c, task_id) == [("bot", BUILDER)] and W.needs(c, ANA) == []
+    # No quiet timer reaches a manager: the builder asks a person who reads it what to do.
+    assert [(w.who, w.line) for w in W.waiting_on(c, task_id)] == [(ANA, STUCK)]
 
 
 def test_an_ask_added_while_the_ladder_rests_starts_it_again(c, general, later):
@@ -534,26 +536,25 @@ def test_a_snooze_is_not_a_change_its_end_is_due_at_once_and_snoozed_time_is_not
     assert _said(c, task_id, BUILDER)[-1] == "You stopped before this task was finished. Try 1 of 3."
 
 
-def test_a_bots_fourth_snooze_in_a_stage_goes_to_the_manager_bot_on_the_same_count(c, general, later):
+def test_a_bots_fourth_snooze_in_a_stage_is_refused_and_the_ladder_goes_on_as_it_was(c, general, later):
     task_id = X.new_task(c, ANA, "Chase the vendor", assignee=BUILDER)["id"]
     X.ran(c, task_id, BUILDER)  # its start
-    for n in range(1, E.BOT_SNOOZES + 1):
+    for n in range(1, E.MAX_SNOOZES + 1):
         E.snooze(c, task_id, BUILDER, "The vendor is away", seen_version=E.task(c, task_id)["version"])
         assert later(seconds=10) == {} and _queued(c, task_id) == []  # nothing wakes for a snoozed task
         E.unsnooze(c, task_id, ANA)
         assert later(seconds=10) == {"woken": 1} and _ladder(c, task_id) == ("owner", n)  # its next try, at once
-        if n < E.BOT_SNOOZES:
+        if n < E.MAX_SNOOZES:
             X.ran(c, task_id, BUILDER)
     # Its third try is still queued. Ana asks the reviewer for an OK: the reviewer's wake is queued too.
     X.ok_ask(c, task_id, ANA, REVIEWER, "OK the reply")  # an ask of a bot, as older companies have
     assert _queued(c, task_id) == [BUILDER, REVIEWER]
-    out = E.snooze(c, task_id, BUILDER, "The vendor is away", seen_version=E.task(c, task_id)["version"])
-    assert out["note"] and not out.get("snooze")
-    # Handed to the manager bot: the builder's wake is taken back, the reviewer's stays: its OK still waits on it.
-    assert _queued(c, task_id) == [REVIEWER]
-    assert later(seconds=10) == {"woken": 1} and _ladder(c, task_id) == ("manager", 1)
-    assert _said(c, task_id, MANAGER)[-1].startswith("builder could not take this task further. It is yours now")
-    assert _queued(c, task_id) == [MANAGER, REVIEWER]
+    ladder = _ladder(c, task_id)
+    with pytest.raises(H.Refused, match="Blocked\\? tico task relate"):
+        E.snooze(c, task_id, BUILDER, "The vendor is away", seen_version=E.task(c, task_id)["version"])
+    # Refused, not handed on: the builder's try and the reviewer's wake stay queued, on the same count.
+    assert not E.task(c, task_id).get("snooze")
+    assert _queued(c, task_id) == [BUILDER, REVIEWER] and _ladder(c, task_id) == ladder
 
 
 def _runs(c, task_id, since):
@@ -758,8 +759,56 @@ def test_a_bot_that_reads_its_own_inbox_is_on_its_way_until_it_reads_its_wake(c,
     assert later(seconds=1) == {"woken": 1} and _ladder(c, task_id) == ("owner", 1)  # a try, not a free wake
     assert _said(c, task_id, BUILDER)[-1] == "You stopped before this task was finished. Try 1 of 3."
     assert _runs_since_change(c, task_id) == 0  # nothing ran
-    # It never reads again: the ladder waits on it.
-    assert later(days=3) == {} and _ladder(c, task_id) == ("owner", 1)
+    # It never reads again: on its way for NS.INBOX_GRACE_S, then the manager bot has it.
+    assert later(hours=5) == {} and _ladder(c, task_id) == ("owner", 1)
+    assert later(hours=1) == {"to_manager": 1, "woken": 1} and _ladder(c, task_id) == ("manager", 1)
+
+
+@pytest.mark.parametrize("manager", [MANAGER, None])
+def test_an_outside_agent_that_stops_reading_its_inbox_is_waited_on_for_six_hours_then_the_task_goes_up(
+    c, general, later, manager
+):
+    """While its start sits unread it is on its way, as a queued wake is, and the ladder waits; past
+    NS.INBOX_GRACE_S it has stopped reading, and the task goes to the manager bot, or with none to a person's ❓."""
+    _reads_its_inbox(c, "builder")
+    c.execute("UPDATE pipelines SET manager_id=? WHERE id='general'", (manager,))
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    assert later(hours=5, minutes=59) == {} and _ladder(c, task_id) == ("owner", 0)
+    assert QM.on_task(c, task_id) == []
+    if manager:
+        assert later(minutes=1) == {"to_manager": 1, "woken": 1} and _ladder(c, task_id) == ("manager", 1)
+        assert _said(c, task_id, MANAGER)[0].startswith("builder has not read its wake on this task for 6 h.")
+    else:
+        assert later(minutes=1) == {"to_person": 1} and _ladder(c, task_id)[0] == "person"
+        assert [(m["person_id"], m["bot_id"]) for m in QM.on_task(c, task_id)] == [(ANA, BUILDER)]
+    assert later(days=1).get("to_person", 0) + later(days=1).get("to_manager", 0) <= 1  # once, not every pass
+
+
+def test_a_task_resting_when_its_quiet_rule_retired_asks_a_person_once_after_the_upgrade(c, general, later):
+    """An install from before migration 20261203210802: its task rested at level person while Quiet bot tasks would
+    tell the manager, so no ❓ was asked. The migration retires the rule, and its waiting tell with it, and marks the
+    visit due: the next pass asks a person once, and later passes leave it be."""
+    import importlib
+
+    now = H.now()
+    c.execute(
+        "INSERT INTO stage_rules (id, name, event, timer, cond, then_do, reason, builtin, created_by, created_at, "
+        "updated_at) VALUES ('sr_quiet_bot_tasks', 'Quiet bot tasks', 'timer', '{\"kind\": \"quiet\", \"hours\": 6}', "
+        "'{\"owner_kind\": \"bot\", \"turn\": \"bot\"}', 'tell_manager', '6 h quiet', 'sr_quiet_bot_tasks', "
+        "'keeper', ?, ?)",
+        (now, now),
+    )
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    _rest(c, task_id, later)
+    assert NS.manager_hears(c, E.task(c, task_id)) and QM.on_task(c, task_id) == []  # the rule was to tell
+    assert later(hours=1) == {} and QM.on_task(c, task_id) == []  # and resting, nothing is asked
+    importlib.import_module("backend.migrations.20261203210802_retire_while_here").up(c)
+    later(seconds=10)
+    assert [(w.who, w.line) for w in W.waiting_on(c, task_id)] == [(ANA, STUCK)]
+    assert _visit(c, task_id)["next_try_at"] is None and _ladder(c, task_id)[0] == "person"
+    later(seconds=10)
+    later(days=1)
+    assert len(c.execute("SELECT id FROM question_marks WHERE task_id=?", (task_id,)).fetchall()) == 1
 
 
 def test_a_bot_that_runs_jobs_gets_one_free_wake_per_change_and_then_its_try(c, general, later):

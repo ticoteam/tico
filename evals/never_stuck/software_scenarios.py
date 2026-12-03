@@ -511,7 +511,10 @@ def github_refuses_the_merge(r: SoftRig) -> None:
     expect(tried == 3, f"the queue call was tried {tried} times, not 3")
 
 
-@case("github-down-for-days", "GitHub is down for days before the PR is read: Build's Late rule tells the Builder once")
+@case(
+    "github-down-for-days",
+    "GitHub is down for days before the PR is read: the Builder's turn at 2 hours, woken once, and nobody else told",
+)
 def github_down_for_days(r: SoftRig) -> None:
     r.preset(ENGINEERING)
     e = r.task(ANA, "Webhook retries", ENGINEERING)
@@ -520,16 +523,17 @@ def github_down_for_days(r: SoftRig) -> None:
     r.settle()  # On deck: it moves into Build on the next pass
     r.at(e, "Build")
     r.says(e, "Reading the PR from GitHub")
-    r.settle(3600)
-    expect(not r.wakes(e, EM), f"the manager was told before Build's Late day: {r.wakes(e, EM)}")
-    r.settle(86400)
-    late = [w for w in r.wakes(e) if w[2].startswith("Rule Late:")]
-    expect(
-        [w[1] for w in late] == [BUILDER], f"a day in Build waiting on GitHub did not tell the Builder: {r.wakes(e)}"
-    )
-    r.settle(2 * 86400 + 60)
-    late = [w for w in r.wakes(e) if w[2].startswith("Rule Late:")]
-    expect([w[1] for w in late] == [BUILDER], f"Late told someone more than the Builder once: {late}")
+    before = len(r.wakes(e))
+    r.settle(3 * 86400 + 60)
+    r.at(e, "Build")
+    r.says(e, "GitHub hasn't answered about acme/app#1 for 2 hours")
+    # GitHub silent for 2 hours is the Builder's turn, and the never-stuck ladder wakes it once while that wake waits.
+    # No stage has a Late rule any more, so nothing else is told: not the manager, and no rule wake.
+    expect(r.waits(e) == [("bot", BUILDER)], f"waits on {r.waits(e)}, not the Builder")
+    woken = r.wakes(e)[before:]
+    expect([w[1] for w in woken] == [BUILDER], f"after GitHub went quiet: {woken}")
+    expect(not any(w[2].startswith("Rule ") for w in r.wakes(e)), f"a rule woke someone: {r.wakes(e)}")
+    expect(not r.wakes(e, EM), f"the manager was told: {r.wakes(e, EM)}")
 
 
 @case("closed-task-pr-merged-anyway", "Close a task in Merge after GitHub merged its PR: the manager is told once")
@@ -579,22 +583,11 @@ def checks_run_too_long(r: SoftRig) -> None:
 
 
 # ----------------------------------------------------------------------------- GitHub never answers
-def _no_expected_time(r: SoftRig, stage: str) -> None:
-    """The stage's Late rule is retired, so Late never backs up a GitHub wait there: the wait has to end by itself."""
-    with r.w.tx() as c:
-        c.execute(
-            "UPDATE stage_rules SET retired_at=? WHERE id = 'sr_late_' || "
-            "(SELECT id FROM stages WHERE pipeline_id=? AND name=?)",
-            (S._h().now(), ENGINEERING, stage),
-        )
-
-
 @case(
     "checks-never-report", "A check starts and its result never comes, by webhook or read: the owner's turn at 2 hours"
 )
 def checks_never_report(r: SoftRig) -> None:
     r.preset(ENGINEERING)
-    _no_expected_time(r, "Build")
     e = r.task(ANA, "Flaky runner", ENGINEERING)
     r.check()
     r.pr(e, 1)
@@ -615,7 +608,6 @@ def checks_never_report(r: SoftRig) -> None:
 )
 def queue_entry_vanishes(r: SoftRig) -> None:
     r.preset(ENGINEERING)
-    _no_expected_time(r, "Merge")
     e = r.task(ANA, "Cache headers", ENGINEERING)
     r.gh.land_after_s = 30 * 86400  # the queue holds it
     r.to_merge(e)
@@ -694,7 +686,6 @@ def branch_rules_refuse(r: SoftRig) -> None:
 )
 def github_5xx_for_hours(r: SoftRig) -> None:
     r.preset(ENGINEERING)
-    _no_expected_time(r, "Merge")
     e = r.task(ANA, "Retry budget", ENGINEERING)
     r.gh.land_after_s = 30 * 86400
     r.to_merge(e)

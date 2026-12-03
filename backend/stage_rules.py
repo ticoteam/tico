@@ -9,9 +9,9 @@ which a stage rule is.
 - **When** (`event`): one action, or several comma-separated: `enters` (the task enters the stage, filed into it or
   moved), `owner_changes` (someone gives it another owner), `bot_snoozes` (a bot sets it aside); or `timer` with
   `timer` = {"kind": "in_stage" | "quiet" | "waiting_person", "hours": N} (backend/stage_rule_timers.py).
-- **If** (`cond`): fixed conditions, all of which must hold (`CONDITIONS`), and optionally one Jev question (`jev`).
-  All of a task's Jev questions on one event go to Jev in one call (`judge_snooze`); Jev failing or unset passes the
-  write (fails open). Timers never ask a model.
+- **If** (`cond`): fixed conditions, all of which must hold (`CONDITIONS`). No rule asks the decision model: a write
+  is never held on a model call, so a rule saved before with a decision model question (`jev`) is listed as not acting
+  and never holds. Timers never ask a model either.
 - **Then** (`then`): `block` (the write is refused with the rule's reason; an owner the rule refuses as a task enters is
   cleared and the task still enters), `tell_manager`, `tell_owner`, `move_back` (`then_params.stage`). Tell and Move
   back need a timer When until action events carry them out (`NEEDS_TIMER`).
@@ -21,25 +21,21 @@ and published as `stage_rule.refused` / `stage_rule.told` / `stage_rule.moved_ba
 other rule.
 
 The default rules (`DEFAULTS`) are ordinary rows: read, edit, retire. `ensure_defaults` seeds each once by id, so a
-retired one stays retired, and brings a stored default still in words it shipped with before (`EARLIER`), or on a
-pipeline the company retired, up to date.
-Each stage's expected time is its own timer rule, "Late" (`late_rule`, builtin `late`, id `sr_late_<stage id>`): N h in
-the stage on the bot's turn, told to the owner bot. It is made with the stage when a preset makes the pipeline
-(pipeline_settings.save), and at release from the expected time a stage had (the migration
-20261123192023_late_stage_rules); after that it is edited and retired as any rule.
+retired one stays retired, and moves a stored default on a pipeline the company retired to the one it has now.
+A stage has no expected time of its own: the per-stage Late rules (`sr_late_<stage id>`), Quiet bot tasks and Snooze
+only for a real wait were retired (the migration 20261203210802_retire_while_here). How often and how long a bot may
+snooze is its pipeline's (`max_snoozes`, `max_snooze_hours`: task_engine.snooze), and the never-stuck pass is only
+the plumbing that moves tasks on and recovers lost runs.
 A bot's new rule or change is `suggested` until a person accepts or skips it.
 """
 
 import json
-import logging
 import uuid
 from typing import Any, cast
 
 from . import hubdb_core as _hubdb_core
 
 _core: Any = _hubdb_core  # untyped module, through Any as in pipeline_judges.py
-
-log = logging.getLogger(__name__)
 
 
 ACTIONS = ("enters", "owner_changes", "bot_snoozes")
@@ -66,47 +62,11 @@ CONDITIONS = (
 # acting and never holds (`unread`).
 UNREAD = {"sent_back": 'Nothing reads "sent back" yet, so the rule would act on every task: remove that condition'}
 TIMERS_ONLY = {"turn": "Whose turn it is is read by timer rules only: pick a timer When, or remove that condition"}
-QUESTION_SET = "stage-rule"
-LABEL = "stage-rule@1"
-# Jev's probability the question is true at which a rule's If holds. Below it the write goes: refusing a real wait
-# costs a bot a turn, so the bar sits above a coin toss.
-MATCH_AT = 0.7
-# The engine a test sets: (state, questions, label) -> {"answers": {qid: {"noul": p}}}. None asks the server's Jev.
-JEV = None
-_installed_store = None
-
 OWNER_ON_TEAM = "sr_owner_on_team"
-REAL_WAIT = "sr_real_wait"
-QUIET_BOT_TASKS = "sr_quiet_bot_tasks"
 URGENT_SUPPORT = "sr_urgent_support"
 SUPPORT_WAITS = "sr_support_waits"
-LATE = "late"  # the builtin of each stage's Late rule (`late_rule`)
-# What a bot's snooze that its rules refuse is told: a wait that another task ends is a dependency, and a wait on a
-# person is an ask (the spec "A blocked task shows as Blocked, never Snoozed"). A snooze is only "look again on a date".
-BLOCKED = (
-    "Blocked? tico task relate <id> depends_on #N. Waiting on a person or a decision? Ask them with a ❓ on the task."
-)
-REAL_WAIT_JEV = (
-    "The bot is setting the task aside for something other than looking again on a date. Its reason names a task, a "
-    "pull request, a merge, a release (such as rc.23), main or checks that it waits on; a person, a reply or a "
-    "decision it waits for; or something it lacks that someone must give (access, a tool, a credential). It is false "
-    "when the bot only means to try again later or on a date (\"couldn't reproduce, try again Nov 16\")."
-)
-# The words a default rule shipped with before, by rule id and column: a stored default still holding one of them is
-# brought up to date at the next start (`ensure_defaults`); one a company edited keeps its own.
-EARLIER: dict[str, dict[str, tuple[str, ...]]] = {
-    QUIET_BOT_TASKS: {"reason": ("6 h quiet on the bot's turn",)},
-    REAL_WAIT: {
-        "jev": (
-            "The bot is blocked, not waiting: it cannot go on because of something it lacks or that it must ask for "
-            "(no access, a missing tool or credential, a decision someone must make), rather than waiting on something "
-            "outside that will come by itself (a date, a release, a merge, a customer, another task).",
-        ),
-        "reason": (
-            "You're blocked, not waiting. Ask a person on the task, or file a sub-task to whoever can unblock it.",
-        ),
-    },
-}
+# A rule that asks the decision model never acts: a write is never held on a model call, and timers read tables only.
+NO_MODEL = "A stage rule no longer asks the decision model: remove its question and use fixed conditions"
 # Where Owner on the team is made: on the first of these presets the company has live (the pipeline whose `preset` it
 # is, whatever its id), the stages there that hold the build. Engineering (pipeline_settings.PAIR) is every new
 # company's; Features (pipeline_settings.FEATURES, LEGACY) is a company's set up from 0.6 until the pair came back, and
@@ -128,37 +88,6 @@ DEFAULTS: list[dict[str, Any]] = [
         "then_params": {},
         "reason": "The stage has nobody; the pipeline's manager picks an owner. A person may set it anyway.",
         "builtin": OWNER_ON_TEAM,
-    },
-    {
-        "id": REAL_WAIT,
-        "name": "Snooze only for a real wait",
-        "pipeline_id": "",
-        "stages": [],
-        "event": "bot_snoozes",
-        "timer": {},
-        "cond": {},
-        "jev": REAL_WAIT_JEV,
-        "then": "block",
-        "then_params": {},
-        "reason": BLOCKED,
-        "builtin": REAL_WAIT,
-    },
-    {
-        # A timer (backend/stage_rule_timers.py): every stage, 6 h quiet, bot-owned and the bot's turn; a blocked task
-        # once what it waits on is quiet too. Snoozed tasks have no timer. All of a manager's matches in the same hour
-        # go in one wake.
-        "id": QUIET_BOT_TASKS,
-        "name": "Quiet bot tasks",
-        "pipeline_id": "",
-        "stages": [],
-        "event": "timer",
-        "timer": {"kind": "quiet", "hours": 6},
-        "cond": {"owner_kind": "bot", "turn": "bot"},
-        "jev": "",
-        "then": "tell_manager",
-        "then_params": {},
-        "reason": "6 h quiet on the bot's turn, blocked tasks included",
-        "builtin": QUIET_BOT_TASKS,
     },
     {
         # A timer on the Support pipeline (backend/routing.py), every stage of it: routed work quiet for a day, whoever
@@ -194,9 +123,11 @@ DEFAULTS: list[dict[str, Any]] = [
 # What the engine still does in code, read-only on the Rules page ("in code"). Candidates for later default rules.
 BUILT_IN: list[dict[str, str]] = [
     {
-        "name": "Snooze ladder",
-        "what": "A bot's fourth snooze in one stage is not taken: the pipeline's manager gets the task.",
-        "where": "backend/task_engine.py snooze (BOT_SNOOZES)",
+        "name": "Snooze limits",
+        "what": "A bot's snooze past its pipeline's limits (3 snoozes in one stage unless the pipeline sets another "
+        "number, and the longest snooze in hours when it sets one) is refused: it depends on the task it waits for, or "
+        "asks a person.",
+        "where": "backend/task_engine.py snooze (snooze_limit)",
     },
     {
         "name": "On ice tells the manager",
@@ -225,36 +156,6 @@ BUILT_IN: list[dict[str, str]] = [
     },
 ]
 _JSON = ("stages", "timer", "cond", "then_params")
-
-
-def late_rule(stage_id: str, stage_name: str, pipeline_id: str, minutes: int) -> dict[str, Any]:
-    """A stage's Late rule, as a default is written: `minutes` in the stage on the bot's turn tells the owner bot."""
-    hours = round(minutes / 60, 2)
-    return {
-        "id": f"sr_late_{stage_id}",
-        "name": "Late",
-        "pipeline_id": pipeline_id,
-        "stages": [stage_id],
-        "event": "timer",
-        "timer": {"kind": "in_stage", "hours": hours},
-        "cond": {"owner_kind": "bot", "turn": "bot"},
-        "jev": "",
-        "then": "tell_owner",
-        "then_params": {},
-        "reason": f"{hours:g} h in {stage_name} on the bot's turn",
-        "builtin": LATE,
-    }
-
-
-def add_late(conn: Any, stage_id: str, stage_name: str, pipeline_id: str, minutes: int) -> bool:
-    """Write a stage's Late rule once (`late_rule`): never again once it has one, retired included. Whether it did."""
-    if not has_table(conn) or not minutes or minutes <= 0:
-        return False
-    rule = late_rule(stage_id, stage_name, pipeline_id, minutes)
-    if conn.execute("SELECT 1 FROM stage_rules WHERE id=?", (rule["id"],)).fetchone():
-        return False
-    _insert(conn, rule, pipeline_id, rule["stages"])
-    return True
 
 
 def _h() -> Any:
@@ -296,8 +197,10 @@ def view(row: Any) -> dict[str, Any]:
 
 
 def not_acting(rule: Any) -> str:
-    """Why a rule never acts ('' when it does): Tell or Move back on an action When, which only timers carry out, or a
-    condition nothing reads on its When (`unread`)."""
+    """Why a rule never acts ('' when it does): a decision model question (`NO_MODEL`), Tell or Move back on an action
+    When, which only timers carry out, or a condition nothing reads on its When (`unread`)."""
+    if str(rule.get("jev") or "").strip():
+        return NO_MODEL
     events = [e for e in str(rule.get("event") or "").split(",") if e]
     if events and "timer" not in events and rule.get("then") != "block":
         return NEEDS_TIMER
@@ -319,12 +222,8 @@ def unread(rule: Any) -> str:
 
 
 def cost(row: Any) -> str:
-    """Free, or one Jev call per event. Timers never call a model."""
-    return (
-        "one Decision model call per event"
-        if (row.get("jev") or "").strip() and row.get("event") != "timer"
-        else "free"
-    )
+    """What the rule costs to run: always free, since no stage rule calls a model (`NO_MODEL`)."""
+    return "free"
 
 
 def _scope_rank(rule: Any) -> int:
@@ -443,12 +342,12 @@ def _team(conn: Any, rule: Any, task_row: Any, key: Any) -> str:
 def matches(conn: Any, rule: Any, task_row: Any, *, owner: Any = ..., facts: Any = None) -> tuple[bool, str]:
     """Whether the rule's fixed conditions hold for the task, and the words that say why (for the history). `owner`:
     who would own it (default: its owner now). `facts`: what the event carries (`until`, `why`, `hours`). A condition
-    Tico cannot judge (no such group, no manager's group) does not hold: a rule never refuses on a guess. The Jev
-    question is not asked here (`judge_snooze`)."""
+    Tico cannot judge (no such group, no manager's group) does not hold: a rule never refuses on a guess. A rule with a
+    decision model question never holds (`NO_MODEL`)."""
     cond = rule["cond"] if isinstance(rule.get("cond"), dict) else view(rule)["cond"]
     rule = {**rule, "cond": cond}
-    if unread(rule):
-        return False, ""  # listed as not acting: a condition nothing reads never holds
+    if unread(rule) or str(rule.get("jev") or "").strip():
+        return False, ""  # listed as not acting: a condition nothing reads, or a model question, never holds
     facts = facts or {}
     who = task_row.get("owner_id") if owner is ... else owner
     said: list[str] = []
@@ -508,12 +407,11 @@ def _line(rule: Any, said: str) -> str:
 # ----------------------------------------------------------------------------- owner: enters, owner changes
 def owner_check(conn: Any, task_row: Any, stage_row: Any, owner: Any, event: str) -> tuple[dict[str, Any], str] | None:
     """The first Block rule on `event` (`enters` or `owner_changes`) that refuses `owner` for the task in `stage_row`,
-    with the history line naming it; None when no rule refuses. A rule with a Jev question is not read here: an owner
-    is never refused on a model call inside a write."""
+    with the history line naming it; None when no rule refuses. A rule with a decision model question never holds."""
     if not owner or stage_row.get("kind") != "work" or from_rule():
         return None
     for rule in applying(conn, task_row.get("pipeline_id"), stage_row["id"], event):
-        if rule["then"] != "block" or rule["jev"]:
+        if rule["then"] != "block":
             continue
         held, said = matches(conn, rule, {**task_row, "stage_id": stage_row["id"]}, owner=owner)
         if held:
@@ -548,7 +446,7 @@ def record(conn: Any, task_id: str, rule: Any, line: str, by: str, what: str = "
     H.event(conn, by, f"stage_rule.{what}", task_id, detail)
 
 
-# ----------------------------------------------------------------------------- bot snoozes: one Jev call
+# ----------------------------------------------------------------------------- bot snoozes
 def _hours(until: str | None) -> float | None:
     if not until:
         return None
@@ -563,133 +461,24 @@ def _hours(until: str | None) -> float | None:
     return (end - datetime.now(timezone.utc)).total_seconds() / 3600
 
 
-def _questions(rules: Any) -> dict[str, Any]:
-    from clients import judge as _judge_mod
-
-    J: Any = _judge_mod
-
-    shared = J.load_set(QUESTION_SET)["questions"]["rule"]["instructions"]
-    return {
-        f"rule_{i}": {"type": "noul", "instructions": {**shared, "question": rule["jev"]}}
-        for i, rule in enumerate(rules)
-    }
-
-
-def _state(task_row: Any, why: str, until: str | None) -> dict[str, Any]:
-    stage: Any = task_row.get("stage") or {}
-    return {
-        "task": {
-            "title": str(task_row.get("title") or "")[:300],
-            "body": "" if task_row.get("private") else str(task_row.get("request") or "")[:4000],
-            "stage": stage.get("name") or task_row.get("stage_id") or "",
-        },
-        "event": {"kind": "a bot snoozes the task", "why": str(why or "")[:2000], "until": until or ""},
-    }
-
-
-def _ask_jev(store: Any, state: Any, questions: Any) -> dict[str, float] | None:
-    """Jev's p for each question, or None when Jev is off, unset or failed (the write goes: fail open)."""
-    ask = JEV
-    if ask is None:
-        store = store or _installed_store
-        if store is None:
-            return None
-        from . import judge as _judge_mod
-
-        judge: Any = _judge_mod
-
-        with store.read() as c:
-            ask = judge.server_engine(store, c, judge.primary_engine(store.settings, store))
-        if ask is None:
-            return None
-    try:
-        result = ask(state, questions, LABEL)
-        answers: Any = result.get("answers") or {}
-        out: dict[str, float] = {}
-        for q in questions:
-            one: Any = answers.get(q) or {}
-            p: Any = one.get("noul")
-            out[q] = float(p)
-        return out
-    except Exception:  # noqa: BLE001 - any failure of the call passes the write: a rule never blocks on an error
-        log.warning("stage rule: the Jev call failed", exc_info=True)
-        return None
-
-
-def snooze_rules(conn: Any, task_row: Any, by: str, why: str, until: str | None) -> Any:
-    """What a bot's snooze of `task_row` meets, read with no model call: (a Block whose If is fixed conditions only, as
-    (rule, line), or None; the rules whose fixed conditions hold and whose Jev question is still to ask). A person's
-    snooze is not judged: (None, [])."""
+def snooze_block(conn: Any, task_row: Any, by: str, why: str, until: str | None) -> tuple[dict[str, Any], str] | None:
+    """The first Block rule on a bot's snooze of `task_row` whose fixed conditions hold, with the history line naming
+    it; None when none does. Read inside the write, with no model call. A person's snooze is not judged."""
     if not _core.is_bot(by):
-        return None, []
-    rules = [
-        r
-        for r in applying(conn, task_row.get("pipeline_id"), task_row.get("stage_id"), "bot_snoozes")
-        if r["then"] == "block"
-    ]
+        return None
     facts = {"why": why, "until": until, "hours": _hours(until)}
-    asked: list[dict[str, Any]] = []
-    for rule in rules:
-        held, said = matches(conn, rule, task_row, facts=facts)
-        if not held:
+    for rule in applying(conn, task_row.get("pipeline_id"), task_row.get("stage_id"), "bot_snoozes"):
+        if rule["then"] != "block":
             continue
-        if not rule["jev"]:
-            return (rule, _line(rule, said)), []
-        asked.append(rule)
-    if asked and task_row.get("id"):
-        # What the task asks, for the Jev question (`_state`): its first message, read here while a connection is held.
-        task_row["request"] = _h().task_request_text(conn, task_row["id"])
-    return None, asked
-
-
-def _match_at() -> float:
-    """The question set's match threshold (questions/stage-rule.json), so an edit there is the one that counts;
-    MATCH_AT when the set cannot be read."""
-    try:
-        from clients import judge as _judge_mod
-
-        judge: Any = _judge_mod
-        found: Any = judge.load_set(QUESTION_SET)
-        return float(found["thresholds"]["match"])
-    except Exception:  # noqa: BLE001 - a missing or odd set keeps the default
-        return MATCH_AT
-
-
-def ask_snooze(
-    task_row: Any, why: str, until: str | None, asked: Any, *, store: Any = None, unjudged: list[str] | None = None
-) -> Any:
-    """Every Jev question of `asked` in ONE call, with no connection held: the first rule Jev says holds, as (rule,
-    line), or None (none holds, or Jev is off or failed: the snooze goes). `unjudged` collects the task when Jev gave
-    no answer, so a sweep can tell judged from let through."""
-    if not asked:
-        return None
-    questions = _questions(asked)
-    answers = _ask_jev(store, _state(task_row, why, until), questions)
-    if answers is None:
-        if unjudged is not None:
-            unjudged.append(str(task_row["id"]))
-        return None
-    for i, rule in enumerate(asked):
-        p = answers.get(f"rule_{i}")
-        if p is not None and p >= _match_at():
-            return rule, _line(rule, "")
+        held, said = matches(conn, rule, task_row, facts=facts)
+        if held:
+            return rule, _line(rule, said)
     return None
-
-
-def judge_snooze(
-    conn: Any, task_row: Any, by: str, why: str, until: str | None, *, store: Any = None, fixed_only: Any = False
-) -> Any:
-    """`snooze_rules` then, unless `fixed_only` (inside a write), `ask_snooze`."""
-    fixed, asked = snooze_rules(conn, task_row, by, why, until)
-    if fixed or fixed_only:
-        return fixed
-    return ask_snooze(task_row, why, until, asked, store=store)
 
 
 # ----------------------------------------------------------------------------- defaults and the release sweep
 def ensure_defaults(conn: Any) -> list[str]:
-    """Seed each default rule once, by id (a retired or edited one is left as it is; one still in words it shipped
-    with before takes today's, `_bring_up_to_date`). A default on presets (`on`) goes to the first the company has, on
+    """Seed each default rule once, by id (a retired or edited one is left as it is). A default on presets (`on`) goes to the first the company has, on
     the stages it has there, and is not made while it has none. Returns the ids made. The first time Owner on the team
     is made or moves to another pipeline, the release sweep clears the owners it refuses on open tasks
     (`sweep_owners`)."""
@@ -759,16 +548,9 @@ def _on(conn: Any, targets: Any) -> tuple[str, list[str]] | None:
 
 
 def _bring_up_to_date(conn: Any, rule: dict[str, Any]) -> bool:
-    """A stored default whose words are still ones it shipped with before (`EARLIER`) takes today's; words a company
-    edited are its own and stay. One on presets (`on`) whose pipeline is retired, still on stages a target lists (as
+    """A stored default on presets (`on`) whose pipeline is retired, still on stages a target lists (as
     it was made), moves to the first target the company has live: Owner on the team made on Engineering moves to Product
     once Engineering is retired. A retired rule stays where it is. Returns whether it moved."""
-    for column, earlier in EARLIER.get(rule["id"], {}).items():
-        conn.execute(
-            f"UPDATE stage_rules SET {column}=?, updated_at=?, revision=revision+1 "
-            f"WHERE id=? AND {column} IN ({','.join('?' * len(earlier))})",
-            (rule[column], _h().now(), rule["id"], *earlier),
-        )
     if not rule.get("on"):
         return False
     stored = get(conn, rule["id"])
@@ -844,86 +626,6 @@ def sweep_owners(conn: Any) -> list[str]:
     return [t["id"] for found in changed.values() for t in found]
 
 
-SWEPT = "stage_rules_snooze_sweep"
-
-
-def sweep_snoozes(store: Any) -> list[str]:
-    """Snooze only for a real wait over the open bot snoozes, once (no start runs it since the depends_on question:
-    `install` only records it as done): each one its rules refuse ends now
-    (the task is the bot's again), the history names the rule, and each pipeline manager gets ONE wake listing them.
-    Jev is asked with no write open, one call per snooze. Returns the task ids unsnoozed; [] once it has run."""
-    from . import task_engine as _E_mod
-    from . import task_wakes as _task_wakes_mod
-
-    E: Any = _E_mod
-    task_wakes: Any = _task_wakes_mod
-    with store.transaction() as c:
-        if (
-            not has_table(c)
-            or not c.execute(
-                "INSERT OR IGNORE INTO registry_metadata (key, value) VALUES (?, ?)", (SWEPT, _h().now())
-            ).rowcount
-        ):
-            return []
-        ids = [
-            str(r[0])
-            for r in c.execute(
-                "SELECT t.id FROM tasks t JOIN snoozes z ON z.task_id = t.id AND z.ended_at IS NULL "
-                "WHERE t.status='open' AND z.wait_thread_id IS NULL AND z.by_id LIKE 'bot:%' ORDER BY t.id"
-            ).fetchall()
-        ]
-    refused: list[tuple[str, dict[str, Any], str]] = []
-    unjudged: list[str] = []
-    for task_id in ids:
-        with store.read() as c:
-            row: Any = E.task(c, task_id)
-            if not row or not row.get("snooze"):
-                continue
-            snooze: Any = row["snooze"]
-            if snooze.get("wait_thread_id"):
-                continue
-            why, until = str(snooze.get("why") or ""), snooze.get("until_at")
-            fixed, asked = snooze_rules(c, row, str(snooze.get("by_id")), why, until)
-        found = fixed or ask_snooze(row, why, until, asked, store=store, unjudged=unjudged)
-        if found:
-            refused.append((task_id, found[0], found[1]))
-    told: dict[str, list[tuple[Any, str]]] = {}
-    with store.transaction() as c:
-        for task_id, rule, line in refused:
-            row = E.task(c, task_id)
-            if not row or not row.get("snooze") or row["snooze"].get("wait_thread_id"):
-                continue
-            E.unsnooze(c, task_id, _core.TICO_ACTOR, line)
-            record(c, task_id, rule, line, _core.TICO_ACTOR, data={"sweep": True})
-            pipe: Any = row.get("pipeline") or {}
-            told.setdefault(str(pipe.get("manager_id") or ""), []).append((row, line))
-        for manager, found_rows in told.items():
-            if not _core.is_bot(manager):
-                continue
-            lines = "\n".join(f"- {r.get('title') or r['id']}: {line}" for r, line in found_rows)
-            first: Any = E.task(c, found_rows[0][0]["id"])
-            task_wakes.add(
-                c,
-                first,
-                manager,
-                first["visit"],
-                f"Stage rules: {len(found_rows)} snoozed tasks were blocked, not waiting, and are back with their "
-                f"bots.\n{lines}",
-                wake_key=f"{first['id']}:stage-rules-sweep:{REAL_WAIT}:{manager}",
-            )
-        if unjudged:
-            # Jev gave no answer on some (down, or not set up yet): the sweep is not used up, so the next start
-            # judges the snoozes still open; the ones ended here are no longer open bot snoozes.
-            c.execute("DELETE FROM registry_metadata WHERE key=?", (SWEPT,))
-    log.info(
-        "stage rules: snooze sweep judged %d of %d bot snoozes, ended %d",
-        len(ids) - len(unjudged),
-        len(ids),
-        len(refused),
-    )
-    return [task_id for task_id, _, _ in refused]
-
-
 # ----------------------------------------------------------------------------- writes (the routes are part 3's)
 def _check(fields: Any, retiring: bool = False) -> dict[str, Any]:
     """A rule's fields, refused with a plain reason when they cannot be a rule or would never act (`not_acting`). A
@@ -937,8 +639,6 @@ def _check(fields: Any, retiring: bool = False) -> dict[str, Any]:
         timer: Any = out.get("timer") or {}
         if timer.get("kind") not in TIMERS or not isinstance(timer.get("hours"), (int, float)) or timer["hours"] <= 0:
             raise _problem("validation", f"A timer is a kind ({', '.join(TIMERS)}) and a number of hours")
-        if (out.get("jev") or "").strip():
-            raise _problem("validation", "A timer never asks the Decision model: use fixed conditions")
     if out.get("then") not in THENS:
         raise _problem("validation", f"Then is one of {', '.join(THENS)}")
     if out["then"] == "block" and not set(events) & {"enters", "owner_changes", "bot_snoozes"}:
@@ -1038,7 +738,7 @@ def retire(conn: Any, by: str, rule_id: str, why: str = "") -> dict[str, Any]:
 
 def _logged(conn: Any, by: str, before: dict[str, Any] | None, after: dict[str, Any]) -> None:
     """A change to a rule in force on a pipeline goes in its Log and to its owner and manager
-    (pipeline_settings.rule_changed): a stage's Late time is part of the board."""
+    (pipeline_settings.rule_changed): a stage's rules are part of the board."""
     from . import pipeline_settings as _pipeline_settings
 
     _pipeline_settings.rule_changed(conn, by, before, after)
@@ -1075,17 +775,3 @@ def skip(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
         raise _problem("not_found", "No such suggested rule", 404)
     conn.execute("UPDATE stage_rules SET retired_at=?, updated_at=? WHERE id=?", (_h().now(), _h().now(), rule_id))
     return get(conn, rule_id) or {}
-
-
-def install(store: Any) -> None:
-    """The store Jev's calls are counted on (server start). The one-off release sweep of bot snoozes is not run at a
-    start any more: with the depends_on question it would end every open snooze that names a task or a release, and
-    the spec leaves those to their owners to re-file. A company where it never ran records it as done."""
-    global _installed_store
-    _installed_store = store
-    try:
-        with store.transaction() as c:
-            if has_table(c):
-                c.execute("INSERT OR IGNORE INTO registry_metadata (key, value) VALUES (?, ?)", (SWEPT, _h().now()))
-    except Exception:  # noqa: BLE001 - a store with no tables yet has nothing to record
-        log.debug("stage rules: no snooze sweep mark recorded", exc_info=True)

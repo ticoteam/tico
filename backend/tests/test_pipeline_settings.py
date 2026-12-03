@@ -11,7 +11,6 @@ import pytest
 
 from backend import pipeline_presets_more as more
 from backend import pipeline_settings as PS
-from backend import stage_rules as SR
 from backend import task_engine as E
 from backend import task_requirements as R
 from backend.store import H
@@ -64,14 +63,8 @@ def test_general_from_its_preset_has_the_fixed_ids_and_a_task_goes_from_to_do_to
     assert (general["done"]["id"], general["closed"]["id"]) == ("general-done", "general-closed")
     todo = general["stages"][0]
     assert (todo["name"], todo["owner"], todo["task_limit"]) == ("To do", "assignee", None)
-    assert "expected_minutes" not in todo  # its expected time is its Late rule
-    late = SR.get(c, "sr_late_general-todo")
-    assert (late["name"], late["stages"], late["timer"], late["reason"]) == (
-        "Late",
-        ["general-todo"],
-        {"kind": "in_stage", "hours": 24},
-        "24 h in To do on the bot's turn",
-    )
+    assert "expected_minutes" not in todo and "late_minutes" not in todo  # a stage has no expected time
+    assert not c.execute("SELECT 1 FROM stage_rules WHERE pipeline_id='general'").fetchone()  # nor a Late rule
     assert [r["kind"] for r in todo["requirements"]] == ["owner_done"]
     row = X.new_task(c, ANA, "Write the launch note", assignee="bot:builder")
     assert (row["stage_id"], row["owner_id"]) == ("general-todo", "bot:builder")
@@ -153,7 +146,7 @@ CASES = {
     "a limit of zero": (lambda r: _stage(r, 1).update(task_limit=0), "The limit on Sign off is a whole number"),
     "an expected time": (
         lambda r: _stage(r).update(expected_minutes=60),
-        "A stage's expected time is its Late rule now: set it on Intake in the stage's Rules panel",
+        "A stage has no expected time any more (Intake)",
     ),
     "a setting a kind lacks": (
         lambda r: _req(r).update(PS.github("checks_pass", rubric="green")),

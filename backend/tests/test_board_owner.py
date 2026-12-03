@@ -190,13 +190,12 @@ def test_only_the_company_owner_and_admins_make_a_board_private_or_company_wide(
     assert PS.save(c, ANA, dict(made, private=False))["private"] is False
 
 
-def test_a_late_time_change_is_in_the_log_and_the_owner_and_manager_are_told(c):
+def test_a_timer_rules_time_change_is_in_the_log_and_the_owner_and_manager_are_told(c):
     from backend import stage_rules as SR
 
     saved = _board(c)
     sign = saved["stages"][1]
-    assert SR.add_late(c, sign["id"], sign["name"], saved["id"], 24 * 60)
-    rule = SR.get(c, f"sr_late_{sign['id']}")
+    rule = SR.get(c, X.stage_timer(c, sign["id"], sign["name"], saved["id"], 24 * 60, name="Late"))
     SR.edit(c, CARA, rule["id"], {"timer": {"kind": "in_stage", "hours": 4}}, rule["revision"])
     line = _log(c, saved["id"])[0]
     assert line["text"] == "Cara changed the Late time on Sign off from 24 h to 4 h"
@@ -279,13 +278,12 @@ def test_a_rule_moved_off_a_board_is_a_removal_in_its_log(c):
     assert [n.split(" [")[0] for n in _notices(c, "bot:manager")][-1] == line["text"] + " on Operations."
 
 
-def test_a_late_time_that_counts_something_else_says_so(c):
+def test_a_timer_rules_time_that_counts_something_else_says_so(c):
     from backend import stage_rules as SR
 
     saved = _board(c)
     sign = saved["stages"][1]
-    assert SR.add_late(c, sign["id"], sign["name"], saved["id"], 24 * 60)
-    rule = SR.get(c, f"sr_late_{sign['id']}")
+    rule = SR.get(c, X.stage_timer(c, sign["id"], sign["name"], saved["id"], 24 * 60, name="Late"))
     SR.edit(c, CARA, rule["id"], {"timer": {"kind": "quiet", "hours": 24}}, rule["revision"])
     assert (
         _log(c, saved["id"])[0]["text"] == "Cara changed the Late time on Sign off from 24 h in the stage to 24 h quiet"

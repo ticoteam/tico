@@ -4,11 +4,14 @@
 A timer is one of:
 
 - `in_stage`: N hours in the stage, not counting time snoozed (`_spent`), from when it entered or a person last answered
-  on it, whichever is later: a person's turn is not the bot's time. Each stage's expected time is such a rule, "Late"
-  (stage_rules.late_rule), told to the owner;
+  on it, whichever is later: a person's turn is not the bot's time;
 - `quiet`: N hours since the task's last activity: it entered the stage, the engine saw it change (`visits.last_change_at`:
   a move, an answer, a run's progress) or someone other than Tico wrote in its room;
 - `waiting_person`: N hours that the first thing it waits on has been a person's (waiting_on.PERSON).
+
+The default timers are Support's reply-time alerts (backend/routing.py): Support waits (24 h quiet) and Urgent support
+waits (1 h quiet, tagged urgent). The per-stage Late rules and Quiet bot tasks were retired (stage_rules.py); a timer a
+company adds itself is judged the same way.
 
 `sweep` reads tables only: no model, no GitHub. A snoozed task, a by-hand stage and an ended task have no timer. Each
 rule judges a task once per mark (its visit and the moment its timer started from, `stage_rule_marks`), so a pass done
@@ -99,9 +102,7 @@ _ACTIVE = (
 _TASKS = (
     "SELECT t.id, t.title, t.number, t.owner_id, t.pipeline_id, t.stage_id, t.conversation_id, "
     f"v.id AS visit_id, v.entered_at, s.name AS stage_name, {_ACTIVE} AS active_at, "
-    f"{task_depends.BLOCKED % 't'} AS blocked, "
-    # An auto dream (backend/dream_auto.py), read with the rest: Quiet bot tasks passes it over (`_quiet_rule`).
-    "EXISTS(SELECT 1 FROM events e WHERE e.action = 'dream.auto' AND e.target = t.id) AS auto_dream "
+    f"{task_depends.BLOCKED % 't'} AS blocked "
     "FROM tasks t JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL JOIN stages s ON s.id = t.stage_id "
     "WHERE t.pipeline_id IS NOT NULL AND t.status = 'open' AND s.kind = 'work' AND s.by_hand = 0 "
     "AND NOT EXISTS (SELECT 1 FROM snoozes z WHERE z.task_id = t.id AND z.ended_at IS NULL)"
@@ -116,19 +117,6 @@ _BLOCKER_ACTIVE = (
     "FROM tasks t LEFT JOIN pipelines p ON p.id = t.pipeline_id WHERE t.id IN (SELECT value FROM json_each(?))"
 )
 BLOCKED_ASK = "Chase it, take the link off, reassign or re-plan."
-# An auto dream (backend/dream_auto.py): nobody waits on it, so Quiet bot tasks never tells a manager about one; its
-# release policy and the auto pass end it (an index probe on events_action_target).
-_AUTO_DREAM = "SELECT 1 FROM events WHERE action='dream.auto' AND target=? LIMIT 1"
-
-
-def _quiet_rule(rule: Row) -> bool:
-    """Whether this is the built-in Quiet bot tasks rule, which passes auto dreams over."""
-    return _mod("stage_rules").QUIET_BOT_TASKS in (rule.get("id"), rule.get("builtin"))
-
-
-def _quiet_on_auto_dream(conn: Any, rule: Row, task_id: str) -> bool:
-    """Whether this is Quiet bot tasks on an auto dream (a tell queued for one is dropped when it is flushed)."""
-    return _quiet_rule(rule) and conn.execute(_AUTO_DREAM, (task_id,)).fetchone() is not None
 
 
 def rules(conn: Any) -> list[Row]:
@@ -285,13 +273,9 @@ def _due(conn: Any, rule: Row, task: Row, started: str, at: str) -> bool:
 
 def _judge(conn: Any, rule: Row, task: Row, at: str, done: dict[str, int]) -> str | None:
     """Judge one task under one rule; the manager a tell now waits for, if any."""
-    if task.get("auto_dream") and _quiet_rule(rule):
-        return None
     started = _started(conn, rule, task)
     if not started or not _due(conn, rule, task, started, at):
         return None
-    if _quiet_rule(rule) and _mod("task_wakes").live_run(conn, task, task["owner_id"], at):
-        return None  # Quiet bot tasks only: its owner is mid-run (a run may last a day), and working is not quiet
     mark = f"{task['visit_id']}@{started}"
     if task.get("blocked"):
         quiet = _quiet_blockers(conn, task, rule["hours"], at)
@@ -568,7 +552,6 @@ def _wake_manager(conn: Any, manager: str, at: str, only_rule: str = "") -> bool
             or not rule
             or row.get("status") != "open"
             or not H.task_private_readable(conn, manager, row)
-            or _quiet_on_auto_dream(conn, rule, str(task_id))
             or stale
         ):
             outcome[key] = "dropped"
@@ -704,8 +687,9 @@ def _covered(spans: list[tuple[str, str | None]], start: str, end: str) -> float
 # A task a stall rule caught on its open visit, and that has not changed since: an agent was told (or waits to be) on a
 # mark of this visit after its last change. `%s` is the task's alias; `CAUGHT_SQL` is the condition the Late filter
 # reads, `caught` the rows a list or a task's own read shows. A rule timing a person's wait is not Late: the person
-# still owes the answer, though its manager bot is told.
-_NOT_PERSON_WAIT = "COALESCE(json_extract(r.timer, '$.kind'), '') <> 'waiting_person'"
+# still owes the answer, though its manager bot is told. Nor is a catch of a rule retired since (the per-stage Late
+# rules retired with their catches standing).
+_NOT_PERSON_WAIT = "COALESCE(json_extract(r.timer, '$.kind'), '') <> 'waiting_person' AND r.retired_at IS NULL"
 CAUGHT_SQL = (
     "EXISTS (SELECT 1 FROM visits cv JOIN stage_rule_marks ck ON ck.task_id = cv.task_id "
     "AND ck.mark >= cv.id || '@' AND ck.mark < cv.id || 'A' LEFT JOIN stage_rules r ON r.id = ck.rule_id "

@@ -1,4 +1,4 @@
-"""When the never-stuck ladder stops and the Quiet bot tasks rule cannot reach a manager, a person who can read the
+"""When the never-stuck ladder stops and no quiet timer rule reaches a manager, a person who can read the
 task gets a ❓ on it from the bot that stalled (or Agent Ops for it), in their Needs you (backend/never_stuck.py
 `ask_person`). Each case is one the review
 of the change that took stopped tasks out of Needs you reproduced: nobody heard of the task before.

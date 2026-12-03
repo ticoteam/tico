@@ -2430,9 +2430,6 @@ def _install_features(
     meeting_items.wire(app, task_create)
     api_routing.include(app, meeting_items.router)
     pipeline_judges.install(app, store, mutate, auth)
-    from . import stage_rules
-
-    stage_rules.install(store)
     from . import presence
 
     api_routing.include(app, presence.router)

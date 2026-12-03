@@ -1,6 +1,7 @@
-"""Stage rules whose When is a timer (backend/stage_rule_timers.py) on the never-stuck pass: Quiet bot tasks tells
-each manager once for all its tasks, with no model call; Move back moves the task with no owner and sets off no other
-rule (Stage rules spec, criteria 5 and 6).
+"""Stage rules whose When is a timer (backend/stage_rule_timers.py) on the never-stuck pass: a quiet rule tells each
+manager once for all its tasks, with no model call; Move back moves the task with no owner and sets off no other rule
+(Stage rules spec, criteria 5 and 6). No stage has a timer of its own any more (the per-stage Late rules and Quiet bot
+tasks retired): the timers here are ones a company adds, Quiet (`QUIET`) and Late (`_late`).
 
 Synthetic rows only (backend/tests/helpers/engine.py): two pipelines, each with its own manager bot, and a clock the
 test moves.
@@ -21,6 +22,7 @@ from backend.store import H
 from backend.tests.helpers import engine as X
 
 ANA = X.ANA
+QUIET = "sr_quiet"  # a company's own quiet rule, every stage: 6 h quiet on the bot's turn tells the manager
 START = datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc)
 STAGES = (
     {"name": "On deck", "owner": "assignee"},
@@ -37,14 +39,26 @@ def c(company, time_machine):
             X.bot(conn, slug)
         X.pipeline(conn, "eng", "Eng", STAGES, manager="bot:lead")
         X.pipeline(conn, "ops", "Ops", STAGES, manager="bot:chief")
+        _rule(
+            conn,
+            id=QUIET,
+            name="Quiet",
+            timer={"kind": "quiet", "hours": 6},
+            cond={"owner_kind": "bot", "turn": "bot"},
+            then="tell_manager",
+            reason="6 h quiet on the bot's turn, blocked tasks included",
+        )
         yield conn
 
 
 @pytest.fixture
-def jev_calls(monkeypatch):
-    """Every call a stage rule makes to Jev. Timers never make one."""
+def model_calls(monkeypatch):
+    """Every ask for the decision model. Timers never make one."""
+    from backend import judge
+
     calls = []
-    monkeypatch.setattr(SR, "JEV", lambda *args: calls.append(args) or {"answers": {}})
+    monkeypatch.setattr(judge, "server_engine", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(judge, "primary_engine", lambda *args, **kwargs: calls.append(args))
     return calls
 
 
@@ -116,32 +130,7 @@ def _rule(c, **fields):
     )
 
 
-def test_quiet_bot_tasks_passes_over_a_task_whose_owner_is_mid_run(c, time_machine, jev_calls):
-    working = _task(c, "eng", "Build", "bot:builder", "Long build")
-    idle = _task(c, "eng", "Build", "bot:builder", "Forgotten build")
-    X.settled(c)
-    time_machine.shift(timedelta(hours=6))
-    queued = c.execute(
-        "SELECT j.id, j.message_id FROM jobs j JOIN messages m ON m.id = j.message_id "
-        "WHERE j.bot_id='builder' AND m.wake_key LIKE ? LIMIT 1",
-        (working + ":%",),
-    ).fetchone()
-    assert queued, "the task's wake made no job"
-    run = H.new_id()
-    c.execute(
-        "INSERT INTO attempts (id, job_id, bot_id, runner_id, generation, token_hash, state, lease_until, created_at, "
-        "started_at, message_id, task_id) VALUES (?,?,?,?,1,?,'running',?,?,?,?,?)",
-        (run, queued[0], "builder", "r1", run, H.shift(H.now(), minutes=1), H.now(), H.now(), queued[1], working),
-    )
-    c.execute("UPDATE jobs SET state='running', attempt_id=? WHERE id=?", (run, queued[0]))
-    NS.check(c)
-    body = dict(_told(c))["bot:lead"]
-    assert _title(c, idle) in body
-    assert _title(c, working) not in body
-
-
-def test_quiet_bot_tasks_tells_each_manager_once_for_all_its_tasks_with_no_model_call(c, time_machine, jev_calls):
-    assert SR.get(c, SR.QUIET_BOT_TASKS)["status"] == "active"  # seeded at start, as every default rule
+def test_a_quiet_rule_tells_each_manager_once_for_all_its_tasks_with_no_model_call(c, time_machine, model_calls):
     eng = [_task(c, "eng", "Build", "bot:builder", f"Eng {n}") for n in range(5)]
     ops = [_task(c, "ops", "Build", "bot:fixer", f"Ops {n}") for n in range(2)]
     persons_turn = _task(c, "eng", "Review", "bot:builder", "Waits on Ana's OK")
@@ -166,12 +155,12 @@ def test_quiet_bot_tasks_tells_each_manager_once_for_all_its_tasks_with_no_model
         assert _title(c, task_id) in bodies["bot:lead"]
     for task_id in (persons_turn, persons_own):
         assert _title(c, task_id) not in bodies["bot:lead"]
-    assert jev_calls == []
+    assert model_calls == []
 
     history = c.execute(
         "SELECT note FROM history_events WHERE subject_id=? AND kind='stage_rule'", (ops[0],)
     ).fetchall()
-    assert [r[0] for r in history] == ["Rule Quiet bot tasks: chief was told"]  # no display name, so the slug
+    assert [r[0] for r in history] == ["Rule Quiet: chief was told"]  # no display name, so the slug
     events = c.execute("SELECT count(*) FROM events WHERE action='stage_rule.told'").fetchone()[0]
     assert events == 7
 
@@ -210,7 +199,7 @@ def test_a_comment_starts_the_quiet_timer_again(c, time_machine):
 
 
 def test_move_back_puts_the_task_in_on_deck_with_no_owner_tells_the_manager_and_sets_off_no_other_rule(c, time_machine):
-    c.execute("UPDATE stage_rules SET retired_at=? WHERE id=?", (H.now(), SR.QUIET_BOT_TASKS))  # this rule alone
+    c.execute("UPDATE stage_rules SET retired_at=? WHERE id=?", (H.now(), QUIET))  # this rule alone
     _rule(
         c,
         name="Quiet in Build",
@@ -248,7 +237,7 @@ def test_move_back_puts_the_task_in_on_deck_with_no_owner_tells_the_manager_and_
 
 
 def test_a_task_a_rule_moved_is_not_judged_again_in_the_same_pass_on_its_old_clock(c, time_machine):
-    c.execute("UPDATE stage_rules SET retired_at=? WHERE id=?", (H.now(), SR.QUIET_BOT_TASKS))
+    c.execute("UPDATE stage_rules SET retired_at=? WHERE id=?", (H.now(), QUIET))
     _rule(
         c,
         id="quiet-build",
@@ -348,7 +337,7 @@ def test_a_quiet_task_the_manager_owns_is_not_reported_to_that_manager(c, time_m
 
 
 def test_waiting_on_a_person_tells_the_owner_once(c, time_machine):
-    c.execute("UPDATE stage_rules SET retired_at=? WHERE id=?", (H.now(), SR.QUIET_BOT_TASKS))  # this rule alone
+    c.execute("UPDATE stage_rules SET retired_at=? WHERE id=?", (H.now(), QUIET))  # this rule alone
     _rule(
         c,
         name="Chase the OK",
@@ -391,12 +380,11 @@ def test_a_task_that_ends_before_the_wake_is_dropped_not_told(c, time_machine):
     assert not any("was told" in note for note in _history(c, gone))
 
 
-# ----------------------------------------------------------------------------- Late, a stage rule
+# ----------------------------------------------------------------------------- Late, a company's in-stage timer
 def _late(c, stage="Build", minutes=24 * 60, pipeline="eng"):
-    """The stage's Late rule, as a preset or the release migration writes it."""
+    """An in-stage timer a company adds on the stage, named Late: `minutes` on the bot's turn tells the owner bot."""
     stage_id = f"{pipeline}-{stage.lower()}"
-    assert SR.add_late(c, stage_id, stage, pipeline, minutes)
-    return f"sr_late_{stage_id}"
+    return X.stage_timer(c, stage_id, stage, pipeline, minutes, name="Late")
 
 
 def _wake_refs(c, task_id, rule_name):
@@ -423,7 +411,9 @@ def _block(c, task_id, blocker_id):
     assert TR.relate(c, ANA, task_id, blocker_id, "depends_on")
 
 
-def test_late_is_a_stage_rule_in_the_stages_rules_with_the_same_words_everywhere(c):
+def test_no_stage_has_a_late_rule_of_its_own_and_a_companys_timer_reads_the_same_everywhere(c):
+    SR.ensure_defaults(c)
+    assert not c.execute("SELECT 1 FROM stage_rules WHERE id LIKE 'sr_late_%' OR builtin='late'").fetchone()
     rule_id = _late(c)
     rule = SR.get(c, rule_id)
     assert (rule["name"], rule["pipeline_id"], rule["stages"], rule["status"]) == (
@@ -433,13 +423,9 @@ def test_late_is_a_stage_rule_in_the_stages_rules_with_the_same_words_everywhere
         "active",
     )
     assert rule["timer"] == {"kind": "in_stage", "hours": 24} and rule["then"] == "tell_owner"
-    assert rule["cond"] == {"owner_kind": "bot", "turn": "bot"} and rule["builtin"] == SR.LATE
     shown = {r["name"]: r["reason"] for r in SR.applying(c, "eng", "eng-build")}
     assert shown["Late"] == "24 h in Build on the bot's turn"  # the run header's "Rules on this stage" line
-    assert shown["Quiet bot tasks"] == "6 h quiet on the bot's turn, blocked tasks included"
     assert "Late" not in {r["name"] for r in SR.applying(c, "eng", "eng-review")}
-    assert not SR.add_late(c, "eng-build", "Build", "eng", 60)  # once: a stage keeps the Late rule it has
-    assert "Late" not in {item["name"] for item in SR.BUILT_IN}  # no longer a rule "in code"
 
 
 def test_an_edited_late_rule_wakes_the_owner_once_naming_the_rule(c, time_machine):
@@ -635,7 +621,7 @@ def test_a_private_blocker_is_not_named_on_a_task_every_member_reads(c, time_mac
 def test_a_move_back_note_never_names_a_private_blocker_whoever_holds_the_task_next(c, time_machine):
     """Every party of the blocked task opens the blocker, but the note is kept in its history for whoever holds it
     after the move: a private blocker is "a private task" there (task_calls.may_name)."""
-    c.execute("UPDATE stage_rules SET retired_at=? WHERE id=?", (H.now(), SR.QUIET_BOT_TASKS))
+    c.execute("UPDATE stage_rules SET retired_at=? WHERE id=?", (H.now(), QUIET))
     _rule(
         c,
         name="Quiet in Build",
@@ -698,6 +684,19 @@ def test_late_shows_while_nothing_changed_since_a_rule_caught_it(c, time_machine
     E.changed(c, task_id, "bot:builder")  # the bot moved it on
     assert T.caught(c, [task_id]) == {}
     assert SR.get(c, rule_id)["name"] == "Late"
+
+
+def test_a_retired_rules_catch_no_longer_shows_late(c, time_machine):
+    """The per-stage Late rules retired with their catches standing: a catch of a rule retired since is not Late."""
+    rule_id = _late(c, minutes=60)
+    task_id = _task(c, "eng", "Build", "bot:builder", "Slow build")
+    X.settled(c)
+    time_machine.shift(timedelta(minutes=61))
+    T.sweep(c)
+    assert T.caught(c, [task_id])[task_id]["rule"] == "Late"
+    c.execute("UPDATE stage_rules SET retired_at=? WHERE id=?", (H.now(), rule_id))
+    assert T.caught(c, [task_id]) == {}
+    assert not c.execute(f"SELECT 1 FROM tasks t WHERE {T.CAUGHT_SQL % 't'}").fetchone()
 
 
 @pytest.mark.parametrize("since", ["retired", "moved", "snoozed", "changed"])
@@ -783,7 +782,7 @@ def test_an_urgent_match_judged_in_an_earlier_write_of_the_pass_still_wakes_its_
     c.execute(
         "INSERT INTO stage_rule_marks(rule_id,task_id,mark,outcome,manager_id,matched_at,told_at) "
         "VALUES(?,?,?,'told','bot:lead',?,?)",
-        (SR.QUIET_BOT_TASKS, routine, "earlier@1", H.now(), H.now()),
+        (QUIET, routine, "earlier@1", H.now(), H.now()),
     )
     c.execute(
         "INSERT INTO stage_rule_marks(rule_id,task_id,mark,outcome,manager_id,matched_at) "

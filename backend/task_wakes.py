@@ -1093,15 +1093,15 @@ _TAKEN = (
 
 def inbox(conn: "sqlite3.Connection", task: Row, actor: str | None) -> Row | None:
     """The newest wake about this task in this visit since it last changed (by order), when `actor` is a bot that reads
-    its own inbox (an outside agent: its wakes queue no job). `id`, and `read_at`: None while it has not read it. An
-    intact wake it has not read is on its way, as a queued one is; once read, the bot took it. None for a bot whose
-    wakes queue a run, or when nothing was written for it since the change."""
+    its own inbox (an outside agent: its wakes queue no job). `id`, `at` (when it was written), and `read_at`: None
+    while it has not read it. An intact wake it has not read is on its way, as a queued one is; once read, the bot took
+    it. None for a bot whose wakes queue a run, or when nothing was written for it since the change."""
     H = _h()
     if not H.is_bot(actor):
         return None
     visit: Row = task.get("visit") or {}
     found = _read(conn, _inbox_sql(), (*_range(f"{task['id']}:{visit.get('id')}"), _marks(task)[1], actor))
-    return {"id": str(found[0]), "read_at": found[1]} if found else None
+    return {"id": str(found[0]), "read_at": found[1], "at": found[2]} if found else None
 
 
 def _reads_inbox() -> str:
@@ -1113,7 +1113,7 @@ def _reads_inbox() -> str:
 def _inbox_sql() -> str:
     """`inbox`'s read: the newest wake of one visit since a mark to one bot that reads its own inbox."""
     return (
-        f"SELECT m.id, m.read_at FROM messages m WHERE {_KEY} AND m.rowid > ? AND +m.recipient_id=? "
+        f"SELECT m.id, m.read_at, m.created_at FROM messages m WHERE {_KEY} AND m.rowid > ? AND +m.recipient_id=? "
         "AND COALESCE(json_extract(m.refs, '$.quiet'), 0) = 0 "
         f"AND json_extract(m.refs, '$.job') IS NULL AND {_reads_inbox()} ORDER BY m.rowid DESC LIMIT 1"
     )
@@ -1294,7 +1294,7 @@ def prime(conn: "sqlite3.Connection", tasks: "Collection[Row]", bots: dict[str, 
     quiet = "COALESCE(json_extract(m.refs, '$.quiet'), 0) = 0"
     mark = {t: _marks(row)[1] for t, row in rows.items()}
     unread = newest(
-        "m.id, m.read_at",
+        "m.id, m.read_at, m.created_at",
         {t: [mark[t]] for t in rows},
         f"{quiet} AND json_extract(m.refs, '$.job') IS NULL AND {_reads_inbox()}",
     )

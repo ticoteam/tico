@@ -37,6 +37,14 @@ OWNER_ON_TEAM = {
 }
 
 
+# A company-wide Block on a bot's snooze, on a fixed condition.
+LONG_SNOOZES = {
+    "name": "No long snoozes",
+    "event": "bot_snoozes",
+    "cond": {"snooze_hours_over": 48},
+    "then": "block",
+    "reason": "Two days at most.",
+}
 # A timer When: Tell and Move back need one in step 1 (stage_rules.NEEDS_TIMER).
 QUIET = {"event": "timer", "timer": {"kind": "quiet", "hours": 6}}
 
@@ -54,27 +62,18 @@ def test_the_stage_panel_lists_every_rule_that_applies_grouped_most_specific_fir
             "then": "tell_manager",
         },
     )
-    company = add(
-        api,
-        {
-            "name": "Snooze only for a real wait",
-            "event": "bot_snoozes",
-            "jev": "Is the bot waiting on something outside, or blocked?",
-            "then": "block",
-        },
-    )
+    company = add(api, LONG_SNOOZES)
     other_stage = add(api, {**OWNER_ON_TEAM, "name": "Fixes only", "stages": [FIX]})
     other_pipeline = add(api, {"name": "Spec rule", "pipeline": "prod", **QUIET, "then": "tell_owner"})
 
     got = get(api, "stage-rules?pipeline=eng&stage=" + BUILD, token="cara-test")
     ids = [r["id"] for r in got["items"]]
-    # The defaults Snooze only for a real wait and Quiet bot tasks are the company's, from the start.
-    assert ids == [build["id"], whole["id"], "sr_real_wait", "sr_quiet_bot_tasks", company["id"]]
+    # No default rule is the company's: Snooze only for a real wait and Quiet bot tasks are retired.
+    assert ids == [build["id"], whole["id"], company["id"]]
     assert other_stage["id"] not in ids and other_pipeline["id"] not in ids
-    assert [r["scope"] for r in got["items"]] == ["stage", "pipeline", "company", "company", "company"]
-    # Each rule says what it costs: a Jev question is one call per event, the rest are free.
-    jev = "one Decision model call per event"
-    assert [r["cost"] for r in got["items"]] == ["free", "free", jev, "free", jev]
+    assert [r["scope"] for r in got["items"]] == ["stage", "pipeline", "company"]
+    # No stage rule calls a model: each is free.
+    assert [r["cost"] for r in got["items"]] == ["free", "free", "free"]
     assert got["items"][0]["stage_names"] == ["Build"] and got["items"][0]["pipeline_name"] == "Engineering"
     # Built in is listed, and read-only: it has no id to edit.
     assert got["built_in"] and all("id" not in b for b in got["built_in"])
@@ -199,27 +198,26 @@ def test_reads_name_a_real_pipeline_and_stage(api):
 
 def test_accepting_a_suggestion_needs_the_right_to_change_the_rule_it_names(api):
     engineering(api)
-    company = get(api, "stage-rules/sr_real_wait", token="ben-test")
+    rid = add(api, LONG_SNOOZES)["id"]
+    company = get(api, f"stage-rules/{rid}", token="ben-test")
     # Ben manages Engineering but may not change the company's rule himself...
     post(
         api,
-        "stage-rules/sr_real_wait",
+        f"stage-rules/{rid}",
         {"revision": company["revision"], "pipeline": "eng"},
         token="ben-test",
         expected=403,
     )
     # ...so a bot's suggestion to move it onto Engineering is not his to accept either.
-    moved = post(
-        api, "stage-rules/sr_real_wait", {"revision": company["revision"], "pipeline": "eng"}, token="ops-test"
-    )
+    moved = post(api, f"stage-rules/{rid}", {"revision": company["revision"], "pipeline": "eng"}, token="ops-test")
     seen = get(api, f"stage-rules/{moved['id']}", token="ben-test")
-    assert seen["can_edit"] is False and seen["replaces"]["id"] == "sr_real_wait" and seen["retires"] is False
+    assert seen["can_edit"] is False and seen["replaces"]["id"] == rid and seen["retires"] is False
     post(api, f"stage-rules/{moved['id']}/accept", {}, token="ben-test", expected=403)
-    assert get(api, "stage-rules/sr_real_wait")["pipeline_id"] == ""
+    assert get(api, f"stage-rules/{rid}")["pipeline_id"] == ""
     # The company's owner may.
     assert get(api, f"stage-rules/{moved['id']}")["can_edit"] is True
     post(api, f"stage-rules/{moved['id']}/accept", {})
-    assert get(api, "stage-rules/sr_real_wait")["pipeline_id"] == "eng"
+    assert get(api, f"stage-rules/{rid}")["pipeline_id"] == "eng"
 
 
 def test_a_suggestion_says_what_accepting_it_does_and_goes_stale_when_the_rule_changes(api):

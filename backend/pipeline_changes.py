@@ -22,6 +22,8 @@ TOP = (
     ("owner_id", "owner"),
     ("private", "private"),
     ("factory_id", "factory"),
+    ("max_snoozes", "most snoozes in a stage"),
+    ("max_snooze_hours", "longest snooze in hours"),
 )
 STAGE = (
     ("purpose", "goal"),
@@ -50,7 +52,12 @@ LONGEST = 60
 
 
 def _word(c: sqlite3.Connection, key: str, value: object) -> str:
-    """One value as a person reads it: a name for a teammate, a factory's name, "none" for nothing."""
+    """One value as a person reads it: a name for a teammate, a factory's name, "none" for nothing. No `max_snoozes`
+    is the default number, not no limit."""
+    if key == "max_snoozes" and value is None:
+        from .task_engine import MAX_SNOOZES
+
+        return f"the default, {MAX_SNOOZES}"
     if value is None or value == "" or value == [] or value == {}:
         return "none"
     if isinstance(value, bool):
@@ -215,7 +222,7 @@ def _word_plain(value: object) -> str:
 
 def rule_lines(c: sqlite3.Connection, pipeline_id: str, detail: Row) -> list[str]:
     """Every change one rule change made (`pipeline.rule`, pipeline_settings.rule_changed), one line each, without who
-    made it ("changed the Late time on Spec from 24 h to 4 h")."""
+    made it ("changed the Support waits time on Open from 24 h to 4 h")."""
     names = {str(r[0]): str(r[1]) for r in c.execute("SELECT id, name FROM stages WHERE pipeline_id=?", (pipeline_id,))}
 
     def where(ids: object) -> str:

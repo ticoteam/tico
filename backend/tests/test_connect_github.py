@@ -27,7 +27,7 @@ BUILD = (
     {
         "name": "Build",
         "owner": BUILDER,
-        "late_minutes": 1440,
+        "timer_minutes": 1440,
         "requirements": [X.github("pr_open"), X.github("checks_pass")],
     },
 )

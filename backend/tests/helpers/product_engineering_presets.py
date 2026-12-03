@@ -108,7 +108,6 @@ def _as_before(c, key, record):
             "id": "engineering-merge",
             "name": "Merge",
             "purpose": MERGE_PURPOSE,
-            "late_minutes": 120,
             "requirements": [PS.github("pr_merged")],
         }
         release.update(purpose=RELEASE_PURPOSE_BEFORE, on_enter={}, requirements=[PS.github("in_release")])

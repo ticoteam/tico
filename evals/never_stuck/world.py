@@ -101,7 +101,6 @@ WORK_RECORD: dict[str, Any] = {
             "name": "Draft",
             "owner": "assignee",
             "task_limit": 2,
-            "late_minutes": 120,
             "requirements": [{"kind": "owner_done"}],
         },
         {"name": "Build", "owner": "assignee", "requirements": [{"kind": "linked_done"}]},

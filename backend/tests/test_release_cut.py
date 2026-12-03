@@ -6,7 +6,6 @@ backend/tests/helpers/fake_github.py; nothing here reaches the real one."""
 import pytest
 
 from backend import never_stuck as NS
-from backend import stage_rules as SR
 from backend import task_engine as E
 from backend import task_requirements as R
 from backend import waiting_on as W
@@ -216,19 +215,19 @@ def test_no_release_after_an_ask_is_the_owner_s_then_a_person_s(company, gh):
 
 def test_a_repo_whose_releases_a_person_cuts_waits_for_the_next_one_and_nobody_is_chased(company, gh):
     """ticoteam/tico: Release with stays empty and a person tags each rc. Only that release ends the wait: it is nobody's
-    turn, so no bot is woken, climbs a ladder or is told Late, and no person is asked."""
+    turn, so no bot is woken, climbs a ladder or is told by a timer on the bot's turn, and no person is asked."""
     task_id = to_release(company, gh, release={})
     waiting = (R.WAITING, "github", f"Waiting for the next release of {REPO}")
     with company.transaction() as c:
-        assert SR.add_late(c, "eng-release", "Release", "eng", 1440)  # as the preset: a day
+        X.stage_timer(c, "eng-release", "Release", "eng", 1440)  # a day in Release on the bot's turn
         assert line(c, task_id) == waiting
         assert [w.state for w in W.of(c, E.task(c, task_id))] == [W.SOURCE]
-        for days in (0.1, 1, 3, 9):  # past Release's Late day, and well past it
+        for days in (0.1, 1, 3, 9):  # past the timer's day, and well past it
             done = NS.check(c, H.shift(H.now(), hours=days * 24))
             assert (done["woken"], done["to_manager"], done["to_person"]) == (0, 0, 0)
         assert line(c, task_id) == waiting
         assert wakes(c, task_id) == [] and wakes(c, task_id, EM) == []  # neither the Release Owner nor the manager
-        assert "stage_rule" not in X.events(c, task_id)  # Late is on the bot's turn only
+        assert "stage_rule" not in X.events(c, task_id)  # the timer is on the bot's turn only
         assert W.needs(c, ANA) == []
     gh.publish(REPO, "v1.0.0-rc.1", prerelease=True)  # the person's prerelease counts by default
     F.refresh(company, gh, H.shift(H.now(), minutes=20))

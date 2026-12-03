@@ -16,16 +16,17 @@ are on it:
   woken again 15 minutes after a run that finished (2 minutes after one that was cut off, or a wake that never ran),
   then 15 minutes, then 50 minutes. After 3 tries with no change the pipeline's
   manager bot gets the task on the same 3 tries; after those the ladder rests (level `person`): the task stays with its
-  bot, nobody more is woken for it, and the quiet-task rule tells the manager (backend/stage_rule_timers.py). It is in
-  no person's list, unless it waits on someone who may not open it: a person who reads it lets them in. If the task
-  changed, the count goes back to zero.
+  bot and nobody more is woken for it. A quiet timer rule that covers its stage tells the manager
+  (backend/stage_rule_timers.py); with none, a person who reads it is asked (`ask_person`). It is in no person's list,
+  unless it waits on someone who may not open it: a person who reads it lets them in. If the task changed, the count
+  goes back to zero.
 - Paused, a person's turn, other tasks, room, by-hand stages and snoozed tasks: nothing. `waiting_on` shows them. A
   person's request is not held in a by-hand stage: it moves on when the next stage has room (`_requests`). Nobody
   is told that a stage has room.
 - A snooze whose date came ends, and the owner is woken once.
 - Stage rules whose When is a timer (N h in the stage, N h quiet, N h waiting on a person) are judged after the
   tasks (backend/stage_rule_timers.py), blocked tasks included: they tell the manager bot, in one wake an hour, tell the
-  owner bot or move the task back. A stage's expected time is one of them, its Late rule.
+  owner bot or move the task back. Support's reply-time alerts are such rules; a stage has no expected time of its own.
 - A snooze the owner bot set on its own task ends when everything is met and there is room, and the task moves
   (`_ready_snoozes`).
 - Each task's open wait span (backend/wait_spans.py) is compared with the waits the pass read, and the spans of tasks
@@ -92,6 +93,9 @@ TRIES = len(GAPS)
 OWNER_RUNS = 1 + TRIES
 RUNS = task_wakes.RUNS
 assert RUNS == 1 + 2 * TRIES
+# Seconds a wake may sit unread in an outside agent's own inbox while it is on its way, as a queued one is. Past that the
+# agent has stopped reading, and the ladder goes on without it (`_unread_too_long`).
+INBOX_GRACE_S = 6 * 3600
 QUIET = 8  # tasks in a row that changed nothing before the pass reads ahead again (`check`)
 HOPS = 20  # stages one task is taken through in one pass, at most
 CUT_OFF = ("expired", "failed", "interrupted")
@@ -816,6 +820,9 @@ def _ladder(
         # check looks again after the first gap.
         E.changed(conn, row["id"], SYSTEM)
         return
+    if level == "person" and visit.get("next_try_at"):
+        _rested_due(conn, row)
+        return
     # Whoever has the task's own work, before a bot that was only asked for an OK or an answer; the manager bot at
     # level manager.
     target = W.turn(conn, row, waits)
@@ -835,8 +842,14 @@ def _ladder(
         return
     inbox = task_wakes.inbox(conn, row, target)
     if inbox and not inbox["read_at"]:
-        # A bot that reads its own inbox has not read its wake yet: it is on its way, as a queued one is. Nothing more
-        # is written; if it never reads, the stage's timer rules catch it.
+        # A bot that reads its own inbox has not read its wake yet: it is on its way, as a queued one is, for
+        # INBOX_GRACE_S. Past that it has stopped reading: the task goes up, to the manager bot or a person.
+        if _unread_too_long(inbox, at):
+            why = f"{_name(conn, target)} has not read its wake on this task for {INBOX_GRACE_S // 3600} h."
+            if level == "owner" and manager and manager != target:
+                _to_manager(conn, row, manager, why, at, done)
+            else:
+                _to_person(conn, row, level, done)
         return
     read: str | None = inbox["read_at"] if inbox else None  # it took its wake then, and nothing ran on the engine
     spent = target in spent_by  # its wake for this try was lost twice: the try is spent
@@ -940,6 +953,23 @@ def _recover(
     return woken, spent
 
 
+def _unread_too_long(inbox: Row, at: str) -> bool:
+    """Whether an outside agent's wake has sat unread in its inbox past INBOX_GRACE_S."""
+    written = inbox.get("at")
+    return bool(written) and str(written) <= str(_h().shift(at, seconds=-INBOX_GRACE_S))
+
+
+def _rested_due(conn: "sqlite3.Connection", row: Row) -> None:
+    """A task resting at level `person` that is due again: a snooze of it ended, or it rested on an install whose quiet
+    timer rule (which would have told the manager) retired before telling (migration 20261203210802_retire_while_here
+    marks those). It is asked about once, as `_to_person` asks, when no manager hears of it and nothing is asked yet:
+    the due time is cleared first, so a later pass leaves it be."""
+    conn.execute("UPDATE visits SET next_try_at=NULL WHERE id=?", (row["visit"]["id"],))
+    rested = E.task(conn, row["id"]) or row
+    if not W.unreadable(conn, rested, R.standings(conn, rested)) and not manager_hears(conn, rested):
+        ask_person(conn, rested)
+
+
 def _slug(actor: str) -> str:
     """A bot's id without "bot:", as a wake key holds it."""
     return str(_h().actor_id(actor))
@@ -1005,9 +1035,10 @@ def _to_manager(
 def _to_person(conn: "sqlite3.Connection", row: Row, level: str, done: dict[str, int]) -> None:
     """The ladder's last step: it rests (level `person`). Nothing more is woken for the task until it changes, and
     every wake still queued for it is canceled; a live run goes on. The task stays with its bot (waiting_on.holder)
-    and the quiet-task rule tells the pipeline's manager. When that rule cannot reach a manager (`manager_hears`), a
-    person who reads it is asked instead, by the bot that stalled (`ask_person`), so a stopped task always reaches someone. A task that waits
-    on someone who may not open it is in the list of `_person`, who may let them in."""
+    and a quiet timer rule over its stage tells the pipeline's manager. When none can reach a manager
+    (`manager_hears`), a person who reads it is asked instead, by the bot that stalled (`ask_person`), so a stopped
+    task always reaches someone. A task that waits on someone who may not open it is in the list of `_person`, who may
+    let them in."""
     visit = row["visit"]
     person = _person(conn, row)
     unread = bool(W.unreadable(conn, row, R.standings(conn, row)))
@@ -1033,9 +1064,9 @@ STUCK_WHY = "The ladder tried it and no manager can take it. Reply to try again,
 
 
 def manager_hears(conn: "sqlite3.Connection", row: Row) -> bool:
-    """Whether the Quiet bot tasks rule will tell a manager about this stopped task (backend/stage_rule_timers.py): a
-    bot owns it, it waits on a bot, an active quiet rule covers its stage, and the pipeline has a manager bot that is not
-    its owner and may read it."""
+    """Whether a quiet timer rule will tell a manager about this stopped task (backend/stage_rule_timers.py): a bot owns
+    it, it waits on a bot, an active quiet rule covers its stage, and the pipeline has a manager bot that is not its
+    owner and may read it."""
     waits = W.of(conn, row)
     if not is_bot(row.get("owner_id")):
         return False

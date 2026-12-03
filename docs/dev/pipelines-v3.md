@@ -103,17 +103,17 @@ architecture) and C (the screens).
 Close calls that change behavior, C1 to C31. They are part of sign-off A. Text in italics says what was there before.
 
 - **C1.** A bot should give an end date when it snoozes, and its wake says so. It is not required. A bot's snooze with
-  no end date shows as "Snoozed", the manager bot is told once, and it is listed on the manager's rail. After 3 snoozes
-  by a bot in one stage, the next goes to the manager bot. *Draft 4 refused a bot's snooze with no end date.*
+  no end date shows as "Snoozed", the manager bot is told once, and it is listed on the manager's rail. A bot's snooze
+  past its pipeline's limits is refused (Snooze). *Draft 4 refused a bot's snooze with no end date.*
 - **C2.** A snoozed task gives up its slot in a stage that has a limit, and so does one that waits only on a person's OK ("Limits").
 - **C3.** Push past is off by default for **PR merged** and **In a release** only. It is on for everything else, Checks
   pass included. A task that can't be pushed past can still be moved back or closed.
 - **C4.** What counts as progress, and resets the 3 tries: a move, a requirement changing state, a new commit, a new
   page version, an ask, a snooze, a sub-task filed. A comment alone does not count, so a bot can't loop on "working on
   it".
-- **C5.** Late is a stage rule (Nov 23, 2026): each stage's expected time is its "Late" timer rule, N hours in the
-  stage on the bot's turn, that tells the owner bot once per visit. A person's turn is never Late, and the bot's clock
-  starts again at a person's last answer. A blocked task is Late only when its blockers have gone quiet too.
+- **C5.** Late is a timer stage rule a company adds (N hours in the stage on the bot's turn); a stage has no expected
+  time of its own (Dec 3, 2026). A person's turn is never Late, and the bot's clock starts again at a person's last
+  answer. A blocked task is Late only when its blockers have gone quiet too.
 - **C6.** A task owned by a person is never chased: a timer never messages a person.
 - **C7.** Asks never expire and tasks never close by themselves. *Today: questions expire after 7 days or go ahead on a
   default answer, and done Engineering tasks close after 24 hours.*
@@ -190,8 +190,8 @@ General, Product, Engineering and the Growth and Success pipelines are presets b
 
 - **Pipeline.** A line of stages with a name, a one-line goal and a manager bot. It ends in two built-in stages: Done and
   Closed.
-- **Stage.** A name, a one-line purpose, an owner, what a task needs to leave, an expected time, and an optional limit on
-  how many tasks it holds.
+- **Stage.** A name, a one-line purpose, an owner, what a task needs to leave, and an optional limit on how many tasks
+  it holds.
 - **Requirement.** One thing a task needs before it leaves a stage. Six kinds, listed below. It is set on the stage, or
   added to one task. It can name a person.
 - **Task.** One pipeline, one stage, one owner right now. Stored: stage, owner, version. Everything else you see is
@@ -548,7 +548,12 @@ change), but the note is handed on, so the next stage and the person who OKs QA 
 - Run now on a snoozed task ends the snooze, in the name of whoever pressed it, as Wake does.
 - A bot should give an end date. With none, the task shows "Snoozed" and the manager bot is told once (C1). A bot's own
   idea in Product's Ideas is filed snoozed, and only a person ends that snooze (Ideas: say it once).
-- After 3 snoozes by a bot in one stage, the next goes to the manager bot. A bot can't put a task off forever.
+- A pipeline limits a bot's snoozes: `max_snoozes` in one stage (3 when unset) and `max_snooze_hours`, how far off its
+  end may be (no limit when unset; under a limit a bot's snooze needs an end). A bot's snooze past either is refused,
+  never shortened, before any org rule check of its words, with what to do instead: "Blocked? tico task relate <id> depends_on #N. Waiting on a person or a
+  decision? Ask them with a ❓ on the task." Only a person sets the limits. A customer wait is not counted. A bot can't
+  put a task off forever. *Changed Dec 3, 2026: the fourth snooze went to the manager bot, and Snooze only for a real
+  wait asked the decision model about each one.*
 - To wait for a customer, use `tico task snooze` with `--wait-thread-id`, `--wait-sender`, `--wait-after-seq`
   and `--until`. Choose a root outside thread, an outside participant, and an outbound message in that thread.
   Gmail sends through Tico add a receipt when Gmail confirms the outside thread and the mailbox feeds the Directory.
@@ -621,10 +626,12 @@ the Assistant or Agent Ops writes for a person does not.
 
 ### Late
 
-- Late is one stage rule per stage, named "Late", in the stage's Rules panel: "Late: 24 h in Build on the bot's turn"
-  (backend/stage_rules.py `late_rule`, run by backend/stage_rule_timers.py). Editing its hours is how a stage's
-  expected time changes; `tico stage update --expected-minutes` refuses and points there.
-- It fires once per visit when a bot owns the task, it is the bot's turn, and the time in the stage, less the time
+- Late is a timer stage rule a company adds to a stage over the API or `tico rules` ("Late: 24 h in Build on the bot's
+  turn", run by backend/stage_rule_timers.py). A stage has no expected time of its own: the per-stage Late rules and
+  Quiet bot tasks retired Dec 3, 2026 (migration `20261203210802_retire_while_here`), and
+  `tico stage update --expected-minutes` refuses and points to the snooze limits. Support's reply-time alerts (24 h, and
+  1 h for urgent) stay.
+- A timer rule fires once per visit when a bot owns the task, it is the bot's turn, and the time in the stage, less the time
   snoozed and counted from a person's last answer, passes its hours. It tells the owner bot ("Rule Late: 24 h in
   Build."), never the manager and never a person. The wake records the rule's id and name.
 - A task blocked by another is caught once per visit when it and every blocker have had no change for the rule's
@@ -644,7 +651,7 @@ cases.
   again 15 minutes later.
 - A day of building can be one run, or several when the bot finishes earlier and is woken again. The row shows a spinner. The task's top line says "Builder working".
 - A run that ends with nothing changed is "stopped early", try 1 of 3.
-- At 1 day Build's Late rule tells the Builder, once.
+- With a Late rule of 24 h on Build, at 1 day it tells the Builder, once.
 
 #### A task waits a day on a sub-task
 
@@ -652,7 +659,7 @@ cases.
 - The parent's top line names what it waits on, as a link: "Waiting on E-214 Build checkout flow".
 - The check does nothing for the parent. E-214 has its own turn and its own check.
 - When E-214 ends, the parent's owner is woken once with how it ended.
-- The parent's own clock still runs. Past its stage's Late hours, with the sub-task quiet as long, its owner is told
+- The parent's own clock still runs. Past a Late rule's hours on its stage, with the sub-task quiet as long, its owner is told
   once, the sub-task named.
 
 #### A task waits a day on you
@@ -661,7 +668,7 @@ cases.
 - Everyone else sees an amber "!" with your picture on the row, and "Waiting on Ana" on the task.
 - It is never Late: the bot is not behind. Past a day, your Needs you row says when it was asked ("Since Nov 16").
 - No bot is woken for it. A bot's snooze never takes it out of your list.
-- Once you answer, the bot has the stage's whole Late time again. It is Late only if it then sits that long.
+- Once you answer, the bot has a Late rule's whole time again. It is Late only if it then sits that long.
 
 #### Where "what is missing" shows
 
@@ -2422,7 +2429,7 @@ Numbered in order so they can be cited (scenario 1 to 49).
 34. A repo with no checks: Checks pass is met after 10 minutes, with the note.
 35. A run hits its run limit with new commits: the bot is woken again and no try is counted.
 36. A run is held or cut off: it doesn't count as on it. A new wake goes out with "your last run was cut off".
-37. A bot's fourth snooze of a task in one stage: the task goes to the manager bot.
+37. A bot's fourth snooze of a task in one stage: refused, with what to do instead.
 38. A sub-task six levels deep: refused.
 39. A task is reassigned while the old owner is running: the old owner's next command is refused, and its queued wake is
     dropped.

@@ -140,6 +140,27 @@ def _general(c, manager):
     }
 
 
+def stage_timer(c, stage_id, stage_name, pipeline_id, minutes, name="In stage too long"):
+    """A timer rule a company adds itself (backend/stage_rule_timers.py), id `sr_timer_<stage id>`, written as Tico:
+    `minutes` in the stage on the bot's turn tells the owner bot. Presets make none since the per-stage Late rules
+    retired."""
+    hours = round(minutes / 60, 2)
+    rule = {
+        "id": f"sr_timer_{stage_id}",
+        "name": name,
+        "event": "timer",
+        "timer": {"kind": "in_stage", "hours": hours},
+        "cond": {"owner_kind": "bot", "turn": "bot"},
+        "jev": "",
+        "then": "tell_owner",
+        "then_params": {},
+        "reason": f"{hours:g} h in {stage_name} on the bot's turn",
+        "builtin": "",
+    }
+    SR._insert(c, rule, pipeline_id, [stage_id])
+    return rule["id"]
+
+
 def pipeline(c, pid="general", name="General", stages=GENERAL, manager=None):
     """A pipeline with its work stages, then Done and Closed. Returns {"id", "stages": {name: id}, "requirements":
     {stage name: [ids]}}. Stage ids are `<pipeline id>-<stage name as a slug>`. The default is General, built from its
@@ -178,9 +199,8 @@ def pipeline(c, pid="general", name="General", stages=GENERAL, manager=None):
         )
         if spec.get("pick"):
             c.execute("UPDATE stages SET pick=? WHERE id=?", (json.dumps(spec["pick"]), sid))
-        if spec.get("late_minutes"):
-            # Its Late rule (backend/stage_rules.py late_rule), as a preset's stage gets with it.
-            SR.add_late(c, sid, spec["name"], pid, int(spec["late_minutes"]))
+        if spec.get("timer_minutes"):
+            stage_timer(c, sid, spec["name"], pid, int(spec["timer_minutes"]))
         out["stages"][spec["name"]] = sid
         out["requirements"][spec["name"]] = [
             requirement(c, sid, **dict(r, position=i)) for i, r in enumerate(spec.get("requirements") or ())

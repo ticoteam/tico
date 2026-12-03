@@ -4,6 +4,10 @@
 from ..api_contract import ref
 from ._base import SCHEMAS, items, obj
 
+# pipeline_settings.MOST_SNOOZES and LONGEST_SNOOZE_HOURS (test_snooze_limits holds them equal).
+MOST_SNOOZES = 100
+LONGEST_SNOOZE_HOURS = 24 * 366
+
 STAGE_SIDE = {
     "type": "boolean",
     "description": "A side stage is a work stage that tasks enter and leave by hand. It follows a main work stage.",
@@ -15,6 +19,19 @@ SCHEMAS.update(
         "PipelineSettingsInput": obj(
             {
                 "settings_version": {"type": ["integer", "null"]},
+                "max_snoozes": {
+                    "type": ["integer", "null"],
+                    "minimum": 1,
+                    "maximum": MOST_SNOOZES,
+                    "description": "How many times a bot may snooze a task in one stage; null is 3. Left out, it stays",
+                },
+                "max_snooze_hours": {
+                    "type": ["integer", "null"],
+                    "minimum": 1,
+                    "maximum": LONGEST_SNOOZE_HOURS,
+                    "description": "The furthest end a bot's snooze may have, in hours; null for no limit. Left out, "
+                    "it stays",
+                },
                 "stages": items(obj({"side": STAGE_SIDE}, required=[])),
             },
             required=[],
@@ -38,6 +55,14 @@ SCHEMAS.update(
                 "id": "s",
                 "name": "s",
                 "settings_version": "i",
+                "max_snoozes": {
+                    "type": ["integer", "null"],
+                    "description": "How many times a bot may snooze a task in one stage; null is 3",
+                },
+                "max_snooze_hours": {
+                    "type": ["integer", "null"],
+                    "description": "The furthest end a bot's snooze may have, in hours; null for no limit",
+                },
                 "stages": items(ref("PipelineSettingsStage")),
                 "done": {"oneOf": [STAGE_PLACE, {"type": "null"}]},
                 "closed": {"oneOf": [STAGE_PLACE, {"type": "null"}]},

@@ -467,8 +467,9 @@ LADDER_GAPS = [900, 900, 3000]
 
 
 def _check_ladder(r: Rig, task: str, runs: list[tuple[str, float, str]], owner: str) -> None:
-    """Scenario 1's shape: one start and 3 tries for the owner, 3 for the manager bot, then the ladder rests: the task
-    stays with its bot, in no person's list, and nothing more is woken for it."""
+    """Scenario 1's shape: one start and 3 tries for the owner, 3 for the manager bot, then the ladder rests and nothing
+    more is woken for it. No quiet timer reaches a manager (Quiet bot tasks is retired), so the bot that stalled asks a
+    person who reads it, with a ❓ in that person's Needs you alone (never_stuck.ask_person)."""
     expect(len(runs) == 7, f"{len(runs)} runs, not 7: {runs}")
     expect([b for b, _, _ in runs] == [owner] * 4 + [MANAGER] * 3, f"who ran: {runs}")
     gaps = [g for _, g, _ in runs[1:4]]
@@ -477,9 +478,9 @@ def _check_ladder(r: Rig, task: str, runs: list[tuple[str, float, str]], owner: 
         f"the owner was woken {gaps} seconds after each stop, not 15 min, 15 min and 50 min",
     )
     expect(r.visit(task).get("level") == "person", "the ladder did not rest")
-    expect(r.waits(task) == [("bot", owner)], f"the task does not stay with its bot: {r.waits(task)}")
+    expect(r.waits(task)[:1] == [("person", ANA)], f"the stalled bot did not ask Ana: {r.waits(task)}")
     listed = [p for p in Wd.PEOPLE if any(t == task for _, t in r.needs_tasks(p))]
-    expect(not listed, f"the task is in {listed}'s Needs you")
+    expect(listed == [ANA], f"the task is in {listed}'s Needs you, not Ana's alone")
     expect(r.runs(task) == 7, f"{r.runs(task)} runs in all")
     before = r.runs(task)
     r.later(hours=5)
@@ -1035,7 +1036,7 @@ def s36(r: Rig) -> None:
     expect(len(wakes) == 3 and "cut off" in wakes[-1][2], f"after a held run: {wakes}")
 
 
-@scenario(37, "A bot's fourth snooze of a task in one stage")
+@scenario(37, "A bot's fourth snooze of a task in one stage is refused")
 def s37(r: Rig) -> None:
     from backend import task_engine as E
 
@@ -1053,16 +1054,18 @@ def s37(r: Rig) -> None:
         r.later(minutes=11)
         expect(not r.row(task).get("snooze"), "the snooze did not end")
     version = r.row(task)["version"]
-    out = r.ok(
+    level = r.visit(task).get("level")
+    refused = r.refused(
         BUILDER,
         lambda c: E.snooze(c, task, BUILDER, "Still down", _h().shift(r.w.now(), seconds=600), version),
+        "task_snooze_limit",
         "snooze 4",
     )
+    expect("depends_on" in str(refused), f"the refusal says {refused}")
     expect(not r.row(task).get("snooze"), "the fourth snooze was taken")
-    expect("manager" in str(out.get("note", "")).lower(), f"the note says {out.get('note')!r}")
-    expect(r.visit(task).get("level") == "manager", f"level {r.visit(task).get('level')}")
+    expect(r.visit(task).get("level") == level, f"level {r.visit(task).get('level')}, not {level}")
     r.later(10)
-    expect(r.queued(task, MANAGER) == 1, "the manager bot was not woken")
+    expect(r.queued(task, MANAGER) == 0, "the manager bot was handed a snooze the pipeline refused")
 
 
 @scenario(38, "A sub-task six levels deep")

@@ -53,7 +53,17 @@ PIPELINE_FIELDS = (
     "private",
     "factory_id",
     "preset",
+    "max_snoozes",
+    "max_snooze_hours",
 )
+# A pipeline's limits on a bot's snoozes (task_engine.snooze_limit): a person's to set, and kept when a record leaves
+# them out. NULL is the default: MAX_SNOOZES snoozes in a stage, and no limit on hours.
+SNOOZE_LIMITS = ("max_snoozes", "max_snooze_hours")
+# The largest each limit may be (backend/api_schemas/pipelines.py publishes them): a number past these is a typo, and a
+# far larger one would not fit the column or a date.
+MOST_SNOOZES = 100
+LONGEST_SNOOZE_HOURS = 24 * 366
+SNOOZE_LIMITS_PEOPLE_ONLY = "Only a person changes how often or how long a bot may snooze a task here."
 STAGE_FIELDS = (
     "name",
     "purpose",
@@ -106,7 +116,6 @@ PRESETS: dict[str, Row] = {
                 "by_hand": False,
                 "requests_move_on": False,
                 "task_limit": None,
-                "late_minutes": 1440,  # its Late rule (`save`)
                 "on_enter": {},
                 "requirements": [{"kind": "owner_done"}],
             }
@@ -118,7 +127,7 @@ PRESETS: dict[str, Row] = {
 GENERAL_MANAGER = "general-manager"  # the built-in bot that manages General (backend/general_manager.py)
 
 
-def _stage(sid: str, name: str, purpose: str, minutes: int | None, requirements: list[Row], **more: Any) -> Row:
+def _stage(sid: str, name: str, purpose: str, requirements: list[Row], **more: Any) -> Row:
     return {
         "id": sid,
         "name": name,
@@ -127,7 +136,6 @@ def _stage(sid: str, name: str, purpose: str, minutes: int | None, requirements:
         "by_hand": False,
         "requests_move_on": False,
         "task_limit": None,
-        "late_minutes": minutes,  # its Late rule (`save`)
         "on_enter": {},
         "requirements": requirements,
         **more,
@@ -351,7 +359,6 @@ def _review(sid: str) -> Row:
         "<runtime>:<model> --role review --title \"Review: second opinion\", with the PRs and commits in --body. "
         "Choose a model by a different maker than the model that built the change, name the builder's model, and "
         "attach both reviews in one Review page.",
-        120,
         [_page("Review page", REVIEW_RUBRIC, at_head=True), {"kind": "linked_done"}],
     )
 
@@ -371,12 +378,11 @@ PRESETS["engineering"] = {
     "factory_id": "product",
     "preset": "engineering",
     "stages": [
-        _stage("engineering-on-deck", "On deck", "Waits for room in Build, oldest first.", None, []),
+        _stage("engineering-on-deck", "On deck", "Waits for room in Build, oldest first.", []),
         _stage(
             "engineering-build",
             "Build",
             "Build it in its own thread, open a PR and link it, and get the checks green.",
-            1440,
             [github("pr_open"), github("checks_pass")],
             task_limit=3,
         ),
@@ -385,14 +391,12 @@ PRESETS["engineering"] = {
             "engineering-fixes-1",
             "Fixes",
             "Fix what the review found, push, and say done once the checks are green.",
-            240,
             [{"kind": "owner_done"}, github("checks_pass")],
         ),
         _stage(
             QA_STAGE,
             "QA",
             QA_PURPOSE,
-            240,
             [
                 github("checks_pass"),
                 {**_approval("QA report", QA_RUBRIC), "who_oks": "none"},
@@ -402,7 +406,6 @@ PRESETS["engineering"] = {
             "engineering-release",
             "Release",
             RELEASE_PURPOSE,
-            1440,
             [github("pr_merged"), github("in_release")],
             on_enter={"act": "github.queue"},  # Merge is folded in here
         ),
@@ -431,7 +434,6 @@ PRESETS["product"] = {
             "product-ideas",
             "Ideas",
             IDEAS_PURPOSE,
-            None,
             [],  # nothing to approve: a person or the owner moves an idea to Spec (backend/idea_checks.py)
             by_hand=True,
         ),
@@ -439,7 +441,6 @@ PRESETS["product"] = {
             "product-spec",
             "Spec",
             "A spec a builder can build from.",
-            2880,
             [{**_approval("Spec", SPEC_RUBRIC), "who_oks": "none"}],  # the decision model's; Approval is the person's
             task_limit=20,  # room for every owner
         ),
@@ -448,14 +449,12 @@ PRESETS["product"] = {
             "Approval",
             "A person approves the spec. This is the only person sign-off; after it, Engineering builds, QAs and releases "
             "without asking again.",
-            2880,
             [_people_only(_approval("Spec", SPEC_RUBRIC))],
         ),
         _stage(
             "product-in-development",
             "In development",
             "Engineering builds it. This task leaves when every Engineering task filed for it is Done.",
-            7200,
             [{"kind": "linked_done"}],
             on_enter={"file_into": "engineering"},
         ),
@@ -463,7 +462,6 @@ PRESETS["product"] = {
             "product-validate",
             "Validate",
             "Check it in production and attach a Checked in production page that names the version production runs.",
-            1440,
             [_page("Checked in production", VALIDATE_RUBRIC, with_release=True, document="Checked in production")],
         ),
     ],
@@ -497,7 +495,6 @@ PRESETS[FEATURES] = {
             "Spec",
             "A feature starts as a chat. Write the Spec from it (skill write-the-spec): tico task attach <id> spec.html "
             "--doc Spec. The decision model checks it.",
-            2880,
             [_approval("Spec", SPEC_RUBRIC)],
             owner=ASSIGNEE,
         ),
@@ -505,7 +502,6 @@ PRESETS[FEATURES] = {
             "product-related",
             "Related input",
             "The bots this touches add one round of comments to the spec page. Never blocks; moves on after 4 hours.",
-            240,
             [{"kind": RELATED_INPUT}],
             owner=ASSIGNEE,
         ),
@@ -514,7 +510,6 @@ PRESETS[FEATURES] = {
             "OK spec",
             "Write the next version of the Spec with what the comments changed (skill write-the-spec): writing it here "
             "submits it. Any person approves it.",
-            2880,
             [_people_only(_approval("Spec", SPEC_RUBRIC))],
             owner=ASSIGNEE,
         ),
@@ -523,7 +518,6 @@ PRESETS[FEATURES] = {
             "Build",
             "Build it, open a PR, link it and get the checks green (skill build-and-open-a-pr), then hand it to review "
             "(skill hand-off-to-review).",
-            1440,
             [github("pr_open"), github("checks_pass")],
             owner=ASSIGNEE,
         ),
@@ -532,7 +526,6 @@ PRESETS[FEATURES] = {
             "product-fixes-1",
             "Fixes",
             "Fix what the review found, push, and say done once the checks are green (skill fix-review-findings).",
-            240,
             [{"kind": "owner_done"}, github("checks_pass")],
             owner=ASSIGNEE,
         ),
@@ -543,7 +536,6 @@ PRESETS[FEATURES] = {
             "app (or the output that proves a change with nothing to see), the checks at the newest commit and what "
             "both reviewers found. Writing it here submits it; a person approves it. To change it, write the next "
             "version; Tico asks the person again when there are new commits.",
-            240,
             [github("checks_pass"), _people_only(_approval("QA report", QA_RUBRIC))],
         ),
         _stage(
@@ -551,7 +543,6 @@ PRESETS[FEATURES] = {
             "OK release",
             "Write the Release report: what is shipping. Writing it here submits it; any person approves it. Then it "
             "merges.",
-            1440,
             [_people_only(_approval("Release report", RELEASE_RUBRIC))],
             owner=ASSIGNEE,
         ),
@@ -560,7 +551,6 @@ PRESETS[FEATURES] = {
             "Merge",
             "The PRs are in the merge queue. If GitHub takes one out, queue it again, fix it on its branch, or send "
             "the task back to QA.",
-            120,
             [github("pr_merged")],
             on_enter={"act": "github.queue"},
         ),
@@ -569,7 +559,6 @@ PRESETS[FEATURES] = {
             "Validate",
             "Check it in production and attach a Checked in production page that names the version production runs "
             "(skill validate-in-production).",
-            1440,
             [_page("Checked in production", VALIDATE_RUBRIC, with_release=True, document="Checked in production")],
             owner=ASSIGNEE,
         ),
@@ -893,11 +882,11 @@ def _flag(value: object, what: str, problems: list[str], default: bool = False) 
     return default
 
 
-def _count(value: object, sentence: str, problems: list[str]) -> int | None:
-    """A whole number above zero, or None for nothing."""
+def _count(value: object, sentence: str, problems: list[str], most: int | None = None) -> int | None:
+    """A whole number above zero (and at most `most`, when given), or None for nothing."""
     if value is None or value == "":
         return None
-    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+    if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= (most or value):
         return value
     problems.append(sentence)
     return None
@@ -976,11 +965,10 @@ def _stored_people(req: Row) -> str | None:
     return None if people is None else _h()._dump(people)
 
 
-# A stage's expected time is its Late rule (stage_rules.late_rule) since the stall rules became one: a write that still
-# sets it is refused with where it went.
+# A stage has no expected time any more: a write that still sets one is refused with what holds a bot to time instead.
 EXPECTED_MOVED = (
-    "A stage's expected time is its Late rule now: set it on {} in the stage's Rules panel "
-    "(tico rules list --kind stage, then tico rules edit <its id>)."
+    "A stage has no expected time any more ({}): the pipeline limits how often and how long a bot snoozes a task "
+    "(max_snoozes, max_snooze_hours)."
 )
 
 
@@ -1033,6 +1021,18 @@ def _parse(record: object) -> tuple[Row, list[str]]:
         "private": _flag(item.get("private"), "Private", problems),
         "factory_id": _ref(item.get("factory_id"), "The factory", problems),
         "preset": _ref(item.get("preset"), "The preset", problems),
+        "max_snoozes": _count(
+            item.get("max_snoozes"),
+            f"The most snoozes in a stage is a whole number from 1 to {MOST_SNOOZES}.",
+            problems,
+            MOST_SNOOZES,
+        ),
+        "max_snooze_hours": _count(
+            item.get("max_snooze_hours"),
+            f"The longest snooze is a whole number of hours from 1 to {LONGEST_SNOOZE_HOURS}.",
+            problems,
+            LONGEST_SNOOZE_HOURS,
+        ),
     }
     out["stages"] = [
         _stage_in(s, i, problems)
@@ -1478,6 +1478,8 @@ def _write_pipeline(conn: "sqlite3.Connection", record: Row, existing: Row | Non
         record["owner_id"],
         1 if record["private"] else 0,
         record["factory_id"],
+        record["max_snoozes"],
+        record["max_snooze_hours"],
     ]
     if existing:
         from . import paid_renders
@@ -1485,7 +1487,7 @@ def _write_pipeline(conn: "sqlite3.Connection", record: Row, existing: Row | Non
         held = paid_renders.pipeline_holders(conn, str(existing["id"]))  # its owner or manager may be who they wait on
         conn.execute(
             "UPDATE pipelines SET name=?, goal=?, prefix=?, manager_id=?, owner_id=?, private=?, factory_id=?, "
-            "settings_version = settings_version + 1, updated_at=? WHERE id=?",
+            "max_snoozes=?, max_snooze_hours=?, settings_version = settings_version + 1, updated_at=? WHERE id=?",
             (*values, ts, existing["id"]),
         )
         for task_id, before in held.items():
@@ -1493,8 +1495,8 @@ def _write_pipeline(conn: "sqlite3.Connection", record: Row, existing: Row | Non
         return str(existing["id"])
     pid = record["id"] or H.new_id()
     conn.execute(
-        "INSERT INTO pipelines (id, name, goal, prefix, manager_id, owner_id, private, factory_id, preset, "
-        "settings_version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,1,?,?)",
+        "INSERT INTO pipelines (id, name, goal, prefix, manager_id, owner_id, private, factory_id, max_snoozes, "
+        "max_snooze_hours, preset, settings_version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
         (pid, *values, record["preset"], ts, ts),
     )
     return pid
@@ -1820,6 +1822,11 @@ def save(
     parsed, problems = _parse(record)
     existing = task_engine.pipeline(conn, parsed["id"]) if parsed["id"] else None
     _may_change(conn, by, existing, seen_version)
+    for key in SNOOZE_LIMITS:
+        if existing and key not in record:
+            parsed[key] = existing.get(key)  # a record that leaves the limits out (an older client) keeps them
+    if is_bot(by) and any(parsed[key] != (existing or {}).get(key) for key in SNOOZE_LIMITS):
+        _refuse(conn, by, "task_settings", SNOOZE_LIMITS_PEOPLE_ONLY)
     if (
         existing
         and pipeline_rights.canonical(conn, parsed["owner_id"]) != pipeline_rights.canonical(conn, existing["owner_id"])
@@ -1881,8 +1888,6 @@ def save(
     ts = _h().now()
     pid = _write_pipeline(conn, parsed, existing, ts)
     loosened = _write_stages(conn, by, pid, parsed, ts)
-    if not existing:
-        _add_late_rules(conn, pid, record)
     if existing and parsed["prefix"] and not existing.get("prefix"):
         # The tasks it already holds are numbered now, oldest first (number_pipeline), as new ones are when made.
         _h().number_pipeline(conn, by, pid, f"Numbered when {parsed['name']} got the prefix {parsed['prefix']}")
@@ -1911,8 +1916,8 @@ RULE_FIELDS = ("name", "stages", "event", "timer", "cond", "jev", "then", "then_
 
 
 def rule_changed(conn: "sqlite3.Connection", by: str, before: Row | None, after: Row | None) -> None:
-    """A person's change to a rule in force on a pipeline (stage_rules: add, edit, retire, accept), such as a stage's
-    Late time: the pipeline's Log records it (`pipeline.rule`, {path: [old, new]} as a save does) and its owner and
+    """A person's change to a rule in force on a pipeline (stage_rules: add, edit, retire, accept), such as a timer's
+    hours: the pipeline's Log records it (`pipeline.rule`, {path: [old, new]} as a save does) and its owner and
     manager are told, as for a save. A rule that moves off a pipeline (to another, or to the whole company) is a removal
     on the one it left and an addition on the one it joined. A company rule, Tico's own write and a change that changed
     nothing say nothing."""
@@ -2013,19 +2018,6 @@ def near_bar_notes(record: Row) -> list[str]:
                 )
             )
     return notes
-
-
-def _add_late_rules(conn: "sqlite3.Connection", pipeline_id: str, record: Row) -> None:
-    """A new pipeline's stages that a preset gives an expected time (`late_minutes`) get their Late rule
-    (stage_rules.add_late), by position: a stage's id may be made on the write."""
-    from . import stage_rules as _stage_rules
-
-    stage_rules: Any = _stage_rules  # untyped module
-    raw: list[Any] = list(record.get("stages") or [])
-    for stage, made in zip(raw, task_engine.stages(conn, pipeline_id), strict=False):
-        minutes: Any = cast(Row, stage).get("late_minutes") if isinstance(stage, dict) else None
-        if minutes:
-            stage_rules.add_late(conn, str(made["id"]), str(made["name"]), pipeline_id, int(cast(int, minutes)))
 
 
 def retire(
@@ -2362,11 +2354,6 @@ def _add_qa(conn: "sqlite3.Connection", pipeline_id: str) -> bool:
     before = read(conn, pipeline_id)
     ts = _h().now()
     _write_stages(conn, SYSTEM, pipeline_id, record, ts)
-    if shipped.get("late_minutes"):
-        from . import stage_rules as _stage_rules
-
-        stage_rules: Any = _stage_rules  # untyped module
-        stage_rules.add_late(conn, QA_STAGE, "QA", pipeline_id, int(shipped["late_minutes"]))
     bump = 1 if int(row.get("settings_version") or 1) > 1 else 0
     conn.execute(
         "UPDATE pipelines SET settings_version = settings_version + ?, updated_at=? WHERE id=?", (bump, ts, pipeline_id)

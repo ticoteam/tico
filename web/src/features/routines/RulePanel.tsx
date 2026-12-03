@@ -407,14 +407,16 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
   const [event, setEvent] = useState<StageEvent>(STAGE_EVENTS.some((e) => e.value === firstEvent) ? firstEvent : 'enters');
   const [timerKind, setTimerKind] = useState<TimerKind>((rule?.timer?.kind as TimerKind | undefined) ?? 'in_stage');
   const [hours, setHours] = useState(String(rule?.timer?.hours ?? 24));
-  const [model, setModel] = useState(rule?.jev ?? '');
+  // A question saved before stage rules stopped asking the decision model: the rule does not act until it is removed.
+  const [legacy, setLegacy] = useState(rule?.jev ?? '');
   const [then, setThen] = useState<Then>((rule?.then as Then | undefined) ?? 'tell_owner');
   const [reason, setReason] = useState(rule?.reason ?? '');
   const [busy, setBusy] = useState(false);
   const pipe = pipelines.find((p) => p.id === pipeline);
   const timer = event === 'timer';
   const h = Number(hours);
-  const ready = !timer || (Number.isFinite(h) && h >= 0.25);
+  const hoursValid = !timer || (Number.isFinite(h) && h >= 0.25);
+  const ready = hoursValid && !legacy;
   const stay = preset ? { stay: true } : {};
 
   const save = async () => {
@@ -425,7 +427,7 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
       stages: stage ? [stage] : [],
       event: rule && rule.event.includes(',') && !timer && rule.event.split(',')[0] === event ? rule.event : event,
       ...(timer ? { timerKind, timerHours: h } : {}),
-      decisionModel: model.trim(),
+      decisionModel: '',
       then: timer ? then : 'block',
       ...(reason.trim() ? { reason: reason.trim() } : {}),
     };
@@ -471,11 +473,20 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
       <Select label="When" options={STAGE_EVENTS} value={event} onValueChange={setEvent} />
       {timer && (
         <>
-          <Field label="Hours" type="number" value={hours} onValueChange={setHours} error={ready ? undefined : 'A quarter hour or more'} />
+          <Field label="Hours" type="number" value={hours} onValueChange={setHours} error={hoursValid ? undefined : 'A quarter hour or more'} />
           <Select label="Timer" options={STAGE_TIMERS.map((x) => ({ value: x.value, label: cap(x.label) }))} value={timerKind} onValueChange={setTimerKind} />
         </>
       )}
-      <Field label="Decision model" area value={model} onValueChange={setModel} placeholder="What the decision model checks, if anything" />
+      {legacy && (
+        <section aria-label="Decision model question">
+          <p className="row-sub">
+            This rule asks the decision model: “{legacy}”. A stage rule no longer asks it, so the rule does not act until the question is removed.
+          </p>
+          <Button variant="quiet" onClick={() => setLegacy('')}>
+            Remove question
+          </Button>
+        </section>
+      )}
       {timer ? (
         <Select label="Then" options={STAGE_THENS} value={then} onValueChange={setThen} />
       ) : (
