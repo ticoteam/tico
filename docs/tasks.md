@@ -193,8 +193,9 @@ tico task unsnooze <id>
 
 A bare date is the start of that day, Pacific. A bot gives a reason and should give a date. A bot's snooze with no
 date tells the manager bot once. A pipeline limits a bot's snoozes in one stage (`max_snoozes`, 3 when unset) and how
-far off one may end (`max_snooze_hours`, no limit when unset): a bot's snooze past either is refused, never shortened, and
-says what to do instead (`tico task relate <id> depends_on #N`, or a ❓ to a person). Only a person sets them. When a
+far off one may end (`max_snooze_hours`, no limit when unset; under it a bot's snooze needs an end date): a bot's snooze
+past either is refused, never shortened, and says what to do instead (`tico task relate <id> depends_on #N`, or a ❓ to
+a person). Only a person sets them. When a
 snooze ends, the owner is woken once. Finishing or closing a task ends its snooze. `tico task list --snoozed only|all`
 lists snoozed tasks.
 

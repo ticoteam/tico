@@ -200,9 +200,10 @@ A bot sends `seen_version` with every command that takes one: move, reassign, sn
 may leave it out.
 
 A bot's snooze past its pipeline's `max_snoozes` in one stage (MAX_SNOOZES when unset) or ending past its
-`max_snooze_hours` is refused (`task_snooze_limit`, `snooze_limit`) with "Blocked? tico task relate <id> depends_on #N.
-Waiting on a person or a decision? Ask them with a ❓ on the task." Nothing changes: the date is never shortened, and the
-ladder's level is kept.
+`max_snooze_hours` (or with no end, under that limit) is refused (`task_snooze_limit`, `snooze_limit`) with "Blocked?
+tico task relate <id> depends_on #N. Waiting on a person or a decision? Ask them with a ❓ on the task." Nothing
+changes: the date is never shortened, and the ladder's level is kept. The snooze route refuses it before the org rule
+check's model call, and again in the write ahead of any hold (`refuse_snooze_over`).
 
 A snooze sets a task aside in one stage: any move ends it. A snooze and its end are not a change: the ladder's count and
 level are kept, so setting a task aside earns no runs. When a snooze ends no wake is written: the visit's next try is due
@@ -398,7 +399,8 @@ What a pass does with one task:
   a live run or a wake queued for the task. A lost wake is not a try: when its newest wake since the last change never
   started a run and its job is gone (`task_wakes.lost`), the same words are written again on this pass, keyed
   `<task>:<visit>:lost:<message id>`, and nothing is counted. A wake that never queued a run (a bot that reads its own
-  inbox) is not lost. When no run of any bot has started since the last change, the next wake is not a try either (the
+  inbox) is not lost: while unread it is on its way, for 6 hours (`INBOX_GRACE_S`); past that the agent has stopped
+  reading and the task goes up as after try 3. When no run of any bot has started since the last change, the next wake is not a try either (the
   "Carry on" below). A try is counted only after a run that started since the last change ended without one.
   Otherwise, once `next_try_at` has passed and the gap has passed since its
   last run ended, try `n` of 3 with a wake keyed `<task>:<visit>:<level>:<n>:<last change>`. The gap after try 3 is

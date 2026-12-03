@@ -2711,7 +2711,8 @@ def snooze(
     """Set a task aside until a date, or with no end. A bot gives a reason. While snoozed nothing wakes for it, it is not
     Late, it holds no slot and it leaves Needs you. A snooze is not a change: the ladder's count and level are kept,
     so setting a task aside earns no runs. A bot's snooze past its pipeline's limits is refused, never shortened
-    (`snooze_limit`); a customer wait has its own (CUSTOMER_WAIT_DAYS)."""
+    (`snooze_limit`), here in the write as well as before it (`refuse_snooze_over`); a customer wait has its own
+    (CUSTOMER_WAIT_DAYS)."""
     H = _h()
     row = task(conn, task_id)
     if not row:
@@ -2742,11 +2743,7 @@ def snooze(
             conn, by, "task_stage_rule", blocked, task_id, row=row, then=("ask", "file"), version=row.get("version")
         )
     count_snooze = is_bot(by) and not customer_wait
-    over = snooze_limit(row, until, ts) if count_snooze else ""
-    if over:
-        _refuse(
-            conn, by, "task_snooze_limit", over, task_id, row=row, then=("depends", "ask"), version=row.get("version")
-        )
+    _refuse_over(conn, by, row, snooze_limit(row, until, ts) if count_snooze else "")
     if row.get("snooze"):
         _person_ends_filed(conn, row, by)
         _end_snooze(conn, row["snooze"], by, ts)
@@ -2784,20 +2781,56 @@ def _keep_customer_wait(conn: "sqlite3.Connection", row: Row, by: str) -> NoRetu
     _refuse(conn, by, "task_customer_wait", "This task is waiting for a customer reply or its fallback date", row["id"])
 
 
+def _refuse_over(conn: "sqlite3.Connection", by: str, row: Row, over: str) -> None:
+    """Refuse a bot's snooze of `row` that `snooze_limit` found past its pipeline's limits (`over`); nothing when
+    `over` is empty."""
+    if over:
+        _refuse(
+            conn, by, "task_snooze_limit", over, row["id"], row=row, then=("depends", "ask"), version=row.get("version")
+        )
+
+
+def refuse_snooze_over(
+    conn: "sqlite3.Connection", task_id: str, by: str, until: str | None, *, customer_wait: bool = False
+) -> None:
+    """Refuse `by`'s snooze of the task past its pipeline's limits, as `snooze` would, before anything else about the
+    write is weighed: the snooze route runs it in the write ahead of any org rule hold, after `snooze_over` kept it from
+    the rule check's model call. Nothing when the snooze is within them or not held to them (a person's, a customer
+    wait, a task that is not open)."""
+    if customer_wait or not is_bot(by):
+        return
+    row = task(conn, task_id)
+    if row and row["status"] == "open" and row.get("visit"):
+        _refuse_over(conn, by, row, snooze_limit(row, until, _h().now()))
+
+
+def snooze_over(conn: "sqlite3.Connection", task_id: str, by: str, until: str | None) -> bool:
+    """Whether `by`'s snooze of the task goes past its pipeline's limits, read without writing anything."""
+    if not is_bot(by):
+        return False
+    row = task(conn, task_id)
+    return bool(row and row["status"] == "open" and row.get("visit") and snooze_limit(row, until, _h().now()))
+
+
 def snooze_limit(row: Row, until: str | None, ts: str) -> str:
     """Why a bot's snooze of `row` goes past its pipeline's limits ("" when it does not): `max_snoozes` snoozes in this
-    stage already (MAX_SNOOZES when the pipeline sets none), or an end further off than `max_snooze_hours`. A snooze
-    with no end (on ice) is not held to the hours: it tells the pipeline's manager instead. The bot is told how to say
-    what it waits on instead (BLOCKED)."""
+    stage already (MAX_SNOOZES when the pipeline sets none), or an end further off than `max_snooze_hours`. Under a
+    `max_snooze_hours`, a snooze needs an end: one with none would outlast any limit. The bot is told how to say what it
+    waits on instead (BLOCKED). The hours are compared as a span, so no limit makes a date out of range."""
     pipe: Row = row.get("pipeline") or {}
     name = str(pipe.get("name") or "This pipeline")
     most = int(pipe.get("max_snoozes") or MAX_SNOOZES)
     taken = int(row["visit"].get("bot_snoozes") or 0)
     if taken >= most:
         return f"Snoozed {taken} times in this stage: {name} allows {most}. {BLOCKED}"
-    hours = pipe.get("max_snooze_hours")
-    if hours and until and until > _h().shift(ts, hours=int(hours)):
-        return f"{name} snoozes a task for {int(hours)} h at most. {BLOCKED}"
+    hours = int(pipe.get("max_snooze_hours") or 0)
+    if not hours:
+        return ""
+    if not until:
+        return f"{name} snoozes a task for {hours} h at most: give an end date. {BLOCKED}"
+    start, end = _h().parse_ts(ts), _h().parse_ts(until)
+    if start and end and (end - start).total_seconds() > hours * 3600:
+        return f"{name} snoozes a task for {hours} h at most. {BLOCKED}"
     return ""
 
 

@@ -593,6 +593,26 @@ describe('Rules: pipelines and stages', () => {
     expect(await screen.findByRole('combobox', { name: 'When' })).toBeTruthy();
   });
 
+  it('edits a rule with no Decision model field, and saves one with an old question only once it is removed', async () => {
+    const sent = record((url, method) => (method !== 'GET' && url.includes('/stage-rules/sr1') ? ok({ ...stage, jev: '', revision: 2 }) : url.includes('/stage-rules') ? ok({ items: [stage], built_in: [], may_add: true }) : nothing()));
+    stageRules([stage]);
+    show('/company/rules?tab=stages&panel=stage:sr1');
+    const panel = await screen.findByRole('complementary', { name: 'Enters Review' });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit' }));
+    await screen.findByRole('combobox', { name: 'When' });
+    expect(screen.queryByRole('textbox', { name: 'Decision model' })).toBeNull();
+    const old = screen.getByRole('region', { name: 'Decision model question' });
+    expect(within(old).getByText(/Is it ready\?/)).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.click(within(old).getByRole('button', { name: 'Remove question' }));
+    expect(screen.queryByRole('region', { name: 'Decision model question' })).toBeNull();
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.body).toMatchObject({ jev: '', then: 'block' });
+  });
+
   it('removes a rule only after asking, and keeps it while the removal is out and when it is refused', async () => {
     let refuse: (r: Reply) => void = () => {};
     let sent = false;
@@ -646,10 +666,12 @@ describe('A stage’s rules', () => {
     const enter = await screen.findByRole('region', { name: 'On entering' });
     fireEvent.click(within(enter).getByRole('button', { name: 'Add rule' }));
     expect(within(enter).queryByRole('combobox', { name: 'Pipeline' })).toBeNull();
+    expect(within(enter).getByRole('textbox', { name: 'Why' })).toBeTruthy();
+    expect(within(enter).queryByRole('textbox', { name: 'Decision model' })).toBeNull();
     const [, save] = within(enter).getAllByRole('button', { name: 'Add rule' });
     fireEvent.click(save!);
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]!.body).toMatchObject({ pipeline: 'p1', stages: ['s2'], event: 'enters', then: 'block' });
+    expect(sent[0]!.body).toMatchObject({ pipeline: 'p1', stages: ['s2'], event: 'enters', jev: '', then: 'block' });
     await waitFor(() => expect(within(enter).queryByRole('textbox', { name: 'Why' })).toBeNull());
     expect(screen.getByRole('region', { name: 'On entering' })).toBeTruthy();
   });

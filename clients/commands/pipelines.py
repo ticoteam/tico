@@ -664,11 +664,13 @@ def pipeline_create(api, args):
         "max_snoozes": {
             "type": "integer",
             "minimum": 0,
+            "maximum": 100,
             "description": "How many times a bot may snooze a task in one stage; 0 for the default, 3",
         },
         "max_snooze_hours": {
             "type": "integer",
             "minimum": 0,
+            "maximum": 8784,
             "description": "The furthest end a bot's snooze may have, in hours; 0 for no limit",
         },
         "version": VERSION_SEEN,

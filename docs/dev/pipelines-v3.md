@@ -549,8 +549,8 @@ change), but the note is handed on, so the next stage and the person who OKs QA 
 - A bot should give an end date. With none, the task shows "Snoozed" and the manager bot is told once (C1). A bot's own
   idea in Product's Ideas is filed snoozed, and only a person ends that snooze (Ideas: say it once).
 - A pipeline limits a bot's snoozes: `max_snoozes` in one stage (3 when unset) and `max_snooze_hours`, how far off its
-  end may be (no limit when unset; a snooze with no end is not held to it). A bot's snooze past either is refused,
-  never shortened, with what to do instead: "Blocked? tico task relate <id> depends_on #N. Waiting on a person or a
+  end may be (no limit when unset; under a limit a bot's snooze needs an end). A bot's snooze past either is refused,
+  never shortened, before any org rule check of its words, with what to do instead: "Blocked? tico task relate <id> depends_on #N. Waiting on a person or a
   decision? Ask them with a ❓ on the task." Only a person sets the limits. A customer wait is not counted. A bot can't
   put a task off forever. *Changed Dec 3, 2026: the fourth snooze went to the manager bot, and Snooze only for a real
   wait asked the decision model about each one.*

@@ -947,6 +947,10 @@ def _snooze_call(
 def _snooze_first(
     m: _Moves, c: Any, who: Any, task_id: str, body: M.TaskSnooze, params: Any, verdict: Any, replaying: bool
 ) -> bool:
+    # Past the pipeline's snooze limits is refused before a hold could keep it for a reviewer.
+    task_engine.refuse_snooze_over(
+        c, task_id, who.actor, parse_until(body.until), customer_wait=bool(body.wait_thread_id)
+    )
     if not replaying and org_rule_check.holds(verdict):
         _customer_wait(m, c, who, task_id, body)  # a hold can save the request for replay before snooze_call runs
     return False
@@ -968,7 +972,35 @@ def task_snooze(request: Request, tid: str, body: M.TaskSnooze, deps: Injected):
     """Set a task aside in its stage until a date, or with none."""
     m = _moves(request, deps)
     parse_until(body.until)  # a bad date is refused before anything is checked
+    _snooze_over_refused(m, request, tid, body)
     return _checked(m, request, tid, body, "task_snooze")
+
+
+def _snooze_over_refused(m: _Moves, request: Request, tid: str, body: M.TaskSnooze) -> None:
+    """A bot's snooze past its pipeline's limits (task_engine.snooze_limit) is refused before the rule check's model
+    call, with what to do instead, and nothing is written but the refusal. The write checks it again, so a task that
+    changed in between is told to try again rather than snoozed past them."""
+    store = m.deps.store
+    auth = m.deps.auth
+    if body.wait_thread_id:
+        return  # a customer wait has its own limit
+    until = parse_until(body.until)
+    try:
+        with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+            who = _acting(m, c, request.state.identity, body)
+            task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
+            auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+            over = task_engine.snooze_over(c, task_id, who.actor, until)
+    except (Problem, H.Refused):
+        return  # the write itself says why
+    if not over:
+        return
+
+    def refuse(c: Any, who: Any, task_id: str) -> None:
+        task_engine.refuse_snooze_over(c, task_id, who.actor, until)
+        raise Problem("task_changed", task_rule_gate.CHANGED, 409, retryable=True)
+
+    _work(m, request, tid, body, refuse)
 
 
 def _unsnooze_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, params: Any, ingest: Any) -> Any:

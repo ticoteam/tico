@@ -8,6 +8,10 @@
   task_engine.MAX_SNOOZES). `pipelines.max_snooze_hours`: the furthest end a bot's snooze may have, in hours (NULL: no
   limit). A snooze past either is refused, never shortened (task_engine.snooze_limit).
 
+- A task already resting at level `person` (the never-stuck ladder stopped) with no open ❓ and no tell of Quiet bot
+  tasks in its visit had only that rule to reach someone. It is marked due (`visits.next_try_at`), so the next
+  never-stuck pass asks a person about it once, as a task that rests from now on is asked (never_stuck `_rested_due`).
+
 A rule retired here stays retired: nothing seeds it again (stage_rules.DEFAULTS no longer lists it).
 """
 
@@ -30,6 +34,28 @@ def _columns(conn, table):
     return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
+def _mark_resting(conn, tables, ts):
+    """Mark due each open task's resting visit that nothing reaches someone about any more (the module's docstring)."""
+    if not {"visits", "tasks"} <= tables or not {"level", "next_try_at", "left_at"} <= _columns(conn, "visits"):
+        return
+    asked = (
+        "AND NOT EXISTS (SELECT 1 FROM question_marks q WHERE q.task_id = v.task_id AND q.cleared_at IS NULL) "
+        if "question_marks" in tables
+        else ""
+    )
+    told = (
+        "AND NOT EXISTS (SELECT 1 FROM stage_rule_marks k WHERE k.rule_id = 'sr_quiet_bot_tasks' "
+        "AND k.task_id = v.task_id AND k.outcome = 'told' AND substr(k.mark, 1, length(v.id)) = v.id) "
+        if "stage_rule_marks" in tables
+        else ""
+    )
+    conn.execute(
+        "UPDATE visits SET next_try_at=? WHERE id IN (SELECT v.id FROM visits v JOIN tasks t ON t.id = v.task_id "
+        f"WHERE v.level = 'person' AND v.left_at IS NULL AND v.next_try_at IS NULL AND t.status = 'open' {asked}{told})",
+        (ts,),
+    )
+
+
 def up(conn):
     tables = _tables(conn)
     if "pipelines" in tables:
@@ -43,9 +69,10 @@ def up(conn):
                 "ALTER TABLE pipelines ADD COLUMN max_snooze_hours INTEGER "
                 "CHECK (max_snooze_hours IS NULL OR max_snooze_hours > 0)"
             )
+    ts = _now()
+    _mark_resting(conn, tables, ts)
     if "stage_rules" not in tables:
         return
-    ts = _now()
     ids = [row[0] for row in conn.execute(f"SELECT id FROM stage_rules WHERE {WHICH}", RETIRED)]
     if not ids:
         return

@@ -59,6 +59,10 @@ PIPELINE_FIELDS = (
 # A pipeline's limits on a bot's snoozes (task_engine.snooze_limit): a person's to set, and kept when a record leaves
 # them out. NULL is the default: MAX_SNOOZES snoozes in a stage, and no limit on hours.
 SNOOZE_LIMITS = ("max_snoozes", "max_snooze_hours")
+# The largest each limit may be (backend/api_schemas/pipelines.py publishes them): a number past these is a typo, and a
+# far larger one would not fit the column or a date.
+MOST_SNOOZES = 100
+LONGEST_SNOOZE_HOURS = 24 * 366
 SNOOZE_LIMITS_PEOPLE_ONLY = "Only a person changes how often or how long a bot may snooze a task here."
 STAGE_FIELDS = (
     "name",
@@ -878,11 +882,11 @@ def _flag(value: object, what: str, problems: list[str], default: bool = False) 
     return default
 
 
-def _count(value: object, sentence: str, problems: list[str]) -> int | None:
-    """A whole number above zero, or None for nothing."""
+def _count(value: object, sentence: str, problems: list[str], most: int | None = None) -> int | None:
+    """A whole number above zero (and at most `most`, when given), or None for nothing."""
     if value is None or value == "":
         return None
-    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+    if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= (most or value):
         return value
     problems.append(sentence)
     return None
@@ -1018,10 +1022,16 @@ def _parse(record: object) -> tuple[Row, list[str]]:
         "factory_id": _ref(item.get("factory_id"), "The factory", problems),
         "preset": _ref(item.get("preset"), "The preset", problems),
         "max_snoozes": _count(
-            item.get("max_snoozes"), "The most snoozes in a stage is a whole number above zero.", problems
+            item.get("max_snoozes"),
+            f"The most snoozes in a stage is a whole number from 1 to {MOST_SNOOZES}.",
+            problems,
+            MOST_SNOOZES,
         ),
         "max_snooze_hours": _count(
-            item.get("max_snooze_hours"), "The longest snooze is a whole number of hours above zero.", problems
+            item.get("max_snooze_hours"),
+            f"The longest snooze is a whole number of hours from 1 to {LONGEST_SNOOZE_HOURS}.",
+            problems,
+            LONGEST_SNOOZE_HOURS,
         ),
     }
     out["stages"] = [
