@@ -11,7 +11,8 @@ export interface SheetControls {
   /* shown as its folded form: Tico's strip, the menu's icons */
   folded: boolean;
   canFold: boolean;
-  toggleFold: () => void;
+  /* a press's event, when there is one: Enter or Space (a click with no count) snaps the fold, as a shortcut does */
+  toggleFold: (e?: { detail?: number }) => void;
   close?: () => void;
   /* sheets out of the row that wait behind a button in this sheet's head (only the stretching sheet has them) */
   tucked: { id: SheetId; label: string; open: () => void }[];

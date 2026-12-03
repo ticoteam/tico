@@ -1,53 +1,77 @@
 /* The sheets placed by layout(): the mock draws them in a grid, the app places each at the x and width the sizing
    function gives (from the design's tico/sheets-live.css). Only tokens; no new values. */
 .app-tico.shell-frame{display:block;position:relative;padding:0;overflow:hidden;background:var(--ground);--frame-top:var(--gap-pane)}
-/* the trail: one thin row on the ground over the sheets (the desktop Mac app: beside the window's buttons, desktop.css) */
+/* the title bar: one thin row on the ground over the sheets (the desktop Mac app: beside the window's buttons,
+   desktop.css). The trail on the left, search in the middle, the companies and you on the right (TitleBar.tsx). */
 .shell-frame.has-trail{--frame-top:var(--ctl)}
 /* its row is a control high, at the foot of the room above the sheets */
-.shell-frame>.shell-trail{position:absolute;top:calc(var(--frame-top) - var(--ctl));right:0;left:0;height:var(--ctl);padding:0 var(--s-4)}
+.shell-frame>.shell-title{position:absolute;top:calc(var(--frame-top) - var(--ctl));right:0;left:0;height:var(--ctl);padding:0 var(--s-2) 0 var(--s-4);
+  display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:var(--s-4)}
+.shell-title>.shell-trail{min-width:0}
 /* the window: a call's bar on top while a call is on (and not on its page), the frame takes the rest */
 .shell-col{display:flex;flex-direction:column;height:100dvh;background:var(--ground)}
 .shell-col>.shell-frame{flex:1;min-height:0;height:auto}
 /* Layers (plan/layers.html): the order never changes, so each place's z-index is its place in the row (Frame sets it).
-   A card under its left neighbour sits --tuck-step shorter, top and bottom, for each step under. */
-.shell-place{position:absolute;top:calc(var(--frame-top) + var(--depth,0) * var(--tuck-step));bottom:calc(var(--gap-pane) + var(--depth,0) * var(--tuck-step));display:flex}
+   Flat (J1c): every card shares one top and one bottom edge, tucked or not. */
+.shell-place{position:absolute;top:var(--frame-top);bottom:var(--gap-pane);display:flex}
 .shell-place>.pane{flex:1;min-width:0}
 /* the page's side panel is drawn into a host the frame holds (pagekinds PanelHost): the host and its pane fill the place */
 .shell-place>.pk-panel-host{flex:1;min-width:0;display:flex}
 .pk-panel-host>.pane{flex:1;min-width:0}
 /* a page's panel is something you work on: the artifact layer's tone and lift, like the page (plan/layers.html) */
 .shell-place[data-sheet="panel"]>.pane,.shell-place[data-sheet="panel"]>.pk-panel-host>.pane{--surface:var(--surface-page);--lift-here:var(--lift-page);box-shadow:var(--lift-here)}
-/* the card above casts a side shadow on the card under it */
-.shell-place[data-cast]>.pane,.shell-place[data-cast]>.pk-panel-host>.pane{box-shadow:var(--lift-here,none),var(--lift-tuck)}
 /* an open sheet after an edge starts under it: its corners hide there, its content starts where it shows */
 .shell-place[data-under]>.pane,.shell-place[data-under]>.pk-panel-host>.pane{border-left:var(--under) solid transparent}
-/* tucked: the card stays (its tone, its corners, its shadow), its content does not show; the edge over it opens it */
+/* tucked: the card stays (its tone, its corners), its content does not show; the edge over it opens it */
 .shell-place[data-shut]>.pane>*,.shell-place[data-shut]>.pk-panel-host>.pane>*{visibility:hidden}
 /* and nothing in it shows on its own: a child that sets visibility:visible (the chat's Jump to latest) would else float
    over the edge */
 .shell-place[data-shut] :is(.pane,.pk-panel-host) *{visibility:hidden}
+/* flat (J1c): a tucked card casts no shadow, nor does the open card whose edge starts under it (the seam) */
+.shell-place:is([data-shut],[data-under])>.pane,.shell-place:is([data-shut],[data-under])>.pk-panel-host>.pane{box-shadow:none}
 .shell-place[data-shut] *,.shell-place[data-shut] *::before,.shell-place[data-shut] *::after{animation-play-state:paused!important}
-.shell-edge{position:absolute;top:calc(var(--frame-top) + var(--depth,0) * var(--tuck-step));bottom:calc(var(--gap-pane) + var(--depth,0) * var(--tuck-step));width:var(--tuck-edge);
+.shell-edge{position:absolute;top:var(--frame-top);bottom:var(--gap-pane);width:var(--tuck-edge);
   display:flex;flex-direction:column;align-items:center;gap:var(--s-3);padding:var(--s-3h) 0 0;border:0;border-radius:var(--r-pane);border-top-left-radius:0;border-bottom-left-radius:0;background:none;color:var(--ink-2);cursor:pointer;
   transition:background var(--dur-fast) var(--ease)}
 .shell-edge[data-first]{border-radius:var(--r-pane)}
-.shell-edge:hover{background:var(--nav-hover)}
 .shell-edge:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .shell-edge-mark{display:grid;place-items:center;min-height:24px}
 .shell-edge-mark>.ico{width:18px;height:18px;color:var(--muted)}
 .shell-edge-name{writing-mode:vertical-rl;transform:rotate(180deg);font-size:var(--t-xs);font-weight:var(--w-strong);white-space:nowrap}
-/* a control on an edge that is not its tap target: search on Tico's, right under the Dot; the name moves down for it */
-.shell-edge[data-act] .shell-edge-mark{margin-bottom:calc(var(--ctl) + var(--s-1))}
-.shell-edge-act{position:absolute;top:calc(var(--frame-top) + var(--depth,0) * var(--tuck-step) + var(--s-3h) + 24px + var(--s-2));width:var(--tuck-edge);display:flex;justify-content:center}
-/* the menu's edge: the company's mark (the phone's Company icon), and the Flow mark when something waits on you */
-.shell-edge-lip{display:flex;flex-direction:column;align-items:center;gap:var(--s-2h)}
-.shell-edge-lip .co-mark{width:22px;height:22px;font-size:var(--t-micro);border-radius:var(--r-chip)}
-/* tucking moves top and bottom with the card; motion Off jumps */
-:root:not([data-motion="off"]) :is(.shell-place,.shell-edge){transition:top var(--dur) var(--ease),bottom var(--dur) var(--ease),background var(--dur-fast) var(--ease)}
 .shell-place.is-moving{will-change:transform}
 
-/* the folded menu's company mark takes focus (layout.md 10) */
+/* the folded menu's company mark, outside a title bar, takes focus (layout.md 10) */
 .nav.is-rail button.co-mark{border:0;padding:0;font:inherit;cursor:pointer}
+
+/* Tico's and the menu's thin bar (J1c): on the tucked card's edge, as wide as an edge. Tico's part on top (its Dot, then
+   what waits on you as faces), a hairline, then the menu's folded rail (Menu.tsx is-rail: its rows as icons, the faces
+   that ask you, Help and the way back open at its foot). */
+.shell-bar{position:absolute;top:var(--frame-top);bottom:var(--gap-pane);width:var(--tuck-edge);display:flex;flex-direction:column;align-items:center;min-height:0}
+/* a short window (or a call's bar over the frame): the faces scroll under the Dot, with no scrollbar, and Tico's part
+   takes at most half a shared bar, so the menu's foot (Help, the way back open) always shows */
+.shell-bar-tico{display:flex;flex-direction:column;align-items:center;gap:var(--s-1);padding:var(--s-2) 0;flex:0 1 auto;min-height:0;width:100%}
+.shell-bar[data-bar="tico menu"]>.shell-bar-tico{max-height:50%}
+.shell-bar-turns{flex:0 1 auto;min-height:0;width:100%;overflow-x:hidden;overflow-y:auto;scrollbar-width:none;display:flex;flex-direction:column;align-items:center;gap:var(--s-1)}
+/* Tico alone: its part is the whole bar, and a press on it anywhere opens Tico */
+.shell-bar[data-bar="tico"]>.shell-bar-tico{flex:1 1 auto;cursor:pointer}
+.shell-bar-dot{flex:none;display:grid;place-items:center;width:var(--ctl);height:var(--ctl);padding:0;border:0;border-radius:var(--r-ctl);background:none;cursor:pointer;
+  transition:background var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
+.shell-bar-dot:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.shell-bar-rule{flex:none;width:var(--s-6);height:0;margin:var(--s-1) 0;border:0;border-top:1px solid var(--line)}
+.shell-bar-menu{flex:1;min-height:0;width:100%;display:flex}
+/* the menu's rail inside the bar: the card under it is its sheet, so no sheet of its own; no head (the company is in
+   the title bar) */
+.shell-bar-menu>.nav.is-rail{flex:1;width:auto;background:none;box-shadow:none;border-radius:0}
+/* merged, it sits on Tico's card: the rings around its marks are Tico's tone */
+.shell-bar[data-bar="tico menu"]>.shell-bar-menu>.nav.is-rail{--surface:var(--surface-tico)}
+.shell-bar-menu>.nav.is-rail .nav-scroll{padding-top:var(--s-2)}
+.shell-bar-menu>.nav.is-rail .nav-item,.shell-bar-menu>.nav.is-rail .tree-row{width:var(--ctl);height:var(--ctl)}
+.shell-bar-menu>.nav.is-rail .tree{margin:var(--s-2) 0 0;padding:var(--s-2) 0}
+/* pressed, a button gives a little (--press: 1 with motion Off or reduced) */
+.shell-bar :is(.shell-bar-dot,.nav-item,.tree-row,.ib):active{scale:var(--press)}
+@media (hover:hover) and (pointer:fine){
+  .shell-edge:hover,.shell-bar-dot:hover{background:var(--nav-hover)}
+}
 
 /* the handle: the gap itself, 16 wide to the pointer; a line shows on hover, darker while dragging */
 .shell-handle{position:absolute;top:calc(var(--frame-top) + var(--r-pane));bottom:calc(var(--gap-pane) + var(--r-pane));width:16px;z-index:var(--z-stick);cursor:col-resize;touch-action:none}

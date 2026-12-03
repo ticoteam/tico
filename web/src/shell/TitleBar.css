@@ -1,0 +1,34 @@
+/* The title bar's middle and end (TitleBar.tsx), in Frame.css's .shell-title grid: search centred, the companies and
+   you at the end. Quiet like the trail: muted, small, no lift. No hover magnification, no pop-out: a tip names a mark. */
+.shell-search{justify-self:center;display:flex;align-items:center;gap:var(--s-2);width:clamp(200px,28vw,360px);height:var(--ctl-sm);padding:0 var(--s-2);border:1px solid var(--line);border-radius:var(--r-ctl);
+  background:var(--well);color:var(--faint);font:inherit;font-size:var(--t-sm);cursor:pointer;transition:border-color var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
+.shell-search>.ico{flex:none;width:14px;height:14px}
+.shell-search-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.shell-search>kbd{flex:none;font:inherit;font-size:var(--t-xs);color:var(--faint)}
+.shell-search:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+
+.shell-title-end{justify-self:end;display:flex;align-items:center;gap:var(--s-2);min-width:0;max-width:100%}
+.shell-cos{display:flex;align-items:center;gap:var(--s-1h);min-width:0;overflow-x:auto;scrollbar-width:none;padding-block:var(--s-1)}
+.shell-cos::-webkit-scrollbar{display:none}
+.shell-cos>.co-mark{flex:none;width:22px;height:22px;font-size:var(--t-micro);border-radius:var(--r-chip)}
+.shell-cos>.co-mark.is-here{background:var(--ink);color:var(--raised)}
+/* another company: quiet until pressed; this one: ink, as the pick marks it */
+.shell-cos>.shell-co{position:relative;padding:0;border:0;background:var(--well-2);color:var(--ink);font:inherit;font-size:var(--t-micro);font-weight:var(--w-title);cursor:pointer;
+  transition:background var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
+.shell-cos>.shell-co:focus-visible,.shell-co-add:focus-visible,.shell-me:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
+.shell-co>.shell-co-needs{position:absolute;top:calc(-1 * var(--s-1));right:calc(-1 * var(--s-1));box-shadow:0 0 0 2px var(--ground);border-radius:50%}
+.shell-co-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
+.shell-cos>.shell-co-gear{margin-left:calc(-1 * var(--s-1))}
+/* add a company: small and faint until the pointer is on it */
+.shell-co-add{flex:none;display:grid;place-items:center;width:var(--s-5);height:var(--s-5);padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--faint);opacity:.55;cursor:pointer;
+  transition:opacity var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease),scale var(--dur-fast) var(--ease)}
+.shell-co-add>.ico{width:12px;height:12px}
+.shell-co-add:focus-visible{opacity:1}
+.shell-title-rule{flex:none;width:1px;height:var(--s-4);background:var(--line)}
+.shell-me{flex:none;display:grid;place-items:center;width:var(--ctl-sm);height:var(--ctl-sm);padding:0;border:0;border-radius:50%;background:none;cursor:pointer;transition:scale var(--dur-fast) var(--ease)}
+:is(.shell-search,.shell-cos>.shell-co,.shell-co-add,.shell-me):active{scale:var(--press)}
+@media (hover:hover) and (pointer:fine){
+  .shell-search:hover{border-color:var(--line-strong);color:var(--muted)}
+  .shell-cos>.shell-co:hover{background:var(--raised-hover)}
+  .shell-co-add:hover{opacity:1;background:var(--hover);color:var(--ink)}
+}

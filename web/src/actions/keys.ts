@@ -100,7 +100,8 @@ export function keyHandler(
   };
 }
 
-const isMac = () => {
+/** Whether ⌘ is the shortcut key here (macOS, iOS), not Ctrl. */
+export const isMac = () => {
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
   return /mac|iphone|ipad/i.test(nav.userAgentData?.platform ?? nav.platform ?? '');
 };

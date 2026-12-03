@@ -11,6 +11,9 @@
      it stays open, the sheets below it follow the window, and the sheets above it collapse to edges only as needed,
      Tico first, then the menu, then the thread. A view a thread leads (a page with a second chat) narrows as above.
    - With the stretching sheet tucked, the open sheets share the window by their widths.
+   - Flat (J1c, Dec 2): every sheet shares one top and one bottom edge; a tucked card never steps back or casts a shadow.
+   - Tico and the menu both tucked share one bar (J1c): the menu's part sits under Tico's, on Tico's edge, and takes no
+     width of its own (`merged`).
    Pure: it reads only its arguments and never writes `saved`, which is what keeps automatic tucks out of memory. */
 
 export type Arrangement = 'page' | 'chat' | 'agent' | 'call';
@@ -63,10 +66,8 @@ export interface SheetLayout {
   card?: { x: number; width: number };
   /* stacking: the leftmost sheet is highest */
   z: number;
-  /* steps back: each card that reaches under its left neighbour sits C.STEP shorter, top and bottom */
-  depth: number;
-  /* its right neighbour's card reaches under it: it casts a side shadow on it */
-  cast?: boolean;
+  /* the menu tucked beside a tucked Tico: drawn in Tico's bar, under its part, at Tico's x; it adds no width */
+  merged?: boolean;
   /* fixed sheets only */
   wanted?: number;
   def?: number;
@@ -87,7 +88,6 @@ export const C = {
   GAP: 8, // between two open sheets          tokens.css --gap-pane
   EDGE: 44, // what shows of a tucked sheet     tokens.css --tuck-edge
   UNDER: 16, // an open sheet after an edge starts this far under it, so its corners hide
-  STEP: 10, // each card under its neighbour sits this much shorter, top and bottom
   OPEN_AT: [1360, 1080, 840], // at or over these widths, 4, 3 or 2 sheets stay open; under the last, 1 (plan/layers.html)
   BAR_OPEN_AT: 1200, // the page's Agent bar is open by default at this width and over, folded under it (master plan P5)
   FLOOR: 480, // the stretching sheet, open, is never narrower
@@ -158,13 +158,13 @@ export function layout(width: number, arrangement: ArrangementSpec, saved: Saved
   ids.forEach((id, i) => {
     const z = ids.length - i;
     if (id === A.stretch) {
-      S[id] = { id, state: 'open', why: '', width: 0, z, depth: 0 };
+      S[id] = { id, state: 'open', why: '', width: 0, z };
       return;
     }
     const sp = specOf(a.name, id);
     const want = widthOf(saved, a.name, id);
     const w = clamp(want == null ? sp.def : want, sp.min, sp.max);
-    S[id] = { id, state: 'open', why: '', width: w, z, depth: 0, wanted: w, def: sp.def, min: sp.min, max: sp.max, canFold: !!sp.fold || (id === 'chat' && !!bar) };
+    S[id] = { id, state: 'open', why: '', width: w, z, wanted: w, def: sp.def, min: sp.min, max: sp.max, canFold: !!sp.fold || (id === 'chat' && !!bar) };
   });
   const fixed = ids.filter(id => id !== A.stretch);
   const F = forward && S[forward] ? forward : null;
@@ -174,10 +174,13 @@ export function layout(width: number, arrangement: ArrangementSpec, saved: Saved
     S[id].state = state;
     S[id].why = why;
   };
+  /* the menu tucked right after a tucked Tico shares its bar: no edge of its own */
+  const merged = (id: SheetId) => id === 'menu' && ids[ids.indexOf(id) - 1] === 'tico' && !open('tico') && !open('menu');
   /* everything but the stretching sheet's column: margins, open columns, edges, and a gap between two open sheets */
   const used = () =>
     ids.reduce(
-      (n, id, i) => n + (open(id) ? (id === A.stretch ? 0 : S[id].width) : C.EDGE) + (open(id) && ids[i + 1] && open(ids[i + 1]!) ? C.GAP : 0),
+      (n, id, i) =>
+        n + (open(id) ? (id === A.stretch ? 0 : S[id].width) : merged(id) ? 0 : C.EDGE) + (open(id) && ids[i + 1] && open(ids[i + 1]!) ? C.GAP : 0),
       2 * C.MARGIN,
     );
   const room = () => width - used(); // the stretching sheet's column, or, tucked, what the open sheets share
@@ -244,22 +247,22 @@ export function layout(width: number, arrangement: ArrangementSpec, saved: Saved
   }
 
   // 5. place them, left to right. A tucked sheet's card keeps its width and reaches back under its left neighbour (never
-  // past that card's own left); an open sheet after an edge starts C.UNDER under it.
+  // past that card's own left); an open sheet after an edge starts C.UNDER under it. The menu merged into Tico's bar
+  // sits on Tico's edge, its card under Tico's.
   let x: number = C.MARGIN;
   let prev: SheetLayout | null = null;
   for (const [i, id] of ids.entries()) {
     const s = S[id];
-    const vl = x;
+    const join = merged(id);
+    const vl = join ? x - C.EDGE : x;
     const vis = open(id) ? s.width : C.EDGE;
     const vr = vl + vis;
     x = vr + (open(id) && ids[i + 1] && open(ids[i + 1]!) ? C.GAP : 0);
-    const left = !prev ? vl : open(id) ? (open(prev.id) ? vl : vl - C.UNDER) : Math.max(C.MARGIN, vr - (s.wanted ?? C.FLOOR), prev.card?.x ?? C.MARGIN);
+    const left = !prev || join ? vl : open(id) ? (open(prev.id) ? vl : vl - C.UNDER) : Math.max(C.MARGIN, vr - (s.wanted ?? C.FLOOR), prev.card?.x ?? C.MARGIN);
     s.x = vl;
     s.width = vis;
     s.card = { x: left, width: vr - left };
-    const prevRight = prev?.card ? prev.card.x + prev.card.width : 0;
-    s.depth = prev && left < prevRight - 0.5 ? prev.depth + 1 : 0;
-    if (prev && left < prevRight - 0.5) prev.cast = true;
+    if (join) s.merged = true;
     prev = s;
   }
   const stretchOpen = open(A.stretch);
