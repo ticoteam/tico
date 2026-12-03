@@ -120,6 +120,8 @@ const topOf = (path: string) => path.split('/')[1] ?? '';
 /* the menu's paths are plain strings from the table above; the router resolves them under its base path */
 const to = (path: string) => path as LinkProps['to'];
 const ACTIVE = { className: 'is-active', 'aria-current': 'page' as const };
+/* A section the folded rail opened the menu on: the open menu, drawn next, brings its row into view and to the focus. */
+let raised: MenuRowId | null = null;
 
 /* Whether a mate runs a turn now, read by each face itself (the root passes data's useWorking): an agent's turn
    starting or ending redraws its face alone, never the tree. Without one, a mate's own `live`. */
@@ -213,6 +215,16 @@ export function Menu(p: MenuProps) {
       : (KIDS[id] ?? []).filter(k => can(`${id}/${slug(k)}`)).map(k => ({ key: k, label: k, to: `/${id}/${slug(k)}` }));
 
   const navigate = useNavigate();
+  // opened from the rail on a section: its row, in view and focused (the rail's icon is gone)
+  const navRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (folded || phone || !raised) return;
+    const id = raised;
+    raised = null;
+    const el = navRef.current?.querySelector<HTMLElement>(`[data-section="${id}"]`);
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [folded, phone]);
   // the pick's one menu: the companies, this one's settings (a person who may open them), then you and Sign out
   const settings = can('settings') ? (
     <MenuItem label={`${p.company.name} settings`} icon="gear" onSelect={() => void navigate({ to: to('/settings') })} />
@@ -256,21 +268,47 @@ export function Menu(p: MenuProps) {
         )}
         <div className="nav-scroll">
           <div className="nav-items">
-            {rows.map(r => (
-              <Link
-                key={r.id}
-                className={at !== path && path === `/${r.id}` ? 'nav-item is-active' : 'nav-item'}
-                aria-current={at !== path && path === `/${r.id}` ? 'page' : undefined}
-                to={to(`/${r.id}`)}
-                activeProps={ACTIVE}
-                aria-label={r.label}
-                title={r.label}
-              >
+            {rows.map(r => {
+              const icon = (
                 <span className="slot-ico">
                   <Icon name={r.icon} />
                 </span>
-              </Link>
-            ))}
+              );
+              // A section with pages under it opens the menu on that section, which shows them; the page stays. One
+              // without (Calendar) is its page.
+              if (kidsOf(r.id).length)
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={top === r.id ? 'nav-item is-active' : 'nav-item'}
+                    aria-current={top === r.id ? 'page' : undefined}
+                    aria-expanded={false}
+                    aria-label={r.label}
+                    title={r.label}
+                    onClick={e => {
+                      setSections({ [r.id]: true });
+                      raised = r.id;
+                      sheet.toggleFold(e);
+                    }}
+                  >
+                    {icon}
+                  </button>
+                );
+              return (
+                <Link
+                  key={r.id}
+                  className={at !== path && path === `/${r.id}` ? 'nav-item is-active' : 'nav-item'}
+                  aria-current={at !== path && path === `/${r.id}` ? 'page' : undefined}
+                  to={to(`/${r.id}`)}
+                  activeProps={ACTIVE}
+                  aria-label={r.label}
+                  title={r.label}
+                >
+                  {icon}
+                </Link>
+              );
+            })}
           </div>
           {faces.length ? (
             <div className="tree">
@@ -359,6 +397,7 @@ export function Menu(p: MenuProps) {
             <button
               key={r.id}
               type="button"
+              data-section={r.id}
               className={here ? 'nav-item is-active' : 'nav-item'}
               aria-current={here ? 'page' : undefined}
               aria-expanded={expanded}
@@ -370,6 +409,7 @@ export function Menu(p: MenuProps) {
             // choosing a section here opens it, and shuts the others
             <Link
               key={r.id}
+              data-section={r.id}
               className={here && at !== path ? 'nav-item is-active' : 'nav-item'}
               aria-current={here && at !== path ? 'page' : undefined}
               to={to(`/${r.id}`)}
@@ -527,7 +567,7 @@ export function Menu(p: MenuProps) {
     );
 
   return (
-    <nav className="pane nav" aria-label="Main">
+    <nav ref={navRef} className="pane nav" aria-label="Main">
       <header className="nav-head">
         {p.titleBar ? null : pick}
         <span className="grow" />
