@@ -424,6 +424,8 @@ def test_a_stuck_updates_way_out_changing_wakes_its_task_once(api):
     assert "Fix:\nAgent Ops: turns still run on Test Mac but nothing has moved" in note
     check_health(api)
     assert len(said(task)) == 1  # said once
+    with api.app.state.store.transaction() as c:  # a person took it on: a clear leaves it open for them
+        H.task_comment(c, "human:ana", task, "I am watching this computer.", wake=False)
     report(api, r, "0.3.0")  # it updated: the finding clears
     assert key in check_health(api)[0]["details"]["cleared"]
     report(api, r, "0.3.0", update={"state": "updating", "target": "0.3.1", "error": ""})
