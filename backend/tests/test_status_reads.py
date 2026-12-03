@@ -568,3 +568,32 @@ def test_main_chat_waiting_excludes_another_persons_dm_and_follows_cancellation(
         assert changed.rowcount == 1
     assert updates("ben-test", cursor) == [0]
     assert updates("cara-test", cursor) == []
+
+
+def test_main_chat_waiting_drops_live_when_the_sender_deletes_a_queued_message(api):
+    from backend import events
+    from backend.tests.helpers.api import get, headers
+
+    store, auth = api.app.state.store, api.app.state.auth
+    with store.transaction() as c:
+        H.status_set(c, H.TICO_ACTOR, "ops", state="running")
+    thread = post(api, "threads/dm", {"members": ["bot:ops"], "body": "Please check this"}, token="ben-test")
+    with store.read() as c:
+        (queued,) = [row["message_id"] for row in c.execute("SELECT message_id FROM jobs WHERE state='queued'")]
+        assert c.execute("SELECT conversation_id FROM messages WHERE id=?", (queued,)).fetchone()[0] == thread["id"]
+        cursor = events.latest(c)
+
+    def updates(token):
+        with store.read() as c:
+            rows, _, _, _ = events.read(c, auth, store.settings.test_identities[token], cursor, topics=("bots",))
+        return [event["status"]["waiting"] for _, _, event in rows if event["bot"] == "ops"]
+
+    # Someone outside the direct chat cannot delete the message, and hears nothing about its turn.
+    assert api.delete(f"/api/v2/messages/{queued}", headers=headers("cara-test")).status_code in (403, 404)
+    assert get(api, "status?bot=ops", "ben-test")["status"]["waiting"] == 1
+    assert updates("ben-test") == [] and updates("cara-test") == []
+
+    assert api.delete(f"/api/v2/messages/{queued}", headers=headers("ben-test")).status_code == 200
+    assert get(api, "status?bot=ops", "ben-test")["status"]["waiting"] == 0
+    assert updates("ben-test") == [0]
+    assert updates("cara-test") == []

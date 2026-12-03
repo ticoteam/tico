@@ -1663,6 +1663,27 @@ def _readable_work_changes(view, rows):
     return {seq for seq, task_id in task_ids.items() if task_id in readable}
 
 
+def _readable_queue_changes(view, queue):
+    """The queued turns whose change this viewer may hear of. Deleting a message cancels its turn, so a deleted
+    message is checked as it read before: its sender's count drops live, and nobody else hears of the turn."""
+    if not queue:
+        return set()
+    ids = [m["id"] for m in queue]
+    deleted = [
+        {**dict(row), "deleted_at": None}
+        for part in H.chunks(ids)
+        for row in view.c.execute(
+            f"SELECT * FROM messages WHERE id IN ({','.join('?' * len(part))}) AND deleted_at IS NOT NULL", part
+        )
+    ]
+    gone = {m["id"] for m in deleted}
+    live = [m for m in queue if m["id"] not in gone]
+    readable = {m["id"] for m in view.privacy.readable_messages(view.c, view.principal, live)} if live else set()
+    return readable | {
+        m["id"] for m in deleted if view.privacy.message_readable(view.c, view.principal, m, current=True)
+    }
+
+
 def _bots(view, rows):
     last, sidebar = {}, set()
     queue_rows = [row for row in rows if row["kind"] == "queue" and view.bot_readable(row["subject_id"])]
@@ -1671,9 +1692,7 @@ def _bots(view, rows):
         view.privacy.prime_rooms(view.c, rooms)
         view.prime(rooms)
     queue = [{"id": row["ref"]} for row in queue_rows if view.conversation(row["conversation_id"])]
-    readable_queue = (
-        {m["id"] for m in view.privacy.readable_messages(view.c, view.principal, queue)} if queue else set()
-    )
+    readable_queue = _readable_queue_changes(view, queue)
     readable_work = _readable_work_changes(view, rows)
     for row in rows:
         if row["kind"] == "queue" and row["ref"] not in readable_queue:
