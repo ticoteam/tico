@@ -63,9 +63,9 @@ const titleWhole = (page: Page) =>
 test('sign in; old and /next links still work; the pipeline title fits when Search opens from More', async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, '/');
-  // signed in: home is Tasks, and the menu names Dana
+  // Signed in: home is Tasks, and the desktop account button names Dana.
   await expect(page).toHaveURL(new RegExp(`^${hub.url}/tasks`));
-  await expect(page.locator('[data-sheet="menu"]')).toContainText('Dana');
+  await expect(page.locator('.shell-title').getByRole('button', { name: 'Dana', exact: true })).toBeVisible();
 
   // An old app address, as mail and agents' messages still carry it, opens the task over Tasks in the new app.
   await page.goto(`${hub.url}/#/task/${draft!.number}`);
