@@ -13,7 +13,8 @@ import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { fmtMoney } from '@/lib';
 import { FiguresStrip, PageMore, Record as RecordPage, Section } from '@/pagekinds';
-import { useNeedsYou } from '@/features/tasks/routing';
+import { questionLine } from '@/features/task/exports';
+import { flowQuery, useNeedsYou, type FlowItem } from '@/features/tasks/routing';
 import type { Tab } from './actions';
 import { ComputerPage } from './ComputerPage';
 import { bareId, historyOf, modelLine, runFigures, startOfWeek, teamOf, type HistLine } from './model';
@@ -99,6 +100,18 @@ export function AgentPage({ actor, tab }: AgentPageProps) {
 /** "Tue, Nov 17, 4:20 PM" (rules.md dates). */
 const stamp = (iso: string) =>
   new Date(iso).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+/** Enrich a Waits on you row from Needs you: prefer its specific `about` (e.g. "Email to Dana Price" or "Send email: …")
+    or ask line over a generic inbox task title, keeping the task's title as a quiet subtitle when they differ. */
+function waitsRowCopy(taskTitle: string | null | undefined, item: FlowItem | undefined): { title?: string; sub?: string } {
+  const raw = (taskTitle ?? '').trim();
+  if (!item) return {};
+  const about = item.about?.trim() || item.entries?.[0]?.about?.trim() || '';
+  if (about && about !== raw) return { title: about, sub: raw || undefined };
+  const line = questionLine(item.ask?.line || item.entries?.[0]?.line || item.reason || '').trim();
+  if (line && line !== raw) return { title: line, sub: raw || undefined };
+  return {};
+}
 
 interface Head {
   title: string;
@@ -234,6 +247,8 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
   const mine = tasks.filter((t) => !working.includes(t));
   const needs = useNeedsYou();
   const waits = mine.filter((t) => waitsOn(t, needs));
+  const flow = useQuery({ ...flowQuery, enabled: waits.length > 0 }).data;
+  const flowById = new Map((flow?.items ?? []).map((it) => [it.id, it]));
   // Stuck on someone else (ui bot-tasks blocked): who it waits on is the row's note.
   const waiting = mine.filter((t) => !waitsOn(t, needs) && t.turn?.state === 'person' && !!t.turn.who && t.turn.who !== me?.id);
   const rest = mine.filter((t) => !waits.includes(t) && !waiting.includes(t));
@@ -334,9 +349,10 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
           )}
           {waits.length > 0 && (
             <Section name="Waits on you" count={waits.length}>
-              {waits.map((t) => (
-                <OwnRow key={t.id} task={t} waits />
-              ))}
+              {waits.map((t) => {
+                const { title, sub } = waitsRowCopy(t.title, flowById.get(t.id));
+                return <OwnRow key={t.id} task={t} title={title} sub={sub} waits />;
+              })}
             </Section>
           )}
           {waiting.length > 0 && (

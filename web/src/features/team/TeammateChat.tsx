@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Conversation, useDoneLines } from '@/conversation';
 import { meQuery, useActor } from '@/data';
-import { approvalCard, ChatQuestions, useApprovalCards } from '@/features/task/exports';
+import { approvalCard, ChatApprovals, ChatQuestions, useApprovalCards } from '@/features/task/exports';
 import { chatAddress } from '@/lib';
 import { ReadFault } from '@/pagekinds';
 import { dmQuery } from './queries';
@@ -28,7 +28,8 @@ export function TeammateChat({ who }: { who: string }) {
   const dm = useQuery({ ...dmQuery(actor?.id ?? ''), enabled: other });
   // With an agent: what it asked you to approve, as cards among its messages; a card's page opens beside this chat.
   const agent = other && actor.kind === 'agent' ? actor.id : undefined;
-  const approvals = useApprovalCards({ agent }, agent && chatAddress(agent, 'agent'));
+  const chat = agent && chatAddress(agent, 'agent');
+  const approvals = useApprovalCards({ agent }, chat);
   // its finished tasks as ✓ lines among its messages (its open ones are the head's dots)
   const done = useDoneLines(agent);
   if (!other) return null;
@@ -36,7 +37,27 @@ export function TeammateChat({ who }: { who: string }) {
   if (!dm.data) return null;
   // A direct chat's @ reaches only its two members (the server refuses anyone else): the list offers just them. With an
   // agent there is none: every message reaches it.
-  return <Conversation id={dm.data} variant="page" title={actor.name} actor={actor.id} card={approvalCard} extra={done.length ? [...approvals, ...done] : approvals} foot={agent && <ChatQuestions thread={dm.data} agent={agent} />} starters={agent ? startersFor(actor.template) : undefined} mentionOnly={[actor.id]} mentions={!agent} />;
+  return (
+    <Conversation
+      id={dm.data}
+      variant="page"
+      title={actor.name}
+      actor={actor.id}
+      card={approvalCard}
+      extra={done.length ? [...approvals, ...done] : approvals}
+      foot={
+        agent && (
+          <>
+            <ChatApprovals agent={agent} chat={chat} />
+            <ChatQuestions thread={dm.data} agent={agent} />
+          </>
+        )
+      }
+      starters={agent ? startersFor(actor.template) : undefined}
+      mentionOnly={[actor.id]}
+      mentions={!agent}
+    />
+  );
 }
 
 /** An agent's chat, by its slug. */

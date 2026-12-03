@@ -411,6 +411,34 @@ describe("An agent's column", () => {
     expect(screen.queryByText('On Pat Doe')).toBeNull();
   });
 
+  it('shows specific readable Needs you titles under Waits on you instead of repeating generic inbox titles', async () => {
+    serve(
+      tasksOf('open', [
+        task('t10', "legal@acme.example's inbox"),
+        task('t11', "legal@acme.example's inbox"),
+        task('t12', "legal@acme.example's inbox"),
+      ]),
+    );
+    queryClient.setQueryData(['flow'], {
+      count: 3,
+      task_ids: ['t10', 't11', 't12'],
+      items: [
+        { id: 't10', number: 10, title: "legal@acme.example's inbox", about: 'Email to Dana Price', pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T09:00:00Z' },
+        { id: 't11', number: 11, title: "legal@acme.example's inbox", about: 'Send email: Renewal notice', pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T10:00:00Z' },
+        { id: 't12', number: 12, title: "legal@acme.example's inbox", ask: { kind: 'ok', by: ana.id, shows: [], line: 'Approve vendor addendum' }, pipeline_id: 'legal', stage_id: 'review', owner_id: ana.id, late: false, stuck: false, since: '2026-11-19T11:00:00Z' },
+      ],
+    });
+    show(<TeamWho who="ana" />, '/team/ana');
+    const waits = await screen.findByRole('region', { name: /Waits on you/ });
+    expect(within(waits).getByText('Email to Dana Price')).toBeTruthy();
+    expect(within(waits).getByText('Send email: Renewal notice')).toBeTruthy();
+    expect(within(waits).getByText('Approve vendor addendum')).toBeTruthy();
+    // Generic task title stays as subtle context subtitle, never duplicated as the primary title.
+    expect(within(waits).getAllByText("legal@acme.example's inbox")).toHaveLength(3);
+    expect(within(waits).getByRole('link', { name: /Email to Dana Price/ }).getAttribute('href')).toBe('/task/t10');
+    expect(within(waits).getByRole('link', { name: /Approve vendor addendum/ }).getAttribute('href')).toBe('/task/t12');
+  });
+
   it('lists what it waits on from someone else, naming who @s609', async () => {
     serve(tasksOf('open', [task('t1', 'Approve the banner', { turn: { state: 'person', who: kim.id } })]));
     show(<TeamWho who="ana" />, '/team/ana');
