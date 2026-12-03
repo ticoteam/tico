@@ -207,6 +207,11 @@ def settled() -> Generator[None]:
         _SETTLED.reset(token)
 
 
+def is_settled() -> bool:
+    """Whether Tico's own feature is closing a moot task it filed under its bot's name (`settled`)."""
+    return _SETTLED.get()
+
+
 def open_of(conn: sqlite3.Connection, bot: str, task_id: object) -> Row | None:
     """The bot's own open ❓ on this task's chat that its person can still answer, or None."""
     found = conn.execute(

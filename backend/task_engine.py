@@ -1394,8 +1394,10 @@ def _human_protected(row: Row) -> bool:
 
 def kept_for_person(conn: "sqlite3.Connection", by: str, task_id: str) -> bool:
     """Whether a close cascading from what filed `task_id` leaves it open: the close is a bot's and the task waits on a
-    person (`_human_protected`). A person's close takes everything under it."""
-    if not is_bot(by):
+    person (`_human_protected`). A person's close, and Tico's own moot-ask close, takes everything under it."""
+    from . import question_marks
+
+    if not is_bot(by) or question_marks.is_settled():
         return False
     row = task(conn, task_id)
     return row is not None and _human_protected(row)
@@ -1405,8 +1407,11 @@ def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
     """A bot can't close a person's request it does not own (C8): a task a person asked for that no task filed. It asks
     the person why it can't be done, and they close it or reassign it. A person closes anything; a bot closes its own
     tasks (the person can reopen them), what a bot asked for and what a task filed. No bot closes a task while it waits
-    on a person: in a stage moved by hand or one a person owns, its owner bot included."""
-    if not is_bot(by):
+    on a person: in a person-owned stage or assigned to a person, its owner bot included. Tico's own feature closing a
+    moot system ask (`question_marks.settled`) closes as Tico itself."""
+    from . import question_marks
+
+    if not is_bot(by) or question_marks.is_settled():
         return
     if _human_protected(row):
         _refuse(
