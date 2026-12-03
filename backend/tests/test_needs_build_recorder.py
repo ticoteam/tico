@@ -178,8 +178,20 @@ def test_requests_past_the_minutes_allowance_are_counted_in_their_arrival_minute
     assert dropped[0][0] in {int(before) // 60 * 60, int(after) // 60 * 60}
     with flight.tables(app.state.store, write=True) as c:
         flight.write(c, taken)
-    needs = _needs(app, int(time.time()) + 180, minutes=10)
-    assert needs["complete"] is False and needs["dropped"] == 1 and needs["unverified_minutes"] == [dropped[0][0]]
+    read_at = int(time.time()) + 180
+    needs = _needs(app, read_at, minutes=10)
+    # The recording app's own start (written by its thread, maybe not yet) leaves its minute unverified too.
+    until = read_at // 60 * 60 - 60
+    with flight.tables(app.state.store) as c:
+        starts = {
+            max(until - 600, (at - 60) // 60 * 60)
+            for (at,) in c.execute(
+                "SELECT created_at FROM flight_events WHERE kind='start' AND created_at<?", (until + 60,)
+            )
+            if (at - 60) // 60 * 60 < until
+        }
+    assert needs["complete"] is False and needs["dropped"] == 1
+    assert set(needs["unverified_minutes"]) - starts == {dropped[0][0]}
 
 
 def test_a_full_buffer_counts_the_request_record_it_loses(monkeypatch):
@@ -256,6 +268,9 @@ def test_a_window_is_unverified_where_the_recorder_may_have_lost_or_not_yet_writ
     with app.state.store.read() as c:
         started = flight.view(c, since=minute + 300, until=minute + 900, sections=("needs",), now=now)["needs"]
     assert started["complete"] is False and started["dropped"] == 0 and started["unverified_minutes"] == [minute + 540]
+    with app.state.store.read() as c:  # the restart right after a window may have lost the window's last minute
+        before = flight.view(c, since=minute + 480, until=minute + 600, sections=("needs",), now=now)["needs"]
+    assert before["complete"] is False and before["unverified_minutes"] == [minute + 540]
 
     with flight.tables(app.state.store, write=True) as c:
         flight._event(c, "recorder_gap", {"minutes": [minute - 86400], "count": 40}, now=minute + 960)
@@ -264,4 +279,5 @@ def test_a_window_is_unverified_where_the_recorder_may_have_lost_or_not_yet_writ
     assert gap["complete"] is False and gap["unlisted_losses"] == 39
 
     fresh = _needs(app, now, minutes=5, written=False)
-    assert fresh["complete"] is False and fresh["unverified_minutes"][-2:] == [now // 60 * 60 - 60, now // 60 * 60]
+    newest = [m for m in (now // 60 * 60 - 60, now // 60 * 60) if m < now]  # the window ends at now, excluded
+    assert fresh["complete"] is False and fresh["unverified_minutes"][-len(newest) :] == newest

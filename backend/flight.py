@@ -2479,9 +2479,15 @@ def _needs(c, since, until=None, now=None):
         gap(at, n)
     # Losses of unknown size: no count goes in `dropped`, but the minute is unverified.
     unknown: set = set()
-    # A start in the window: the process before it may have ended with a minute it never wrote.
-    for (at,) in c.execute(f"SELECT created_at FROM flight_events WHERE kind='start' AND {window}", args):
-        unknown.add(max(first, (int(at) - 60) // 60 * 60))
+    # A restart: the process before it may have ended with the minute before it unwritten. So a start in the window,
+    # or in the minute after its end, leaves the minute before it unverified.
+    for (at,) in c.execute(
+        f"SELECT created_at FROM flight_events WHERE kind='start' AND {window}",
+        (since, int(until) + 60) if until is not None else args,
+    ):
+        lost = max(first, (int(at) - 60) // 60 * 60)
+        if until is None or lost < until:
+            unknown.add(lost)
     # The minute in progress and the one before it: the recorder writes a minute after it ends. Read later to count them.
     stop = min(int(until), now + 1) if until is not None else now + 1
     unknown.update(range(max(first, now // 60 * 60 - 60), stop, 60))
