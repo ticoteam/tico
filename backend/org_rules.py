@@ -798,6 +798,8 @@ def view(c, auth, who, row, ctx, dues=None, quote=True):
     reviewer = None
     if row["reviewer"]:
         reviewer = {"id": row["reviewer"], "name": _person_name(ctx, row["reviewer"])}
+    from . import org_rule_gate
+
     out = {
         "id": row["id"],
         "kind": row["kind"],
@@ -810,7 +812,7 @@ def view(c, auth, who, row, ctx, dues=None, quote=True):
         "if_broken": row["if_broken"],
         "reviewer": reviewer,
         "exact_check": row["exact_check"],
-        "gate": json.loads(row["gate"]) if isinstance(row.get("gate"), str) else row.get("gate"),
+        "gate": org_rule_gate.load_gate(c, row["id"]),
         **_bound_view(c, auth, who, row, ctx),
         "status": row["status"],
         "suggested_by": row["suggested_by"],

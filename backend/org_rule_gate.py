@@ -85,12 +85,23 @@ def parse_gate(raw: Any) -> dict[str, Any] | None:
         return None
 
 
+def load_gate(c: Any, rule_id: str) -> dict[str, Any] | None:
+    row = c.execute("SELECT gate FROM org_rule_gates WHERE rule_id=?", (rule_id,)).fetchone()
+    return parse_gate(row[0] if row else None)
+
+
 def save_gate_result(c: Any, rule_id: str, result: dict[str, Any], *, version: int | None = None) -> bool:
     if version is not None:
-        cur = c.execute("UPDATE org_rules SET gate=? WHERE id=? AND version=?", (json.dumps(result), rule_id, version))
-        return bool(cur.rowcount)
-    cur = c.execute("UPDATE org_rules SET gate=? WHERE id=?", (json.dumps(result), rule_id))
-    return bool(cur.rowcount)
+        exists = c.execute("SELECT 1 FROM org_rules WHERE id=? AND version=?", (rule_id, version)).fetchone()
+    else:
+        exists = c.execute("SELECT 1 FROM org_rules WHERE id=?", (rule_id,)).fetchone()
+    if not exists:
+        return False
+    c.execute(
+        "INSERT OR REPLACE INTO org_rule_gates(rule_id, gate, updated_at) VALUES(?, ?, ?)",
+        (rule_id, json.dumps(result), H.now()),
+    )
+    return True
 
 
 def record_advisory_if_needed(c: Any, actor: str, rule_id: str, result: dict[str, Any]) -> None:
@@ -123,8 +134,7 @@ def check_accept_gate(
     Never blocks an authorized human reviewer with 409 (avoiding false-positive deadlocks on surfaces that do not
     expose an override toggle). Any accept over a prior `reject` (fresh or stale) logs `org_rule.gate_overridden`.
     """
-    raw_gate = c.execute("SELECT gate FROM org_rules WHERE id=?", (row["id"],)).fetchone()
-    gate = parse_gate(raw_gate[0] if raw_gate else None)
+    gate = load_gate(c, str(row["id"]))
     cur_digest = candidate_digest(row, scope_override=scope_override)
     cur_const = constitution_hash(c)
 
