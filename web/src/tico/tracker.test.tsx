@@ -1,12 +1,13 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type * as Actions from '@/actions';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { run } from '@/actions';
 import { queryClient } from '@/data';
-import { AskStrip, shownOf } from './AskStrip';
-import { TrackSwipe } from './TrackSwipe';
+import { flowQuery } from '@/features/tasks/routing';
+import { AskStrip, LEAVE_MS, shownOf } from './AskStrip';
+import { FLING_MS, TrackSwipe } from './TrackSwipe';
 import { byWorker, followed, swipeEnd, trackDots, type TrackRow } from './tracker';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn(), follow: vi.fn(() => () => {}) }));
@@ -78,7 +79,9 @@ beforeEach(() => {
   queryClient.setQueryData(['directory'], { actors, byId: Object.fromEntries(actors.map((a) => [a.id, a])) });
 });
 afterEach(() => {
+  cleanup();
   queryClient.clear();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -190,21 +193,33 @@ describe("Tico's tracker swipe", () => {
     await act(async () => swipe(rowOf(page, 'Task k5'), -140));
     expect(posts).toEqual([]);
     // QA's task waits on Ana: Tomorrow snoozes her ask alone; QA's task is not paused
+    const reads = needsReads;
     swipe(rowOf(page, 'Approve release 0?'), -140);
     await waitFor(() => expect(posts.filter((p) => p.url === '/api/v2/needs-you/snooze')).toEqual([{ url: '/api/v2/needs-you/snooze', body: { id: 'v1:r0', until: expect.any(String) } }]));
     expect(run).not.toHaveBeenCalled();
     // the ask is gone until tomorrow; QA's task she asked for stays followed (a green row, nothing waits on her)
-    await waitFor(() => expect(lines(page)).toEqual(['Task k2', 'Task k5', 'Task k1', 'Task t0']));
+    await waitFor(() => {
+      expect(lines(page)).toEqual(['Task k2', 'Task k5', 'Task k1', 'Task t0']);
+      // The row updates optimistically. Finish the snooze's background read while this test still owns fetch.
+      expect(needsReads).toBe(reads + 1);
+      expect(queryClient.getQueryState(flowQuery.queryKey)?.fetchStatus).toBe('idle');
+    });
   });
 
   it('an ask’s Done saved takes the row and its dot away at once, with no new read (Needs-you has no patch for it)', async () => {
     const { page, button } = await opened();
     fireEvent.click(button);
     const reads = needsReads;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     swipe(rowOf(page, 'Approve release 0?'), 140);
-    await waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith('task.done', { task: 't0' }, { via: 'click' }));
-    await waitFor(() => expect(lines(page)).toEqual(['Task k2', 'Task k5', 'Task k1']));
-    await waitFor(() => expect(dots(page)).toEqual(['as-on:t:k2', 'as-on:t:k1', 'as-on:t:k5']));
+    await act(() => vi.advanceTimersByTimeAsync(FLING_MS));
+
+    expect(run).toHaveBeenCalledExactlyOnceWith('task.done', { task: 't0' }, { via: 'click' });
+    expect(needsReads).toBe(reads);
+    expect(lines(page)).toEqual(['Task k2', 'Task k5', 'Task k1']);
+
+    await act(() => vi.advanceTimersByTimeAsync(LEAVE_MS));
+    expect(dots(page)).toEqual(['as-on:t:k2', 'as-on:t:k1', 'as-on:t:k5']);
     expect(needsReads).toBe(reads);
   });
 
