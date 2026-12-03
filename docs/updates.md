@@ -459,18 +459,19 @@ after `<string>-m</string>`; in a unit, `-m runner`), then reload and restart it
   `systemctl --user restart tico-bot.service` (and any other job you changed).
 
 A cloud machine's boot unit, `/etc/systemd/system/tico-cloud-machine.service`, is not one of those jobs and
-`scripts/tico-computer install` does not touch it. Images saved before v0.6.315 boot `python -m runner.cloud_machine
-boot`, which still forwards (`runner/cloud_machine.py`): such an image's first boot moves its checkout to the hub's
-release before it enrolls, and boots again through that module when enrolling fails. Every boot, and the runner's start,
-move the unit to `python -m runner_support.cloud_machine boot`. By hand, as root: change `-m runner.cloud_machine` to
-`-m runner_support.cloud_machine` in that file, run `systemctl daemon-reload`, then
-`systemctl restart tico-cloud-machine.service` or reboot.
+`scripts/tico-computer install` does not touch it. It starts `python -m runner_support.cloud_machine boot`. Images
+saved before v0.6.315 said `python -m runner.cloud_machine boot`, and that module is deleted with the rest of the
+legacy `runner/` package, so an image saved before v0.6.315 no longer boots: its boot service fails with "No module
+named 'runner'". A machine already running with such a unit keeps working, and its runner's start moves the unit; until
+then Computers shows it as "Starts through the old runner package", because its next boot would fail. To recover one,
+as root: change `-m runner.cloud_machine` to `-m runner_support.cloud_machine` in that file, run
+`systemctl daemon-reload`, then `systemctl restart tico-cloud-machine.service` or reboot.
 
 Each runner start points any old unit it finds at `python -m runner_support`. On Linux one
 `systemctl --user daemon-reload` follows, which each unit's next restart uses. On a Mac each helper job is reloaded
 (`launchctl bootout` and `bootstrap`); the runner's own job is never reloaded from inside itself, so its new plist
 takes effect at the next login or `scripts/tico-computer install`. A reload that fails puts the old file back, so the
-next start tries again. A cloud machine's boot moves its boot unit the same way.
+next start tries again. A cloud machine's boot moves its boot unit the same way when it is run by hand.
 
 ## A Docker runner
 

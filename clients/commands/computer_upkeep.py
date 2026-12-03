@@ -129,7 +129,7 @@ def computer_versions(api, args):
         "summary": (f"Server {server.get('running')} ({server.get('state')}); " if server else "")
         + f"computers: {words}. Starts through the old runner package: {starts['old_package']}; "
         f"through runner_support: {starts['runner_support']}; not reported: {starts['not_reported']}.",
-        # runner/ can be deleted only once old_package and not_reported are both 0 (backend/runner_versions.py STARTS).
+        # runner/ is deleted: an old_package cloud machine cannot boot again (backend/runner_versions.py STARTS).
         "starts": starts,
         "server": {k: server.get(k) for k in ("running", "state", "from", "to", "message", "previous") if k in server}
         if server

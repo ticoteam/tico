@@ -328,20 +328,6 @@ def test_base_gives_sudo_and_the_boot_service_only_on_the_machine_it_prepares(ma
         cm.base(m, release="0.5.7", sudoers=tmp_path / "sudoers", unit_dir=tmp_path / "units", apt=tmp_path / "apt")
 
 
-def test_the_boot_units_command_runs_through_the_runner_forwarder():
-    # What an image saved before this release starts, `python -m runner.cloud_machine boot`, reaches runner_support's
-    # boot (--help: no root).
-    root = Path(__file__).resolve().parents[2]
-    old, new = (
-        subprocess.run(
-            [sys.executable, "-m", module, "boot", "--help"], cwd=root, capture_output=True, text=True, timeout=60
-        )
-        for module in ("runner.cloud_machine", "runner_support.cloud_machine")
-    )
-    assert old.returncode == new.returncode == 0, old.stderr
-    assert old.stdout == new.stdout and "boot" in old.stdout
-
-
 def old_boot_unit(m, units):
     """The boot unit as an image saved before runner_support/ was named has it."""
     units.mkdir(exist_ok=True)
@@ -487,14 +473,11 @@ def test_hub_release_reads_healthz_and_strips_a_leading_v():
     assert cm.hub_release(HUB, Healthz({"release": "0.7.0-rc.1"})) == "0.7.0-rc.1"
 
 
-def test_each_boot_records_whether_it_came_through_the_old_runner_package(machine, monkeypatch):
-    # `python -m runner.cloud_machine boot` (an image saved before v0.6.315) sets TICO_RUNNER_SHIM; the runner reads
-    # the file and reports it beside its release (runner-rs/src/follow.rs entry).
+def test_each_boot_records_that_it_started_through_runner_support(machine, monkeypatch):
+    # The runner reads the file and reports it beside its release (runner-rs/src/follow.rs entry). The old package's
+    # forwarder, which set TICO_RUNNER_SHIM, is deleted: a stray one says nothing about how this boot started.
     m, _ = machine()
     assert cm.boot(m, {"TICO_RUNNER_SHIM": "1"}) == 0
-    assert (machine.etc / "tico" / "boot-entry").read_text() == "runner\n"
-    m, _ = machine()
-    assert cm.boot(m, {}) == 0
     assert (machine.etc / "tico" / "boot-entry").read_text() == "runner_support\n"
 
     # A boot that cannot write its record leaves none, never the last boot's: the runner then reports not reported.
@@ -503,19 +486,9 @@ def test_each_boot_records_whether_it_came_through_the_old_runner_package(machin
 
     monkeypatch.setattr(cm, "write_root_file", full)
     m, _ = machine()
-    assert cm.boot(m, {"TICO_RUNNER_SHIM": "1"}) == 0
+    assert cm.boot(m, {}) == 0
     assert not (machine.etc / "tico" / "boot-entry").exists()
     assert any("could not record how this boot started" in line for line in machine.said)
-    monkeypatch.undo()
-    # The boot service's own start hands the word to boot() and takes it out of what boot starts.
-    monkeypatch.setenv("TICO_RUNNER_SHIM", "1")
-    for key in (cm.TOKEN, cm.HUB, cm.FILE):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(cm.os, "geteuid", lambda: 0)
-    m, _ = machine()
-    monkeypatch.setattr(cm, "load", lambda: m)
-    assert cm.main(["boot"]) == 0
-    assert (machine.etc / "tico" / "boot-entry").read_text() == "runner\n" and "TICO_RUNNER_SHIM" not in os.environ
 
 
 # -- the move at the runner's start (machines that have not booted since the boot unit could move) -------------------

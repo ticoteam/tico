@@ -200,7 +200,7 @@ install_one() {
   touch "$log"
   chmod 0600 "$log"
   # `-m runner_support`, not the legacy `-m runner`: every release a computer may run has runner_support/ (since 0.5.94;
-  # MIN_RUNNER_RELEASE is 0.6.0); runner/__main__.py is deleted, and release_update.py move_at_start moves
+  # MIN_RUNNER_RELEASE is 0.6.0); the runner/ package is deleted, and release_update.py move_at_start moves
   # plists older installs wrote. Do not go back to `-m runner`.
   cat > "$file" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
