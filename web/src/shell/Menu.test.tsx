@@ -425,7 +425,7 @@ describe('Menu', () => {
   /* Dec 3: folded, a section's icon opens the menu on that section (what is under it is what the person is after); the
      page stays. A section with nothing under it (Calendar) is its page, and the menu stays folded. */
   describe('the folded rail', () => {
-    async function rail(props: Partial<MenuProps> = {}, at = '/tasks') {
+    async function rail(props: Partial<MenuProps> = {}, at = '/tasks', canFold = true) {
       const toggle = vi.fn();
       function Folding() {
         const [folded, setFolded] = useState(true);
@@ -434,7 +434,7 @@ describe('Menu', () => {
           state: folded ? 'fold' : 'open',
           peek: false,
           folded,
-          canFold: true,
+          canFold,
           toggleFold: (e) => {
             toggle(e);
             setFolded(!folded);
@@ -468,8 +468,19 @@ describe('Menu', () => {
       // Company is open, the others shut; its row has the focus
       expect(within(open).getByRole('link', { name: 'Finance' })).toBeTruthy();
       expect(within(open).queryByRole('link', { name: 'Files' })).toBeNull();
-      expect(document.activeElement?.getAttribute('data-section')).toBe('company');
+      await waitFor(() => expect(document.activeElement?.getAttribute('data-section')).toBe('company'));
       expect(router.state.location.pathname).toBe('/tasks');
+    });
+
+    it('only opens: a rail the frame cannot unfold leaves the menu and its open sections as they are', async () => {
+      const { nav, toggle } = await rail({}, '/tasks', false);
+      const company = within(nav).getByRole('button', { name: 'Company' });
+      expect(company.hasAttribute('aria-expanded')).toBe(false); // it opens the menu, not a disclosure
+      fireEvent.click(company, { detail: 1 });
+      expect(toggle).not.toHaveBeenCalled();
+      const sections = Object.keys(localStorage).filter((k) => k.endsWith('menu.sections.v1')).map((k) => localStorage.getItem(k));
+      expect(sections.join()).not.toContain('company');
+      expect(nav.classList.contains('is-rail')).toBe(true);
     });
 
     it('Tasks counts as one while it has pipelines; Calendar, with nothing under it, is its page and the menu stays folded', async () => {

@@ -120,8 +120,6 @@ const topOf = (path: string) => path.split('/')[1] ?? '';
 /* the menu's paths are plain strings from the table above; the router resolves them under its base path */
 const to = (path: string) => path as LinkProps['to'];
 const ACTIVE = { className: 'is-active', 'aria-current': 'page' as const };
-/* A section the folded rail opened the menu on: the open menu, drawn next, brings its row into view and to the focus. */
-let raised: MenuRowId | null = null;
 
 /* Whether a mate runs a turn now, read by each face itself (the root passes data's useWorking): an agent's turn
    starting or ending redraws its face alone, never the tree. Without one, a mate's own `live`. */
@@ -215,16 +213,6 @@ export function Menu(p: MenuProps) {
       : (KIDS[id] ?? []).filter(k => can(`${id}/${slug(k)}`)).map(k => ({ key: k, label: k, to: `/${id}/${slug(k)}` }));
 
   const navigate = useNavigate();
-  // opened from the rail on a section: its row, in view and focused (the rail's icon is gone)
-  const navRef = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (folded || phone || !raised) return;
-    const id = raised;
-    raised = null;
-    const el = navRef.current?.querySelector<HTMLElement>(`[data-section="${id}"]`);
-    el?.focus({ preventScroll: true });
-    el?.scrollIntoView?.({ block: 'nearest' });
-  }, [folded, phone]);
   // the pick's one menu: the companies, this one's settings (a person who may open them), then you and Sign out
   const settings = can('settings') ? (
     <MenuItem label={`${p.company.name} settings`} icon="gear" onSelect={() => void navigate({ to: to('/settings') })} />
@@ -283,13 +271,19 @@ export function Menu(p: MenuProps) {
                     type="button"
                     className={top === r.id ? 'nav-item is-active' : 'nav-item'}
                     aria-current={top === r.id ? 'page' : undefined}
-                    aria-expanded={false}
                     aria-label={r.label}
                     title={r.label}
                     onClick={e => {
+                      // open only: a second press while it opens, or a rail the frame cannot unfold, changes nothing
+                      if (!sheet.folded || !sheet.canFold) return;
                       setSections({ [r.id]: true });
-                      raised = r.id;
                       sheet.toggleFold(e);
+                      // the open menu, drawn by then, brings the section's row into view and to the focus (the icon is gone)
+                      requestAnimationFrame(() => {
+                        const row = document.querySelector<HTMLElement>(`nav.nav:not(.is-rail) [data-section="${r.id}"]`);
+                        row?.focus({ preventScroll: true });
+                        row?.scrollIntoView?.({ block: 'nearest' });
+                      });
                     }}
                   >
                     {icon}
@@ -567,7 +561,7 @@ export function Menu(p: MenuProps) {
     );
 
   return (
-    <nav ref={navRef} className="pane nav" aria-label="Main">
+    <nav className="pane nav" aria-label="Main">
       <header className="nav-head">
         {p.titleBar ? null : pick}
         <span className="grow" />
