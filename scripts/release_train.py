@@ -179,11 +179,13 @@ def sleep(seconds):
 
 
 class Fail(Exception):
-    """A step failed: it is reported on the release-train issue. `status` is the HTTP code of a GitHub call that failed."""
+    """A step failed: it is reported on the release-train issue. `status` is the HTTP code of a GitHub call that failed.
+    `unsent`: an install update that failed before its update request reached the updater, or that the updater refused
+    (update_install), so the install still runs what it ran; any other failed update may have taken."""
 
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, unsent=False):
         super().__init__(message)
-        self.status = status
+        self.status, self.unsent = status, unsent
 
 
 # ---- versions, titles and the clock ----
@@ -760,22 +762,57 @@ def missing(role):
     )
 
 
-def update_status(target):
-    """GET /api/v2/system/update with the install's update key: the release it runs (`running`), the last update's
-    `state` and its release `history`. It is the only read an update key may make (backend/service_keys.py), and an
-    answer means the server is up behind its proxy; None when it does not answer 200."""
+# What an install's request gate answers with 402 while its Tico Cloud company is locked (backend/cloud_access.py `gate`):
+# {"error": {"code": "locked", ..., "cloud": {"access", "reason", ...}}}. Only these words are ever repeated on the
+# release-train issue; anything else in the answer (its billing link, its detail) is not.
+CLOUD_LOCK_CODES = ("locked",)
+CLOUD_LOCK_REASONS = ("unpaid", "out_of_credit")  # backend/cloud_access.py REASONS
+
+
+def unread(code, body):
+    """Why a status read did not answer: its HTTP code (no answer: none), and for a 402 the Tico Cloud lock it names,
+    in allowlisted words only, or that it is not a recognized lock."""
+    if not code:
+        return "no answer"
+    if code != 402:
+        return "HTTP %s" % code
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict) or error.get("code") not in CLOUD_LOCK_CODES:
+        return "HTTP 402, not a recognized Tico Cloud lock"
+    lock = error["code"]
+    cloud = error.get("cloud")
+    reason = cloud.get("reason") if isinstance(cloud, dict) else None
+    if reason is None:
+        return "HTTP 402, Tico Cloud lock (%s, no reason given)" % lock
+    if reason not in CLOUD_LOCK_REASONS:
+        return "HTTP 402, Tico Cloud lock (%s, reason not recognized)" % lock
+    return "HTTP 402, Tico Cloud lock (%s, reason %s)" % (lock, reason)
+
+
+def status_answer(target):
+    """One GET /api/v2/system/update with the install's update key: (its status, "") on a 200, else (None, why: unread).
+    It is the only read an update key may make (backend/service_keys.py)."""
     try:
         code, status = rollout.call(target, "GET", UPDATE_PATH)
     except rollout.Stop as exc:
         raise Fail(str(exc.args[0])) from exc
-    return status if code == 200 and isinstance(status, dict) else None
+    if code == 200 and isinstance(status, dict):
+        return status, ""
+    return None, unread(code, status)
+
+
+def update_status(target):
+    """GET /api/v2/system/update with the install's update key: the release it runs (`running`), the last update's
+    `state` and its release `history`. An answer means the server is up behind its proxy; None when it does not answer
+    200."""
+    return status_answer(target)[0]
 
 
 def read_status(target):
     """update_status for a step that cannot go on without it: read up to READ_TRIES times, POLL apart, so one unanswered
     read (a proxy blip, an answer slower than the 30-second timeout) is not an unreadable install. Fail names the last
-    answer's HTTP code (no answer: none)."""
-    code = 0
+    answer's HTTP code (no answer: none), and on a 402 the Tico Cloud lock it names (unread)."""
+    code, status = 0, {}
     for attempt in range(READ_TRIES):
         if attempt:
             sleep(POLL)
@@ -787,7 +824,7 @@ def read_status(target):
             return status
     raise Fail(
         "%s: its update status cannot be read (GET %s with the update key: %s, %d tries)"
-        % (target["name"], UPDATE_PATH, "HTTP %s" % code if code else "no answer", READ_TRIES)
+        % (target["name"], UPDATE_PATH, unread(code, status), READ_TRIES)
     )
 
 
@@ -808,22 +845,30 @@ def update_install(target, version, timeout=UPDATE_WAIT):
     want, name = rollout.plain(version), target["name"]
     why = release_floor.refused(want)
     if why:
-        raise Fail("%s: not updated to %s: %s" % (name, version, why))
-    snapshot = read_status(target)
+        raise Fail("%s: not updated to %s: %s" % (name, version, why), unsent=True)
+    try:
+        snapshot = read_status(target)
+    except Fail as exc:
+        raise Fail("%s: rollout to v%s not started: %s" % (name, want, exc), unsent=True) from exc
     before = rollout.plain(snapshot.get("running"))
     why = release_floor.refused(before)
     if why:
-        raise Fail("%s runs %s, which the train does not update: %s" % (name, before, why))
+        raise Fail("%s runs %s, which the train does not update: %s" % (name, before, why), unsent=True)
     if before == want:
         note("%s already runs v%s" % (name, want))
         return
     try:
         rollout.call(target, "POST", UPDATE_PATH + "/check")  # 429 within a minute of another check is fine
         code, started = rollout.call(target, "POST", UPDATE_PATH, {"version": want})
-    except rollout.Stop as exc:
-        raise Fail(str(exc.args[0])) from exc
+    except rollout.Stop as exc:  # the update key is not granted: nothing was sent
+        raise Fail(str(exc.args[0]), unsent=True) from exc
     if code != 200:
-        raise Fail("%s refused the update to v%s (%s): %s" % (name, want, code, json.dumps(started)[:300]))
+        # A 4xx is the updater's refusal; no answer, or a 5xx from its proxy, leaves unknown whether it started.
+        raise Fail(
+            "%s refused the update to v%s (%s): %s"
+            % (name, want, code, unread(code, started) if code == 402 else json.dumps(started)[:300]),
+            unsent=400 <= code < 500,
+        )
     note("%s updating v%s -> v%s" % (name, before, want))
     started = isinstance(started, dict) and started.get("state") in BUSY and rollout.plain(started.get("to")) == want
     deadline, state = time.monotonic() + timeout, ""
@@ -913,8 +958,10 @@ def catch_up_latest(gh, env):
     target = stable or install("CANARY", env)
     if not target:
         return
-    status = update_status(target)
+    status, why = status_answer(target)
     if not status:
+        if why.startswith("HTTP 402"):
+            note("Latest: not checked, %s's update status cannot be read (%s)" % (target["name"], why))
         return
     version = as_tag(status.get("running"))
     if not parse_version(version):
@@ -1855,9 +1902,21 @@ def cmd_step(gh, env, now=None):
                 def ship():
                     nonlocal shipment, record
                     canary, base, notes = published["canary"], published["base"], published["notes"]
-                    approval = ship_canary(
-                        gh, env, canary, plan["version"], plan["sha"], notes, plan.get("run", {}).get("html_url", "")
-                    )
+                    try:
+                        approval = ship_canary(
+                            gh,
+                            env,
+                            canary,
+                            plan["version"],
+                            plan["sha"],
+                            notes,
+                            plan.get("run", {}).get("html_url", ""),
+                        )
+                    except Fail as exc:
+                        state = (
+                            "published but not deployed" if exc.unsent else "published; its deployment is unconfirmed"
+                        )
+                        raise Fail("%s is %s: %s" % (plan["version"], state, exc)) from exc
                     shipment = {"version": plan["version"], "sha": plan["sha"], "base": base}
                     retire_approvals(
                         gh,

@@ -1042,6 +1042,8 @@ def installs(monkeypatch):
         "outcome": "healthy",
         "down": set(),
         "misses": {},  # install -> how many more of its reads go unanswered (502) before it answers again
+        "refused": {},  # install -> the (code, body) every read of its update status answers instead
+        "after_update": {},  # install -> (its update request's answer, the answer every read after it gets)
     }
 
     def call(target, method, path, body=None, key=True):
@@ -1052,6 +1054,12 @@ def installs(monkeypatch):
         if method == "GET" and state["misses"].get(name):
             state["misses"][name] -= 1
             return 502, {}
+        if method == "GET" and name in state["refused"]:
+            return state["refused"][name]
+        if (method, path) == ("POST", rt.UPDATE_PATH) and name in state["after_update"]:
+            state["updated"].append((name, body["version"]))
+            answer, state["refused"][name] = state["after_update"][name]
+            return answer
         if (method, path) == ("POST", rt.UPDATE_PATH):
             version = body["version"]
             state["updated"].append((name, version))
@@ -1113,6 +1121,104 @@ def test_a_status_read_that_goes_unanswered_is_read_again_before_the_step_fails(
     installs["canary"].update(running="0.6.200")
     with pytest.raises(rt.Fail, match="promote: holding, stable: its update status cannot be read"):
         rt.promote(FakeGitHub([]), ENV)
+
+
+def cloud_lock(code="locked", reason="unpaid"):
+    """The body an install's request gate answers with 402 while its Tico Cloud company is locked (backend/cloud_access.py)."""
+    cloud = {"access": "locked", "reason": reason, "plan": "team", "billing_url": "https://pay.example/acme-secret"}
+    return 402, {"error": {"code": code, "detail": "Pay to continue", "retryable": False, "cloud": cloud}}
+
+
+def test_a_cloud_lock_names_the_install_its_reason_and_what_it_stopped(installs):
+    # Nov 25 (canary) and later (stable): the train said only HTTP 402 and dropped the answer that said why.
+    installs["refused"]["stable"] = cloud_lock(reason="unpaid")
+    with pytest.raises(rt.Fail) as held:
+        rt.promote(FakeGitHub([]), ENV)
+    assert re.search(
+        r"promote: holding, stable: .*HTTP 402, Tico Cloud lock \(locked, reason unpaid\)", str(held.value)
+    )
+    installs["refused"]["canary"] = cloud_lock(reason="out_of_credit")
+    with pytest.raises(rt.Fail) as blocked:
+        rt.update_install(rt.install("CANARY", ENV), "v0.6.201")
+    assert re.search(
+        r"canary: rollout to v0\.6\.201 not started: .*HTTP 402, Tico Cloud lock \(locked, reason out_of_credit\)",
+        str(blocked.value),
+    )
+    assert installs["updated"] == []
+    # Only the allowlisted words: never the billing link or any other text of the answer.
+    assert "pay.example" not in str(held.value) + str(blocked.value)
+
+
+@pytest.mark.parametrize(
+    "answer, said",
+    [
+        ((402, {}), "HTTP 402, not a recognized Tico Cloud lock"),  # not JSON (rollout.call answers {})
+        ((402, {"error": {"code": "<b>gone</b>", "cloud": {"reason": "unpaid"}}}), "not a recognized Tico Cloud lock"),
+        ((402, {"error": "locked"}), "not a recognized Tico Cloud lock"),
+        (cloud_lock(reason="<b>ransom</b>"), "Tico Cloud lock (locked, reason not recognized)"),
+        (cloud_lock(reason=None), "Tico Cloud lock (locked, no reason given)"),
+        ((403, cloud_lock()[1]), "HTTP 403, 3 tries"),  # a lock body on any other code is not read
+    ],
+)
+def test_an_unrecognized_402_answer_falls_back_to_a_generic_line(installs, answer, said):
+    installs["refused"]["stable"] = answer
+    with pytest.raises(rt.Fail) as failed:
+        rt.running(rt.install("STABLE", ENV))
+    assert said in str(failed.value)
+    assert "<b>" not in str(failed.value) and "pay.example" not in str(failed.value)
+
+
+def test_a_published_candidate_the_locked_canary_did_not_take_says_so(installs, tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    gh = publishes(FakeGitHub([run(C)]))
+    installs["refused"]["canary"] = cloud_lock()
+    assert rt.cmd_step(gh, ENV, NOW) == 1
+    assert gh.tagged == [("v0.6.201", C)] and installs["updated"] == []
+    body = filed(gh)[-1]["body"]
+    assert "FAILED promote: promote: holding, canary: " in body
+    assert re.search(
+        r"FAILED ship: v0\.6\.201 is published but not deployed: canary: rollout to v0\.6\.201 not started: .*"
+        r"Tico Cloud lock \(locked, reason unpaid\)",
+        body,
+    )
+    # The catch-up of latest reads stable: locked too, it says why latest was not checked rather than nothing.
+    installs["refused"]["stable"] = cloud_lock(reason="out_of_credit")
+    rt.LOG.clear()
+    rt.catch_up_latest(gh, ENV)
+    assert rt.LOG == [
+        "Latest: not checked, stable's update status cannot be read (HTTP 402, Tico Cloud lock (locked, reason "
+        "out_of_credit))"
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # The update request's answer was lost: the updater may have started it.
+        ((0, {"error": "URLError"}), (200, {"state": "healthy", "running": "0.6.200", "to": "0.6.200"})),
+        # The updater took it, then every status read is refused until the wait ends.
+        ((200, {"state": "pulling", "to": "0.6.201", "running": "0.6.200"}), cloud_lock()),
+    ],
+)
+def test_a_candidate_whose_update_was_sent_is_unconfirmed_not_undeployed(installs, tmp_path, monkeypatch, answer):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    clock = iter(range(0, 10 * rt.UPDATE_WAIT, rt.POLL))
+    monkeypatch.setattr(rt, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda seconds: None))
+    gh = publishes(FakeGitHub([run(C)]))
+    installs["after_update"]["canary"] = answer
+    assert rt.cmd_step(gh, ENV, NOW) == 1
+    assert ("canary", "0.6.201") in installs["updated"]
+    body = filed(gh)[-1]["body"]
+    assert "FAILED ship: v0.6.201 is published; its deployment is unconfirmed: canary " in body
+    assert "not deployed" not in body
+
+
+def test_an_update_refused_with_a_cloud_lock_is_not_deployed_and_names_only_the_reason(installs):
+    installs["after_update"]["canary"] = (cloud_lock(), cloud_lock())
+    with pytest.raises(rt.Fail) as refused:
+        rt.update_install(rt.install("CANARY", ENV), "v0.6.201")
+    assert refused.value.unsent and "Tico Cloud lock (locked, reason unpaid)" in str(refused.value)
+    assert "pay.example" not in str(refused.value)
 
 
 def test_a_near_instant_failure_is_judged_at_once(monkeypatch):
