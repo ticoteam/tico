@@ -6,7 +6,7 @@ import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
-import { faultReason } from '@/live';
+import { faultReason } from '@/pagekinds';
 import type { PdfDoc } from './pdf';
 import { PdfPages, ZoomButtons, type PageSize } from './PdfView';
 import { saveSignature, signatureQuery, signFile, versionBytes } from './queries';
