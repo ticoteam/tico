@@ -613,7 +613,10 @@ def test_a_qa_page_without_one_reviewers_findings_is_not_met_even_when_that_part
 
     req = {"id": "r", "name": "QA report", "rubric": PS.QA_RUBRIC}
     cut = P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({"reviewer_2": 0.32}))
-    assert (cut["verdict"], cut["reason"]) == ("not_met", "Reviewer 2's findings are missing."), cut
+    assert (cut["verdict"], cut["reason"]) == (
+        "not_met",
+        "The independent second review's findings, or what became of them, are missing.",
+    ), cut
     assert P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({"reviewer_1": 0.45}))["verdict"] == "unsure"
     assert P.judge_once(None, req, ATTACHMENT, engine=_parts_engine({"how": 0.32}))["verdict"] == "unsure", "others 0.2"
 

@@ -180,7 +180,7 @@ def test_the_pair_has_its_roles_and_a_start_keeps_it_with_no_product_made_beside
     qa = stages["engineering-qa"]["requirements"][1]
     assert (qa["line"], qa["person_id"], qa["who_oks"]) == ("QA report", ANA, "people_only")
     assert "the checks at the newest commit" in qa["settings"]["rubric"]
-    assert "what Reviewer 1 and Reviewer 2 each found" in qa["settings"]["rubric"]
+    assert "the recorded independent second review each found" in qa["settings"]["rubric"]
     # The two person sign-offs are the only people-only OKs, and the only requirements naming a person.
     people_only = sorted(sid for sid, s in stages.items() for r in s["requirements"] if r["who_oks"] == "people_only")
     assert people_only == ["engineering-qa", "product-spec"]

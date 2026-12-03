@@ -117,10 +117,10 @@ def test_qa_reviewer_parts_count_attributed_or_clean_outcomes_and_never_silence(
     to both reviewers, called Reviewer 2 the independent reviewer, or said a reviewer found nothing blocking. Each
     reviewer part says which of those count and that a page naming a reviewer without its outcome does not."""
     parts = {part.key: part for part in P.CHECKS["qa"]}
-    for key, names in (("reviewer_1", "first review"), ("reviewer_2", "independent")):
+    for key, names in (("reviewer_1", "first, primary or lead review"), ("reviewer_2", "independent")):
         ask = parts[key].ask
-        assert names in ask and "both reviewers" in ask and "nothing blocking" in ask, ask
-        assert "already fixed" in ask and "without saying what it found" in ask, ask
+        assert names in ask and "both reviews" in ask and "nothing blocking" in ask, ask
+        assert "fixed, declined with a reason, or still open" in ask and "without saying what it found" in ask, ask
         assert parts[key].no_at == P.PRESENT_NO_AT, "a missing reviewer is still no under 0.4"
     assert [part.key for part in P.CHECKS["qa"]] == [
         "built",

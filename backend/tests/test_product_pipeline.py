@@ -284,9 +284,10 @@ def test_a_company_with_the_old_pair_keeps_its_stages_and_requirements(c):
     assert (PS.read(c, "product"), PS.read(c, "engineering")) == before
 
 
-def test_tico_teams_own_product_and_engineering_change_in_nothing_at_a_start(c):
+def test_tico_teams_own_product_and_engineering_change_in_nothing_at_a_start_but_qas_unedited_lines(c):
     """Tico Team's Product (v21) and Engineering (v22) as they ran on Nov 26, its people and bots made synthetic: the
-    model this preset follows, never its target."""
+    model this preset follows, never its target. Task #6060 changed QA's goal and bar (the reviews that ran, Dec 3):
+    those two unedited lines follow the preset, one version up, and nothing else changes."""
     _team(c)
     X.bot(c, "builder-2")
     _answers(c, software="yes")
@@ -299,7 +300,17 @@ def test_tico_teams_own_product_and_engineering_change_in_nothing_at_a_start(c):
     before = PS.read(c, "product"), PS.read(c, "engineering")
     assert (before[0]["settings_version"], before[1]["settings_version"]) == (21, 22)
     assert _made(c) == []
-    assert (PS.read(c, "product"), PS.read(c, "engineering")) == before
+    after = PS.read(c, "product"), PS.read(c, "engineering")
+    assert after[0] == before[0]
+    qa = next(s for s in after[1]["stages"] if s["id"] == PS.QA_STAGE)
+    page = next(r for r in qa["requirements"] if r["kind"] == "page")
+    assert (qa["purpose"], page["settings"]["rubric"]) == (PS.QA_PURPOSE, PS.QA_RUBRIC)
+    expected = copy.deepcopy(before[1])
+    was = next(s for s in expected["stages"] if s["id"] == PS.QA_STAGE)
+    was["purpose"] = PS.QA_PURPOSE
+    next(r for r in was["requirements"] if r["kind"] == "page")["settings"]["rubric"] = PS.QA_RUBRIC
+    expected["settings_version"] = 23
+    assert after[1] == expected
 
 
 # ----------------------------------------------------------------------------- adding the pair beside Features

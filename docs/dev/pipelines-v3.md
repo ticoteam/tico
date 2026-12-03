@@ -1039,7 +1039,9 @@ Preset stages: On deck → Build → Review → Fixes → QA → Merge → Relea
 - **Fixes.** The Builder addresses both reviews and says done. The stage waits for Checks pass. Expected time: 4 hours.
 - **QA.** Owner: Builder. To leave: Checks pass, and the QA report: what changed, before and after screenshots of the
   running app (or the output that proves a change with nothing to see), how it was checked with the checks at the
-  newest commit, what both reviewers found on the commit they reviewed, risks, and the PR with its head commit. The
+  newest commit, what the primary review (by the reviewer the Review stage was assigned to, whatever it is called) and
+  the recorded independent second review each found on the commit they reviewed and what became of each finding, or
+  their clean outcome (task #6060), risks, and the PR with its head commit. The
   Builder builds it with its `build-the-page` skill (the QA template: each acceptance criterion with its result and proof); approving it ships the change. Jev checks it against the linked PRs'
   newest commits (any page on a task that links PRs is checked against them; a PR Tico has not read yet is left out),
   then **a person OKs it** (people only). Expected time: 4 hours. Commits pushed after the Review page are reviewed

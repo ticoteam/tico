@@ -243,7 +243,7 @@ _QA_RUBRIC_FOUR = (
     "and a reviewer has not read them yet: the person and Tico handle those. A page may tell only what changed since "
     "the reviews when it names the work or its PR."
 )
-QA_RUBRIC = (
+_QA_RUBRIC_SEVEN = (
     "A QA page a person approves before the change ships. Shows seven things: a verdict to read first (criteria passed, "
     "the checks, open findings, the risk); what changed (the work's title and spec say what was asked, so naming the "
     "work or its PR is enough); proof it works: screenshots of the running app, or output from how it was checked (test "
@@ -257,6 +257,27 @@ QA_RUBRIC = (
     "reports a target missed, asks the person to decide something (whether to keep the change, a spec question), lists "
     "what was not checked, or says commits were made after the reviews and a reviewer has not read them yet: the person "
     "and Tico handle those. A page may tell only what changed since the reviews when it names the work or its PR."
+)
+# Task #6060 (the decision on General #4686): the reviews are the ones that ran. The primary review is by the reviewer the Review
+# stage was assigned to, whatever that reviewer is called, and the second is the recorded independent review; each
+# review's findings come with what became of them. The line before is _QA_RUBRIC_SEVEN, in EARLIER, so the live line
+# is still asked the calibrated parts while `_follow` moves it.
+QA_RUBRIC = (
+    "A QA page a person approves before the change ships. Shows seven things: a verdict to read first (criteria passed, "
+    "the checks, open findings, the risk); what changed (the work's title and spec say what was asked, so naming the "
+    "work or its PR is enough); proof it works: screenshots of the running app, or output from how it was checked (test "
+    "counts, command output, a log line, numbers before and after; a line that only says it passed is not proof); how "
+    "it works: a diagram of the parts it touches with the changed ones marked, and the files changed (one file may be "
+    "named instead); the risk and the rollback: how to undo it and whether stored data changes; the checks at the newest "
+    "commit: passing, or still running or re-running when the page was written (fine, Tico waits for them), but not "
+    "failed; and what the primary review (by the reviewer the Review stage was assigned to, whatever that reviewer is "
+    "called) and the recorded independent second review each found on the commit they reviewed and what became of "
+    "each finding (fixed, declined, or still open), or that they found nothing to fix. Only these seven count. A page "
+    "that leaves any of them out, such as one review's findings or the rollback, or that reports a check failed at the "
+    "newest commit, does not meet it. A page with all seven meets it even when it reports a target missed, asks the "
+    "person to decide something (whether to keep the change, a spec question), lists what was not checked, or says "
+    "commits were made after the reviews and a reviewer has not read them yet: the person and Tico handle those. A page "
+    "may tell only what changed since the reviews when it names the work or its PR."
 )
 # A spec with no acceptance criteria passed the old line at p 0.72 to 0.81 (rc.4 eval, Nov 11); the scope's in and out
 # and checkable criteria are what a builder builds from. "Only these three count" (rc.5, Nov 11): good specs of the
@@ -280,11 +301,21 @@ RELEASE_RUBRIC = (
 QA_STAGE = "engineering-qa"  # the QA report before the change ships (`_add_qa` brings it to a company)
 
 
-QA_PURPOSE = (
+_QA_PURPOSE_BOTH_REVIEWERS = (
     "Write the QA report: what changed, before and after screenshots of the running app (or the output that proves a "
     "change with nothing to see), the checks at the newest commit and what both reviewers found. When it meets the bar "
     "the task goes to Release; no person signs it (the person's sign-off was the spec's Approval). To change it, write "
     "the next version."
+)
+# Task #6060: the live Engineering QA goal since settings v28 (Dec 3), which this preset now ships. The text before is
+# _QA_PURPOSE_BOTH_REVIEWERS, in EARLIER.
+QA_PURPOSE = (
+    "Write the QA report: what changed, before and after screenshots of the running app (or the output that proves a "
+    "change with nothing to see), and the checks at the newest commit. Use the recorded review by the assigned reviewer "
+    "and the recorded independent second review. Name the commit each reviewed and account for each review's findings, "
+    "fixes and open items, or state its clean outcome. Call out any missing review or outcome. When the report meets "
+    "the bar the task goes to Release; no person signs it (the person's sign-off was the spec's Approval). To change "
+    "it, write the next version."
 )
 # QA's purpose while a person approved the QA report: what `_add_qa` gives a QA whose page is still people only.
 _QA_PURPOSE_PERSON = (
@@ -644,6 +675,7 @@ EARLIER: dict[str, tuple[str, ...]] = {
         "it to ship. To change it, attach the new version; Tico asks the person again when there are new commits or it "
         "is another page. Never ask your own OK of it.",
         _QA_PURPOSE_PERSON,
+        _QA_PURPOSE_BOTH_REVIEWERS,
     ),
     # Nov 26: QA is the decision model's and Release queues the merge (Merge folded in). Neither follows onto a stage
     # whose requirements are not the preset's (`_follow`): a QA a person still signs keeps its line, as does a Release
@@ -673,8 +705,8 @@ EARLIER: dict[str, tuple[str, ...]] = {
     "product-qa/page/line": ("QA page",),
     "product-ok-release/purpose": ("Any person OKs the release. Then it merges.",),
     "engineering-qa/page/line": ("Review page", "QA page"),
-    "engineering-qa/page/rubric": (*_FIXES_2_RUBRICS, _QA_RUBRIC_FOUR),
-    "product-qa/page/rubric": (_QA_RUBRIC_FOUR,),
+    "engineering-qa/page/rubric": (*_FIXES_2_RUBRICS, _QA_RUBRIC_FOUR, _QA_RUBRIC_SEVEN),
+    "product-qa/page/rubric": (_QA_RUBRIC_FOUR, _QA_RUBRIC_SEVEN),
     "engineering-merge/purpose": (
         "The PRs are in the merge queue. If GitHub takes one out, queue it again, fix it on its branch, or send the "
         "task back to Fixes 2.",
