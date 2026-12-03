@@ -31,5 +31,13 @@
     "typescript": "6.0.3",
     "typescript-eslint": "8.73.0",
     "vitest": "5.1.1"
+  },
+  "overrides": {
+    "node-gyp": {
+      "tar": "^7.5.4"
+    },
+    "app-builder-lib": {
+      "tar": "8.0.5"
+    }
   }
 }
