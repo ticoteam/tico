@@ -208,6 +208,17 @@ def handler_started():
         cost[4]["before"] = (time.perf_counter() - cost[5]) * 1000
 
 
+def statements_now():
+    """How many statements this request has run so far, or None outside a recorded request."""
+    cost = _COST.get()
+    return cost[2] if cost is not None else None
+
+
+def route_now():
+    """`GET /api/v2/needs-you` on a request's threads, else None (a background job)."""
+    return _route_now()
+
+
 def _route_now():
     """`POST /api/v2/runners/performance` when called on a request's threads, else None (a background job)."""
     held = _ROUTE.get()
@@ -2100,7 +2111,7 @@ class Flight(threading.Thread):
 
 # ---------------------------------------------------------------------------- reading it back
 
-SECTIONS = ("requests", "slow", "process", "sql", "db", "events", "web")
+SECTIONS = ("requests", "slow", "process", "sql", "db", "events", "web", "needs")
 CALLERS = ("human", "bot", "runner", "service", "anonymous")
 
 
@@ -2357,6 +2368,8 @@ def _view(c, minutes, sections, now, since, until, routes, caller):
         out["sql"] = _sql(c, since)
     if "db" in sections:
         out["db"] = _db(c, now)
+    if "needs" in sections:
+        out["needs"] = _needs(c, since, until)
     if "events" in sections:
         out["events"] = {
             "start": _last_start(c),
@@ -2369,6 +2382,70 @@ def _view(c, minutes, sections, now, since, until, routes, caller):
             ],
         }
     return out
+
+
+# Needs you builds (needs_share._counted notes each as a `needs_build` event). An app open is one person's builds within
+# OPEN_SECONDS of the first; HEAVY and HEAVIEST are the spec's statement bars ("Build Needs you once per change",
+# done-when 6: at most one build over 200 statements an open, none over 650).
+OPEN_SECONDS = 10
+HEAVY, HEAVIEST = 200, 650
+
+
+def _needs(c, since, until=None):
+    """Needs you builds in the window: in all and for each person (most builds first, at most 50), with their app
+    opens, the builds over HEAVY and HEAVIEST statements, and the most over HEAVY in one open."""
+    rows = c.execute(
+        "SELECT created_at, detail FROM flight_events WHERE kind='needs_build' AND created_at>=? "
+        + ("AND created_at<? " if until is not None else "")
+        + "ORDER BY created_at, id",
+        (since, until) if until is not None else (since,),
+    ).fetchall()
+    people: dict = {}
+    for at, detail in rows:
+        d = _loads(detail)
+        p = people.setdefault(
+            str(d.get("person") or ""),
+            {"builds": 0, "opens": 0, "over_200": 0, "over_650": 0, "max_statements": 0, "ms": [], "open": None},
+        )
+        n = int(d.get("statements") or 0)
+        p["builds"] += 1
+        p["over_200"] += n > HEAVY
+        p["over_650"] += n > HEAVIEST
+        p["max_statements"] = max(p["max_statements"], n)
+        p["ms"].append(float(d.get("ms") or 0.0))
+        if p["open"] is None or at - p["open"][0] > OPEN_SECONDS:
+            p["opens"] += 1
+            p["open"] = [at, 0]
+            p.setdefault("heavy_opens", []).append(p["open"])
+        p["open"][1] += n > HEAVY
+    out_people = []
+    for person, p in people.items():
+        heavy = [o[1] for o in p.pop("heavy_opens", [])]
+        ms = p.pop("ms")
+        p.pop("open")
+        out_people.append(
+            {
+                "person": person,
+                **p,
+                "most_over_200_in_one_open": max(heavy, default=0),
+                "opens_with_more_than_one_over_200": sum(1 for h in heavy if h > 1),
+                "p50_ms": _pct(ms, 0.5),
+                "p95_ms": _pct(ms, 0.95),
+            }
+        )
+    out_people.sort(key=lambda p: (-p["builds"], p["person"]))
+    every = [float(_loads(r[1]).get("ms") or 0.0) for r in rows]
+    return {
+        "builds": len(rows),
+        "opens": sum(p["opens"] for p in out_people),
+        "over_200": sum(p["over_200"] for p in out_people),
+        "over_650": sum(p["over_650"] for p in out_people),
+        "opens_with_more_than_one_over_200": sum(p["opens_with_more_than_one_over_200"] for p in out_people),
+        "max_statements": max((p["max_statements"] for p in out_people), default=0),
+        "p50_ms": _pct(every, 0.5),
+        "p95_ms": _pct(every, 0.95),
+        "people": out_people[:50],
+    }
 
 
 def wire(app):
@@ -2421,6 +2498,8 @@ def system_metrics(
         # route and timing, not who was waiting.
         for row in out.get("slow") or []:
             row.pop("actor", None)
+        for n, row in enumerate((out.get("needs") or {}).get("people") or [], 1):
+            row["person"] = f"person {n}"
     return out
 
 

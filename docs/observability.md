@@ -265,7 +265,7 @@ flight recorder's background thread through autocommit reads, finished before th
 Opening Health or metrics reads recorded samples and does not trigger a page scan.
 
 Owners, admins and the team's bots read it at `GET /api/v2/system/metrics?minutes=60&section=all` (a bot's slow requests
-leave out who made them; `section`: any of `requests,slow,process,sql,db,events,web`), with `tico health metrics` or `tico_health_metrics`, and see the
+leave out who made them; `section`: any of `requests,slow,process,sql,db,events,web,needs`), with `tico health metrics` or `tico_health_metrics`, and see the
 last hour under **Performance** on the Health page. `since` and `until` (epoch seconds, `until` excluded) read one window
 instead of the last `minutes`, and `routes` lists up to 500 routes instead of 25: the load gate (`bench/load_gate`) reads
 each steady window this way. Each route row and the totals give `p99` beside `p50` and `p95`. `caller` (`human`, `bot`,
@@ -273,6 +273,12 @@ each steady window this way. Each route row and the totals give `p99` beside `p5
 ranks the routes by its count, so people's routes are not hidden behind bots' and runners'; the browsers' own timing
 sends (`POST /api/v2/web-timings`) count in the totals and are listed apart as `web_timings`.
 `GET /api/v2/operations/timing` still answers with the last 300 requests per route since the start.
+
+`needs` counts Needs you builds. Each build, not a list served from one kept or being built
+(`backend/needs_share.py`), is a `needs_build` event: whose list it is, the request it ran in, its milliseconds and
+its statements. Events are kept 90 days. The section gives the builds, app opens (one person's builds within 10 s of
+the first), builds over 200 and 650 statements, opens with more than one build over 200, the most statements, p50
+and p95 ms, and the same for each person (at most 50). A bot reads the people as `person 1`, `person 2`, and so on.
 
 ### People's browser timings
 
