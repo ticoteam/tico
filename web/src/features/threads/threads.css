@@ -86,6 +86,8 @@
 .lt:last-child{border-bottom:0}
 .lt .msg-meta{margin-bottom:calc(var(--s-1) + var(--s-0));display:flex;align-items:baseline;gap:var(--s-2)}
 .lt .msg-meta time,.lt .msg-meta .pill{margin-left:auto}
+/* the sender's face in the line with the name, as in a chat (conversation.css .msg .msg-meta) */
+.lt .msg-meta>.av{align-self:center;margin-right:calc(-1 * var(--s-0))}
 .lt .file{margin-top:var(--s-3);max-width:100%;height:auto;min-height:36px}
 .lt .file+.file{margin-left:calc(var(--s-1) + var(--s-0));max-width:calc(100% - var(--s-1) - var(--s-0))}
 .lt .file>span{overflow-wrap:anywhere}

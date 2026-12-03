@@ -90,7 +90,7 @@ describe('Frame', () => {
     fireEvent.keyDown(document.body, { key: '[' });
     expect(bars()).toEqual(['menu']);
     const h = handle('Tico');
-    expect(h.dataset.seam).toBe('end');
+    expect(h.dataset.seam).toBe('true');
     const rail = document.querySelector<HTMLElement>('.shell-bar[data-bar="menu"]')!;
     const tico = document.querySelector<HTMLElement>('[data-sheet="tico"]')!;
     const edge = parseFloat(tico.style.left) + parseFloat(tico.style.width);
@@ -100,6 +100,16 @@ describe('Frame', () => {
     fireEvent.keyDown(h, { key: 'ArrowRight' });
     expect(handle('Tico').getAttribute('aria-valuenow')).toBe('466');
     expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').tico).toBe(466);
+  });
+
+  it('draws no menu handle beside a folded Agent bar: only Tico takes a handle on a seam', () => {
+    resize(1440);
+    const bar = { page: 'tasks', address: '/tasks', name: 'QA Owner', face: <span />, fold: true, ask: false, onFold: vi.fn() };
+    render(<Frame {...slots} chat={<Sheet kind="chat" label="Chat with QA Owner" />} bar={bar} arrangement="chat" />);
+    expect(document.querySelector<HTMLElement>('[data-sheet="chat"]')!.dataset.shut).toBe('true');
+    expect(document.querySelector<HTMLElement>('[data-sheet="menu"]')!.dataset.shut).toBeUndefined();
+    expect(screen.queryByRole('separator', { name: 'Resize the menu' })).toBeNull();
+    expect(handle('Tico').dataset.seam).toBeUndefined();
   });
 
   /* Dec 3 (#5975): the rail's section icons open the menu through this same fold. At 1000 with the page's Agent bar
@@ -272,6 +282,23 @@ describe('Frame', () => {
     rerender(<Frame {...slots} arrangement="agent" widgets={<Sheet kind="column" label="Widgets" />} />);
     expect(screen.getByRole('button', { name: 'Open the menu' })).toBeTruthy();
     expect(screen.queryByRole('separator', { name: 'Resize the menu' })).toBeNull();
+  });
+
+  it("folds Tico dragged past its snap beside the menu's rail: the handle keeps the pointer, and the release saves it", () => {
+    resize(1440);
+    render(<Frame {...slots} arrangement="page" />);
+    fireEvent.keyDown(document.body, { key: '[' });
+    const h = handle('Tico');
+    h.setPointerCapture = vi.fn();
+    fireEvent.pointerDown(h, { button: 0, clientX: 458, pointerId: 1 });
+    fireEvent.pointerMove(h, { clientX: 158, pointerId: 1 }); // 150 wide: past 260 less the 80 snap
+    expect(screen.getByRole('button', { name: 'Open Tico' })).toBeTruthy();
+    expect(h.isConnected).toBe(true);
+    fireEvent.pointerUp(h, { pointerId: 1 });
+    expect(document.body.classList.contains('is-dragging')).toBe(false);
+    expect(JSON.parse(localStorage.getItem(KEY) ?? '{}').fold.tico).toBe(true);
+    expect(screen.getByRole('button', { name: 'Open Tico' })).toBeTruthy();
+    expect(screen.queryByRole('separator', { name: 'Resize Tico' })).toBeNull();
   });
 
   it('clears body.is-dragging when unmounting mid-drag', () => {

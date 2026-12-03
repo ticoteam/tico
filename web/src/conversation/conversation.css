@@ -18,7 +18,7 @@
 .msg.is-skeleton{padding-top:calc(var(--s-5) + var(--s-0))}
 .msg.is-skeleton .msg-main{display:grid;gap:calc(var(--s-2) + var(--s-0));padding-top:var(--s-1);justify-items:start}
 .msg.is-skeleton .msg-meta{justify-self:stretch;align-items:center}
-.sk-16{width:var(--av-xs);height:var(--av-xs);flex:none}
+.msg.is-skeleton .sk-16{width:var(--av-xs);height:var(--av-xs);flex:none}
 
 /* A message's face sits in its line of who and when, before the name, so the words start at the chat's own edge: centred
    on the line, a little closer to the name than the time is. A call's face wraps the avatar in a span of its own. */
@@ -295,7 +295,6 @@ button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 .ask-held>p{margin:0}
 .ask-held>.an-err{margin-top:var(--s-1)}
 .chat-ask{padding-top:var(--s-3)}
-.ask-under{padding-left:calc(22px + 10px)}
 .ask-under .ask-choices{margin-top:var(--s-1h)}
 .your-turn{align-self:center;display:inline-flex;align-items:center;gap:var(--s-1h);padding:var(--s-1) var(--s-3);border:0;border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font-size:var(--t-sm);font-weight:var(--w-strong)}
 .your-turn>span[aria-hidden]{display:inline-flex}

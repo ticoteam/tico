@@ -563,21 +563,25 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
         );
       })}
       {sheets
-        .filter(s => s.id !== stretch.id && s.canDrag && s.x != null)
-        .map(s => {
-          const i = sheets.indexOf(s);
+        .map((s, i) => {
           const right = i > sheets.findIndex(o => o.id === stretch.id);
+          // In the gap to its open neighbour on the stretching sheet's side. Tico beside the menu's rail has no gap: its
+          // handle sits on the seam, mostly over Tico and clear of the rail.
+          const seam = s.id === 'tico' && sheets[i + 1]?.state !== 'open';
+          const shown = s.canDrag && (seam || sheets[right ? i - 1 : i + 1]?.state === 'open');
+          // the handle being dragged stays while the sheet snaps under, so it keeps the pointer and the drag ends
+          return { s, right, seam, keep: s.id !== stretch.id && s.x != null && (shown || dragging === s.id) };
+        })
+        .filter(h => h.keep)
+        .map(({ s, right, seam }) => {
           const dir = right ? -1 : 1;
           const x = s.x ?? 0;
-          // In the gap to its open neighbour on the stretching sheet's side; with that neighbour tucked (the menu's rail
-          // beside Tico) there is no gap, so the handle sits on the seam, mostly over this sheet and clear of the rail.
-          const seam = sheets[right ? i - 1 : i + 1]?.state !== 'open';
-          const left = seam ? (right ? x - HANDLE_IN : x + s.width - HANDLE + HANDLE_IN) : (right ? x - C.GAP : x + s.width) - HANDLE_IN;
+          const left = seam ? x + s.width - HANDLE + HANDLE_IN : (right ? x - C.GAP : x + s.width) - HANDLE_IN;
           return (
             <div
               key={`h-${s.id}`}
               className={`shell-handle${dragging === s.id ? ' is-drag' : ''}`}
-              data-seam={seam ? (right ? 'start' : 'end') : undefined}
+              data-seam={seam || undefined}
               role="separator"
               tabIndex={0}
               aria-orientation="vertical"

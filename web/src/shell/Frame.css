@@ -82,9 +82,8 @@
 .shell-handle:focus-visible::after{transition-delay:0s}
 .shell-handle.is-drag::after{opacity:1;background:var(--ink-2);transition-delay:0s}
 .shell-handle:focus-visible{outline:var(--focus-ring);outline-offset:-5px}
-/* on a seam (the sheet beside it tucked, no gap): the line on the sheet's own edge, just inside it */
-.shell-handle[data-seam="end"]::after{left:auto;right:var(--s-1)}
-.shell-handle[data-seam="start"]::after{left:var(--s-1)}
+/* on the seam (Tico beside the menu's rail, no gap): the line on Tico's own edge, just inside it */
+.shell-handle[data-seam]::after{left:auto;right:var(--s-1)}
 body.is-dragging{cursor:col-resize;user-select:none;-webkit-user-select:none}
 body.is-dragging .shell-place{pointer-events:none}
 

@@ -276,7 +276,7 @@ function LetterPart({ l }: { l: Letter }) {
   return (
     <article className={draft ? 'lt is-draft' : 'lt'}>
       <div className="msg-meta">
-        <Avatar kind="person" name={from} className="is-out" decorative />
+        <Avatar kind="person" name={from} className="is-out" size={16} decorative />
         <b>{from}</b>
         {!!l.to?.length && <span className="lt-to">to {l.to.join(', ')}</span>}
         {draft ? <Pill>Draft</Pill> : at && <time dateTime={at.toISOString()}>{stamp(at)}</time>}
