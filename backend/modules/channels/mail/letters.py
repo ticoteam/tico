@@ -28,7 +28,7 @@ from pydantic import Field
 
 from clients import gateway as G
 from backend import api_routing, blobs, gateway_connection, hubdb as H, lifecycle, task_asks
-from backend.auth import bot_identity, validate_identity
+from backend.auth import bot_identity, delegated_unconfirmed, not_in_person, validate_identity
 from backend.deps import Injected
 from backend.models import Contract
 from backend.store import Problem
@@ -102,7 +102,9 @@ def admin(auth, who):
 
 
 def require_admin(auth, who):
-    if not admin(auth, who) or (who.via and not who.confirmed):
+    """An owner or admin in person, or on their own tap of a Confirm card. Its GET routes (the sending grants, the
+    connection check) never meet backend/assistant.py `allowed`, so no unconfirmed delegate passes here."""
+    if not admin(auth, who) or not_in_person(who, tap=True):
         raise Problem("forbidden", "An owner or admin grants Letters out access and changes its settings", 403)
 
 
@@ -1490,9 +1492,7 @@ def save_bot_settings(request: Request, bot_id: str, body: BotSettings, deps: In
     def work(c):
         if not H.bot(c, bot_id):
             raise Problem("not_found", "Bot not found", 404)
-        if not auth.bot_manager(c, request.state.identity, bot_id) or (
-            request.state.identity.via and not request.state.identity.confirmed
-        ):
+        if not auth.bot_manager(c, request.state.identity, bot_id) or delegated_unconfirmed(request.state.identity):
             raise Problem("forbidden", "Only this bot's manager changes its settings", 403)
         company = settings(c)
         values = body.model_dump(exclude_unset=True)

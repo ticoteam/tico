@@ -21,6 +21,7 @@ from . import question_marks
 from . import task_privacy as privacy
 from . import teammate_access
 from . import visuals
+from .auth import delegated_unconfirmed
 from .api_contract import ASK_REFUSED, QUESTION_REFUSED, api_v2
 from .api_answers.tasks import CommentResult, HeldWrite, TaskComments
 from .deps import Deps, Injected, of as deps_of
@@ -743,7 +744,7 @@ def _change_readers(deps: Deps, request, tid, body, what, **change):
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
         auth.task(c, who, task_id)
-        if who.via == "botops" and not who.confirmed:
+        if delegated_unconfirmed(who):
             # Agent Ops acting for a person changes who sees a task only on that person's own tap (a Confirm card).
             return request.app.state.agent_ops_propose(
                 c,

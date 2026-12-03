@@ -252,6 +252,13 @@ def pair(text):
     return key.strip(), value
 
 
+def whole(text):
+    """A whole number as typed (`14`), on a command line: not `14.0`, `+14` or `1_4`, which `int` would take."""
+    if not str(text).isascii() or not str(text).isdigit():
+        raise argparse.ArgumentTypeError(f"{text} is not a whole number")
+    return int(text)
+
+
 def _word(value):
     return "null" if value is NULL else str(value).lower() if isinstance(value, bool) else str(value)
 

@@ -40,7 +40,7 @@ from backend import api_routing, diagnostics, rule_links, task_asks, team_rules
 from . import support_asks
 from backend.census import hq_url
 from backend.hubdb_text import CONTROL_CHARS, SUPPORT_MAX_MESSAGE
-from backend.auth import Identity, validate_identity
+from backend.auth import Identity, not_in_person, validate_identity
 from backend.models import Contract
 from backend.replication import rehearsal_on
 from backend.credentials import SEALED
@@ -218,7 +218,7 @@ def require_person(who):
     if (
         who.role not in ("owner", "human")
         or (who.via_token and who.via != "assistant")
-        or (who.via and not (who.via in CONFIRMED_VIA and who.confirmed))
+        or not_in_person(who, tap=who.via in CONFIRMED_VIA)
     ):
         raise Problem("forbidden", "Only a signed-in person can contact support.", 403)
 

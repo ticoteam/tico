@@ -15,6 +15,7 @@ from . import reach
 from . import task_caps
 from . import task_merge as TM
 from .api_contract import api_v2
+from .auth import delegated_unconfirmed
 from .api_answers.tasks import PullRequestList, TaskMergeChecks, TaskMergeResult, TaskResult
 from .deps import Injected
 
@@ -201,7 +202,7 @@ def task_links(request: Request, tid: str, body: M.TaskLink, deps: Injected):
     def work(c):
         task_id = auth.resolve_task(c, who, tid)
         auth.task(c, who, task_id)
-        if who.via == "botops" and not who.confirmed and (body.remove or body.url):
+        if delegated_unconfirmed(who) and (body.remove or body.url):
             # Agent Ops acting for a person adds or removes a link only on that person's own tap (a Confirm card).
             what = (
                 ("Remove a link from " if body.remove else "Add a link to ") + "“" + H.task(c, task_id)["title"] + "”"

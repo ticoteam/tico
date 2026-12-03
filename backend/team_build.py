@@ -29,6 +29,7 @@ from . import recruit
 from . import recruit_rank as R
 from . import recruiting
 from .onboarding import Onboarding, load as load_onboarding, read_cards
+from .auth import delegated_unconfirmed
 from .store import Problem
 from .deps import Injected
 
@@ -66,7 +67,7 @@ def _may_read(who):
 
 def _may_build(who):
     """The same rule as a seat's pick (backend/recruiting.py `_may_hire`): a person, not for someone else unconfirmed."""
-    if who.role not in ("owner", "human") or (who.via and not who.confirmed):
+    if who.role not in ("owner", "human") or delegated_unconfirmed(who):
         raise Problem("forbidden", "Only a person hires a team: the owner, or someone the seats report up to", 403)
 
 

@@ -1390,12 +1390,49 @@ def _may_go_back_to(conn: "sqlite3.Connection", by: str, row: Row, target: Row) 
         )
 
 
+def _human_protected(row: Row, by: str | None = None) -> bool:
+    """A task that waits on a person: in a person-owned stage (including Human QA), or held by a person when a bot
+    that did not file it tries to close it. A bot still withdraws a General task it filed itself."""
+    stage = row.get("stage") or {}
+    if is_human(stage.get("owner")):
+        return True
+    return bool(is_human(row.get("owner_id")) and (by is None or by != row.get("requester_id")))
+
+
+def kept_for_person(conn: "sqlite3.Connection", by: str, task_id: str) -> bool:
+    """Whether a close cascading from what filed `task_id` leaves it open: the close is a bot's and the task waits on a
+    person (`_human_protected`). A person's close, and Tico's own moot-ask close, takes everything under it."""
+    from . import question_marks
+
+    if not is_bot(by) or question_marks.is_settled():
+        return False
+    row = task(conn, task_id)
+    return row is not None and _human_protected(row)
+
+
 def _may_close(conn: "sqlite3.Connection", by: str, row: Row) -> None:
     """A bot can't close a person's request it does not own (C8): a task a person asked for that no task filed. It asks
     the person why it can't be done, and they close it or reassign it. A person closes anything; a bot closes its own
-    tasks (the person can reopen them), what a bot asked for and what a task filed."""
+    tasks (the person can reopen them), what a bot asked for and what a task filed. No bot closes a task while it waits
+    on a person: in a person-owned stage or assigned to a person (unless the bot itself filed it in General). Tico's
+    own feature closing a moot system ask (`question_marks.settled`) closes as Tico itself."""
+    from . import question_marks
+
+    if not is_bot(by) or question_marks.is_settled():
+        return
+    if _human_protected(row, by):
+        _refuse(
+            conn,
+            by,
+            "task_needs_person",
+            f"This task waits on a person in {(row.get('stage') or {}).get('name')}; ask them, or snooze it.",
+            row["id"],
+            row=row,
+            then=("ask", "snooze"),
+            version=row.get("version"),
+        )
     requester = row.get("requester_id")
-    if not is_bot(by) or not is_human(requester) or by == row.get("owner_id"):
+    if not is_human(requester) or by == row.get("owner_id"):
         return
     if conn.execute("SELECT 1 FROM links WHERE to_task_id=?", (row["id"],)).fetchone():
         return
@@ -1889,8 +1926,8 @@ def _close_under(conn: "sqlite3.Connection", task_id: str, by: str, note: str) -
         (task_id,),
     ).fetchall()
     for child, status in children:
-        if status == "open" and stage_effects.merged_work(conn, child):
-            continue
+        if status == "open" and (stage_effects.merged_work(conn, child) or kept_for_person(conn, by, child)):
+            continue  # its work is in the code, or it waits on a person a bot's close does not override
         if status == "open":
             move(conn, child, CLOSED, by, note, cascade=True)
         else:

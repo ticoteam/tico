@@ -12,6 +12,7 @@ from . import api_routing
 from . import org_rule_check
 from . import task_privacy as privacy
 from .api_contract import api_v2
+from .auth import delegated_unconfirmed
 from .api_answers.tasks import CommentResult
 from .deps import Injected
 
@@ -103,7 +104,7 @@ def delete_task_link(request: Request, tid: str, link_id: M.ID, deps: Injected):
         who = request.state.identity
         task_id = auth.resolve_task(c, who, tid)
         auth.task(c, who, task_id)
-        if who.via == "botops" and not who.confirmed:
+        if delegated_unconfirmed(who):
             # Agent Ops acting for a person unlinks only on that person's own tap (a Confirm card).
             return request.app.state.agent_ops_propose(
                 c,

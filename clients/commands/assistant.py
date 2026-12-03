@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from clients.cli_spec import Arg, Command, Group
+from clients.cli_spec import Arg, Command, Group, whole
 from clients.commands._registry import tool
 from clients.commands._schemas import _key, _s
 
@@ -267,18 +267,23 @@ def update_reply(api, args):
 
 @tool(
     "tico_update_settings",
-    "Turn a bot's daily or weekly update on or off (the bot, its operator, a manager or the owner).",
-    {"bot": _s("Bot slug"), "daily": {"type": "boolean"}, "weekly": {"type": "boolean"}},
+    "Turn a bot's daily or weekly update on or off, or set how often it writes one in days "
+    "(the bot, its operator, a manager or the owner).",
+    {
+        "bot": _s("Bot slug"),
+        "daily": {"type": "boolean"},
+        "weekly": {"type": "boolean"},
+        "every_days": {"type": "integer", "minimum": 1, "maximum": 30, "description": "Days between updates, 1-30"},
+    },
     required=("bot",),
     writes=True,
 )
 def update_settings(api, args):
     flag = lambda v: v if isinstance(v, bool) else str(v).lower() in ("on", "true", "1", "yes")
-    return api.post(
-        "bots/" + args["bot"] + "/updates",
-        {k: flag(args[k]) for k in ("daily", "weekly") if args.get(k) is not None},
-        key=_key(args),
-    )
+    body: dict[str, bool | int] = {k: flag(args[k]) for k in ("daily", "weekly") if args.get(k) is not None}
+    if args.get("every_days") is not None:
+        body["every_days"] = args["every_days"]  # a whole number (cli_spec.whole); the API refuses any other
+    return api.post("bots/" + args["bot"] + "/updates", body, key=_key(args))
 
 
 @tool(
@@ -881,12 +886,13 @@ UPDATE_AFTER_CREATE = (
     Command("update reply", example="tico update reply u1 'Thanks, ship it'"),
     Command(
         "update settings",
-        "turn a bot's daily or weekly update on or off",
+        "turn a bot's daily or weekly update on or off, or set how often it writes one",
         args=(
             Arg("daily", choices=("on", "off"), action="store"),
             Arg("weekly", choices=("on", "off"), action="store"),
+            Arg("every_days", type=whole, action="store"),
         ),
-        example="tico update settings builder --weekly off",
+        example="tico update settings builder --every-days 14",
     ),
 )
 CHANGELOG = (

@@ -457,6 +457,85 @@ def test_a_bot_cannot_close_a_persons_request_it_does_not_own_and_is_told_to_ask
     assert closed["status"] == "closed"
 
 
+@pytest.mark.parametrize(
+    "stage",
+    [{"name": "Sign off", "owner": ANA}, {"name": "Human QA", "owner": ANA, "by_hand": True}],
+    ids=["a person's stage", "a person's by-hand stage"],
+)
+def test_no_bot_closes_a_task_waiting_on_a_person_its_owner_included(c, general, stage):
+    X.pipeline(c, "manual", "Manual", (stage,))
+    waiting = X.new_task(c, "bot:manager", "Renew the Acme lease", "manual", assignee="bot:builder")
+    for bot in ("bot:builder", "bot:manager"):
+        with _refused("task_needs_person") as refused:
+            E.move(c, waiting["id"], E.CLOSED, bot, "Not needed", seen_version=waiting["version"])
+        assert f"waits on a person in {stage['name']}" in str(refused.value)
+    assert E.move(c, waiting["id"], E.CLOSED, ANA, "Not needed")["status"] == "closed", "a person closes it"
+
+
+def test_bot_still_closes_its_own_by_hand_resting_stage(c, general):
+    X.pipeline(c, "watch", "Watch", ({"name": "Watching", "owner": "bot:builder", "by_hand": True},))
+    kept = X.new_task(c, "bot:builder", "Watch the referral banner", "watch", assignee="bot:builder")
+    assert E.move(c, kept["id"], E.CLOSED, "bot:builder", "Retired", seen_version=kept["version"])["status"] == "closed"
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [{"name": "Sign off", "owner": ANA}, {"name": "Human QA", "owner": ANA, "by_hand": True}],
+    ids=["a person's stage", "a person's by-hand stage"],
+)
+def test_a_bots_close_leaves_open_what_it_filed_that_waits_on_a_person(c, general, stage):
+    X.pipeline(c, "manual", "Manual", (stage,))
+    parent = X.new_task(c, "bot:manager", "Move the office", assignee="bot:builder")
+    kept = X.new_task(c, "bot:builder", "Sign the new lease", "manual", assignee="bot:builder", parent=parent["id"])
+    held = X.new_task(c, "bot:builder", "Pick the movers", assignee=ANA, parent=parent["id"])
+    closes = X.new_task(c, "bot:builder", "List the boxes", assignee="bot:builder", parent=parent["id"])
+    E.move(c, parent["id"], E.CLOSED, "bot:builder", "The move is off", seen_version=parent["version"])
+    states = [E.task(c, t["id"])["status"] for t in (parent, kept, held, closes)]
+    assert states == ["closed", "open", "open", "closed"], "a person's work stays theirs to close"
+    assert E.move(c, kept["id"], E.CLOSED, ANA, "The move is off")["status"] == "closed"
+
+
+def test_stage_reentry_reuses_retained_person_handoff_without_duplicating(c, general):
+    X.pipeline(c, "qa-desk", "QA Desk", ({"name": "Human QA", "owner": ANA},))
+    X.pipeline(
+        c,
+        "ship",
+        "Ship",
+        (
+            {"name": "Draft", "owner": "bot:builder"},
+            {"name": "Review", "owner": "bot:builder", "on_enter": {"file_into": "qa-desk"}},
+        ),
+    )
+    parent = X.new_task(c, "bot:builder", "Ship Acme release", "ship", assignee="bot:builder")
+    parent = E.move(c, parent["id"], "Review", "bot:builder", seen_version=parent["version"])
+    filed = c.execute(
+        "SELECT t.id FROM links l JOIN tasks t ON t.id = l.to_task_id WHERE l.from_task_id=? AND l.kind='handoff'",
+        (parent["id"],),
+    ).fetchall()
+    assert len(filed) == 1
+    parent = E.move(c, parent["id"], "Draft", "bot:builder", "Fix typo first", seen_version=parent["version"])
+    assert E.task(c, filed[0][0])["status"] == "open", "bot move-back leaves person-owned handoff open"
+    E.move(c, parent["id"], "Review", "bot:builder", seen_version=parent["version"])
+    after = c.execute(
+        "SELECT t.id FROM links l JOIN tasks t ON t.id = l.to_task_id "
+        "WHERE l.from_task_id=? AND l.kind='handoff' AND t.status='open'",
+        (parent["id"],),
+    ).fetchall()
+    assert [r[0] for r in after] == [filed[0][0]], "re-entry must not file a duplicate open handoff"
+
+
+def test_another_bot_cannot_close_a_task_held_by_a_person_while_the_filer_can_withdraw_it(c, general):
+    theirs = X.new_task(c, "bot:manager", "Call the landlord", assignee=ANA)
+    assert theirs["stage"]["owner"] == "assignee" and theirs["owner_id"] == ANA
+    with _refused("task_needs_person"):
+        E.move(c, theirs["id"], E.CLOSED, "bot:builder", "Not needed", seen_version=theirs["version"])
+    assert E.task(c, theirs["id"])["status"] == "open"
+    assert (
+        E.move(c, theirs["id"], E.CLOSED, "bot:manager", "Withdrawn", seen_version=theirs["version"])["status"]
+        == "closed"
+    )
+
+
 def test_reopen_needs_a_note_and_goes_back_to_the_stage_the_task_left(c, build):
     row = X.new_task(c, ANA, "Build the importer", "eng")
     E.fill_open_slots(c)

@@ -3,9 +3,17 @@ whatever they may do themselves, a send outside or a spend is a Confirm card, an
 secret, signs in to an outside account, enrolls a computer, or changes who owns the company. A key the person gives in
 chat is stored, never read back."""
 
+import re
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
-from backend import assistant
+from backend import app_view, assistant, team_build
+from backend.auth import Identity, delegated_unconfirmed
+from backend.modules.channels.mail import letters
+from backend.store import Problem
+from backend.tests.helpers.member_bots import agent_ops, turn as agent_ops_turn  # noqa: F401  (fixture)
 from backend.tests.helpers import credentials as creds
 from backend.tests.helpers.api import headers
 from backend.tests.helpers.assistant import assistant_turn
@@ -41,6 +49,8 @@ SECRET = "phx-synthetic-private-987654"
         ("POST", "/api/v2/bots/ops/budget", {"daily": 100}, "card"),
         ("PUT", "/api/v2/usage/limits", {"daily": 100}, "card"),
         ("POST", "/api/v2/automations", {"name": "Fwd", "steps": [{"action": "forward"}]}, "card"),
+        ("POST", "/api/v2/seats/s1/hire", {"template": "researcher"}, "card"),
+        ("POST", "/api/v2/team-build/hire", {"team": "Ops", "picks": []}, "card"),
         ("POST", "/api/v2/tasks", ["not", "an", "object"], "run"),
         ("POST", "/api/v2/tasks/t1", {"status": "done", "api_key": "x"}, "card"),
         # Person: a secret read back, a sign-in, an enrollment, the company's owner, a deletion, an Admin.
@@ -61,6 +71,13 @@ SECRET = "phx-synthetic-private-987654"
         ("POST", "/api/v2/access/people/ben", {"bot_admin": True}, "person"),
         ("PUT", "/api/v2/access/rules", {"assistant_direct": False}, "person"),
         ("PUT", "/api/v2/assistant/settings", {"enabled": False}, "person"),
+        ("PUT", "/api/v2/letters/settings", {"mode": "approve"}, "person"),
+        ("PUT", "/api/v2/letters/outboxes/o1/grants/bot/ops", {}, "person"),
+        ("DELETE", "/api/v2/letters/outboxes/o1/grants/bot/ops", None, "person"),
+        ("PUT", "/api/v2/letters/bots/ops/settings", {"mode": "approve"}, "person"),
+        ("POST", "/api/v2/inbound/company-connection", {"code": "x"}, "person"),
+        ("PUT", "/api/v2/system/storage", {"bucket": "acme-files"}, "person"),
+        ("POST", "/api/v2/bots/ops/app-view", {"on": True}, "person"),
         ("GET", "/api/v2/tasks", None, "person"),
     ],
 )
@@ -164,6 +181,8 @@ def test_a_send_or_spend_is_what_the_assistant_may_put_on_a_card():
     assert assistant.valid_operation("POST", "/api/v2/postal/orders", None, "assistant")
     assert assistant.valid_operation("POST", "/api/v2/bots/ops/budget", None, "assistant")
     assert not assistant.valid_operation("POST", "/api/v2/me/tokens", None, "assistant")
+    assert assistant.valid_operation("POST", "/api/v2/seats/s1/hire", None, "assistant")
+    assert assistant.valid_operation("POST", "/api/v2/team-build/hire", None, "assistant")
 
 
 def test_a_key_card_is_canceled_on_the_turn(api):
@@ -180,3 +199,87 @@ def test_a_key_card_is_canceled_on_the_turn(api):
     cited, _ = turn_headers(api, "Never mind the analytics key")
     canceled = api.post(f"/api/v2/credential-requests/{card['id']}/cancel", json={}, headers=cited)
     assert canceled.status_code == 200 and canceled.json()["status"] == "canceled", canceled.text
+
+
+def test_letting_a_bot_view_the_app_is_the_persons_own_tap(api, agent_ops):
+    """It grants the bot a permission: neither the Assistant's turn nor Agent Ops turns it, only the person."""
+    _, attempt = assistant_turn(api, "ana-test", "Let ops view the app")
+    cited = {**headers(attempt["token"]), "X-Tico-On-Behalf-Of": "turn"}
+    refused = api.post("/api/v2/bots/ops/app-view", json={"on": True}, headers=cited)
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "person_only", refused.text
+    lent = agent_ops_turn(api, agent_ops, person="ana-test", text="Let ops view the app")
+    refused = api.post(
+        "/api/v2/bots/ops/app-view",
+        json={"on": True},
+        headers={**headers(lent["token"]), "X-Tico-On-Behalf-Of": "turn"},
+    )
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "forbidden", refused.text
+    with api.app.state.store.read() as c:
+        assert not app_view.setting(c, "ops")["on"]
+    ran = api.post("/api/v2/bots/ops/app-view", json={"on": True}, headers=headers())
+    assert ran.status_code == 200 and ran.json()["on"], ran.text
+
+
+def test_the_letters_admin_reads_refuse_the_assistants_turn(api):
+    """The sending grants and the connection check are GETs, which never meet `allowed`: their guard refuses the turn."""
+    _, attempt = assistant_turn(api, "ana-test", "Who can send letters?")
+    cited = {**headers(attempt["token"]), "X-Tico-On-Behalf-Of": "turn"}
+    for path in ("/api/v2/letters/outboxes/company/grants", "/api/v2/letters/settings?check=true"):
+        refused = api.get(path, headers=cited)
+        assert refused.status_code == 403 and refused.json()["error"]["code"] == "forbidden", (path, refused.text)
+        assert api.get(path, headers=headers()).status_code == 200, path
+
+
+def test_a_hire_the_assistant_puts_on_a_card_runs_on_the_persons_click(api):
+    from backend.tests.helpers.api import post
+    from backend.tests.helpers.recruiting import providers
+
+    providers(api, "anthropic", "openai")
+    seat = post(api, "seats", {"title": "Support lead", "reports_to": "assistant"})
+    template = post(api, f"seats/{seat['id']}/recruit", {})["candidates"][0]["template"]
+    _, attempt = assistant_turn(api, "ana-test", "Hire a support lead")
+    path = f"/api/v2/seats/{seat['id']}/hire"
+    asked = api.post(
+        path, json={"template": template}, headers={**headers(attempt["token"]), "X-Tico-On-Behalf-Of": "turn"}
+    )
+    assert asked.status_code == 403 and asked.json()["error"]["code"] == "confirm_required", asked.text
+    operation = {"summary": "Hire a support lead", "method": "POST", "path": path, "body": {"template": template}}
+    action = post(api, "assistant/actions", operation, token=attempt["token"])["action"]
+    assert action["status"] == "pending"
+    done = post(api, f"assistant/actions/{action['id']}/confirm", {}, token="ana-test")["action"]
+    assert done["status"] == "done" and done["result"]["status_code"] == 200, done["result"]
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT filled_by FROM seats WHERE id=?", (seat["id"],)).fetchone()[0]
+
+
+def test_moved_guards_refuse_agent_ops_until_the_person_confirms(api):
+    auth = api.app.state.auth
+    lent = Identity("human:ana", "owner", via="botops")
+    assert delegated_unconfirmed(lent) and not delegated_unconfirmed(replace(lent, confirmed=True))
+    for guard in (team_build._may_build, lambda who: letters.require_admin(auth, who)):
+        with pytest.raises(Problem) as refused:
+            guard(lent)
+        assert refused.value.status == 403
+        guard(replace(lent, confirmed=True))  # the person's own click on its Confirm card
+    team_build._may_build(Identity("human:ana", "owner", via="assistant"))  # met `allowed` at the door
+    with pytest.raises(Problem):  # Letters out's GETs never meet `allowed`: its guard refuses the turn itself
+        letters.require_admin(auth, Identity("human:ana", "owner", via="assistant"))
+
+
+# The one place a write's delegate is judged: `assistant.allowed` for the Assistant's turns and the auth helpers for the
+# rest. A route that writes its own `who.via and not ... confirmed` slips past the classification.
+HAND_WRITTEN = re.compile(r"\.via and not .*confirmed|via == [\"']botops[\"'] and not .*confirmed")
+JUDGES = {"backend/assistant.py", "backend/auth.py"}
+
+
+def test_no_route_judges_a_delegate_by_hand():
+    root = Path(__file__).parents[2]
+    found = [
+        f"{path.relative_to(root)}:{n}"
+        for top in ("backend", "clients")
+        for path in sorted((root / top).rglob("*.py"))
+        if "tests" not in path.relative_to(root).parts and str(path.relative_to(root)) not in JUDGES
+        for n, line in enumerate(path.read_text().splitlines(), 1)
+        if HAND_WRITTEN.search(line)
+    ]
+    assert not found, found

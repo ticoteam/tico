@@ -103,6 +103,15 @@ def limit_words(payer):
     return str((payer or {}).get('busy') or '')
 
 
+def wait_words(c, bot, reason):
+    """The words for a bot's queued work waiting on `reason` (payer_wait or cooling_off): its plan's limit and reset
+    when the claim's last look recorded them, else the reason's own words (wait_reasons)."""
+    from . import wait_reasons
+
+    seen = state(c, bot)
+    return (limit_words(seen.get('payer')) if seen.get('reason') == reason else '') or wait_reasons.say(reason)[0]
+
+
 def gateway_credit_hold(c):
     hold = login_holds.get(c, "", login_holds.GATEWAY, login_holds.GATEWAY_RUNTIME)
     return hold if (hold.get('until') or '') > H.now() and gateway.out_of_credit(hold.get('error')) else {}

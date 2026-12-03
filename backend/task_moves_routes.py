@@ -37,6 +37,7 @@ from .store import H as _H
 from .store import Problem
 from . import store as _store_module
 from .api_contract import QUESTION_REFUSED, api_v2
+from .auth import delegated_unconfirmed
 from .api_answers.tasks import OkPreview, TaskManyResult, TaskMoved, TaskMoveResult, TaskResult
 from .deps import Deps, Injected
 from .task_rule_gate import Row, TaskRules
@@ -464,7 +465,7 @@ def _move(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any) -> No
     if body.let_see:
         if str(body.to).strip().lower() != "next":
             raise Problem("bad_request", "Letting someone see a task moves it to the next stage: to is next", 422)
-        if who.via == "botops" and not who.confirmed:
+        if delegated_unconfirmed(who):
             # As the readers route: Agent Ops acting for a person changes who sees a task only on their own tap.
             raise Problem("confirm_required", "Letting someone see a private task needs the person's own tap", 403)
 
