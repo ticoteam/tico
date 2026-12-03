@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type Reac
 import { refusalFor } from '@/actions';
 import { toast } from '@/kit/Toast';
 import { meQuery, useActor, type Actor } from '@/data';
+import { Avatar } from '@/kit/Avatar';
 import { DidLine } from '@/kit/DidLine';
 import { Link } from '@/kit/Link';
 import { useFollow, type TimelineView } from '@/live';
@@ -133,9 +134,16 @@ export interface ConversationProps {
 /** Whether the words already name `at` ("@ro"), so a send puts it first only once. */
 const names = (text: string, at: string) => new RegExp(`(^|\\s)${at.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`).test(text);
 
+/** Who finished a task, on its ✓ line: their 16 face, named on hover. */
+function DoneBy({ id }: { id: string }) {
+  const who = useActor(id);
+  const kind = who?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person');
+  return <Avatar kind={kind} name={who?.name ?? (kind === 'agent' ? 'Agent' : 'Person')} hue={who?.hue} size={16} />;
+}
+
 type Item =
   | { k: 'day'; key: string; label: string; isNew: boolean }
-  | { k: 'did'; key: string; text: string; fault: boolean; done: boolean }
+  | { k: 'did'; key: string; text: string; fault: boolean; done: boolean; by?: string }
   | { k: 'group'; key: string; group: FeedGroup }
   | { k: 'blocker'; key: string; blocker: FeedBlocker }
   | { k: 'msg'; key: string; m: ChatMessage; cont: boolean; under?: string; ask?: StreamAsk; folded?: boolean }
@@ -264,7 +272,9 @@ function itemsOf(rows: ChatMessage[], answering: Answering[], me: string | undef
       last = null;
     }
     const dids = didsOf(m);
-    for (const [i, text] of dids.entries()) out.push({ k: 'did', key: `did:${m.id}:${i}`, text, fault: false, done: m.refs?.done === true });
+    // a finished task's line names who finished it (`by`, Tico's feed): their face after the tick
+    const by = m.refs?.done === true && typeof m.refs.by === 'string' ? m.refs.by : undefined;
+    for (const [i, text] of dids.entries()) out.push({ k: 'did', key: `did:${m.id}:${i}`, text, fault: false, done: m.refs?.done === true, ...(by && { by }) });
     if (typeof m.refs?.fault === 'string') out.push({ k: 'did', key: `fault:${m.id}`, text: m.refs.fault, fault: true, done: false });
     if (dids.length || m.refs?.fault) last = null;
     if (!saysSomething(m)) continue;
@@ -802,7 +812,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
                 <span>{it.label}</span>
               </div>
             );
-          if (it.k === 'did') return <DidLine text={it.text} fault={it.fault} done={it.done} />;
+          if (it.k === 'did') return <DidLine text={it.text} fault={it.fault} done={it.done} by={it.by ? <DoneBy id={it.by} /> : undefined} />;
           if (it.k === 'group') return <GroupLine group={it.group} />;
           if (it.k === 'blocker') return <BlockerLine blocker={it.blocker} />;
           if (it.k === 'live') return <LiveRow r={it.r} variant={variant} text={it.text} />;

@@ -3,6 +3,10 @@
 
 .fx-layer{position:fixed;inset:0;z-index:var(--z-fx);pointer-events:none;overflow:hidden}
 
+/* the laser (laser.ts): a soft line drawn from one thing to another, and the ring splash where it lands */
+.fx-laser{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.fx-splash{position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;border:2px solid var(--st-on);box-sizing:border-box}
+
 /* the short gray wash on the thing that changed (B5). Its opacity is driven by wash(). */
 .wash{position:absolute;inset:0;border-radius:inherit;background:color-mix(in srgb,var(--ink) 15%,transparent);opacity:0;pointer-events:none}
 .is-washing{isolation:isolate}

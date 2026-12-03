@@ -969,8 +969,8 @@ export const officePreviewQuery = (url: `/api/${string}`) =>
 
 /* ---------------------------------------------------------------- an agent's tasks (StatusDots) */
 
-/** A task row as the status dots read it: GET /api/v2/tasks brief rows (done_at once set; turn.running on an agent's
-    turn while it runs). */
+/** A task row as the status dots read it: GET /api/v2/tasks brief rows (done_at once set; turn: whose turn it is,
+    its state, and `running` on an agent's turn while it runs). */
 export interface DotTask {
   id: string;
   number?: number | null;
@@ -984,7 +984,7 @@ export interface DotTask {
   updated_at: string;
   done_at?: string | null;
   snoozed?: boolean;
-  turn?: { running?: boolean } | null;
+  turn?: { state?: string; who?: string | null; running?: boolean } | null;
 }
 export interface DotTaskList {
   tasks: DotTask[];

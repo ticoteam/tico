@@ -23,6 +23,13 @@ describe('DidLine', () => {
     expect(screen.getByRole('img', { name: 'Finance Owner' }).className).toContain('av-22');
   });
 
+  it('a finished task names who finished it: the done tick, then their face', () => {
+    const { container } = render(<DidLine text="Ship the export — done" done by={<Avatar kind="agent" name="Builder" size={16} />} />);
+    const line = container.querySelector('.did.is-done')!;
+    expect([...line.children].map((c) => c.className)).toEqual(['did-ico', 'av av-16 is-agent', '']);
+    expect(screen.getByRole('img', { name: 'Builder' })).toBeTruthy();
+  });
+
   it('a line that could not be done carries the fault mark, named', () => {
     const { container } = render(<DidLine text="Turn on Two-step" fault />);
     expect(container.querySelector('.did')?.className).toBe('did is-fault');

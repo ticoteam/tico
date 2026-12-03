@@ -111,7 +111,7 @@ export interface FeedDrawn {
 }
 
 function dayLines(d: FeedDay, now: Date, out: FeedDrawn): void {
-  for (const t of d.mine) out.extra.push({ id: `done:${t.id}`, created_at: t.done_at, body: '', refs: { did: `${t.title} — done`, done: true, task: t.id } });
+  for (const t of d.mine) out.extra.push({ id: `done:${t.id}`, created_at: t.done_at, body: '', refs: { did: `${t.title} — done`, done: true, task: t.id, ...(t.owner_id && { by: t.owner_id }) } });
   if (d.done) {
     const group: FeedGroup = {
       kind: 'done',

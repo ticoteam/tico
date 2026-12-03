@@ -141,6 +141,7 @@
   --knob:#FFFFFF;
   --dot:#4F9C71;--dot-hi:#5AA87C;--dot-lo:#468D65;--dot-shadow:rgba(0,0,0,.2);--on-dot:#0B0B0B;   /* the Dot: the only jade */
   --st-ask:#E39A0B;--st-done:#2F8F5B;   /* the one dot, waits on you; a finished task's ✓ line */
+  --st-on:var(--st-done);   /* Tico's tracker: a task someone else is on (the green ring dot, its laser) */
   --work:#3B3B3B;--work-rest:rgba(59,59,59,.3);   /* the working ring: its head and its track */
   --focus:#111111;
   --av-bg:.925 .042;--av-fg:.37 .09;         /* an avatar: lightness and chroma; the hue is the teammate's */
