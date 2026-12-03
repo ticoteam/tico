@@ -458,7 +458,8 @@ describe('the root', () => {
     // the title bar: the trail, search, the company with its wheel, then you
     const title = document.querySelector<HTMLElement>('.shell-title')!;
     expect(within(title).getByRole('navigation', { name: 'Breadcrumb' })).toBeTruthy();
-    expect(within(title).getByRole('group', { name: 'Companies' }).textContent).toContain('Fernhill');
+    // the company's name comes with the config, which may land after the menu draws
+    await waitFor(() => expect(within(title).getByRole('group', { name: 'Companies' }).textContent).toContain('Fernhill'));
     const pick = await within(title).findByRole('button', { name: 'Maya Okafor' });
     fireEvent.click(pick);
     const menu = await screen.findByRole('menu');
@@ -1150,7 +1151,8 @@ describe('the desktop app', () => {
     show('/');
     await screen.findByRole('navigation', { name: 'Main' });
     const row = within(document.querySelector<HTMLElement>('.shell-title')!).getByRole('group', { name: 'Companies' });
-    expect(row.querySelector('.shell-co-name')?.textContent).toBe('Fernhill');
+    // the company's name (and whether you may open its settings) come with the config, which may land after the menu
+    await waitFor(() => expect(row.querySelector('.shell-co-name')?.textContent).toBe('Fernhill'));
     expect(within(row).queryAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Fernhill settings']);
     expect(within(row).queryByRole('button', { name: 'Add company' })).toBeNull();
   });
