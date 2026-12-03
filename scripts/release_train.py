@@ -179,11 +179,13 @@ def sleep(seconds):
 
 
 class Fail(Exception):
-    """A step failed: it is reported on the release-train issue. `status` is the HTTP code of a GitHub call that failed."""
+    """A step failed: it is reported on the release-train issue. `status` is the HTTP code of a GitHub call that failed.
+    `unsent`: an install update that failed before its update request reached the updater, or that the updater refused
+    (update_install), so the install still runs what it ran; any other failed update may have taken."""
 
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, unsent=False):
         super().__init__(message)
-        self.status = status
+        self.status, self.unsent = status, unsent
 
 
 # ---- versions, titles and the clock ----
@@ -843,25 +845,30 @@ def update_install(target, version, timeout=UPDATE_WAIT):
     want, name = rollout.plain(version), target["name"]
     why = release_floor.refused(want)
     if why:
-        raise Fail("%s: not updated to %s: %s" % (name, version, why))
+        raise Fail("%s: not updated to %s: %s" % (name, version, why), unsent=True)
     try:
         snapshot = read_status(target)
     except Fail as exc:
-        raise Fail("%s: rollout to v%s not started: %s" % (name, want, exc)) from exc
+        raise Fail("%s: rollout to v%s not started: %s" % (name, want, exc), unsent=True) from exc
     before = rollout.plain(snapshot.get("running"))
     why = release_floor.refused(before)
     if why:
-        raise Fail("%s runs %s, which the train does not update: %s" % (name, before, why))
+        raise Fail("%s runs %s, which the train does not update: %s" % (name, before, why), unsent=True)
     if before == want:
         note("%s already runs v%s" % (name, want))
         return
     try:
         rollout.call(target, "POST", UPDATE_PATH + "/check")  # 429 within a minute of another check is fine
         code, started = rollout.call(target, "POST", UPDATE_PATH, {"version": want})
-    except rollout.Stop as exc:
-        raise Fail(str(exc.args[0])) from exc
+    except rollout.Stop as exc:  # the update key is not granted: nothing was sent
+        raise Fail(str(exc.args[0]), unsent=True) from exc
     if code != 200:
-        raise Fail("%s refused the update to v%s (%s): %s" % (name, want, code, json.dumps(started)[:300]))
+        # A 4xx is the updater's refusal; no answer, or a 5xx from its proxy, leaves unknown whether it started.
+        raise Fail(
+            "%s refused the update to v%s (%s): %s"
+            % (name, want, code, unread(code, started) if code == 402 else json.dumps(started)[:300]),
+            unsent=400 <= code < 500,
+        )
     note("%s updating v%s -> v%s" % (name, before, want))
     started = isinstance(started, dict) and started.get("state") in BUSY and rollout.plain(started.get("to")) == want
     deadline, state = time.monotonic() + timeout, ""
@@ -1906,7 +1913,10 @@ def cmd_step(gh, env, now=None):
                             plan.get("run", {}).get("html_url", ""),
                         )
                     except Fail as exc:
-                        raise Fail("%s is published but not deployed: %s" % (plan["version"], exc)) from exc
+                        state = (
+                            "published but not deployed" if exc.unsent else "published; its deployment is unconfirmed"
+                        )
+                        raise Fail("%s is %s: %s" % (plan["version"], state, exc)) from exc
                     shipment = {"version": plan["version"], "sha": plan["sha"], "base": base}
                     retire_approvals(
                         gh,
