@@ -49,9 +49,8 @@ def main(argv=None):
         from . import engine
 
         # Which package started this: the Rust runner reports it beside its release (runner-rs/src/follow.rs entry).
-        # The shim's word came from the deleted runner/__main__.py, so a start here says runner_support; it is
-        # still taken out here, so nothing the runner starts later inherits a stray one.
-        os.environ["TICO_RUNNER_ENTRY"] = "runner" if os.environ.pop("TICO_RUNNER_SHIM", "") else "runner_support"
+        # The legacy runner/ package is deleted, so a start is always through runner_support, whatever it inherited.
+        os.environ["TICO_RUNNER_ENTRY"] = "runner_support"
         if command == "run":
             # The runner's own start, under launchd or systemd: point an older install's jobs at runner_support.
             from . import release_update

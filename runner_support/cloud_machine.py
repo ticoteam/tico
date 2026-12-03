@@ -58,12 +58,12 @@ MARKER = Path("/etc/tico/cloud-machine.json")
 SUDOERS = Path("/etc/sudoers.d/tico-runner")
 UNIT = "tico-cloud-machine.service"
 UNIT_DIR = Path("/etc/systemd/system")
-# Which package this machine's boot uses, "runner" or "runner_support", under the machine's etc. Each boot writes how
-# it came (the old `python -m runner.cloud_machine boot`, runner/cloud_machine.py, sets SHIM); a runner's start writes
-# runner_support once the boot unit names it (move_unit_now), so a machine that has not rebooted is clear too. The
-# runner reads it (runner-rs/src/follow.rs entry) and reports it beside its release, so Computers shows which computers
-# still start through the old package.
-SHIM, ENTRY_FILE = "TICO_RUNNER_SHIM", Path("tico") / "boot-entry"
+# Which package this machine's boot uses, under the machine's etc: each boot writes "runner_support", and so does a
+# runner's start once the boot unit names it (move_unit_now). The runner reads it (runner-rs/src/follow.rs entry) and
+# reports it beside its release. A file that still says "runner" is from a boot through the deleted runner/ package;
+# with a boot unit that still names `runner.cloud_machine` the machine cannot boot again, and Computers shows it as
+# starting through the old package until a runner's start moves the unit (move_at_start).
+ENTRY_FILE = Path("tico") / "boot-entry"
 APT = Path("/etc/apt")
 # The computer screen's programs (runner-rs/src/screen.rs, docs/install.md): the same packages, so one set of tools.
 DISPLAY_PACKAGES = ("xvfb", "x11vnc", "matchbox-window-manager")
@@ -361,9 +361,10 @@ def reloaded(m: Machine) -> bool:
 
 
 def move_boot_unit(m: Machine, unit_dir: Path = UNIT_DIR) -> bool:
-    """Point a saved image's boot unit at `runner_support.cloud_machine` (images saved before it said
-    `runner.cloud_machine`, through the runner/ forwarder that is to be deleted) and daemon-reload. Runs at each boot,
-    as root; when the reload fails the old file goes back, so the next boot tries again. Returns whether it moved."""
+    """Point the boot unit at `runner_support.cloud_machine` (images saved before v0.6.315 said `runner.cloud_machine`,
+    whose package is deleted, so such a unit cannot boot) and daemon-reload. Runs at each boot (a boot run by hand moves
+    it) and at a runner's start (move_unit_now), as root; when the reload fails the old file goes back, so the next
+    try moves it again. Returns whether it moved."""
     from runner_support import release_update
 
     path = unit_dir / UNIT
@@ -506,7 +507,7 @@ def boot(m: Machine | None, environ: dict[str, str], unit_dir: Path = UNIT_DIR) 
     # (never a stale "runner_support" after an old-module boot).
     try:
         (m.etc / ENTRY_FILE).unlink(missing_ok=True)
-        write_root_file(m.etc / ENTRY_FILE, ("runner" if environ.get(SHIM) else "runner_support") + "\n", 0o644)
+        write_root_file(m.etc / ENTRY_FILE, "runner_support\n", 0o644)
     except OSError as exc:
         m.say(f"could not record how this boot started: {exc.strerror or type(exc).__name__}")
     move_boot_unit(m, unit_dir)
@@ -568,7 +569,7 @@ def unit_text(m: Machine) -> str:
             f"WorkingDirectory={m.root}",
             # `runner_support.cloud_machine`, not the legacy `runner.cloud_machine`: every release a machine may boot has
             # runner_support/ (since 0.5.94; MIN_RUNNER_RELEASE is 0.6.0), and boot only moves a checkout forward.
-            # runner/cloud_machine.py only forwards for images saved earlier, until it is deleted. Do not go back.
+            # The legacy runner/ package is deleted, so a unit naming it cannot boot. Do not go back.
             f"ExecStart={m.python} -m runner_support.cloud_machine boot",
             "Restart=on-failure",
             "RestartSec=30",
@@ -788,9 +789,7 @@ def main(argv=None) -> int:
         if args.cmd == "move-unit":
             m = load()
             return 0 if m is None else move_unit_now(m)
-        environ = dict(os.environ)
-        os.environ.pop(SHIM, None)  # boot's word only: what it starts did not come through the old package
-        return boot(load(), environ)
+        return boot(load(), dict(os.environ))
     except Refused as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
