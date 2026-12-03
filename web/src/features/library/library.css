@@ -20,7 +20,6 @@
 .lib .read blockquote{margin:var(--s-3h) 0 0;padding:var(--s-0) 0 var(--s-0) var(--s-3h);border-left:2px solid var(--line-strong)}
 .lib .read blockquote p{color:var(--ink)}
 .lib .read :not(pre)>code,.lib .dl code{font-family:var(--font-code);font-size:var(--t-xs);padding:0 var(--s-1);border-radius:var(--r-key);background:var(--well);color:var(--ink)}
-.lib .read-code{margin:var(--s-3) 0 0;padding:var(--s-3);border-radius:var(--r-ctl);background:var(--well);color:var(--ink-2);overflow-x:auto;white-space:pre}
 .lib .read-note{margin-bottom:var(--s-3h);color:var(--muted)}
 
 /* ---------- the library row: a 32 px lead, the name, one quiet context column, who, age ---------- */

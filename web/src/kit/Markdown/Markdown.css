@@ -23,12 +23,15 @@
    light and dark follow the theme. It never runs past its column: the code scrolls or wraps inside it. */
 .md-code{min-width:0;max-width:100%;margin:var(--s-2) 0 0;border-radius:var(--r-block);background:var(--well);color:var(--ink-2)}
 .read .md-code{margin-top:var(--s-3)}
-.md-code-head{display:flex;align-items:center;min-height:var(--ctl-sm);padding:0 var(--s-1) 0 var(--s-3)}
+.md-code-head{display:flex;flex-wrap:wrap;align-items:center;min-height:var(--ctl-sm);padding:0 var(--s-1) 0 var(--s-3)}
 .md-lang{flex:1;min-width:0;overflow:hidden;color:var(--faint);font-family:var(--font-code);font-size:var(--t-micro);white-space:nowrap;text-overflow:ellipsis}
-.md-code-head .md-tools{display:flex;opacity:0;transition:opacity var(--dur-fast) var(--ease)}
+.md-code-head .md-tools{display:flex;flex-wrap:wrap;opacity:0;transition:opacity var(--dur-fast) var(--ease)}
 .md-code:hover .md-tools,.md-code-head .md-tools:focus-within{opacity:1}
 @media (hover:none){.md-code-head .md-tools{opacity:1}}
 .md-block.md-code>pre,.md-code.is-full>pre{margin:0;padding:0 var(--s-3) var(--s-2h);border-radius:0;background:none;color:inherit;font-family:var(--font-code);font-size:var(--t-xs);line-height:var(--lh-code);overflow:auto;scrollbar-width:none}
+.md-code pre code{font:inherit}
+/* A plain preformatted file beside a reading page (such as a skill's helper files), styled wherever it is drawn. */
+.read-code{max-width:100%;margin:var(--s-3) 0 0;padding:var(--s-3);border-radius:var(--r-ctl);background:var(--well);color:var(--ink-2);overflow-x:auto;white-space:pre}
 :where(html[data-layout="cards"]) .md-block.md-code>pre{font-size:var(--t-micro)} /* a phone's chat code, as parts.css */
 .md-code pre.is-nowrap{white-space:pre;overflow-wrap:normal}
 .md-code pre.is-wrap{white-space:pre-wrap;overflow-wrap:anywhere}
