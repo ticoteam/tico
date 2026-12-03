@@ -38,6 +38,7 @@ from . import models as M
 from . import visuals
 from .media import upload_contract
 from . import rooms
+from .message_via import is_delegated
 from .store import H, Problem, digest
 from .api_contract import api_v2
 from .api_answers.tasks import TaskMakePage
@@ -172,11 +173,13 @@ def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, di
 # ------------------------------------------------------------------ what the person asked for in their own chat
 # A write the person's own Assistant run makes runs without a card when the turn cites the message that started it: the
 # run cites it itself (`X-Tico-On-Behalf-Of` names another message, or `turn`, the one that started the run). The server
-# checks the message, not the words: the person's own, typed in their own Assistant room, in the last INSTRUCTION_TTL_S.
+# checks the message, not the words: the person's own (typed, or sent with their personal token), unedited, in their
+# own open Assistant room, however long its turn waited in the queue.
 # The turn is the person, so their rights stay the ceiling: the route's own checks run as them. Only what `NEVER` names
 # stays a card or the person's own tap. An OK that lets something go (send, spend, publish: backend/task_asks.py) is the
 # person's own click on its preview, never a turn's, a card's or their words to the Assistant (NEVER names its route).
 # When the owner's rule "Assistant acts without asking" is off, all of it is a card again.
+# How recent a spoken call turn must be to lend its words (call_turn); a typed message has no age limit.
 INSTRUCTION_TTL_S = 30 * 60
 # The steps a bulk card (`POST /api/v2/assistant/batch`) may hold: task changes, comments, links and answers to what a
 # bot asked the person. A card is still checked against this list, whatever a turn may do on its own.
@@ -652,8 +655,9 @@ def instruction(c, who, ref):
         not msg
         or msg["sender_id"] != who.actor
         or msg["kind"] != "say"
+        or msg.get("deleted_at")
         or not refs.get("assistant")
-        or refs.get("via")
+        or is_delegated(refs)
         or not room
         or room.get("scope") != rooms.PERSONAL
         or room.get("owner_id") != who.actor
@@ -661,8 +665,6 @@ def instruction(c, who, ref):
         or room.get("closed_at")
     ):
         refuse("Cite a message the person sent you in their own Assistant chat")
-    if str(msg["created_at"]) < H.shift(H.now(), seconds=-INSTRUCTION_TTL_S):
-        refuse(f"That message is more than {INSTRUCTION_TTL_S // 60} minutes old; ask the person again")
     return {"for": who.actor, "cited": msg["id"], "run": "asked"}
 
 
