@@ -184,6 +184,74 @@ def test_old_settings_with_missing_bots_or_unknown_fields_stay_in_the_list(api):
         restore(api, cid, token="ana-test", expected=409)
 
 
+def test_legacy_setting_snapshots_distinguish_optional_values_from_malformed_fields():
+    from backend.settings_admin import SettingsAdmin
+
+    # These settings use different shapes when present and may contain more fields in the saved snapshot.
+    cases = (
+        ("placement", {"runner_id": None}, {"runner_id": []}),
+        ("access", {"read": {"people": ["ben"]}}, {"read": {"people": 1}}),
+        ("fallback", {"harness": "codex", "model": "model", "compact_at": 200_000}, {"model": "model"}),
+        ("task_model", {"compact_at": 200_000}, {"reasoning_effort": {}}),
+        ("profile", {"profile": "custom", "options": {"sweeps": True}}, {"profile": "custom", "options": []}),
+        ("identity", {"display_name": "Ops", "description": ""}, {"display_name": "Ops"}),
+        ("lifecycle", {"state": "archived"}, {"state": []}),
+    )
+    for field, valid, invalid in cases:
+        assert SettingsAdmin.valid_undo_snapshot(field, valid)
+        assert not SettingsAdmin.valid_undo_snapshot(field, invalid)
+
+
+def test_undo_refuses_a_model_change_with_an_invalid_prior_snapshot(api):
+    services = api.app.state.assistant_changes_services
+    with api.app.state.store.transaction() as c:
+        current = services.settings_admin.snapshot(c, "ops", "model")
+        c.execute(
+            "INSERT INTO settings_changes(id,bot,field,before,after,actor,created_at,via) "
+            "VALUES('invalid-model','ops','model','[]',?,'human:ana',?,'assistant')",
+            (json.dumps(current), H.now()),
+        )
+    [change] = changes_for(api, "setting:ops:model", "ana-test")
+    assert change["undoable"] is False and change["why_not"]
+    restore(api, change["id"], token="ana-test", expected=409)
+
+
+def test_undo_preserves_a_list_of_previous_bot_owners(api):
+    services = api.app.state.assistant_changes_services
+    with api.app.state.store.transaction() as c:
+        current = services.settings_admin.snapshot(c, "ops", "owners")
+        c.execute(
+            "INSERT INTO settings_changes(id,bot,field,before,after,actor,created_at,via) "
+            "VALUES('owner-list','ops','owners',?,?,'human:ana',?,'assistant')",
+            (json.dumps(["ben"]), json.dumps(current), H.now()),
+        )
+    [change] = changes_for(api, "setting:ops:owners", "ana-test")
+    assert change["undoable"] is True
+    assert restore(api, change["id"], token="ana-test")["restored"] is True
+    with api.app.state.store.read() as c:
+        assert services.settings_admin.snapshot(c, "ops", "owners") == ["ben"]
+
+
+def test_undo_refuses_an_automation_change_with_an_incomplete_prior_flow(api):
+    step = {"id": "t", "type": "action", "do": "create_task", "args": {"title": "Check"}}
+    aid = make(api, "ben-test", owner="person:ben", steps=[step])["id"]
+    with api.app.state.store.transaction() as c:
+        current = c.execute("SELECT flow FROM automations WHERE id=?", (aid,)).fetchone()["flow"]
+        for before in ({"owner": "person:ben"}, dict(json.loads(current), trigger={"type": "schedule"})):
+            c.execute(
+                "INSERT INTO audit_log(id,created_at,actor,object,before,after,via) "
+                "VALUES(?,?,'human:ben',?,?,?,'assistant')",
+                (H.new_id(), H.now(), f"automation:{aid}", json.dumps(before), current),
+            )
+    changes = changes_for(api, f"automation:{aid}")
+    assert len(changes) == 2
+    for change in changes:
+        assert change["undoable"] is False and change["why_not"]
+        restore(api, change["id"], expected=409)
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT flow FROM automations WHERE id=?", (aid,)).fetchone()["flow"] == current
+
+
 def test_damaged_audit_and_move_payloads_leave_other_changes_available(api):
     with api.app.state.store.transaction() as c:
         for index, (before, after) in enumerate((("{}", "{"), (None, None), ("[]", "{}"))):

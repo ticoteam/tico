@@ -381,6 +381,8 @@ def undoable(c, auth, who, kind, row, detail, settings):
             return False, "you no longer manage this bot"
         if current != detail["after"]:
             return False, "it changed again since"
+        if not all(settings.valid_undo_snapshot(row["field"], detail[key]) for key in ("before", "after")):
+            return False, INCOMPLETE_CHANGE
         return True, ""
     if kind == "audit":
         obj = row["object"]
@@ -397,16 +399,29 @@ def undoable(c, auth, who, kind, row, detail, settings):
                 return False, "the current automation record is invalid"
             if now_flow != after:
                 return False, "it changed again since"
-            if any(
-                not isinstance(flow.get("owner"), str) or not isinstance(flow.get("group") or "", str)
-                for flow in (before, after)
-            ):
+            if not all(valid_automation_snapshot(flow) for flow in (before, after)):
                 return False, INCOMPLETE_CHANGE
             if not (automations.may_change(c, who, now_flow) and automations.may_change(c, who, before)):
                 return False, "you no longer manage this automation"
             return True, ""
         return False, "change it on its page"
     return False, "a message sent stays sent"
+
+
+def valid_automation_snapshot(flow):
+    """The saved flow must be complete enough for the same validator and writer as a regular edit."""
+    if not (
+        isinstance(flow.get("owner"), str)
+        and isinstance(flow.get("group") or "", str)
+        and isinstance(flow.get("enabled"), bool)
+        and isinstance(flow.get("builtin"), bool)
+    ):
+        return False
+    try:
+        automations.F.check(flow)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+    return True
 
 
 def restore(c, auth, who, cid, settings):
