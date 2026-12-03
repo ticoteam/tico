@@ -193,7 +193,8 @@ describe("Tico's tracker swipe", () => {
     swipe(rowOf(page, 'Approve release 0?'), -140);
     await waitFor(() => expect(posts.filter((p) => p.url === '/api/v2/needs-you/snooze')).toEqual([{ url: '/api/v2/needs-you/snooze', body: { id: 'v1:r0', until: expect.any(String) } }]));
     expect(run).not.toHaveBeenCalled();
-    await waitFor(() => expect(lines(page)).toEqual(['Task k2', 'Task k5', 'Task k1']));
+    // the ask is gone until tomorrow; QA's task she asked for stays followed (a green row, nothing waits on her)
+    await waitFor(() => expect(lines(page)).toEqual(['Task k2', 'Task k5', 'Task k1', 'Task t0']));
   });
 
   it('an ask’s Done saved takes the row and its dot away at once, with no new read (Needs-you has no patch for it)', async () => {
