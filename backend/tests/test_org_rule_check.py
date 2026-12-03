@@ -989,11 +989,22 @@ def test_stats_and_the_team_setting_turn_checks_off(ruled):
     assert len(judge.calls) == 1
 
 
-def test_rules_are_never_in_a_bots_prompt(ruled):
+def test_only_who_rules_for_this_bot_appear_in_standing_context(ruled):
     api, _ = ruled
     color_rule(api)
+    rule(
+        api,
+        {
+            "kind": "internal",
+            "text": "Never mention Acme's secret mascot.",
+            "who": {"bots": ["cpo"]},
+            "if_broken": "block",
+        },
+    )
     r, msg, attempt = setup_attempt(api)
-    assert "favorite color" not in json.dumps(attempt)
+    standing = (attempt.get("learned") or {}).get("strategy") or ""
+    assert "favorite color" in standing
+    assert "secret mascot" not in json.dumps(attempt)
 
 
 def test_no_engine_call_happens_under_the_write_lock(ruled):
