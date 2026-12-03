@@ -1,5 +1,7 @@
+import { ApiError } from '@/api/client';
+import { keys, queryClient } from '@/data';
 import { describe, expect, it } from 'vitest';
-import { mentionMayHaveMoved, patchThreadList, type ThreadListData, type ThreadListRow } from './patch';
+import { applyThreadEvents, mentionMayHaveMoved, patchThreadList, type ThreadListData, type ThreadListRow } from './patch';
 
 const at = (min: number) => new Date(Date.UTC(2026, 0, 1, 12, min)).toISOString();
 const row = (id: string, min: number, extra: Partial<ThreadListRow> & { title?: string } = {}) => ({ id, title: `Thread ${id}`, last_message_at: at(min), ...extra });
@@ -8,6 +10,30 @@ const list = (...rows: Row[]): ThreadListData<Row> => ({ pages: [{ rows, next: n
 const ids = (d: ThreadListData<Row> | null) => d?.pages.flatMap((p) => p.rows.map((t) => t.id));
 
 describe('the Threads list from the threads topic', () => {
+  it('keeps a refused list hidden when a thread is renamed, until the list is fetched again', async () => {
+    const key = keys.threads.list();
+    const denied = new ApiError(403, 'forbidden', 'No access', false);
+    const cached = list(row('public', 5), row('private', 1));
+    queryClient.setQueryData(key, cached);
+    try {
+      await expect(queryClient.fetchQuery({
+        queryKey: key,
+        queryFn: () => Promise.reject(denied),
+        staleTime: 0,
+        retry: false,
+      })).rejects.toBe(denied);
+      applyThreadEvents([{ kind: 'renamed', thread_id: 'public', root_id: 'public', thread: row('public', 5, { title: 'Renamed' }) }]);
+      expect(queryClient.getQueryState(key)?.error).toBe(denied);
+
+      const allowed = list(row('public', 5, { title: 'Renamed' }));
+      await queryClient.fetchQuery({ queryKey: key, queryFn: () => Promise.resolve(allowed) });
+      expect(queryClient.getQueryState(key)?.status).toBe('success');
+      expect(queryClient.getQueryData(key)).toEqual(allowed);
+    } finally {
+      queryClient.removeQueries({ queryKey: key, exact: true });
+    }
+  });
+
   it('moves a thread with new activity to the top and shows its unread count', () => {
     const next = patchThreadList(list(row('a', 5), row('b', 1)), { kind: 'activity', thread_id: 'b', root_id: 'b', unread_count: 3, thread: { id: 'b', last_message_at: at(9) } });
     expect(ids(next)).toEqual(['b', 'a']);

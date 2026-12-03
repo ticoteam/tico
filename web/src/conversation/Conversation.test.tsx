@@ -437,6 +437,15 @@ describe('Conversation', () => {
     expect(await screen.findByText("This chat didn't load · no access")).toBeTruthy();
     expect(screen.queryByText('Private chat message')).toBeNull();
 
+    const echo = msg(3, ME, 'A message I sent elsewhere');
+    emit('messages', [{ id: echo.id, conversation_id: T, message: echo }]);
+    expect(queryClient.getQueryState(key)?.status).toBe('error');
+    expect(screen.queryByText('Private chat message')).toBeNull();
+
+    status = 503;
+    await act(() => queryClient.refetchQueries({ queryKey: key, exact: true }));
+    expect(screen.queryByText('Private chat message')).toBeNull();
+
     status = 200;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Private chat message')).toBeTruthy();

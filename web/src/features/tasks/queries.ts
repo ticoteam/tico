@@ -15,6 +15,7 @@ import type {
   TagDetail,
 } from '@/api/schema';
 import { invalidateOnScreen, keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
+import { refuseCachedRead } from '@/data/query-client';
 import { faultHides } from '@/data/readFault';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
@@ -378,7 +379,7 @@ export async function loadMoreOf(params: TaskListParams, { showListFault = false
     if (showListFault && error instanceof Error && faultHides({ isError: true, error, data: have })) {
       // The list can change without moving the cursor. Recheck access against the current list.
       if (queryClient.getQueryCache().find({ queryKey: key, exact: true }) !== list) return;
-      if (list.state.dataUpdateCount === started.dataUpdateCount) list.setState({ status: 'error', error });
+      if (list.state.dataUpdateCount === started.dataUpdateCount) refuseCachedRead(list, error);
       else void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
     } else {
       toast({ text: "Couldn't read more", kind: 'failed' });
