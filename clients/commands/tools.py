@@ -328,19 +328,16 @@ ACCESS = (
 
 @tool(
     "tico_credential_set",
-    "Store a credential a person gave you in chat, for the bot they name, as them: it is kept in Credentials "
-    "(named for the variable) and granted to that bot alone, replacing the old value. Only a credential admin, or someone "
-    "who manages the bot, may. Then the pasted words are taken out of the chat and this run's record. Never print, log, "
-    "commit or copy the value anywhere else, and tell the person in one line that it was saved and removed from the chat, "
-    "and that next time the card keeps it off the model entirely. Prefer tico_credential_request.",
+    "Store a key a person gave in chat, as them, for a bot: saved in Credentials, granted to that bot, and removed "
+    "from chat. Never repeat or read back the value; confirm saved in one line.",
     {
-        "env": _s("The variable's name, like JIRA_BASIC_AUTH"),
-        "for_bot": _s("The bot that needs it"),
-        "value": _s("The secret, exactly as given"),
-        "name": _s("What to call it in Credentials; the variable's name by default"),
+        "env": _s("Variable name, e.g. JIRA_BASIC_AUTH"),
+        "for_bot": _s("Bot that needs it"),
+        "value": _s("Secret value, as given"),
+        "name": _s("Credentials label; defaults to env"),
         "kind": _s("api_key, token, password or connection", enum=["api_key", "token", "password", "connection"]),
-        "username": _s("The account it belongs to, if any"),
-        "redact": {"type": "boolean", "default": True, "description": "Take the pasted value out of the conversation"},
+        "username": _s("Account username, if any"),
+        "redact": {"type": "boolean", "default": True, "description": "Remove value from chat"},
     },
     required=("env", "for_bot", "value"),
     writes=True,

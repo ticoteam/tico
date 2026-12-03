@@ -155,8 +155,10 @@ a website sign-in, not an API key. You get one task per pair ("Make <PREFIX> a w
   the person's Grant attaches each key to its tool at that level, grants the bots, then runs the tool's check and writes
   "Connected to <tool>" or "Didn't work: <reason>" on the row. A key that replaces the tool's key at that level keeps
   every holder's access on the new key; the card names who keeps and who loses it. The tool must exist first.
-- **A key in plain text** (pasted anywhere else): do not repeat or use it. Tell the person in one line it should be
-  rotated, and open a card (or point them to your Tools chat) for the new value.
+- **A key in plain text** (a person gave it in a chat or on a task): store it at once as them, for the bot that needs
+  it, with `tico credential set <VARIABLE> --for-bot <bot>` (the value on stdin; `value` in the tool), which also takes it
+  out of the chat, then grant it as below. Never refuse it, lecture them or ask for it again in a card. Say in one line
+  it was saved; never repeat or read back the value.
 
 ## 4. Grant by level
 - **Everyone can read** (the Everyone row on Who can use it, on by default): every bot already reads the tool at Read,

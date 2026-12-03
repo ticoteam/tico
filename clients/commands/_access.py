@@ -351,9 +351,9 @@ COUNSEL_TOOLS = frozenset(
 )
 
 
-# The tools whose route the Assistant's own turn may never make (backend/assistant.py `NEVER`): a credential, a key, a
-# sign-in, a support report, SQL, a message's redaction. The server refuses them on a turn whatever is offered; they are
-# not offered to the Assistant either, so the live Assistant is shown what its gate admits and nothing else.
+# The tools the Assistant's turn is not offered: what only the person does signed in (backend/assistant.py `PERSON`),
+# and reads or rarer writes kept off its listing for its size. The server's gate decides what a turn may make whatever
+# is offered.
 # A tool added here is one the Assistant may not run; what it is listed is ASSISTANT_TOOLS.
 ASSISTANT_HIDDEN = frozenset(
     {
@@ -369,11 +369,10 @@ ASSISTANT_HIDDEN = frozenset(
         "tico_growth_segment_set",  # the Growth Manager's and an admin's setup, not a person's Assistant; same cap
         "tico_growth_rows_push",  # the Growth Manager's pushes, not a person's Assistant; same cap
         "tico_growth_costs_push",  # the same
-        "tico_credential_grant",
+        "tico_credential_grant",  # credential set grants the bot it names; another bot is the Tools Owner's (job 45)
         "tico_tools_propose_grant",  # the Tools owner proposes key grants in its own chat; never the Assistant
         "tico_credential_revoke",
         "tico_credential_delete",
-        "tico_credential_set",
         "tico_credential_import",
         "tico_agent_pair_approve",
         "tico_agent_pair_decline",
@@ -414,6 +413,8 @@ ASSISTANT_HIDDEN = frozenset(
 # backend/tests/test_assistant_acts_as_you.py checks that every tool the template runs is here.
 ASSISTANT_TOOLS = frozenset(
     {
+        # A key the person gives in chat: stored for a bot and granted, never read back (backend/assistant.py `allowed`).
+        "tico_credential_set",
         # Tasks, the person's Needs you and undo (always listed).
         "tico_task_create",
         "tico_task_list",

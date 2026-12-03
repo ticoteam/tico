@@ -179,15 +179,24 @@ runs its own checks as you, so what you could not do yourself it cannot do for y
 shows you as the actor, `via` assistant, and the audit event's `delegation` names the message (`{"for": "human:<you>",
 "cited": "<message id>", "run": "asked"}`). A change to many tasks at once records each task the same way.
 
-**Never on your words.** These stay a Confirm card, or your own tap in Tico or Settings, whatever you ask
-(`NEVER` in backend/assistant.py lists the routes): a personal token, service key, stored credential or its grants,
-enrollment, runner or agent pairing, a password, a reader's invite, single sign-on and the directory's SCIM token; owner
-transfer; an OK on a task, which is your own click on its preview (unless you let it give OKs for you, below); the
-Assistant's own on or off switch; the team rule
-that sets
-the Assistant (`assistant_direct`); a Tico support report or ticket; deleting a person, the
-company's server connection or its storage. A write whose body carries a secret is refused from chat too: a secret goes
-in Credentials (`tico credential request`). A person-only setting stays person-only, with the reason and the link.
+**A key you give it is stored.** Paste a key, token or password in your DM and the Assistant stores it in Credentials as
+you, grants it to the bot that needs it and takes it out of the chat (`tico credential set`). It answers with names
+only: a stored value is never read back to it. It may also grant you, or a bot you may grant to, a key, a tool or a
+level; anyone else's access stays that person's own tap.
+
+**A card for a send or a spend.** A send outside the company as you (a letter, a Slack post or DM, an automation that
+sends outside), money past its caps (a bot's budget, usage limits, a cloud machine, a subscription), and a team rule that
+grants access to credentials, tokens, SQL or support are a Confirm card (`403 confirm_required`): your click runs it. Mail
+it queues meets the send gate as any send does.
+
+**Only you, signed in.** These are refused on your words (`403 person_only`, `PERSON` in backend/assistant.py): reading
+back a stored secret (a credential's value, a login's 2FA code) or making a token or key that hands one back (a personal
+token, service key, password, invite link, signing secret); a sign-in to an outside account or a computer's (OAuth,
+Google, single sign-on, a live browser, a model login); a computer's enrollment, pairing or adoption; the Assistant's
+own switches and the `assistant_direct` rule; and what changes the whole company for good: owner transfer, making or
+removing an Admin, deleting a person or a team, the company's server connection or its storage. An OK that lets a
+send, spend or publish go stays your own click on its preview (unless you let it give OKs for you, below). A secret in
+any other write (a task, a message) is a card. A person-only setting stays person-only, with the reason and the link.
 
 **The citation is checked.** The message must be yours, in your own Assistant DM (typed, or sent with your personal
 token from `tico` or MCP; not written by a bot or the Assistant, not in another thread), unedited and not deleted. Its
