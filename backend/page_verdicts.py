@@ -67,8 +67,24 @@ def key_now(conn: "sqlite3.Connection", page: Row, requirement: Row | None = Non
     judged: Row = json.loads(page.get("judged_against") or "{}")
     rubric = _rubric(conn, page, requirement)
     return rubric_hash(
-        rubric, judged.get("context") or {}, list(judged.get("rules") or []), questions=_fingerprint(conn, rubric)
+        rubric, context_now(conn, judged, rubric), list(judged.get("rules") or []), questions=_fingerprint(conn, rubric)
     )
+
+
+def context_now(conn: "sqlite3.Connection", judged: Row, rubric: str) -> Row:
+    """What a pin is judged against beside its rubric, now: the context it was attached with, and for Tico's QA check
+    the recorded reviews by reference as they are now (qa_review_evidence.refs, task #6060), so a QA page attached
+    before them, or judged against an older Review page or second review, is judged again. Read once a snapshot."""
+    from . import qa_review_evidence as QE
+    from . import read_cache
+
+    context: Row = dict(judged.get("context") or {})
+    task_id = context.get("task")
+    if task_id and QE.judged(rubric):
+        context["recorded_reviews"] = read_cache.value(
+            conn, ("qa_review_refs", str(task_id)), lambda: QE.refs(conn, str(task_id))
+        )
+    return context
 
 
 def _fingerprint(conn: "sqlite3.Connection", rubric: str) -> str:
@@ -408,7 +424,14 @@ def _job(conn: "sqlite3.Connection", row: Row, page: Row) -> tuple[Row, Row]:
         if version
         else (None, False)
     )
-    fingerprint = _fingerprint(conn, _rubric(conn, page, requirement))
+    rubric = _rubric(conn, page, requirement)
+    fingerprint = _fingerprint(conn, rubric)
+    # Jev reads the recorded reviews themselves beside a QA page (task #6060); the key holds them by reference.
+    context = context_now(conn, judged, rubric)
+    if "recorded_reviews" in context:
+        from . import qa_review_evidence as QE
+
+        judged = {**judged, "context": {**context, "recorded_reviews": QE.shown(conn, str(page["task_id"]))}}
     links = conn.execute(
         "SELECT repo, number, detail FROM task_links WHERE task_id=? AND kind='pr' AND repo IS NOT NULL "
         "AND number IS NOT NULL ORDER BY created_at, id",

@@ -1,6 +1,6 @@
 # QA's reviewer parts against the reviews that ran (task #6060, Dec 3)
 
-Chris's decision (General #4686): QA is judged against the primary review by the reviewer the Review stage was assigned
+The requester's decision (General #4686): QA is judged against the primary review by the reviewer the Review stage was assigned
 to, whatever that reviewer is called, and the recorded independent second review. Each review's findings come with what
 became of them (fixed, declined, still open), or its clean outcome. A missing review, a missing outcome or disposition,
 and findings no review is credited with do not pass. `CHECKS["qa"]` `reviewer_1` and `reviewer_2` keep their keys,
@@ -63,3 +63,30 @@ a page to credit both reviews by name when findings are shared. A person passed 
 here for the reviewer to weigh.
 
 The decision model drifts between days on the same page and questions (task #4990), so these are one day's answers.
+
+## Fixes 1: judged against the recorded reviews
+
+The review found that the judge took the QA page's word for who reviewed and what they found. Now a QA page is shown
+the task's accepted Review page and each recorded second review (model, state, outcome) as
+`work.context.recorded_reviews` (backend/qa_review_evidence.py). The verdict key carries a reference to them, so a
+QA page is judged again when a review record changes. Three new cases use the same QA page with records that match
+it, contradict it (the independent review's blocker is still open) and are missing (no second review recorded).
+
+Which sentence the reviewer parts give about the records matters. The models were taken from each second review's
+check-model record. A second review with no such record (#4523's re-review) is not shown, as in production.
+
+| sentence on the records | #4502 | #4513 | #4523 | #4520 | records cases |
+|---|---|---|---|---|---|
+| none (records shown, not mentioned) | met ×2 | met ×2 | unsure ×2 | unsure ×2 | missing met ×2, contradict unsure once: wrong |
+| strict: check the page against them; three ways it fails | unsure ×3 | not met ×3 | unsure ×3 | not met ×3 | right |
+| strict, softened ("agrees in substance", three failures) | not met ×2 | not met ×2 | not met ×2 | not met ×2 | right |
+| **shipped**: "the page need not repeat it", two ways it fails | met ×5 | met ×3, unsure, not met | met, unsure ×4 | met, unsure ×4 | right ×3 each |
+
+With the shipped sentence, all 14 QA reviewer cases (qa-4976-* and qa-6060-*) came out as expected 3 times each (42 of
+42). The real pages are close calls on reviewer_2 (0.39 to 0.72):
+- #4513 claims an independent check at each later commit, but only one second review (GPT-6 Luna, at the first
+  reviewed commit) is recorded.
+- #4520 met once in five, at reviewer_2 0.63. It is unsure the other four times, so it does not pass on those asks.
+
+The strict sentences stop every real page, including #4502, which matches its records. That would bring back the
+stall this task removes, so they were not used.

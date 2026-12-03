@@ -189,7 +189,7 @@ CHECKS: dict[str, tuple[Part, ...]] = {
         # findings to both reviewers, called Reviewer 2 the independent reviewer, or said a reviewer found nothing
         # blocking. Each reviewer part says which findings are that reviewer's and that a clean outcome counts, as the
         # Review check's findings part says a page with no blocking finding meets it.
-        # Task #6060 (Chris, General #4686): the two reviews are the ones that ran, not the bots' seat names. On #4502,
+        # Task #6060 (the decision on General #4686): the two reviews are the ones that ran, not the bots' seat names. On #4502,
         # #4513, #4523 and #4520 Reviewer 2 held the Review stage and another model ran the independent review; the
         # pages said "Reviewer 1 did not review" and every verdict was unsure on Reviewer 1. The first part is the
         # primary review by the reviewer the Review stage was assigned to (whatever that reviewer is called), the second
@@ -203,7 +203,12 @@ CHECKS: dict[str, tuple[Part, ...]] = {
             "stage's or Review page's reviewer, or its model), and it is still the primary review when that reviewer "
             "is called Reviewer 2: a page that says Reviewer 1 did not review because the Review stage went to "
             "Reviewer 2 has its primary review in Reviewer 2's. Its findings count when the page gives them to the "
-            "primary review or to both reviews, also when both reviews are on one Review page. A page that names no "
+            "primary review or to both reviews, also when both reviews are on one Review page. "
+            "When `work.context.recorded_reviews` is given, it is the record of the reviews that ran (the task's "
+            "accepted Review page and the second reviews recorded on the task, each with its model and outcome); the "
+            "page need not repeat it, but it does not have this part when it reports this review where the record "
+            "holds none, or says this review found nothing where the record shows this review found a blocker. "
+            "A page that names no "
             "primary review, names it without saying what it found or that it found nothing, lists its findings "
             "without what became of them, or lists findings without saying which review found them, does not have "
             "this part",
@@ -221,6 +226,10 @@ CHECKS: dict[str, tuple[Part, ...]] = {
             "review, check or reviewer, the second opinion, or its model); when Reviewer 2 led the Review stage, the "
             "independent review is the other model's review, not Reviewer 2's own. Its findings count when the page "
             "gives them to the independent review or to both reviews, also when both reviews are on one Review page. "
+            "When `work.context.recorded_reviews` is given, it is the record of the reviews that ran (the task's "
+            "accepted Review page and the second reviews recorded on the task, each with its model and outcome); the "
+            "page need not repeat it, but it does not have this part when it reports this review where the record "
+            "holds none, or says this review found nothing where the record shows this review found a blocker. "
             "A page that names no independent review, names it without saying what it found or that it found "
             "nothing, lists its findings without what became of them, or lists findings without saying which review "
             "found them, does not have this part",
@@ -883,7 +892,7 @@ def _state(requirement: dict[str, Any], attachment: dict[str, Any]) -> dict[str,
         {
             "requirement": {
                 "name": requirement.get("name") or "",
-                "rubric": requirement.get("rubric") or "",
+                "rubric": _shown_rubric(requirement.get("rubric") or ""),
                 "goal": requirement.get("goal") or "",  # the pipeline's goal (D58)
                 # Present (true) only on a requirement that does not need evidence newer than the work's last change.
                 **({"older_evidence_ok": True} if attachment.get("older_evidence_ok") else {}),
@@ -902,6 +911,18 @@ def _state(requirement: dict[str, Any], attachment: dict[str, Any]) -> dict[str,
     )
 
 
+def _shown_rubric(rubric: str) -> str:
+    """The rubric the judge reads: a QA line Tico shipped before (pipeline_settings.EARLIER, a company's unedited line
+    until `_follow` moves it) reads as today's, which its parts are asked by. Task #6060: under the line before, which
+    asks what "Reviewer 1 and Reviewer 2" found, a page crediting every finding to "Reviewer 2 with a second opinion"
+    met the new reviewer parts three times; under today's line it did not."""
+    from . import pipeline_settings as PS
+
+    if _split(rubric) == ("qa", ""):
+        return str(PS.QA_RUBRIC)
+    return rubric
+
+
 def _fit(state: dict[str, Any]) -> dict[str, Any]:
     """`state`, cut to STATE_CHARS of JSON (three quarters of Jev's limit, clients/judge.py MAX_STATE_CHARS): text that
     escapes long in JSON (quotes, new lines, letters outside ASCII, up to six characters each) can pass it under
@@ -910,6 +931,14 @@ def _fit(state: dict[str, Any]) -> dict[str, Any]:
     def size() -> int:
         return len(json.dumps(state, default=str))
 
+    # The recorded reviews a QA page is judged against (task #6060) are cut before the page itself.
+    recorded: Any = (state["work"].get("context") or {}).get("recorded_reviews")
+    if isinstance(recorded, dict) and size() > STATE_CHARS:
+        recorded = cast("dict[str, Any]", recorded)
+        text = str(recorded.get("review_page") or "")
+        over = size() - STATE_CHARS
+        recorded["review_page"] = text[: max(0, len(text) - over)]
+        recorded["review_page_truncated"] = True
     for part, key, flag in (("attachment", "text", "truncated"), ("work", "spec", "spec_truncated")):
         whole = state[part].get(key)
         if size() <= STATE_CHARS:

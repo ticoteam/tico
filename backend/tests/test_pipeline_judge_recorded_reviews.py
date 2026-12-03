@@ -1,4 +1,4 @@
-"""Task #6060 (Chris, General #4686): QA is judged against the reviews that ran. The first reviewer part is the primary
+"""Task #6060 (the decision on General #4686): QA is judged against the reviews that ran. The first reviewer part is the primary
 review by the reviewer the Review stage was assigned to, whatever that reviewer is called; the second is the recorded
 independent review by another model. On #4502, #4513, #4523 and #4520 Reviewer 2 held the Review stage and another model
 ran the independent review; their QA pages said "Reviewer 1 did not review", and every verdict was unsure on Reviewer 1.
@@ -25,7 +25,7 @@ NO_DB: Any = None  # judge_once reads no database when given an engine
 
 
 def _live_qa_bar() -> str:
-    """The QA report bar on Tico Team's Engineering (unedited since settings v21, and still so at v28 on Dec 3)."""
+    """The QA report bar in the Engineering fixture: the line before task #6060, unedited."""
     shipped = json.loads((Path(__file__).parent / "fixtures" / "tico_team_pipelines.json").read_text())
     qa = next(s for s in shipped["engineering"]["stages"] if s["id"] == PS.QA_STAGE)
     return next(r for r in qa["requirements"] if r["kind"] == "page")["settings"]["rubric"]
@@ -86,9 +86,12 @@ def test_the_qa_bar_engineering_runs_today_is_asked_the_same_calibrated_parts_as
     assert "primary review" in asked and "independent second review" in asked
 
 
-def test_the_preset_qa_goal_is_the_one_engineering_set_on_dec_3_and_the_one_before_follows():
-    assert "Use the recorded review by the assigned reviewer and the recorded independent second review." in (
-        PS.QA_PURPOSE
-    )
-    assert "Call out any missing review or outcome." in PS.QA_PURPOSE
-    assert PS._QA_PURPOSE_BOTH_REVIEWERS in PS.EARLIER["engineering-qa/purpose"]
+def test_the_line_before_reads_as_todays_so_the_rollout_judges_by_the_new_wording():
+    """The line before asks what "Reviewer 1 and Reviewer 2" found. Shown beside the new reviewer parts, it let a page
+    crediting every finding to "Reviewer 2 with a second opinion" meet them (#4520, three asks); the judge reads today's
+    line until the company's unedited line follows."""
+    live = _live_qa_bar()
+    shown = P._state({"name": "QA report", "rubric": live}, PAGE)["requirement"]["rubric"]
+    assert shown == PS.QA_RUBRIC
+    own = "A QA page of our own: what changed and what each reviewer found."
+    assert P._state({"name": "QA report", "rubric": own}, PAGE)["requirement"]["rubric"] == own

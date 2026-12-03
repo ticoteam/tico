@@ -258,7 +258,7 @@ _QA_RUBRIC_SEVEN = (
     "what was not checked, or says commits were made after the reviews and a reviewer has not read them yet: the person "
     "and Tico handle those. A page may tell only what changed since the reviews when it names the work or its PR."
 )
-# Task #6060 (Chris, General #4686): the reviews are the ones that ran. The primary review is by the reviewer the Review
+# Task #6060 (the decision on General #4686): the reviews are the ones that ran. The primary review is by the reviewer the Review
 # stage was assigned to, whatever that reviewer is called, and the second is the recorded independent review; each
 # review's findings come with what became of them. The line before is _QA_RUBRIC_SEVEN, in EARLIER, so the live line
 # is still asked the calibrated parts while `_follow` moves it.
