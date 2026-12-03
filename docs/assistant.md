@@ -208,8 +208,9 @@ cannot be cited, and it does not lend the run any authority. Your own sentence i
 
 **The owner's switch.** **Assistant acts without asking** (Settings > People, or `PUT /api/v2/access/rules
 {"assistant_direct": false}`) off means the Assistant writes only your own tasks (not settling them or handing them to
-someone else), comments and changes on tasks that are yours alone, and marking updates read. Everything else is a card,
-including what you ask for in your DM. An assistant run's credential works only while its lease is live.
+someone else), comments and changes on tasks that are yours alone, and marking updates, messages, threads and changelog
+entries read for you. Everything else is a card, including what you ask for in your DM. An assistant run's credential
+works only while its lease is live.
 
 **OKs are yours, unless you say so.** The Assistant answers asks on your words, but by default it never gives an OK.
 Turn on **Give OKs for me when I tell you to** with `POST /api/v2/assistant/settings {"gives_oks": true}` from your own
