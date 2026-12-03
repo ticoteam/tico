@@ -38,6 +38,7 @@ CREATE UNIQUE INDEX question_marks_one_open_per_person_task
 ON question_marks(task_id, person_id) WHERE task_id <> '' AND cleared_at IS NULL;
 
 -- Older builds could mark a merge final before recording its time. Re-read it if a linked question is still open.
+-- GitHub uses one connection. Match on the PR key so this works before connection IDs are added.
 UPDATE item_metadata AS meta
 SET final_at = NULL, due_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
 WHERE source = 'github' AND item_type = 'pr' AND final_at IS NOT NULL
@@ -45,5 +46,5 @@ WHERE source = 'github' AND item_type = 'pr' AND final_at IS NOT NULL
   AND EXISTS (
     SELECT 1 FROM task_links link JOIN question_marks mark ON mark.task_id = link.task_id
     WHERE link.source = 'github' AND link.item_type = 'pr' AND link.item_key = meta.item_key
-      AND link.connection_id = meta.connection_id AND mark.cleared_at IS NULL
+      AND mark.cleared_at IS NULL
   );
