@@ -166,6 +166,19 @@ PASSED = (
 )
 
 
+def _shown(conn: "sqlite3.Connection", page: Row) -> str:
+    """The rubric whose parts a pass shows: the one the pin was attached against; for a pin that kept none (from before
+    pins kept it), its requirement's rubric, as before."""
+    from . import task_requirements as R
+
+    rubric = str(json.loads(page.get("judged_against") or "{}").get("rubric") or "")
+    if rubric:
+        return rubric
+    requirement: Row = R.get(conn, str(page["requirement_id"])) or {}
+    settings: Row = requirement.get("settings") or {}
+    return str(settings.get("rubric") or "")
+
+
 def _passed(conn: "sqlite3.Connection", file_ids: list[str]) -> dict[str, list[tuple[int, str]]]:
     """Each page's (version, the rubric its pass was judged by), as PASSED orders them."""
     out: dict[str, list[tuple[int, str]]] = {fid: [] for fid in file_ids}
@@ -175,7 +188,7 @@ def _passed(conn: "sqlite3.Connection", file_ids: list[str]) -> dict[str, list[t
         for found in cursor.fetchall():
             page = dict(zip(names, found, strict=True))
             if key_now(conn, page) == page["passed_under"]:
-                out[str(page["file_id"])].append((int(page["version"]), _rubric(conn, page)))
+                out[str(page["file_id"])].append((int(page["version"]), _shown(conn, page)))
     return out
 
 
