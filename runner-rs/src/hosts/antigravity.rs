@@ -1058,7 +1058,7 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
     let at_work = || -> Option<usize> {
         conversation(root).filter(|r| r == root)?;
         let brain = |id: &str, folder: &str| {
-            ["antigravity-acp", "brain", id, ".system_generated", folder].map(String::from)
+            [APP_DATA_DIR, "brain", id, ".system_generated", folder].map(String::from)
         };
         fn rel(p: &[String]) -> Vec<&str> {
             p.iter().map(String::as_str).collect()
@@ -3498,8 +3498,10 @@ def when(path, then):
         then()
     threading.Thread(target=wait, daemon=True).start()
 def brain(conv, folder):
+    # Like agy: its records go under the app-data dir it was started with, in the gemini dir.
     home = sys.argv[sys.argv.index("--gemini-dir") + 1]
-    path = os.path.join(home, "antigravity-acp", "brain", conv, ".system_generated", folder)
+    app = sys.argv[sys.argv.index("--app-data-dir") + 1]
+    path = os.path.join(home, app, "brain", conv, ".system_generated", folder)
     os.makedirs(path, exist_ok=True)
     return path
 def send(m):
@@ -4582,7 +4584,7 @@ for line in sys.stdin:
         let kid = "0b7c4e2a-1d3f-4a5b-9c6d-7e8f90a1b2c3";
         let write = |id: &str, folder: &str, name: &str, v: Value| {
             let dir = home.join(format!(
-                "antigravity-acp/brain/{id}/.system_generated/{folder}"
+                "{APP_DATA_DIR}/brain/{id}/.system_generated/{folder}"
             ));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(name), v.to_string()).unwrap();
