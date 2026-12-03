@@ -17,6 +17,8 @@ final class HealthProbe {
     private(set) var capabilities: [String: ServerCapabilities]
     @ObservationIgnored private let defaultsKey = "tico.health.v1"
     @ObservationIgnored private let session: URLSession
+    /// Bumped per company by each refresh and by `forget`: an answer that comes back after a newer one was asked is dropped.
+    @ObservationIgnored private var generations: [String: Int] = [:]
 
     init() {
         let config = URLSessionConfiguration.ephemeral
@@ -52,8 +54,10 @@ final class HealthProbe {
     /// again (a bridge appears or goes).
     @discardableResult
     func refresh(_ company: Company) async -> Bool {
+        let generation = bump(company.id)
         let answer = await ask(company.origin)
-        guard case let .tico(caps) = answer.result else { return false }
+        // A slow answer to an older ask must not bring back a bridge a newer answer withdrew.
+        guard generations[company.id] == generation, case let .tico(caps) = answer.result else { return false }
         let previous = capabilities[company.id] ?? .none
         if capabilities[company.id] != caps { remember(company.id, caps) }
         return previous.bridge != caps.bridge || previous.nativeSignIn != caps.nativeSignIn
@@ -65,8 +69,16 @@ final class HealthProbe {
     }
 
     func forget(_ companyId: String) {
+        bump(companyId)
         capabilities[companyId] = nil
         persist()
+    }
+
+    @discardableResult
+    private func bump(_ companyId: String) -> Int {
+        let next = (generations[companyId] ?? 0) + 1
+        generations[companyId] = next
+        return next
     }
 
     private func persist() {

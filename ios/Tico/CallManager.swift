@@ -197,8 +197,14 @@ final class CallManager: NSObject {
     }
 
     /// The page's person is signing out, or the company is being removed: its call ends, and a join on its way stops.
+    /// Returns once that call's room is disconnected and everything is released, so the company's page and data store
+    /// can go: CallKit runs an accepted End action on a later turn, and `leave` returns before it has.
     func endIfOwned(by companyId: String) async {
+        let owned = machine.ticket.flatMap { $0.companyId == companyId ? $0 : nil }
         await leave(companyId: companyId)
+        guard let owned else { return }
+        // CallKit already has the End action, so it is not told again; a call already ending is only waited for.
+        await end(.left, for: owned, fromEndAction: true)
     }
 
     // MARK: Joining

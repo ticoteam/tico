@@ -10,6 +10,8 @@ struct AddCompanyView: View {
     @State private var address: String
     @State private var checking = false
     @State private var error: String?
+    /// The add being checked: Cancel or leaving the screen cancels it, so it never saves or opens the company.
+    @State private var adding: Task<Void, Never>?
     @FocusState private var focused: Bool
 
     init(prefill: String?, welcome: Bool) {
@@ -74,10 +76,16 @@ struct AddCompanyView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onDisappear { adding?.cancel() }
         .background(Color(uiColor: .systemBackground))
         .toolbar {
             if !welcome {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        adding?.cancel()
+                        dismiss()
+                    }
+                }
             }
         }
     }
@@ -87,10 +95,14 @@ struct AddCompanyView: View {
         guard !checking, !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         checking = true
         error = nil
-        Task {
+        adding?.cancel()
+        adding = Task {
             let result = await app.addServer(raw)
             checking = false
+            adding = nil
             switch result {
+            case .cancelled:
+                break
             case let .failed(message):
                 error = message
             case let .added(company):

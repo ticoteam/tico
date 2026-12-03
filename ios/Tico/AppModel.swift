@@ -25,12 +25,32 @@ enum AppSheet: Identifiable, Equatable {
     }
 }
 
-/// A page's alert() or confirm(), drawn natively.
+/// A page's alert() or confirm(), drawn natively. WebKit requires its completion handler to run exactly once.
 struct PageAlert: Identifiable {
     let id = UUID()
     let message: String
     let confirm: Bool
-    let completion: (Bool) -> Void
+    private let reply: Reply
+
+    init(message: String, confirm: Bool, completion: @escaping (Bool) -> Void) {
+        self.message = message
+        self.confirm = confirm
+        reply = Reply(completion)
+    }
+
+    /// Answers the page; any later answer is ignored.
+    func complete(_ ok: Bool) { reply.run(ok) }
+
+    private final class Reply {
+        private var completion: ((Bool) -> Void)?
+        init(_ completion: @escaping (Bool) -> Void) { self.completion = completion }
+
+        func run(_ ok: Bool) {
+            let completion = self.completion
+            self.completion = nil
+            completion?(ok)
+        }
+    }
 }
 
 /// The app: the companies, their pages, the call, sign-in and the launchers, and the one place the page's bridge
@@ -124,15 +144,18 @@ final class AppModel {
     enum AddResult {
         case added(Company)
         case failed(String)
+        case cancelled
     }
 
-    /// Checks an address as a Tico server (following a domain alias to its canonical origin) and adds it.
+    /// Checks an address as a Tico server (following a domain alias to its canonical origin) and adds it. An add
+    /// cancelled while its server was asked saves nothing.
     func addServer(_ raw: String) async -> AddResult {
         guard let origin = Address.check(raw).origin else {
             if case let .error(message) = Address.check(raw) { return .failed(message) }
             return .failed("Enter a server address.")
         }
         let probe = await self.probe.probe(origin)
+        if Task.isCancelled { return .cancelled }
         let caps: ServerCapabilities
         switch probe.result {
         case let .failure(message): return .failed(message)
@@ -201,7 +224,12 @@ final class AppModel {
         }
     }
 
+    /// A dialog that arrives while another is up answers the earlier one first (Cancel for a confirm), so its page
+    /// is never left waiting on a handler that would otherwise never run.
     func presentAlert(message: String, confirm: Bool, completion: @escaping (Bool) -> Void) {
+        let previous = pageAlert
+        pageAlert = nil
+        previous?.complete(false)
         pageAlert = PageAlert(message: String(message.prefix(1000)), confirm: confirm, completion: completion)
     }
 

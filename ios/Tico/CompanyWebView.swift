@@ -287,7 +287,8 @@ final class WebViewPool {
     /// Shows a company, loading its page if it is not warm, then trims the pool.
     func show(_ company: Company, url: String?, store: WKWebsiteDataStore, capabilities: ServerCapabilities, callCompany: String?) {
         let session: CompanySession
-        if let existing = sessions[company.id], existing.capabilities == capabilities {
+        // A page whose bridge was revoked is never shown again, even when its server now offers that bridge back.
+        if let existing = sessions[company.id], existing.capabilities == capabilities, !existing.bridgeRevoked {
             session = existing
         } else {
             sessions[company.id]?.unload()

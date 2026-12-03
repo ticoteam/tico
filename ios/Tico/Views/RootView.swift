@@ -58,10 +58,10 @@ struct RootView: View {
         .removalAlert(shown: app.sheet == nil)
         .alert("", isPresented: pageAlertShown, presenting: app.pageAlert) { alert in
             if alert.confirm {
-                Button("Cancel", role: .cancel) { alert.completion(false) }
-                Button("OK") { alert.completion(true) }
+                Button("Cancel", role: .cancel) { alert.complete(false) }
+                Button("OK") { alert.complete(true) }
             } else {
-                Button("OK") { alert.completion(true) }
+                Button("OK") { alert.complete(true) }
             }
         } message: { alert in
             Text(alert.message)
