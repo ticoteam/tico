@@ -78,9 +78,8 @@ def test_another_persons_assistant_cannot_turn_the_owners_suggestion_down(api):
     assert proposals(api) == []
 
 
-def test_without_the_owners_cited_turn_the_write_is_a_card_as_before(api):
-    """An uncited write on a live turn cites that turn (the default citation), so it is admitted. With no message of the
-    owner's behind the run (the one that started it is older than the citable thirty minutes), it is a Confirm card."""
+def test_the_default_citation_can_use_an_older_typed_no(api):
+    """A queued turn can record the owner's typed no using the message that started it."""
     strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     r, attempt = turn(api, "assistant", "ana-test", "No, leave it.")
@@ -89,22 +88,26 @@ def test_without_the_owners_cited_turn_the_write_is_a_card_as_before(api):
             "UPDATE messages SET created_at=? WHERE id=?",
             (H.shift(H.now(), seconds=-31 * 60), turn_message(api, attempt)),
         )
-    refused = api.post("/api/v2/proposals/turned-down", json=suggestion(g["id"]), headers=headers(attempt["token"]))
-    assert refused.status_code == 403 and refused.json()["error"]["code"] == "confirm_required"
-    assert proposals(api) == []
+    out = post(api, "proposals/turned-down", suggestion(g["id"]), token=attempt["token"])["proposal"]
+    assert (out["status"], out["decision_note"]) == ("rejected", "No, leave it.")
 
 
-def test_a_no_cited_from_more_than_thirty_minutes_ago_is_refused(api):
+@pytest.mark.parametrize(
+    ("citation", "code"), [({}, "confirm_required"), ({"X-Tico-On-Behalf-Of": "turn"}, "on_behalf_of")]
+)
+def test_an_edited_no_cannot_turn_down_a_suggestion(api, citation, code):
     strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     r, attempt = turn(api, "assistant", "ana-test", "No, leave it.")
     with api.app.state.store.transaction() as c:
         c.execute(
-            "UPDATE messages SET created_at=? WHERE id=?",
-            (H.shift(H.now(), seconds=-31 * 60), turn_message(api, attempt)),
+            "UPDATE messages SET edited_at=? WHERE id=?",
+            (H.now(), turn_message(api, attempt)),
         )
-    refused = turn_down(api, attempt, suggestion(g["id"]), expected=403)["error"]
-    assert refused["code"] == "on_behalf_of"
+    refused = api.post(
+        "/api/v2/proposals/turned-down", json=suggestion(g["id"]), headers={**headers(attempt["token"]), **citation}
+    )
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == code, refused.text
     assert proposals(api) == []
 
 
