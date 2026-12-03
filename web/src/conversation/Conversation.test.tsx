@@ -1608,9 +1608,9 @@ describe("a task's Comments (R1 to R4)", () => {
     expect(screen.getByRole('group', { name: 'Replying to' }).textContent).toContain('Morning');
   });
 
-  it('folds a message drawn past twenty lines, measured as drawn, never measuring one too short to; Read all opens it whole', async () => {
+  it('folds a message drawn past forty lines, measured as drawn, never measuring one too short to; Read all opens it whole', async () => {
     serve(() => ({ status: 200, body: {} }));
-    // as drawn: the long one is 31 lines of 20px, the short one 3, a long single line of words wraps to 2
+    // as drawn: the long one is 41 lines of 20px, the medium one 31 (stays open), the short one 3, a long single line of words wraps to 2
     const drawn = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')!;
     const real = window.getComputedStyle.bind(window);
     const style = vi
@@ -1620,20 +1620,24 @@ describe("a task's Comments (R1 to R4)", () => {
       configurable: true,
       get(this: HTMLElement) {
         if (!this.classList.contains('msg-body')) return drawn.get!.call(this);
-        return this.textContent?.includes('Step 30') ? 620 : this.textContent?.includes('Short') ? 60 : 40;
+        if (this.textContent?.includes('Step 45')) return 820;
+        if (this.textContent?.includes('Mid 30')) return 620;
+        return this.textContent?.includes('Short') ? 60 : 40;
       },
     });
     try {
-      const long = Array.from({ length: 30 }, (_, i) => `Step ${i + 1}`).join('\n\n');
-      seedMore([msg(1, 'bot:qa', long), msg(2, 'bot:qa', 'Short\n\nstill\n\nshort'), msg(3, 'bot:qa', 'Wide '.repeat(400))], false);
+      const long = Array.from({ length: 45 }, (_, i) => `Step ${i + 1}`).join('\n\n');
+      const medium = Array.from({ length: 30 }, (_, i) => `Mid ${i + 1}`).join('\n\n');
+      seedMore([msg(1, 'bot:qa', long), msg(2, 'bot:qa', medium), msg(3, 'bot:qa', 'Short\n\nstill\n\nshort'), msg(4, 'bot:qa', 'Wide '.repeat(400))], false);
       comments();
       expect(screen.getAllByRole('button', { name: 'Read all ›' })).toHaveLength(1);
       // the short one is never measured: no style read of its frame
       const read = style.mock.calls.map(([el]) => el as Element).filter((el) => el.classList.contains('msg-body'));
-      expect(read.some((el) => el.textContent?.includes('Step 30'))).toBe(true);
+      expect(read.some((el) => el.textContent?.includes('Step 45'))).toBe(true);
+      expect(read.some((el) => el.textContent?.includes('Mid 30'))).toBe(true);
       expect(read.some((el) => el.textContent?.includes('Short'))).toBe(false);
       fireEvent.click(screen.getByRole('button', { name: 'Read all ›' }));
-      expect((await screen.findByRole('dialog', { name: 'Qa' })).textContent).toContain('Step 30');
+      expect((await screen.findByRole('dialog', { name: 'Qa' })).textContent).toContain('Step 45');
     } finally {
       Object.defineProperty(HTMLElement.prototype, 'scrollHeight', drawn);
       style.mockRestore();
