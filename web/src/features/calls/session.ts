@@ -111,14 +111,15 @@ let screenTrack: RemoteTrack | null = null;
     leave after a newer join (Leave, then Join again from the Calendar at once). */
 const leaving = new Map<string, Promise<void>>();
 
-/** Tells the server I left `callId` (after `first`, when given), whether or not that reaches it. */
+/** Tells the server I left `callId` (after `first`, when given), whether or not that reaches it. A leave still on its way
+    for the same call stays in the barrier too: a join waits until every leave has settled, not just the newest. */
 function tellLeft(callId: string, first?: Promise<unknown>): Promise<void> {
   const sent = first ? first.then(() => leaveCall(callId)) : leaveCall(callId);
-  const told: Promise<void> = sent
-    .catch(() => undefined)
-    .finally(() => {
-      if (leaving.get(callId) === told) leaving.delete(callId);
-    });
+  const settled = sent.catch(() => undefined);
+  const prev = leaving.get(callId);
+  const told: Promise<void> = (prev ? Promise.all([prev, settled]).then(() => undefined) : settled).finally(() => {
+    if (leaving.get(callId) === told) leaving.delete(callId);
+  });
   leaving.set(callId, told);
   return told;
 }

@@ -989,7 +989,10 @@ def login(
             (LOGIN_PATH, "Try again"),
         )
     response = RedirectResponse(url, status_code=302)
-    oidc.set_cookie(response, oidc.login_cookie, cookie, LOGIN_WINDOW)
+    # The app's cookie outlives its signed ten-minute deadline so a late callback still finds the attempt and sends the
+    # sheet back to the app with an error; finish() still refuses it past the deadline.
+    keep = LOGIN_WINDOW * 6 if native and challenge else LOGIN_WINDOW
+    oidc.set_cookie(response, oidc.login_cookie, cookie, keep)
     return response
 
 

@@ -193,6 +193,21 @@ def test_a_refused_sign_in_sends_the_sheet_back_with_why(signin):
     assert signin.api.cookies.get("tico_login") is None
 
 
+def test_the_apps_login_cookie_outlives_its_signed_deadline_and_the_browsers_does_not(signin):
+    """Safari drops an expired cookie, so the app's must outlast the ten-minute window for a late callback to reach the
+    app; the signed deadline inside it stays ten minutes."""
+    proxy = signin.auth.proxy
+    native = begin(signin)
+    assert native.status_code == 302, native.text
+    assert f"Max-Age={oidc.LOGIN_WINDOW * 6}" in native.headers["set-cookie"]
+    pending = proxy._unsign(signin.api.cookies.get(proxy.login_cookie))
+    assert pending["e"] <= time.time() + oidc.LOGIN_WINDOW
+    signin.api.cookies.clear()
+    browser = signin.api.get("/auth/login", follow_redirects=False)
+    assert browser.status_code == 302, browser.text
+    assert f"Max-Age={oidc.LOGIN_WINDOW}" in browser.headers["set-cookie"]
+
+
 def test_a_native_sign_in_past_its_login_window_still_goes_back_to_the_app(signin):
     """The ten-minute login cookie ran out while the person was at the provider: the sheet still ends on the app's
     error, never on a page it cannot leave, and the late login is still refused."""

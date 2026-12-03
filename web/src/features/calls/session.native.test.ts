@@ -289,6 +289,39 @@ describe('the native engine across accounts, switches and fast presses', () => {
     expect(n.calls.join).toHaveBeenCalledTimes(2);
   });
 
+  it('a join waits for every leave of that call still on its way, not just the newest', async () => {
+    app();
+    type Answer = { token: string; url: string; call: { title: string; bots: never[]; thread_id: null } };
+    const answer: Answer = { token: 'tok', url: 'wss://lk.invalid', call: { title: '', bots: [], thread_id: null } };
+    const reach1 = deferred<Answer>();
+    const reach2 = deferred<Answer>();
+    mocks.joinCall.mockReturnValueOnce(reach1.promise).mockReturnValueOnce(reach2.promise);
+    const first = join('c1', prime('c1'));
+    await flush();
+    giveUp();
+    const second = join('c1', prime('c1'));
+    await flush();
+    giveUp();
+    // Both server joins land after their presses were given up: each is told the server with its own leave.
+    const slow = deferred<undefined>();
+    const fast = deferred<undefined>();
+    mocks.leaveCall.mockReturnValueOnce(slow.promise).mockReturnValueOnce(fast.promise);
+    reach1.resolve(answer);
+    await first;
+    reach2.resolve(answer);
+    await second;
+    expect(mocks.leaveCall).toHaveBeenCalledTimes(2);
+
+    const third = join('c1', prime('c1'));
+    fast.resolve(undefined);
+    await flush();
+    expect(mocks.joinCall).toHaveBeenCalledTimes(2); // the slower first leave is still on its way
+    slow.resolve(undefined);
+    await third;
+    expect(mocks.joinCall).toHaveBeenCalledTimes(3);
+    expect(callState()).toMatchObject({ callId: 'c1', phase: 'live' });
+  });
+
   it('Join for the call the page took over opens it, with no second join', async () => {
     const n = app();
     n.calls.current.mockResolvedValue({ callId: 'c9', attempt: 4, me: ME, state: { phase: 'live', me: ME } });
