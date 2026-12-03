@@ -71,7 +71,7 @@ file (the CLI takes no prompt on stdin) and `--session-id <uuid>`: Tico makes th
 session and every later run with the same id continues it, so a restart resumes it. The hub and a bot's remote MCP
 servers are set for that run only (`-c mcp_servers.<name>=...`), with secrets left as `${VAR}` in the run's
 environment. Muse's default for such a server is required: one that cannot start ends the run. So on Muse Code 1.4.25
-or later (the version the readiness check last read) the hub is `"mode": "optional"`, as T3 Code marks its own server,
+or later (the version the readiness check last read; a check that reads nothing turns it off again) the hub is `"mode": "optional"`, as T3 Code marks its own server,
 and a hub server that cannot start leaves the run without Tico's tools instead of failing it; an older release refuses
 the key, so it keeps the default. Every run sets `MUSE_NO_AUTO_UPDATE=1` so the launcher does not update itself; the runner updates it.
 Muse also loads every MCP server in its own `settings.json` and refuses to switch those off per run, so bot runs

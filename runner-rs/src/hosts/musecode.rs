@@ -298,11 +298,9 @@ fn optional_mcp() -> &'static Mutex<HashMap<Vec<String>, bool>> {
 }
 
 /// The readiness probe's `--version` line for the Muse at `cmd` (hosts::note_version), so a turn starts no process
-/// to learn it. A probe that read nothing leaves what an earlier one found.
+/// to learn it. A probe that read nothing (it failed, or the file at that path no longer answers) cannot vouch for
+/// what an earlier probe found, so it turns the optional mode off until a probe reads a release that takes it.
 pub fn note_version(cmd: &[String], version: &str) {
-    if version.trim().is_empty() {
-        return;
-    }
     let takes = own_version(version).is_some_and(|v| v >= OPTIONAL_MCP_SINCE);
     optional_mcp()
         .lock()
@@ -1596,7 +1594,8 @@ mod tests {
         ] {
             settings.env.insert(k.into(), v.into());
         }
-        settings.mcp_servers = vec![json!({"name": "linear", "url": "https://mcp.linear.app/mcp"})];
+        settings.mcp_servers =
+            vec![json!({"name": "linear", "url": "https://mcp.acme.example/mcp"})];
         let servers = |host: &MuseCodeHost| -> (Value, Value) {
             let argv = host.argv("t", &settings, Path::new("prompt"), None);
             let server = |name: &str| {
@@ -1632,11 +1631,20 @@ mod tests {
             (json!("optional"), Value::Null),
             "the hub is optional; a bot's own server stays as its owner set it up"
         );
+        // A probe that read nothing (it failed, timed out, or the file at this path is now an older Muse that
+        // answers nothing) cannot vouch for the mode any more: the run goes back to the default until a probe reads
+        // a release that takes it again.
         note_version(&[cmd.clone()], "");
+        assert_eq!(
+            servers(&host),
+            (Value::Null, Value::Null),
+            "a failed probe after a supported one keeps the default"
+        );
+        note_version(&[cmd.clone()], "Muse Code 1.4.25 (1.4.25-R9361.1)");
         assert_eq!(
             servers(&host).0,
             json!("optional"),
-            "a probe that read nothing changes nothing"
+            "a later probe that reads a supported release turns it back on"
         );
         // The readiness probe notes the version under the command every Muse turn starts with.
         let exe = crate::harness_tools::executable_for("musecode");
