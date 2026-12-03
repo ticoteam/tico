@@ -306,7 +306,6 @@ def needs_items(
         lambda: V._needs_items(c, auth, who, False, snoozed),  # pyright: ignore[reportPrivateUsage] - views' own _needs_items, read through V so a patch of views reaches it
         alone=lambda: V._needs_items(c, auth, who, count_only, snoozed),  # pyright: ignore[reportPrivateUsage] - views' own _needs_items, read through V so a patch of views reaches it
         wakes=lambda: ask_snoozes.next_end(c, who),
-        person=str(who.actor),
     )
     items = V._hide_help_links(c, auth, who, items)  # pyright: ignore[reportPrivateUsage] - views' own _hide_help_links, read through V so a patch of views reaches it
     me = str(who.actor)

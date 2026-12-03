@@ -1,6 +1,8 @@
-"""Each Needs you build is in the flight recorder, kept with its events (LONG_DAYS), so "at most one build over 200
-statements per app open, none over 650" can be read over 7 days (task #6168, sent back from Validate: slow samples
-cover about an hour). A list served from a kept build records nothing: it built nothing.
+"""Each person's request to the routes that read Needs you (needs-you, the live stream, the company floor, places) is
+in the flight recorder: when it arrived, its whole statements and time, and whether it built the list or was served a
+kept one. Kept SHORT_DAYS, so the spec's "each app open (one person's requests within 10 s) has at most one such request
+over 200 statements, none over 650" reads over 7 days (task #6168, sent back from Validate: slow samples cover about an
+hour). A window where the recorder dropped anything says it is incomplete; a bot reads no one's name.
 """
 
 import json
@@ -60,72 +62,134 @@ def recorded(tmp_path):
         yield app, get
 
 
-def _builds(app):
+def _taken(app):
     rec = app.state.flight
     rec.drain()
     with flight.tables(app.state.store, write=True) as c:
         flight.write(c, rec.take(int(time.time()) // 60 * 60 + 60))
-        rows = c.execute("SELECT detail FROM flight_events WHERE kind='needs_build' ORDER BY id").fetchall()
-    return [json.loads(r[0]) for r in rows]
+        rows = c.execute("SELECT created_at, kind, detail FROM flight_events WHERE kind LIKE 'needs_%' ORDER BY id")
+        return [(r[0], r[1], json.loads(r[2])) for r in rows.fetchall()]
 
 
-def test_a_build_is_recorded_with_its_person_route_and_statements_and_a_kept_list_is_not(recorded):
-    app, get = recorded
+def _ask(app):
     with app.state.store.transaction() as c:
         made = H.task_create(c, "bot:qa", "Payroll run", "x", "bot:qa", lint=False)
         X.ok_ask(c, made["id"], "bot:qa", "human:ana", "OK Payroll run")
+
+
+def test_each_request_is_recorded_whole_with_its_arrival_and_whether_it_built(recorded):
+    app, get = recorded
+    _ask(app)
+    before = int(time.time())
     assert len(get("needs-you")["items"]) == 1
-    get("needs-you")  # no write in between: the kept list, no build
-    [built] = _builds(app)
-    assert built["person"] == "human:ana"
-    assert built["route"] == "GET /api/v2/needs-you"
-    assert built["statements"] > 0 and built["ms"] >= 0
+    get("needs-you")  # no write in between: served the kept list, built nothing, still recorded
+    get("company/floor")
+    rows = [d for _, kind, d in _taken(app) if kind == "needs_request"]
+    assert [r["route"] for r in rows] == ["GET /api/v2/needs-you", "GET /api/v2/needs-you", "GET /api/v2/company/floor"]
+    assert {r["person"] for r in rows} == {"human:ana"}
+    assert all(before - 1 <= r["arrived"] <= time.time() for r in rows)
+    first, kept, _ = rows
+    assert first["build_ms"] is not None and kept["build_ms"] is None
+    # The request's own statements, not only its build's: the kept answer still read its caller's own rows.
+    assert kept["statements"] > 0 and first["statements"] > kept["statements"]
 
 
-def _event(at, person, statements, route="GET /api/v2/needs-you"):
-    return at, {"person": person, "route": route, "statements": statements, "ms": 50.0}
+def test_a_bot_and_a_runners_requests_and_other_routes_are_not_recorded(recorded):
+    app, get = recorded
+    get("health")
+    get("system/metrics?section=needs", token="qa-test")
+    assert not [1 for _, kind, _ in _taken(app) if kind == "needs_request"]
 
 
-def _seed(app, events):
+def _request(arrived, person, statements, route="GET /api/v2/needs-you", built=True, ms=50.0):
+    return {
+        "arrived": arrived,
+        "person": person,
+        "route": route,
+        "statements": statements,
+        "ms": ms,
+        "build_ms": 40.0 if built else None,
+    }
+
+
+def _seed(app, requests, kind="needs_request", at=None):
     with flight.tables(app.state.store, write=True) as c:
-        for at, detail in events:
-            flight._event(c, "needs_build", detail, now=at)
+        for r in requests:
+            flight._event(c, kind, r, now=at or r["arrived"])
 
 
-def test_the_needs_section_counts_builds_by_person_and_app_open(recorded):
-    """An app open is one person's builds within OPEN_SECONDS of its first. Ana opens twice: once with two heavy builds
-    (over 200 statements), once with one; Ben once with a build over 650. A build before the window is not counted."""
+def _needs(app, now, minutes=7 * 1440):
+    with app.state.store.read() as c:
+        return flight.view(c, minutes=minutes, sections=("needs",), now=now)["needs"]
+
+
+def test_an_app_open_is_one_persons_requests_by_arrival_and_each_is_counted_whole(recorded):
+    """Ana's first open: three requests arrive within 10 s (one ends a minute later, as a live stream does); two are
+    over 200 statements though one built nothing (a kept list, read heavy for its caller): over the bar. Her second open
+    has one over 200: within it. Ben's only request is over 650. A request before the window is not read."""
     app, _ = recorded
     now = int(time.time())
     t = now - 3600
     _seed(
         app,
         [
-            _event(t, "human:ana", 300),
-            _event(t + 2, "human:ana", 250, route="GET /api/v2/events"),
-            _event(t + 4, "human:ana", 120),
-            _event(t + 600, "human:ana", 210),
-            _event(t + 5, "human:ben", 700),
-            _event(now - 8 * 86400, "human:ana", 900),
+            _request(t, "human:ana", 300),
+            _request(t + 9, "human:ana", 250, route="GET /api/v2/events", built=False, ms=60000.0),
+            _request(t + 4, "human:ana", 120, route="GET /api/v2/company/floor"),
+            _request(t + 600, "human:ana", 210),
+            _request(t + 5, "human:ben", 700),
+            _request(now - 8 * 86400, "human:ana", 900),
         ],
     )
-    with app.state.store.read() as c:
-        needs = flight.view(c, minutes=7 * 1440, sections=("needs",), now=now)["needs"]
-    assert needs["builds"] == 5 and needs["opens"] == 3
-    assert needs["over_200"] == 4 and needs["over_650"] == 1
-    assert needs["opens_with_more_than_one_over_200"] == 1
-    assert needs["max_statements"] == 700
+    needs = _needs(app, now)
+    assert needs["requests"] == 5 and needs["builds"] == 4 and needs["opens"] == 3
+    assert needs["over_200"] == 4 and needs["over_650"] == 1 and needs["max_statements"] == 700
+    assert needs["opens_over_the_bar"] == 2  # Ana's first (two over 200) and Ben's (one over 650)
+    assert needs["complete"] is True and needs["dropped"] == 0
     by = {p["person"]: p for p in needs["people"]}
-    assert by["human:ana"]["builds"] == 4 and by["human:ana"]["opens"] == 2
-    assert by["human:ana"]["most_over_200_in_one_open"] == 2
-    assert by["human:ben"]["over_650"] == 1
+    assert by["human:ana"]["opens"] == 2 and by["human:ana"]["most_over_200_in_one_open"] == 2
+    assert by["human:ana"]["opens_over_the_bar"] == 1 and by["human:ben"]["opens_over_the_bar"] == 1
+    assert needs["needs_you_p95_ms"] == 50.0  # the needs-you route's own requests
 
 
-def test_a_bot_reads_the_needs_section_without_who_was_waiting(recorded):
+def test_requests_past_the_minutes_allowance_are_counted_and_the_window_is_incomplete(recorded, monkeypatch):
     app, get = recorded
-    _seed(app, [_event(int(time.time()) - 60, "human:ana", 300)])
-    seen = get("system/metrics?section=needs&minutes=60", token="qa-test")["needs"]
-    assert seen["builds"] == 1
-    assert [p["person"] for p in seen["people"]] == ["person 1"]
-    owner = get("system/metrics?section=needs&minutes=60")["needs"]
-    assert [p["person"] for p in owner["people"]] == ["human:ana"]
+    monkeypatch.setattr(flight, "NEEDS_PER_MINUTE", 1)
+    _ask(app)
+    get("needs-you")
+    get("needs-you")
+    taken = _taken(app)
+    assert len([1 for _, kind, _ in taken if kind == "needs_request"]) == 1
+    assert [d["n"] for _, kind, d in taken if kind == "needs_dropped"] == [1]
+    needs = _needs(app, int(time.time()) + 120, minutes=10)
+    assert needs["complete"] is False and needs["dropped"] == 1 and needs["unverified_minutes"]
+
+
+def test_a_minute_the_recorder_dropped_samples_in_leaves_the_window_incomplete(recorded):
+    app, _ = recorded
+    now = int(time.time())
+    minute = now // 60 * 60 - 600
+    with flight.tables(app.state.store, write=True) as c:
+        c.execute("INSERT INTO flight_process(created_at, dropped) VALUES(?, ?)", (minute, 7))
+    needs = _needs(app, now, minutes=60)
+    assert needs["complete"] is False and needs["dropped"] == 7 and needs["unverified_minutes"] == [minute]
+
+
+def test_a_bot_reads_no_ones_name_in_any_section(recorded):
+    app, get = recorded
+    _ask(app)
+    get("needs-you")
+    _taken(app)
+    with flight.tables(app.state.store, write=True) as c:
+        flight._event(c, "catch_up_unchecked", {"reader": "human:ana", "roots": 1})
+    for section in ("all", "events", "needs"):
+        seen = get(f"system/metrics?section={section}&minutes=60", token="qa-test")
+        assert "human:ana" not in json.dumps(seen), section
+    assert [
+        p["person"] for p in get("system/metrics?section=needs&minutes=60", token="qa-test")["needs"]["people"]
+    ] == ["person 1"]
+    owner = get("system/metrics?section=needs&minutes=60")
+    assert [p["person"] for p in owner["needs"]["people"]] == ["human:ana"]
+    # The request rows are read by `needs`; they never crowd the recent events out.
+    recent = get("system/metrics?section=events&minutes=60")["events"]["recent"]
+    assert recent and all(e["kind"] != "needs_request" for e in recent)

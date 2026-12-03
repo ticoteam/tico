@@ -274,11 +274,16 @@ ranks the routes by its count, so people's routes are not hidden behind bots' an
 sends (`POST /api/v2/web-timings`) count in the totals and are listed apart as `web_timings`.
 `GET /api/v2/operations/timing` still answers with the last 300 requests per route since the start.
 
-`needs` counts Needs you builds. Each build, not a list served from one kept or being built
-(`backend/needs_share.py`), is a `needs_build` event: whose list it is, the request it ran in, its milliseconds and
-its statements. Events are kept 90 days. The section gives the builds, app opens (one person's builds within 10 s of
-the first), builds over 200 and 650 statements, opens with more than one build over 200, the most statements, p50
-and p95 ms, and the same for each person (at most 50). A bot reads the people as `person 1`, `person 2`, and so on.
+`needs` reads people's requests to the routes that read Needs you (needs-you, the live stream, the company floor and
+places). Each such request is a `needs_request` event, kept 14 days, whether it built the list or got a kept one
+(`backend/needs_share.py`). The event holds when it arrived, whose it was, its route, all of its statements, its
+milliseconds and, when it built the list, how long the build took. An app open is one person's requests that arrive
+within 10 s of the first. The section gives the requests, builds, opens, requests over 200 and over 650 statements,
+opens over the spec's bar (more than one request over 200 or any over 650), the most statements, and the needs-you
+route's p50 and p95. It gives the same for each person, up to 50. These events have their own allowance of 600 a
+minute. When the recorder dropped any of them, or any sample at all, in the window, `complete` is false and
+`unverified_minutes` lists those minutes. A bot reads the people as `person 1`, `person 2`, and so on, and reads
+recent events without who they were about.
 
 ### People's browser timings
 

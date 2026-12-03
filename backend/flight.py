@@ -68,6 +68,14 @@ PENDING_MAX = 120  # table writes kept for the next try while the lock is busy (
 LONG_HOLD_MS = 5000  # a write transaction holding the lock this long is logged with its route and code site
 LONG_HOLD_PER_MINUTE = 20
 EVENTS_PER_MINUTE = 20  # events a request raises (`note`) kept a minute; the rest are counted as `dropped` in theirs
+# A person's requests to the routes that read Needs you, each kept whole (`needs_request` events, SHORT_DAYS): the spec
+# "Build Needs you once per change" bounds each app open's requests on these routes (task #6168). Their own allowance a
+# minute, never the events' 20; past it they are counted (`needs_dropped`) and the `needs` section says it is incomplete.
+NEEDS_ROUTES = frozenset(
+    {"GET /api/v2/needs-you", "GET /api/v2/events", "GET /api/v2/company/floor", "GET /api/v2/places/{place}"}
+)
+NEEDS_PER_MINUTE = 600
+NEEDS_KINDS = ("needs_request", "needs_dropped")
 LOG_HOLD_MS = 250  # a write transaction holding the lock this long goes to the server log with its code site
 LOG_HOLD_PER_MINUTE = 30
 MINUTE_DAYS = 2  # request minutes older than this become hours
@@ -532,6 +540,8 @@ class Recorder:
         self.long_holds = []
         self.events = []  # (ts, kind, detail) raised by requests (`note`), written to flight_events
         self.events_dropped = 0
+        self.needs = []  # (arrived, detail) of a person's requests to NEEDS_ROUTES, written as `needs_request` events
+        self.needs_dropped = 0
         self.web = {}  # (metric, route) -> hist
         self.web_dropped = 0
 
@@ -546,6 +556,9 @@ class Recorder:
         self.samples.append(
             ("r", route, caller, status, ms, nbytes, actor, sql_ms, wait_ms, queries, statements, client, parts)
         )
+        if caller == "human" and route in NEEDS_ROUTES:
+            built = parts.get("needs_build") if parts else None
+            self.samples.append(("n", time.time() - ms / 1000, route, actor, queries, ms, built))
 
     def query(self, sql, ms, locked=False):
         if len(self.samples) >= BUFFER:
@@ -706,6 +719,20 @@ class Recorder:
                         self.events.append(s[1:])
                     else:
                         self.events_dropped += 1
+                elif kind == "n":
+                    _, arrived, route, actor, queries, ms, built = s
+                    if len(self.needs) < NEEDS_PER_MINUTE:
+                        detail = {
+                            "arrived": round(arrived, 3),
+                            "person": actor,
+                            "route": route,
+                            "statements": queries,
+                            "ms": round(ms, 1),
+                            "build_ms": round(built, 1) if built is not None else None,
+                        }
+                        self.needs.append((int(arrived), "needs_request", detail))
+                    else:
+                        self.needs_dropped += 1
                 elif kind == "l":
                     _add(self.lag, s[1])
                     self.lag_max = max(self.lag_max, s[1])
@@ -771,8 +798,11 @@ class Recorder:
             requests, slow, lag, lag_max = self.requests, self.slow, self.lag, self.lag_max
             web, web_dropped = self.web, self.web_dropped
             long_holds = self.long_holds + self.open_holds()
-            events = self.events + (
-                [(minute, "events_dropped", {"n": self.events_dropped})] if self.events_dropped else []
+            events = (
+                self.events
+                + ([(minute, "events_dropped", {"n": self.events_dropped})] if self.events_dropped else [])
+                + self.needs
+                + ([(minute, "needs_dropped", {"n": self.needs_dropped})] if self.needs_dropped else [])
             )
             totals = (self.queries, self.sql_ms, self.txns, self.wait_max, self.hold_max, self.hold, self.locked)
             wait_sum = self.wait_sum
@@ -1838,6 +1868,9 @@ def sweep(store, now=None):
         c.execute("DELETE FROM flight_db WHERE created_at<?", (long,))
         c.execute("DELETE FROM flight_events WHERE created_at<? AND kind<>'start'", (long,))
         c.execute(
+            "DELETE FROM flight_events WHERE created_at<? AND kind IN ('needs_request','needs_dropped')", (short,)
+        )
+        c.execute(
             "DELETE FROM flight_events WHERE kind='start' AND id NOT IN "
             "(SELECT id FROM flight_events WHERE kind='start' ORDER BY id DESC LIMIT 500)"
         )
@@ -2376,7 +2409,8 @@ def _view(c, minutes, sections, now, since, until, routes, caller):
             "recent": [
                 {"id": r[0], "at": r[1], "kind": r[2], **_loads(r[3])}
                 for r in c.execute(
-                    "SELECT id,created_at,kind,detail FROM flight_events WHERE created_at>=? ORDER BY id DESC LIMIT 20",
+                    "SELECT id,created_at,kind,detail FROM flight_events WHERE created_at>=? "
+                    "AND kind NOT IN ('needs_request','needs_dropped') ORDER BY id DESC LIMIT 20",
                     (since,),
                 )
             ],
@@ -2384,67 +2418,81 @@ def _view(c, minutes, sections, now, since, until, routes, caller):
     return out
 
 
-# Needs you builds (needs_share._counted notes each as a `needs_build` event). An app open is one person's builds within
-# OPEN_SECONDS of the first; HEAVY and HEAVIEST are the spec's statement bars ("Build Needs you once per change",
-# done-when 6: at most one build over 200 statements an open, none over 650).
+# A person's requests that read Needs you (NEEDS_ROUTES, `needs_request` events). An app open is one person's requests
+# that arrive within OPEN_SECONDS of the first; the spec's bar ("Build Needs you once per change", done-when 6) is at
+# most one request over HEAVY statements an open and none over HEAVIEST. Each request counts whole, whether it built the
+# list (`build_ms`) or was served a kept one.
 OPEN_SECONDS = 10
 HEAVY, HEAVIEST = 200, 650
 
 
 def _needs(c, since, until=None):
-    """Needs you builds in the window: in all and for each person (most builds first, at most 50), with their app
-    opens, the builds over HEAVY and HEAVIEST statements, and the most over HEAVY in one open."""
-    rows = c.execute(
-        "SELECT created_at, detail FROM flight_events WHERE kind='needs_build' AND created_at>=? "
-        + ("AND created_at<? " if until is not None else "")
-        + "ORDER BY created_at, id",
-        (since, until) if until is not None else (since,),
-    ).fetchall()
+    """The window's requests that read Needs you: in all and for each person (most requests first, at most 50), their
+    app opens, the requests over HEAVY and HEAVIEST statements, the opens over the bar, and the needs-you route's own
+    p50 and p95. `complete` is False when the recorder dropped anything in the window (its per-minute allowance, or
+    samples the server dropped), with those minutes in `unverified_minutes`: a clean count there proves nothing."""
+    window = "created_at>=?" + (" AND created_at<?" if until is not None else "")
+    args = (since, until) if until is not None else (since,)
+    rows = [
+        _loads(r[0])
+        for r in c.execute(
+            f"SELECT detail FROM flight_events WHERE kind='needs_request' AND {window} ORDER BY created_at, id", args
+        )
+    ]
+    rows.sort(key=lambda d: float(d.get("arrived") or 0))
+    gaps: dict = {}
+    for at, detail in c.execute(
+        f"SELECT created_at, detail FROM flight_events WHERE kind='needs_dropped' AND {window}", args
+    ):
+        gaps[at // 60 * 60] = gaps.get(at // 60 * 60, 0) + int(_loads(detail).get("n") or 0)
+    for at, n in c.execute(f"SELECT created_at, dropped FROM flight_process WHERE dropped>0 AND {window}", args):
+        gaps[at // 60 * 60] = gaps.get(at // 60 * 60, 0) + int(n)
     people: dict = {}
-    for at, detail in rows:
-        d = _loads(detail)
+    for d in rows:
         p = people.setdefault(
             str(d.get("person") or ""),
-            {"builds": 0, "opens": 0, "over_200": 0, "over_650": 0, "max_statements": 0, "ms": [], "open": None},
+            {"requests": 0, "builds": 0, "over_200": 0, "over_650": 0, "max_statements": 0, "opens": []},
         )
         n = int(d.get("statements") or 0)
-        p["builds"] += 1
+        arrived = float(d.get("arrived") or 0)
+        p["requests"] += 1
+        p["builds"] += d.get("build_ms") is not None
         p["over_200"] += n > HEAVY
         p["over_650"] += n > HEAVIEST
         p["max_statements"] = max(p["max_statements"], n)
-        p["ms"].append(float(d.get("ms") or 0.0))
-        if p["open"] is None or at - p["open"][0] > OPEN_SECONDS:
-            p["opens"] += 1
-            p["open"] = [at, 0]
-            p.setdefault("heavy_opens", []).append(p["open"])
-        p["open"][1] += n > HEAVY
-    out_people = []
+        if not p["opens"] or arrived - p["opens"][-1][0] > OPEN_SECONDS:
+            p["opens"].append([arrived, 0, 0])
+        p["opens"][-1][1] += n > HEAVY
+        p["opens"][-1][2] += n > HEAVIEST
+    listed = []
     for person, p in people.items():
-        heavy = [o[1] for o in p.pop("heavy_opens", [])]
-        ms = p.pop("ms")
-        p.pop("open")
-        out_people.append(
+        opens = p.pop("opens")
+        listed.append(
             {
                 "person": person,
                 **p,
-                "most_over_200_in_one_open": max(heavy, default=0),
-                "opens_with_more_than_one_over_200": sum(1 for h in heavy if h > 1),
-                "p50_ms": _pct(ms, 0.5),
-                "p95_ms": _pct(ms, 0.95),
+                "opens": len(opens),
+                "most_over_200_in_one_open": max((o[1] for o in opens), default=0),
+                "opens_over_the_bar": sum(1 for o in opens if o[1] > 1 or o[2] > 0),
             }
         )
-    out_people.sort(key=lambda p: (-p["builds"], p["person"]))
-    every = [float(_loads(r[1]).get("ms") or 0.0) for r in rows]
+    listed.sort(key=lambda p: (-p["requests"], p["person"]))
+    own = [float(d.get("ms") or 0.0) for d in rows if d.get("route") == "GET /api/v2/needs-you"]
+    dropped = sum(gaps.values())
     return {
-        "builds": len(rows),
-        "opens": sum(p["opens"] for p in out_people),
-        "over_200": sum(p["over_200"] for p in out_people),
-        "over_650": sum(p["over_650"] for p in out_people),
-        "opens_with_more_than_one_over_200": sum(p["opens_with_more_than_one_over_200"] for p in out_people),
-        "max_statements": max((p["max_statements"] for p in out_people), default=0),
-        "p50_ms": _pct(every, 0.5),
-        "p95_ms": _pct(every, 0.95),
-        "people": out_people[:50],
+        "requests": len(rows),
+        "builds": sum(p["builds"] for p in listed),
+        "opens": sum(p["opens"] for p in listed),
+        "over_200": sum(p["over_200"] for p in listed),
+        "over_650": sum(p["over_650"] for p in listed),
+        "opens_over_the_bar": sum(p["opens_over_the_bar"] for p in listed),
+        "max_statements": max((p["max_statements"] for p in listed), default=0),
+        "needs_you_p50_ms": _pct(own, 0.5),
+        "needs_you_p95_ms": _pct(own, 0.95),
+        "complete": dropped == 0,
+        "dropped": dropped,
+        "unverified_minutes": sorted(gaps)[:100],
+        "people": listed[:50],
     }
 
 
@@ -2455,6 +2503,7 @@ def wire(app):
 
 
 router = api_routing.router()
+PERSON_KEYS = ("actor", "person", "reader", "by", "who", "human")
 
 
 @router.get("/api/v2/system/metrics")
@@ -2500,6 +2549,10 @@ def system_metrics(
             row.pop("actor", None)
         for n, row in enumerate((out.get("needs") or {}).get("people") or [], 1):
             row["person"] = f"person {n}"
+        # An event's detail may name who it was about (a reader, a person, an actor): a bot reads what happened.
+        for row in (out.get("events") or {}).get("recent") or []:
+            for key in PERSON_KEYS:
+                row.pop(key, None)
     return out
 
 

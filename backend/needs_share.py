@@ -92,24 +92,17 @@ def mark(c: Any) -> tuple[Any, ...] | None:
 
 
 def items(
-    c: Any,
-    viewer: str,
-    snoozed: str,
-    build: Callable[[], Items],
-    alone: Callable[[], Items],
-    wakes: Any = None,
-    person: str = "",
+    c: Any, viewer: str, snoozed: str, build: Callable[[], Items], alone: Callable[[], Items], wakes: Any = None
 ) -> Items:
     """`build()`'s list for this viewer at the caller's change mark: kept, being built by another caller, or built here
     and kept; a copy of the caller's own each time. `alone()` when the list is not shared: the caller's own build.
     `wakes()` is when the caller's next snoozed ask comes back (ask_snoozes.next_end): part of the key, so the list
-    the app reads again at that moment holds it, with no write to move the mark. Each build (not a kept or waited-on
-    list) is noted in the flight recorder as `person`'s (`_counted`)."""
+    the app reads again at that moment holds it, with no write to move the mark."""
     if getattr(_local, "building", False):
         return alone()
     at = mark(c)
     if at is None:
-        return _counted(alone, c, person)
+        return _counted(alone)
     key: Key = (
         c.store_token,
         getattr(c, "pool_file", None),
@@ -140,16 +133,16 @@ def items(
         left = WAIT - (now - started)
         if left <= 0:
             # A build begun long ago is stuck behind something: waiting on it would only hold this caller too.
-            return _counted(alone, c, person)
+            return _counted(alone)
         try:
             return _copy(pending.result(timeout=left))
         except TimeoutError:
             # Its build took too long: this caller builds on its own, as before sharing. A build that failed fails
             # each caller that waited on it, as their own build would have.
-            return _counted(alone, c, person)
+            return _counted(alone)
     began = clock()
     try:
-        built = _counted(build, c, person)
+        built = _counted(build)
     except BaseException as failed:
         with _lock:
             _building.pop(key, None)
@@ -174,32 +167,20 @@ def _copy(value: Any) -> Any:
     return value
 
 
-def _counted(build: Callable[[], Items], c: Any = None, person: str = "") -> Items:
-    """`build()`, counted, and noted in the flight recorder's events as a `needs_build`: whose list, the request it
-    ran in, its milliseconds and its statements (the request's own, counted while it built). Events are kept LONG_DAYS,
-    so builds per app open can be read over a week (`flight._needs`); slow samples are kept about an hour."""
+def _counted(build: Callable[[], Items]) -> Items:
+    """`build()`, counted, and timed as the request's `needs_build` part: the flight recorder's record of the request
+    (flight.NEEDS_ROUTES) says it built the list, where a kept or waited-on list has no such part."""
     from . import flight
 
     global builds
     _local.building = True
-    started, before = time.perf_counter(), flight.statements_now()
     try:
         with _lock:
             builds += 1
-        return build()
+        with flight.part("needs_build"):
+            return build()
     finally:
         _local.building = False
-        after = flight.statements_now()
-        flight.note(
-            c,
-            "needs_build",
-            {
-                "person": person,
-                "route": flight.route_now(),
-                "ms": round((time.perf_counter() - started) * 1000, 1),
-                "statements": after - before if after is not None and before is not None else None,
-            },
-        )
 
 
 def clear() -> None:
