@@ -149,6 +149,12 @@ impl Logins {
             } else {
                 read_usage(&text_of(&job["token"])).await
             };
+            // Only a server whose job asks reads it (backend/claude_login.py `UsageResult` refuses it otherwise).
+            if job["scoped_model"] != true {
+                if let Some(fields) = result.as_object_mut() {
+                    fields.remove("scoped_model");
+                }
+            }
             result["id"] = json!(id);
             if let Err(e) = runner
                 .client
@@ -737,8 +743,14 @@ pub fn usage_of(v: &Value, now: f64) -> Value {
         return json!({"state": "failed"});
     };
     let mut models = vec![];
+    // The first model-scoped limit, kept or not: a turn's model-scoped week is that model's (backend
+    // model_subscriptions.py `_with_model_week`, as T3 Code maps it).
+    let mut scoped = Value::Null;
     for limit in v["limits"].as_array().into_iter().flatten() {
         let name = text_of(&limit["scope"]["model"]["display_name"]);
+        if scoped.is_null() && !name.is_empty() && name.len() <= 80 {
+            scoped = json!(name);
+        }
         if name.is_empty() || name.len() > 80 || limit["is_active"] == false || models.len() >= 10 {
             continue;
         }
@@ -748,6 +760,7 @@ pub fn usage_of(v: &Value, now: f64) -> Value {
         }
     }
     json!({"state": "succeeded", "seven_day": week, "five_hour": window(&v["five_hour"]), "models": models,
+           "scoped_model": scoped,
            "reset_credits": reset_credits(&v["cedar_ember"], now)})
 }
 
@@ -1014,6 +1027,22 @@ mod tests {
         assert_eq!(
             got["models"],
             json!([{"model": "Opus", "used_percent": 97.0, "resets_at": "2026-11-20T10:00:00Z"}])
+        );
+        assert_eq!(got["scoped_model"], "Opus");
+        // The first model-scoped limit is named even when it is not kept (inactive, or no reset): a turn's model
+        // week is that model's, never the next one's.
+        let first_dropped = json!({"seven_day": v["seven_day"], "limits": [
+            {"kind": "weekly", "percent": 10},
+            {"kind": "weekly", "percent": 50, "is_active": false, "scope": {"model": {"display_name": "Haiku"}}},
+            {"kind": "weekly", "percent": 97, "resets_at": "2026-11-20T10:00:00Z", "scope": {"model": {"display_name": "Opus"}}}
+        ]});
+        let got = usage_of(&first_dropped, 0.0);
+        assert_eq!(
+            (
+                got["scoped_model"].clone(),
+                got["models"][0]["model"].clone()
+            ),
+            (json!("Haiku"), json!("Opus"))
         );
         assert_eq!(
             usage_of(&json!({"five_hour": {"utilization": 3}}), 0.0)["state"],

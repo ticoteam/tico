@@ -3969,7 +3969,10 @@ pub(crate) fn rate_limit_windows(info: &Value) -> Vec<Value> {
             p
         }
     };
-    let own = fraction(&info["utilization"]).filter(|_| minutes(named).is_some());
+    // One model's own week (T3 Code's model-scoped weekly window): no length of its own, so it is marked as a model's
+    // and never stands for the plan's week (the server shows it on that model's row, model_subscriptions._plan_usage).
+    let model = named == "seven_day_overage_included";
+    let own = fraction(&info["utilization"]).filter(|_| minutes(named).is_some() || model);
     let mut out = vec![];
     let mut covered = false;
     for (name, window) in info["unifiedWindows"].as_object().into_iter().flatten() {
@@ -3991,8 +3994,12 @@ pub(crate) fn rate_limit_windows(info: &Value) -> Vec<Value> {
     if !covered {
         let window = minutes(named).map_or(Value::Null, |m| json!(m));
         let used = own.map(percent);
-        out.push(json!({"used_percent": used, "window_minutes": window, "resets_at": iso(&info["resetsAt"]),
-                        "status": info.get("status").cloned().unwrap_or(Value::Null)}));
+        let mut reading = json!({"used_percent": used, "window_minutes": window, "resets_at": iso(&info["resetsAt"]),
+                        "status": info.get("status").cloned().unwrap_or(Value::Null)});
+        if model {
+            reading["scope"] = json!("model");
+        }
+        out.push(reading);
     }
     out
 }
@@ -7164,6 +7171,27 @@ cat >/dev/null"#;
         assert_eq!(
             crate::subscription_refresh::plan_week(line.as_bytes())["plan"]["used_percent"],
             42.0
+        );
+    }
+
+    #[test]
+    fn a_models_own_week_carries_its_percentage_and_says_it_is_one_models() {
+        // `seven_day_overage_included` is one model's weekly allowance (T3 Code, claudeUsageLimits.ts:166-215): its
+        // percentage goes out marked as a model's, with no window length (`a_model_scoped_week_is_never_the_plans_week`).
+        let info = json!({"status": "allowed_warning", "rateLimitType": "seven_day_overage_included", "utilization": 0.85,
+                          "resetsAt": 1792440000});
+        assert_eq!(
+            rate_limit_windows(&info),
+            vec![
+                json!({"used_percent": 85.0, "window_minutes": null, "resets_at": iso(&json!(1792440000)),
+                       "status": "allowed_warning", "scope": "model"})
+            ]
+        );
+        // Another unknown window still goes out unknown, and unmarked.
+        let other = rate_limit_windows(&json!({"rateLimitType": "monthly", "utilization": 0.5}));
+        assert!(
+            other[0]["used_percent"].is_null() && other[0].get("scope").is_none(),
+            "{other:?}"
         );
     }
 

@@ -614,7 +614,8 @@ pub fn claude_token_cold(profile: Option<&Profile>) -> bool {
 }
 
 /// Usage window snapshots per (profile, runtime, window) (runner/subscription_usage.py Reports): non-secret. The
-/// window is `weekly` (10080 minutes) or `five_hour` (300); profile "" is the computer's own login.
+/// window is `weekly` (10080 minutes), `five_hour` (300) or `model_weekly` (one model's own week, which a turn reports
+/// with no length: claude.rs `rate_limit_windows`); profile "" is the computer's own login.
 fn weekly() -> &'static Mutex<HashMap<(String, String, &'static str), Value>> {
     static W: OnceLock<Mutex<HashMap<(String, String, &'static str), Value>>> = OnceLock::new();
     W.get_or_init(Default::default)
@@ -632,6 +633,7 @@ pub fn remember_weekly(profile: &str, runtime: &str, event: &Value) {
     let window = match event["window_minutes"].as_u64() {
         Some(10080) => "weekly",
         Some(300) => "five_hour",
+        None if event["scope"] == "model" => "model_weekly",
         _ => return,
     };
     let percent = &event["used_percent"];
@@ -678,10 +680,12 @@ pub fn remember_weekly(profile: &str, runtime: &str, event: &Value) {
         .insert((profile.into(), runtime.into(), window), reading);
 }
 
-/// The usage windows kept for `profile`'s `runtime` login, as `weekly` / `five_hour` fields.
+const WINDOWS: [&str; 3] = ["weekly", "five_hour", "model_weekly"];
+
+/// The usage windows kept for `profile`'s `runtime` login, as `weekly` / `five_hour` / `model_weekly` fields.
 pub fn windows(profile: &str, runtime: &str) -> Map<String, Value> {
     let weekly = weekly().lock().unwrap();
-    ["weekly", "five_hour"]
+    WINDOWS
         .into_iter()
         .filter_map(|w| {
             weekly
@@ -697,19 +701,42 @@ static SERVER_USAGE_SOURCES: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static SERVER_USAGE_ATTEMPTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Whether the server reads `model_weekly` (the heartbeat answer's `subscription_usage_models`): an older one refuses
+/// the field, and with it the whole heartbeat.
+static SERVER_USAGE_MODELS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
-pub fn set_server_takes_usage_sources(sources: bool, attempts: bool) {
+pub fn set_server_takes_usage_sources(sources: bool, attempts: bool, models: bool) {
     SERVER_USAGE_SOURCES.store(sources, std::sync::atomic::Ordering::Relaxed);
     SERVER_USAGE_ATTEMPTS.store(attempts, std::sync::atomic::Ordering::Relaxed);
+    SERVER_USAGE_MODELS.store(models, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A heartbeat refused a model's own week: the server was rolled back since it said it reads one. None is sent until a
+/// heartbeat answer says `subscription_usage_models` again.
+pub fn server_refused_model_weeks() {
+    SERVER_USAGE_MODELS.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// `windows` as the server takes them: each window's origin and subscription id only where the server reads them.
 pub fn windows_for_server(profile: &str, runtime: &str) -> Map<String, Value> {
     let takes = SERVER_USAGE_SOURCES.load(std::sync::atomic::Ordering::Relaxed);
     let attempts = SERVER_USAGE_ATTEMPTS.load(std::sync::atomic::Ordering::Relaxed);
-    windows(profile, runtime)
+    let models = SERVER_USAGE_MODELS.load(std::sync::atomic::Ordering::Relaxed);
+    server_windows(windows(profile, runtime), takes, attempts, models)
+}
+
+/// Kept windows as a server takes them: provenance as `for_server` says, and a model's own week only where it is read.
+fn server_windows(
+    windows: Map<String, Value>,
+    sources: bool,
+    attempts: bool,
+    models: bool,
+) -> Map<String, Value> {
+    windows
         .into_iter()
-        .map(|(w, v)| (w, for_server(v, takes, attempts)))
+        .filter(|(w, _)| models || w != "model_weekly")
+        .map(|(w, v)| (w, for_server(v, sources, attempts)))
         .collect()
 }
 
@@ -732,7 +759,10 @@ fn for_server(mut window: Value, sources: bool, attempts: bool) -> Value {
 /// None when no window says so: the server then waits its own default instead.
 pub fn limit_reset(profile: &str, runtime: &str, now: f64) -> Option<String> {
     windows(profile, runtime)
-        .values()
+        .into_iter()
+        // One model's spent week holds no login: the plan's other models still run.
+        .filter(|(name, _)| name != "model_weekly")
+        .map(|(_, w)| w)
         .filter(|w| {
             w["status"] == "rejected" || w["used_percent"].as_f64().is_some_and(|p| p >= 100.0)
         })
@@ -946,18 +976,17 @@ pub async fn report(
             rows
         }
     };
-    let weekly = weekly().lock().unwrap();
     let takes = SERVER_USAGE_SOURCES.load(std::sync::atomic::Ordering::Relaxed);
     let attempts = SERVER_USAGE_ATTEMPTS.load(std::sync::atomic::Ordering::Relaxed);
+    let models = SERVER_USAGE_MODELS.load(std::sync::atomic::Ordering::Relaxed);
     rows.into_iter()
         .map(|mut p| {
             let name = text_of(&p["name"]);
             if let Some(rts) = p["runtimes"].as_object_mut() {
                 for (runtime, state) in rts.iter_mut() {
-                    for window in ["weekly", "five_hour"] {
-                        if let Some(w) = weekly.get(&(name.clone(), runtime.clone(), window)) {
-                            state[window] = for_server(w.clone(), takes, attempts);
-                        }
+                    let kept = server_windows(windows(&name, runtime), takes, attempts, models);
+                    for (window, w) in kept {
+                        state[window] = w;
                     }
                     // The account only beside a login that is not known to be signed out.
                     if state["signed_in"] != false {
@@ -1287,6 +1316,42 @@ pub(crate) mod tests {
             for_server(window, false, false),
             json!({"used_percent": 40})
         );
+    }
+
+    #[test]
+    fn a_models_own_week_is_kept_beside_the_plans_and_sent_only_to_a_server_that_reads_it() {
+        let now = crate::util::epoch_s();
+        let reset = crate::util::iso(&json!(now + 3600.0));
+        remember_weekly(
+            "model-week-test",
+            "claude",
+            &json!({"used_percent": 17.0, "window_minutes": 10080, "resets_at": reset, "origin": "login"}),
+        );
+        remember_weekly(
+            "model-week-test",
+            "claude",
+            &json!({"used_percent": 100.0, "window_minutes": null, "scope": "model", "resets_at": reset,
+                    "status": "rejected", "origin": "login"}),
+        );
+        let kept = windows("model-week-test", "claude");
+        assert_eq!(
+            (
+                kept["weekly"]["used_percent"].clone(),
+                kept["model_weekly"]["used_percent"].clone()
+            ),
+            (json!(17.0), json!(100.0))
+        );
+        // One model's spent week holds no login: the plan's other models still run.
+        assert_eq!(limit_reset("model-week-test", "claude", now), None);
+        let names = |models| {
+            server_windows(kept.clone(), true, true, models)
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(true), ["weekly", "model_weekly"]);
+        assert_eq!(names(false), ["weekly"]);
+        forget_windows("model-week-test", "claude");
     }
 
     #[test]

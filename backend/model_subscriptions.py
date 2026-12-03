@@ -1230,7 +1230,7 @@ def remember_turn_usage(c, runner_id, runtimes):
     exits = None
     routes = {}
     for runtime, state in runtimes.items():
-        for window in ("weekly", "five_hour"):
+        for window in ("weekly", "five_hour", "model_weekly"):
             reading = provenance(state.get(window))
             if not reading or reading.get("origin") != "subscription" or not (sid := reading.get("subscription_id")):
                 continue
@@ -1297,7 +1297,7 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
     meta = ctx["meta"].get(SR.plan_key(sub["id"])) or {}
     if not route and sub["kind"] == plan_exits.CODEX_KIND and (meta.get("request") or {}).get("kind") == "oauth_usage":
         meta = {k: v for k, v in meta.items() if k not in ("reading", "five_hour", "request")}
-    turn_weekly, turn_five_hour = (
+    turn_weekly, turn_five_hour, turn_model_weekly = (
         meta.get(field)
         if meta.get(field + "_exit") is None
         or (
@@ -1307,7 +1307,7 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
             and (meta.get(field) or {}).get("attempt_id")
         )
         else None
-        for field in ("turn_weekly", "turn_five_hour")
+        for field in ("turn_weekly", "turn_five_hour", "turn_model_weekly")
     )
     has_turn_reading = bool(turn_weekly or turn_five_hour)
     has_own_reading = bool(SR.plan_reading(meta) or meta.get("five_hour"))
@@ -1329,6 +1329,7 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
     now = datetime.now(timezone.utc)
     account_of_plan = _plan_identity(sub)
     best, weekly, percent_missing, outside = None, None, False, False
+    model_week = None  # the newest turn's model-scoped week: (used percent, taken, resets at)
     for grant in readers:
         runner_id = grant["runner_id"]
         profile = ctx["ready"][runner_id].get("computer_profile") or ""
@@ -1375,6 +1376,7 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
         (meta.get("five_hour") if sub["kind"] == "claude_login" or route else None, "five_hour", "5h"),
         (turn_weekly, "weekly", "week"),
         (turn_five_hour, "five_hour", "5h"),
+        (turn_model_weekly, "model_weekly", ""),
     ):
         own = weekly_snapshot(reading, window)
         if (
@@ -1385,6 +1387,10 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
         ):
             continue
         taken = _at(own["reported_at"])
+        if window == "model_weekly":
+            if model_week is None or taken > model_week[1]:
+                model_week = (own["used_percent"], taken, own["resets_at"])
+            continue
         candidate = (own["used_percent"], taken, label, own["resets_at"])
         if windows is not None:
             windows.append(
@@ -1420,6 +1426,9 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
                     windows.append(
                         ("model", model["model"], own["used_percent"], _at(model["resets_at"]), _at(reported))
                     )
+    models = _with_model_week(
+        models, meta.get("scoped_model"), (SR.plan_reading(meta) or {}).get("reported_at"), model_week
+    )
     credits = claude_login.reset_credits(meta, since) if sub["kind"] == "claude_login" else None
     extra = {
         **({"models": models} if models else {}),
@@ -1450,6 +1459,20 @@ def _plan_usage(c, sub, runtime, ctx, windows=None):
     if not any(model_login._online(runners[g["runner_id"]]) for g in readers):
         return reason("Its computers are offline")
     return reason("Waiting for a computer to report")
+
+
+def _with_model_week(models, named, read_at, model_week):
+    """The rows Settings > Models shows: a turn's model-scoped week (Claude's `seven_day_overage_included`) on the model
+    the plan's last read (taken at `read_at`) named first (`named`, its `scoped_model`, as T3 Code maps it), while the
+    turn is newer than that read. Shown
+    only: holds and routing keep the read's own figures (`windows`). A read that named none moves no row."""
+    if not model_week or (read_at and model_week[1] <= _at(read_at)):
+        return models
+    used, _, resets = model_week
+    return [
+        {**m, "used_percent": used, **({"resets_at": resets} if resets else {})} if m.get("model") == named else m
+        for m in models
+    ]
 
 
 def payment_item(c, sid):

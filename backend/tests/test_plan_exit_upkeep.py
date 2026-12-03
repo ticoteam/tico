@@ -1072,3 +1072,60 @@ def test_a_disconnected_plan_or_a_model_with_no_shared_effort_offers_nothing(api
     assert rows["gpt-6.2-astra"]["deprecated"] is True, "a plan that needs reconnecting offers nothing"
     assert rows["gpt-6.2-sol"]["deprecated"] is True, "no effort both sides take"
     assert list(rows["gpt-6-luna"]["efforts"]) == ["low", "max"] and rows["gpt-6-luna"]["default_effort"] == "max"
+
+
+def test_a_turns_model_week_shows_on_the_model_row_the_plans_read_named(api):
+    """A turn's model-scoped weekly window (Claude Code's `seven_day_overage_included`, runner-rs claude.rs
+    `rate_limit_windows`) is the week of one model: the first model-scoped limit the plan's last usage read listed
+    (`scoped_model`). Settings > Models shows that row at the turn's percentage while the turn is newer than the read,
+    never as the plan's week, never on another model, and holds keep reading the read's own figure."""
+    setup(api)
+    company(api)
+    machine = computer(api, "Plan computer")
+    sid = add(api, "claude_login", full())["id"]
+    agent_on(api, machine, "ops", sid)
+    turn(api, machine, "ops")
+    read_at = H.now()
+    past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+
+    def read(models, scoped="Opus", at=read_at):
+        with api.app.state.store.transaction() as c:
+            meta = claude_login._usage_meta(c, sid)
+            mark = {"reported_at": at, "status": None, "origin": "subscription", "subscription_id": sid}
+            meta.update(reading={**window(40), **mark}, models=models, scoped_model=scoped)
+            claude_login._save_usage_meta(c, sid, meta)
+
+    def rows():
+        [plan] = get(api, "model-subscriptions")["subscriptions"]
+        return [(m["model"], m["used_percent"]) for m in plan["usage"].get("models", [])], plan["usage"]
+
+    def hold_windows():
+        found = []
+        with api.app.state.store.read() as c:
+            sub = dict(c.execute("SELECT * FROM model_subscriptions WHERE id=?", (sid,)).fetchone())
+            ctx = {"runners": {}, "grants": {}, "meta": {SR.plan_key(sid): claude_login._usage_meta(c, sid)}}
+            MS._plan_usage(c, sub, "claude", ctx, windows=found)
+        return [(name, used) for kind, name, used, *_ in found if kind == "model"]
+
+    read([{"model": "Opus", **window(70)}, {"model": "Sonnet", **window(10)}])
+    origin = {"origin": "subscription", "subscription_id": sid}
+    answer = heartbeat(
+        api, machine, "ops", model_weekly={**window(100), "reported_at": H.shift(read_at, seconds=2), **origin}
+    )
+    assert answer["subscription_usage_models"] is True
+    with api.app.state.store.read() as c:
+        assert metadata(c, SR.plan_key(sid))["turn_model_weekly"]["used_percent"] == 100
+    shown, usage = rows()
+    assert shown == [("Opus", 100), ("Sonnet", 10)]
+    assert (usage["window"], usage["used_pct"], usage["weekly_used_pct"]) == ("week", 40, 40)
+    # Shown only: a hold on Opus still reads the read's 70, not the turn's 100.
+    assert hold_windows() == [("Opus", 70), ("Sonnet", 10)]
+    # The model the read named first has reset since: the turn's figure lands on no other model.
+    read([{"model": "Opus", "used_percent": 70, "resets_at": past}, {"model": "Sonnet", **window(10)}])
+    assert rows()[0] == [("Sonnet", 10)]
+    # A read that named no model-scoped limit (an older computer) moves no row.
+    read([{"model": "Opus", **window(70)}, {"model": "Sonnet", **window(10)}], scoped=None)
+    assert rows()[0] == [("Opus", 70), ("Sonnet", 10)]
+    # A read taken after the turn is the model's newer figure again.
+    read([{"model": "Opus", **window(70)}, {"model": "Sonnet", **window(10)}], at=H.shift(read_at, seconds=5))
+    assert rows()[0] == [("Opus", 70), ("Sonnet", 10)]

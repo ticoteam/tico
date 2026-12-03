@@ -449,7 +449,7 @@ class GoalReadiness(Contract):
         for key in ("goals", "commands"):
             if key not in self.model_fields_set:
                 data.pop(key, None)
-        for key in ("account", "weekly", "five_hour"):
+        for key in ("account", "weekly", "five_hour", "model_weekly"):
             if key in data and data[key] is None:
                 data.pop(key)
         return data
@@ -527,6 +527,8 @@ class RuntimeReadiness(GoalReadiness):
     # the account. Their resets are checked against each window's length when the heartbeat is stored.
     weekly: UsageWindow = None
     five_hour: UsageWindow = None
+    # One model's own week from a turn (SubscriptionRuntime.model_weekly).
+    model_weekly: UsageWindow = None
 
 
 class McpReport(Contract):
@@ -875,6 +877,8 @@ class SubscriptionRuntime(Contract):
     weekly: SubscriptionWeekly | None = None
     # The 5-hour usage window, when the provider reports one (#610).
     five_hour: SubscriptionWeekly | None = None
+    # One model's own week, as a turn reports it (Claude's model-scoped weekly limit); no window length of its own.
+    model_weekly: SubscriptionWeekly | None = None
     account: Account = None
 
 
