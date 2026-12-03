@@ -44,6 +44,9 @@ export interface PhoneCardsProps {
   /** Search, from the bar. */
   onSearch?: () => void;
   onCardChange?: (card: PhoneCard) => void;
+  /** The page comes forward over any card as it opens: a call's (its Leave must show). A call is started or joined from
+      a button in Tico's card or the menu's, and only a link puts a card down by itself. */
+  front?: boolean;
 }
 
 export interface PhoneCardsControls {
@@ -93,7 +96,7 @@ function Tab({ name, label, on = false, onClick, children }: { name: string; lab
   );
 }
 
-export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, onCardChange }: PhoneCardsProps) {
+export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tucked = false, chatKey, onSearch, onCardChange, front = false }: PhoneCardsProps) {
   const router = useRouter({ warn: false });
   // a chat that opens comes up and one that ends goes down. An address that already names one (a shared link, a
   // reload) opens on it. A page's own chat (`tucked`) waits behind its icon unless the address names a chat.
@@ -126,6 +129,11 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   }
   if (wasTucked !== tucked) setWasTucked(tucked);
   if (wasKey !== chatKey) setWasKey(chatKey);
+  const [wasFront, setWasFront] = useState(front);
+  if (wasFront !== front) {
+    setWasFront(front);
+    if (front && card !== 'none') setCard('none');
+  }
 
   // ---------- focus and the callback: everything that follows a change of card ----------
   const was = useRef<PhoneCard>('none');

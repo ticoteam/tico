@@ -426,6 +426,7 @@ function Drawn(p: FrameProps & { arr: Arrangement; win: ReturnType<typeof useWin
           tucked={tucked || lip}
           chatKey={owner?.address}
           onCardChange={onCard}
+          front={p.arr === 'call'}
           labels={owner ? { chat: owner.name } : undefined}
           faces={{ ...bar.faces, ...(owner && { chat: owner.face }) }}
           onSearch={p.onSearch}

@@ -445,6 +445,20 @@ describe('phone: the frame', () => {
     expect(up()).toBe('tico');
   });
 
+  // Dec 3: Call in Tico's card head opened the call's page under the card, its Leave out of sight and no call bar
+  it("a call's page opened from Tico's card comes forward, so its Leave shows", async () => {
+    const router = onPhone(PhoneShell, '/tasks');
+    await screen.findByRole('heading', { name: 'Tasks' });
+    act(() => foldSheet('tico', false));
+    expect(up()).toBe('tico');
+    await act(() => router.navigate({ to: '/call/abc' as never }));
+    expect(await screen.findByRole('heading', { name: 'Pricing review' })).toBeTruthy();
+    expect(up()).toBe('none');
+    // raised again on the call, it stays up
+    act(() => foldSheet('tico', false));
+    expect(up()).toBe('tico');
+  });
+
   it('a page with a second chat in its address still opens on the chat (A1)', async () => {
     onPhone(PhoneShell, '/roadmap?chat=agent:builder');
     expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
