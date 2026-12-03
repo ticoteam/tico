@@ -6,7 +6,7 @@ import pytest
 
 from backend import updates
 from backend.store import H
-from backend.tests.helpers.api import as_member, get, put, restrict
+from backend.tests.helpers.api import as_member, get, post, put, restrict
 from backend.tests.helpers.assistant import asked, assistant_turn, turn_message
 from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.thread_api import new_thread, say
@@ -161,7 +161,11 @@ def test_assistant_thread_read_audit_records_the_citation_for_both_modes(api):
     _, attempt = assistant_turn(api, "ben-test", "Mark my threads read.")
     token = attempt["token"]
     cited = turn_message(api, attempt)
-    single = new_thread(api, body="Read this post.")["id"]
+    single = post(
+        api, "threads", {"title": "Private conversation", "audience": "members", "members": ["human:cara"]}, "ben-test"
+    )["id"]
+    say(api, single, "Read this post.", token="cara-test")
+    get(api, f"threads/{single}", "ana-test", expected=404)
     root = new_thread(api)["id"]
     root_post = say(api, root, "Read this thread.")
     child = new_thread(api, members=(), parent_message_id=root_post["id"])["id"]
@@ -170,13 +174,32 @@ def test_assistant_thread_read_audit_records_the_citation_for_both_modes(api):
     single_mark = asked(api, f"threads/{single}/read", {"seq": 1}, token, "turn")
     subtree_mark = asked(api, f"threads/{root}/read-all", {}, token, "turn")
 
-    with api.app.state.store.read() as c:
-        audit = {
-            (row["object"], row["actor"], row["via"]): json.loads(row["after"])
-            for row in c.execute("SELECT object, actor, via, after FROM audit_log WHERE actor='human:ben'")
-        }
     for thread, mode, result in ((single, "read", single_mark), (root, "read-all", subtree_mark)):
-        entry = audit[(f"thread:{thread}", "human:ben", "assistant")]
-        assert entry["action"] == mode
-        assert entry["result"] == result
-        assert entry["delegation"]["cited"] == cited
+        path = f"audit?object=thread:{thread}"
+        [entry] = [row for row in get(api, path, "ben-test")["rows"] if row["via"] == "assistant"]
+        assert entry["actor"] == "human:ben"
+        assert entry["via"] == "assistant"
+        assert entry["after"]["action"] == mode
+        assert entry["after"]["result"] == result
+        assert entry["after"]["delegation"]["cited"] == cited
+        assert all(row["via"] != "assistant" for row in get(api, path, "ana-test")["rows"])
+
+
+def test_assistant_read_rechecks_the_instruction_in_the_write_transaction(api, monkeypatch):
+    _, attempt = assistant_turn(api, "ben-test", "Mark my inbox items read.")
+    cited = turn_message(api, attempt)
+    thread = new_thread(api, body="Leave this unread if the instruction changes.")["id"]
+    path = f"threads/{thread}/read"
+    store = api.app.state.store
+    mutate = store.mutate
+
+    def mutate_after_edit(identity, operation, *args, **kwargs):
+        if operation == f"/api/v2/{path}":
+            with store.transaction() as c:
+                c.execute("UPDATE messages SET edited_at=? WHERE id=?", (H.now(), cited))
+        return mutate(identity, operation, *args, **kwargs)
+
+    monkeypatch.setattr(store, "mutate", mutate_after_edit)
+    refused = asked(api, path, {"seq": 1}, attempt["token"], "turn", expected=403)
+    assert refused["error"]["code"] == "on_behalf_of"
+    assert get(api, f"threads/{thread}", "ben-test")["me"]["unread"] == 1
