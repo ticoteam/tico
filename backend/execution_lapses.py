@@ -260,7 +260,7 @@ def expire(
                 E.H.TICO_ACTOR,
                 row["id"],
                 exit_code="failed" if state == "failed" else "interrupted",
-                summary=reason if state == "failed" else "Runner lease expired",
+                summary=reason or (E.LAPSED + "." if silent else "Runner lease expired (no heartbeat)"),
                 usage_reason="no_result",
             )
             if not completing:

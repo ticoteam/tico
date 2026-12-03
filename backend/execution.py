@@ -1083,6 +1083,34 @@ class Execution:
     maintenance_due = _picking.maintenance_due
     maintain = _picking.maintain
 
+    def claim_checked(self, c, who, body, **options):
+        """`claim`, its answer checked for the computer inside the claim's own write, before its lease commits.
+
+        Room history the run no longer reads is left out (privacy.drop_unreadable_history), so one stale link never
+        stops a chat. An answer still refused (the turn's own message names what its reader may not read) commits no
+        lease: the claim is rolled back, its job waits on a claim hold (bot_stops.hold_job: backing off, with the
+        reason on its bot's Needs-you item) and the computer is told to wait, so it never holds a lease it was not
+        given and retries nothing hot."""
+        c.execute("SAVEPOINT claim_privacy")
+        answer = self.claim(c, who, body, **options)
+        attempt = answer.get("attempt") if isinstance(answer, dict) else None
+        try:
+            try:
+                privacy.require_payload(c, who, answer)
+            except Problem:
+                privacy.require_payload(c, who, privacy.drop_unreadable_history(c, who, answer))
+        except Problem as refused:
+            aid = attempt.get("id") if isinstance(attempt, dict) else None
+            job = c.execute("SELECT job_id FROM attempts WHERE id=?", (aid,)).fetchone()
+            c.execute("ROLLBACK TO claim_privacy")
+            c.execute("RELEASE claim_privacy")
+            reason = "privacy: " + refused.detail
+            if job:
+                bot_stops.hold_job(c, self.store.settings, job["job_id"], reason)
+            return {"attempt": None, "waiting": reason}
+        c.execute("RELEASE claim_privacy")
+        return answer
+
     def claim(self, c, who, body, selected=None, *, prepared=False, maintained=False, failed=None, finance_for=None):
         """`maintained`: the claim route ran `maintain` in its own write before its read snapshot chose `selected`,
         so a job that expiry requeued was there to choose, and this write rechecks only that job.

@@ -590,48 +590,13 @@ def attempt_reader(c, who, aid):
 def assistant_room_actor(c, actor, message):
     """The person a run for their own message in their Assistant room is read as, else `actor`. The Assistant works
     with that person's rights, so its replies there can link tasks only the person reads; its next run's claim names
-    them in the room's history and must not be refused for it (a refused claim stops the chat answering). Their own
-    message is one they sent by hand or with their personal token (refs.via "token"), as auth.assistant_principal
-    takes it, in the room or a sub-thread of it; one the Assistant, Agent Ops or a relay wrote for them is not."""
-    message = dict(message or {})
-    refs = H._json(message.get("refs"), {}) or {}
-    if (
-        not isinstance(refs, dict)
-        or not isinstance(actor, str)
-        or not actor.startswith("bot:")
-        or actor != message.get("recipient_id")
-        or refs.get("assistant") is not True
-        or refs.get("via") not in (None, "", "token")
-        or message.get("deleted_at")
-    ):
+    them in the room's history and must not be refused for it (a refused claim stops the chat answering). Whose own
+    message it is, is rooms.assistant_turn_person: the one rule auth.assistant_principal and rooms.run_scope read too."""
+    if not isinstance(actor, str) or not actor.startswith("bot:"):
         return actor
     from . import rooms
 
-    room = H.conversation(c, message.get("conversation_id")) or {}
-    # A sub-thread's root decides, as rooms.run_scope reads it; a closed sub-thread or root is no one's chat.
-    root = room
-    if room.get("scope") != rooms.PERSONAL and room.get("root_id") and room["root_id"] != room.get("id"):
-        root = H.conversation(c, room["root_id"]) or {}
-    owner = root.get("owner_id")
-    if (
-        root.get("scope") == rooms.PERSONAL
-        and root.get("room_key") == rooms.ASSISTANT_ROOM
-        and not room.get("closed_at")
-        and not root.get("closed_at")
-        and owner == message.get("sender_id")
-        and str(owner).startswith("human:")
-        and _signs_in(c, owner)
-    ):
-        return owner
-    return actor
-
-
-def _signs_in(c, person):
-    """Whether the person is on the roster and may sign in now (auth.standing)."""
-    from .auth import standing
-
-    human = H.human(c, H.actor_id(person))
-    return bool(human) and not standing(c, human["id"])
+    return rooms.assistant_turn_person(c, message, actor) or actor
 
 
 def message_readable(c, actor, message, current=False):
@@ -990,6 +955,57 @@ def _prime_payload_messages(c, payload):
         prime_queued(c, H.prime_messages(c, ids).values())
 
 
+def _runner_reader(c, who, payload, principal):
+    """Whom a computer's answer about one run is read as: the bot it hosts, as that run reads."""
+    attempt = payload.get("attempt")
+    aid = payload.get("attempt_id") or (attempt.get("id") if isinstance(attempt, dict) else None)
+    if aid:
+        hosted = c.execute(
+            "SELECT a.bot_id FROM attempts a JOIN assignments x ON x.bot=a.bot_id "
+            "WHERE a.id=? AND a.runner_id=? AND x.runner_id=?",
+            (aid, who.runner_id, who.runner_id),
+        ).fetchone()
+        if not hosted:
+            raise Problem("privacy", "This execution is no longer assigned to this computer", 403)
+        principal = "bot:" + hosted["bot_id"]
+    if isinstance(attempt, dict) and attempt.get("bot_id"):
+        principal = "bot:" + attempt["bot_id"]
+    if aid:
+        origin = read_cache.one(
+            c,
+            "SELECT m.* FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id WHERE a.id=?",
+            (aid,),
+        )
+        person = assistant_room_actor(c, principal, origin)
+        # Any other run is read as its claim was built (actor, rooms.run_scope): the shared Assistant's run reads what
+        # its person reads in their own room, its own turn's task, or nothing once its person may not sign in; every
+        # other bot reads as itself.
+        principal = person if person != principal else H.run_principal(principal, aid)
+    return principal
+
+
+def drop_unreadable_history(c, who, answer, principal=None):
+    """A claim's room history keeps only what its run reads now (fail-soft): an older message naming a task, meeting or
+    page its reader has lost is left out of `history` and `moved_history`, so one stale link never refuses every later
+    claim of the room. The rest of the answer is still checked whole (require_payload)."""
+    attempt = answer.get("attempt") if isinstance(answer, dict) else None
+    attempt = attempt if isinstance(attempt, dict) else {}
+    lists = [key for key in ("history", "moved_history") if isinstance(attempt.get(key), list)]
+    if lists and principal is None:
+        principal = _runner_reader(c, who, answer, who.actor) if who.role == "runner" else actor(who)
+    for key in lists:
+        attempt[key] = [item for item in attempt[key] if _payload_readable(c, who, item, principal)]
+    return answer
+
+
+def _payload_readable(c, who, payload, principal):
+    try:
+        require_payload(c, who, payload, principal)
+    except Problem:
+        return False
+    return True
+
+
 def require_payload(c, who, payload, principal=None, checked_for=None):
     """Cached writes are reads too; a stored response cannot restore revoked access.
 
@@ -1000,31 +1016,8 @@ def require_payload(c, who, payload, principal=None, checked_for=None):
         _prime_payload_messages(c, payload)
     principal = principal or actor(who)
     if who.role == "runner" and isinstance(payload, dict) and principal == who.actor:
+        principal = _runner_reader(c, who, payload, principal)
         attempt = payload.get("attempt")
-        aid = payload.get("attempt_id") or (attempt.get("id") if isinstance(attempt, dict) else None)
-        if aid:
-            hosted = c.execute(
-                "SELECT a.bot_id FROM attempts a JOIN assignments x ON x.bot=a.bot_id "
-                "WHERE a.id=? AND a.runner_id=? AND x.runner_id=?",
-                (aid, who.runner_id, who.runner_id),
-            ).fetchone()
-            if not hosted:
-                raise Problem("privacy", "This execution is no longer assigned to this computer", 403)
-            principal = "bot:" + hosted["bot_id"]
-        if isinstance(attempt, dict) and attempt.get("bot_id"):
-            principal = "bot:" + attempt["bot_id"]
-        if aid:
-            origin = read_cache.one(
-                c,
-                "SELECT m.* FROM attempts a JOIN jobs j ON j.id=a.job_id "
-                "JOIN messages m ON m.id=j.message_id WHERE a.id=?",
-                (aid,),
-            )
-            person = assistant_room_actor(c, principal, origin)
-            # Any other run is read as its claim was built (actor, rooms.run_scope): the shared Assistant's run reads
-            # what its person reads in their own room, its own turn's task, or nothing once its person may not sign
-            # in; every other bot reads as itself.
-            principal = person if person != principal else H.run_principal(principal, aid)
         if isinstance(attempt, dict) and attempt.get("bot_id"):
             if not attempt_readable(c, principal, attempt.get("id")):
                 raise Problem("privacy", "This execution is no longer available", 403)
