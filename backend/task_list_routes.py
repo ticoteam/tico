@@ -70,7 +70,6 @@ LIST_FILTERS = frozenset(
         "labels",
         "turn",
         "due",
-        "late",
         "after",
         "counts",
         "exact",
@@ -208,7 +207,7 @@ router = api_routing.router()
     **api_v2(
         "Tasks",
         "listTasks",
-        "Tasks the caller can see, brief: each row's version, pipeline_id, stage_id, owner, turn (whose turn it is, and why), late and snoozed. q matches title words or #N; status (open, done, closed), number and updated_since filter, member=<actor> keeps the tasks that person or bot is on in some role (role=<name> narrows it to one), assignee=<actor|me> the tasks for that person or bot (who they are for, kept across stage moves; owner= is who has it now), brief=true leaves out bodies. Snoozed tasks are left out unless snoozed=only|all, status=all, or asked for by ids or number. Each answer carries a `cursor`; changed_after=<cursor> with the same filters answers only the tasks changed since (`tasks`) and the ids that left (`gone`), or `reset: true` to read in full. A full read has an ETag: If-None-Match answers 304 when nothing changed. A query parameter that is not one of these filters answers 422 `filter` naming it. counts=stage also answers `counts`: how many tasks the same filters select in each stage, across every page",
+        "Tasks the caller can see, brief: each row's version, pipeline_id, stage_id, owner, turn (whose turn it is, and why) and snoozed. q matches title words or #N; status (open, done, closed), number and updated_since filter, member=<actor> keeps the tasks that person or bot is on in some role (role=<name> narrows it to one), assignee=<actor|me> the tasks for that person or bot (who they are for, kept across stage moves; owner= is who has it now), brief=true leaves out bodies. Snoozed tasks are left out unless snoozed=only|all, status=all, or asked for by ids or number. Each answer carries a `cursor`; changed_after=<cursor> with the same filters answers only the tasks changed since (`tasks`) and the ids that left (`gone`), or `reset: true` to read in full. A full read has an ETag: If-None-Match answers 304 when nothing changed. A query parameter that is not one of these filters answers 422 `filter` naming it. counts=stage also answers `counts`: how many tasks the same filters select in each stage, across every page",
         TaskList,
         parameters={
             "counts": "stage: also answer `counts`, the number of tasks these filters select in each stage across "
@@ -284,7 +283,6 @@ def tasks(
     labels: str | None = None,
     turn: str | None = None,
     due: str | None = None,
-    late: bool | None = None,
     after: str | None = None,
     counts: str | None = None,
     exact: bool = False,
@@ -298,8 +296,8 @@ def tasks(
     pipeline) keep a pipeline's or a stage's tasks;
     `waiting_on` (a person or a bot) keeps the open tasks with a wait on them (waiting_on.py: a person's or a
     bot's turn, or a bot that can't run); `pushed_past=true` keeps the tasks that entered their stage pushed past
-    a requirement (false, the rest). `search`, `owners`, `stages`, `requesters`, `labels`, `turn`, `due` and
-    `late` are the Tasks page's search and filters, with its meaning (backend/task_match.py). Every page answers
+    a requirement (false, the rest). `search`, `owners`, `stages`, `requesters`, `labels`, `turn` and `due`
+    are the Tasks page's search and filters, with its meaning (backend/task_match.py). Every page answers
     `next_after` when there is more: pass it back as `after` for the next page (a keyset page, which a task added
     or removed meanwhile does not shift); `next_offset` stays for offset paging. `counts=stage` adds how many tasks
     the filters select in each stage, all pages together, so a board shows a stage's count with one page loaded.
@@ -393,7 +391,7 @@ def tasks(
             waits_on = _waited_on(c, waiting_on, visible_sql, narrow)
             filters["ids"] = [t for t in filters["ids"] if t in waits_on] if "ids" in filters else sorted(waits_on)
         hidden = frozenset(teammate_access.Known(c, who, auth).people if (owners or requesters or turn) else ())
-        match = task_match.parse(H.now(), search, owners, stages, requesters, labels, turn, due, late, hidden=hidden)
+        match = task_match.parse(H.now(), search, owners, stages, requesters, labels, turn, due, hidden=hidden)
         if match.sql:
             filters["match"] = [*filters.get("match", ()), *match.sql]
         if link is not None:
@@ -1264,7 +1262,7 @@ def readers(auth):
 
     def task_views(rows, c, who, visible_sql="1"):
         """One task-list page, brief (docs/dev/pipelines-v3-cutover.md, "The task as JSON"): each row's plain fields
-        and the engine's brief ones (turn, late, snoozed), with a fixed number of reads for the whole page. `rows`
+        and the engine's brief ones (turn, snoozed), with a fixed number of reads for the whole page. `rows`
         were read on `c` under `visible_sql`, the reader's rule, as every list does."""
         if not rows:
             return []

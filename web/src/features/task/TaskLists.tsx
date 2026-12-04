@@ -52,7 +52,7 @@ export interface TaskListProps {
 }
 
 /** A task row as a list draws it. */
-type Shown = Pick<OwnTask, 'id' | 'number' | 'title' | 'status' | 'pipeline_id' | 'owner_id' | 'late' | 'updated_at'> & { stage_id?: string | null };
+type Shown = Pick<OwnTask, 'id' | 'number' | 'title' | 'status' | 'pipeline_id' | 'owner_id' | 'updated_at'> & { stage_id?: string | null };
 
 export function TaskList({ list, open, current, end }: TaskListProps) {
   const kind = listKind(list);

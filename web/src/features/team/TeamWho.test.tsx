@@ -725,15 +725,6 @@ describe("A person's page", () => {
     expect(screen.getByRole('button', { name: 'Settings' }).hasAttribute('data-phone')).toBe(true);
   });
 
-  it('marks only an open task Late; a done one stays grey', async () => {
-    const late = (n: number, status: string) => ({ id: `t${n}`, number: n, title: `Task ${n}`, status, pipeline_id: 'eng', stage_id: null, owner_id: kim.id, late: true, turn: null, updated_at: new Date().toISOString() });
-    serve((url, method) => tasksOf('open', [late(1, 'open')])(url, method) ?? tasksOf('done', [late(2, 'done')])(url, method));
-    show(<TeamWho who="p2" />, '/team/p2');
-    fireEvent.click(await screen.findByRole('button', { name: '1 this month' }));
-    expect(await screen.findByText('Task 2')).toBeTruthy();
-    expect(screen.getAllByText('Late')).toHaveLength(1);
-  });
-
   it('gives them a task: shown at once, sent with them as owner @s654', async () => {
     serve();
     show(<TeamWho who="p2" />, '/team/p2');

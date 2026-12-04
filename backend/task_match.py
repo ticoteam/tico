@@ -13,8 +13,8 @@ meaning, and answers one bounded keyset page of matches (`after`, hubdb.KEYSET_S
   page several people approve: waiting_on.heads), as Waiting on
   matches on the page. Worked out with the list's own rule (task_reads.brief), for the open tasks the other filters
   leave.
-- `due`: overdue, week (due within 7 days, past due included) or any (has a date). `late`: an open task late in its
-  stage (`late` on a list row). Pushed past is the existing `pushed_past=true`.
+- `due`: overdue, week (due within 7 days, past due included) or any (has a date). Pushed past is the existing
+  `pushed_past=true`.
 
 Each filter either adds a WHERE fragment over the task's own columns, under the reader's visibility, or keeps a set of
 ids; a task the reader may not read is never a candidate, so it is in no page and no `next_after`.
@@ -214,7 +214,6 @@ def parse(
     labels: str | None = None,
     turn: str | None = None,
     due: str | None = None,
-    late: bool | None = None,
     hidden: Collection[str] = (),
 ) -> Match:
     """The page's filters as a Match; empty (falsy) when none is set. `hidden` are the people this reader may not
@@ -249,9 +248,6 @@ def parse(
             m.sql.append(("julianday(due_at) < julianday(?)", [now]))
         elif due == "week":
             m.sql.append(("julianday(due_at) <= julianday(?) + 7", [now]))
-    if late:
-        # Late retired with stage_rule_marks; filter removed with Late UI in Step 6.1.
-        m.sql.append(("1 = 0", []))
     return m
 
 

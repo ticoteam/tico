@@ -1,17 +1,18 @@
-import { createFileRoute } from '@tanstack/react-router';
-import { PipelinePage } from '@/features/tasks/exports';
-import { pipelinesQuery } from '@/features/tasks/routing';
-import { pageSearch } from '@/lib';
+import { createFileRoute, redirect } from '@tanstack/react-router';
 
-/** Edit pipeline, a page; `?new=1` is New pipeline, and the pipeline in the address is where Back goes. */
+/** Legacy `/tasks/<pipeline>/edit` (and `?new=1`): SPA redirect into the inline SidePanel on `/tasks/<pipeline>`. */
 export const Route = createFileRoute('/tasks/$pipeline/edit')({
   validateSearch: (raw: Record<string, unknown>): { new?: true } =>
     raw.new === true || raw.new === 'true' || raw.new === 1 || raw.new === '1' ? { new: true } : {},
-  loader: ({ context }) => context.queryClient.ensureQueryData(pipelinesQuery),
-  component: Page,
+  beforeLoad: ({ params: { pipeline }, search }) => {
+    const { new: fresh, ...shell } = search as Record<string, unknown>;
+    const isNew = fresh === true || fresh === 'true' || fresh === 1 || fresh === '1';
+    throw redirect({
+      to: '/tasks/$pipeline',
+      params: { pipeline },
+      search: { ...shell, panel: isNew ? 'new-pipeline' : 'pipeline' } as never,
+      replace: true,
+    });
+  },
+  component: () => null,
 });
-
-function Page() {
-  const { pipeline } = Route.useParams();
-  return <PipelinePage pipeline={pipeline} fresh={!!Route.useSearch({ select: (s) => pageSearch(s), structuralSharing: true }).new} />;
-}

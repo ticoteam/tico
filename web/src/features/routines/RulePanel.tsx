@@ -325,7 +325,13 @@ function StageView({ id, onClose }: { id: string; onClose: () => void }) {
   if (editing && !skip) return <StageEditor rule={r} onDone={() => setEditing(false)} onClose={onClose} />;
   const parts = stageParts(r, (tid) => teams.find((g) => g.id === tid)?.name);
   const tmp = r.id.startsWith('tmp:');
-  const edit = () => (skip ? void navigate({ to: `/tasks/${encodeURIComponent(r.pipeline_id)}/edit` }) : setEditing(true));
+  const edit = () =>
+    skip
+      ? void navigate({
+          to: `/tasks/${encodeURIComponent(r.pipeline_id)}`,
+          search: { panel: r.stages[0] ? `stage:${r.stages[0]}` : 'pipeline' } as never,
+        })
+      : setEditing(true);
   return (
     <SidePanel
       className="rr"

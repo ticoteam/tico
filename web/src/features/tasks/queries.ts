@@ -100,7 +100,7 @@ export const pipelinesQuery = queryOptions({
 /** The fields a board card or a list row reads. The stream patches whole tasks in; these are the ones used. */
 export type TaskItem = Pick<
   Task,
-  'id' | 'number' | 'title' | 'status' | 'pipeline_id' | 'stage_id' | 'owner_id' | 'labels' | 'late' | 'turn' | 'updated_at' | 'version'
+  'id' | 'number' | 'title' | 'status' | 'pipeline_id' | 'stage_id' | 'owner_id' | 'labels' | 'turn' | 'updated_at' | 'version'
 > &
   Partial<Pick<Task, 'stuck' | 'stage_since' | 'snoozed' | 'created_at' | 'due_at' | 'visibility' | 'blocks' | 'email_send' | 'status_line' | 'reconcile' | 'entity_id'>>;
 
@@ -136,7 +136,6 @@ export interface Filters {
   owner?: string;
   /** A tag's key. */
   tag?: string;
-  late?: boolean;
   /** Words in the title, or #N. */
   q?: string;
   /** Whose turn it is: an actor id. */
@@ -168,7 +167,7 @@ const STAGE_PAGE = 50;
 
 /**
  * The list key's params, in the server's words. `pipeline`, `status` and `owner` are what the stream's matcher reads,
- * so a move or a new task lands in place; a search, a tag or Late make it read the list again instead.
+ * so a move or a new task lands in place; a search or a tag make it read the list again instead.
  */
 /** A task list's query (GET /api/v2/tasks), checked against the spec; the same object is the list's query key. */
 export type TaskListParams = NonNullable<OperationInput<'GET /api/v2/tasks'>['query']>;
@@ -177,7 +176,6 @@ export function listParams(pipeline: string, f: Filters): TaskListParams {
   const p: TaskListParams = { pipeline, status: 'open', per_stage_limit: STAGE_PAGE, counts: 'stage', brief: true };
   if (f.owner) p.owner = f.owner;
   if (f.tag) p.label = f.tag;
-  if (f.late) p.late = true;
   if (f.q) p.search = f.q;
   if (f.waiting) p.turn = f.waiting;
   if (f.asked) p.requester = f.asked;
@@ -193,7 +191,7 @@ export function listParams(pipeline: string, f: Filters): TaskListParams {
 export function holdsNew(p: Partial<TaskListParams>, t: Pick<TaskItem, 'title' | 'owner_id'>): boolean {
   if (p.owner && p.owner !== t.owner_id) return false;
   if (p.search && !t.title.toLowerCase().includes(p.search.toLowerCase())) return false;
-  return !(p.label || p.late || p.turn || p.requester || p.due);
+  return !(p.label || p.turn || p.requester || p.due);
 }
 
 /** The rows in the order `sort` draws them: as read for the board's order and Priority (the server's), else by when each was made, as the
@@ -206,7 +204,7 @@ export function inOrder<T extends Pick<TaskItem, 'id' | 'created_at'>>(rows: rea
 }
 
 /** Any filter narrows the list: its rows are not the stage's whole count. */
-export const isFiltered = (f: Filters) => !!(f.owner || f.tag || f.late || f.q || f.waiting || f.asked || f.due);
+export const isFiltered = (f: Filters) => !!(f.owner || f.tag || f.q || f.waiting || f.asked || f.due);
 
 /** The stream sends each card's status line as it changes; a board on screen also reads its loaded rows again this
     often (`refreshLoaded`), so a change the stream missed heals (push first, a slow read only as the backstop). */
@@ -563,7 +561,7 @@ function filed<T extends { task?: unknown }>(made: T): T {
 }
 
 /** File a task: a pending row shows in its stage at once in the lists it fits, and becomes the real one when it lands;
-    the pipeline's other lists (a tag's, Late) are read again then. `key`: the Idempotency-Key, the same for a resend
+    the pipeline's other lists (a tag's) are read again then. `key`: the Idempotency-Key, the same for a resend
     of the same task. */
 export async function createTask(input: NewTask, lists: QueryKey[], key?: string): Promise<Created> {
   const tmp = `tmp:${newId()}`;
@@ -580,7 +578,6 @@ export async function createTask(input: NewTask, lists: QueryKey[], key?: string
     stage_id: into,
     owner_id: input.owner ?? null,
     labels: [],
-    late: null,
     turn: null,
     updated_at: now,
     stage_since: now,
@@ -794,14 +791,14 @@ export interface PipelineFacts {
 const defined = <T extends object>(o: T): Partial<T> => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 
 /** A drafted stage over the record's (or a new one): what the editor does not show is sent back as it was read. */
-function stageOut(d: StageDraft, was: Record<string, unknown> | undefined): Record<string, unknown> {
+function stageOut(d: StageDraft, was: Record<string, unknown> | undefined, index: number): Record<string, unknown> {
   const base = was ?? { purpose: '', owner: null, task_limit: null, requirements: [] };
   const out: Record<string, unknown> = { ...base, ...defined(d) };
   if (!d.id) delete out.id;
   // One of several keeps its list; any other owner has none (a side stage never picks). The next-pick line is the server's.
   if (out.owner !== 'pick') delete out.pick;
   delete out.pick_next;
-  if (out.side) out.task_limit = null;
+  if (out.side || index === 0) out.task_limit = null;
   return out;
 }
 
@@ -822,7 +819,7 @@ export interface PipelineSave {
 export async function savePipeline(pipeline: string, { stages, facts = {}, version, moveTo }: PipelineSave): Promise<Pipeline> {
   const rec = await queryClient.ensureQueryData(pipelineSettingsQuery(pipeline));
   const held = new Map(rec.stages.map((s) => [s.id, s as unknown as Record<string, unknown>]));
-  const next = stages.map((d) => stageOut(d, d.id ? held.get(d.id) : undefined));
+  const next = stages.map((d, i) => stageOut(d, d.id ? held.get(d.id) : undefined, i));
   const { bot_families: _families, may_change: _may, may_choose_owner: _choose, ...kept } = rec;
   const shown = (list: Pipeline[] | undefined) =>
     list?.map((p) =>
@@ -926,7 +923,7 @@ export function pipelineIdFor(name: string, taken: ReadonlySet<string>): string 
 export async function createPipeline(facts: PipelineFacts & { name: string }, stages: readonly StageDraft[]): Promise<Pipeline> {
   const all = await operation('GET /api/v2/pipelines');
   const id = pipelineIdFor(facts.name, new Set(all.pipelines.map((p) => p.id)));
-  const record = { ...defined(facts), stages: stages.map((d) => stageOut({ ...d, id: undefined }, undefined)) };
+  const record = { ...defined(facts), stages: stages.map((d, i) => stageOut({ ...d, id: undefined }, undefined, i)) };
   const made: Pipeline = { id, name: facts.name, stages: [], owner: facts.manager_id ?? null, done: null, closed: null, mayChange: true, manager: facts.manager_id ?? null };
   const out = await write<PipelineSettingsResult>({
     key: pipelinesQuery.queryKey,
@@ -960,7 +957,6 @@ export interface FlowItem {
   pipeline_id: string | null;
   stage_id: string | null;
   owner_id: string | null;
-  late: boolean;
   stuck: boolean;
   since: string;
   /** The open tasks it holds up. */
@@ -1045,7 +1041,6 @@ export function flowTask(t: TaskItem): FlowItem {
     pipeline_id: t.pipeline_id,
     stage_id: t.stage_id,
     owner_id: t.owner_id,
-    late: !!t.late,
     stuck: !!t.stuck,
     since: t.stage_since ?? t.updated_at,
     blocks: t.blocks,
@@ -1332,7 +1327,6 @@ const flowItemOf = (it: NeedsYouItem, t: NonNullable<NeedsYouItem['task']>, wait
   pipeline_id: t.pipeline_id,
   stage_id: t.stage_id,
   owner_id: t.owner_id,
-  late: !!t.late,
   stuck: !!t.stuck,
   since: it.since ?? t.stage_since ?? new Date().toISOString(),
   blocks: t.blocks,
@@ -1608,7 +1602,6 @@ export async function createTaggedTask(id: string, key: string, input: NewTask, 
     stage_id: first?.id ?? null,
     owner_id: input.owner ?? null,
     labels: [key],
-    late: null,
     turn: null,
     updated_at: now,
     version: 0,

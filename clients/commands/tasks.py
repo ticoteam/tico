@@ -316,9 +316,6 @@ def task_text(task, actors=None, events=()):
     if repos:
         # Where the work is (backend/stage_inputs.repositories): `tico task worktree add <one>` makes a worktree of it.
         lines.append(("Repository: " if len(repos) == 1 else "Repositories: ") + ", ".join(repos))
-    late = task.get("late")
-    if late:
-        lines.append(f"Late since {late.get('since')}" + (", with a person" if late.get("level") == "person" else ""))
     to_leave = task.get("to_leave") or []
     lines.append(f"To leave {stage.get('name') or 'this stage'}:" + ("" if to_leave else " nothing"))
     for item in to_leave:

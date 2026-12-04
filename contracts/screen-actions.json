@@ -9410,16 +9410,6 @@
                 "type": "null"
               }
             ]
-          },
-          "late": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "additionalProperties": false
@@ -10675,30 +10665,6 @@
               }
             ]
           },
-          "max_snoozes": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 100
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "max_snooze_hours": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 8784
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "stages": {
             "maxItems": 40,
             "type": "array",
@@ -10721,7 +10687,7 @@
                 },
                 "purpose": {
                   "type": "string",
-                  "maxLength": 300
+                  "maxLength": 4000
                 },
                 "owner": {
                   "anyOf": [
@@ -10730,18 +10696,6 @@
                       "minLength": 1,
                       "maxLength": 120,
                       "description": "an actor id, assignee (the task's), or pick (one of several, as set)"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "task_limit": {
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 1000
                     },
                     {
                       "type": "null"
@@ -10833,6 +10787,12 @@
             "maxLength": 100,
             "description": "a pipeline id"
           },
+          "stage": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "a stage id to open inline"
+          },
           "open": {
             "type": "boolean"
           }
@@ -10909,16 +10869,6 @@
                   "week",
                   "any"
                 ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "late": {
-            "anyOf": [
-              {
-                "type": "boolean"
               },
               {
                 "type": "null"
@@ -11152,6 +11102,11 @@
             "maxLength": 100,
             "description": "a pipeline id"
           },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
           "goal": {
             "type": "string",
             "maxLength": 300
@@ -11207,30 +11162,6 @@
               }
             ]
           },
-          "max_snoozes": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 100
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "max_snooze_hours": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 8784
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "stages": {
             "maxItems": 40,
             "type": "array",
@@ -11253,7 +11184,7 @@
                 },
                 "purpose": {
                   "type": "string",
-                  "maxLength": 300
+                  "maxLength": 4000
                 },
                 "owner": {
                   "anyOf": [
@@ -11262,18 +11193,6 @@
                       "minLength": 1,
                       "maxLength": 120,
                       "description": "an actor id, assignee (the task's), or pick (one of several, as set)"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "task_limit": {
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 1000
                     },
                     {
                       "type": "null"
