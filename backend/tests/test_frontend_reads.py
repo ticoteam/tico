@@ -237,3 +237,127 @@ def test_the_reads_a_page_repeats_answer_304_while_unchanged(api):
         assert first.status_code == 200 and first.headers.get("etag"), (path, first.text[:200])
         again = api.get(path, headers={**headers(), "If-None-Match": first.headers["etag"]})
         assert again.status_code == 304 and again.content == b"", path
+
+
+def test_a_runs_steps_follow_its_own_message_deleted_or_unreadable(api, monkeypatch):
+    """The run's own message must stand and be the reader's, for the page and the one-step read alike."""
+    from backend import task_privacy
+
+    r, msg, aid = started_run(api)
+    write(api, r, aid, (1, "tool", {"output": "ok"}))
+    assert steps(api, aid)["steps"]
+    real = task_privacy.message_readable
+    monkeypatch.setattr(
+        task_privacy,
+        "message_readable",
+        lambda c, who, m, *a, **k: m.get("id") != msg["id"] and real(c, who, m, *a, **k),
+    )
+    steps(api, aid, expected=404)
+    monkeypatch.undo()
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE messages SET deleted_at=? WHERE id=?", ("2026-12-01T00:00:00.000000Z", msg["id"]))
+    steps(api, aid, expected=404)
+    assert api.get(f"/api/v2/runs/{aid}/steps/1", headers=headers()).status_code == 404
+
+
+def test_a_run_that_did_not_complete_has_no_final_text(api):
+    """A failed or stopped run's text never went through an org rule's check: only a completed run's is sent."""
+    r, _, aid = started_run(api)
+    write(api, r, aid, (1, "tool", {"output": "ok"}))
+    for state in ("failed", "interrupted", "expired"):
+        with api.app.state.store.transaction() as c:
+            c.execute(
+                "UPDATE attempts SET state=?, final_text='Unchecked words', finished_at=? WHERE id=?",
+                (state, "2026-12-01T00:00:00.000000Z", aid),
+            )
+        assert steps(api, aid)["final_text"] is None, state
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempts SET state='completed', final_text=? WHERE id=?", ("é" * 40_000, aid))
+    page = steps(api, aid)
+    assert page["final_text_clipped"] is True and len(page["final_text"].encode()) <= E.RUN_FINAL_TEXT_MAX
+
+
+def test_final_text_rides_the_last_page_only(api):
+    r, _, aid = started_run(api)
+    write(api, r, aid, *[(n, "tool", {"output": str(n)}) for n in range(1, 4)])
+    post(api, f"attempts/{aid}/complete", {"outcome": "completed", "text": "Done", "last_seq": 3}, token=r["token"])
+    pages, seqs = walk(api, aid, "limit=1")
+    assert seqs == [1, 2, 3] and [p["final_text"] for p in pages] == [None, None, "Done"]
+    assert steps(api, aid)["final_text"] == "Done"  # one page: at once
+
+
+def test_a_runs_steps_page_reads_past_steps_it_may_not_show(api, monkeypatch):
+    """A page is never empty, nor names a hidden step's seq, while a step the reader may see follows."""
+    r, _, aid = started_run(api)
+    words = [(n, "delta", {"text": "draft", "delta_kind": "text"}) for n in range(2, 60)]
+    write(api, r, aid, (1, "tool", {"output": "a"}), *words, (60, "tool", {"output": "b"}))
+    monkeypatch.setattr(org_rule_check, "watched", lambda c, bot: True)
+    first = steps(api, aid, "limit=1")
+    assert [s["seq"] for s in first["steps"]] == [1] and first["next_after"] == 1
+    second = steps(api, aid, "limit=1&after=1")
+    assert [s["seq"] for s in second["steps"]] == [60] and second["next_after"] is None
+
+
+def test_a_runs_steps_page_stops_once_it_has_loaded_its_share_of_stored_steps(api, monkeypatch):
+    r, _, aid = started_run(api)
+    write(api, r, aid, *[(n, "tool", {"output": "z" * 10_000}) for n in range(1, 4)])
+    monkeypatch.setattr(E, "RUN_STEPS_LOAD_BYTES", 15_000)
+    pages, seqs = walk(api, aid, "limit=200")
+    assert seqs == [1, 2, 3] and [len(p["steps"]) for p in pages] == [2, 1]
+
+
+def test_out_of_range_numbers_are_refused_not_failed(api):
+    r, _, aid = started_run(api)
+    assert steps(api, aid, f"after={1 << 63}", expected=422)["error"]["code"] == "after"
+    product(api)
+    for since in ("99999999999d", "99999-01-01"):
+        assert visits(api, f"since={since}", expected=422)["error"]["code"] == "since", since
+
+
+def test_link_url_toggles_a_trailing_slash_on_the_path_only(api):
+    card = post(api, "tasks", {"title": "Ship the card", "body": "x", "owner": "ana"})
+    query = post(api, "tasks", {"title": "Ship the query", "body": "x", "owner": "ana"})
+    post(api, f"tasks/{card['id']}/links", {"url": "https://trello.com/c/AbC123/?view=full", "title": "Card"})
+    post(api, f"tasks/{query['id']}/links", {"url": "https://x.example/p?view=full", "title": "Query"})
+    assert tasks_linking(api, "https://trello.com/c/AbC123?view=full") == [card["id"]]
+    assert tasks_linking(api, "https://x.example/p/?view=full") == [query["id"]]
+    assert tasks_linking(api, "https://x.example/p?view=full/") == []
+
+
+def test_link_url_of_a_page_the_reader_may_not_open_matches_nothing(api, monkeypatch):
+    from backend import files
+
+    page_url = "https://tico.acme.example/api/v2/files/quiet-page"
+    t = post(api, "tasks", {"title": "Ship the page", "body": "x", "owner": "ana"})
+    post(api, f"tasks/{t['id']}/links", {"url": page_url, "title": "Page"})
+    assert tasks_linking(api, page_url, token="cara-test") == [t["id"]]
+    real = files.page_ref_denials
+    monkeypatch.setattr(
+        files,
+        "page_ref_denials",
+        lambda c, auth, who, refs, cache=None: (
+            {"quiet-page": "A page you can't open"}
+            if refs == page_url and who.actor == "human:cara"
+            else real(c, auth, who, refs, cache)
+        ),
+    )
+    assert tasks_linking(api, page_url, token="cara-test", extra="&counts=stage") == []
+    counted = get(api, f"tasks?link_url={quote(page_url, safe='')}&counts=stage", token="cara-test")
+    assert counted["counts"]["total"] == 0
+    assert tasks_linking(api, page_url) == [t["id"]]
+
+
+def test_a_link_write_whose_task_names_one_now_unreadable_still_answers(api):
+    """The change is made and answered: the task, whose words name a task the caller can no longer read, is left out
+    (an answer naming it would be refused after the change was made)."""
+    secret = post(api, "tasks", {"title": "Plan the quiet launch", "body": "x", "owner": "ana"})
+    mine = post(
+        api,
+        "tasks",
+        {"title": "Write the notes", "body": f"See #/task/{secret['id']}", "owner": "cara"},
+        token="cara-test",
+    )
+    post(api, f"tasks/{secret['id']}", {"version": secret["version"], "private": True})
+    assert api.get(f"/api/v2/tasks/{secret['id']}", headers=headers("cara-test")).status_code == 404
+    added = post(api, f"tasks/{mine['id']}/links", {"url": "https://x.example/a", "title": "A"}, token="cara-test")
+    assert [link["url"] for link in added["links"]] == ["https://x.example/a"] and "task" not in added

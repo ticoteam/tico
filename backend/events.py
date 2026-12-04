@@ -1618,15 +1618,27 @@ def _runs(view, rows, compact=False):
 
 
 def _run_read(c, auth, who, run_id):
-    """(the attempts row with its `conversation_id`, a _Viewer) of a run whose steps the `runs` stream would send `who`
-    (its room and its bot's activity readable, the run readable), or None: the one check of both step reads."""
+    """(the attempts row with its `conversation_id`, a _Viewer) of a run whose steps `who` may read, or None: the one
+    check of both step reads. The run's own message must still stand and be theirs to read, as on a bot's Runs card
+    (bot_status_routes: Auth.run_conversation, then the message's own privacy): a run started in a room that moved to
+    a shared Home, or by a message since deleted, is not read through its steps. Then its room, its bot's activity and
+    the run itself, as the `runs` stream checks them."""
     attempt = c.execute(
-        "SELECT *, " + _RUN_CONVERSATION.format(aid="?") + " AS conversation_id FROM attempts WHERE id=?",
-        (run_id, run_id),
+        "SELECT a.*, j.message_id AS origin_id FROM attempts a LEFT JOIN jobs j ON j.id=a.job_id WHERE a.id=?",
+        (run_id,),
     ).fetchone()
-    if attempt is None:
+    if attempt is None or not attempt["origin_id"]:
+        return None
+    message = H.message(c, attempt["origin_id"])  # None once deleted
+    if message is None:
         return None
     view = _Viewer(c, auth, who)
+    try:
+        auth.run_conversation(c, who, attempt["bot_id"], message)
+        view.privacy.require_message(c, who, message)
+    except Problem:
+        return None
+    attempt = dict(attempt) | {"conversation_id": message["conversation_id"]}
     if attempt["conversation_id"] and not view.conversation(attempt["conversation_id"]):
         return None
     if not view.bot_readable(attempt["bot_id"]) or not view.privacy.attempt_readable(c, view.principal, run_id):
@@ -1651,38 +1663,55 @@ def run_step(c, auth, who, run_id, seq):
 
 # A page of a run's steps (GET /api/v2/runs/{run_id}/steps): at most RUN_STEPS_MAX steps and about RUN_STEPS_BYTES of
 # them, a step bigger than RUN_STEP_WHOLE_MAX sent as its compact signal even when asked whole (its drill-down reads it).
+# Rows are read RUN_STEPS_BATCH at a time, and a page stops once it has loaded RUN_STEPS_LOAD_BYTES of stored steps:
+# a compact page of huge tool outputs sends little but must still read each one to check it. The reply's text rides on
+# the last page only, at most RUN_FINAL_TEXT_MAX of it.
 RUN_STEPS_MAX = 200
 RUN_STEPS_BYTES = 256 * 1024
 RUN_STEP_WHOLE_MAX = 64 * 1024
+RUN_STEPS_BATCH = 50
+RUN_STEPS_LOAD_BYTES = 4 * 1024 * 1024
+RUN_FINAL_TEXT_MAX = 64 * 1024
+SEQ_MAX = (1 << 63) - 1  # SQLite's largest integer
 
 
 def run_steps(c, auth, who, run_id, after=0, limit=100, compact=True):
     """A page of a run's steps after `after` (seq), in order, each shown as `run_step` would show it: a step the reader
-    may not be sent is left out, never a hole they can read. Compact steps are signals (`_step_signal`) but for the
-    reply's own words; a step larger than RUN_STEP_WHOLE_MAX is always a signal. The page stops at `limit` steps or
-    once it holds RUN_STEPS_BYTES (it always holds one); `next_after` resumes it. A held or unchecked reply of a bot
-    org rules apply to leaves out its words and `final_text` (org_rule_check.hides_run). None for a run the reader may
-    not read."""
-    from .org_rule_check import hides_run
+    may not be sent is left out, never a hole they can read, and the page reads past such steps to fill itself.
+    Compact steps are signals (`_step_signal`) but for the reply's own words; a step larger than RUN_STEP_WHOLE_MAX is
+    always a signal. The page stops at `limit` steps, at RUN_STEPS_BYTES, or once it has loaded RUN_STEPS_LOAD_BYTES (it
+    always holds one step it found); `next_after`, the seq of its last step, resumes it, and is null when no step the
+    reader may see follows. `final_text` is on that last page, for a run that completed: a reply of a bot org rules
+    apply to that is held or not checked yet (org_rule_check.hides_run), or a run that failed or was stopped (its text
+    never went through the check), leaves it out. None for a run the reader may not read."""
+    from .org_rule_check import hides_run, watched as rules_watch
 
     run = _run_read(c, auth, who, run_id)
     if run is None:
         return None
     attempt, view = run
+    bot = attempt["bot_id"]
     hidden = hides_run(c, attempt)
-    rows = c.execute(
-        "SELECT * FROM attempt_events WHERE attempt_id=? AND seq>? ORDER BY seq LIMIT ?", (run_id, after, limit + 1)
-    ).fetchall()
-    more = len(rows) > limit
-    final = attempt["final_text"] if attempt["finished_at"] and not hidden else None
-    if final and not view.privacy.content_readable(c, view.principal, {"kind": "message", "payload": {"text": final}}):
-        final = None  # it names a task or page this reader may not read, as a step would
-    steps, used, watched, last = [], len(encode(final).encode()), {}, None
-    for event in rows[:limit]:
-        said = event["kind"] in ("delta", "message")
-        shown = None if hidden and said else _step_shown(view, attempt["bot_id"], event, watched)
-        if shown is not None:
+    watched = {bot: rules_watch(c, bot)}  # what _step_shown asks of each reply step, asked once
+    # A reply's words that will not be shown (_step_shown) are not read at all.
+    unsaid = " AND kind NOT IN ('delta', 'message')" if hidden or watched[bot] else ""
+    batch = min(limit + 1, RUN_STEPS_BATCH)
+    steps, used, loaded, more, last, cursor = [], 0, 0, False, None, after
+    while not more:
+        rows = c.execute(
+            f"SELECT * FROM attempt_events WHERE attempt_id=? AND seq>?{unsaid} ORDER BY seq LIMIT ?",
+            (run_id, cursor, batch),
+        ).fetchall()
+        for event in rows:
+            cursor = event["seq"]
             size = len((event["payload"] or "").encode())
+            loaded += size
+            shown = _step_shown(view, bot, event, watched)
+            if shown is None:
+                continue
+            if len(steps) == limit:
+                more = True
+                break
             whole = (not compact or _live_text(event, shown)) and size <= RUN_STEP_WHOLE_MAX
             step = _step_output(event, False, shown) if whole else _step_signal(event, shown, size)
             step.pop("attempt_id", None)
@@ -1692,19 +1721,31 @@ def run_steps(c, auth, who, run_id, after=0, limit=100, compact=True):
                 more = True
                 break
             steps.append(step)
-            used += cost
-        last = event["seq"]
-    return {
+            used, last = used + cost, event["seq"]
+            if loaded >= RUN_STEPS_LOAD_BYTES:
+                more = True
+                break
+        if len(rows) < batch:
+            break
+    page = {
         "run_id": run_id,
-        "bot": attempt["bot_id"],
+        "bot": bot,
         "conversation_id": attempt["conversation_id"],
         "state": runs.state(attempt["state"]),
         "started_at": attempt["started_at"],
         "finished_at": attempt["finished_at"],
-        "final_text": final,
+        "final_text": None,
         "steps": steps,
-        "next_after": last if more and last is not None else None,
+        "next_after": last if more else None,
     }
+    final = attempt["final_text"] if not more and attempt["state"] == "completed" and not hidden else None
+    if final and view.privacy.content_readable(c, view.principal, {"kind": "message", "payload": {"text": final}}):
+        whole = final.encode()
+        if len(whole) > RUN_FINAL_TEXT_MAX:
+            final = whole[:RUN_FINAL_TEXT_MAX].decode(errors="ignore")
+            page["final_text_clipped"] = True
+        page["final_text"] = final
+    return page
 
 
 def _bots(view, rows):
@@ -2656,8 +2697,9 @@ router = api_routing.router()
         "page's next_after, limit 1-200 (100). output=compact (the default) sends each step's kind, size and a "
         "starting tool call's label, never its contents, but the reply's own words whole; output=full sends each "
         "step whole. A step over 64 KB is always its compact signal (read it whole from "
-        "GET /api/v2/runs/{run_id}/steps/{seq}), and a page stops at about 256 KB. A reply still under an org rule's "
-        "check leaves out its words and final_text",
+        "GET /api/v2/runs/{run_id}/steps/{seq}), and a page stops at about 256 KB of steps. final_text (at most 64 KB, "
+        "final_text_clipped past that) comes on the last page of a completed run; a reply still under an org rule's "
+        "check, or a run that failed or was stopped, leaves out its words or its final_text",
         RunStepPage,
         parameters={
             "after": "A step's seq: the steps after it (a page's next_after); 0 starts at the first",
@@ -2679,7 +2721,7 @@ def run_output_steps(
     auth.domain(who)
     if who.role not in ("human", "owner"):
         raise Problem("forbidden", "Run steps are read by people's pages", 403)
-    if after < 0:
+    if after < 0 or after > SEQ_MAX:
         raise Problem("after", "after is a step's seq, 0 or more", 422)
     if limit < 1 or limit > RUN_STEPS_MAX:
         raise Problem("limit", f"limit is between 1 and {RUN_STEPS_MAX}", 422)

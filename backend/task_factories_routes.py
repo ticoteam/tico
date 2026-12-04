@@ -242,7 +242,10 @@ def visits(
     """A page of the visits to this pipeline's stages, oldest first by (entered_at, id), of the tasks the reader may
     read: each task's stay in a stage, as stored. `next_after` is the next page's start while there is more; `cursor`
     is where this page ended (or `after` again when nothing came after it): a client tailing the feed reads after it
-    later. A visit read while open is not sent again when it is left: the task's next visit enters as it leaves."""
+    later. The feed is ordered by when a visit was entered, and a visit is sent once: a change to a visit already sent
+    does not move the cursor. Most leaves enter the task's next visit here, but a move to another pipeline leaves
+    this one with nothing new in it, and an undone close or a reopen can change a visit entered earlier. A client
+    that tracks open visits reads again from its oldest open visit's entered_at (`since`) now and then."""
     where, args = ["s.pipeline_id=?", f"t.id IN (SELECT id FROM tasks WHERE {visible_sql})"], [pipeline_id]
     if after is not None:
         where.append("(v.entered_at, v.id) > (?, ?)")
@@ -351,7 +354,10 @@ def pipeline_log(request: Request, pipeline_id: str, deps: Injected):
         "listPipelineVisits",
         "Each stay of a task in one of this pipeline's stages (when it came in and how, when it left and how, and "
         "who moved it), oldest first, of the tasks the caller may read; after=<next_after> pages, after=<cursor> later "
-        "reads only what came since, since=<ISO time or 7d> starts at a time, limit 1-500 (200)",
+        "reads only what came since, since=<ISO time or 7d> starts at a time, limit 1-500 (200). Ordered by entered_at, "
+        "each visit sent once: a later change to one already sent (a move to another pipeline, an undone close or "
+        "a reopen) does not come again, so a client tracking open visits reads again from its oldest open visit's "
+        "entered_at (since) now and then",
         "PipelineVisits",
         parameters={
             "after": "A page's next_after or cursor: the visits after it",
@@ -381,7 +387,7 @@ def pipeline_visits(
     start = _visits_start(after) if after is not None else None
     try:
         at = since_time(since) if since else None
-    except Problem:
+    except (Problem, OverflowError, ValueError):  # a duration too long for a date, or a year out of range
         raise Problem("since", "since is an ISO date/time or a duration such as 7d", 422) from None
     with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
         if not c.execute("SELECT 1 FROM pipelines WHERE id=?", (pipeline_id,)).fetchone():

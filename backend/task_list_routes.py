@@ -9,6 +9,7 @@ import base64
 import json
 import re
 import sqlite3
+from urllib.parse import urlsplit, urlunsplit
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
@@ -221,7 +222,8 @@ router = api_routing.router()
             "the item's URL: only the tasks linking that item through that connection. Use a typed reference "
             "with @<connection_id> for a Jira or Close URL served by several connections",
             "link_url": "An http(s) URL of any page (a Trello card, a doc): only the tasks with a link to it, "
-            "compared without case and with or without one trailing slash. For an item a connection serves, "
+            "compared without case and with or without one trailing slash on its path (not its query). A page "
+            "the caller may not open matches nothing. For an item a connection serves, "
             "`link` follows the item itself",
             "entity": "A Contacts entity (an id, email or domain you can see; a merged one is the one it went "
             "into): only the tasks for it. One you cannot see is refused (422 entity)",
@@ -397,7 +399,7 @@ def tasks(
         if link is not None:
             filters["match"] = [*filters.get("match", ()), _linked_to(c, link)]
         if link_url is not None:
-            filters["match"] = [*filters.get("match", ()), _linked_url(link_url)]
+            filters["match"] = [*filters.get("match", ()), _linked_url(c, auth, who, link_url)]
         if claimable:
             filters["match"] = [*filters.get("match", ()), claimable_match(c, auth, who)]
         if entity is not None:
@@ -747,14 +749,31 @@ def _linked_to(c, ref):
 LINK_URL_MAX = 2000
 
 
-def _linked_url(url):
+def _linked_url(c, auth, who, url):
     """The list's `link_url` filter: the tasks with a link to `url`, any kind, compared without case and with or
-    without one trailing slash (task_links_url). 422 `link_url` for anything but an http(s) URL."""
+    without one trailing slash on its path (task_links_url). A URL naming a page the reader may not open matches
+    nothing, as one no task links: the list and its counts never say which tasks link it (files.page_ref_denials, the
+    check that hides such a link's row). 422 `link_url` for anything but an http(s) URL."""
+    from . import files
+
     url = url.strip()
-    if not url or len(url) > LINK_URL_MAX or not re.match(r"https?://[^/\s]", url, re.IGNORECASE):
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        parts = None
+    if (
+        parts is None
+        or len(url) > LINK_URL_MAX
+        or parts.scheme.lower() not in ("http", "https")
+        or not parts.netloc
+        or re.search(r"\s", url)
+    ):
         raise Problem("link_url", f"link_url is an http:// or https:// URL of at most {LINK_URL_MAX} characters", 422)
-    bare = url.removesuffix("/")
-    return ("tasks.id IN (SELECT task_id FROM task_links WHERE url COLLATE NOCASE IN (?, ?))", (bare, bare + "/"))
+    if files.page_ref_denials(c, auth, auth.run_viewer(c, who), url):
+        return ("0", ())
+    bare = parts.path.removesuffix("/")
+    forms = (url, urlunsplit(parts._replace(path=bare)), urlunsplit(parts._replace(path=bare + "/")))
+    return ("tasks.id IN (SELECT task_id FROM task_links WHERE url COLLATE NOCASE IN (?, ?, ?))", forms)
 
 
 def _keyset_token(key):

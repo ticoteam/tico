@@ -255,7 +255,9 @@ class RunStepPage(TypedDict):
     started_at: str | None
     finished_at: str | None
     final_text: str | None
-    """The run's reply once it finished, unless an org rule's check still holds it"""
+    """The run's reply, on the last page (next_after null) of a run that completed, unless an org rule's check holds it"""
+    final_text_clipped: NotRequired[bool]
+    """true: final_text is the first 64 KB of a longer reply"""
     steps: list[RunStep]
     next_after: int | None
     """Pass back as `after` for the next page; null when this page reached the newest step"""
