@@ -1173,6 +1173,7 @@ class HubServices:
 
         pairs = [(_trim(values), questions) for values, questions in items]
         replies, calls = DG.ask(charged, pairs, label, max(E.GROUP, len(pairs)))
+        replies = [None if isinstance(r, J.JudgeError) and J.error_code(r) == "budget" else r for r in replies]
         sent = [call for call in calls if call.sent]
         if sent:
             self.dirty = True
