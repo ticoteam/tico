@@ -355,23 +355,36 @@ def test_a_refused_move_of_the_dependent_never_stops_its_blocker_ending(c, monke
 
 
 @pytest.mark.parametrize("how", ["done", "unrelate", "delete"])
-def test_blocked_time_is_time_in_the_stage_so_late_comes_at_once_however_the_block_ends(c, how):
+def test_blocked_time_is_time_in_the_stage_so_late_comes_at_once_however_the_block_ends(company, how):
     """Taking the dependency off, deleting the blocker or finishing it: the task is its owner bot's again, three hours
-    into a one-hour stage, and the Late rule tells the owner on the next pass."""
+    into a one-hour stage, and the facts-only in_stage timer rule wakes the owner on the next sweep."""
+    from backend import stage_rule_timers as T
+    from backend import stage_rules as SR
     from backend import task_delete
 
-    build(c, minutes=60)
-    blocker, blocked = task(c, "Part 1"), task(c, "Part 2")
-    TR.relate(c, X.ANA, blocked, blocker, "depends_on")
-    blocked_since(c, blocked, 180)
-    if how == "done":
-        ended(c, blocker)
-    elif how == "unrelate":
-        TR.relate(c, X.ANA, blocked, blocker, "depends_on", remove=True)
-    else:
-        assert task_delete.delete_tasks(c, [blocker], apply=True, actor=X.ANA, keep_work=True)["applied"]
-    NS.check(c, later(1))
-    assert "stage_rule" in X.events(c, blocked)
+    with company.transaction() as c:
+        build(c, minutes=60)
+        if SR.get(c, SR.STUCK_CHECK):
+            SR.retire(c, X.ANA, SR.STUCK_CHECK)
+        blocker, blocked = task(c, "Part 1"), task(c, "Part 2")
+        TR.relate(c, X.ANA, blocked, blocker, "depends_on")
+        blocked_since(c, blocked, 180)
+        if how == "done":
+            ended(c, blocker)
+        elif how == "unrelate":
+            TR.relate(c, X.ANA, blocked, blocker, "depends_on", remove=True)
+        else:
+            assert task_delete.delete_tasks(c, [blocker], apply=True, actor=X.ANA, keep_work=True)["applied"]
+        X.ran(c, blocked, B)
+    assert T.monitor_sweep(company, later(1), engine=None)["acted"] == 1
+    with company.read() as c:
+        assert (
+            c.execute(
+                "SELECT COUNT(*) FROM messages WHERE recipient_id=? AND json_extract(refs, '$.monitor_action')='wake_owner'",
+                (B,),
+            ).fetchone()[0]
+            == 1
+        )
 
 
 def test_a_blocker_restored_from_the_trash_does_not_block_again(c):
