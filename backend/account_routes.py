@@ -88,7 +88,7 @@ def strategy_bot_settings(request: Request, deps: Injected):
 
 
 @router.get("/api/v2/setup")
-@router.get("/api/v2/onboarding", deprecated=True)  # rc.1 runners (catalog_job reads the record)
+@router.get("/api/v2/onboarding", deprecated=True)  # runners at the floor (catalog_job reads the record)
 def onboarding_record(request: Request, deps: Injected):
     store = deps.store
     onboarding: Onboarding = request.app.state.onboarding

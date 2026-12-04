@@ -45,7 +45,7 @@ Only the owner's own chat, for the owner's goals and bets. Goals take no KPIs: a
    the card. A change to the plan is a new read-back (step 4), which replaces the old one and its card.
 6. **Not saved.** If the card is refused (the goal changed since, or a newer read-back replaced it), nothing was saved.
    Say so in one sentence and read back what is left. Never try to save it another way.
-7. **A "no" to your recommendation** is recorded at once, with no read-back: `tico goal save POST /api/v2/goal-proposals/turned-down
+7. **A "no" to your recommendation** is recorded at once, with no read-back: `tico goal save POST /api/v2/proposals/turned-down
    '<json>' --on-behalf-of turn`, the body being the suggestion and `reason` its one-sentence reason from their words. Say it is noted.
 8. **Refused by design.** A colour, done or dropped, archiving, a KPI reading, the company Vision, and strategy drafts and
    bets are not read back. If a read-back would include one, Tico refuses the whole read-back and saves nothing.

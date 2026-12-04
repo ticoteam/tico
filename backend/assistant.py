@@ -219,22 +219,13 @@ def _fields(body):
     return body if isinstance(body, dict) else {}
 
 
-def canonical(path):
-    """The canonical spelling of a request path (`legacy_spellings`): a kept old spelling (`/api/v2/runners/{id}/inbox-only`)
-    is checked as the route it answers, so no gate check is skipped by using the old name. None when the path is not one."""
-    from .legacy_spellings import canonical as canonical_of
-
-    p = normalize_path(path)
-    return (canonical_of(p) or p) if p else None
-
-
 def catalogue_setting(method, path, body=None):
     """Whether this write is one setting from the catalogue, exactly as `tico settings set` makes it (backend/settings_
     catalog.py). Its class decides it in `require_direct_setting`. Two settings at once, or anything the catalogue does
     not list, is not one."""
     from . import settings_catalog
 
-    path = canonical(path)
+    path = normalize_path(path)
     if isinstance(body, (bytes, str)):
         try:
             body = json.loads(body or b"{}")
@@ -252,7 +243,7 @@ def require_direct_setting(c, method, path, body, trial=None, base=""):
     as the person's own click, `trial`), with the same full link (`base`, the public URL)."""
     from . import settings_catalog
 
-    found = settings_catalog.stored_class(c, method, canonical(path) or "", _fields(body), trial)
+    found = settings_catalog.stored_class(c, method, normalize_path(path) or "", _fields(body), trial)
     if found and found[2] != "person":
         return
     e = found[0] if found else None
@@ -284,9 +275,9 @@ PERSON = [
         (None, r"/api/v2/triggers/[^/]+/signing"),
         (None, r"/api/v2/webhooks/[^/]+/rotate"),
         (None, r"/api/v2/hooks/wake-url"),
-        ("POST", r"/api/v2/access/(people|humans)/[^/]+/password"),
+        ("POST", r"/api/v2/access/humans/[^/]+/password"),
         (None, r"/api/v2/setup/company/people/[^/]+/invite"),
-        (None, r"/api/v2/access/(humans|people)/[^/]+/invite"),
+        (None, r"/api/v2/access/humans/[^/]+/invite"),
         (None, r"/api/v2/runner-credential-(migration|imports)(/.*)?"),
         # A sign-in to an outside account or a computer's: OAuth, single sign-on, a live browser, a model login.
         (None, r"/api/v2/oauth(/.*)?"),
@@ -315,7 +306,7 @@ PERSON = [
         # Irreversible for the whole company: its owner, a person or team deleted, its server connection or storage, and
         # the routes whose handler takes only the person's own tap.
         (None, r"/api/v2/access/owner(/.*)?"),
-        ("DELETE", r"/api/v2/(people|humans|teams|groups)/[^/]+"),
+        ("DELETE", r"/api/v2/(humans|teams|groups)/[^/]+"),
         ("DELETE", r"/api/v2/company/server-connection"),
         ("DELETE", r"/api/v2/system/storage"),
         ("POST", r"/api/v2/system/storage/move"),
@@ -334,7 +325,7 @@ PERSON = [
 NEVER = PERSON
 # Making someone an Admin or not (an owner's own change, backend/access_routes.py) is the person's too.
 ROLE_FIELDS = ("role", "bot_admin")
-_PERSON_EDIT = re.compile(r"/api/v2/access/(humans|people)/[^/]+")
+_PERSON_EDIT = re.compile(r"/api/v2/access/humans/[^/]+")
 # "card": a send outside the company as the person, or money spent past its caps. The turn puts it on a Confirm card
 # and the person's click runs it. Mail queued to send meets its own send gate, so queueing it is "run".
 CARD = [
@@ -406,7 +397,7 @@ def automation_sends_outside(store, method, path, body=None):
     `OUTSIDE_ACTIONS`): a create whose body holds one, a change to a stored one (its stored flow, or the body's steps), a
     run of one, and a restore of a version that holds one. Only the person's own tap does those, so a turn's change is a
     card (`confirm_required`)."""
-    p = canonical(path) or ""
+    p = normalize_path(path) or ""
     fields = _fields(body)
     if p == "/api/v2/automations":
         return method == "POST" and _body_sends(fields)
@@ -432,7 +423,7 @@ def automation_sends_outside(store, method, path, body=None):
 def automation_needs_confirm(store, method, path, body=None):
     from . import assistant_routines
 
-    decision = assistant_routines.gate(store, method, canonical(path) or "", _fields(body))
+    decision = assistant_routines.gate(store, method, normalize_path(path) or "", _fields(body))
     return decision if decision is not None else automation_sends_outside(store, method, path, body)
 
 
@@ -444,7 +435,7 @@ def settings_route_unmatched(method, path, body=None):
     those are no setting's write, so they are admitted on the turn like any other, and the route's own checks decide."""
     from . import settings_catalog
 
-    p = canonical(path)
+    p = normalize_path(path)
     if not p or not settings_catalog.routed(method, p):
         return False
     fields = _json(body) if isinstance(body, (bytes, str)) else body
@@ -469,12 +460,11 @@ def allowed(method, path, body=None, store=None):
     change, the Assistant's own rule). `store` reads a stored automation's steps; without it, only the body's are read."""
     from . import agent_ops_act, team_rules
 
-    path = canonical(path)
+    path = normalize_path(path)
     if not path or method not in ("POST", "PUT", "PATCH", "DELETE"):
         return PERSON_VERDICT
     parsed = _json(body)
     fields = parsed if isinstance(parsed, dict) else {}
-    # NEVER is written against the canonical spelling: an old route (`/runners/{id}/shared-key`) answers the same way.
     if any(m in (None, method) and p.fullmatch(path) for m, p in PERSON):
         return PERSON_VERDICT
     if _PERSON_EDIT.fullmatch(path) and any(fields.get(k) is not None for k in ROLE_FIELDS):
@@ -768,8 +758,8 @@ _PROPOSABLE = [
         ("POST", r"/api/v2/bots/[^/]+/(archive|definition|owners|co-owners|updates|goals)"),
         ("POST", r"/api/v2/bots/[^/]+/(assignment|placement)"),
         ("POST", r"/api/v2/credentials/[^/]+/grants"),
-        ("POST", r"/api/v2/(?:people|humans)/[^/]+"),
-        ("POST", r"/api/v2/access/(?:people|humans)(/[^/]+)?"),
+        ("POST", r"/api/v2/humans/[^/]+"),
+        ("POST", r"/api/v2/access/humans(/[^/]+)?"),
         ("PUT", r"/api/v2/providers"),
         ("PATCH", r"/api/v2/files/[^/]+"),
         # A goal read-back's own card (backend/goal_read_back.py): the tap saves exactly what Tico stored with it.
@@ -789,7 +779,7 @@ _PROPOSABLE_AGENT_OPS = [
         ("POST", r"/api/v2/(?:runners|computers)/[^/]+/(member-bots|revoke|restart|browser-host)"),
         ("POST", r"/api/v2/credentials/[^/]+/grants/[^/]+/revoke"),
         ("POST", r"/api/v2/system/update"),
-        ("POST", r"/api/v2/(?:goal-proposals|proposals)/[^/]+/decide"),
+        ("POST", r"/api/v2/proposals/[^/]+/decide"),
         ("POST", r"/api/v2/support/tickets"),
         ("PUT", r"/api/v2/directory"),
         ("POST", r"/api/v2/directory/(sync|preview)"),
@@ -810,7 +800,7 @@ _PROPOSABLE_AGENT_OPS = [
         ("DELETE", r"/api/v2/company/server-connection"),
         ("DELETE", r"/api/v2/system/storage"),
         ("POST", r"/api/v2/system/storage/move"),
-        ("DELETE", r"/api/v2/(?:people|humans)/[^/]+"),
+        ("DELETE", r"/api/v2/humans/[^/]+"),
         ("POST", r"/api/v2/settings/turn-levels"),
         ("POST", r"/api/v2/me/tokens/[^/]+/revoke"),
         ("POST", r"/api/v2/bots/[^/]+/budget"),
@@ -1143,7 +1133,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
         (r"/api/v2/automations/([^/]+)/versions/(\d+)", lambda g: f"Delete version {g[1]} of " + automation(c, g[0])),
         (
-            r"/api/v2/(?:people|humans)/([^/]+)",
+            r"/api/v2/humans/([^/]+)",
             lambda g: (
                 f"Delete {who('human:' + g[0])} from the team for good"
                 if method == "DELETE"
@@ -1151,7 +1141,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
             ),
         ),
         (
-            r"/api/v2/access/(?:people|humans)",
+            r"/api/v2/access/humans",
             lambda g: (
                 f"Add {body.get('name') or body.get('email', '')} ({body.get('email', '')}) "
                 "to the roster, and let them sign in"
@@ -1159,7 +1149,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
             ),
         ),
         (
-            r"/api/v2/access/(?:people|humans)/([^/]+)",
+            r"/api/v2/access/humans/([^/]+)",
             lambda g: (
                 "Change " + who("human:" + g[0]) + ": " + ", ".join(f"{spoken(k)} to {v}" for k, v in body.items())
             ),
@@ -1214,7 +1204,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
         (r"/api/v2/system/update", lambda g: "Update this Tico to the newest version"),
         (
-            r"/api/v2/(?:goal-proposals|proposals)/[^/]+/decide",
+            r"/api/v2/proposals/[^/]+/decide",
             lambda g: str(body.get("decision") or "Decide").title() + " a goal proposal",
         ),
         # A plain title only: the card shows the whole message under it, and what is sent is exactly that. "Tico

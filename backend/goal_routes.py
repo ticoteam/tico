@@ -897,9 +897,7 @@ def _read_back_plan(c, auth, settings, who, n, raw):
         if p["kind"] == "kpi_definition" and (measure := K.kpi(c, p["kpi_id"]) if p.get("kpi_id") else None):
             # The definition the card shows, linked to a goal or not: the save refuses if it changed since.
             kpis.append(GR.kpi_snapshot(measure))
-        # rc.1 clients reject any other spelling in a read-back step (their goal save whitelist accepts only
-        # goal-proposals/.../decide, kept below as an alias): keep this one until the floor moves past rc.1.
-        step(f"/api/v2/goal-proposals/{p['id']}/decide", {"decision": raw["decision"]})
+        step(f"/api/v2/proposals/{p['id']}/decide", {"decision": raw["decision"]})
         about = _bold(row["title"]) if row else _q((K.kpi(c, p["kpi_id"]) or {}).get("name") or "")
         text = (
             ("Accept" if raw["decision"] == "confirm" else "Turn down")
@@ -2039,7 +2037,6 @@ def _decide_proposal(c, auth, who, pid, body):
         "GoalProposalResult",
     ),
 )
-@router.post("/api/v2/goal-proposals/{pid}/decide", deprecated=True)  # rc.1 CLI (on_behalf_of)
 def proposal_decide(request: Request, pid: str, body: M.GoalProposalDecision, deps: Injected):
     """A person's own decision: confirm makes the change as them, reject drops it."""
     auth = deps.auth
@@ -2052,7 +2049,6 @@ def proposal_decide(request: Request, pid: str, body: M.GoalProposalDecision, de
 
 
 @router.post("/api/v2/proposals/turned-down")
-@router.post("/api/v2/goal-proposals/turned-down", deprecated=True)  # rc.1 CLI and playbooks
 def proposal_turned_down(request: Request, body: M.GoalProposal, deps: Injected):
     """The owner's "no" in their Assistant chat to a suggestion the Strategy Owner would make (a number or a date, a
     measure, new words, a flag): stored in this one call as a turned-down suggestion on the goal, with the owner's

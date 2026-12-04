@@ -22,7 +22,6 @@ from pathlib import Path
 from .api_answers._base import HAND_WRITTEN
 from .api_contract import MARK, error, ref
 from .api_schemas import SCHEMAS
-from .legacy_spellings import legacy_of
 
 VERSION = "2.0.0"
 
@@ -212,9 +211,14 @@ def operations(app):
     return found
 
 
+# The one old spelling still served (deprecated, same handler): runners at the release floor read the setup record
+# through it (runner_support/catalog_job.py `onboarding`).
+KEPT_SPELLINGS = {"/api/v2/setup": ("/api/v2/onboarding",)}
+
+
 def stable_path(app):
-    """The pattern of every stable path and its kept old spellings (backend/legacy_spellings.py), but the event
-    stream: the answers that carry display names (app.py). Built once per app, on first use."""
+    """The pattern of every stable path and its kept old spelling (KEPT_SPELLINGS), but the event stream: the answers
+    that carry display names (app.py). Built once per app, on first use."""
     pattern = getattr(app.state, "stable_path", None)
     if pattern is None:
         pattern = app.state.stable_path = re.compile(
@@ -222,7 +226,7 @@ def stable_path(app):
                 re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(spelling))
                 for path, *_ in operations(app)
                 if path != "/api/v2/events"
-                for spelling in (path, *legacy_of(path))
+                for spelling in (path, *KEPT_SPELLINGS.get(path, ()))
             )
         )
     return pattern

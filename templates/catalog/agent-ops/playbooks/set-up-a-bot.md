@@ -86,7 +86,7 @@ person's mail, say so on the task, point them to their Assistant ("set up my inb
 A bot made before this that is still someone's message bot keeps working. If its instructions include a
 `Mailbox: <email>` line, replace every `{{mailbox}}` in `bot.yaml` with that address; do not invent one. Changing its
 mailbox is, as the person who asked,
-`tico api POST access/people/<person id> '{"inbox_bot": "<slug>", "mailbox": "<the new address>"}'` (a card for
+`tico api POST access/humans/<person id> '{"inbox_bot": "<slug>", "mailbox": "<the new address>"}'` (a card for
 their click).
 
 The instructions a new bot starts with already say how it publishes what it makes (the "Publishing

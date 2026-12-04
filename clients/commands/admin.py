@@ -292,7 +292,7 @@ def people_list(api, args):
 )
 def setup_show(api, args):
     setup = api.get("setup")
-    started = api.get("getting-started")
+    started = api.get("setup/getting-started")
     return {**setup, "getting_started": {k: started.get(k) for k in ("items", "done", "total", "complete")}}
 
 
