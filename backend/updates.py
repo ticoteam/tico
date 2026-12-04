@@ -116,7 +116,8 @@ def set_settings(c, bot, every_hours):
 
 def _clocks(c, bots=None):
     """{bot: (every_hours, last)} for every active bot that publishes updates (or only `bots`): `last` is its latest
-    post or request sent, whichever is later, or None."""
+    post or scheduled request, whichever is later, or None. A request counts from when it was asked (`asked_at`, kept
+    through a retry or a redo of its row) or sent; a redo's own send is not a scheduled ask."""
     where, args = "b.state='active' AND b.id<>?", [H.RULES_OWNER]
     if bots is not None:
         where += " AND b.id IN (" + ",".join("?" * len(bots)) + ")"
@@ -124,7 +125,8 @@ def _clocks(c, bots=None):
     rows = c.execute(
         f"SELECT b.id, {HOURS_SQL} AS hours, "
         "(SELECT max(coalesce(u.updated_at, u.created_at)) FROM updates u WHERE u.bot=b.id) AS posted, "
-        "(SELECT max(q.sent_at) FROM update_queue q WHERE q.bot=b.id) AS asked "
+        "(SELECT max(max(coalesce(q.asked_at,''), CASE WHEN q.redo=0 THEN coalesce(q.sent_at,'') ELSE '' END)) "
+        "FROM update_queue q WHERE q.bot=b.id) AS asked "
         f"FROM bots b LEFT JOIN update_settings s ON s.bot=b.id WHERE {where}",
         args,
     ).fetchall()
@@ -309,7 +311,9 @@ DEPTH_BAND = 10_000  # more bots than one build ever queues
 
 def build_queue(c, day):
     """Queue every bot that is due now (`due_bots`) and has no request queued or out, as `day`'s request: deepest on
-    the org chart first, the stalest first among equals. A bot asked earlier that day has its row put back in place."""
+    the org chart first, the stalest first among equals. A bot asked earlier that day has its row put back in place.
+    Each build is a wave ranked after every request already in the queue, so a report due again every hour never
+    jumps ahead of a manager still waiting from an earlier wave."""
     due = due_bots(c)
     if not due:
         return 0
@@ -319,9 +323,11 @@ def build_queue(c, day):
         return 0
     depth = depths(c, list(due))
     order = sorted(due, key=lambda bot: (-depth[bot], due[bot] or "", bot))
+    deepest = depth[order[0]]
+    wave = c.execute("SELECT coalesce(max(rank), 0) + 1 FROM update_queue").fetchone()[0]
     for n, bot in enumerate(order):
-        # Deepest first across builds too: a rank is its depth's band, then its place in this build.
-        requeue(c, bot, day, -depth[bot] * DEPTH_BAND + n, None, redo=0)
+        # Deepest first within the wave: its depth's band below the deepest, then its place in this build.
+        requeue(c, bot, day, wave + (deepest - depth[bot]) * DEPTH_BAND + n, None, redo=0)
     return len(order)
 
 
@@ -394,6 +400,23 @@ def author_actor(author):
     return author if is_person(author) else H.bot_actor(author)
 
 
+def batch_of(row):
+    """The learnings and suggestions batch a request delivers (`update_queue.batch_id`): one per cadence occurrence,
+    shared by its retries. A row from before batches were kept is its own batch."""
+    return (row["batch_id"] if "batch_id" in row.keys() else None) or row["id"]
+
+
+def _cancel_waiting_job(c, message_id, reason):
+    """A request's job that has not started (it waits for a warm session, or for its computer) is called off, so a
+    stale wake cannot run after the request settled."""
+    if not message_id:
+        return
+    for job in c.execute("SELECT id FROM jobs WHERE message_id=? AND state='queued'", (message_id,)).fetchall():
+        c.execute("UPDATE jobs SET state='canceled' WHERE id=? AND state='queued'", (job["id"],))
+        H.event(c, H.TICO_ACTOR, "job.suppress", job["id"], {"reason": reason})
+    c.execute("UPDATE messages SET delivered_at=coalesce(delivered_at,?) WHERE id=?", (H.now(), message_id))
+
+
 def _retry_or_miss(c, row, reason):
     """A run that ended without a post is asked once more, at the end of the day's queue: its
     computer may not have had the posting command yet (the first request can go out a
@@ -401,7 +424,8 @@ def _retry_or_miss(c, row, reason):
     if (row["tries"] if "tries" in row.keys() else 0) < 1:
         last = c.execute("SELECT coalesce(max(rank), 0) FROM update_queue WHERE day=?", (row["day"],)).fetchone()[0]
         c.execute(
-            "UPDATE update_queue SET state='queued', rank=?, tries=tries+1, message_id=NULL, sent_at=NULL, "
+            "UPDATE update_queue SET state='queued', rank=?, tries=tries+1, message_id=NULL, "
+            "asked_at=CASE WHEN redo=0 THEN coalesce(asked_at, sent_at) ELSE asked_at END, sent_at=NULL, "
             "reason=? WHERE id=?",
             (last + 1, reason, row["id"]),
         )
@@ -434,6 +458,8 @@ def settle_sent(c, row):
     if posted:
         learning_feedback(c, row, posted)
         _finish(c, row, "posted")
+        # Posted on its own while the request still waited to start: that wake has nothing left to ask.
+        _cancel_waiting_job(c, row["message_id"], "the update was posted before its request ran")
         return False
     job = c.execute(
         "SELECT j.id, j.state, j.held, j.wake_class, j.released, a.state attempt_state FROM jobs j "
@@ -483,16 +509,16 @@ def learning_feedback(c, row, posted=None):
     """Use this bot's batch receipt, or its own completed turn's final reply."""
     from . import learnings, suggestions
 
-    saved, attempt = None, None
+    saved, attempt, batch = None, None, batch_of(row)
     if posted is not None:
-        if posted["delivery_batch_id"] not in (None, row["id"]):
+        if posted["delivery_batch_id"] not in (None, batch):
             return
         saved = posted["learnings_saved"]
     seen = posted["suggestions_seen"] if posted is not None else []
     if isinstance(seen, str):
         seen = json.loads(seen)
     if "redo" not in row.keys() or not row["redo"]:
-        suggestions.feedback(c, row["bot"], row["id"], seen or (), settled=posted is not None)
+        suggestions.feedback(c, row["bot"], batch, seen or (), settled=posted is not None)
     if saved is None:
         attempt = c.execute(
             "SELECT a.final_text FROM learning_deliveries d "
@@ -500,15 +526,15 @@ def learning_feedback(c, row, posted=None):
             "JOIN attempts a ON a.id=j.attempt_id "
             "WHERE d.update_batch_id=? AND d.recipient=? AND j.state='completed' "
             "ORDER BY a.finished_at DESC LIMIT 1",
-            (row["id"], row["bot"]),
+            (batch, row["bot"]),
         ).fetchone()
         match = re.search(r"(?im)^\s*learnings_saved:\s*(\d{1,2})\s*$", (attempt[0] or "") if attempt else "")
         saved = int(match[1]) if match else None
     if saved is not None:
-        learnings.record_saved(c, row["bot"], row["id"], saved)
+        learnings.record_saved(c, row["bot"], batch, saved)
     if attempt:
-        learnings.settle_delivery(c, row["bot"], row["id"])
-    suggestions.settle_delivery(c, row["bot"], row["id"])
+        learnings.settle_delivery(c, row["bot"], batch)
+    suggestions.settle_delivery(c, row["bot"], batch)
 
 
 def settle_learnings(c):
@@ -730,9 +756,10 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
         if ci_line := ci_runs.digest_line(c):
             facts.append(ci_line)
     if redo:
-        old = day_update(c, bot, day, "body")
+        old = day_update(c, bot, day, "body, meetings")
         ask.insert(1, f"This redoes your update for {day} in the current shape; write it as of that day.")
-        if old:
+        # A flagged update is never a bot's to read, its own included: it held a meeting summary.
+        if old and not old["meetings"]:
             facts += ["What you posted then:", old["body"]]
     return "\n".join(ask + facts)
 
@@ -851,10 +878,15 @@ def shipped_release():
 
 def send_request(c, row):
     redo = bool(row["redo"]) if "redo" in row.keys() else False
+    tries = row["tries"] if "tries" in row.keys() else 0
     from . import learnings, suggestions
 
-    items = [] if redo else learnings.pending(c, row["bot"], row["id"])
-    suggestion_items = [] if redo else suggestions.pending(c, row["bot"], row["id"])
+    # A new cadence occurrence is a new batch, even on a row asked before that day; a retry keeps its occurrence's.
+    batch = batch_of(row)
+    if not redo and not tries and (row["batch_id"] or row["asked_at"]):
+        batch = H.new_id()
+    items = [] if redo else learnings.pending(c, row["bot"], batch)
+    suggestion_items = [] if redo else suggestions.pending(c, row["bot"], batch)
     refs = {"update_request": row["id"], "wake": "update"}
     if "tries" in row.keys() and row["tries"]:
         # A retry asks only for the post (request_text's `retry`); its try number keeps it from being dropped as a
@@ -874,20 +906,24 @@ def send_request(c, row):
             row["day"],
             redo,
             learning_items=items,
-            batch_id=row["id"],
+            batch_id=batch,
             suggestion_items=suggestion_items,
             retry=bool(row["tries"]) if "tries" in row.keys() else False,
         ),
         kind="notice",
         refs=run_triggers.stamp(refs, "schedule", row["id"], purpose="write update"),
     )
+    now = H.now()
+    # A scheduled request's first try is when it was asked (the TTL clock); a retry or a redo keeps that time.
     c.execute(
-        "UPDATE update_queue SET state='sent', message_id=?, sent_at=? WHERE id=?", (message["id"], H.now(), row["id"])
+        "UPDATE update_queue SET state='sent', message_id=?, sent_at=?, batch_id=?, "
+        "asked_at=CASE WHEN redo=0 AND tries=0 THEN ? ELSE asked_at END WHERE id=?",
+        (message["id"], now, batch, now, row["id"]),
     )
     if items:
-        learnings.mark_sent(c, row["bot"], row["id"], message["id"], items)
+        learnings.mark_sent(c, row["bot"], batch, message["id"], items)
     if suggestion_items:
-        suggestions.mark_sent(c, row["bot"], row["id"], message["id"], suggestion_items)
+        suggestions.mark_sent(c, row["bot"], batch, message["id"], suggestion_items)
     return message
 
 
@@ -964,11 +1000,15 @@ def queue_row(c, author, day):
 def requeue(c, author, day, rank, reason, redo=None):
     """Ask this author again for `day`: its request for that day, whatever kind it was written as, goes back in the
     queue in place (keeping its redo mark unless `redo` is given); with none, a new one is written. One request per
-    author and day, so a legacy day never gets a second card."""
+    author and day, so a legacy day never gets a second card. A scheduled request that was sent keeps when it was
+    asked (`asked_at`), so asking again never resets the bot's cadence clock, and its wake that never started is called
+    off."""
     row = queue_row(c, author, day)
     if row:
+        _cancel_waiting_job(c, row["message_id"], "its update request was asked again")
         c.execute(
             "UPDATE update_queue SET state='queued', rank=?, tries=0, redo=coalesce(?,redo), "
+            "asked_at=CASE WHEN redo=0 THEN coalesce(asked_at, sent_at) ELSE asked_at END, "
             "message_id=NULL, sent_at=NULL, done_at=NULL, held_at=NULL, reason=? WHERE id=?",
             (rank, redo, reason, row["id"]),
         )
@@ -1182,7 +1222,11 @@ def post(
     if learnings_saved is not None or suggestions_seen is not None:
         batch = c.execute(
             "SELECT * FROM update_queue WHERE bot=? AND "
-            + ("id=?" if delivery_batch_id else "day=? AND state='sent' ORDER BY rank, id LIMIT 1"),
+            + (
+                "coalesce(batch_id, id)=? ORDER BY sent_at DESC LIMIT 1"
+                if delivery_batch_id
+                else "day=? AND state='sent' ORDER BY rank, id LIMIT 1"
+            ),
             (bot, delivery_batch_id) if delivery_batch_id else (bot, day),
         ).fetchone()
         if batch:
@@ -1204,20 +1248,29 @@ def one(c, uid):
     return _decode(row) if row else None
 
 
-def _is_archived_sql(update="u", override="ao"):
+def _newer_sql(meetings, update="u"):
+    """A later day from the same author that this reader may see: a flagged update hidden from them supersedes
+    nothing they can read."""
+    return (
+        f"EXISTS (SELECT 1 FROM updates newer WHERE newer.bot={update}.bot AND newer.day>{update}.day "
+        f"AND {_kept(meetings, 'newer')})"
+    )
+
+
+def _is_archived_sql(meetings, update="u", override="ao"):
     """Logical-day supersession plus a person's bounded archive/restore choice.
 
-    Existing history needs no content rewrite: any later day from the same author, of any kind, hides an
-    older update. A manual archive always hides it; an explicit restore overrides that automatic
-    state until another later-day post clears the restore override.
+    Existing history needs no content rewrite: any later day from the same author, of any kind, that the reader may
+    see hides an older update. A manual archive always hides it; an explicit restore overrides that automatic state
+    until another later-day post clears the restore override.
     """
-    newer = f"EXISTS (SELECT 1 FROM updates newer WHERE newer.bot={update}.bot AND newer.day>{update}.day)"
+    newer = _newer_sql(meetings, update)
     return f"(coalesce({override}.state='archived',0) OR ({override}.state IS NULL AND {newer}))"
 
 
-def archived(c, actor, uid):
+def archived(c, actor, uid, meetings=False):
     row = c.execute(
-        "SELECT " + _is_archived_sql() + " AS archived FROM updates u "
+        "SELECT " + _is_archived_sql(meetings) + " AS archived FROM updates u "
         "LEFT JOIN update_archive_overrides ao ON ao.update_id=u.id AND ao.actor=? WHERE u.id=?",
         (actor, uid),
     ).fetchone()
@@ -1259,7 +1312,7 @@ def listing(
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         where.append("u.bot=?")
         args.append(bot)
-    is_archived = _is_archived_sql()
+    is_archived = _is_archived_sql(meetings)
     if not include_archive:
         where.append(is_archived if archive else f"NOT {is_archived}")
     if before:
@@ -1292,7 +1345,13 @@ def listing(
             late = c.execute("SELECT 1 FROM updates WHERE bot=? AND day=?", (row["bot"], row["day"])).fetchone()
             if not late and row["bot"] in readable and (not bot or row["bot"] == bot):
                 missed.append(dict(row))
-    queue = c.execute("SELECT state, count(*) n FROM update_queue WHERE day=? GROUP BY state", (today(),)).fetchall()
+    # Today's queue counts only the bots this reader may read, so a hidden bot's request leaves no number behind.
+    queue = []
+    if readable:
+        clause, values = _only(sorted(readable), "bot")
+        queue = c.execute(
+            f"SELECT state, count(*) n FROM update_queue WHERE day=? AND {clause} GROUP BY state", (today(), *values)
+        ).fetchall()
     return {
         "updates": items,
         "missed": missed,
@@ -1301,8 +1360,8 @@ def listing(
     }
 
 
-def set_archived(c, actor, ids, archived=True):
-    """Set this reader's archive choice. Restoring a globally superseded update creates a
+def set_archived(c, actor, ids, archived=True, meetings=False):
+    """Set this reader's archive choice. Restoring an update a later one they may see supersedes creates a
     per-reader exception; restoring a current update simply removes the manual archive."""
     now = H.now()
     for uid in ids:
@@ -1313,11 +1372,7 @@ def set_archived(c, actor, ids, archived=True):
                 (uid, actor, "archived", now),
             )
         else:
-            newer = c.execute(
-                "SELECT 1 FROM updates u WHERE u.id=? AND EXISTS (SELECT 1 FROM updates n "
-                "WHERE n.bot=u.bot AND n.day>u.day)",
-                (uid,),
-            ).fetchone()
+            newer = c.execute(f"SELECT 1 FROM updates u WHERE u.id=? AND {_newer_sql(meetings)}", (uid,)).fetchone()
             if newer:
                 c.execute(
                     "INSERT INTO update_archive_overrides(update_id,actor,state,updated_at) VALUES(?,?,?,?) "

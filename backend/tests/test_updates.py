@@ -386,6 +386,45 @@ def test_the_feed_reads_a_page_in_fixed_statements_and_homes_card_shows_the_same
     ]
 
 
+def test_hourly_reports_due_again_never_jump_ahead_of_a_manager_waiting_in_the_queue(api, monkeypatch):
+    """Four reports on a 1-hour cadence and their manager: by the time the last report has written, the first is due
+    again. Each build is a wave behind the requests already queued, so the manager is asked next, not starved."""
+    from backend import maintenance_limits
+    from backend.tests.helpers.bot_contact import bot
+
+    monkeypatch.setattr(maintenance_limits, "allow", lambda *a, **k: True)
+    bot(api, "boss", "Manager", reports_to="human:ana")
+    for n in range(4):
+        bot(api, f"analyst{n}", "Analyst", reports_to="boss")
+    store = api.app.state.store
+    with store.transaction() as c:
+        boss = bot_id(c, "boss")
+        reports = [bot_id(c, f"analyst{n}") for n in range(4)]
+        c.execute("UPDATE bots SET state='paused' WHERE id NOT IN (" + ",".join("?" * 5) + ")", (boss, *reports))
+        for report in reports:
+            updates.set_settings(c, report, 1)
+        updates.set_settings(c, boss, 24)
+    asked = []
+    for _ in reports:
+        with store.transaction() as c:
+            sent = updates.dispatch(c, MORNING)
+            asked.append(sent)
+            updates.post(c, sent, "- Sized the market", day=updates.today(MORNING))
+            c.execute("UPDATE jobs SET state='completed' WHERE bot_id=?", (sent,))
+            # An hour on: every report that has written is due again.
+            old = H.shift(H.now(), hours=-2)
+            marks = ",".join("?" * len(reports))
+            c.execute(f"UPDATE updates SET created_at=?, updated_at=? WHERE bot IN ({marks})", (old, old, *reports))
+            c.execute(
+                f"UPDATE update_queue SET sent_at=?, asked_at=? WHERE bot IN ({marks}) AND sent_at IS NOT NULL",
+                (old, old, *reports),
+            )
+    assert sorted(asked) == sorted(reports), "each report once, deepest first"
+    with store.transaction() as c:
+        assert updates.dispatch(c, MORNING) == boss, "the manager waiting since the first wave goes next"
+        assert updates.queue_row(c, asked[0], updates.today(MORNING))["state"] == "queued", "due again, behind it"
+
+
 def test_a_bot_cannot_skip_its_update_it_posts_one_honest_line(api, monkeypatch):
     """Every asked bot posts: a skip is refused with how to answer instead, and one honest line is a whole update."""
     monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")

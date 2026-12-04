@@ -86,6 +86,26 @@ def test_who_is_due_counts_from_the_last_post_or_request_sent_not_what_was_queue
         assert not updates.is_due(c, "ops") and updates.is_due(c, "ops", H.shift(H.now(), hours=2, seconds=1))
 
 
+def test_a_retry_or_a_redo_keeps_when_the_bot_was_asked(api):
+    """A weekly bot asked late in the evening is not asked again the next morning: a retry or a redo clears the
+    request's send, never when it was asked; an `asked_at` an older install wrote counts the same."""
+    hour_ago = H.shift(H.now(), hours=-1)
+    with api.app.state.store.transaction() as c:
+        updates.set_settings(c, "ops", 168)
+        asked(c, "ops", DAY, state="sent", sent_at=hour_ago)
+        row = c.execute("SELECT * FROM update_queue WHERE bot='ops'").fetchone()
+        updates._retry_or_miss(c, row, "its run ended without posting an update")
+        assert c.execute("SELECT sent_at FROM update_queue WHERE bot='ops'").fetchone()[0] is None
+        assert not updates.is_due(c, "ops"), "the retry keeps the ask"
+        c.execute("UPDATE update_queue SET state='sent', sent_at=?, asked_at=NULL, tries=0", (hour_ago,))
+        updates.redo(c, DAY, ["ops"])
+        assert not updates.is_due(c, "ops"), "the redo keeps the ask"
+        c.execute("UPDATE update_queue SET sent_at=NULL, asked_at=?", (hour_ago,))
+        assert not updates.is_due(c, "ops"), "an older install's asked_at counts"
+        c.execute("UPDATE update_queue SET asked_at=?", (H.shift(H.now(), hours=-169),))
+        assert updates.is_due(c, "ops")
+
+
 def test_a_redo_asked_before_the_build_neither_stops_it_nor_gets_a_second_row(api):
     with api.app.state.store.transaction() as c:
         asked(c, "ops", DAY, state="queued", redo=1)

@@ -173,7 +173,7 @@ def update_show(request: Request, uid: str, deps: Injected):
             raise Problem("not_found", "Update not found", 404)
         _require_update(c, auth, who, row)
         row = updates.with_inputs(c, row, _update_visible(c, auth, who), updates.meeting_reader(who))
-        return {"update": {**row, "archived": updates.archived(c, who.actor, uid)}}
+        return {"update": {**row, "archived": updates.archived(c, who.actor, uid, updates.meeting_reader(who))}}
 
 
 def _update_text(body):
@@ -288,7 +288,7 @@ def updates_archive(request: Request, body: M.UpdateArchive, deps: Injected):
     def work(c):
         views.human_only(who)
         ids = _readable_update_ids(c, auth, who, body.ids)
-        updates.set_archived(c, who.actor, ids, archived=body.archived)
+        updates.set_archived(c, who.actor, ids, archived=body.archived, meetings=updates.meeting_reader(who))
         for uid in ids:
             H.event(c, who.actor, "update.archive" if body.archived else "update.restore", uid, {})
         return {"updated": len(ids), "archived": body.archived}

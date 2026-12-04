@@ -9,7 +9,7 @@ import json
 from backend import updates
 from backend.auth import Identity
 from backend.store import H
-from backend.tests.helpers.api import get, post, setup_attempt
+from backend.tests.helpers.api import get, post, restrict, setup_attempt
 
 DAY = "2026-09-29"
 
@@ -78,3 +78,41 @@ def test_people_post_no_update(api):
     assert refused["error"]["code"] == "identity"
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM updates").fetchone()[0] == 0
+
+
+def test_a_redo_never_quotes_its_own_flagged_update(api):
+    store = api.app.state.store
+    legacy(store, "ops", "- Synthetic flagged own words", meetings=1)
+    legacy(store, "ops", "- Synthetic plain own words", day="2026-09-28")
+    with store.transaction() as c:
+        flagged = updates.request_text(c, "ops", DAY, redo=True)
+        plain = updates.request_text(c, "ops", "2026-09-28", redo=True)
+    assert "Synthetic flagged" not in flagged and "What you posted then" not in flagged
+    assert "What you posted then:\n- Synthetic plain own words" in plain
+
+
+def test_a_flagged_update_supersedes_nothing_its_reader_cannot_see(api, monkeypatch):
+    monkeypatch.setitem(api.app.state.auth.settings.test_identities, "dan-test", Identity("human:dan", "human", ""))
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute("INSERT INTO humans(id,name,email) VALUES('dan','Dan',NULL)")
+    older = legacy(store, "ops", "- Synthetic older plain bullet", day="2026-09-28")
+    legacy(store, "ops", "- Synthetic newer flagged bullet", meetings=1)
+    feed = [u["id"] for u in get(api, "updates", token="dan-test")["updates"]]
+    assert older in feed, "the newer update dan may not read leaves the older one current for him"
+    assert get(api, "updates/" + older, token="dan-test")["update"]["archived"] is False
+    assert older not in [u["id"] for u in get(api, "updates", token="ana-test")["updates"]], "superseded for ana"
+    assert get(api, "updates/" + older, token="ana-test")["update"]["archived"] is True
+
+
+def test_todays_queue_counts_only_bots_the_reader_may_read(api):
+    store = api.app.state.store
+    with store.transaction() as c:
+        restrict(c, "finance", people=["ana"])
+        for author, state in (("finance", "queued"), ("human:ben", "sent"), ("ops", "posted")):
+            c.execute(
+                "INSERT INTO update_queue(id,bot,kind,day,rank,state) VALUES(?,?,'update',?,0,?)",
+                (H.new_id(), author, updates.today(), state),
+            )
+    assert get(api, "updates", token="cara-test")["today"] == {"posted": 1}
+    assert get(api, "updates", token="ana-test")["today"] == {"posted": 1, "queued": 1}

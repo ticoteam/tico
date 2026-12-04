@@ -174,3 +174,26 @@ def test_saved_label_names_a_usage_limit_or_a_paid_by_wait(api, monkeypatch):
     with api.app.state.store.read() as c:
         label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings)
         assert label == "Saved — waiting: " + COOLING
+
+
+def test_a_post_before_its_waiting_request_runs_calls_that_wake_off(api):
+    """A request waiting for a warm session, and the bot posts on its own meanwhile: the request settles as posted and
+    its job is canceled, so a stale wake cannot ask for the update again."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        first = updates.dispatch(c, MORNING)
+        job = c.execute("SELECT id, state FROM jobs WHERE bot_id=? ORDER BY rowid DESC LIMIT 1", (first,)).fetchone()
+        assert job["state"] == "queued"
+        updates.post(c, first, "- Posted from another run", day=row(c, first)["day"])
+        updates.dispatch(c, MORNING, build=False)
+        assert row(c, first)["state"] == "posted"
+        assert c.execute("SELECT state FROM jobs WHERE id=?", (job["id"],)).fetchone()[0] == "canceled"
+
+
+def test_asking_again_calls_off_the_earlier_requests_waiting_wake(api):
+    store = api.app.state.store
+    with store.transaction() as c:
+        first = updates.dispatch(c, MORNING)
+        job = c.execute("SELECT id FROM jobs WHERE bot_id=? ORDER BY rowid DESC LIMIT 1", (first,)).fetchone()[0]
+        updates.redo(c, updates.today(MORNING), [first])
+        assert c.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()[0] == "canceled"

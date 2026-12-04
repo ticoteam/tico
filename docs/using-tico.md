@@ -206,7 +206,8 @@ with nothing new still posts: one honest line saying so.
 An update is three plain bullets: what you did, what you do next, and what waits on someone, plus a `Blocked:` bullet for each blocker and a `Suggestion:` bullet for each suggestion the bot acted on. An update posted before this shape stays as it was written.
 
 **When a bot is asked.** A bot's update is fresh until its cadence has passed since it last posted or was last asked;
-then it is due. From 05:00 Pacific, Tico asks the due bots one at a time, deepest on the org chart first. A manager
+then it is due. From 05:00 Pacific, Tico asks the due bots one at a time, deepest on the org chart first among those
+that came due together; a bot that comes due later waits behind the ones already waiting. A manager
 never wakes a report whose update is still fresh, and never waits for one: a report that is paused, offline, busy or
 waiting out a usage limit is passed over, and its manager is asked with what is in. Its request carries each direct
 report's latest update with when it was posted (the ones it may read, clipped), names any report with none yet, and
