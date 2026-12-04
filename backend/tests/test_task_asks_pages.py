@@ -68,14 +68,13 @@ def spec(company):
         yield c, E.task(c, row["id"]), fid
 
 
-def test_a_bots_question_naming_the_page_a_person_oks_is_refused_like_its_ok_of_that_page(spec):
+def test_a_bots_ok_naming_the_page_a_person_oks_is_refused_while_a_question_is_allowed(spec):
     c, row, fid = spec
     with pytest.raises(H.Refused, match="Attach the new version; Tico asks the person"):
         E.add_requirement(
             c, row["id"], WRITER, "ok", BEN, "Is this spec OK?", shows=[f"page:{fid}@1"], seen_version=_v(c, row)
         )
-    with pytest.raises(H.Refused, match="Attach the new version; Tico asks the person"):
-        Q.ask(c, WRITER, row["id"], BEN, f"Is this spec OK? https://tico.example/pages/{fid}")
-    assert not Q.on_task(c, row["id"]), "a refused ❓ leaves nothing"
-    asked = Q.ask(c, WRITER, row["id"], BEN, "Should the importer skip empty rows?")
-    assert asked["person_id"] == BEN, "a ❓ that names no page is a plain question"
+    # A ❓ naming the page is allowed (Needs you groups waits on one task): no write-time micro-refusal.
+    asked = Q.ask(c, WRITER, row["id"], BEN, f"Should the importer skip empty rows? https://tico.example/pages/{fid}")
+    assert asked["person_id"] == BEN
+    assert len(Q.on_task(c, row["id"])) == 1
