@@ -278,11 +278,15 @@ def fair(
     return made
 
 
+# Select visits from live check requirements so the writer does not walk unrelated open tasks.
 CHECK_TASKS_SQL = (
     "SELECT v.task_id, v.entered_at, v.id FROM visits v JOIN tasks t ON t.id = v.task_id WHERE v.left_at IS NULL "
-    "AND t.status = 'open' AND EXISTS (SELECT 1 FROM requirements r WHERE (r.stage_id = v.stage_id OR "
-    "r.visit_id = v.id) AND r.kind = 'check' AND r.withdrawn_at IS NULL) AND (v.entered_at, v.id) > (?, ?) "
-    "ORDER BY v.entered_at, v.id LIMIT ?"
+    "AND t.status = 'open' AND v.id IN ("
+    "SELECT candidate.id FROM visits candidate WHERE candidate.left_at IS NULL "
+    "AND candidate.stage_id IN (SELECT stage_id FROM requirements "
+    "WHERE stage_id IS NOT NULL AND kind = 'check' AND withdrawn_at IS NULL) "
+    "UNION SELECT visit_id FROM requirements WHERE visit_id IS NOT NULL AND kind = 'check' AND withdrawn_at IS NULL"
+    ") AND (v.entered_at, v.id) > (?, ?) ORDER BY v.entered_at, v.id LIMIT ?"
 )
 
 
