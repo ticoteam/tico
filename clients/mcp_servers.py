@@ -157,32 +157,6 @@ def claude_config(servers):
     }
 
 
-def gemini_config(servers):
-    """`mcpServers` for Gemini CLI's settings file: `httpUrl` is streamable HTTP, `url` is SSE. The CLI expands
-    `${VAR}` in the file from its environment, so the file holds no value."""
-    return {
-        s["name"]: {
-            ("httpUrl" if s["transport"] == "http" else "url"): s["url"],
-            **({"headers": dict(s["headers"])} if s["headers"] else {}),
-        }
-        for s in servers
-    }
-
-
-def grok_config(servers, env):
-    """ACP `mcpServers` for `session/new`: headers as {name, value}, resolved, because ACP has no placeholders.
-    They travel over the agent's stdin for this session and are written nowhere."""
-    return [
-        {
-            "type": s["transport"],
-            "name": s["name"],
-            "url": s["url"],
-            "headers": [{"name": k, "value": expand(v, env)} for k, v in s["headers"].items()],
-        }
-        for s in servers
-    ]
-
-
 def codex_config(servers, env, process_env=None):
     """`mcp_servers` tables for Codex (streamable HTTP only). A header that is exactly `Bearer ${VAR}` on
     Authorization is `bearer_token_env_var`, one that is exactly `${VAR}` is `env_http_headers`: Codex reads

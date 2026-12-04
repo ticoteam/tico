@@ -1,5 +1,0 @@
-{
-  "backend/modules/channels/calls/meetings.py": {
-    "F401": 1
-  }
-}

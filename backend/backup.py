@@ -459,30 +459,6 @@ def compact(database):
     }
 
 
-def upload_snapshot(source, bucket, key, s3):
-    """Database-only diagnostic helper, not a complete production recovery point.
-
-    Production operations use upload_bundle; restore_bundle rejects this older
-    manifest format. No success until an independent DB download verifies.
-    """
-    with tempfile.TemporaryDirectory(prefix=".tico-backup-", dir=Path(source).resolve().parent) as temporary:
-        local = Path(temporary) / "snapshot.sqlite"
-        expected = snapshot(source, local)
-        s3.upload_file(str(local), bucket, key, ExtraArgs={"Metadata": {"sha256": expected["sha256"]}})
-        restored = Path(temporary) / "verified.sqlite"
-        s3.download_file(bucket, key, str(restored))
-        actual = inspect(restored)
-        if actual != expected:
-            raise RuntimeError("Uploaded backup failed independent download/restore verification")
-        s3.put_object(
-            Bucket=bucket,
-            Key=key + ".manifest.json",
-            Body=json.dumps(expected).encode(),
-            ContentType="application/json",
-        )
-        return {"bucket": bucket, "key": key, "verified": True, **expected}
-
-
 @SRC.scoped("system:backup")
 def restore_snapshot(source, destination):
     """Restore to a new file and fence all pre-disaster machine/execution credentials.

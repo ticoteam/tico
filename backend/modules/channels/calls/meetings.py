@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import re
 from contextlib import closing
 
 from clients.transcript import readable_transcript
@@ -142,21 +141,6 @@ def announce(c, auth, rid, meta):
         'keeper',
         revision=0,
     )
-
-
-def request_send(rid, email, sender, destination, instructions, attachments):
-    with closing(H.connect()) as db:
-        db.execute(
-            '''INSERT INTO meeting_deliveries
-          (meeting_id,requested_by,sender_name,destination,instructions,attachments,requested_at)
-          VALUES (?,?,?,?,?,?,?) ON CONFLICT(meeting_id) DO NOTHING''',
-            (rid, email, sender, destination, instructions, json.dumps(attachments), H.now()),
-        )
-        # Repeated clicks retry errors without changing the original attribution or payload.
-        db.execute(
-            "UPDATE meeting_deliveries SET status='pending',error=NULL WHERE meeting_id=? AND status='error'", (rid,)
-        )
-        return get(rid, db)['delivery']
 
 
 SOURCE_SUMMARY = ('lead_name', 'direction', 'phone', 'lead_url')

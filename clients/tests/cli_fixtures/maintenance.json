@@ -27,7 +27,7 @@
    "--cap",
    "2.5",
    "--step",
-   "collect",
+   "clean_up",
    "--on",
    "--frequency",
    "run",
@@ -51,7 +51,7 @@
      "operation_id": null,
      "paused": true,
      "schedule": "hourly",
-     "step": "collect"
+     "step": "clean_up"
     }
    ]
   ],
@@ -70,7 +70,7 @@
      "monthly_cap_usd": 2.5,
      "steps": [
       {
-       "key": "collect",
+       "key": "clean_up",
        "enabled": true,
        "frequency": "run",
        "custom_every": 5,
@@ -119,14 +119,14 @@
    "maintenance",
    "run",
    "--step",
-   "collect"
+   "clean_up"
   ],
   "tools": [
    [
     "tico_maintenance_run",
     {
      "operation_id": null,
-     "step": "collect"
+     "step": "clean_up"
     }
    ]
   ],
@@ -140,7 +140,7 @@
     "POST",
     "maintenance/run",
     {
-     "step": "collect"
+     "step": "clean_up"
     }
    ]
   ],

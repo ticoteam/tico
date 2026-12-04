@@ -417,22 +417,6 @@ def entries_touching(c: sqlite3.Connection, entry_ids: Sequence[str], account_id
     return out
 
 
-def posted_total(c: sqlite3.Connection, entry_ids: Sequence[str], account_id: str) -> int:
-    """What these entries, where still posted (not reversed), moved on one account."""
-    total = 0
-    for chunk in _chunks(list(dict.fromkeys(entry_ids))):
-        marks = ",".join("?" * len(chunk))
-        total += int(
-            c.execute(
-                f"SELECT COALESCE(SUM(l.amount), 0) FROM fin_lines l JOIN fin_entries e ON "
-                f"e.id=l.entry_id WHERE l.entry_id IN ({marks}) AND l.account_id=? AND "
-                f"e.status='posted'",
-                [*chunk, account_id],
-            ).fetchone()[0]
-        )
-    return total
-
-
 def _line(r: Any, tags: Mapping[str, str]) -> Line:
     return Line(
         account_id=r["account_id"],

@@ -497,12 +497,6 @@ const treeKey = goalsTreeQuery.queryKey;
 
 /** A proposal on a goal or a KPI, as the tree sends it: what its card says, and whether this reader decides it. */
 export type Proposal = GoalProposalView;
-export interface ProposalCard {
-  target_label?: string;
-  now_label?: string;
-  measure?: { name: string };
-  changes?: { label: string; now: string; proposed: string }[];
-}
 
 /** The owner's yes or no on a proposal: the card goes once the server has taken it. A yes changes the goal or
     its KPIs, so both are read again. */

@@ -1663,7 +1663,6 @@ impl Runner {
             self.active.lock().unwrap().remove(&aid);
             self.places.lock().unwrap().remove(&aid);
             self.attempt_bots.lock().unwrap().remove(&aid);
-            crate::lanes::forget(&aid);
             self.lanes.attempts.lock().unwrap().remove(&aid);
             clock.next_claim = None; // capacity came free: look for the next job now
         }
@@ -1779,7 +1778,6 @@ impl Runner {
                     .lock()
                     .unwrap()
                     .insert(aid.clone(), text_of(&attempt["bot"]));
-                crate::lanes::track(&attempt);
                 self.lanes
                     .attempts
                     .lock()

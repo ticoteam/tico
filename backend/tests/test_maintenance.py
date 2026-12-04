@@ -10,7 +10,6 @@ from datetime import datetime, timedelta, timezone
 from backend import hubdb as H
 from backend import maintenance as M
 from backend import maintenance_limits as L
-from backend.maintenance_steps import collect
 from backend.tests.helpers.api import get, headers  # noqa: F401  (fixtures and helpers)
 
 
@@ -92,7 +91,7 @@ def test_run_now_runs_every_step_in_order_like_a_scheduled_run(api):
     assert started and run["trigger"] == "run_now"
     assert [s["step"] for s in run["steps"]] == list(M.ORDER), "one log row per step, in order"
     steps = {s["step"]: s for s in run["steps"]}
-    assert steps["collect"]["status"] == "ran"
+    assert steps["clean_up"]["status"] == "ran"
     assert steps["learn"]["status"] == "off", "learn is off by default"
     assert steps["check_health"]["status"] == "ran"
     assert steps["suggest"]["status"] == "skipped" and steps["suggest"]["reason"] in (
@@ -138,10 +137,10 @@ def test_an_abandoned_run_is_recovered_and_its_occurrence_can_run_again(api):
         )
         c.execute(
             "INSERT INTO maintenance_run_steps(id,maintenance_run_id,step,status,reason,started_at,details) "
-            "VALUES('deadstep','dead','collect','pending','',?,'{}')",
+            "VALUES('deadstep','dead','clean_up','pending','',?,'{}')",
             (old,),
         )
-    run, started = M.run_now(store, auth, "human:ana", step="collect", wait=True)
+    run, started = M.run_now(store, auth, "human:ana", step="clean_up", wait=True)
     assert started, "the abandoned run does not block a new one"
     with store.read() as c:
         dead = c.execute(
@@ -155,15 +154,15 @@ def test_an_abandoned_run_is_recovered_and_its_occurrence_can_run_again(api):
 
 def test_a_cursor_moves_only_when_its_step_ran(api, monkeypatch):
     store, auth = stores(api)
-    monkeypatch.setitem(M.LIVE, "collect", lambda c, ctx: result("skipped", "nothing new"))
-    M.run_now(store, auth, "human:ana", step="collect", wait=True)
-    assert cursor(store, "collect") is None, "skipped leaves the cursor"
-    monkeypatch.setitem(M.LIVE, "collect", lambda c, ctx: result("failed", "boom"))
-    M.run_now(store, auth, "human:ana", step="collect", wait=True)
-    assert cursor(store, "collect") is None, "failed leaves the cursor"
-    monkeypatch.setitem(M.LIVE, "collect", lambda c, ctx: result("ran", "did work"))
-    M.run_now(store, auth, "human:ana", step="collect", wait=True)
-    assert cursor(store, "collect") is not None, "ran moves the cursor"
+    monkeypatch.setitem(M.LIVE, "clean_up", lambda c, ctx: result("skipped", "nothing new"))
+    M.run_now(store, auth, "human:ana", step="clean_up", wait=True)
+    assert cursor(store, "clean_up") is None, "skipped leaves the cursor"
+    monkeypatch.setitem(M.LIVE, "clean_up", lambda c, ctx: result("failed", "boom"))
+    M.run_now(store, auth, "human:ana", step="clean_up", wait=True)
+    assert cursor(store, "clean_up") is None, "failed leaves the cursor"
+    monkeypatch.setitem(M.LIVE, "clean_up", lambda c, ctx: result("ran", "did work"))
+    M.run_now(store, auth, "human:ana", step="clean_up", wait=True)
+    assert cursor(store, "clean_up") is not None, "ran moves the cursor"
 
 
 def test_a_failing_step_is_recorded_and_the_run_goes_on(api, monkeypatch):
@@ -172,13 +171,13 @@ def test_a_failing_step_is_recorded_and_the_run_goes_on(api, monkeypatch):
     def boom(c, ctx):
         raise RuntimeError("a bad row")
 
-    monkeypatch.setitem(M.LIVE, "collect", boom)
-    monkeypatch.setitem(M.LIVE, "clean_up", lambda c, ctx: result("ran", "pruned"))
+    monkeypatch.setitem(M.LIVE, "clean_up", boom)
+    monkeypatch.setitem(M.LIVE, "check_health", lambda c, ctx: result("ran", "checked"))
     monkeypatch.setitem(M.LIVE, "dream", lambda c, ctx: result("skipped", "test"))
     run, _ = M.run_now(store, auth, "human:ana", wait=True)
     steps = {s["step"]: s for s in run["steps"]}
-    assert steps["collect"]["status"] == "failed" and steps["collect"]["reason"] == "RuntimeError"
-    assert steps["clean_up"]["status"] == "ran", "the run goes on past a failed step"
+    assert steps["clean_up"]["status"] == "failed" and steps["clean_up"]["reason"] == "RuntimeError"
+    assert steps["check_health"]["status"] == "ran", "the run goes on past a failed step"
     assert run["ok"] == 0 and run["finished_at"] and "failed" in run["result"], run
 
 
@@ -253,7 +252,7 @@ def test_the_api_saves_the_schedule_cap_and_steps_and_refuses_bad_ones(api, monk
     assert steps["learn"]["enabled"] is True and steps["learn"]["frequency"] == "custom"
     assert steps["learn"]["custom_every"] == 3 and steps["learn"]["custom_unit"] == "hours"
     assert steps["dream"]["max_bots"] == 5
-    patch(api, "maintenance", {"steps": [{"key": "collect", "frequency": "day"}]}, expected=422)
+    patch(api, "maintenance", {"steps": [{"key": "clean_up", "frequency": "day"}]}, expected=422)
     # suggest has no custom interval saved (learn kept the 3 hours above, so a frequency-only change to it is valid)
     patch(api, "maintenance", {"steps": [{"key": "suggest", "frequency": "custom"}]}, expected=422)
     patch(api, "maintenance", {"steps": [{"key": "learn", "max_bots": 2}]}, expected=422)
@@ -264,43 +263,6 @@ def test_the_api_saves_the_schedule_cap_and_steps_and_refuses_bad_ones(api, monk
     assert run["started"] is True and run["run"]["step"] == "learn"
     listed = get(api, "maintenance/runs")
     assert "runs" in listed and "next" in listed
-
-
-def test_collect_counts_a_bot_only_when_a_settled_turn_wrote_something(api):
-    """Update's zero-work skip reads Collect. A "nothing new" wake that committed memory and posted a reply wrote nothing
-    Tico counts, so its bot does not count as having done work."""
-    store, _ = stores(api)
-    during = "2026-11-03T12:30:00.000000Z"
-    with store.transaction() as c:
-        c.execute(
-            "INSERT INTO attempts(id,bot_id,created_at,settled_at,did_nothing,outcome,state) "
-            "VALUES('att-quiet','quiet',?,?,1,'nothing_to_do','completed')",
-            (during, during),
-        )
-        c.execute(
-            "INSERT INTO attempts(id,bot_id,created_at,settled_at,did_nothing,outcome,state) "
-            "VALUES('att-busy','busy',?,?,0,'acted','completed')",
-            (during, during),
-        )
-        # a failed attempt does not count, even with a write
-        c.execute(
-            "INSERT INTO attempts(id,bot_id,created_at,settled_at,did_nothing,outcome,state) "
-            "VALUES('att-failed','broken',?,?,0,'acted','failed')",
-            (during, during),
-        )
-        c.execute(
-            "INSERT INTO bot_memory_updates(bot,sha,subject,author,committed_at,files,runner_id,reported_at) "
-            "VALUES('quiet','abc123','memory','quiet',?,'[]','runner',?)",
-            (during, during),
-        )
-        c.execute(
-            "INSERT INTO messages(id,sender_id,kind,body,created_at) "
-            "VALUES('msg-quiet','bot:quiet','say','Nothing new.',?)",
-            (during,),
-        )
-    with store.read() as c:
-        counted = collect.did_work(c, "2026-11-03T12:00:00.000000Z", "2026-11-03T13:00:00.000000Z")
-    assert counted == {"busy"}, "only the turn that wrote something counts"
 
 
 def _dream_started_now(store):
@@ -345,9 +307,9 @@ def test_a_step_only_run_now_does_not_hold_the_schedule_bucket(api, monkeypatch)
     store, auth = stores(api)
     patch(api, "maintenance", {"schedule": "daily"})
     monkeypatch.setattr(M, "_start", inline)
-    monkeypatch.setitem(M.LIVE, "collect", lambda c, ctx: result("skipped", "nothing new"))
+    monkeypatch.setitem(M.LIVE, "clean_up", lambda c, ctx: result("skipped", "nothing new"))
     monkeypatch.setitem(M.LIVE, "dream", lambda c, ctx: result("skipped", "test"))
-    M.run_now(store, auth, "human:ana", step="collect", wait=True)
+    M.run_now(store, auth, "human:ana", step="clean_up", wait=True)
     run_id = M.tick(store, auth, datetime.now(timezone.utc))
     assert run_id is not None, "a step-only run does not claim the day's bucket"
     with store.read() as c:
@@ -362,43 +324,43 @@ def test_a_step_that_returns_after_its_run_was_abandoned_is_dropped(api, monkeyp
             M.recover(tc, H.shift(H.now(), minutes=60))  # the run has been silent for an hour by now
         return result("ran", "too late")
 
-    monkeypatch.setitem(M.LIVE, "collect", late)
-    run, _ = M.run_now(store, auth, "human:ana", step="collect", wait=True)
+    monkeypatch.setitem(M.LIVE, "clean_up", late)
+    run, _ = M.run_now(store, auth, "human:ana", step="clean_up", wait=True)
     assert run["result"] == "abandoned" and run["ok"] == 0, run
     assert run["steps"][0]["status"] == "failed" and run["steps"][0]["reason"] == "abandoned", run["steps"]
-    assert cursor(store, "collect") is None, "the late ran does not move the cursor"
+    assert cursor(store, "clean_up") is None, "the late ran does not move the cursor"
 
 
 def test_a_late_completion_reads_its_window_from_its_own_column_and_moves_the_cursor_forward_only(api, monkeypatch):
     store, auth = stores(api)
     monkeypatch.setitem(
-        M.LIVE, "collect", lambda c, ctx: {**result("pending", "later"), "details": {"blob": "x" * 30000}}
+        M.LIVE, "clean_up", lambda c, ctx: {**result("pending", "later"), "details": {"blob": "x" * 30000}}
     )
-    run, _ = M.run_now(store, auth, "human:ana", step="collect", wait=True)
+    run, _ = M.run_now(store, auth, "human:ana", step="clean_up", wait=True)
     assert run["steps"][0]["details"] == {"truncated": True}, "the details were too long to keep"
     with store.read() as c:
         row_id, window_end = c.execute(
             "SELECT id, window_end FROM maintenance_run_steps WHERE maintenance_run_id=?", (run["id"],)
         ).fetchone()
     assert M.complete_pending(store, row_id, result("ran", "caught up")) is True
-    assert cursor(store, "collect") == window_end, "the window end comes from its own column, not the details"
-    monkeypatch.setitem(M.LIVE, "collect", lambda c, ctx: result("pending", "later"))
-    later_run, _ = M.run_now(store, auth, "human:ana", step="collect", wait=True)
+    assert cursor(store, "clean_up") == window_end, "the window end comes from its own column, not the details"
+    monkeypatch.setitem(M.LIVE, "clean_up", lambda c, ctx: result("pending", "later"))
+    later_run, _ = M.run_now(store, auth, "human:ana", step="clean_up", wait=True)
     with store.read() as c:
         later_id, later_end = c.execute(
             "SELECT id, window_end FROM maintenance_run_steps WHERE maintenance_run_id=?", (later_run["id"],)
         ).fetchone()
     ahead = H.shift(later_end, days=1)
     with store.transaction() as c:
-        c.execute("UPDATE maintenance_steps SET cursor_at=? WHERE key='collect'", (ahead,))
+        c.execute("UPDATE maintenance_steps SET cursor_at=? WHERE key='clean_up'", (ahead,))
     assert M.complete_pending(store, later_id, result("ran", "late")) is True
-    assert cursor(store, "collect") == ahead, "a ran for an older window does not move the cursor back"
+    assert cursor(store, "clean_up") == ahead, "a ran for an older window does not move the cursor back"
 
 
 def test_a_late_completion_adds_its_cost_to_its_run_and_a_failure_marks_the_run_not_ok(api, monkeypatch):
     store, auth = stores(api)
-    monkeypatch.setitem(M.LIVE, "collect", lambda c, ctx: {**result("pending", "later"), "cost_usd": 0.1})
-    run, _ = M.run_now(store, auth, "human:ana", step="collect", wait=True)
+    monkeypatch.setitem(M.LIVE, "clean_up", lambda c, ctx: {**result("pending", "later"), "cost_usd": 0.1})
+    run, _ = M.run_now(store, auth, "human:ana", step="clean_up", wait=True)
     assert run["ok"] == 1 and abs(run["cost_usd"] - 0.1) < 1e-9, run
     with store.read() as c:
         row_id = c.execute("SELECT id FROM maintenance_run_steps WHERE maintenance_run_id=?", (run["id"],)).fetchone()[
@@ -412,15 +374,15 @@ def test_a_late_completion_adds_its_cost_to_its_run_and_a_failure_marks_the_run_
 def test_a_run_now_with_the_same_idempotency_key_returns_the_run_it_made(api, monkeypatch):
     store, auth = stores(api)
     monkeypatch.setattr(M, "_start", inline)
-    monkeypatch.setitem(M.LIVE, "collect", lambda c, ctx: result("skipped", "nothing new"))
-    first, started = M.run_now(store, auth, "human:ana", step="collect", wait=True, key="k1")
-    again, started_again = M.run_now(store, auth, "human:ana", step="collect", wait=True, key="k1")
+    monkeypatch.setitem(M.LIVE, "clean_up", lambda c, ctx: result("skipped", "nothing new"))
+    first, started = M.run_now(store, auth, "human:ana", step="clean_up", wait=True, key="k1")
+    again, started_again = M.run_now(store, auth, "human:ana", step="clean_up", wait=True, key="k1")
     assert started and not started_again and again["id"] == first["id"], "a repeat of the key starts nothing"
-    other, started_other = M.run_now(store, auth, "human:ana", step="collect", wait=True)
+    other, started_other = M.run_now(store, auth, "human:ana", step="clean_up", wait=True)
     assert started_other and other["id"] != first["id"], "a request without a key starts its own run"
     keyed = {**headers("ana-test"), "Idempotency-Key": "route-k1"}
-    made = api.post("/api/v2/maintenance/run", json={"step": "collect"}, headers=keyed).json()
-    repeat = api.post("/api/v2/maintenance/run", json={"step": "collect"}, headers=keyed).json()
+    made = api.post("/api/v2/maintenance/run", json={"step": "clean_up"}, headers=keyed).json()
+    repeat = api.post("/api/v2/maintenance/run", json={"step": "clean_up"}, headers=keyed).json()
     assert made["started"] is True and repeat["started"] is False and repeat["run"]["id"] == made["run"]["id"], repeat
 
 
@@ -433,8 +395,8 @@ def test_a_worker_whose_run_was_recovered_starts_no_further_step(api, monkeypatc
             M.recover(tc, H.shift(H.now(), minutes=60))  # the run has gone quiet: recovery ends it under this worker
         return result("ran", "recovered mid-run")
 
-    monkeypatch.setitem(M.LIVE, "collect", recovered_mid_step)
-    for key in ("clean_up", "dream"):
+    monkeypatch.setitem(M.LIVE, "clean_up", recovered_mid_step)
+    for key in ("check_health", "dream"):
         monkeypatch.setitem(M.LIVE, key, lambda c, ctx, key=key: started.append(key) or result("skipped", "test"))
     run, _ = M.run_now(store, auth, "human:ana", wait=True)
     assert started == [], "the old worker starts no step once its run was recovered"
@@ -444,13 +406,13 @@ def test_a_worker_whose_run_was_recovered_starts_no_further_step(api, monkeypatc
             row[0]
             for row in c.execute("SELECT step FROM maintenance_run_steps WHERE maintenance_run_id=?", (run["id"],))
         ]
-    assert steps == ["collect"], steps
+    assert steps == ["clean_up"], steps
 
 
 def test_a_request_key_replays_the_run_it_joined_even_after_that_run_ended(api, monkeypatch):
     store, auth = stores(api)
     monkeypatch.setattr(M, "_start", inline)
-    monkeypatch.setitem(M.LIVE, "collect", lambda c, ctx: result("skipped", "nothing new"))
+    monkeypatch.setitem(M.LIVE, "clean_up", lambda c, ctx: result("skipped", "nothing new"))
     now = H.now()
     with store.transaction() as c:
         c.execute(
@@ -458,11 +420,11 @@ def test_a_request_key_replays_the_run_it_joined_even_after_that_run_ended(api, 
             "VALUES('live','schedule:live','schedule',NULL,?,?,'')",
             (now, now),
         )
-    joined, started = M.run_now(store, auth, "human:ana", step="collect", wait=True, key="join-1")
+    joined, started = M.run_now(store, auth, "human:ana", step="clean_up", wait=True, key="join-1")
     assert joined["id"] == "live" and started is False, "a request that finds a live run joins it"
     with store.transaction() as c:
         c.execute("UPDATE maintenance_runs SET finished_at=?, ok=1, result='done' WHERE id='live'", (H.now(),))
-    again, started_again = M.run_now(store, auth, "human:ana", step="collect", wait=True, key="join-1")
+    again, started_again = M.run_now(store, auth, "human:ana", step="clean_up", wait=True, key="join-1")
     assert again["id"] == "live" and started_again is False, "the repeat replays the run it joined, now ended"
     with store.read() as c:
         assert c.execute("SELECT count(*) FROM maintenance_runs WHERE trigger='run_now'").fetchone()[0] == 0, (
@@ -473,14 +435,14 @@ def test_a_request_key_replays_the_run_it_joined_even_after_that_run_ended(api, 
 def test_a_request_key_replays_the_run_it_made_after_that_run_was_recovered(api, monkeypatch):
     store, auth = stores(api)
     monkeypatch.setattr(M, "_start", lambda *args, **kwargs: None)  # the run is claimed, and its worker never returns
-    first, started = M.run_now(store, auth, "human:ana", step="collect", key="recover-1")
+    first, started = M.run_now(store, auth, "human:ana", step="clean_up", key="recover-1")
     assert started, "the first request starts its run"
     with store.transaction() as c:
         M.recover(c, H.shift(H.now(), minutes=60))
     with store.read() as c:
         assert c.execute("SELECT result FROM maintenance_runs WHERE id=?", (first["id"],)).fetchone()[0] == "abandoned"
         runs_before = c.execute("SELECT count(*) FROM maintenance_runs").fetchone()[0]
-    again, started_again = M.run_now(store, auth, "human:ana", step="collect", key="recover-1")
+    again, started_again = M.run_now(store, auth, "human:ana", step="clean_up", key="recover-1")
     assert again["id"] == first["id"] and started_again is False, "the repeat replays the recovered run, starts nothing"
     with store.read() as c:
         assert c.execute("SELECT count(*) FROM maintenance_runs").fetchone()[0] == runs_before

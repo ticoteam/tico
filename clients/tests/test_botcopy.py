@@ -1,7 +1,6 @@
-"""Copying a bot's repository, bringing a copy up to date, suggesting its changes back, and copying a skill (clients/botcopy.py).
+"""Copying a bot's repository and copying a skill (clients/botcopy.py).
 
-Real git in a temporary workspace: the contract is what ends up in the new repository (and what never does) and what the
-three-way merge commits or refuses.
+Real git in a temporary workspace: the contract is what ends up in the new repository (and what never does).
 """
 
 import subprocess
@@ -148,78 +147,6 @@ def test_an_existing_folder_is_never_overwritten_and_only_committed_content_is_c
     assert missing.value.code == "no_repository"
 
 
-def copy_of(workspace):
-    sha = run(workspace / "bot-scribe", "rev-parse", "HEAD")
-    botcopy.build_copy(workspace, "scribe", "scribe-two")
-    return sha, workspace / "bot-scribe", workspace / "bot-scribe-two"
-
-
-@pytest.mark.slow
-def test_update_from_the_original_merges_what_each_side_changed(workspace):
-    base, original, copy = copy_of(workspace)
-    # The original improves one line of AGENTS.md and adds a playbook; the copy changes another line and one of its own files.
-    save(
-        original,
-        {"AGENTS.md": AGENT.replace("Line two.", "Line 2, better."), "playbooks/new.md": "New.\n"},
-        "Original moves on",
-    )
-    save(
-        copy,
-        {"AGENTS.md": AGENT.replace("Line five.", "Line 5, mine."), "playbooks/mine.md": "Mine.\n"},
-        "Copy changes",
-    )
-    done = botcopy.update_from_original(workspace, "scribe", "scribe-two", base)
-    assert done["status"] == "updated" and done["updated"] == ["AGENTS.md", "playbooks/new.md"]
-    merged = files_of(copy)
-    assert (
-        "Line 2, better." in merged["AGENTS.md"]
-        and "Line 5, mine." in merged["AGENTS.md"]
-        and merged["playbooks/mine.md"] == "Mine.\n"
-    )
-    assert (
-        run(copy, "log", "-1", "--format=%s").startswith("Update from scribe: ")
-        and run(copy, "status", "--porcelain") == ""
-    )
-    assert done["current_sha"] == run(original, "rev-parse", "HEAD") and "playbooks/new.md" in done["original_diff"]
-    # Up to date now: nothing to do.
-    assert botcopy.update_from_original(workspace, "scribe", "scribe-two", done["current_sha"])["status"] == "current"
-
-
-def test_update_from_the_original_that_conflicts_changes_nothing(workspace):
-    base, original, copy = copy_of(workspace)
-    save(
-        original,
-        {"AGENTS.md": AGENT.replace("Line two.", "Theirs."), "playbooks/notes.md": "Take better notes.\n"},
-        "Original moves on",
-    )
-    save(copy, {"AGENTS.md": AGENT.replace("Line two.", "Mine.")}, "Copy changes")
-    before = run(copy, "rev-parse", "HEAD")
-    done = botcopy.update_from_original(workspace, "scribe", "scribe-two", base)
-    assert done["status"] == "conflicts" and [c["path"] for c in done["conflicts"]] == ["AGENTS.md"]
-    assert "-Line two." in done["conflicts"][0]["original_changes"] and "+Mine." in done["conflicts"][0]["copy_changes"]
-    assert done["would_update"] == ["playbooks/notes.md"]
-    assert run(copy, "rev-parse", "HEAD") == before and files_of(copy)["playbooks/notes.md"] == "Take notes.\n"
-    # Uncommitted work in the copy is never merged over.
-    (copy / "playbooks" / "notes.md").write_text("Unsaved.\n")
-    with pytest.raises(botcopy.CopyError) as refused:
-        botcopy.update_from_original(workspace, "scribe", "scribe-two", base)
-    assert refused.value.code == "dirty"
-    assert botcopy.dirty(copy, *botcopy.SCOPE) == ["playbooks/notes.md"]
-
-
-def test_an_original_moved_from_agent_md_to_agents_md_moves_its_copy_too(workspace):
-    original = workspace / "bot-scribe"
-    run(original, "mv", "AGENTS.md", "AGENT.md")  # a repository from before AGENTS.md
-    run(original, "commit", "-q", "-m", "Old name")
-    base, original, copy = copy_of(workspace)
-    assert "AGENT.md" in files_of(copy) and botcopy.in_scope("AGENT.md")
-    run(original, "mv", "AGENT.md", "AGENTS.md")  # the runner moves it on the bot's next turn
-    run(original, "commit", "-q", "-m", "Move to AGENTS.md")
-    done = botcopy.update_from_original(workspace, "scribe", "scribe-two", base)
-    assert done["status"] == "updated" and done["updated"] == ["AGENT.md", "AGENTS.md"]
-    assert "AGENT.md" not in files_of(copy) and files_of(copy)["AGENTS.md"] == AGENT
-
-
 @pytest.mark.slow
 def test_a_skill_is_committed_into_each_target_and_a_different_one_is_not_replaced_unasked(workspace):
     for slug in ("one", "two", "three"):
@@ -306,7 +233,6 @@ def test_an_original_on_another_computer_is_fetched_read_only_used_and_cleaned_u
                 "display_name": "Scribe Two",
                 "credentials": {"granted": [], "needs": []},
             },
-            "bots/scribe-two/update-from-original": {"original": "scribe", "base_sha": base},
         }
     )
     made = botcopy.run_copy(person, person, {"bot": "scribe"}, workspace)
@@ -315,15 +241,7 @@ def test_an_original_on_another_computer_is_fetched_read_only_used_and_cleaned_u
         not (workspace / "bot-scribe-two" / ".env").exists() and not cloned[-1].exists()
     )  # the temporary clone is gone
     assert person.calls[0] == "bots/scribe/copy" and made["published"] is True
-    # The same for bringing the copy up to date, suggesting back, and a skill from it.
-    save(tmp_path / "remote" / "bot-scribe", {"playbooks/new.md": "New.\n"}, "Moves on")
-    person.answers["bots/scribe-two/update-from-original"] = {"original": "scribe", "base_sha": base}
-    person.answers["bots/scribe-two/suggest-to-original"] = {"suggested": True}
-    updated = botcopy.run_update(person, {"bot": "scribe-two"}, workspace)
-    assert updated["status"] == "updated" and (workspace / "bot-scribe-two" / "playbooks" / "new.md").exists()
-    save(workspace / "bot-scribe-two", {"AGENTS.md": AGENT + "More.\n"}, "Mine")
-    person.answers["bots/scribe-two/update-from-original"] = {"original": "scribe", "base_sha": updated["current_sha"]}
-    assert botcopy.run_suggest(person, {"bot": "scribe-two"}, workspace) == {"suggested": True}
+    # The same for a skill from it.
     person.answers["bots/scribe/skills/copy"] = {"to": [{"bot": "scribe-two"}]}
     shared = botcopy.run_skill(person, {"skill": "triage", "bot": "scribe", "to": ["scribe-two"]}, workspace)
     assert shared["to"][0]["status"] == "unchanged" and not any(p.exists() for p in cloned)

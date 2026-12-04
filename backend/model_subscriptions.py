@@ -1710,48 +1710,6 @@ def kinds():
     ]
 
 
-def set_state(c, runner_id, runtime, entry):
-    """What a computer given a person's plans is on now, and why, for its cell in Settings > Computers and for agents:
-    {person, person_name, plans, on (the plan's id or None), on_name, why}. `why` is {kind, plan, until}: "soonest" (the
-    plan in use has the soonest reset with usage left), "held" or "reconnect" (the plan it moved from, the latest to be
-    held or need reconnecting, is at its limit until `until` or needs reconnecting), "all_held" (every plan is passed
-    over; `until` is the first hold to end, and the turn runs on the computer's own login, the Gateway or waits) or
-    "none" (the person owns no plan for that tool now)."""
-    from . import login_holds
-
-    members = entry.get("members") or []
-    on = _pick(c, runner_id, runtime, entry) if members else None
-    person = H.human(c, H.actor_id(entry["person"])) or {}
-    passed = []
-    for m in members:
-        if on and m["id"] == on["id"]:
-            continue
-        if m["status"] == "needs_reconnect":
-            passed.append(("reconnect", m.get("status_at") or "", m, None))
-            continue
-        hold = login_holds.get(c, "", login_holds.subscription_login(m["id"]), runtime)
-        if hold and (hold.get("until") or "") > H.now():
-            passed.append(("held", hold.get("since") or "", m, hold["until"]))
-    if not members:
-        why = {"kind": "none", "plan": None, "until": None}
-    elif not on:
-        ends = [until for kind, _, _, until in passed if kind == "held"]
-        why = {"kind": "all_held", "plan": None, "until": min(ends) if ends else None}
-    elif passed:
-        kind, _, m, until = max(passed, key=lambda p: p[1])
-        why = {"kind": kind, "plan": m["name"], "until": until}
-    else:
-        why = {"kind": "soonest", "plan": None, "until": None}
-    return {
-        "person": entry["person"],
-        "person_name": person.get("name") or person.get("email") or H.actor_id(entry["person"]),
-        "plans": len(members),
-        "on": on["id"] if on else None,
-        "on_name": on["name"] if on else None,
-        "why": why,
-    }
-
-
 def assignments(c, settings=None, *, who=None, auth=None):
     """The compatibility view of a computer's agents' Paid by selections."""
     from . import agent_subscriptions, providers

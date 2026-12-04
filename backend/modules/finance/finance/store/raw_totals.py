@@ -39,15 +39,6 @@ def live_by_digest(c: sqlite3.Connection, book_id: str, digest: str) -> Any:
     ).fetchone()
 
 
-def batches(c: sqlite3.Connection, book_id: str, most: int) -> list[Any]:
-    """The imports, newest first, each with how many of its months still stand (live_months)."""
-    return c.execute(
-        f"SELECT b.*, {_LIVE_MONTHS} AS live_months FROM fin_raw_imports b WHERE b.book_id=? "
-        f"ORDER BY b.created_at DESC, b.id LIMIT ?",
-        (book_id, most),
-    ).fetchall()
-
-
 def live_entry_in(c: sqlite3.Connection, book_id: str, start: str, end: str) -> Any:
     """A standing history-import entry dated from start to end: a month that already holds raw totals."""
     return c.execute(

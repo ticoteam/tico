@@ -139,9 +139,6 @@ from .models_team import (
     BotRegister as BotRegister,
     CopiedTool as CopiedTool,
     BotCopy as BotCopy,
-    BotUpdateFromOriginal as BotUpdateFromOriginal,
-    SuggestedFile as SuggestedFile,
-    BotSuggest as BotSuggest,
     SkillCopy as SkillCopy,
     SkillFile as SkillFile,
     SkillSource as SkillSource,
@@ -1710,7 +1707,7 @@ class SystemRoutineUpdate(Contract):
     at: str | None = Field(default=None, max_length=5)
 
 
-MaintenanceStepKey = Literal["collect", "clean_up", "check_health", "learn", "suggest", "update", "dream"]
+MaintenanceStepKey = Literal["clean_up", "check_health", "learn", "suggest", "update", "dream"]
 
 
 class MaintenanceStepChange(Contract):

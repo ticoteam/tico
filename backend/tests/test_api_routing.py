@@ -509,7 +509,6 @@ MOVED += (
 
 
 # The last non-Finance Core route modules whose install closures became module routers (no-install-closure, wave 7).
-# factory_manager is not here: nothing installed its route before or after (its router is never included).
 MOVED += (
     "assistant",
     "automations",
@@ -635,16 +634,6 @@ def test_finance_mounts_its_three_routers_in_their_old_order_and_serves_nothing_
             served.append((route.path, methods, f"{where}.{endpoint.__name__}"))
     assert len(FINANCE_ROUTES) == 56 and served == list(FINANCE_ROUTES)
     assert not hasattr(finance_routes, "install") and not hasattr(finance_ads_routes, "install")
-
-
-def test_the_factory_manager_route_stays_on_a_router_nothing_includes(api):
-    """factory_manager's installer was never called, so the app serves no Factory Manager route. Its route now sits on
-    a module router that nothing includes: still not served, and no install closure is left."""
-    from backend import factory_manager
-
-    assert not hasattr(factory_manager, "install")
-    assert [route.path for route in factory_manager.router.routes] == ["/api/v2/factories/{factory_id}/manager"]
-    assert not [r for r in api.app.routes if getattr(r, "path", "") == "/api/v2/factories/{factory_id}/manager"]
 
 
 def test_injected_deps_resolve_without_a_worker_thread(monkeypatch):

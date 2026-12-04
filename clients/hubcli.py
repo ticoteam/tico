@@ -1269,10 +1269,6 @@ def parser(off=frozenset()):
     s = bot.add_parser("check", help="what preflight would still refuse about that repository")
     s.add_argument("slug")
     s.set_defaults(fn="bot check")
-    s = bot.add_parser("check-names", help="old column, field and command names left in a bot's files")
-    s.add_argument("target", help="the bot's slug, or its checkout folder")
-    s.add_argument("--fix", action="store_true", help="rewrite the names that have one new spelling")
-    s.set_defaults(fn="bot check-names")
     s = bot.add_parser(
         "app-shot", help="a screenshot of the app as you see it, read only: --width 390 for a phone, 1280 for a desktop"
     )
@@ -1320,24 +1316,6 @@ def parser(off=frozenset()):
     )
     s.add_argument("--computer", help="a computer's label or id to put the copy on")
     s.set_defaults(fn="bot copy")
-    s = bot.add_parser(
-        "update-from-original",
-        help="bring a copy's instructions up to date with the bot it was copied from (Agent Ops)",
-    )
-    s.add_argument("bot", help="the copy")
-    s.add_argument(
-        "--resolved", action="store_true", help="conflicts settled by hand and committed: record the copy as up to date"
-    )
-    s.set_defaults(fn="bot update-from-original")
-    s = bot.add_parser(
-        "suggest-to-original", help="suggest a copy's instruction changes to the bot it was copied from (Agent Ops)"
-    )
-    s.add_argument("bot", help="the copy")
-    s.add_argument(
-        "--paths", nargs="+", metavar="PATH", help="only these files or folders, like AGENTS.md or skills/triage"
-    )
-    s.add_argument("--title")
-    s.set_defaults(fn="bot suggest-to-original")
     cli_spec.add(sub, bot_commands.BOT_REPOS, parents={("bot",): bot})  # clients/commands/bots.py
     # `tico repo` (clients/commands/tools.py and connections.py): every leaf but review and product-create.
     cli_spec.add(sub, tools_commands.REPO)
@@ -1489,8 +1467,6 @@ RUNNER_CONFIG = Path.home() / ".config" / "tico" / "runner.json"
 WORKSPACE_COMMANDS = (
     "bot check",
     "bot copy",
-    "bot update-from-original",
-    "bot suggest-to-original",
     "skill copy",
     "skill submit",
 )
@@ -1819,10 +1795,6 @@ def _run(argv, who, profile, fields, off):
 
             print(json.dumps(judge.list_sets(), indent=2))
             return 0
-        if args.fn == "bot check-names":  # reads the bot's own files here: no hub, no credential
-            from clients import bot_names
-
-            return bot_names.command(args.target, args.fix, os.environ.get("HUB_WORKSPACE"))
         if args.fn == "doc fetch":  # runs here, beside the bot: no hub, no credential
             from clients import doc_fetch
 
