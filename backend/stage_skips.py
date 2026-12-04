@@ -67,10 +67,9 @@ def skip_rules(conn: "sqlite3.Connection") -> list[Row]:
     """Every live Skip this stage when rule, as stage_rules.view reads it. Once a read snapshot."""
     from . import stage_rules as SR
 
-    if not SR.has_table(conn):
-        return []
-
     def work() -> list[Row]:
+        if not SR.has_table(conn):
+            return []
         return [SR.view(r) for r in _rows(conn, RULES_SQL)]
 
     return [dict(r) for r in read_cache.value(conn, ("stage_skip_rules",), work, shared=True)]
