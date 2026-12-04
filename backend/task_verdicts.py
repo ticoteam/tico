@@ -278,10 +278,15 @@ def fair(
     return made
 
 
+# Walk open visits in (entered_at, id) order from the cursor through visits_open_entered and stop at a full page, so
+# the writer's work follows the page, not the number of open tasks, the hub's history or its pipelines. Each visit is
+# probed through the requirement indexes for a live check on its stage or on itself.
 CHECK_TASKS_SQL = (
-    "SELECT v.task_id, v.entered_at, v.id FROM visits v JOIN tasks t ON t.id = v.task_id WHERE v.left_at IS NULL "
-    "AND t.status = 'open' AND EXISTS (SELECT 1 FROM requirements r WHERE (r.stage_id = v.stage_id OR "
-    "r.visit_id = v.id) AND r.kind = 'check' AND r.withdrawn_at IS NULL) AND (v.entered_at, v.id) > (?, ?) "
+    "SELECT v.task_id, v.entered_at, v.id FROM visits v INDEXED BY visits_open_entered "
+    "JOIN tasks t ON t.id = v.task_id WHERE v.left_at IS NULL AND (v.entered_at, v.id) > (?, ?) "
+    "AND t.status = 'open' AND (EXISTS (SELECT 1 FROM requirements s WHERE s.stage_id = v.stage_id "
+    "AND s.kind = 'check' AND s.withdrawn_at IS NULL) "
+    "OR EXISTS (SELECT 1 FROM requirements r WHERE r.visit_id = v.id AND r.kind = 'check' AND r.withdrawn_at IS NULL)) "
     "ORDER BY v.entered_at, v.id LIMIT ?"
 )
 
