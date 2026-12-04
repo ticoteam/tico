@@ -1521,6 +1521,7 @@ def create_task(request: Request, body: M.TaskFile):
     # A routed create's person is picked first (a saved retry's answer comes back without one), so the cap, reach
     # and the org rule check below are for them.
     saved = s.saved_retry(request, who)
+    eff_who = who if saved else s.preflight_actor(request.state.identity, body.request_id)
 
     def check_for(person):
         owner = person or body.owner
@@ -1531,8 +1532,8 @@ def create_task(request: Request, body: M.TaskFile):
         def target_audience(c):
             from .shared_bots import route
 
-            resolved = s.rule_target(c, who, owner)
-            routed_target = route(c, who.actor, resolved) if resolved else resolved
+            resolved = s.rule_target(c, eff_who, owner)
+            routed_target = route(c, eff_who.actor, resolved) if resolved else resolved
             return [
                 routed_target,
                 *(org_rule_check.company(c) if s.rule_public(body) else []),
@@ -1569,7 +1570,6 @@ def create_task(request: Request, body: M.TaskFile):
     close_read = None if saved or held or org_rule_check.holds(rc) else lookup_close()
     if body.route:
         rc = check_for(routed_to)
-    eff_who = who if saved else s.preflight_actor(request.state.identity, body.request_id)
     verdict = (
         None
         if org_rule_check.holds(rc) or saved or held or body.route
@@ -1614,12 +1614,12 @@ def create_task(request: Request, body: M.TaskFile):
         try:
             return attempt(verdict, judged_flag)  # a held create is never judged
         except ClaimGone:  # the task holding the item went before the write: judge the filing, then file it
+            eff_who = s.preflight_actor(request.state.identity, body.request_id)
             if body.route:
                 routed_to = s.routed_preview(who, body)
             close_read = lookup_close()
             if body.route:
                 rc = check_for(routed_to)
-            eff_who = s.preflight_actor(request.state.identity, body.request_id)
             verdict = task_creation_rule.preflight(
                 store,
                 request.app.state.judge,
@@ -1635,6 +1635,7 @@ def create_task(request: Request, body: M.TaskFile):
             if moved_retries >= 1:
                 raise Problem("rule_changed", "Company rules changed while filing; try again.", 409) from None
             moved_retries += 1
+            eff_who = s.preflight_actor(request.state.identity, body.request_id)
             rc = check_for(routed_to if body.route else None)
             if org_rule_check.holds(rc):
                 verdict = None
