@@ -1,8 +1,7 @@
 //! The server's word on what changed for this computer (`runner/runner_events.py`): `GET runners/me/events`
 //! held open, each `runner` event naming the reads it covers. While the stream is down the runner polls as
-//! before; reconnects back off to RECONNECT_MAX_S and resume from the last event id. A server without the
-//! endpoint (404/405) is polled as before and asked again every LEGACY_RETRY_S. A stream that comes back after it
-//! was lost or unavailable says so, so a support bundle shows the outage ended.
+//! before; reconnects back off to RECONNECT_MAX_S and resume from the last event id. A stream that comes back after
+//! it was lost or unavailable says so, so a support bundle shows the outage ended.
 //!
 //! A running turn reads its inputs and chat goal on a notice too (drive.rs): a `work` notice naming its bot, or anything
 //! that means "read everything again" (a reset, a catch-up after an outage, a kind this runner does not know). With the
@@ -23,7 +22,6 @@ use crate::wire::{decode, ReadyFrame, RunnerFrame};
 
 pub const BACKUP_POLL_S: f64 = 300.0;
 pub const RECONNECT_MAX_S: f64 = 60.0;
-pub const LEGACY_RETRY_S: f64 = 1800.0;
 /// The server sends a keepalive every 15 s by default and at most every 50 s (backend/events.py).
 pub const READ_TIMEOUT_S: u64 = 90;
 pub const HEARTBEAT_LIVE_S: f64 = 60.0;
@@ -130,11 +128,9 @@ pub fn channels(kind: &str) -> &'static [&'static str] {
 pub enum Stream {
     Down,
     Up,
-    Legacy,
 }
 
 enum Failure {
-    NotSupported,
     Broken(String),
     /// No server answered: the connection failed, or the proxy in front of a server that is down said so.
     Unreachable(String),
@@ -299,9 +295,9 @@ impl Events {
         *self.heard_at.lock().unwrap() = Some(tokio::time::Instant::now());
     }
 
-    /// The stream is no longer up (dropped, or the server has none).
-    fn fall_back(&self, to: Stream) {
-        let was = std::mem::replace(&mut *self.state.lock().unwrap(), to);
+    /// The stream is no longer up.
+    fn fall_back(&self) {
+        let was = std::mem::replace(&mut *self.state.lock().unwrap(), Stream::Down);
         if was == Stream::Up {
             self.voice_unpushed();
         }
@@ -449,16 +445,10 @@ impl Events {
 
     pub async fn run(self: Arc<Self>, client: Client) {
         let mut delay = 1.0f64;
-        let mut legacy_until = Instant::now();
         let mut said_down = false;
         // When a stream that was up last dropped (QUICK_WINDOW_S).
         let mut dropped_at: Option<Instant> = None;
         while !self.stop.load(Ordering::SeqCst) {
-            if self.state() == Stream::Legacy && Instant::now() < legacy_until {
-                tokio::time::sleep((legacy_until - Instant::now()).min(Duration::from_secs(60)))
-                    .await;
-                continue;
-            }
             let started = Instant::now();
             let (why, unreachable) = match self.read_once(&client).await {
                 Ok(true) => {
@@ -467,14 +457,6 @@ impl Events {
                     continue; // the server's own lifetime ran out: reconnect at once
                 }
                 Ok(false) => (None, false),
-                Err(Failure::NotSupported) => {
-                    if self.state() != Stream::Legacy {
-                        log("Tico runner: this server has no event stream; polling as before");
-                    }
-                    self.fall_back(Stream::Legacy);
-                    legacy_until = Instant::now() + Duration::from_secs_f64(LEGACY_RETRY_S);
-                    continue;
-                }
                 Err(Failure::Broken(why)) => (Some(why), false),
                 Err(Failure::Unreachable(why)) => (Some(why), true),
             };
@@ -495,7 +477,7 @@ impl Events {
                     ));
                 }
             }
-            self.fall_back(Stream::Down);
+            self.fall_back();
             let wait = jittered(retry_after(
                 delay,
                 unreachable,
@@ -528,9 +510,6 @@ impl Events {
             .await
             .map_err(|e| Failure::Unreachable(format!("URLError: {e}")))?;
         let status = response.status().as_u16();
-        if status == 404 || status == 405 {
-            return Err(Failure::NotSupported);
-        }
         if [502, 503, 504].contains(&status) {
             // The proxy in front of a server that is not answering (a restart).
             return Err(Failure::Unreachable(format!("HTTPError: HTTP {status}")));
@@ -944,7 +923,7 @@ mod tests {
         );
         assert!(!e.relays_pushed());
         e.relay_hints(true);
-        e.fall_back(Stream::Down);
+        e.fall_back();
         assert!(!e.relays_pushed());
     }
 
@@ -1098,7 +1077,7 @@ mod tests {
             let e = e.clone();
             async move {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                e.fall_back(Stream::Down);
+                e.fall_back();
             }
         });
         assert_eq!(next_read(&mut inputs).await, Duration::from_millis(100));

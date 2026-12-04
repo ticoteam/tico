@@ -1818,11 +1818,6 @@ impl Follower {
     pub fn restart_due(&self) -> bool {
         self.inner.lock().unwrap().restart_due
     }
-
-    /// After a 422 that names `commit`: an older server, so it is not sent again.
-    pub fn drop_commit(&self) {
-        self.inner.lock().unwrap().features["runner_commit"] = json!(false);
-    }
 }
 
 #[cfg(test)]
