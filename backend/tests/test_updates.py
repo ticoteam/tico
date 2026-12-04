@@ -152,9 +152,7 @@ def test_a_bot_posts_once_a_day_and_each_person_has_their_own_read_state(api, mo
         json={"body": "- Drafted and sent the checklist\n- Next: send it"},
         headers={**bot, "Idempotency-Key": "u3"},
     )
-    assert labelled.status_code == 200 and "section label" in labelled.json()["update"]["warning"], (
-        "a writing slip is a warning"
-    )
+    assert labelled.status_code == 200 and "warning" not in labelled.json()["update"], "its shape is not linted"
     empty = api.post("/api/v2/updates", json={"body": ""}, headers={**bot, "Idempotency-Key": "u4"})
     assert empty.status_code == 422, "an empty update is still refused"
     again = api.post(

@@ -21,7 +21,6 @@ from fastapi import FastAPI, Request
 
 from . import api_routing
 from . import ask_ingest as _ask_ingest
-from . import ask_shape
 from . import models as M
 from . import org_rule_check as _org_rule_check
 from . import reach as _reach
@@ -1050,10 +1049,11 @@ def _ask_said(body: Any) -> list[tuple[str, Any]]:
     return [("Ask", body.line), ("Shows", "\n".join(body.show or []))]
 
 
-def _ask_shape_refused(m: _Moves, request: Request, tid: str, body: M.TaskAsk | M.TaskOkAsk) -> None:
-    """A bot's ask to a person whose line is not shaped as one (backend/ask_shape.py) is refused before the rule
-    check's call, and nothing is written but the refusal (rule `task_ask_shape`: fixed by rewriting, never counted
-    toward quarantine). What an OK shows is the engine's to check (task_engine.shows_a_file)."""
+def _ask_words_refused(m: _Moves, request: Request, tid: str, body: M.TaskAsk | M.TaskOkAsk) -> None:
+    """A bot's ask to a person whose line carries what only the bot can read (hubdb_text.plain_ask_refusal) is refused
+    before the rule check's call, and nothing is written but the refusal (rule `lint`: fixed by rewriting, never
+    counted toward quarantine). Whether it is clear is the rule check's to judge; what an OK shows is the engine's
+    (task_engine.shows_a_file)."""
     store = m.deps.store
     caller: Any = request.state.identity
     if caller.role != "bot":
@@ -1062,13 +1062,13 @@ def _ask_shape_refused(m: _Moves, request: Request, tid: str, body: M.TaskAsk | 
         target = H.resolve_actor(c, body.to) or ""
         if not H.is_human(target):
             return
-    if detail := ask_shape.line_refusal(body.line):
+    if detail := H.plain_ask_refusal(body.line):
         _work(
             m,
             request,
             tid,
             body,
-            lambda c, who, task_id: H.refuse(c, who.actor, "task_ask_shape", detail, task=task_id),
+            lambda c, who, task_id: H.refuse(c, who.actor, "lint", detail, task=task_id),
         )
 
 
@@ -1114,8 +1114,7 @@ _says("task_ask", M.TaskAsk, _ask_said, _ask_call, to=lambda body: body.to, ask=
 def task_ask(request: Request, tid: str, body: M.TaskAsk, deps: Injected):
     """Ask a person on the task for an OK of what it shows, in one sentence (C19). A bot's ask a company rule covers
     is refused with the rule's words (docs/dev/pipelines-v3.md, "How a rule stops the next one"). A bot's ask to a
-    person has a short first line that stands on its own and shows only what the person can open
-    (backend/ask_shape.py): refused before any check otherwise. A question (`answer`) is a message marked ❓: it is
+    person carries nothing only the bot can read (hubdb_text.plain_ask_refusal): refused before any check otherwise. A question (`answer`) is a message marked ❓: it is
     asked as one (POST /api/v2/tasks/{tid}/questions, backend/question_marks.py), with the parts an older client
     sends as words in it (`question_words`), so a computer's `tico` from before ❓ marks still asks."""
     if body.kind == "answer":
@@ -1124,7 +1123,7 @@ def task_ask(request: Request, tid: str, body: M.TaskAsk, deps: Injected):
     if body.choices or body.details or body.recommend:
         raise Problem("validation", OK_NO_CHOICES, 422)
     m = _moves(request, deps)
-    _ask_shape_refused(m, request, tid, body)
+    _ask_words_refused(m, request, tid, body)
     return _checked(m, request, tid, body, "task_ask")
 
 
@@ -1463,7 +1462,7 @@ def task_ask_ok(request: Request, tid: str, body: M.TaskOkAsk, deps: Injected):
     if not task_asks.generic(body.subject):
         raise Problem("validation", "This kind of OK is asked where the work is, not here", 422)
     m = _moves(request, deps)
-    _ask_shape_refused(m, request, tid, body)
+    _ask_words_refused(m, request, tid, body)
     return _checked(m, request, tid, body, "task_ok_ask")
 
 

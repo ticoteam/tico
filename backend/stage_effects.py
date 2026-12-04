@@ -78,7 +78,14 @@ def _person_oks(conn: "sqlite3.Connection", visit_id: str) -> list[Row]:
         requirement = R.get(conn, str(answer["requirement_id"]))
         if requirement and requirement.get("kind") in ("ok", "page"):
             notes = str(answer.get("notes") or "").strip()
-            out.append({"by": str(answer["by_id"]), "requirement": R.name_of(requirement), "notes": notes})
+            out.append(
+                {
+                    "by": str(answer["by_id"]),
+                    "requirement": R.name_of(requirement),
+                    "notes": notes,
+                    "id": requirement["id"],
+                }
+            )
     return out
 
 
@@ -87,13 +94,14 @@ def sign_off_notes(conn: "sqlite3.Connection", visit_id: str) -> list[Row]:
     return [said for said in _person_oks(conn, visit_id) if said["notes"]]
 
 
-def notes_on_the_way_in(conn: "sqlite3.Connection", task: Row) -> list[str]:
+def notes_on_the_way_in(conn: "sqlite3.Connection", task: Row, *, to: str | None = None) -> list[str]:
     """What the person said with the newest sign-off the open task passed on its way into this stage, one line each,
     marked as theirs: walking back over the visits it left forward, the first one a person OK'd. Nothing when that
     OK came with no notes, or the task came back or was reopened since. Every wake in the stage carries it
     (task_wakes.body), so whoever acts after a sign-off (the Builder after a Review OK, the Release Owner after the
-    pre-release OK) reads what the person said there."""
-    from . import task_engine
+    pre-release OK) reads what the person said there. Not to `to` when the OK is a bound one they are no party of
+    (task_asks.hidden_from): its line and notes are its parties' alone."""
+    from . import task_asks, task_engine
 
     H = _h()
     if not task.get("visit"):
@@ -113,7 +121,7 @@ def notes_on_the_way_in(conn: "sqlite3.Connection", task: Row) -> list[str]:
                 f"{H.actor_name(conn, said['by'])}'s notes with their OK of {said['requirement']} in {stage_name}: "
                 f"{said['notes']}"
                 for said in oks
-                if said["notes"]
+                if said["notes"] and not task_asks.hidden_from(conn, to, str(said["id"]))
             ]
     return []
 

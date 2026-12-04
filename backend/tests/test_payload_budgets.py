@@ -27,7 +27,7 @@ def test_payloads_stay_under_their_budgets(api):
     store, auth = api.app.state.store, api.app.state.auth
     _, msg, attempt = setup_attempt(api)  # ana's chat with ops, its run under way
     cid = msg["conversation_id"]
-    task = post(api, "tasks", {"owner": "human:ana", "title": "Review the plan", "body": BODY})["task"]
+    task = post(api, "tasks", {"owner": "human:ana", "title": "Review the plan", "body": BODY})
     with store.transaction() as c:
         # 2,000 tasks: 500 on ana, each asking her OK (her Needs you), the rest on bots.
         from backend import task_engine as TE

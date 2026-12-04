@@ -1794,7 +1794,6 @@ def task_create(
     if actor == H.TICO_ACTOR and H.is_bot(target) and body.strip():
         instructions = "\n\n".join(filter(None, (body.strip(), instructions)))
         body = ""
-    severity = H.classify(f"{title}\n{body}\n{instructions}", to_actor=target, actor=actor, conn=conn)
     H.path_mentioned(conn, actor, "new task", f"{title}\n{body}".strip())
     lane = H._lane_for(conn, lane, target, actor)
     if not pipe or pipe.get("retired_at") or not task_engine.main_work(task_engine.stages(conn, pipeline_id)):
@@ -1802,24 +1801,15 @@ def task_create(
     if parent and task_engine.depth(conn, parent["id"]) >= task_engine.MAX_DEPTH:
         H.refuse(conn, actor, "task_too_deep", f"Sub-tasks nest at most {task_engine.MAX_DEPTH} deep")
     general = pipeline_id == H.GENERAL_PIPELINE
-    # Rule 7 shapes an ask to a person (a verb, the ask first). A task in another pipeline is written the way that
-    # pipeline writes them, not as an ask.
     if not title:
         H.refuse(conn, actor, "lint", "give it a title that says what you are asking for")
     asked = target if H.is_human(target) else asks if H.is_human(asks) else None
     if H.is_bot(actor) and asked and lint and general:
-        # A bot giving a person work opens the body with the ask: their card leads with it (lint_person_ask).
-        H.require_person_ask(conn, actor, asked, H.person_ask_of_body(body, title), "assign")
-    warnings: list[Any] = (
-        H.style_problems(conn, actor, H.lint_human_item(body, title=title), severity)
-        if asked and lint and general
-        else []
-    )
-    # A task in another pipeline keeps that pipeline's own references ("#18945", "(B/F)") in its title.
-    plain: list[Any] = H.lint_title(title) if H.is_bot(actor) and H.TITLE_LINT != "off" and general else []
-    if plain and H.TITLE_LINT == "refuse":
-        H.refuse(conn, actor, "lint", "; ".join(plain), severity)
-    plain = warnings + plain
+        # A bot giving a person work opens the body with the ask, which their card leads with: nothing in it that only
+        # the bot can read (paths, ids, hashes). Whether it is clear is the org rule check's to judge.
+        refused = H.plain_ask_refusal(H.person_ask_of_body(body, title))
+        if refused:
+            H.refuse(conn, actor, "lint", refused)
     labels = H._labels(labels)
     if str(title).lstrip().lower().startswith("incident:") and "incident" not in labels:
         labels.insert(0, "incident")
@@ -2022,10 +2012,6 @@ def task_create(
             H._task_event(conn, row["id"], actor, "goal_id", None, goal_id, "")
         if entity_id:
             H._task_event(conn, row["id"], actor, "entity_id", None, entity_id, "")
-        if plain:
-            # warn mode: the problem is on the record, the task still exists (the refuse week follows)
-            H._task_event(conn, row["id"], H.TICO_ACTOR, "lint", None, "; ".join(plain), "")
-            H.event(conn, actor, "task.lint", row["id"], {"problems": plain})
         # Give a bot the rest of this relationship's active work with the new task. The runner puts current-message refs
         # in its prompt, so the bot can reuse or reconcile overlapping work without merging distinct deliverables.
         related = []
@@ -2133,7 +2119,6 @@ def task_create(
         H.recount(conn, [target, actor, made.get("owner_id")])
     made = H.task(conn, row["id"])
     extra: dict[str, Any] = {
-        **({"warnings": plain} if plain else {}),
         **({"private_readers": told_readers} if told_readers else {}),
     }
     return {**made, **extra} if extra else made
@@ -2217,20 +2202,15 @@ def _turn_identity(wake_refs: Any):
     return {k: str(refs[k]) for k in H.AUTOMATION_TURN}
 
 
-def _retitle(conn: Any, actor: Any, row: Any, title: Any, owner: Any, general: Any) -> list[Any]:
+def _retitle(conn: Any, actor: Any, row: Any, title: Any, owner: Any) -> None:
     """A new title gets the checks a new task's title would, against the task as the update
-    leaves it: never empty; on a General task for a person, rule 7's title half; no active task
-    between the same requester and owner, under the same parent, already called that (task_create's
-    duplicate rule: a finished one does not count); for a bot on General, the plain-English check,
-    whose warnings are returned to be recorded once the title lands."""
+    leaves it: never empty, and no active task between the same requester and owner, under the same
+    parent, already called that (task_create's duplicate rule: a finished one does not count)."""
     H = _H()
     target = H.resolve_actor(conn, owner) if owner is not None else row["owner_id"]
     parent = H.TR.parent_of(conn, row["id"])
     if not title:
         H.refuse(conn, actor, "lint", "give it a title that says what you are asking for")
-    warnings: list[Any] = (
-        H.style_problems(conn, actor, H.lint_human_title(title)) if H.is_human(target) and general else []
-    )
     dup = H._same_title(
         conn,
         "SELECT id,title FROM tasks WHERE id<>? AND requester_id=? AND owner_id=? "
@@ -2246,10 +2226,6 @@ def _retitle(conn: Any, actor: Any, row: Any, title: Any, owner: Any, general: A
             else f"{dup['id']} already asks {H.actor_name(conn, target)} for this"
         )
         H.refuse(conn, actor, "duplicate", detail)
-    plain: list[Any] = H.lint_title(title) if H.is_bot(actor) and H.TITLE_LINT != "off" and general else []
-    if plain and H.TITLE_LINT == "refuse":
-        H.refuse(conn, actor, "lint", "; ".join(plain))
-    return warnings + plain
 
 
 @_private_task_write
@@ -2475,8 +2451,8 @@ def task_update(
         title = str(title).strip()
     if title == row["title"]:
         title = None  # sent back unchanged: nothing to check or record
-    general = (row.get("pipeline_id") or H.GENERAL_PIPELINE) == H.GENERAL_PIPELINE
-    plain: list[Any] = H._retitle(conn, actor, row, title, None, general) if title is not None else []
+    if title is not None:
+        H._retitle(conn, actor, row, title, None)
     ts = H.now()
     sets, args = cast("list[Any]", []), cast("dict[str, Any]", {})
     if number is not None:
@@ -2574,9 +2550,6 @@ def task_update(
                 H.refuse(conn, actor, 'kind', 'Size is a nonnegative finite number')
             conn.execute('UPDATE tasks SET size=?,updated_at=? WHERE id=?', (size, H.now(), task_id))
             H._task_event(conn, task_id, actor, 'size', row.get('size'), size, '')
-        if plain:
-            H._task_event(conn, task_id, H.TICO_ACTOR, "lint", None, "; ".join(plain), "")
-            H.event(conn, actor, "task.lint", task_id, {"problems": plain})
         H.event(conn, actor, "task.update", task_id, {"note": note})
         after = H.isolate_private_task(conn, H.task(conn, task_id) or row)
         if private is not None or H.task_private(conn, after) != H.task_private(conn, row):
@@ -2606,7 +2579,7 @@ def task_update(
     after = H.task(conn, task_id) or after
     if after is None:  # refuse() above raises for a missing task; the checker cannot see it
         raise LookupError(f"no task {task_id}")
-    return {**after, "warnings": plain} if plain else after
+    return after
 
 
 def person_name(conn: Any, person: Any) -> Any:

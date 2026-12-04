@@ -352,3 +352,66 @@ def test_each_section_is_cut_on_its_own_and_no_bullet_moves_under_another_headin
         ["Met:", "- " + "m" * 1950, "Missing to leave this stage:", "- Review: not yet.", "Rules:"]
     )
     assert text.splitlines()[1:] == ["Missing to leave this stage:", "- Review: not yet.", "+1 more"], text
+
+
+def test_the_card_says_the_tasks_repository_the_bots_access_and_its_app_view(api, monkeypatch):
+    """What bots asked people that Tico holds is in the header, read as the run starts: the task's repository with
+    this bot's access to it through the GitHub App, and its app view. With no App, access goes unsaid."""
+    tid = card_for_ops(api)
+    state = {"repos": ["acme/app"], "access": "write"}
+    monkeypatch.setattr("backend.stage_inputs.repositories", lambda c, task_id, readable: list(state["repos"]))
+    monkeypatch.setattr(
+        "backend.repositories.access",
+        lambda c, bot, org, reads=None: {
+            "effective": [{"full_name": "acme/app", "access": state["access"]}] if state["access"] else []
+        },
+    )
+    me = Identity("bot:ops", "bot")
+    assert "Facts: Repository: acme/app; App view: off; a person turns it on in your Settings." in card_as(api, me, tid)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO github_app(id,app_id,slug,client_id,org,administration,installation_id,html_url,ciphertext,"
+            "nonce,created_at,created_by) VALUES('app',1,'s','c','acme',0,NULL,'',x'00',x'00','t','ana')"
+        )
+        c.execute("UPDATE bot_config SET repo='acme/emp-ops' WHERE bot='ops'")
+        c.execute("INSERT INTO bot_app_view(bot, turned_on_by, turned_on_at) VALUES('ops','human:ana',?)", (H.now(),))
+    assert "Facts: Repository: acme/app (you can push to it); App view: on." in card_as(api, me, tid)
+    state.update(access="read", repos=["acme/app", "acme/site"])
+    said = card_as(api, me, tid)
+    assert "Repositories: acme/app (read only;" in said and "acme/site (no access yet;" in said, said
+    state.update(repos=[])
+    assert "Facts: App view: on." in card_as(api, me, tid)
+
+
+def test_the_card_never_says_push_where_the_turns_token_would_not_carry_it(api, monkeypatch):
+    """Push access is read by the token route's own check (github_app.writes_with_token): the bot's own repository
+    under an App installed on chosen repositories that leaves it out, and any repository in a person's own Assistant
+    chat (which gets no GitHub token), are never "you can push to it", whatever the configured grant says."""
+    from backend import repositories, rooms
+
+    tid = card_for_ops(api)
+    monkeypatch.setattr("backend.stage_inputs.repositories", lambda c, task_id, readable: ["acme/emp-ops", "acme/app"])
+    monkeypatch.setattr(
+        "backend.repositories.access",
+        lambda c, bot, org, reads=None: {
+            "effective": [
+                {"full_name": "acme/emp-ops", "access": "write"},
+                {"full_name": "acme/app", "access": "write"},
+            ]
+        },
+    )
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO github_app(id,app_id,slug,client_id,org,administration,installation_id,html_url,ciphertext,"
+            "nonce,created_at,created_by) VALUES('app',1,'s','c','acme',0,NULL,'',x'00',x'00','t','ana')"
+        )
+        c.execute("UPDATE bot_config SET repo='acme/emp-ops' WHERE bot='ops'")
+        c.execute("INSERT INTO repositories(id, full_name, reachable) VALUES ('r1', 'acme/app', 1)")
+        c.execute("INSERT INTO repositories(id, full_name, reachable) VALUES ('r2', 'acme/emp-ops', 0)")
+        repositories.save_selection(c, "selected")
+    said = card_as(api, Identity("bot:ops", "bot", attempt_id="att-1"), tid)
+    assert "acme/app (you can push to it)" in said, said
+    assert "acme/emp-ops (you can push to it)" not in said and "acme/emp-ops (" in said, said
+    monkeypatch.setattr(rooms, "personal_attempt", lambda c, assistant, attempt_id: attempt_id == "att-1")
+    said = card_as(api, Identity("bot:ops", "bot", attempt_id="att-1"), tid)
+    assert "push to it" not in said and "Repositories: acme/emp-ops, acme/app;" in said, said

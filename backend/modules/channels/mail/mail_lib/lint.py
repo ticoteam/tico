@@ -5,25 +5,13 @@ Pure: text in, findings out. No network, no Google, no model. Tico runs it on ev
 (backend/modules/channels/mail/email_sending.py), where an error asks a person. A rule id never changes meaning, because playbooks and Issues quote them; a retired id is never reused.
 
     id    severity  what it catches
-    L001  error     a forbidden phrase (docs/company.md "What we are not")
     L010  error     a URL on a host that is not acme.example
     L011  error     a forbidden URL (calendly, go.acme.example/get-demo, S3, presigned)
     L020  error     a placeholder survived ({{ }}, [NAME], TODO, XXX, lorem ipsum, <insert)
     L030  error     something shaped like a secret (xoxb-, AKIA, sk-, ghp_, -----BEGIN)
     L040  error     internal leakage (s3://, runtime/, emp-, bot-<slug>/, AGENTS.md, AGENT.md)
     L041  warn      what looks like a hub Issue reference (#123)
-    L050  error     no subject, and this is not a reply
-    L051  error     the subject is over 120 characters
-    L052  error     the body is under 20 characters
-    L053  error     the body is over 2500 characters
-    L054  error     more than 3 exclamation marks
-    L055  error     no signature (none of the last lines names the owner)
-    L060  error     fewer than two times offered (skipped with --slot: that is a confirmation)
-    L061  error     the times offered are not in chronological order
     L062  error     a time offered is in the past
-    L063  error     a time offered is not a weekday
-    L064  error     a time offered is outside 08:00-18:00 America/Los_Angeles
-    L065  error     a time offered does not name its time zone
     L066  error     a time offered is not free (--check-calendar, 30-minute buffer)
     L067  error     confirmation language with no invite (no --slot)
     L070  error     a reply without --reply-to
@@ -31,17 +19,18 @@ Pure: text in, findings out. No network, no Google, no model. Tico runs it on ev
 
 L041 is the only warning: an inbound thread about "invoice #4471" is a real customer sentence,
 so it is recorded rather than blocking, and the owner can see it in the audit. Everything else is a
-policy breach, a leak, or a scheduling promise the calendar cannot keep.
+leak, a broken send, or a time the calendar cannot keep. How a message reads (its subject, length,
+signature, tone) and which hours a team offers are the team's own rules, not this lint's.
 
-L060 is deliberately narrower than it first looks, because the wider version would block mail the playbooks
-require: it only fires without --slot - one time in an offer is a mistake, one time in a confirmation is the point.
-
-Retired: L012 (a standing allowance's required CTA; allowances are gone) and L056 (more than one outside
-recipient; Tico's sending policy asks a person about that on the queued send).
+Retired: L001 (forbidden phrases), L012 (a standing allowance's required CTA; allowances are gone), L050-L055
+(subject, body length, exclamation marks, signature), L056 (more than one outside recipient; Tico's sending policy
+asks a person about that on the queued send), and L060, L061 and L063-L065 (one team's scheduling habits: two
+times offered, in order, on weekdays, in its business hours, with the zone named). L067 stays: a message that
+confirms a meeting no invite exists for is a promise nobody booked.
 """
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
@@ -52,7 +41,6 @@ Slot = dict[str, Any]
 
 # ---------------------------------------------------------------- rule inputs
 
-FORBIDDEN_PHRASES = ("we guarantee",)
 FORBIDDEN_URL_PARTS = ("calendly.com",)
 PRESIGNED = ("x-amz-signature", "x-amz-credential", "amazonaws.com", "s3.amazonaws.com")
 PLACEHOLDERS = ("{{", "}}", "[NAME]", "[name]", "TODO", "XXX", "lorem ipsum", "<insert")
@@ -63,13 +51,6 @@ INTERNAL_MARKS = ("s3://", "runtime/", "emp-", "AGENTS.md", "AGENT.md")
 BOT_REPO = re.compile(r"(?<![\w-])bot-[a-z0-9][a-z0-9-]*/", re.I)
 ISSUE_REF = re.compile(r"(?<![\w/])#\d+\b")
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"'`]+", re.I)
-MAX_SUBJECT = 120
-MIN_BODY, MAX_BODY_CHARS = 20, 2500
-MAX_BANGS = 3
-SIGNATURE_TAIL = 3  # the name may sit above a title line ("Founder, Acme")
-NO_SIGNATURE_SLUGS = ("legal",)
-
-BUSINESS_START, BUSINESS_END = 8, 18  # lint window; `slots` offers the narrower 9-17
 BUFFER_MINUTES = 30
 DEFAULT_MEETING_MINUTES = 20
 
@@ -239,7 +220,6 @@ def run(
     is_reply: bool | None = None,
     thread_participants: Iterable[object] | None = None,
     internal_domains: Iterable[str] = ("acme.example",),
-    signature_names: Sequence[str] | None = None,
     now: datetime | None = None,
     tz_name: str = DEFAULT_TZ,
     busy: Iterable[tuple[datetime, datetime]] | None = None,
@@ -247,10 +227,7 @@ def run(
     slot: object = None,
     minutes: int = DEFAULT_MEETING_MINUTES,
 ) -> Result:
-    """Every rule, in id order. Returns a Result; nothing here raises on a bad draft.
-
-    `signature_names` None skips L055: a caller that does not know whose name signs (the server) does not guess.
-    """
+    """Every rule, in id order. Returns a Result; nothing here raises on a bad draft."""
     tz = zone(tz_name)
     now = (now or datetime.now(tz)).astimezone(tz)
     body = body if isinstance(body, str) else ""
@@ -261,20 +238,8 @@ def run(
     if is_reply is None:
         is_reply = bool(reply_to) or bool(re.match(r"(?i)^\s*re\s*:", subject))
     f: list[Finding] = []
-    low = body.lower()
 
     # -- content ----------------------------------------------------
-    hits = [p for p in FORBIDDEN_PHRASES if p in low or p in subject.lower()]
-    if hits:
-        f.append(
-            finding(
-                "L001",
-                "error",
-                "forbidden phrase: " + ", ".join(repr(h) for h in hits),
-                "Rephrase in the company's own voice (docs/company.md).",
-            )
-        )
-
     urls = URL_RE.findall(body)
     allowed_hosts = tuple(h for d in internal_domains for h in (d, "www." + d))
     bad_hosts: list[str] = []
@@ -357,59 +322,6 @@ def run(
             )
         )
 
-    # -- structure --------------------------------------------------
-    if not subject.strip() and not is_reply:
-        f.append(finding("L050", "error", "no subject", "A new message needs a subject; only a reply inherits one."))
-    if len(subject) > MAX_SUBJECT:
-        f.append(
-            finding(
-                "L051",
-                "error",
-                f"the subject is {len(subject)} characters, the limit is {MAX_SUBJECT}",
-                "Verb first, under 70 characters is better (policies/writing.md).",
-            )
-        )
-    n = len(body.strip())
-    if n < MIN_BODY:
-        f.append(
-            finding(
-                "L052",
-                "error",
-                f"the body is {n} characters, the minimum is {MIN_BODY}",
-                "An empty or one-word body is a mistake, not a message.",
-            )
-        )
-    if n > MAX_BODY_CHARS:
-        f.append(
-            finding(
-                "L053",
-                "error",
-                f"the body is {n} characters, the limit is {MAX_BODY_CHARS}",
-                "Six or seven lines. If a sentence is not doing work, cut it (policies/writing.md).",
-            )
-        )
-    bangs = body.count("!")
-    if bangs > MAX_BANGS:
-        f.append(
-            finding(
-                "L054",
-                "error",
-                f"{bangs} exclamation marks, the limit is {MAX_BANGS}",
-                "The owner's voice: short, plain, no fake enthusiasm.",
-            )
-        )
-    if slug not in NO_SIGNATURE_SLUGS and signature_names:
-        tail = [ln for ln in body.strip().splitlines() if ln.strip()][-SIGNATURE_TAIL:]
-        if not any(name in ln.lower() for ln in tail for name in signature_names):
-            f.append(
-                finding(
-                    "L055",
-                    "error",
-                    "no signature: the last lines do not name the owner",
-                    "The mailbox is the owner's, so the message signs off as the owner.",
-                )
-            )
-
     # -- replies ----------------------------------------------------
     if is_reply and not reply_to:
         f.append(
@@ -436,78 +348,32 @@ def run(
 
     # -- scheduling -------------------------------------------------
     times = parse_times(body, now=now, tz_name=tz_name)
-    if times:
-        if len(times) < 2 and not slot:
-            # A confirmation names one time on purpose; --slot says which, and says the invite
-            # exists. Without --slot, one time is an offer, and an offer needs two.
+    past = [t["text"] for t in times if t["start"] <= now]
+    if past:
+        f.append(
+            finding(
+                "L062",
+                "error",
+                "in the past: " + ", ".join(past),
+                "Get fresh slots: mail slots --for <mailbox> --n 2 --minutes 20.",
+            )
+        )
+    if check_calendar:
+        clashes = [
+            t["text"]
+            for t in times
+            if overlaps(t["start"], t["end"] or (t["start"] + timedelta(minutes=minutes)), busy)
+        ]
+        if clashes:
             f.append(
                 finding(
-                    "L060",
+                    "L066",
                     "error",
-                    f"only one time is offered ({times[0]['text']})",
-                    "Offer at least two, chronological, plus 'or send me whatever works' (policies/shared-rules.md).",
+                    "not free with a 30-minute buffer: " + ", ".join(clashes),
+                    "Every calendar on that mailbox counts as busy "
+                    "(policies/shared-rules.md). Take the times from `mail slots`.",
                 )
             )
-        starts = [t["start"] for t in times]
-        if starts != sorted(starts):
-            f.append(
-                finding(
-                    "L061",
-                    "error",
-                    "the times offered are not in chronological order",
-                    "Earliest first. Reorder the lines.",
-                )
-            )
-        past = [t["text"] for t in times if t["start"] <= now]
-        if past:
-            f.append(
-                finding(
-                    "L062",
-                    "error",
-                    "in the past: " + ", ".join(past),
-                    "Get fresh slots: mail slots --for <mailbox> --n 2 --minutes 20.",
-                )
-            )
-        weekend = [t["text"] for t in times if t["start"].weekday() >= 5]
-        if weekend:
-            f.append(finding("L063", "error", "not a weekday: " + ", ".join(weekend), "Weekdays only."))
-        outside = [t["text"] for t in times if not (BUSINESS_START <= t["start"].hour < BUSINESS_END)]
-        if outside:
-            f.append(
-                finding(
-                    "L064",
-                    "error",
-                    "outside business hours: " + ", ".join(outside),
-                    f"{BUSINESS_START:02d}:00-{BUSINESS_END:02d}:00 "
-                    f"{tz_name}. Say am or pm; a bare '1:00' reads as 1am.",
-                )
-            )
-        unnamed = [t["text"] for t in times if not t["tz_named"]]
-        if unnamed:
-            f.append(
-                finding(
-                    "L065",
-                    "error",
-                    "no time zone named: " + ", ".join(unnamed),
-                    "Spell the zone out on every time: '1:00pm PT'.",
-                )
-            )
-        if check_calendar:
-            clashes: list[str] = []
-            for t in times:
-                end = t["end"] or (t["start"] + timedelta(minutes=minutes))
-                if overlaps(t["start"], end, busy):
-                    clashes.append(t["text"])
-            if clashes:
-                f.append(
-                    finding(
-                        "L066",
-                        "error",
-                        "not free with a 30-minute buffer: " + ", ".join(clashes),
-                        "Every calendar on that mailbox counts as busy "
-                        "(policies/shared-rules.md). Take the times from `mail slots`.",
-                    )
-                )
     # A confirmation confirms a time. "Please confirm the conference details" is a request; it
     # only counts when the body also names a clock time or uses the unmistakable phrases.
     strong = re.search(

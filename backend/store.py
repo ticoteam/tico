@@ -1023,7 +1023,6 @@ class Store:
             from . import start_places as _start_places
 
             _start_places.restore_waits(c)
-            from . import updates as _updates
             from . import teammate_access as _teammate_access
 
             _teammate_access.ensure(c)  # people's and groups' See/Read/Write (docs/permissions.md)
@@ -1038,7 +1037,6 @@ class Store:
             _doc_sources.ensure_schema(c)
             from . import performance as _performance
 
-            _updates.purge_rejected(c)
             c.execute("BEGIN IMMEDIATE")
             try:
                 # The memory hold, last sample time and a restart under way are runner_states columns; a computer that

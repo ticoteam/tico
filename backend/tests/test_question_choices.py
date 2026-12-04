@@ -73,7 +73,7 @@ def test_an_ask_with_choices_shows_them_and_a_tap_answers_and_clears_it(ruled):
 
 
 def test_a_question_with_numbered_lines_lists_them_whole(ruled):
-    # A card answered from Needs you shows every question the ❓ asks, not its first line alone (ask_shape).
+    # A card answered from Needs you shows every question the ❓ asks, not its first line alone.
     api, _ = ruled
     ask(api, task_for_ops(api), text=f"{ASKED}\n1. Is the price line final?\n2. Should beta users get it too?")
     [item] = questions(api)

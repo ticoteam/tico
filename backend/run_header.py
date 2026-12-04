@@ -13,6 +13,8 @@ part of the prompt, at its tail, never in its standing part, so a resumed sessio
   approval was given on, Standing.approved) or missing, what others changed since this bot's last run on the card (the
   task history's own filters, task_reads.readable_history), the stage rules that apply there and the org rules the bot
   follows. A Make page turn's card is the task it makes the page for.
+- Facts the bot would otherwise ask a person for (`facts`): the task's repositories and whether this bot may push to
+  each, and whether it can view the app.
 - The person's snapshot: their Needs you count and its first TOP items (views.needs_shown), and the open tasks their
   Assistant filed for them that they may still read (the `task.create` events recorded `via: assistant`).
 
@@ -243,7 +245,11 @@ def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = 
         stage: Row = view.get("stage") or {}
         where = f" in {stage['name']}" if stage.get("name") else ""
         out = [f"Card now: {title} is {plain.get('status') or 'open'}{where}; version {plain.get('version')}."]
-        out += goal_line(c, auth, who, bot, plain) + _changes_since(c, auth, who, bot, plain, making)
+        out += (
+            goal_line(c, auth, who, bot, plain)
+            + facts(c, auth, who, bot, task_id)
+            + _changes_since(c, auth, who, bot, plain, making)
+        )
         if rules:
             out += _listed("Rules you always follow:", _org_rule_lines(c, bot[len("bot:") :]))
         return out
@@ -256,6 +262,7 @@ def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = 
         f"({pipeline.get('name') or '?'}){f', {age} in this stage' if age else ''}; version {view.get('version')}."
     ]
     out += goal_line(c, auth, who, bot, plain)
+    out += facts(c, auth, who, bot, task_id)
     turn: Row | None = view.get("turn")
     if turn:
         whom = _name(c, turn.get("who"))
@@ -297,6 +304,60 @@ def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = 
     # Bounded, Who-only org rules this bot itself follows (includes Directory toward_scope rules, excludes With-only hits).
     out += _listed("Rules on this stage:", said + (_org_rule_lines(c, bot[len("bot:") :]) if rules else []))
     return out
+
+
+# What a bot's access to one of the task's repositories lets it do, through the GitHub App (repositories.access).
+ACCESS_SAID = {
+    "write": "you can push to it",
+    "read": "read only; a person gives write access in your Settings, under Repositories",
+    "": "no access yet; a person gives it in your Settings, under Repositories",
+}
+
+
+def facts(c: Any, auth: Any, who: Any, bot: str, task_id: str) -> list[str]:
+    """What bots asked people that Tico holds, read as the run starts (a setting a person turned on a minute ago
+    counts): the task's repositories as `who` may see them (stage_inputs.repositories) with this bot's access to each,
+    left out when there is no GitHub App to say it; and whether the bot can view the app (app_view.setting)."""
+    from . import app_view as _app_view
+    from . import stage_inputs as _stage_inputs
+
+    app_view: Any = _app_view
+    stage_inputs: Any = _stage_inputs
+    slug = bot[len("bot:") :]
+    visible = auth.task_sql(c, who)
+    calls: Any = task_calls  # its _readable is the task read's own check of the tasks a task names
+    repos: list[str] = stage_inputs.repositories(
+        c, task_id, lambda other: bool(calls._readable(c, who.actor, other, visible))
+    )
+    levels = _repo_access(c, auth, slug, getattr(who, "attempt_id", None))
+    said: list[str] = []
+    if repos:
+        named = [r if levels is None else f"{r} ({_access_said(levels.get(r.lower(), ''))})" for r in repos]
+        said.append(("Repository: " if len(repos) == 1 else "Repositories: ") + ", ".join(named))
+    view: Row = app_view.setting(c, slug)
+    said.append("App view: " + ("on" if view["on"] else "off; a person turns it on in your Settings"))
+    return ["Facts: " + "; ".join(said) + "."]
+
+
+def _access_said(level: str) -> str:
+    return ACCESS_SAID.get(level, f"{level} access")
+
+
+def _repo_access(c: Any, auth: Any, slug: str, attempt_id: str | None) -> dict[str, str] | None:
+    """{owner/name lowercased: "write" | "read"} for every repository this turn's GitHub token would cover, read by
+    the token route's own check (github_app.writes_with_token), so "you can push to it" is said only when the token
+    would carry push (never on a home the App cannot reach). None when no token says it: no App, the bot's repository
+    outside it, or a person's own Assistant chat."""
+    from . import github_app as _github_app
+
+    github_app: Any = _github_app
+    row = c.execute("SELECT org FROM github_app WHERE id='app'").fetchone() if H._has_table(c, "github_app") else None
+    if not row or not row["org"]:
+        return None
+    try:
+        return github_app.writes_with_token(c, auth.settings, slug, row["org"], attempt_id)
+    except Problem:
+        return None
 
 
 GOALS_NAMED = 3  # the bot's own goals a task with none names, so linking it is one command

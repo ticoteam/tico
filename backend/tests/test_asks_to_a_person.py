@@ -1,7 +1,7 @@
 """A bot's ask of a person (Tasks spec "Bots ask people a question with choices"): a question is a message marked ❓
 (POST /api/v2/tasks/{tid}/questions, backend/question_marks.py), an OK is an ask on the task that shows what it
-approves. The words of either are checked in plain code (backend/ask_shape.py line_refusal, AC-1, AC-2), the built-in
-rule "Asks to a person" is added once and judged only for a bot's ask of a person, in the one call the check already
+approves. Plain code refuses only what the person cannot read in either (hubdb_text.plain_ask_refusal: paths, ids,
+hashes); whether it is clear and short is the built-in rule "Asks to a person", added once and judged only for a bot's ask of a person, in the one call the check already
 makes (org_rules.ensure_builtin, AC-7 to AC-9), a bot's task for a person that is really a decision is refused
 (backend/ask_ingest.py, AC-6), and a reply to a bot's question goes to the bot that asked (AC-13)."""
 
@@ -10,7 +10,6 @@ import importlib
 import pytest
 
 from backend import ask_ingest as A
-from backend import ask_shape as S
 from backend import org_rules as OR
 from backend import question_marks as Q
 from backend.store import H
@@ -57,8 +56,8 @@ def version(api, task):
 
 
 def refusals(api):
-    """The refusals of an ask's words: an OK's at the asks route (`task_ask_shape`), a ❓'s when it is marked (`lint`)."""
-    return sql(api, "SELECT actor, rule, detail FROM refusals WHERE rule IN ('task_ask_shape', 'lint') ORDER BY rowid")
+    """The refusals of an ask's words (`lint`), at the asks route or when a ❓ is marked."""
+    return sql(api, "SELECT actor, rule, detail FROM refusals WHERE rule='lint' ORDER BY rowid")
 
 
 def refusal_of(r):
@@ -101,9 +100,10 @@ def test_the_shape_is_a_bots_ask_of_a_person_only(ruled):
     assert refusals(api) == []
 
 
-# ---- the shape of every ask a bot puts to a person (Flow simplified, change 6) ---------------------------------------
+# ---- what plain code refuses in every ask a bot puts to a person, and what it leaves to the rule check -------------
 
-# Real asks that pointed at text the person could not see from Flow, or put a path in front of them.
+# Asks plain code once refused for their shape (pointing at text elsewhere, a long first line, a placeholder): the rule
+# check judges them now, so the rule check's verdict is the only one and a passing ask is never refused after it.
 UNSEEN = (
     "Can I go ahead with my suggested answer to each of the five Growth questions on this task?",
     "Five Listening questions are in the comment above. Yes to all, or answer by number?",
@@ -116,63 +116,57 @@ LIST = (
 @pytest.mark.parametrize(
     "text,said",
     [
-        (UNSEEN[0], '"on this task"'),
-        (UNSEEN[1], '"comment above"'),
         (
             "Which onboarding flow first? Background: knowledge/onboarding-in-flow.md",
             'has a file path: "knowledge/onboarding-in-flow.md"',
         ),
         ("Ship the fix in commit a7cf7af today?", 'has an id or hash: "a7cf7af"'),
-        ("Which launch note tone? " + "x" * 120, S.SHORT_LINE),
+        ("Read s3://acme-bucket/notes and pick a tone?", "has an s3:// link"),
     ],
 )
-def test_a_question_that_breaks_its_shape_is_refused_with_the_fix_before_any_call(ruled, text, said):
+def test_a_question_a_person_cannot_read_is_refused_with_the_fix_before_any_call(ruled, text, said):
     api, judge = ruled
     color_rule(api)  # a rule in force, so a call would be made if the question got that far
     task = task_for_ops(api)
     r = question(api, task, text)
     assert 400 <= r.status_code < 500, r.text
     code, detail = refusal_of(r)
-    assert code in ("task_ask_shape", "lint") and said in detail, r.text
+    assert code == "lint" and said in detail, r.text
     assert judge.calls == [], "refused in plain code: no model call"
     assert sql(api, "SELECT count(*) AS n FROM messages WHERE body=?", (text,))[0]["n"] == 0, "nothing written"
     assert sql(api, "SELECT count(*) AS n FROM question_marks")[0]["n"] == 0
 
 
-def test_an_ok_that_breaks_its_shape_is_refused_with_the_fix_before_any_call(ruled):
+def test_an_ok_a_person_cannot_read_is_refused_with_the_fix_before_any_call(ruled):
     api, judge = ruled
     color_rule(api)  # a rule in force, so a call would be made if the ask got that far
     task = task_for_ops(api)
-    r = ask(api, task, {"line": "See above: OK to send?", "kind": "ok"})
-    assert r.status_code == 409, r.text
-    assert r.json()["error"] == "task_ask_shape" and '"See above"' in r.json()["detail"], r.text
+    r = ask(api, task, {"line": "OK to send commit a7cf7af?", "kind": "ok"})
+    assert 400 <= r.status_code < 500, r.text
+    code, detail = refusal_of(r)
+    assert code == "lint" and '"a7cf7af"' in detail, r.text
     assert judge.calls == [], "refused in plain code: no model call"
     assert version(api, task) == task["version"], "nothing written"
 
 
-@pytest.mark.parametrize("line", ["Is a price above $50 OK?", LIST])
-def test_a_question_that_stands_on_its_own_is_asked_and_a_list_may_follow_its_first_line(ruled, line):
+@pytest.mark.parametrize(
+    "line", ["Is a price above $50 OK?", LIST, *UNSEEN, "Which launch note tone? " + "x" * 120, "x"]
+)
+def test_an_ask_the_rule_check_passes_is_asked_with_no_second_verdict_in_code(ruled, line):
     api, _ = ruled
     task = task_for_ops(api)
     r = question(api, task, line)
     assert r.status_code == 200, r.text
-    assert r.json()["question"]["line"] == line.split("\n", 1)[0]
+    assert sql(api, "SELECT count(*) AS n FROM question_marks")[0]["n"] == 1
     assert refusals(api) == []
 
 
-@pytest.mark.parametrize("text", ["x", "❓", "42", "x\nShould the launch note go out on Friday?"])
-def test_a_placeholder_question_is_refused_and_nothing_is_marked(ruled, text):
-    """A line of one letter, a lone ❓ or a number asks nothing: a ❓ on it would sit in a Needs you as "x"."""
-    api, judge = ruled
+def test_an_ok_the_rule_check_passes_is_asked_whatever_its_shape(ruled):
+    api, _ = ruled
     task = task_for_ops(api)
-    r = question(api, task, text)
-    assert 400 <= r.status_code < 500, r.text
-    assert refusal_of(r)[0] in ("task_ask_shape", "lint"), r.text
-    assert judge.calls == []
-    with api.app.state.store.transaction() as c:
-        with pytest.raises(H.Refused):
-            Q.ask(c, "bot:ops", task["id"], "human:ana", text)
-    assert sql(api, "SELECT count(*) AS n FROM question_marks")[0]["n"] == 0
+    r = ask(api, task, {"line": "See above: OK to send?", "kind": "ok"})
+    assert r.status_code == 200, r.text
+    assert refusals(api) == []
 
 
 def test_an_older_clients_question_on_the_asks_route_is_asked_as_a_mark_with_its_parts_in_its_words(ruled):
@@ -194,14 +188,14 @@ def test_an_older_clients_question_on_the_asks_route_is_asked_as_a_mark_with_its
     [said] = sql(api, "SELECT body FROM messages WHERE id=?", (mark["message_id"],))
     assert said["body"] == f"{LINE}\n\nIt goes out on Friday.\n\n- Plain: Reads like a memo\n- Playful\nI'd pick Plain."
 
-    assert ask(api, task, {"line": "x"}).status_code in (409, 422), "its words are checked as any ❓'s are"
+    assert ask(api, task, {"line": "Ship commit a7cf7af?"}).status_code in (409, 422), "checked as any ❓'s words are"
     assert ask(api, task, {**OK, "choices": ["Yes", "No"]}).status_code == 422
     other = post(api, "tasks", {"owner": "ana", "title": "Pick the launch tone", "body": "Two drafts."})
     assert ask(api, other, {"line": LINE}, to="ben", token="ana-test").status_code == 403
     assert sql(api, "SELECT count(*) AS n FROM question_marks")[0]["n"] == 1
 
 
-def test_every_path_that_asks_a_person_checks_the_shape_whatever_the_bot_was_told(ruled):
+def test_every_path_that_asks_a_person_refuses_what_they_cannot_read_whatever_the_bot_was_told(ruled):
     """H.task_ask is where every ask on a task is made (the asks routes, OKs, browser help, built-in bots) and
     question_marks.ask where every ❓ on a task's chat is, so a path that skips the route's early check is refused
     there too."""
@@ -210,7 +204,7 @@ def test_every_path_that_asks_a_person_checks_the_shape_whatever_the_bot_was_tol
     with api.app.state.store.transaction() as c:
         shown = X.shown(c, bot="ops")
         for line, why in (
-            (UNSEEN[1], None),
+            ("Ship the fix in commit a7cf7af today?", None),
             ("Which onboarding flow first?", "Background: knowledge/onboarding-in-flow.md"),
         ):
             words = " ".join(filter(None, (line, why)))
@@ -453,3 +447,27 @@ def test_a_reply_reaches_the_bot_that_asked_when_it_does_not_own_the_task(ruled)
     assert said["recipient_id"] == "bot:finance"
     assert [j["state"] for j in jobs_for(api, "finance", said["id"])] == ["queued"]
     assert jobs_for(api, "ops", said["id"]) == []
+
+
+# A synthetic key: the OpenAI shape the key detector knows (backend/secret_rules.json), never a real one.
+SYNTHETIC_KEY = "sk-" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9fG1hJ"
+
+
+def test_an_ask_holding_a_key_is_refused_without_repeating_it(ruled):
+    """Given a bot's question or OK line to a person holding a key, then plain code refuses it (hubdb_text.
+    plain_ask_refusal, the key detector's check) before it is posted, and neither the refusal nor anything stored
+    repeats the key."""
+    from backend import task_text_keys
+
+    text = f"Can you confirm the vendor key {SYNTHETIC_KEY} is the live one?"
+    refused = H.plain_ask_refusal(text)
+    assert refused == task_text_keys.REFUSED and SYNTHETIC_KEY not in refused
+    assert SYNTHETIC_KEY not in H.plain_ask_refusal(text, plan=True)
+    api, _ = ruled
+    task = task_for_ops(api)
+    r = question(api, task, text)
+    assert r.status_code == 422, r.text
+    assert SYNTHETIC_KEY not in r.text
+    stored = sql(api, "SELECT body FROM messages WHERE body LIKE ?", (f"%{SYNTHETIC_KEY[:12]}%",))
+    assert stored == []
+    assert all(SYNTHETIC_KEY not in str(row["detail"]) for row in sql(api, "SELECT detail FROM refusals"))

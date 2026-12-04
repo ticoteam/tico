@@ -85,13 +85,11 @@ The rules for all six live in the backend's write layer, not in prompts: a bot a
 itself; it may message only active bots and humans; at most 20 bot-to-bot messages per
 thread per hour and 10 unsolicited messages per human per bot per day
 (`TICO_UNSOLICITED_PER_DAY`); a bot has one open ask of its own per task; a bot can't close a person's request it does not own; an OK
-is optional, given by a person and used once. Bot requests to a human are linted:
-a verb at the front of the title, a nonempty first line and under 120 words outside quoted drafts. A
-problem is a warning: the task or message is written, and the response's `warnings` (also the task's
-history) says what to fix next time; `TICO_STYLE_LINT=refuse` turns them back into refusals, `off` drops
-them. A daily update's shape is checked the same way (`warning` on the posted update). Put the ask
-first; the first-line check does not judge whether it is an ask. Replies to the human's own message are exempt from this
-request-format lint; title and Credential checks apply separately. Refusals open a
+is optional, given by a person and used once. A bot's ask to a person is refused mechanically only when it is empty,
+over 4,000 characters, holds a detected credential/key, or carries what only the bot can read (a file path, an id or
+hash, an `s3://` link, a tool name, error output); whether it is clear and short is
+the team's rule "Asks to a person", judged once by the rule check. A task needs a title, and an update must not be
+empty; their style is asked for in the bot's instructions, never checked at the door. Refusals open a
 review task at 3 a day. A refusal counts toward the pause only when it repeats one the bot already had that day (same
 rule, same words): at 10 such repeats the responsible task/chat, or the bot when the sources are mixed or unknown,
 is held for an hour and resumes by itself. A bot's first try at

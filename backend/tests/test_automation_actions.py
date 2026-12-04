@@ -118,6 +118,25 @@ def test_post_update_to_market_and_updates_posts_the_turns_briefing(api):
     assert [u["source"] for u in listed if u["bot"] == "librarian"] == [source]
 
 
+def test_a_briefing_pointer_on_an_update_near_its_bound_still_posts_both(api):
+    """Given the Librarian's update for today is a few characters under updates.MAX_CHARS, when an automation posts a
+    briefing to Market and Updates, then both land: the pointer line has its room, the update's oldest words give way
+    (cut with an ellipsis), and the whole stays within the bound, so the briefing is never rolled back."""
+    from backend import updates
+
+    _librarian(api)
+    old = "- " + "Mapped the competitors in the north region " * 50
+    old = old[: updates.MAX_CHARS - 20].rstrip()
+    with api.app.state.store.transaction() as c:
+        updates.post(c, "librarian", old)
+    done = act(api, "post_update", {"to": ["market", "updates"]}, BRIEF, owner="bot:librarian")
+    assert done["ok"] and done["briefing"] and done["update"], done
+    body = sql(api, "SELECT body FROM updates WHERE bot='librarian' AND kind='update'")[0]["body"]
+    first, line = body.split("\n")
+    assert len(body) <= updates.MAX_CHARS and first.endswith("…") and old.startswith(first[:-1])
+    assert line == "- Market briefing: Acme market, Tuesday ([read](#/strategy/market/briefing))"
+
+
 def test_post_update_to_market_is_the_librarians_or_the_top_of_the_orgs(api):
     _librarian(api)
     assert act(api, "post_update", {"to": ["market"], "text": "Acme week"}, owner="bot:ops") == {

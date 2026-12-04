@@ -790,7 +790,9 @@ def _post_update(c, auto, run_id, args, values):
 
 
 def _pointer(c, poster, title):
-    """The owner's update for today with one more line for the briefing (the same line is not added twice)."""
+    """The owner's update for today with one more line for the briefing (the same line is not added twice). It always
+    fits updates.MAX_CHARS, so the briefing it points at is never rolled back over the update's length: the line is
+    room reserved first, then the oldest bullets give way, and a single bullet still too long is cut (`_fitted`)."""
     from . import updates
 
     words = str(title).split()
@@ -806,7 +808,20 @@ def _pointer(c, poster, title):
     bare = unwarned(body)
     warned = body[: len(body) - len(bare)]
     kept = [x for x in bare.splitlines() if x.strip() and not x.startswith("- Market briefing:")]
-    return warned + "\n".join(kept[-(updates.BULLETS_MAX - 1) :] + [line])
+    return warned + "\n".join(_fitted(kept[-(updates.BULLETS_MAX - 1) :], line, updates.MAX_CHARS))
+
+
+def _fitted(kept, line, most):
+    """`kept` and then `line`, at most `most` characters joined by newlines: the oldest of `kept` dropped until they
+    fit beside `line`, and the last one left cut with an ellipsis when it alone is too long."""
+    line = line[:most]
+    room = most - len(line) - 1
+    kept = list(kept)
+    while len(kept) > 1 and len("\n".join(kept)) > room:
+        kept.pop(0)
+    if kept and len(kept[0]) > room:
+        kept = [kept[0][: room - 1].rstrip() + "…"] if room > 1 else []
+    return kept + [line]
 
 
 def _webhook(c, auto, kind, hook, data):

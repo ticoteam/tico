@@ -1,8 +1,7 @@
 """The Update step (backend/maintenance_steps/update.py) and the update shape it asks for: every due author is asked,
 work or not, and the bot with learnings waiting gets them in its one update request; the taskless main-lane request,
 private tasks kept out of the request, bottom-up order with a manager waiting on its reports, the wake limiter (a
-refused bot stays queued), the linter for version 2 only, purge_rejected keeping old and legacy-kind updates, one kind
-every day, the draft's spend under `update-draft`, and what a turn reports back."""
+refused bot stays queued), any plain update posting with only empty or huge ones refused, one kind every day, the draft's spend under `update-draft`, and what a turn reports back."""
 
 import importlib.util
 import io
@@ -355,45 +354,19 @@ def test_update_honors_the_shared_wake_ledger_and_records_the_request(api, monke
         assert not maintenance_limits.allow(c, ops), "the request consumed its shared wake allowance"
 
 
-def test_the_linter_checks_version_two_only(api):
-    four = "- a one\n- b two\n- c three\n- d four"
-    assert updates.lint(four, 1) is None, "an update of the old shape is not linted by these rules"
-    assert "4 bullets" in updates.lint(four, 2) and "4 bullets" in updates.lint(four)
-    flags = "- one\n- two\n- three\n- Blocked: the vendor is late\n- Suggestion: cut the weekly report"
-    assert updates.lint(flags, 2) is None, "three bullets of work and one blocker and one suggestion pass"
-    assert "section label" in updates.lint("- Done: shipped\n- b\n- c", 2)
-    many = "- a\n- b\n- c\n- Blocked: x\n- Blocked: y\n- Blocked: z\n- Blocked: w"
-    assert "4 blocked bullets" in updates.lint(many, 2)
-
-
-def test_purge_rejected_keeps_old_updates_and_deletes_new_ones_that_break_the_shape(api, monkeypatch):
-    monkeypatch.setattr(H, "STYLE_LINT", "refuse")
-    five = "- one\n- two\n- three\n- four\n- five"
+def test_an_update_in_any_plain_shape_posts_and_only_an_empty_or_huge_one_is_refused(api):
+    """The three-bullet shape is asked for in the request, never refused at the door: five bullets, a heading, a line
+    that is not a bullet and a hash all post, with no warning. An empty post or one past MAX_CHARS is refused."""
     store = api.app.state.store
     with store.transaction() as c:
-        ops, finance = bid(c, "ops"), bid(c, "finance")
-        c.execute(
-            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at) "
-            "VALUES('old-shape',?,'daily','2026-09-28','one',?,?,?)",
-            (ops, five, H.now(), H.now()),
-        )
-        c.execute(
-            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at,format_version) "
-            "VALUES('new-shape',?,'update','2026-09-27','one',?,?,?,2)",
-            (finance, five, H.now(), H.now()),
-        )
-        c.execute(
-            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at,format_version) "
-            "VALUES('legacy-kind',?,'daily','2026-09-26','one',?,?,?,2)",
-            (finance, five, H.now(), H.now()),
-        )
-        removed = updates.purge_rejected(c)
-        assert c.execute("SELECT format_version FROM updates WHERE id='old-shape'").fetchone()[0] == 1, (
-            "a version 1 update survives the purge"
-        )
-        assert c.execute("SELECT 1 FROM updates WHERE id='new-shape'").fetchone() is None
-        assert c.execute("SELECT 1 FROM updates WHERE id='legacy-kind'").fetchone(), "a legacy daily is history"
-        assert finance in removed
+        ops = bid(c, "ops")
+        body = "Done:\n- one\n- two\n- three\n- four\n- five\nPushed a7cf7af to the release branch."
+        posted = updates.post(c, ops, body)
+        assert posted["body"] == body and "warning" not in posted
+        for bad in ("  \n ", "- " + "x" * updates.MAX_CHARS):
+            with pytest.raises(H.Refused) as refused:
+                updates.post(c, ops, bad)
+            assert refused.value.rule == "lint"
 
 
 def test_a_friday_asks_for_the_one_update_kind(api):

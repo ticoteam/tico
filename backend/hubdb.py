@@ -90,42 +90,20 @@ from .hubdb_core import (
 )
 from .hubdb_text import (
     LINT_CODES as LINT_CODES,
-    LINT_JARGON as LINT_JARGON,
-    LINT_MAX_WORDS,  # noqa: F401
     LINT_IDENT,  # noqa: F401
-    LINT_CAPS,  # noqa: F401
-    LINT_CAPS_OK,  # noqa: F401
-    LINT_VERBS,  # noqa: F401
-    LINT_NOT_VERBS,  # noqa: F401
-    _outside_quotes,  # noqa: F401
-    lint_human_item as lint_human_item,
-    lint_human_title as lint_human_title,
-    lint_title as lint_title,
     LINT_HEX_ID,  # noqa: F401
     LINT_CURRENCY,  # noqa: F401
     LINT_NAMED_NUMBER,  # noqa: F401
     LINT_PR_REF,  # noqa: F401
     LINT_BARE_REF,  # noqa: F401
-    LINT_ASK_WORDS,  # noqa: F401
-    LINT_ASK_EXAMPLE,  # noqa: F401
     LINT_S3,  # noqa: F401
     LINT_PATH,  # noqa: F401
     LINT_TOOL,  # noqa: F401
-    LINT_SENTENCE_END,  # noqa: F401
-    LINT_ABBREV,  # noqa: F401
-    ask_sentences,  # noqa: F401
-    lint_sentences,  # noqa: F401
-    lint_person_ask,  # noqa: F401
-    LINT_IF_YES,  # noqa: F401
-    LINT_NEGATIVE_CONDITION,  # noqa: F401
-    LINT_OUTCOME,  # noqa: F401
-    LINT_REQUEST,  # noqa: F401
-    LINT_LEAD_IN,  # noqa: F401
-    person_ask_rewrite,  # noqa: F401
     LINT_ERROR,  # noqa: F401
     lint_plain,  # noqa: F401
     person_ask_of_body as person_ask_of_body,
-    person_ask_refusal as person_ask_refusal,
+    ASK_MAX_CHARS,  # noqa: F401
+    plain_ask_refusal as plain_ask_refusal,
     lint_approval,  # noqa: F401
     URL_SPECIAL,  # noqa: F401
     url_authority,  # noqa: F401
@@ -245,8 +223,6 @@ from .hubdb_audit import (
     _task_facts as _task_facts,
     writing_refusal as writing_refusal,
     refuse as refuse,
-    require_person_ask as require_person_ask,
-    style_problems as style_problems,
     _clip as _clip,
 )
 from .hubdb_severity import (
@@ -657,11 +633,6 @@ LABEL_REFUSAL_WINDOW_S = 3600
 # A task link's kind; the API's TaskLinkView (backend/api_answers/tasks.py) declares the same type.
 LinkKind = Literal["pr", "issue", "url", "doc", "worktree", "session"]
 LINK_KINDS: tuple[str, ...] = get_args(LinkKind)
-TITLE_LINT = os.environ.get("TICO_TITLE_LINT", "warn")  # warn | refuse | off
-# Rule 7's writing checks on an item for a person and the shape of an update: warned about with
-# the write accepted, refused only when TICO_STYLE_LINT=refuse. Bots lost whole runs rewriting
-# for them. A missing title is structural and always refused.
-STYLE_LINT = os.environ.get("TICO_STYLE_LINT", "warn")  # warn | refuse | off
 CAP_PER_HOUR = 20  # rule 3: messages in one conversation between bots, per hour
 UNSOLICITED_PER_DAY = int(os.environ.get("TICO_UNSOLICITED_PER_DAY", "10"))  # rule 4: per human, per bot, per UTC day
 HELD_QUEUE_ITEMS = int(os.environ.get("TICO_HELD_QUEUE_ITEMS", "200"))

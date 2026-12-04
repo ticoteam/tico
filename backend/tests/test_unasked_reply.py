@@ -102,6 +102,6 @@ def test_the_wake_names_what_its_words_must_fix_first(api):
     task = _task(api)
     _poke(api, task["id"])
     attempt = claim(api, machine)
-    _finish(api, machine, attempt, "❓ Ana, five questions are in the comment above: yes to all?")
+    _finish(api, machine, attempt, "❓ Ana, should we ship src/app.py with this fix?")
     [told] = _unasked(api, task["id"])
-    assert '"comment above"' in told, "the shape check's fix comes with the wake, so one rewrite asks"
+    assert '"src/app.py"' in told, "the plain-words check's fix comes with the wake, so one rewrite asks"

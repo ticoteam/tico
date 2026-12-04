@@ -5,7 +5,8 @@ chased while it waits on its own open ❓ (waiting_on.of).
 
 - Only a bot marks, and only its own message. Tico itself never authors one.
 - The person must be on the roster, in the bot's reach (as an ask is), and able to read the message.
-- The message's first line passes ask_shape.line_refusal, as any ask to a person does.
+- The message carries nothing only the bot can read (hubdb_text.plain_ask_refusal), as any ask to a person does;
+  whether it is clear is the team's rule "Asks to a person", judged by the rule check.
 - On a task, approvals win over questions: one card per person per task. A bot's ❓ to a person whose approval of the
   stage's page waits on them is refused, whatever it says (`approval_of`); one naming that page is refused whoever it
   asks (the person OKs the page there); and in Product's Validate it is refused (validate_gate.check_question).
@@ -40,7 +41,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, cast
 
-from . import ask_shape
 from . import hubdb as _hubdb
 
 H: Any = _hubdb  # untyped module, through Any as in ask_quality.py
@@ -389,7 +389,7 @@ def unasked_reply(
 ) -> str | None:
     """A turn on an open task ended with a reply that leads with ❓ and marked no ❓ (nor had an ask held for a person's
     review): the bot meant to ask a person and nobody was asked. The bot is woken on the task once, told how to ask and
-    what its words must fix first (ask_shape), so the question becomes a real ❓. A turn this wake started is not woken
+    what its words must fix first (hubdb_text.plain_ask_refusal), so the question becomes a real ❓. A turn this wake started is not woken
     again for it. Returns the wake's message id, or None when nothing was owed."""
     if not task_id or not leads_with_mark(text) or not H.is_bot(bot):
         return None
@@ -415,9 +415,9 @@ def unasked_reply(
     task_wakes = cast(Any, _task_wakes)
     row = found
     lead = UNASKED_LEAD.format(where=POSTED if posted else KEPT, task=row["id"])
-    shape = ask_shape.line_refusal(str(text).lstrip(_LEAD)[len(GLYPH) :])
-    if shape:
-        lead += f" Your words would be refused as they are: {shape}"
+    plain: str = H.plain_ask_refusal(str(text).lstrip(_LEAD)[len(GLYPH) :])
+    if plain:
+        lead += f" Your words would be refused as they are: {plain}"
     H.event(conn, H.TICO_ACTOR, "question.unasked", aid, {"bot": bot, "task": row["id"], "posted": posted})
     return task_wakes.add(
         conn,
@@ -507,7 +507,7 @@ def first_line(body: object) -> str:
 
 def detail_of(message: Mapping[str, Any]) -> str:
     """The marked message's lines after its first (`first_line` is the question): the rest of what it asks, numbered
-    questions included (ask_shape), as the person reads it in the chat; "" when it has none. A Warn rule's line the rule
+    questions included, as the person reads it in the chat; "" when it has none. A Warn rule's line the rule
     check put before the bot's words is not part of it. At most DETAIL_MAX characters: whole lines while they fit (the
     first cut short when it alone is longer), then "…"; the whole message is on the task's chat."""
     from . import org_rule_check as _org_rule_check
@@ -680,9 +680,9 @@ def _check(
             H.refuse(conn, bot, "identity", "The task has ended: a ❓ is for an open task's chat")
         row = engine.task(conn, task_id)
     target = _addressee(conn, bot, person, message, task_id, checked=checked)
-    shape = ask_shape.line_refusal(body) if checked else None
-    if shape:
-        H.refuse(conn, bot, "lint", shape)
+    plain: str = H.plain_ask_refusal(body) if checked else ""
+    if plain:
+        H.refuse(conn, bot, "lint", plain)
     if checked and row:
         from . import task_engine as _task_engine
 
