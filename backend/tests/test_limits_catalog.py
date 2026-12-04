@@ -352,3 +352,199 @@ def test_see_only_member_cannot_read_bot_spend_run_counts_or_pools_and_strict_bo
     _patch(api, "limits", {"target": "decide_monthly", "amount_usd": 0.004}, expected=422)
     assert assistant.allowed("PATCH", "/api/v2/limits", {"target": "alerts_company", "amount_usd": 10}) == "person"
     assert assistant.allowed("PATCH", "/api/v2/limits", {"target": "ai_default", "amount_usd": 50}) == "card"
+
+
+def test_patch_all_targets_validation_team_scope_routines_and_finance_hook(api):
+    from backend import company_pause
+
+    store = api.app.state.store
+    now = H.now()
+
+    # Create a real org group with ops as member, a routine with spend_cap + runaway hold, and company pause.
+    post(api, "groups", {"name": "Engineering", "add": {"people": ["ana"], "bots": ["ops"]}})
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO automations(id, name, owner_id, trigger_type, enabled, builtin, flow, version, "
+            "created_at, created_by_id, updated_at, found_since) "
+            "VALUES('auto-cap-1', 'Nightly sync', 'human:ana', 'manual', 1, 0, "
+            '\'{"owner":"person:ana","spend_cap":{"per_30m":12.5}}\', '
+            "1, ?, 'human:ana', ?, ?)",
+            (now, now, now),
+        )
+        holds.put(
+            c,
+            holds.RUNAWAY,
+            "automation",
+            "auto-cap-1",
+            actor=H.TICO_ACTOR,
+            reason="Routine tripped flood guard",
+        )
+        holds.put(
+            c,
+            holds.LIMITED,
+            "conversation",
+            "misc-hold-1",
+            actor=H.TICO_ACTOR,
+            action="bot.run",
+            until_at=H.shift(now, seconds=600),
+            details={"count": 1, "limit": 1, "window": "min"},
+        )
+        company_pause.pause(c, api.app.state.auth, Identity("human:ana", "owner", "ana@acme.example"))
+
+    # Company scope includes company pause, routine flood guard, routine spend cap, and non-bot hold for admin.
+    comp = get(api, "limits")
+    assert any(i["kind"] == "company_paused" for i in comp["active"])
+    assert any(i["kind"] == "routine_guard" and i["subject_id"] == "auto-cap-1" for i in comp["active"])
+    routine_row = next(r for r in comp["money"]["rows"] if r["id"] == "routine.per_30m")
+    assert routine_row["overrides_count"] == 1
+    # Non-admin member skips non-bot/non-task pace hold and hidden routines.
+    member_comp = get(api, "limits", token="cara-test")
+    assert not any(i["subject_id"] == "misc-hold-1" for i in member_comp["active"])
+
+    # Team scope read + 404 on unknown team.
+    team_view = get(api, "limits?scope=team:engineering")
+    assert team_view["scope"]["kind"] == "team" and team_view["scope"]["id"] == "engineering"
+    get(api, "limits?scope=team:does-not-exist", expected=404)
+    get(api, "limits?scope=bad:scope", expected=422)
+
+    # Company pool, team pool, agent cap, count_subscription, decide, letters, alerts_me validation & saves.
+    _patch(api, "limits", {"target": "ai_company_pool", "period": "monthly", "amount_usd": 500})
+    _patch(api, "limits", {"target": "ai_company_pool", "period": "monthly", "no_limit": True})
+    _patch(api, "limits", {"target": "ai_team_pool", "period": "monthly", "amount_usd": 100}, expected=422)
+    _patch(api, "limits", {"target": "ai_team_pool", "scope_id": "engineering", "period": "monthly", "amount_usd": 100})
+    _patch(api, "limits", {"target": "ai_agent", "period": "monthly", "amount_usd": 25}, expected=422)
+    _patch(api, "limits", {"target": "ai_agent", "scope_id": "ops", "period": "monthly", "amount_usd": 25})
+    _patch(api, "limits", {"target": "ai_agent", "scope_id": "ops", "period": "monthly", "use_default": True})
+    _patch(api, "limits", {"target": "count_subscription", "enabled": True}, token="cara-test", expected=403)
+    _patch(api, "limits", {"target": "count_subscription"}, expected=422)
+    _patch(api, "limits", {"target": "decide_monthly", "no_limit": True})
+    _patch(api, "limits", {"target": "letters_monthly", "no_limit": True})
+    _patch(api, "limits", {"target": "letters_monthly", "amount_usd": 2_000_000}, expected=422)
+    _patch(api, "limits", {"target": "alerts_company"}, expected=422)
+    _patch(api, "limits", {"target": "alerts_company", "amount_usd": 200_000}, expected=422)
+    _patch(api, "limits", {"target": "alerts_me", "no_limit": True}, expected=422)
+    _patch(api, "limits", {"target": "alerts_me", "amount_usd": 20_000}, expected=422)
+    _patch(api, "limits", {"target": "alerts_me", "amount_usd": 25})
+
+    # Runaway defaults & bot overrides: validation, single-window no_limit, full no_limit, use_default.
+    _patch(api, "limits", {"target": "runaway_default", "turns_per_hour": 100}, token="cara-test", expected=403)
+    _patch(api, "limits", {"target": "runaway_default", "turns_per_day": 0}, expected=422)
+    _patch(api, "limits", {"target": "runaway_default"}, expected=422)
+    _patch(api, "limits", {"target": "runaway_default", "no_limit": True})
+    _patch(api, "limits", {"target": "runaway_default", "turns_per_hour": 0, "no_limit": True})
+    _patch(api, "limits", {"target": "runaway_default", "turns_per_day": 0, "no_limit": True})
+    _patch(api, "limits", {"target": "runaway_default", "turns_per_hour": 200, "turns_per_day": 1500})
+
+    _patch(api, "limits", {"target": "runaway_bot", "expected_revision": 1, "turns_per_hour": 50}, expected=422)
+    _patch(api, "limits", {"target": "runaway_bot", "scope_id": "ops", "turns_per_hour": 50}, expected=422)
+    _patch(
+        api,
+        "limits",
+        {"target": "runaway_bot", "scope_id": "missing-bot", "expected_revision": 1, "turns_per_hour": 50},
+        expected=404,
+    )
+    bot_cat = get(api, "limits?scope=bot:ops")
+    rev = bot_cat["safety"]["revision"]
+    _patch(api, "limits", {"target": "runaway_bot", "scope_id": "ops", "expected_revision": rev}, expected=422)
+    _patch(
+        api,
+        "limits",
+        {"target": "runaway_bot", "scope_id": "ops", "expected_revision": rev, "turns_per_hour": 0},
+        expected=422,
+    )
+    _patch(
+        api,
+        "limits",
+        {"target": "runaway_bot", "scope_id": "ops", "expected_revision": rev, "turns_per_day": 0},
+        expected=422,
+    )
+    r_bot = _patch(
+        api,
+        "limits",
+        {
+            "target": "runaway_bot",
+            "scope_id": "ops",
+            "scope": "bot:ops",
+            "expected_revision": rev,
+            "turns_per_hour": 80,
+            "turns_per_day": 500,
+        },
+    )
+    rev = r_bot["safety"]["revision"]
+    r_bot = _patch(
+        api,
+        "limits",
+        {"target": "runaway_bot", "scope_id": "ops", "scope": "bot:ops", "expected_revision": rev, "no_limit": True},
+    )
+    rev = r_bot["safety"]["revision"]
+    r_bot = _patch(
+        api,
+        "limits",
+        {
+            "target": "runaway_bot",
+            "scope_id": "ops",
+            "scope": "bot:ops",
+            "expected_revision": rev,
+            "turns_per_hour": 0,
+            "no_limit": True,
+        },
+    )
+    rev = r_bot["safety"]["revision"]
+    r_bot = _patch(
+        api,
+        "limits",
+        {
+            "target": "runaway_bot",
+            "scope_id": "ops",
+            "scope": "bot:ops",
+            "expected_revision": rev,
+            "turns_per_day": 0,
+            "no_limit": True,
+        },
+    )
+    rev = r_bot["safety"]["revision"]
+    _patch(
+        api,
+        "limits",
+        {"target": "runaway_bot", "scope_id": "ops", "scope": "bot:ops", "expected_revision": rev, "use_default": True},
+    )
+
+    # Task cap PATCH validation + set + remove.
+    _patch(api, "limits", {"target": "task_cap", "scope_id": "bot:inbox"}, expected=422)
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to='human:ana' WHERE bot='inbox'")
+    _patch(api, "limits", {"target": "task_cap", "scope_id": "bot:inbox", "receiver": "human:ana"}, expected=422)
+    _patch(
+        api, "limits", {"target": "task_cap", "scope_id": "bot:inbox", "receiver": "bot:ops", "count": 5}, expected=422
+    )
+    _patch(api, "limits", {"target": "task_cap", "scope_id": "bot:inbox", "receiver": "human:ana", "count": 5})
+    _patch(api, "limits", {"target": "task_cap", "scope_id": "bot:inbox", "receiver": "human:ana", "no_limit": True})
+
+    # Delegated unconfirmed identity gets 403 confirm_required.
+    unconf_token = "ana-unconf-test"
+    api.app.state.store.settings.test_identities[unconf_token] = Identity(
+        "human:ana", "owner", "ana@acme.example", via="assistant", confirmed=False
+    )
+    _patch(
+        api,
+        "limits",
+        {"target": "ai_default", "period": "monthly", "amount_usd": 10},
+        token=unconf_token,
+        expected=403,
+    )
+
+    # Finance registration can_read_budget hook (not set up -> False; missing budget -> False; present -> reads_budget).
+    from backend.modules.finance.finance import actions as FA
+    from backend.modules.finance.finance import context as _fc
+
+    fin = area_hooks.finance()
+    with store.read() as c:
+        assert fin.can_read_budget(c, "human:ana", "nonexistent") is False
+    with store.transaction() as c:
+        assert FA.ensure_setup(c, store.settings.owner_email)
+        assert fin.can_read_budget(c, "human:ana", "nonexistent") is False
+        budgets = _fc.load(c).budgets()
+        if budgets:
+            bid = next(iter(budgets))
+            assert fin.can_read_budget(c, "human:ana", bid) is True
+            assert fin.can_read_budget(c, "human:cara", bid) is False
