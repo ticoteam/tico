@@ -48,7 +48,6 @@ def _gzip(data):
 TAGGED = frozenset(
     {
         "/api/employees",
-        "/api/people",
         "/api/humans",
         "/api/status",
         "/api/issues",
