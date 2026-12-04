@@ -260,7 +260,6 @@ def test_owner_sees_everything_but_other_peoples_rooms(api, world):
         "access",
         "access_bot_limit",
         "bot_access",
-        "ceo-bot",
         "company-turn-incident",
         "credential-file-migration-v1",
         "credential-file-migration-v2-hub",
