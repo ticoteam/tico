@@ -771,55 +771,20 @@ def task_cap_set(api, args):
     return _as_person(api).call("PUT", "task-caps", body, key=_key(args))
 
 
-@tool(
-    "tico_general_manager",
-    "The General Manager: whether the helper bot is on, the hourly report's switch and schedule, "
-    "its last run (\"3 departments, 7 items\" or \"Nothing to do\"), and each department's last check "
-    "and open check task.",
-    {},
-)
+@tool("tico_general_manager", "The General Manager: whether the helper bot is on, and its state.", {})
 def general_manager_status(api, args):
     return _as_person(api).get("general-manager")
 
 
 @tool(
     "tico_general_manager_set",
-    "The General Manager: switch its hourly report on or off, pick the schedule (business = hourly on "
-    "weekdays 08:00 to 18:00, hourly, 4h, daily; `at` is the daily time), or turn the helper bot itself on or off. The owner "
-    "or an admin; the bot's own off switch is the owner's.",
-    {
-        "on": {"type": "boolean", "description": "The hourly report on or off"},
-        "preset": {"type": "string", "enum": ["business", "hourly", "4h", "daily"]},
-        "at": _s("HH:MM for the daily preset"),
-        "bot": {
-            "type": "string",
-            "enum": ["on", "off"],
-            "description": "Turn the General Manager bot itself on or off",
-        },
-    },
+    "The General Manager: turn the helper bot itself on or off (the owner).",
+    {"bot": {"type": "string", "enum": ["on", "off"], "description": "Turn the General Manager bot on or off"}},
+    ("bot",),
     writes=True,
 )
 def general_manager_set(api, args):
-    api, out = _as_person(api), {}
-    if args.get("bot"):
-        out["bot"] = api.post("general-manager/turn-" + args["bot"], {}, key=_key(args, ":bot"))
-    body = {k: args[k] for k in ("on", "preset", "at") if args.get(k) is not None}
-    if body:
-        out["job"] = api.call("PUT", "system-routines/task_manager_report", body, _key(args))["job"]
-    if not out:
-        raise ValueError("name something to change: --on/--off, --preset, --at or --bot")
-    return out
-
-
-@tool(
-    "tico_general_manager_run",
-    "The General Manager: run the department check once now (the owner or an admin). It opens a check task "
-    "per department only when there is something to look at; 409 while the report is off.",
-    {},
-    writes=True,
-)
-def general_manager_run(api, args):
-    return _as_person(api).call("POST", "system-routines/task_manager_report/run", {}, _key(args))
+    return {"bot": _as_person(api).post("general-manager/turn-" + args["bot"], {}, key=_key(args, ":bot"))}
 
 
 REPLAY_WINDOW = {
@@ -964,48 +929,21 @@ def _no_key(fields):
     return {k: v for k, v in fields.items() if k != "operation_id"}
 
 
-# `tico general-manager ...` (clients/cli_spec.py): on, off, schedule and bot are paths of tico_general_manager_set.
-_SET_OTHERS = ("on", "preset", "at", "bot")
+# `tico general-manager ...` (clients/cli_spec.py).
 GENERAL_MANAGER = (
-    Group("general-manager", "the General Manager's hourly department check (docs/general-manager.md)"),
+    Group("general-manager", "the General Manager helper bot (docs/general-manager.md)"),
     Command(
         "general-manager status",
-        "bot, report switch and schedule, last run, each department's last check",
+        "whether the bot is on",
         tool="tico_general_manager",
         convert=_no_key,
         example="tico general-manager status",
-    ),
-    Command(
-        "general-manager on",
-        "switch the hourly report on",
-        tool="tico_general_manager_set",
-        fixed=(("on", True),),
-        omit=tuple(k for k in _SET_OTHERS if k != "on"),
-        example="tico general-manager on",
-    ),
-    Command(
-        "general-manager off",
-        "switch the hourly report off",
-        tool="tico_general_manager_set",
-        fixed=(("on", False),),
-        omit=tuple(k for k in _SET_OTHERS if k != "on"),
-        example="tico general-manager off",
-    ),
-    Command("general-manager run", "run the department check now", example="tico general-manager run"),
-    Command(
-        "general-manager schedule",
-        "pick when the report runs",
-        tool="tico_general_manager_set",
-        args=(Arg("preset", positional=True),),
-        omit=("on", "bot"),
-        example="tico general-manager schedule daily --at 08:00",
     ),
     Command(
         "general-manager bot",
         "turn the General Manager bot itself on or off",
         tool="tico_general_manager_set",
         args=(Arg("bot", positional=True),),
-        omit=("on", "preset", "at"),
         example="tico general-manager bot off",
     ),
 )

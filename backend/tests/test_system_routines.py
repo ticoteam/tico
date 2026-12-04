@@ -30,7 +30,6 @@ def test_the_jobs_list_and_each_run_record(api):
     assert [j["key"] for j in data["jobs"]] == [job.key for job in SR.JOBS if job.key not in hidden]
     assert {k for k, j in jobs.items() if j["controllable"]} == {
         "kpi_asks",
-        "task_manager_report",
         "bookkeeper_check",
     } - hidden
     assert {k for k, j in jobs.items() if j["ai"]} == {"thread_rank"}

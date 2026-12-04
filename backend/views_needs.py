@@ -526,8 +526,8 @@ TASKLESS_KINDS = (*REQUEST_KINDS, "goal", "tico_ok", "notice")
 
 
 def goal_items(c: Any, auth: Any, who: Any, count_only: Any) -> list[dict[str, Any]]:
-    """The decisions the Goals page filed for the caller that still wait on them (goal_asks.asked_of: a proposal or
-    recovery to decide, the Why lines to confirm), as Needs-you rows (`kind` goal), each on the Strategy Owner task
+    """The decisions the Goals page filed for the caller that still wait on them (goal_asks.asked_of: a proposal to
+    decide), as Needs-you rows (`kind` goal), each on the Strategy Owner task
     that asks it, which it stands in place of: one decision, one row. Only a task the caller reads; `since` is when it
     was filed, which a snooze holds it at."""
     V = _V()
@@ -552,12 +552,7 @@ def goal_items(c: Any, auth: Any, who: Any, count_only: Any) -> list[dict[str, A
             "line": a["title"],
             "since": a["created_at"],
             "task": briefs.get(a["task_id"]),
-            "goal": {
-                "kind": a["kind"],
-                "ref": a["ref"],
-                "mark_id": a["mark_id"],
-                **({"proposals": a["proposals"]} if a["kind"] == "why" else {}),
-            },
+            "goal": {"kind": a["kind"], "ref": a["ref"], "mark_id": a["mark_id"]},
         }
         for a in asked
         if a["task_id"] in readable

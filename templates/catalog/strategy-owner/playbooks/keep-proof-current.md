@@ -59,7 +59,7 @@ If the text says what the live one says, stop: there is nothing to propose. Othe
     tico proposal create --kind strategy_draft --payload-file proof.json --reason "<one sentence: what changed in the evidence>"
 
 with `{"sections": {"proof": "..."}}`. It is one item in the owner's Needs you. When a fact bears on a bet (retention under a
-bet's wrong-if, say), name the bet in the reason; `playbooks/bet-tripped.md` handles a bet that trips.
+bet's wrong-if, say), name the bet in the reason.
 
 **Done when:** one proposal changing `proof` is pending, or you found nothing new and said so. Every number in it has a
 source and a period.

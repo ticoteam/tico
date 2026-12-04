@@ -5,7 +5,6 @@ Examples use Acme."""
 import json
 
 from backend import strategy as S
-from backend import task_engine as E
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import get, post, put  # noqa: F401
@@ -415,73 +414,6 @@ def test_a_goal_closed_since_the_card_was_filed_is_listed_closed_and_left_alone(
     assert out["result"]["goals"] == {goals[0]["id"]: "closed", goals[1]["id"]: "kept"}
     assert get(api, f"goals/{goals[0]['id']}")["goal"]["status"] == "done"
     assert closing_note(api, task["id"]) == "Resolved: the goals stay as they are."
-
-
-def test_a_kpi_reading_past_the_wrong_if_trips_the_bet_once_per_wrong_if(api):
-    with_strategy_bot(api)
-    goal, kpi = goal_with_kpi(api)
-    bet = ready(api, wrong_if={"kind": "kpi", "kpi_id": kpi["id"], "direction": "below", "threshold": 30})
-    log(api, kpi["id"], 45)
-    log(api, kpi["id"], 20)
-    log(api, kpi["id"], 10)
-
-    def trips():
-        with api.app.state.store.read() as c:
-            return H._rows(
-                c.execute("SELECT id, title, owner_id FROM tasks WHERE title LIKE 'Bet %' ORDER BY created_at")
-            )
-
-    tasks = trips()
-    assert [(t["title"], t["owner_id"]) for t in tasks] == [("Bet 1: may be wrong", "bot:strategy-owner")]
-    assert "Evidence:" in words(api, tasks[0]["id"])
-    # Its task closed, a save that leaves the wrong-if as it was (a new version) trips nothing again.
-    with api.app.state.store.transaction() as c:
-        E.move(c, tasks[0]["id"], E.DONE, "human:ana", "Keeping it")
-    write(api, summary="Acme runs small rentals with bots.")
-    log(api, kpi["id"], 9)
-    assert len(trips()) == 1
-    # Kept with a new wrong-if, the bet is watched again.
-    post(api, f"strategy/bets/{bet['id']}", {"wrong_if": {**bet["wrong_if"], "threshold": 5}})
-    log(api, kpi["id"], 4)
-    assert len(trips()) == 2
-
-
-def test_an_open_bet_task_from_an_earlier_trip_holds_the_trip_until_it_closes(api):
-    with_strategy_bot(api)
-    goal, kpi = goal_with_kpi(api)
-    ready(api, wrong_if={"kind": "kpi", "kpi_id": kpi["id"], "direction": "below", "threshold": 30})
-    with api.app.state.store.transaction() as c:
-        H.task_create(c, H.TICO_ACTOR, "Bet 1: may be wrong", "From strategy v0.", "bot:strategy-owner", lint=False)
-    publish(api)
-    log(api, kpi["id"], 20)
-    with api.app.state.store.transaction() as c:
-        assert not c.execute(
-            "SELECT 1 FROM history_events WHERE subject_type='strategy' AND kind=?", (S.TRIPPED,)
-        ).fetchone()
-        held = c.execute("SELECT id FROM tasks WHERE title='Bet 1: may be wrong'").fetchone()[0]
-        E.move(c, held, E.DONE, "human:ana", "Looked into it")
-    log(api, kpi["id"], 15)
-    with api.app.state.store.read() as c:
-        tasks = H._rows(c.execute("SELECT status FROM tasks WHERE title='Bet 1: may be wrong' ORDER BY created_at"))
-        assert [t["status"] for t in tasks][-1] != "done" and len(tasks) == 2
-        assert (
-            c.execute(
-                "SELECT count(*) FROM history_events WHERE subject_type='strategy' AND kind=?", (S.TRIPPED,)
-            ).fetchone()[0]
-            == 1
-        )
-
-
-def test_a_text_wrong_if_trips_after_its_check_by_and_nothing_trips_with_checks_off(api):
-    ready(api)
-    publish(api)
-    with api.app.state.store.transaction() as c:
-        assert S.watch(c, today="2099-01-02") == []  # no Strategy Owner yet
-    with_strategy_bot(api)
-    with api.app.state.store.transaction() as c:
-        assert S.watch(c, today="2098-12-31") == []
-        assert len(S.watch(c, today="2099-01-02")) == 1
-        assert S.watch(c, today="2099-01-03") == []
 
 
 def test_the_summary_text_is_what_runs_carry(api):

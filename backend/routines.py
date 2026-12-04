@@ -1,7 +1,7 @@
 """Routines are automations now (backend/automations.py). What is left here:
 
 - `create`, `row`, `update` and `remove` for what Tico still seeds the old way (a template's first routines, the
-  Librarian's market routines, the fleet's task sweep, the Strategy Owner's passes): `create` writes the `schedules` row
+  Librarian's market routines, the Strategy Owner's passes): `create` writes the `schedules` row
   and, once the install's cutover ran, moves it to a schedule or event automation in the same write
   (backend/redesign_migration.py `adopt`). `row`, `update` and `remove` of a moved routine read and change its
   automation (on/off; removing deletes it). Nothing fires a `schedules` row any more.
@@ -20,16 +20,6 @@ from .store import H, Problem
 from . import bot_settings as BS
 
 DEFAULT_TEXT = "Run this scheduled routine."
-SWEEP_KEY = "task-sweep"
-SWEEP_TEXT = (
-    "Look over the fleet once a day (follow playbooks/task-sweep.md if you have it). "
-    "Tico wakes a bot that stops early, then its manager bot, then a person, so you do not restart tasks. "
-    "Find what stops bots from running (`tico bot status list`) and fix the cause in the bot or Tico when you can. "
-    "Then review the open tasks you filed for people "
-    "(`tico task list --requester me --status open`): close each whose condition is already true or superseded "
-    "(`tico task close <id> -m \"why\" --version N`), and ask once, on the task, about one you cannot tell. "
-    "Nothing to do: finish this task with one line."
-)
 OPEN_TASKS_TEXT = (
     "Daily open-tasks check. List the tasks you own that are still open (`tico task list`). "
     "Move the top one forward: finish it, take its next step, or say in one line with "
@@ -457,20 +447,3 @@ def token_mailboxes(c, bot, roster=None):
 def inbox_of(c, bot):
     """The mailboxes a bot works on, as {"mailboxes": [address]}: the ones it holds a level on."""
     return {"mailboxes": token_mailboxes(c, bot)}
-
-
-def ensure_task_sweep(c, at=None):
-    """The fleet maintainer's one daily sweep of stuck tasks. Set once; a person's delete stays."""
-    slug = H.FLEET_MAINTAINER
-    if not c.execute("SELECT 1 FROM bots WHERE id=? AND state='active'", (slug,)).fetchone():
-        return None
-    if c.execute("SELECT 1 FROM schedules WHERE bot=? AND routine_key=?", (slug, SWEEP_KEY)).fetchone():
-        return None
-    return create(
-        c,
-        H.TICO_ACTOR,
-        slug,
-        {"title": "Sweep stuck tasks", "text": SWEEP_TEXT, "cron": "0 9 * * *", "timezone": "America/Los_Angeles"},
-        key=SWEEP_KEY,
-        at=at,
-    )

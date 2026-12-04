@@ -33,7 +33,7 @@ The list refreshes when you open the tab and at most once a minute while it stay
 
 | Row | Who can change it | Available controls |
 |---|---|---|
-| **KPI stale asks**, **Books check** | Owner or admin | On or off, schedule presets, **Run now** |
+| **Goal asks**, **Books check** | Owner or admin | On or off, schedule presets, **Run now** |
 | **General Manager report** | Owner or admin | On or off, schedule presets, **Run now** |
 | **Start fresh when the topic changes** | Owner or admin | On or off |
 | Housekeeping and other fixed built-ins | No switch or schedule editor on this page | Fixed operation; housekeeping cannot be switched off |
@@ -46,7 +46,7 @@ Choose from the presets offered on the row:
 
 | Row | Presets |
 |---|---|
-| **KPI stale asks**, **Books check** | Every 15 minutes, Hourly, Every 4 hours, Daily at a time |
+| **Goal asks**, **Books check** | Every 15 minutes, Hourly, Every 4 hours, Daily at a time |
 | **General Manager report** | Hourly on weekdays 08:00 to 18:00 (the default), Hourly, Every 4 hours, Daily at a time |
 
 Times use company time (Pacific). Leave the time field or press Enter to save it. These rows offer no cron expressions or custom intervals.
@@ -72,14 +72,6 @@ When the Gateway did not answer, a line under the pill says what ran instead and
 
 **$ this month** adds up what the job's Decide calls cost since the first of the month (UTC). The job shares the team's monthly Decide cap with the other Decide users, so the figure is one slice of that cap.
 
-## General Manager report
-
-**General Manager report** (key `task_manager_report`) builds one report per department in plain code and wakes the
-[General Manager](general-manager.md) only for a department that has something. Its run record reads "3 departments, 7 items"
-or "Nothing to do". The default preset runs hourly on weekdays between 08:00 and 18:00 in the team's time zone; a weekend
-or evening tick does not run. It finds nothing while the General Manager bot is paused. Details, the checks and the
-`tico general-manager` commands are on [General Manager](general-manager.md).
-
 ## The jobs
 
 Built-ins appear in one flat list. This table gives their default schedules; saved choices replace the defaults on controllable rows.
@@ -95,8 +87,7 @@ The jobs that must happen within seconds (due times, recovery and outside polls)
 | Job | What it does | Default schedule | Only when |
 |---|---|---|---|
 | **Heartbeat** | Runs its steps in one short beat: the [never-stuck check](tasks.md#when-a-bot-stops-early), which moves and wakes tasks; updates and digests; the turn fixer, run housekeeping and the other recovery checks; GitHub sync, repository waits and personal alerts. See [Heartbeat](heartbeat.md). | Every 10 seconds, or the interval set there |  |
-| **KPI stale asks** | Asks whoever keeps a KPI for a reading when it goes out of date, and a goal's owner when a KPI goes off track. | Hourly |  |
-| **General Manager report** | Looks for quiet tasks, overdue asks, held bots and similar, and opens one "Task check" task per department for the [General Manager](general-manager.md) only when there is something. Nothing to report is a quiet run: no task, no model call. | Hourly on weekdays, 08:00 to 18:00 |  |
+| **Goal asks** | Asks a person for the goal decisions that wait on them: the vision while it is empty, and each proposal to confirm or reject. A measure out of date or a proposed Why line is shown on the Goals page, never asked. | Hourly |  |
 | **Books check** | Reads the [Finance Owner](bookkeeper.md)'s Finance work queue in plain code and opens one "Books check" task for it only when something is new. Nothing new is a quiet run: no task, no model call. Opens nothing while the Finance Owner is paused. | Hourly | a Finance Owner bot |
 | **Books watch** | Reads runway, unusual spend, duplicate charges, price increases and unused subscriptions in plain code and opens one "Watch" task for the [Finance Owner](bookkeeper.md) only when something new is found. Not a switch: the Finance Owner's pause stops it. | Daily | a Finance Owner bot |
 | **Rules digest** | Once a week, opens the Finance Owner's "Rules digest" task for the posting rules made in the last seven days. No new rules is a quiet run. Not a switch. | Weekly | a Finance Owner bot |

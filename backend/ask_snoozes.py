@@ -95,14 +95,10 @@ def may_snooze(who: Any) -> bool:
 
 def occurrence(item: Item) -> tuple[str, str]:
     """(asked_at, version) of a row without a task, as its snooze holds it: when it was asked and what it asks. A goal's
-    decision is the one filed at its ask's `created_at` (the row's `since`), and the Why lines the pending Why proposals
-    of theirs it bundles now (sorted ids); a Confirm card is its own card id; a
+    decision is the one filed at its ask's `created_at` (the row's `since`); a Confirm card is its own card id; a
     request is its words (`line`), which name the level, key or rows it asks for."""
     since = str(item.get("since") or "")
     if item["kind"] == "goal":
-        goal = cast(Item, item.get("goal") or {})
-        if goal.get("kind") == "why":  # the bundle as it is now: a Why added or decided is another bundle
-            return since, ",".join(cast("list[str]", goal.get("proposals") or []))
         return since, since
     if item["kind"] == "tico_ok":
         return since, str(cast(Item, item.get("tico_ok") or {}).get("id") or item["id"])

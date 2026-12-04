@@ -3,6 +3,6 @@ display_name: "General Manager"
 labels: [owner:general-manager]
 reads: []                        # other bot repositories this one may clone read-only
 
-# No routines and no watchers: it never thinks on a schedule. The server builds each department's report in plain code
-# once an hour on weekdays (backend/general_manager.py) and opens a task only when a report has something in it.
+# No routines and no watchers: it never thinks on a schedule. Tico hands it a General task only when one needs its manager
+# (backend/never_stuck.py).
 tools: []

@@ -404,8 +404,8 @@ def effective(row, shared):
     return out
 
 
-def _log(conn, actor, segment_id, field, old, new, note="", trip=True):
-    MK._event(conn, "entity", segment_id, actor, field, old, new, None, note, trip=trip)
+def _log(conn, actor, segment_id, field, old, new, note=""):
+    MK._event(conn, "entity", segment_id, actor, field, old, new, None, note)
 
 
 def _segment(conn, segment_id):
@@ -529,7 +529,6 @@ def create_size(conn, actor, f):
         "size.proposed",
         None,
         f"{_usd(spend)} ({method}, {row['dimension']}/{row['basis']} {row['year']})",
-        trip=False,
     )
     if f.get("accept"):
         return accept_size(conn, actor, row["id"])
@@ -590,7 +589,6 @@ def reject_size(conn, actor, size_id):
         _usd(shown["spend_usd"]) if was else None,
         None if was else _usd(shown["spend_usd"]),
         f"{row['method']} rejected ({row['dimension']}/{row['basis']} {row['year']})",
-        trip=was,
     )
     return shown
 

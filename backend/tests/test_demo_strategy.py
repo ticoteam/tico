@@ -2,9 +2,7 @@
 Strategy Owner's one proposal already accepted and live, and this week's briefing, the market map, listening news and the brand book.
 Read as the owner, the way the page reads them."""
 
-import os
 import sqlite3
-import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -12,7 +10,6 @@ import time_machine
 from fastapi.testclient import TestClient
 
 from backend.modules.demo import demo
-from backend import hubdb as H
 from backend import strategy
 from backend.app import create_app
 from backend.modules.market.market_briefing import this_week
@@ -113,28 +110,6 @@ def _this_weeks_briefing_is_posted_by_the_librarian(built):
 
 def parse(stamp):
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-
-
-def test_a_check_day_is_the_servers_calendar_day(monkeypatch):
-    """A bet's check falls due on the day the server's own calendar shows. 01:30 UTC on the 3rd is 17:30 on the 2nd in
-    Los Angeles, so a server there does not trip a bet a day early."""
-    if not os.path.exists("/usr/share/zoneinfo/America/Los_Angeles"):
-        pytest.skip("no zone database on this machine")
-    monkeypatch.setattr(H, "now", lambda: "2026-11-03T01:30:00.000000Z")
-    saved = os.environ.get("TZ")
-    try:
-        os.environ["TZ"] = "America/Los_Angeles"
-        time.tzset()
-        assert strategy.local_day() == "2026-11-02"
-        os.environ["TZ"] = "UTC"
-        time.tzset()
-        assert strategy.local_day() == "2026-11-03"
-    finally:
-        if saved is None:
-            os.environ.pop("TZ", None)
-        else:
-            os.environ["TZ"] = saved
-        time.tzset()
 
 
 def _the_owners_card_for_the_proposal_was_filed_when_it_was_proposed_and_closed_by_her_yes(built):

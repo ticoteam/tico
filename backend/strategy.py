@@ -1,5 +1,4 @@
-"""The team's strategy (docs/strategy.md): the few bets it is making, written down, versioned, read by every bot, and
-watched against the numbers and the market.
+"""The team's strategy (docs/strategy.md): the few bets it is making, written down, versioned and read by every bot.
 
 - The page is one row at a time in `strategy_versions`: a summary (400 characters, what every bot reads on every run),
   the vision (400 characters, kept but not shown on the Strategy page; the Goals page reads it from here and falls
@@ -11,17 +10,15 @@ watched against the numbers and the market.
   silently.
 - Bets (`strategy_bets`) are the spine: a statement that could turn out wrong, why, what it rules out, what would show
   it is wrong (`wrong_if`: a KPI crossing a threshold, a market thesis changing, or a sentence with a check date), the
-  market ids it rests on (`cites`), and a status (proposed, active, retired). `rules_out` and `wrong_if` are optional
-  (the fit check watches a bet only when it has a `wrong_if`), and at most 7 are active. Goals and groups link to a bet (`goals.bet_id`, a group's `bet_id`); a retired
+  market ids it rests on (`cites`), and a status (proposed, active, retired). `rules_out` and `wrong_if` are optional,
+  and at most 7 are active. A `wrong_if` is what the owner and the Strategy Owner read the bet against: nothing trips
+  it by itself. Goals and groups link to a bet (`goals.bet_id`, a group's `bet_id`); a retired
   bet keeps its goals.
 - The default guide (`strategy_guides/default.yaml`) is the questions the Strategy Owner drafts a first strategy with.
 - Every change is a `history_events` row (subject_type `strategy`, its values in `data`), like the market's changes.
 - Each new version emits `strategy.published`, is in every run's context (`/strategy/summary`) from the next run
   (backend/learned.py `for_turn`, runner-rs/src/prompt.rs), and files one Decide card for the owner when a bet with
   goals was retired or rewritten (`strategy_realign`, decided through the goal proposals).
-- `watch` is the fit check: each active bet of the live version is checked against its wrong-if from the KPI status
-  pass, from each KPI reading and from each market write. A trip files one task for the Strategy Owner per bet per
-  wrong-if, at every level.
 
 Who may: everyone signed in reads the live version; only the owner, on their own click, writes the strategy and the
 bets (backend/goal_routes.py `company_editor`). A bot, the Strategy Owner included, proposes (`goal_proposals` kind
@@ -94,7 +91,6 @@ REALIGN = "strategy_realign"
 TRIPPED = "bet_tripped"
 BRIEFING = "briefing"
 SOURCES = (TRIPPED, BRIEFING)  # what may prompt a strategy_draft proposal
-PLAYBOOK = "playbooks/bet-tripped.md"
 GUIDES_DIR = Path(__file__).resolve().parent / "strategy_guides"
 
 
@@ -1211,158 +1207,6 @@ def apply_realign(c, actor, payload, moves):
             G.update(c, actor, goal_id, bet_id=choice)
             done[goal_id] = "moved"
     return {"goals": done}
-
-
-# ----------------------------------------------------------------------------- the fit check
-def _published_light(c):
-    try:
-        return H._one(
-            c,
-            "SELECT id, n, bets, published_at FROM strategy_versions WHERE status='published' ORDER BY n DESC LIMIT 1",
-        )
-    except sqlite3.OperationalError:  # a database from before the strategy tables
-        return None
-
-
-def watched(c, scope):
-    """Whether the live version names this KPI or market id at all: most writes name nothing a bet cites, and
-    this is one indexed read."""
-    row = _published_light(c)
-    return bool(row) and f'"{scope}"' in row["bets"]
-
-
-def _wrong_if_since(c, bet_id, fallback):
-    """When the bet's wrong-if was last set (its add, or a change to it): a thesis bet's evidence is a market change
-    after that. `fallback` for a bet with no such history."""
-    row = c.execute(
-        "SELECT max(created_at) FROM history_events WHERE subject_type='strategy' AND kind IN ('bet.add','bet.update') "
-        "AND json_extract(data,'$.id')=? AND json_type(data,'$.new.wrong_if') IS NOT NULL",
-        (bet_id,),
-    ).fetchone()
-    return (row and row[0]) or fallback
-
-
-def _evidence(c, item, since, today):
-    """Why this bet's wrong-if trips now, in a sentence or two, or None. `since`: when the wrong-if was set."""
-    wrong = item.get("wrong_if") or {}
-    if wrong.get("kind") == "kpi":
-        from . import kpis as K
-
-        reading = K.latest(K.readings(c, wrong["kpi_id"], effective=True), usable=True)
-        if not reading or reading.get("value") is None:
-            return None
-        value, threshold = float(reading["value"]), float(wrong["threshold"])
-        if (value > threshold) if wrong["direction"] == "above" else (value < threshold):
-            name = (K.kpi(c, wrong["kpi_id"]) or {}).get("name") or wrong["kpi_id"]
-            return (
-                f"{name} is {value:g} (period ending {str(reading.get('period_end') or '')[:10]}), "
-                f"{wrong['direction']} the {threshold:g} the bet said would show it wrong."
-            )
-        return None
-    if wrong.get("kind") == "thesis":
-        ids = list(dict.fromkeys([wrong["market_id"], *(item.get("cites") or [])]))
-        marks = ",".join("?" * len(ids))
-        rows = H._rows(
-            c.execute(
-                "SELECT substr(subject_type, 8) AS subject_kind, subject_id, kind AS field, old, new, created_at, "
-                f"actor_id AS actor FROM history_events WHERE subject_type IN {H.MARKET_SUBJECTS_SQL} AND subject_id IN "
-                f"({marks}) AND created_at > ? AND actor_id <> 'seed' ORDER BY created_at DESC LIMIT 3",
-                (*ids, since or ""),
-            )
-        )
-        if not rows:
-            return None
-        return (
-            "The market changed since the bet said what would show it wrong: "
-            + "; ".join(
-                f"{r['subject_id']} {r['field']}: {_one_line(r['old'], 80) or '(none)'} -> {_one_line(r['new'], 80)}"
-                f" ({r['created_at'][:10]})"
-                for r in rows
-            )
-            + "."
-        )
-    if wrong.get("kind") == "text" and wrong.get("check_by") and wrong["check_by"] < today:
-        return f"Its check date {wrong['check_by']} has passed: look again at \"{wrong.get('text')}\"."
-    return None
-
-
-def local_day():
-    """Today on this server's calendar, read from the hub clock. A check falls due on the day the owner reads on this
-    machine, so a server west of UTC does not trip a bet the evening before its date."""
-    return H.parse_ts(H.now()).astimezone().date().isoformat()
-
-
-def watch(c, kpi_id=None, market_id=None, today=None):
-    """The fit check: each active bet of the live version against its wrong-if. `kpi_id` or `market_id` limits
-    it to the bets that name that id (a reading, a market write); neither checks every bet (the KPI status pass).
-    A trip is one `bet_tripped` event and one task for the Strategy Owner per bet per wrong-if (every save is a version,
-    so a version is no longer the unit: a bet kept with a new wrong-if is watched again); nothing while there is no
-    Strategy Owner. Returns the tripped bet ids."""
-    from . import goal_asks as GA
-    from . import goals as G
-    from .batch_work import isolated
-
-    row = _published_light(c)
-    if not row:
-        return []
-    scope = kpi_id or market_id
-    if scope and f'"{scope}"' not in row["bets"]:  # most writes name nothing a bet cites: skip the parse
-        return []
-    active = [b for b in loads(row["bets"], []) if b.get("status") == "active" and b.get("wrong_if")]
-    if not active or not GA.manager_ready(c):
-        return []
-    # (bet id, its wrong-if as tripped); a trip recorded before the wrong-if was kept holds for its version only.
-    done = {
-        (bet_id, wrong if wrong is not None else n)
-        for bet_id, n, wrong in c.execute(
-            "SELECT json_extract(data,'$.bet_id'), json_extract(data,'$.n'), json_extract(data,'$.wrong_if') "
-            "FROM history_events WHERE subject_type='strategy' AND kind=?",
-            (TRIPPED,),
-        )
-    }
-    today = today or local_day()  # the hub clock on this server's calendar; a demo build uses its own
-    tripped = []
-    for number, item in enumerate(active, 1):
-        wrong = item["wrong_if"]
-        if (item["id"], dumps(wrong)) in done or (item["id"], row["n"]) in done:
-            continue
-        if kpi_id and wrong.get("kpi_id") != kpi_id:
-            continue
-        if market_id and market_id not in [wrong.get("market_id"), *(item.get("cites") or [])]:
-            continue
-        with isolated(c, "strategy_watch", item["id"]):
-            evidence = _evidence(c, item, _wrong_if_since(c, item["id"], row["published_at"]), today)
-            if not evidence:
-                continue
-            body = (
-                f"Bet {number} of strategy v{row['n']} (bet id {item['id']}): {item['statement']}\n"
-                f"Wrong if: {wrong_if_text(c, wrong)}\nEvidence: {evidence}\n\n"
-                f"Follow {PLAYBOOK}: propose to the owner retiring it, rewriting it, or keeping it with a new "
-                f"wrong-if (a strategy_draft proposal with source bet_tripped)."
-            )
-            try:
-                task = H.task_create(c, H.TICO_ACTOR, f"Bet {number}: may be wrong", body, G.AUTO_ACTOR, lint=False)
-            except H.Refused as exc:
-                if exc.rule != "duplicate":
-                    raise
-                # An open "Bet N" task (an earlier version's, or this bet's) holds the title: not recorded, so the
-                # next pass files it once that task is closed.
-                continue
-            _event(
-                c,
-                H.TICO_ACTOR,
-                TRIPPED,
-                {
-                    "bet_id": item["id"],
-                    "n": row["n"],
-                    "wrong_if": dumps(wrong),
-                    "evidence": evidence,
-                    "task_id": task["id"],
-                },
-            )
-            H.event(c, H.TICO_ACTOR, "strategy.bet_tripped", item["id"], {"n": row["n"]})
-            tripped.append(item["id"])
-    return tripped
 
 
 # ----------------------------------------------------------------------------- HTTP

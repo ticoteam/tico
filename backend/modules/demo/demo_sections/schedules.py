@@ -14,7 +14,7 @@ schedule, set before the window starts (the bookkeeping the scheduler keeps, as 
 import json
 from datetime import timedelta, timezone
 
-from backend import automations, cloud_access, routines
+from backend import automations, cloud_access
 from .. import demo_content as D
 from backend import runner_states
 from backend.execution import AWAKE_GAP
@@ -61,21 +61,14 @@ EXTRA_SUMMARIES = {
         "The Sales bot's Close lead lookups answer 404 on archived leads; told it to search first.",
         "Nobody has used the Geocodio tool in 30 days; asked Ben whether to remove it.",
     ),
-    "botops:task-sweep": (
-        "Swept every bot: two stuck tasks handed to their owners.",
-        "No stuck tasks on either computer.",
-        "One task is waiting on a login; flagged to Ben.",
-    ),
 }
 SUMMARIES = {f"{bot}:{key}": quiet for bot, key, _title, _cron, _text, quiet in D.ROUTINES} | EXTRA_SUMMARIES
 
 
 def seed(b):
-    """Sweep stuck tasks is set up as Agent Ops' fleet maintainer sets it up at boot (routines.ensure_task_sweep). Then
-    each enabled schedule with no run in the window plays its occurrences in order."""
+    """Each enabled schedule with no run in the window plays its occurrences in order."""
     start = b.now - WINDOW
     b.clock.at = start
-    b.write(lambda c: routines.ensure_task_sweep(c, at=start))
 
     contact = {}
     b.write(lambda c: contact.update(saved=_contact_before(c, start)))

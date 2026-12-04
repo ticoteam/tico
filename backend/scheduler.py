@@ -45,8 +45,8 @@ def next_due(expr, at, zone):
 # The controlled system routines' blocks (backend/system_routines.py CONTROLS), shared by the scheduler and Run now: a
 # manual run goes through the same code, so the same limits.
 def run_kpi_asks(store, auth, at, failures=None):
-    # A KPI that went stale as time passed becomes its owner's task here (backend/goal_asks.py). Its own transaction: a
-    # failure here never undoes the goal colours.
+    # The goal decisions that wait on a person are asked here, and settled ones closed (backend/goal_asks.py). Its own
+    # transaction: a failure here never undoes the goal colours.
     with SR.recording(store, "kpi_asks", failures, "goal_asks") as run:
         from . import goal_asks
 
@@ -58,17 +58,6 @@ def run_kpi_asks(store, auth, at, failures=None):
                 none="Nothing to ask",
             )
         )
-
-
-def run_task_manager_report(store, auth, at, failures=None):
-    # One report per department, built in plain code (backend/general_manager.py). Nothing to report is a quiet run: no task
-    # and no model call. A department with something gets one "Task check" task for the General Manager.
-    with SR.recording(store, "task_manager_report", failures, "general_manager") as run:
-        from . import general_manager
-
-        with store.transaction() as c:
-            made = general_manager.report(c, auth, store.settings, stamp(at))
-        run.did(made["words"], quiet=not made["items"])
 
 
 def run_invariants(store, auth, at, failures=None):
@@ -156,7 +145,6 @@ def run_skill_usage_rollup(store, auth, at, failures=None):
 # The two thread digests are Heartbeat steps (backend/heartbeat.py STEPS), timed from their last start.
 QUICK = {
     "kpi_asks": run_kpi_asks,
-    "task_manager_report": run_task_manager_report,
     "bookkeeper_check": run_bookkeeper_check,
 }
 
@@ -651,7 +639,7 @@ class Scheduler:
                     with locked("goal_colour:" + goal_id) as c:
                         G.refresh(c, [goal_id])
                 run.did("Done")
-        # The controlled jobs, each on its saved preset (Settings > Routines): KPI stale asks and reports.
+        # The controlled jobs, each on its saved preset (Settings > Routines): goal asks and Books check.
         for key, run in QUICK.items():
             if cfgs and self.due(key, at, cfgs, last):
                 run(self.store, self.execution.auth, at, failures)

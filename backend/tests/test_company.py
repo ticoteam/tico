@@ -97,7 +97,7 @@ def test_no_bot_writes_the_company_or_accepts_a_why_the_strategy_bot_included(ap
 def test_the_strategy_bot_proposes_a_why_and_the_owner_accepts_or_edits_it(api):
     """Spec test 4: a goal with no Why is not tied to the vision; the Strategy Owner proposes one, the owner accepts it as
     it is or edited, or writes their own. One open Why per goal, and none of them is a Needs you item of its own: they are one
-    bundled item."""
+    bundled item on the Goals page, and no task asks for them."""
     strategy_token = with_strategy_bot(api)
     a = post(api, "goals", {"title": "Grow rentals 30%", "owner": "company"})["goal"]["id"]
     b = post(api, "goals", {"title": "Ship the stats page", "owner": "ben"})["goal"]["id"]
@@ -118,11 +118,14 @@ def test_the_strategy_bot_proposes_a_why_and_the_owner_accepts_or_edits_it(api):
     assert [
         p["may_decide"] for p in get(api, "goals/tree", token="cara-test")["proposals"] if p["kind"] == "goal_why"
     ] == [False]
-    # Never one Needs you item (or Strategy Owner task) per goal: the Strategy Owner bundles them (Dev 220).
-    assert not [i for i in get(api, "goals/needs-you")["items"] if i["kind"] == "proposal"]
+    # Never one Needs you item per goal: the Goals page bundles them (Dev 220), and no Strategy Owner task asks for them.
+    needs = get(api, "goals/needs-you")["items"]
+    assert not [i for i in needs if i["kind"] == "proposal"] and [i["kind"] for i in needs if i["kind"] == "why"] == [
+        "why"
+    ]
     with api.app.state.store.transaction() as conn:
         GA.sync(conn, api.app.state.auth.owner_id(conn))
-        assert [r[0] for r in conn.execute("SELECT kind FROM goal_asks ORDER BY kind")] == ["vision", "why"]
+        assert [r[0] for r in conn.execute("SELECT kind FROM goal_asks ORDER BY kind")] == ["vision"]
     # Accepted as it is.
     decided = post(api, f"proposals/{first['id']}/decide", {"decision": "confirm"})["proposal"]
     assert decided["status"] == "confirmed" and decided["result"] == {

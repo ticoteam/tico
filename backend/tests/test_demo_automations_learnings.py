@@ -21,7 +21,6 @@ TOOLS_OWNER_ROUTINES = [entry["title"] for entry in yaml.safe_load(TOOLS_OWNER_B
 # Owner, Assistant) and demo_sections (nightly and weekly), with no registry to read them from.
 DEMO_ROUTINES_ON = [title for _bot, _key, title, *_ in D.ROUTINES]
 BUILT_IN_ON = {
-    "Sweep stuck tasks",
     "Curate the market",
     "Refresh the map of the docs",
     "KPI pass",
