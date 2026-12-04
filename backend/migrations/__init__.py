@@ -68,6 +68,11 @@ CUTOVER_PREREQUISITES = {
     "20261127053651_drop_hub_flight_tables": ("20261126013526_flight_slow_parts.sql",),
     # Relationship core adds the earlier tasks columns before the routine flag is appended.
     "20261130232612_task_routine": ("20261122122620_relationship_core.py",),
+    # `holds` and `jobs.slot` exist before universal_rate_limits rebuilds holds and appends `jobs.hold_kind`.
+    "20261204081402_universal_rate_limits": (
+        "20261117061834_holds_runaway.sql",
+        "20261121121953_job_card_slots.sql",
+    ),
     # An index on outbound_actions: on a company at the floor, run newest first, the table is made first.
     "20261201155301_undo_botstatus_perf_indexes": ("20261122001930_outbound_actions.sql",),
     # Retires the per-stage Late rules late_stage_rules makes: on a company at the floor, run newest first, they are
