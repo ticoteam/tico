@@ -27,8 +27,8 @@ public enum KeyboardBar {
         dy >= closeDistance && dy > abs(dx)
     }
 
-    /// Asks the page to close the keyboard (web/src/lib/keyboard.ts closeKeyboard): the field loses focus without its
-    /// own handlers being told, so a field that saves on blur keeps its draft.
+    /// Asks the page to close the keyboard (web/src/lib/keyboard.ts closeKeyboard): the field loses focus as usual, but
+    /// a field that saves on blur keeps its draft unsaved.
     public static let closeScript = "window.__ticoCloseKeyboard && window.__ticoCloseKeyboard(); 0"
 
     /// Asked of each page once it has loaded: can it close the keyboard itself?

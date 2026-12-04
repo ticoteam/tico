@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { act } from './parts';
+import { closingKeyboard } from '@/lib/keyboard';
 
 /** The company's name, written in place (the mock's General › Name): press it, type, and Enter or leaving the field
     saves; Escape puts it back. The owner's only (the server lets only the owner save setup). */
@@ -43,7 +44,7 @@ export function CompanyName({ name }: { name: string }) {
             maxLength={100}
             autoComplete="organization"
             autoFocus
-            onBlur={(e) => finish(e.currentTarget.value)}
+            onBlur={(e) => closingKeyboard() || finish(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') finish(e.currentTarget.value);
               else if (e.key === 'Escape') finish(null);
