@@ -1404,8 +1404,8 @@ class Onboarding:
             )
 
     def turn_on_general_manager(self, c, who):
-        """Bring the General Manager back after it was paused or archived by an older version (its report is plain code and
-        keeps running either way, but the tasks it opens need the bot to be active)."""
+        """Bring the General Manager back after it was paused or archived: the tasks the never-stuck check hands it need
+        the bot to be active."""
         return self._turn_on(c, who, "general-manager", "general-manager", "General Manager", "task_manager.turned_on")
 
     def _ensure_builtin(self, c, slug, name, event):
