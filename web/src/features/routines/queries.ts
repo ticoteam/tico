@@ -664,9 +664,20 @@ export async function saveMonitor(
   on: string,
   body: MonitorSaveInput,
   opts?: { idempotencyKey?: string },
-): Promise<MonitorRule> {
-  const saved = await api.post<MonitorRule>(`/api/v2/monitors/${encodeURIComponent(on)}`, body, opts);
+): Promise<MonitorRule>;
+export async function saveMonitor(
+  on: string,
+  body: MonitorSaveFields,
+  opts?: { idempotencyKey?: string },
+): Promise<PlaceMonitor>;
+export async function saveMonitor(
+  on: string,
+  body: MonitorSaveInput | MonitorSaveFields,
+  opts?: { idempotencyKey?: string },
+): Promise<MonitorRule | PlaceMonitor> {
+  const saved = await api.post<MonitorRule | PlaceMonitor>(`/api/v2/monitors/${encodeURIComponent(on)}`, body, opts);
   void queryClient.invalidateQueries({ queryKey: ['monitors'] });
+  void queryClient.invalidateQueries({ queryKey: ['rules', 'monitors'] });
   void queryClient.invalidateQueries({ queryKey: ['rules', 'stage'] });
   return saved;
 }
@@ -1083,17 +1094,6 @@ export interface MonitorSaveFields {
   timer?: { kind: string; hours: number };
   cond?: Record<string, unknown>;
   reason?: string;
-}
-
-/** Save a plain Rule on `on` (including `system:health`, `bot:<slug>`, and `task:<id>`). */
-export async function saveMonitor(on: string, body: MonitorSaveFields): Promise<PlaceMonitor> {
-  const saved = await write<PlaceMonitor>({
-    key: [placeMonitorsQuery(on).queryKey, ['rules', 'monitors']],
-    optimistic: (cur: unknown) => cur,
-    send: (idempotencyKey) => api.post<PlaceMonitor>(`/api/v2/monitors/${enc(on)}`, body, { idempotencyKey }),
-  });
-  void queryClient.invalidateQueries({ queryKey: ['rules', 'monitors'] });
-  return saved;
 }
 
 /** One party's limits: `*`, `group:<id>`, `bot:<id>`, `human:<id>`. A null value goes back to what it inherits. */
