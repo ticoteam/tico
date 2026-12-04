@@ -12,7 +12,7 @@ import os as os  # read by the moved checks (health_server) through health
 import shlex as shlex  # read by the moved checks (health_fleet, health_github) through health
 import sqlite3
 from datetime import datetime, timezone
-from typing import Any, TypedDict
+import typing as _typing
 
 from fastapi import Request
 
@@ -176,14 +176,14 @@ RECENT_HOURS = 24
 FAILED_RUNS = "#/settings/history?view=runs&failed=1"
 
 
-class IssueItem(TypedDict):
+class IssueItem(_typing.TypedDict):
     """One row of a check's `items` as the issue list (GET /api/v2/health/issues) sorts and shows it: every row names
     its bot (or "") and itself, so a row without a name fails the type check instead of the read."""
 
     bot: str
     name: str
     text: str
-    fixes: list[dict[str, Any]]
+    fixes: list[dict[str, _typing.Any]]
 
 
 def _fix(label, href="", tab="", click=""):
