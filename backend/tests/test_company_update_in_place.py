@@ -201,9 +201,20 @@ def agent_ops_renamed(reading):
     return after
 
 
+def sweep_retired(reading):
+    """The reading as migration retire_task_sweep leaves it (a copy): Agent Ops' seeded "Sweep stuck tasks" routine is
+    deleted, as the automation it became and as its schedule row."""
+    after = copy.deepcopy(reading)
+    if "automations" in after:
+        after["automations"] = [a for a in after["automations"] if a[:2] != ("Sweep stuck tasks", "agent-ops")]
+    if "schedules" in after:
+        after["schedules"] = [s for s in after["schedules"] if s[:2] != ("agent-ops", "Sweep stuck tasks")]
+    return after
+
+
 def migrated(reading):
     """The reading with every pending migration's one intended change (a copy)."""
-    return agent_ops_renamed(pitch_removed(reading))
+    return sweep_retired(agent_ops_renamed(pitch_removed(reading)))
 
 
 def changes(before, after, path=""):
