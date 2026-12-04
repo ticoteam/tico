@@ -208,7 +208,9 @@ start_runner() {  # image tag, then the join arguments: as docker/runner.compose
   install -m 755 scripts/journey-fake-codex.py "$WORK/codex" && docker cp "$WORK/codex" "$RUNNER:/usr/local/bin/codex" &&
     docker exec "$RUNNER" sh -c 'mkdir -p /home/runner/journey-threads && chmod 777 /home/runner/journey-threads'
 }
-runner_online() { get getting-started | json 'sys.exit(0 if any(i["id"]=="computer" and i["done"] for i in d["items"]) else 1)'; }
+# The checklist at its canonical path, or its old spelling on a --previous release older than that path.
+getting_started() { get setup/getting-started 2>/dev/null || get getting-started; }
+runner_online() { getting_started | json 'sys.exit(0 if any(i["id"]=="computer" and i["done"] for i in d["items"]) else 1)'; }
 runner_id() { get operations | json 'd["machines"][0]["id"]'; }
 last_seen() {  # the computers' last contact: runner_states (migration 0062) once this database has it, else runners under the
   # column it has (the previous release predates the rename)

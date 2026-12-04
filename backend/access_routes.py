@@ -420,6 +420,7 @@ def person_leaving(request: Request, pid: str, deps: Injected):
 
 
 @people_router.post("/api/v2/access/humans/{pid}")
+@people_router.post("/api/v2/access/people/{pid}", deprecated=True)  # a kept old spelling (backend/legacy_spellings.py)
 def access_person_edit(request: Request, pid: str, body: M.AccessPersonEdit, deps: Injected):
     """Owners and admins edit a person, including what a member may do (create bots, add people). Only an
     owner makes or removes an admin. Through Agent Ops, a role or add_people change is a Confirm card."""

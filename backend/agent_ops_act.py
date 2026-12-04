@@ -371,7 +371,7 @@ DO = _routes(
     ("POST", r"health/bot-access/dismiss"),
     # People and access. The route asks for the click on what needs it.
     ("POST", r"access/humans"),
-    ("POST", rf"access/humans/{_S}"),
+    ("POST", rf"access/(people|humans)/{_S}"),
     ("PUT", r"access/rules"),
     # Groups: an owner or an admin changes them (the route says so), and a delete moves what is in the group up.
     ("POST", r"groups"),
@@ -403,7 +403,9 @@ DO = _routes(
     # one is the person's own, in the app), inbox sharing where one owner runs
     # everything (the route says where), its name and how many turns it runs at once (owners and admins, which the routes check). Limits are spending: lowering one is always direct; raising one, and the providers,
     # are direct unless the owner's rule says otherwise (TIGHTENED).
-    ("POST", rf"computers/{_S}/(inbox-only|restart|logins|screen|label|turns-at-once)"),
+    # runners/{rid}/inbox-only is a kept old spelling (backend/legacy_spellings.py); the rest are computers/ only.
+    ("POST", rf"(runners|computers)/{_S}/inbox-only"),
+    ("POST", rf"computers/{_S}/(restart|logins|screen|label|turns-at-once)"),
     ("POST", rf"computers/{_S}/logins/{_S}/cancel"),
     ("PUT", r"providers"),
     ("PUT", r"usage/limits"),
@@ -474,7 +476,7 @@ CONFIRM = _routes(
     ("DELETE", rf"automations/{_S}"),
     ("POST", rf"automations/{_S}/delete"),
     ("POST", rf"computers/{_S}/(member-bots|revoke|browser-host)"),
-    ("POST", rf"proposals/{_S}/decide"),
+    ("POST", rf"(goal-proposals|proposals)/{_S}/decide"),
     ("POST", r"support/tickets"),
     ("PATCH", rf"files/{_S}"),
     # Deleting a file for good removes its bytes: always the owner's own tap.
@@ -724,7 +726,7 @@ WHY_CARD = [
     (re.compile(API + r"(enrollments|computers/.+)"), "Adding or changing a computer always needs your own OK."),
     (re.compile(API + r"access/rules"), "A change to Agent Ops' own powers is always your own OK."),
     (
-        re.compile(API + r"humans/.+|" + API + r"access/(limits|allow|humans)(/.+)?"),
+        re.compile(API + r"humans/.+|" + API + r"access/(limits|allow|people|humans)(/.+)?"),
         "Who is on the team and what members may do is yours to OK.",
     ),
     (re.compile(API + r"files/.+"), "A file's listing, or deleting it for good, is yours to OK."),
@@ -735,7 +737,7 @@ WHY_CARD = [
         re.compile(API + r"(directory(/.+)?|slack/disconnect|github/app/disconnect)"),
         "Connecting the team's tools is yours to OK.",
     ),
-    (re.compile(API + r"proposals/.+"), "Deciding a goal proposal is yours to OK."),
+    (re.compile(API + r"(goal-proposals|proposals)/.+"), "Deciding a goal proposal is yours to OK."),
 ]
 
 
