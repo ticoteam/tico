@@ -467,6 +467,8 @@ def stage_rules_edit(request: Request, rule_id: str, body: StageRuleEdit, deps: 
 
     def work(c: Any) -> Row:
         row = _row(c, rule_id)
+        if row.get("target_id"):
+            auth.task(c, who, row["target_id"], tags=False)  # private task-scoped rules require task read access
         if row.get("retired_at"):
             raise Problem("conflict", "This rule is retired.", 409)
         if row["revision"] != body.revision:
@@ -501,6 +503,8 @@ def _decide(
 
     def work(c: Any) -> Row:
         row = _row(c, rule_id)
+        if row.get("target_id"):
+            auth.task(c, who, row["target_id"], tags=False)  # private task-scoped rules require task read access
         if body.revision is not None and row["revision"] != body.revision:
             raise Problem("conflict", "The rule changed since you read it. Read it again.", 409)
         if row.get("retired_at"):
@@ -513,6 +517,8 @@ def _decide(
             _refuse_unless(c, who.actor, row["pipeline_id"])
         old = _replaced(c, row) if action == "accept" else None
         if old is not None:
+            if old.get("target_id"):
+                auth.task(c, who, old["target_id"], tags=False)
             # Accepting rewrites or retires the rule it names: the person must be one who may change that rule
             # too, or a pipeline's manager could take a company rule (or another pipeline's) for their own.
             _refuse_unless(c, who.actor, old["pipeline_id"])
@@ -606,6 +612,4 @@ def stage_preview(request: Request, pipeline_id: str, stage_id: str, body: Stage
     out = preview.results(answer, jobs, judged)
     if watch_jobs:
         preview.evaluate_watches(store, who, out, watch_jobs)
-    if body.skip_rule is not None or body.check_rubric is not None:
-        preview.seal_receipt(store, who.actor, pipeline_id, stage_id, question, body.check_rubric, out)
     return out

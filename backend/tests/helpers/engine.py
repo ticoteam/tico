@@ -152,8 +152,8 @@ def stage_timer(c, stage_id, stage_name, pipeline_id, minutes, name="In stage to
         "timer": {"kind": "in_stage", "hours": hours},
         "cond": {"owner_kind": "bot", "turn": "bot"},
         "jev": "",
-        "then": "tell_owner",
-        "then_params": {},
+        "then": "monitor",
+        "then_params": {"do": "wake_owner"},
         "reason": f"{hours:g} h in {stage_name} on the bot's turn",
         "builtin": "",
     }

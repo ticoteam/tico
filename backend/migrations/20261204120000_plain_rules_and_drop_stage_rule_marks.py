@@ -51,6 +51,41 @@ def up(conn):
                     conn.execute("UPDATE rules SET ask=? WHERE id=?", (extracted, rid))
             conn.execute("UPDATE rules SET questions='[]' WHERE id=?", (rid,))
 
+    # Also migrate pre-cutover "What wakes" automations (`auto_wakes_*`) whose rule sources carry legacy `questions`.
+    if _has(conn, "automations") and "flow" in _columns(conn, "automations"):
+        for aid, raw_flow in conn.execute(
+            "SELECT id, flow FROM automations WHERE id >= 'auto_wakes_' AND id < 'auto_wakes`'"
+        ).fetchall():
+            try:
+                flow = json.loads(raw_flow or "{}")
+            except ValueError:
+                continue
+            if not isinstance(flow, dict) or not isinstance(flow.get("steps"), list):
+                continue
+            changed = False
+            for step in flow["steps"]:
+                if not isinstance(step, dict) or not isinstance(step.get("rules"), list):
+                    continue
+                for rule in step["rules"]:
+                    if not isinstance(rule, dict) or not isinstance(rule.get("then"), list):
+                        continue
+                    for act in rule["then"]:
+                        if not isinstance(act, dict):
+                            continue
+                        args = act.get("args")
+                        src = args.get("rule") if isinstance(args, dict) else None
+                        if not isinstance(src, dict) or "questions" not in src:
+                            continue
+                        if not str(src.get("ask") or "").strip():
+                            raw_q = src.get("questions")
+                            extracted = _first_ask(raw_q if isinstance(raw_q, str) else json.dumps(raw_q))
+                            if extracted:
+                                src["ask"] = extracted
+                        src.pop("questions", None)
+                        changed = True
+            if changed:
+                conn.execute("UPDATE automations SET flow=? WHERE id=?", (json.dumps(flow), aid))
+
     if _has(conn, "org_rules") and "questions" in _columns(conn, "org_rules"):
         conn.execute("UPDATE org_rules SET questions='[]' WHERE questions <> '[]'")
 

@@ -326,7 +326,7 @@ def _candidates(conn: Any, found: list[Row], at: str) -> list[tuple[Row, Row]]:
             if not _matches(conn, rule, task):
                 continue
             owner = task.get("owner_id")
-            if H.is_bot(owner):
+            if H.is_bot(owner) and str(rule.get("do") or "") != _mod_actions().TELL_MANAGER:
                 row = _mod("task_engine").task(conn, task["id"])
                 if row and (
                     task_wakes.live_run(conn, row, owner, at, live) or task_wakes.queued(conn, task["id"], owner)
@@ -356,38 +356,54 @@ def _suppressed_by_urgent(conn: Any, rule: Row, task: Row) -> bool:
     return False
 
 
+def _facts_mark(rule: Row, task: Row, visit_id: str, raw_mark: str) -> str:
+    """Dedup mark for a facts-only sweep rule. Quiet-period timers key on `(visit_id, active_at)` so editing an
+    existing comment never re-alerts during the same quiet period."""
+    if rule.get("timer_kind") == "quiet":
+        return f"{visit_id}|quiet|{task['active_at']}"
+    return raw_mark
+
+
 def _sweep_facts_only(store: Any, at: str) -> dict[str, int]:
-    """Run all facts-only ($0, blank `ask`) sweep Rules without ever acquiring Decide."""
+    """Run all facts-only ($0, blank `ask`) sweep Rules without ever acquiring Decide. Reads candidates outside any
+    write lock, then opens short per-rule write transactions that re-check active revision and evidence mark."""
     actions = _mod_actions()
     done = {"checked": 0, "acted": 0, "left_alone": 0, "waiting": 0, "stale": 0}
-    with store.transaction() as conn:
+    with store.read() as conn:
         facts_rules = [r for r in monitor_rules(conn) if not r.get("ask")]
         if not facts_rules:
             return done
         candidates = _candidates(conn, facts_rules, at)
         if not candidates:
             return done
-        # Group by rule in priority order (urgent rules first so quiet-period twin suppression sees urgent writes).
-        by_rule: dict[str, list[tuple[Row, Row]]] = {}
-        rule_order: list[str] = []
-        for rule, task in candidates:
-            rid = str(rule["id"])
-            if rid not in by_rule:
-                by_rule[rid] = []
-                rule_order.append(rid)
-            by_rule[rid].append((rule, task))
-        for rid in rule_order:
-            pairs = by_rule[rid]
-            rule = pairs[0][0]
-            do = str(rule.get("do") or actions.WAKE_OWNER)
-            revision = int(rule.get("revision") or 1)
+    # Group by rule in priority order (urgent rules first so quiet-period twin suppression sees urgent writes).
+    by_rule: dict[str, list[tuple[Row, Row]]] = {}
+    rule_order: list[str] = []
+    for rule, task in candidates:
+        rid = str(rule["id"])
+        if rid not in by_rule:
+            by_rule[rid] = []
+            rule_order.append(rid)
+        by_rule[rid].append((rule, task))
+    for rid in rule_order:
+        pairs = by_rule[rid]
+        rule = pairs[0][0]
+        do = str(rule.get("do") or actions.WAKE_OWNER)
+        revision = int(rule.get("revision") or 1)
+        with store.transaction() as conn:
+            live_rule = conn.execute(
+                "SELECT revision FROM stage_rules WHERE id=? AND status='active' AND retired_at IS NULL", (rid,)
+            ).fetchone()
+            if not live_rule or int(live_rule[0] or 1) != revision:
+                continue
             if do == actions.TELL_MANAGER:
                 batches: dict[str, list[tuple[Row, str, str, str]]] = {}
                 for _, task in pairs:
                     now = evidence_mark(conn, task["id"])
-                    if not now:
+                    if not now or now[2]:  # gone or snoozed since read
                         continue
-                    mark, visit_id, snooze_id, _version = now
+                    raw_mark, visit_id, snooze_id, _version = now
+                    mark = _facts_mark(rule, task, visit_id, raw_mark)
                     if _already_settled(conn, rid, task["id"], mark, revision, at):
                         continue
                     if _suppressed_by_urgent(conn, rule, task):
@@ -419,6 +435,11 @@ def _sweep_facts_only(store: Any, at: str) -> dict[str, int]:
                         conn, rule, manager, [t for t, _, _, _ in items], batch_key=batch_key
                     )
                     acted = result.outcome in ("queued", "delivered")
+                    retry_at = (
+                        result.until
+                        if result.outcome == "deferred"
+                        else (H.shift(at, minutes=1) if result.outcome == "refused" else None)
+                    )
                     for task, mark, visit_id, snooze_id in items:
                         _record_check(
                             conn,
@@ -428,7 +449,7 @@ def _sweep_facts_only(store: Any, at: str) -> dict[str, int]:
                             visit_id,
                             snooze_id,
                             mark,
-                            result.until if result.outcome == "deferred" else None,
+                            retry_at,
                             actions.TELL_MANAGER if acted else None,
                             result.outcome,
                             acted,
@@ -441,9 +462,10 @@ def _sweep_facts_only(store: Any, at: str) -> dict[str, int]:
             # Non-batch facts-only rule (e.g., wake_owner): run per task with 2-step escalation.
             for _, task in pairs:
                 now = evidence_mark(conn, task["id"])
-                if not now:
+                if not now or now[2]:
                     continue
-                mark, visit_id, snooze_id, _version = now
+                raw_mark, visit_id, snooze_id, _version = now
+                mark = _facts_mark(rule, task, visit_id, raw_mark)
                 if _already_settled(conn, rid, task["id"], mark, revision, at):
                     continue
                 prior = conn.execute(
@@ -460,9 +482,13 @@ def _sweep_facts_only(store: Any, at: str) -> dict[str, int]:
                     result.until
                     if result.outcome == "deferred"
                     else (
-                        H.shift(at, minutes=EVERY_MINUTES)
-                        if acted and actions.escalation_action(do, next_step) != actions.LEAVE_ALONE
-                        else None
+                        H.shift(at, minutes=1)
+                        if result.outcome == "refused"
+                        else (
+                            H.shift(at, minutes=EVERY_MINUTES)
+                            if acted and actions.escalation_action(do, next_step) != actions.LEAVE_ALONE
+                            else None
+                        )
                     )
                 )
                 _record_check(
@@ -557,15 +583,19 @@ def _lease(store: Any, at: str) -> tuple[str, list[Row]]:
     token = H.new_id()
     until = H.shift(at, seconds=LEASE_S)
     taken: list[Row] = []
-    with store.transaction() as conn:
+    with store.read() as conn:
         found = [r for r in monitor_rules(conn) if r.get("ask")]
         if not found:
             return token, []
-        for rule, task in _candidates(conn, found, at):
+        candidates = _candidates(conn, found, at)
+        if not candidates:
+            return token, []
+    with store.transaction() as conn:
+        for rule, task in candidates:
             if len(taken) >= LEASE:
                 break
             now = evidence_mark(conn, task["id"])
-            if not now:
+            if not now or now[2]:
                 continue
             mark, visit_id, snooze_id, version = now
             revision = int(rule.get("revision") or 1)
@@ -577,7 +607,7 @@ def _lease(store: Any, at: str) -> tuple[str, list[Row]]:
             claimed = conn.execute(
                 "UPDATE monitor_checks SET lease_token=?, lease_until=? WHERE rule_id=? AND target_id=? "
                 "AND (lease_until IS NULL OR lease_until <= ?) AND (retry_after IS NULL OR retry_after <= ?) "
-                "AND (next_due_at IS NULL OR next_due_at <= ? OR seen_mark <> ? OR rule_revision <> ?)",
+                "AND ((next_due_at IS NOT NULL AND next_due_at <= ?) OR seen_mark <> ? OR rule_revision <> ?)",
                 (token, until, rule["id"], task["id"], at, at, at, mark, revision),
             ).rowcount
             if claimed:
@@ -712,13 +742,13 @@ def _settle_check(store: Any, token: str, check: Row, answer: Any, at: str) -> s
         if not now or (now[0], now[2], now[3]) != (check["mark"], check["snooze_id"], check["version"]):
             _release(conn, rule["id"], task_id)
             return "stale"
-        if _on_the_way(conn, check["task"], at):
+        do = str(rule.get("do") or actions.WAKE_OWNER)
+        if do != actions.TELL_MANAGER and _on_the_way(conn, check["task"], at):
             _release(conn, rule["id"], task_id)
             return "stale"
         verdict = core.verdict(answer)
         same_mark = str(held.get("seen_mark") or "") == str(check["mark"])
         step = int(held.get("step") or 0) if same_mark else 0
-        do = str(rule.get("do") or actions.WAKE_OWNER)
         if verdict["word"] == "yes":
             action = actions.escalation_action(do, step)
             if action in actions.MUTATING and _already_acted(conn, rule["id"], task_id, check["mark"]):
@@ -742,11 +772,11 @@ def _settle_check(store: Any, token: str, check: Row, answer: Any, at: str) -> s
             next_due: str | None = result.until
         elif acted:
             # If further escalation exists for this snapshot (e.g. step 0 -> step 1 manager), recheck after EVERY_MINUTES;
-            # once escalation steps are exhausted, stop rechecking until evidence_mark changes (Quiet floor handles 72h).
+            # once escalation steps are exhausted, stop paying Decide until evidence_mark changes (Quiet floor handles 72h).
             next_due = (
                 H.shift(at, minutes=EVERY_MINUTES)
                 if actions.escalation_action(do, next_step) != actions.LEAVE_ALONE
-                else H.shift(at, minutes=RECHECK_MINUTES)
+                else None
             )
         else:
             next_due = H.shift(at, minutes=RECHECK_MINUTES)

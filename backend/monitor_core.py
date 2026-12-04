@@ -44,7 +44,11 @@ UNSENT = ("spend_cap", "budget", "unconfigured")
 PREVIEW = "monitor.preview"
 LEAVE_ALONE = "leave_alone"
 
-_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_URL_RE = re.compile(
+    r"(?:\b[a-z][a-z0-9+.-]*://\S+|\b(?:javascript|data|mailto|tel):\S+|\bwww\.\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/\S*)",
+    re.IGNORECASE,
+)
+_MD_LINK_RE = re.compile(r"\]\([^)]*\)")
 _MENTION_RE = re.compile(r"@\S*")
 _SPACE_RE = re.compile(r"\s+")
 
@@ -99,38 +103,19 @@ def quoted(evidence: Iterable[Row], max_chars: int = QUOTE_CHARS) -> list[Row]:
     return out[-QUOTES:]
 
 
-# ----------------------------------------------------------------------------- preview receipts
-PREVIEWED_S = 3600  # how recent a person's preview of the same enforcing Rule must be to save it
+# ----------------------------------------------------------------------------- preview digests
 DIGESTED = ("ask", "then", "do", "timer", "cond")
 
 
-def preview_digest(shape: Row, *, on: str, monitor_id: str = "", version: int | None = None) -> str:
-    """What a preview and a save of the same enforcing Rule share: where it watches, which Rule it is (none for a new
-    one), its saved version if given, its plain-English `ask`, action (`then`/`do`), and When (`timer`/`cond`)."""
+def preview_digest(shape: Row, *, on: str, monitor_id: str = "") -> str:
+    """Stable digest of a previewed Rule shape: where it watches, which Rule it is (none for a draft), its
+    plain-English `ask`, action (`then`/`do`), and When (`timer`/`cond`)."""
     bound: Row = {
         "on": on,
         "monitor_id": monitor_id or "",
-        **({"version": int(version)} if version is not None else {}),
         **{k: shape.get(k) for k in DIGESTED},
     }
     return hashlib.sha256(json.dumps(bound, sort_keys=True, default=str).encode()).hexdigest()[:24]
-
-
-def previewed(conn: Any, actor: str, on: str, digest: str) -> bool:
-    """Whether `actor` previewed a Rule with this digest at `on` within PREVIEWED_S (a `monitor.preview` event; a
-    preview whose every answer failed writes none)."""
-    from . import hubdb
-
-    H: Any = hubdb
-    since = H.shift(H.now(), seconds=-PREVIEWED_S)
-    return (
-        conn.execute(
-            "SELECT 1 FROM events WHERE action='monitor.preview' AND actor=? AND created_at>=? "
-            "AND json_extract(detail, '$.digest')=? AND json_extract(detail, '$.on')=? LIMIT 1",
-            (actor, since, digest, on),
-        ).fetchone()
-        is not None
-    )
 
 
 def rule_ons(rule: Row) -> list[str]:
@@ -170,13 +155,15 @@ def check_ask(value: object) -> str:
 
 
 def sanitize_reason(value: object) -> str:
-    """Sanitize Decide's short reason before showing it quoted to woken bots or task history: strip URLs, `@` mentions,
-    and newlines, collapse spaces, and cap at REASON_CHARS (160). Never used in holds, titles, or mentions."""
+    """Sanitize Decide's short reason before showing it quoted to woken bots or task history: strip URLs (including
+    bare domain paths, non-http schemes, and markdown link targets), `@` mentions, double quotes, and newlines,
+    collapse spaces, and cap at REASON_CHARS (160). Never used in holds, titles, or mentions."""
     if not isinstance(value, str):
         return ""
-    clean = _URL_RE.sub("", value)
+    clean = _MD_LINK_RE.sub("]", value)
+    clean = _URL_RE.sub("", clean)
     clean = _MENTION_RE.sub("", clean)
-    clean = clean.replace("@", "")
+    clean = clean.replace("@", "").replace('"', "'")
     clean = _SPACE_RE.sub(" ", clean).strip()
     if len(clean) > REASON_CHARS:
         clean = clean[: REASON_CHARS - 1].rstrip() + "…"
@@ -290,11 +277,12 @@ def ask(
                 out.append(_J.JudgeError("shape", "no answers"))
                 continue
             merged: Row = dict(cast(Row, answers))
-            evidence = reply.get("evidence")
-            if isinstance(evidence, dict) and isinstance(cast(Row, evidence).get("summary"), str):
-                merged.setdefault("reason", cast(Row, evidence)["summary"])
-            elif isinstance(reply.get("reason"), str):
-                merged.setdefault("reason", reply["reason"])
+            if int(reply.get("grouped") or 1) == 1:
+                evidence = reply.get("evidence")
+                if isinstance(evidence, dict) and isinstance(cast(Row, evidence).get("summary"), str):
+                    merged.setdefault("reason", cast(Row, evidence)["summary"])
+                elif isinstance(reply.get("reason"), str):
+                    merged.setdefault("reason", reply["reason"])
             out.append(merged)
     return Asked(out, calls, label)
 

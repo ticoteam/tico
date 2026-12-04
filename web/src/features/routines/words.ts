@@ -342,8 +342,7 @@ export const STAGE_TIMERS = [
 export const STAGE_THENS = [
   { value: 'block', label: 'Block' },
   { value: 'tell_manager', label: 'Tell the manager' },
-  { value: 'tell_owner', label: 'Tell the owner' },
-  { value: 'move_back', label: 'Move back' },
+  { value: 'monitor', label: 'Wake owner' },
 ] as const;
 /** What a stage rule does, in words: the Then choices, and a stage's own Skip this stage when (saved in the pipeline
     editor, never chosen here). */

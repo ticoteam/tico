@@ -1672,7 +1672,7 @@ def _still_broken(c, verdict, rules):
         **verdict,
         "rules": kept,
         "broken": [r["id"] for r in kept_broken],
-        "outcome": "broken" if kept_broken else "unchecked",
+        "outcome": verdict["outcome"] if kept_broken else "unchecked",
         "matched": [(r["id"], r["version"]) for r in kept],
     }
     if kept_unchecked:

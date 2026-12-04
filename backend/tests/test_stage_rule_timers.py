@@ -154,3 +154,68 @@ def test_blocked_task_waits_until_its_blocker_is_also_quiet(env, time_machine):
     time_machine.shift(timedelta(hours=4, minutes=5))
     assert T.monitor_sweep(env)["acted"] >= 1
     assert any("Downstream UI" in body for _, body in _told(env, "bot:lead"))
+
+
+def test_queued_owner_wake_does_not_suppress_support_sla_tell_manager(env, time_machine):
+    """A bot-owned task whose initial wake is still queued must still trigger a tell_manager SLA alert."""
+    _add_free_rule(env, name="SLA 24h", timer={"kind": "quiet", "hours": 24}, do="tell_manager", pipeline_id="eng")
+    with env.transaction() as c:
+        tid = X.new_task(c, ANA, "Stuck in queue", pipeline_id="eng", assignee="bot:builder")["id"]
+        H.task_move(c, ANA, tid, "eng-build", "start")
+        # Notice we deliberately do NOT call X.ran — builder's wake is still queued!
+    time_machine.shift(timedelta(hours=25))
+    assert T.monitor_sweep(env)["acted"] == 1
+    assert any("Stuck in queue" in body for _, body in _told(env, "bot:lead"))
+
+
+def test_editing_comment_does_not_retrigger_quiet_period_alert(env, time_machine):
+    """Editing an existing comment changes edited_at without resetting active_at, so it must NOT double-alert."""
+    _add_free_rule(env, name="Urgent 1h", timer={"kind": "quiet", "hours": 1}, do="tell_manager", pipeline_id="eng")
+    with env.transaction() as c:
+        tid = X.new_task(c, ANA, "Customer down", pipeline_id="eng", assignee="bot:builder")["id"]
+        H.task_move(c, ANA, tid, "eng-build", "start")
+        msg = H.task_comment(c, ANA, tid, "Initial note", wake=False)
+        X.ran(c, tid, "bot:builder")
+    time_machine.shift(timedelta(hours=1, minutes=5))
+    assert T.monitor_sweep(env)["acted"] == 1
+    assert len(_told(env, "bot:lead")) == 1
+
+    # Edit the existing comment 2 minutes later -> still the SAME quiet period, must NOT fire again!
+    time_machine.shift(timedelta(minutes=2))
+    with env.transaction() as c:
+        c.execute("UPDATE messages SET body=?, edited_at=? WHERE id=?", ("Initial note (typo fix)", H.now(), msg["id"]))
+    assert T.monitor_sweep(env)["acted"] == 0
+    assert len(_told(env, "bot:lead")) == 1
+
+
+def test_refused_manager_batch_retries_once_manager_is_unpaused(env, time_machine):
+    """If the manager bot is paused at the SLA threshold, unpausing it later delivers the overdue alert."""
+    _add_free_rule(env, name="Quiet 2h", timer={"kind": "quiet", "hours": 2}, do="tell_manager", pipeline_id="eng")
+    with env.transaction() as c:
+        tid = X.new_task(c, ANA, "Waiting on lead", pipeline_id="eng", assignee="bot:builder")["id"]
+        H.task_move(c, ANA, tid, "eng-build", "start")
+        X.ran(c, tid, "bot:builder")
+        c.execute("UPDATE bots SET state='archived' WHERE slug='lead'")
+    time_machine.shift(timedelta(hours=2, minutes=5))
+    assert T.monitor_sweep(env)["acted"] == 0
+    assert _told(env, "bot:lead") == []
+
+    # Unpause manager bot -> next sweep past retry window delivers the alert!
+    with env.transaction() as c:
+        c.execute("UPDATE bots SET state='active' WHERE slug='lead'")
+    time_machine.shift(timedelta(minutes=2))
+    assert T.monitor_sweep(env)["acted"] == 1
+    assert len(_told(env, "bot:lead")) == 1
+
+
+def test_timer_never_messages_a_human_manager(env, time_machine):
+    """A pipeline managed by a person never receives automated timer bot wakes."""
+    _add_free_rule(env, name="Quiet 2h", timer={"kind": "quiet", "hours": 2}, do="tell_manager", pipeline_id="eng")
+    with env.transaction() as c:
+        c.execute("UPDATE pipelines SET manager_id=? WHERE id='eng'", (ANA,))
+        tid = X.new_task(c, ANA, "Human managed", pipeline_id="eng", assignee="bot:builder")["id"]
+        H.task_move(c, ANA, tid, "eng-build", "start")
+        X.ran(c, tid, "bot:builder")
+    time_machine.shift(timedelta(hours=3))
+    assert T.monitor_sweep(env)["acted"] == 0
+    assert _told(env) == []

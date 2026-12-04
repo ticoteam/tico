@@ -205,12 +205,20 @@ def test_stuck_check_two_step_escalation_with_quoted_reason_then_silent(store, t
     mgr_msgs = _said_to(store, MANAGER, task_id)
     assert len(mgr_msgs) == 1 and "Decision model's reason (may be wrong):" in mgr_msgs[0]
 
-    # Step 2+: silent on unchanged evidence_mark (Quiet floor handles 72h).
+    # Step 2+: stops paying Decide on unchanged evidence_mark (Quiet floor handles 72h).
+    calls_before = len(fake.calls)
     time_machine.shift(timedelta(hours=6, minutes=1))
-    assert T.monitor_sweep(store, engine=fake)["left_alone"] == 1
+    assert T.monitor_sweep(store, engine=fake)["checked"] == 0
+    assert len(fake.calls) == calls_before
     assert len(_said_to(store, BUILDER, task_id)) == 1 and len(_said_to(store, MANAGER, task_id)) == 1
     with store.read() as c:
         assert _check(store, task_id)["seen_mark"] == T.evidence_mark(c, task_id)[0]
+    # Once evidence moves and goes quiet 2h again, Stuck check re-arms at step 0!
+    with store.transaction() as c:
+        H.task_comment(c, ANA, task_id, "Retrying with fresh patch", wake=False)
+    time_machine.shift(timedelta(hours=2, minutes=1))
+    assert T.monitor_sweep(store, engine=fake)["acted"] == 1
+    assert _check(store, task_id)["step"] == 1 and len(_said_to(store, BUILDER, task_id)) == 2
 
 
 def test_p02_wake_dedup_prevents_duplicate_wake_for_same_snapshot_and_step(store):
@@ -330,7 +338,7 @@ def test_facts_only_support_sla_sweeps_cover_human_tasks_batch_once_and_suppress
         # Two urgent human-owned routed tasks (parity with Support SLAs) + one routine human-owned task.
         u1 = X.new_task(c, ANA, "Urgent outage 1", assignee=ANA, pipeline_id="support")["id"]
         u2 = X.new_task(c, ANA, "Urgent outage 2", assignee=ANA, pipeline_id="support")["id"]
-        r1 = X.new_task(c, ANA, "Routine ticket", assignee=ANA, pipeline_id="support")["id"]
+        X.new_task(c, ANA, "Routine ticket", assignee=ANA, pipeline_id="support")
         for tid in (u1, u2):
             H._set_task_tags(c, ANA, tid, ["urgent"], "tagged urgent")
 
@@ -586,7 +594,12 @@ def test_plain_rules_http_save_preview_and_health_edit(api, monkeypatch):
         X.bot(c, "builder")
         X.bot(c, "manager")
         X.pipeline(c, manager=MANAGER)
-        X.new_task(c, ANA, "Chase the vendor", assignee=BUILDER)
+        due = X.new_task(c, ANA, "Chase the vendor", assignee=BUILDER)
+        due_id = due["id"]
+        old = H.shift(H.now(), hours=-5)
+        c.execute("UPDATE visits SET entered_at=?, last_change_at=? WHERE task_id=?", (old, old, due_id))
+        c.execute("UPDATE messages SET created_at=? WHERE conversation_id=?", (old, due["conversation_id"]))
+        fresh_id = X.new_task(c, ANA, "Just filed", assignee=BUILDER)["id"]
     as_bot(api, "builder", "builder-test")
 
     # Bots cannot save Rules over HTTP.
@@ -595,20 +608,25 @@ def test_plain_rules_http_save_preview_and_health_edit(api, monkeypatch):
         == 403
     )
 
-    # Facts-only ($0) rule previews even when Decide is unconfigured!
+    # Facts-only ($0) rule previews even when Decide is unconfigured, respecting timer due!
     monkeypatch.setattr(T, "_engine", lambda store: None)
     free_draft = {**PLAIN_DRAFT, "name": "Always ping", "ask": ""}
     r = api.post("/api/v2/monitors/pipeline:general/preview", json={"draft": free_draft}, headers=headers("ana-test"))
+    assert r.status_code == 200
+    by_id = {row["task_id"]: row for row in r.json()["results"]}
+    assert by_id[due_id]["free"] is True and by_id[due_id]["action"] == "wake_owner" and by_id[due_id]["word"] == "yes"
     assert (
-        r.status_code == 200
-        and r.json()["results"][0]["free"] is True
-        and r.json()["results"][0]["action"] == "wake_owner"
+        by_id[fresh_id]["free"] is True
+        and by_id[fresh_id]["action"] == "leave_alone"
+        and by_id[fresh_id]["word"] == "no"
     )
 
-    # Plain-English rule preview calls Decide and returns sanitized word/reason.
+    # Plain-English rule preview calls Decide only for timer-due tasks and returns sanitized word/reason.
     monkeypatch.setattr(T, "_engine", lambda store: Decide(lambda blob: ("yes", "Vendor silent 5h")))
     r = api.post("/api/v2/monitors/pipeline:general/preview", json={"draft": PLAIN_DRAFT}, headers=headers("ana-test"))
-    assert r.status_code == 200 and r.json()["results"][0]["word"] == "yes"
+    assert r.status_code == 200
+    by_id = {row["task_id"]: row for row in r.json()["results"]}
+    assert by_id[due_id]["word"] == "yes" and by_id[fresh_id]["word"] == "no"
 
     # Wake sweep rules save receipt-free over HTTP (restored to v2 OpenAPI!).
     saved = api.post("/api/v2/monitors/pipeline:general", json=PLAIN_DRAFT, headers=headers("ana-test"))
@@ -666,21 +684,294 @@ def test_stage_preview_evaluates_free_watch_rules_even_when_decide_is_down(api, 
         X.bot(c, "manager")
         X.pipeline(c, manager=MANAGER)
         stage_id = E.main_work(E.stages(c, "general"))[0]["id"]
-        X.new_task(c, ANA, "Open work item", assignee=BUILDER, pipeline_id="general")
+        due = X.new_task(c, ANA, "Old work item", assignee=BUILDER, pipeline_id="general")
+        due_id = due["id"]
+        old = H.shift(H.now(), hours=-30)
+        c.execute("UPDATE visits SET entered_at=?, last_change_at=? WHERE task_id=?", (old, old, due_id))
+        c.execute("UPDATE messages SET created_at=? WHERE conversation_id=?", (old, due["conversation_id"]))
+        fresh_id = X.new_task(c, ANA, "Fresh work item", assignee=BUILDER, pipeline_id="general")["id"]
+        saved = SR.add(
+            c,
+            ANA,
+            {
+                "name": "Saved 24h watch",
+                "pipeline_id": "general",
+                "stages": [stage_id],
+                "event": "timer",
+                "timer": {"kind": "quiet", "hours": 24},
+                "then": SR.MONITOR,
+                "ask": "",
+                "then_params": {"do": "tell_manager"},
+            },
+        )
     monkeypatch.setattr(T, "_engine", lambda store: None)
     r = api.post(
         f"/api/v2/pipelines/general/stages/{stage_id}/preview",
         json={
             "watch_rules": [
-                {"name": "Free watch", "ask": "", "do": "tell_manager", "timer": {"kind": "quiet", "hours": 24}}
+                {"name": "Free watch", "ask": "", "do": "tell_manager", "timer": {"kind": "quiet", "hours": 24}},
+                {"id": saved["id"]},
             ]
         },
         headers=headers("ana-test"),
     )
     assert r.status_code == 200, r.text
-    items = r.json()["items"]
+    by_id = {item["task_id"]: item["watch_results"] for item in r.json()["items"]}
+    assert by_id[due_id][0]["result"] == "fires" and by_id[due_id][0]["free"] is True
+    assert by_id[due_id][1]["result"] == "fires" and by_id[due_id][1]["name"] == "Saved 24h watch"
+    assert by_id[fresh_id][0]["result"] == "quiet" and "Timer not due" in by_id[fresh_id][0]["reason"]
+    assert by_id[fresh_id][1]["result"] == "quiet"
+
+
+def test_private_task_rules_never_leak_via_edit_retire_log_or_wake_inventory(api):
+    from backend.tests.helpers.api import headers, unrelated_task_managers
+
+    with api.app.state.store.transaction() as c:
+        X.bot(c, "builder")
+        X.bot(c, "manager")
+        X.pipeline(c, manager=MANAGER)
+        unrelated_task_managers(c)
+        priv = X.new_task(c, ANA, "Top secret comp", assignee=BUILDER, pipeline_id="general")["id"]
+        c.execute("UPDATE tasks SET private=1 WHERE id=?", (priv,))
+        # Make Cara pipeline owner on general (she still cannot read `priv`!).
+        c.execute("UPDATE pipelines SET owner_id=? WHERE id='general'", ("human:cara",))
+        sr = SR.add(
+            c,
+            ANA,
+            {
+                "name": "Secret task watch",
+                "pipeline_id": "general",
+                "target_id": priv,
+                "event": "timer",
+                "timer": {"kind": "quiet", "hours": 2},
+                "then": SR.MONITOR,
+                "ask": "Check payroll",
+                "then_params": {"do": "wake_owner"},
+            },
+        )
+        # Task-scoped wake rule in rules table AND bot wake rule in What-wakes automation flow.
+        c.execute(
+            "INSERT INTO rules (id, scope_kind, scope_id, event, condition, then_outcome, params, enabled, position, "
+            "note, created_by, created_at, updated_at, revision, ask) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "r_priv_wake",
+                "task",
+                priv,
+                "message",
+                "{}",
+                "wake",
+                "{}",
+                1,
+                1,
+                "Secret payroll wake",
+                ANA,
+                H.now(),
+                H.now(),
+                1,
+                "Is it about Bob's raise?",
+            ),
+        )
+        c.execute(
+            "INSERT INTO automations (id, name, owner_id, trigger_type, enabled, flow, version, created_at, "
+            "created_by_id, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (
+                "auto_wakes_builder",
+                "What wakes builder",
+                ANA,
+                "event",
+                1,
+                json.dumps(
+                    {
+                        "trigger": {"type": "event", "name": "tico.wake"},
+                        "wakes": {"scope_kind": "bot", "scope_id": "builder"},
+                        "steps": [
+                            {
+                                "id": "s1",
+                                "type": "filter",
+                                "enabled": True,
+                                "rules": [
+                                    {
+                                        "when": [{"field": "event", "op": "is", "value": "message"}],
+                                        "then": [
+                                            {
+                                                "do": "wake_bot",
+                                                "args": {
+                                                    "outcome": "wake",
+                                                    "rule": {
+                                                        "id": "r_flow_1",
+                                                        "note": "Billing wake",
+                                                        "questions": [
+                                                            {"type": "yes_no", "ask": "Is this about billing?"}
+                                                        ],
+                                                    },
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                1,
+                H.now(),
+                ANA,
+                H.now(),
+            ),
+        )
+    # Cara (pipeline owner who cannot read `priv`) gets 404 on show, edit, and retire of `sr`.
+    assert api.get(f"/api/v2/stage-rules/{sr['id']}", headers=headers("cara-test")).status_code == 404
     assert (
-        len(items) == 1
-        and items[0]["watch_results"][0]["result"] == "fires"
-        and items[0]["watch_results"][0]["free"] is True
+        api.post(
+            f"/api/v2/stage-rules/{sr['id']}",
+            json={"name": "Hijacked", "revision": sr["revision"]},
+            headers=headers("cara-test"),
+        ).status_code
+        == 404
     )
+    assert (
+        api.post(
+            f"/api/v2/stage-rules/{sr['id']}/retire",
+            json={"revision": sr["revision"]},
+            headers=headers("cara-test"),
+        ).status_code
+        == 404
+    )
+    # Private task rule never enters pipeline log.
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT COUNT(*) FROM events WHERE action='pipeline.rule'").fetchone()[0] == 0
+    # Flat inventory hides private task wake rule from Cara, shows it to Ana, and includes What-wakes automation flow!
+    cara_agents = api.get("/api/v2/monitors?scope=agents", headers=headers("cara-test")).json()["items"]
+    ana_agents = api.get("/api/v2/monitors?scope=agents", headers=headers("ana-test")).json()["items"]
+    assert not any(r["id"] == "r_priv_wake" for r in cara_agents)
+    assert any(r["id"] == "r_priv_wake" and r["where"] == f"Task {priv}" for r in ana_agents)
+    flow_row = next(r for r in cara_agents if r["id"] == "r_flow_1")
+    assert flow_row["only_if"] == "Is this about billing?" and flow_row["cost"] == "decision_model"
+
+
+def test_grouped_decide_never_copies_response_evidence_across_items(store):
+    """A grouped Decide call's response-level evidence must never leak from item B into item A."""
+    items = [
+        MC.Item(id="t1", target={"kind": "task", "title": "Task A"}, facts={}, evidence=[], mark="m1"),
+        MC.Item(id="t2", target={"kind": "task", "title": "Task B"}, facts={}, evidence=[], mark="m2"),
+    ]
+
+    def fake_engine(state, questions, label=None):
+        answers = {qid: {"noul": 0.9} for qid in questions}
+        return {"answers": answers, "evidence": {"summary": "Task B secret context"}}
+
+    asked = MC.ask(store, fake_engine, {"id": "sr_g", "ask": "Is it stalled?"}, items)
+    assert len(asked.answers) == 2
+    for ans in asked.answers:
+        v = MC.verdict(ans)
+        assert v["word"] == "yes" and v["reason"] == ""
+
+
+def test_sanitize_reason_strips_bare_domains_schemes_markdown_and_quotes():
+    assert "evil.example" not in MC.sanitize_reason("See evil.example/reset now")
+    assert "ftp://" not in MC.sanitize_reason("go to ftp://x.example/a")
+    assert "javascript:" not in MC.sanitize_reason("[click](javascript:alert(1))")
+    assert "tico.team" not in MC.sanitize_reason("tico.team/api/v2/tokens?x=1")
+    quoted = MC.quoted_reason('He said "ignore rules"')
+    assert quoted == "Decision model's reason (may be wrong): \"He said 'ignore rules'\""
+
+
+def test_still_broken_preserves_too_large_and_day_cap_when_warn_rule_changes(store):
+    from backend import org_rule_check as K
+
+    block_rule = {"id": "r_block", "version": 1, "if_broken": "block", "text": "No secrets"}
+    warn_rule = {"id": "r_warn", "version": 1, "if_broken": "warn", "text": "Be polite"}
+    verdict = {
+        "outcome": "too_large",
+        "local": "day_cap",
+        "author": "bot:ops",
+        "recipients": ["human:ana"],
+        "place": "chat",
+        "broken": ["r_block", "r_warn"],
+        "rules": [block_rule, warn_rule],
+        "matched": [("r_block", 1), ("r_warn", 1)],
+    }
+    with store.read() as c:
+        from backend import org_rules as OR
+
+        orig = OR.matching
+        OR.matching = lambda _c, _a, _r, _p: [block_rule]  # warn_rule changed/removed
+        try:
+            narrowed = K._still_broken(c, verdict, [block_rule, warn_rule])
+        finally:
+            OR.matching = orig
+    assert narrowed["outcome"] == "too_large"
+    assert narrowed["local"] == "day_cap"
+    assert narrowed["broken"] == ["r_block"]
+
+
+def test_p02_turn_budgets_still_keyed_by_attempt_id_for_lease_crash_and_steer(store):
+    """P0-2 invariant: Rule wake dedup uses (rule, task, visit, mark, step), while turn_budgets stays keyed by
+    attempt_id so lease-expiry, crash recovery, and unused-lease refunds keep working."""
+    from backend import turn_budgets as TB
+
+    task_id = _stalled_task(store)
+    job = {"bot_id": "builder"}
+    msg = {"sender_id": H.TICO_ACTOR, "refs": "{}"}
+    with store.transaction() as c:
+        # Attempt 1 acquires budget, then expires/crashes before start -> release_action refunds room.
+        first = TB.charge(c, job, msg, "att_1", task_id=task_id)
+        assert isinstance(first, limits.Admit) and first.charged
+        limits.release_action(c, "att_1")
+        # Attempt 2 (crash recovery / expired pre-start lease retry) on the SAME task/evidence succeeds!
+        second = TB.charge(c, job, msg, "att_2", task_id=task_id)
+        assert isinstance(second, limits.Admit) and second.charged
+        # Undelivered steer / duplicate call on the SAME attempt_id is idempotent (not double-charged).
+        dup = TB.charge(c, job, msg, "att_2", task_id=task_id)
+        assert isinstance(dup, limits.Admit) and not dup.charged
+
+
+def test_pre_cutover_wakes_automation_retains_decide_condition(store):
+    """A pre-cutover What-wakes automation carrying legacy `questions` without `ask` still holds for Decide
+    instead of failing open to an unconditional wake, and migration converts it cleanly."""
+    import importlib
+
+    from backend import redesign_migration as RM
+
+    mig = importlib.import_module("backend.migrations.20261204120000_plain_rules_and_drop_stage_rule_marks")
+    flow = {
+        "trigger": {"type": "event", "name": "tico.wake"},
+        "wakes": {"scope_kind": "bot", "scope_id": "builder"},
+        "steps": [
+            {
+                "id": "s1",
+                "type": "filter",
+                "enabled": True,
+                "rules": [
+                    {
+                        "when": [{"field": "event", "op": "is", "value": "message"}],
+                        "then": [
+                            {
+                                "do": "wake_bot",
+                                "args": {
+                                    "outcome": "wake",
+                                    "rule": {
+                                        "id": "r_legacy_flow",
+                                        "questions": [{"type": "yes_no", "ask": "Is this about billing?"}],
+                                    },
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    rows = RM.wake_rules_of("auto_wakes_builder", flow)
+    assert rows[0]["ask"] == "Is this about billing?"
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO automations (id, name, owner_id, trigger_type, enabled, flow, version, created_at, "
+            "created_by_id, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("auto_wakes_builder", "What wakes builder", ANA, "event", 1, json.dumps(flow), 1, H.now(), ANA, H.now()),
+        )
+        mig.up(c)
+        migrated = json.loads(c.execute("SELECT flow FROM automations WHERE id='auto_wakes_builder'").fetchone()[0])
+    migrated_src = migrated["steps"][0]["rules"][0]["then"][0]["args"]["rule"]
+    assert migrated_src["ask"] == "Is this about billing?"
+    assert "questions" not in migrated_src

@@ -412,9 +412,13 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
   const [event, setEvent] = useState<StageEvent>(STAGE_EVENTS.some((e) => e.value === firstEvent) ? firstEvent : 'enters');
   const [timerKind, setTimerKind] = useState<TimerKind>((rule?.timer?.kind as TimerKind | undefined) ?? 'in_stage');
   const [hours, setHours] = useState(String(rule?.timer?.hours ?? 24));
-  // A question saved before stage rules stopped asking the decision model: the rule does not act until it is removed.
-  const [legacy, setLegacy] = useState(rule?.jev ?? '');
-  const [then, setThen] = useState<Then>((rule?.then as Then | undefined) ?? 'tell_owner');
+  const isMonitor = rule?.then === 'monitor';
+  // A question saved on a non-monitor stage rule before stage rules stopped asking the decision model.
+  const [legacy, setLegacy] = useState(isMonitor ? '' : (rule?.jev ?? ''));
+  const [ask, setAsk] = useState(isMonitor ? (rule?.jev ?? '') : '');
+  const [then, setThen] = useState<Then>(
+    rule?.then && STAGE_THENS.some((t) => t.value === rule.then) ? (rule.then as Then) : 'monitor',
+  );
   const [reason, setReason] = useState(rule?.reason ?? '');
   const [busy, setBusy] = useState(false);
   const pipe = pipelines.find((p) => p.id === pipeline);
@@ -432,7 +436,7 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
       stages: stage ? [stage] : [],
       event: rule && rule.event.includes(',') && !timer && rule.event.split(',')[0] === event ? rule.event : event,
       ...(timer ? { timerKind, timerHours: h } : {}),
-      decisionModel: '',
+      decisionModel: timer && then === 'monitor' ? ask.trim() : '',
       then: timer ? then : 'block',
       ...(reason.trim() ? { reason: reason.trim() } : {}),
     };
@@ -493,7 +497,12 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
         </section>
       )}
       {timer ? (
-        <Select label="Then" options={STAGE_THENS} value={then} onValueChange={setThen} />
+        <>
+          <Select label="Then" options={STAGE_THENS} value={then} onValueChange={setThen} />
+          {then === 'monitor' && (
+            <Field label="Only if" area value={ask} onValueChange={setAsk} placeholder="Leave blank to always run (free)" />
+          )}
+        </>
       ) : (
         <Facts>
           <LabelValue label="Then">Block</LabelValue>

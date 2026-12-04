@@ -968,7 +968,6 @@ def accept(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
     rule = get(conn, rule_id)
     if not rule or rule["status"] != "suggested" or rule.get("retired_at"):
         raise _problem("not_found", "No such suggested rule", 404)
-    _previewed_first(conn, person, rule)
     ts = _h().now()
     if rule["suggests"]:
         params = dict(rule["then_params"])
@@ -983,11 +982,6 @@ def accept(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
     out = get(conn, rule_id) or {}
     _logged(conn, person, rule, out)
     return out
-
-
-def _previewed_first(conn: Any, person: str, rule: dict[str, Any]) -> None:
-    """Preview receipts are required only for enforcing move_forward/block edits; wake sweep rules stay receipt-free."""
-    return None
 
 
 def skip(conn: Any, person: str, rule_id: str) -> dict[str, Any]:

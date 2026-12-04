@@ -223,6 +223,8 @@ def tell_manager_batch(
 
     if not H.is_bot(manager):
         return Outcome("refused", "manager is not a bot", action=TELL_MANAGER)
+    from . import stage_rule_timers as SRT
+
     listed: list[Row] = []
     seen: set[str] = set()
     for row in rows:
@@ -231,6 +233,8 @@ def tell_manager_batch(
             continue
         live = H.task(conn, tid)
         if not live or live.get("status") != "open" or not H.task_private_readable(conn, manager, live):
+            continue
+        if rule.get("cond") and not SRT._matches(conn, rule, {**live, "blocked": row.get("blocked")}):
             continue
         seen.add(tid)
         listed.append(live)

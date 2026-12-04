@@ -229,19 +229,62 @@ def preview(
     watch_jobs: list[Row] = []
     if watch_rules:
         from . import stage_rule_timers as timers
+        from . import stage_rules as SR
+        from . import waiting_on
 
+        # Load live timer/visit/blocker/snooze state for sample tasks so watch previews match live sweeps.
+        live_by_id: dict[str, Row] = {}
+        if rows:
+            tids = [str(t["id"]) for t in rows]
+            marks = ",".join("?" * len(tids))
+            for live_row in conn.execute(f"{timers._OPEN_WORK} AND t.id IN ({marks})", tids).fetchall():
+                live_by_id[str(live_row["id"])] = dict(live_row)
+            waiting_on.prime(conn, tids)
+            in_stage_keys = [
+                (str(v["visit_id"]), str(v["id"]), str(v["entered_at"]))
+                for v in live_by_id.values()
+                if v.get("visit_id")
+            ]
+            answered = timers.last_answers(conn, in_stage_keys) if in_stage_keys else {}
+            for v in live_by_id.values():
+                v["answered_at"] = answered.get(str(v.get("visit_id") or ""))
+        at = _h().now()
         for rule_raw in watch_rules:
-            ask_text = str(rule_raw.get("ask") or "").strip()
-            cond = rule_raw.get("cond") if isinstance(rule_raw.get("cond"), dict) else {}
+            saved: Row | None = None
+            raw_id = str(rule_raw.get("id") or "").strip()
+            if raw_id:
+                cand = SR.get(conn, raw_id)
+                cand_stages = cand.get("stages") or [] if cand else []
+                if (
+                    cand
+                    and not cand.get("retired_at")
+                    and not cand.get("target_id")
+                    and cand.get("then") == SR.MONITOR
+                    and (not cand.get("pipeline_id") or cand.get("pipeline_id") == pipeline_id)
+                    and (not cand_stages or stage_id in cand_stages)
+                ):
+                    saved = cand
+            has_ask = rule_raw.get("ask") is not None
+            ask_text = str(rule_raw["ask"] if has_ask else (saved.get("ask") if saved else "") or "").strip()
+            raw_cond = rule_raw.get("cond")
+            cond = raw_cond if isinstance(raw_cond, dict) else (dict(saved.get("cond") or {}) if saved else {})
+            raw_timer = rule_raw.get("timer")
+            tmap = (
+                raw_timer
+                if isinstance(raw_timer, dict)
+                else (dict(saved.get("timer") or {}) if saved else {"kind": "quiet", "hours": 2})
+            )
+            tkind = str(tmap.get("kind") or "quiet")
+            hours = float(tmap.get("hours") or 0)
             rule_obj: Row = {
-                "id": str(rule_raw.get("id") or "draft"),
-                "name": str(rule_raw.get("name") or "Rule"),
+                "id": str(saved["id"] if saved else (raw_id or "draft")),
+                "name": str(rule_raw.get("name") or (saved.get("name") if saved else "") or "Rule"),
                 "ask": ask_text,
-                "do": str(rule_raw.get("do") or "wake_owner"),
+                "do": str(rule_raw.get("do") or (saved.get("do") if saved else "") or "wake_owner"),
                 "event": "timer",
-                "timer": rule_raw.get("timer")
-                if isinstance(rule_raw.get("timer"), dict)
-                else {"kind": "quiet", "hours": 2},
+                "timer": tmap,
+                "timer_kind": tkind,
+                "hours": hours,
                 "cond": cond,
                 "pipeline_id": pipeline_id,
                 "stages": [stage_id],
@@ -249,9 +292,15 @@ def preview(
             matched_indices: list[int] = []
             matched_items: list[Any] = []
             for n, task in enumerate(rows):
-                in_stage_open = task.get("stage_id") == stage_id and task.get("status") == "open"
-                cond_ok = in_stage_open and (not cond or timers._matches(conn, rule_obj, task))
-                if not cond_ok:
+                live = live_by_id.get(str(task["id"]))
+                in_stage_open = (
+                    live is not None
+                    and task.get("stage_id") == stage_id
+                    and task.get("status") == "open"
+                    and not live.get("snoozed")
+                )
+                cond_ok = in_stage_open and live is not None and (not cond or timers._matches(conn, rule_obj, live))
+                if not cond_ok or live is None:
                     items[n]["watch_results"].append(
                         {
                             "rule_id": rule_obj["id"],
@@ -259,6 +308,25 @@ def preview(
                             "do": rule_obj["do"],
                             "result": "quiet",
                             "reason": "Condition does not match",
+                            "free": not ask_text,
+                        }
+                    )
+                    continue
+                started = timers._started(conn, rule_obj, live) if hours > 0 else None
+                timer_due = (
+                    bool(started and timers._due(conn, rule_obj, live, started, at))
+                    and (not live.get("blocked") or timers._quiet_blockers(conn, live, hours, at))
+                    if hours > 0
+                    else True
+                )
+                if not timer_due:
+                    items[n]["watch_results"].append(
+                        {
+                            "rule_id": rule_obj["id"],
+                            "name": rule_obj["name"],
+                            "do": rule_obj["do"],
+                            "result": "quiet",
+                            "reason": "Timer not due yet",
                             "free": not ask_text,
                         }
                     )
@@ -277,19 +345,7 @@ def preview(
                     )
                 else:
                     mark_row = timers.evidence_mark(conn, str(task["id"]))
-                    check = {
-                        "task": {
-                            "id": task["id"],
-                            "title": task.get("title") or "",
-                            "stage_name": stage.get("name") or "",
-                            "owner_id": task.get("owner_id"),
-                            "conversation_id": task.get("conversation_id"),
-                            "active_at": task.get("updated_at") or "",
-                            "blocked": False,
-                            "snoozed": bool(task.get("snooze")),
-                        },
-                        "mark": mark_row[0] if mark_row else "",
-                    }
+                    check = {"task": live, "mark": mark_row[0] if mark_row else ""}
                     matched_indices.append(n)
                     matched_items.append(timers._item(conn, check))
             if matched_indices:
@@ -357,43 +413,6 @@ def evaluate_watches(store: Any, who: Any, answer: Row, watch_jobs: list[Row]) -
                     "free": False,
                 }
             )
-
-
-def seal_receipt(
-    store: Any,
-    actor: str,
-    pipeline_id: str,
-    stage_id: str,
-    skip_question: str | None,
-    check_rubric: str | None,
-    answer: Row,
-) -> None:
-    """Seal a preview receipt (`monitor.preview` event) for enforcing move_forward edits (Skip / Leave check) against
-    the normalized draft + stage + saved version, with explicit zero-sample count."""
-    from . import monitor_core
-
-    H = _h()
-    if not H.is_human(actor):
-        return
-    with store.transaction() as c:
-        row = c.execute("SELECT updated_at FROM pipelines WHERE id=?", (pipeline_id,)).fetchone()
-        stamp = str(row[0] or "") if row else ""
-        shape: Row = {
-            "ask": (skip_question or "").strip() if skip_question is not None else "",
-            "then": "move_forward",
-            "do": (check_rubric or "").strip() if check_rubric is not None else "",
-            "timer": {"stamp": stamp},
-            "cond": {},
-        }
-        on = f"stage:{stage_id}"
-        digest = monitor_core.preview_digest(shape, on=on)
-        H.event(
-            c,
-            actor,
-            "monitor.preview",
-            stage_id,
-            {"on": on, "digest": digest, "tasks": len(answer.get("items") or []), "stamp": stamp},
-        )
 
 
 def _readable_open(conn: "sqlite3.Connection", reader: Reader, stage_id: str) -> tuple[list[Row], bool]:

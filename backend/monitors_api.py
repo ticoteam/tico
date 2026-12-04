@@ -288,38 +288,77 @@ def _flat_inventory(
             }
         )
 
-    # 3. Agent wake rules (`rules` table).
+    # 3. Agent wake rules (`rules` table + post-cutover "What wakes" automations).
+    from . import redesign_migration as RM
+
+    bots = {str(r[0]): str(r[1] or r[0]) for r in c.execute("SELECT slug, display_name FROM bots").fetchall()}
+    depts = (
+        {str(r[0]): str(r[1] or r[0]) for r in c.execute("SELECT id, name FROM departments").fetchall()}
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='departments'").fetchone()
+        else {}
+    )
+    wake_entries: list[Row] = []
+    seen_wake_ids: set[str] = set()
     if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rules'").fetchone():
         cols = {str(r[1]) for r in c.execute("PRAGMA table_info(rules)")}
         has_ask = "ask" in cols
-        bots = {str(r[0]): str(r[1] or r[0]) for r in c.execute("SELECT slug, display_name FROM bots").fetchall()}
-        sel = "id, scope_kind, scope_id, event, then_outcome, note, enabled, revision, updated_at" + (
-            ", ask" if has_ask else ""
+        has_q = "questions" in cols
+        sel = (
+            "id, scope_kind, scope_id, event, then_outcome, note, enabled, revision, updated_at"
+            + (", ask" if has_ask else "")
+            + (", questions" if has_q else "")
         )
         for row in c.execute(f"SELECT {sel} FROM rules WHERE enabled=1 ORDER BY position, id").fetchall():
             r = dict(row)
-            sid = str(r.get("scope_id") or "")
-            where = bots.get(sid, sid) if r.get("scope_kind") == "bot" and sid else "All agents"
-            ask_text = str(r.get("ask") or "").strip() if has_ask else ""
-            all_rows.append(
-                {
-                    "id": str(r["id"]),
-                    "name": str(r.get("note") or r["id"]),
-                    "where": where,
-                    "when": str(r.get("event") or "message"),
-                    "only_if": ask_text,
-                    "do": str(r.get("then_outcome") or "wake"),
-                    "action": "wake",
-                    "cost": "decision_model" if ask_text else "free",
-                    "last": r.get("updated_at"),
-                    "enabled": bool(r.get("enabled")),
-                    "scope": "agents",
-                    "source_kind": "wake_rule",
-                    "revision": int(r.get("revision") or 1),
-                    "can_edit": may_company,
-                    "edit_target": {"kind": "agent", "bot": sid} if sid else {"kind": "company"},
-                }
-            )
+            seen_wake_ids.add(str(r["id"]))
+            wake_entries.append(r)
+    for row in RM.wake_rows(c):
+        rid = str(row.get("id") or "")
+        if rid and rid not in seen_wake_ids:
+            seen_wake_ids.add(rid)
+            wake_entries.append(dict(row))
+    for r in wake_entries:
+        sk = str(r.get("scope_kind") or "")
+        sid = str(r.get("scope_id") or "")
+        if sk == "task" and sid:
+            try:
+                auth.task(c, who, sid, tags=False)
+            except (Problem, H.Refused):
+                continue  # never leak private task-scoped wake rules
+            where = f"Task {sid}"
+            edit_target = {"kind": "task", "task_id": sid}
+        elif sk == "bot" and sid:
+            where = bots.get(sid, sid)
+            edit_target = {"kind": "agent", "bot": sid}
+        elif sk == "pipeline" and sid:
+            where = pipelines.get(sid, sid)
+            edit_target = {"kind": "pipeline", "pipeline_id": sid}
+        elif sk == "department" and sid:
+            where = depts.get(sid, sid)
+            edit_target = {"kind": "department", "id": sid}
+        else:
+            where = "All agents"
+            edit_target = {"kind": "company"}
+        ask_text = str(r.get("ask") or "").strip() or RM._first_ask(r.get("questions"))
+        all_rows.append(
+            {
+                "id": str(r["id"]),
+                "name": str(r.get("note") or r["id"]),
+                "where": where,
+                "when": str(r.get("event") or "message"),
+                "only_if": ask_text,
+                "do": str(r.get("then_outcome") or "wake"),
+                "action": "wake",
+                "cost": "decision_model" if ask_text else "free",
+                "last": r.get("updated_at"),
+                "enabled": bool(r.get("enabled")),
+                "scope": "agents",
+                "source_kind": "wake_rule",
+                "revision": int(r.get("revision") or 1),
+                "can_edit": may_company,
+                "edit_target": edit_target,
+            }
+        )
 
     counts: dict[str, int] = {s: 0 for s in SCOPES}
     counts["all"] = len(all_rows)
@@ -422,20 +461,30 @@ def monitors_list(
         return listing(c, who.actor, place)
 
 
-def _preview_tasks(c: Any, auth: Any, who: Any, place: Row, limit: int, cond: Any = None) -> list[Row]:
-    """Up to `limit` open tasks in `place` the caller may read and the Rule's If (`cond`) holds for."""
+def _preview_tasks(
+    c: Any, auth: Any, who: Any, place: Row, limit: int, cond: Any = None, timer: Any = None
+) -> list[Row]:
+    """Up to `limit` open tasks in `place` the caller may read and the Rule's If (`cond`) holds for, with `timer_due`
+    computed against the Rule's timer and blocker state."""
     from . import stage_rule_timers
+    from . import waiting_on
 
     timers: Any = stage_rule_timers
+    tmap: Row = timer if isinstance(timer, dict) else {"kind": "quiet", "hours": 2}
+    tkind = str(tmap.get("kind") or "quiet")
+    hours = float(tmap.get("hours") or 0)
     rule: Row = {
         "event": "timer",
+        "timer": tmap,
+        "timer_kind": tkind,
+        "hours": hours,
         "cond": cond if isinstance(cond, dict) else {},
         "pipeline_id": place["pipeline_id"] or "",
         "stages": [place["stage_id"]] if place["stage_id"] else [],
     }
-    out: list[Row] = []
-    for found in c.execute(timers._TASKS + " ORDER BY active_at").fetchall():
-        task = dict(found)
+    raw_tasks = [dict(found) for found in c.execute(timers._TASKS + " ORDER BY active_at").fetchall()]
+    scoped: list[Row] = []
+    for task in raw_tasks:
         if place["kind"] == "task" and task["id"] != place["id"]:
             continue
         if place["pipeline_id"] and task["pipeline_id"] != place["pipeline_id"]:
@@ -446,10 +495,27 @@ def _preview_tasks(c: Any, auth: Any, who: Any, place: Row, limit: int, cond: An
             auth.task(c, who, task["id"], tags=False)
         except (Problem, H.Refused):
             continue
+        scoped.append(task)
+    if scoped and (tkind == "waiting_person" or rule["cond"].get("turn")):
+        waiting_on.prime(c, [t["id"] for t in scoped])
+    if scoped and tkind == "in_stage":
+        answered = timers.last_answers(c, [(str(t["visit_id"]), str(t["id"]), str(t["entered_at"])) for t in scoped])
+        for task in scoped:
+            task["answered_at"] = answered.get(str(task["visit_id"]))
+    at = H.now()
+    out: list[Row] = []
+    for task in scoped:
         if rule["cond"] and not timers._matches(c, rule, task):
             continue
+        started = timers._started(c, rule, task) if hours > 0 else None
+        due = (
+            bool(started and timers._due(c, rule, task, started, at))
+            and (not task.get("blocked") or timers._quiet_blockers(c, task, hours, at))
+            if hours > 0
+            else True
+        )
         mark = timers.evidence_mark(c, task["id"])
-        out.append({"task": task, "mark": mark[0] if mark else ""})
+        out.append({"task": task, "mark": mark[0] if mark else "", "timer_due": due})
         if len(out) >= limit:
             break
     return out
@@ -495,35 +561,57 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
             monitor = _draft_monitor(shape)
         else:
             raise Problem("validation", "Preview a monitor_id or a draft", 422)
-        checks = _preview_tasks(c, deps.auth, who, place, min(body.limit, PREVIEW_TASKS), shape.get("cond"))
-        items = [timers._item(c, check) for check in checks] if monitor["ask"] else []
+        checks = _preview_tasks(
+            c, deps.auth, who, place, min(body.limit, PREVIEW_TASKS), shape.get("cond"), shape.get("timer")
+        )
+        due_checks = [check for check in checks if check.get("timer_due")]
+        items = [timers._item(c, check) for check in due_checks] if monitor["ask"] else []
 
     where = _place_on(place)
     sealed = monitor_core.preview_digest(shape, on=where, monitor_id=body.monitor_id or "")
     results: list[Row] = []
     calls_made = 0
     if not monitor["ask"]:
-        # Facts-only ($0): evaluate deterministically without calling Decide.
+        # Facts-only ($0): evaluate timer deterministically without calling Decide.
         for check in checks:
+            due = bool(check.get("timer_due"))
             results.append(
                 {
                     "task_id": str(check["task"]["id"]),
-                    "action": monitor["do"],
-                    "word": "yes",
-                    "reason": "Always runs (free)",
+                    "action": monitor["do"] if due else monitor_core.LEAVE_ALONE,
+                    "word": "yes" if due else "no",
+                    "reason": "Always runs (free)" if due else "Timer not due yet",
                     "free": True,
                 }
             )
     else:
-        engine = timers._engine(store)
-        if engine is None:
-            raise Problem(
-                "decide_unconfigured", "Decide is not configured: a Rule with Only if cannot be previewed.", 409
+        answers_by_task: dict[str, Any] = {}
+        if due_checks:
+            engine = timers._engine(store)
+            if engine is None:
+                raise Problem(
+                    "decide_unconfigured", "Decide is not configured: a Rule with Only if cannot be previewed.", 409
+                )
+            asked = monitor_core.ask(
+                store, engine, monitor, items, preview=True, scope=f"person:{H.actor_id(who.actor)}"
             )
-        asked = monitor_core.ask(store, engine, monitor, items, preview=True, scope=f"person:{H.actor_id(who.actor)}")
-        calls_made = len(asked.calls)
-        for check, answer in zip(checks, asked.answers, strict=True):
+            calls_made = len(asked.calls)
+            for check, answer in zip(due_checks, asked.answers, strict=True):
+                answers_by_task[str(check["task"]["id"])] = answer
+        for check in checks:
             task_id = str(check["task"]["id"])
+            if not check.get("timer_due"):
+                results.append(
+                    {
+                        "task_id": task_id,
+                        "action": monitor_core.LEAVE_ALONE,
+                        "word": "no",
+                        "reason": "Timer not due yet",
+                        "free": False,
+                    }
+                )
+                continue
+            answer = answers_by_task[task_id]
             if isinstance(answer, monitor_core.Limited):
                 raise Problem("limited", f"Too many previews: room again at {answer.until}", 429)
             if isinstance(answer, BaseException):
