@@ -339,6 +339,20 @@ def test_a_done_note_with_every_call_slot_busy_writes_nothing(ruled, monkeypatch
     assert row(api, task["id"])["status"] != "done"
 
 
+def test_a_warn_only_done_note_or_persons_ask_with_every_call_slot_busy_is_saved(ruled, monkeypatch):
+    """A Warn rule never stops a write: with Decide's slots full, the done note and a person's ask go as sent."""
+    api, _ = ruled
+    rule(api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}, "if_broken": "warn"})
+    all_slots_busy(monkeypatch)
+    task = task_for_ops(api)
+    post(api, f"tasks/{task['id']}/asks", {"to": "ben", "line": "Is red okay?", "kind": "ok", "version": 1})
+    assert len(asks_on(api, task)) == 1
+    other = task_for_ops(api, "Write the second note")
+    got = done_by_ops(api, other, "All shipped.")
+    assert "held" not in got and row(api, other["id"])["status"] == "done"
+    assert set(reasons(api)) == {"busy"}
+
+
 def test_a_rule_past_what_one_call_judges_still_holds_the_write(ruled, monkeypatch):
     api, judge = ruled
     from clients import judge as J

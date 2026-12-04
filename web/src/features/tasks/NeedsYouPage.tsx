@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useLocation } from '@tanstack/react-router';
 import { useEffect, useRef, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react';
+import { needsWaits } from '@/data';
 import { hearPlaces, heldRow, holdRow } from '@/lib';
 import { QuestionCard, questionLine } from '@/features/task/exports';
 import { Button, FillContext } from '@/kit/Button';
@@ -13,7 +14,7 @@ import { useFollow } from '@/live/follow';
 import { faultHides, List, ReadFault, Section } from '@/pagekinds';
 import { AskRow } from './AskSheet';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
-import { forYouRows, useForYouDrawn, useNeedsYouDrawn, type ForYouRow } from './needs';
+import { forYouRows, rowKeyOf, useForYouDrawn, useNeedsYouDrawn, type ForYouRow } from './needs';
 import { Blocks, Face } from './parts';
 import { snoozeSide, unsnoozeAskSide } from './swipe';
 import { flowListParams, flowListQuery, flowOriginQuery, flowQuery, flowSnoozedAsksQuery, flowTask, useContactNames, useNeedsYouSort, type Flow, type FlowEntry, type FlowItem, type FlowQuestion } from './queries';
@@ -190,12 +191,13 @@ function SnoozedAsks({ bare = false }: { bare?: boolean }) {
         <ReadFault what="Asks" reads={[read]} inline />
       </p>
     );
-  const items = read.data?.items ?? [];
+  // a task's row holds each snoozed item on it (`children`): each has its own row and Unsnooze, by its own id
+  const items = (read.data?.items ?? []).flatMap((row) => needsWaits(row).map((it) => ({ ...it, until: it.snoozed_until ?? row.snoozed_until })));
   if (!items.length) return bare ? <p className="flow-shelf-state">Nothing snoozed</p> : null;
   const rows = items.map((it) => (
     <SnoozedAsk key={it.id} id={it.id} title={it.about || it.line || it.task?.title || 'Ask'}
       href={it.href ?? (it.task ? `/task/${it.task.number ?? encodeURIComponent(it.task.id)}` : undefined)}
-      until={it.snoozed_until} />
+      until={it.until} />
   ));
   if (bare) return rows;
   return (
@@ -236,7 +238,7 @@ function MineRows({ flow, sorting, bare = false, pipeline, none }: MineProps & {
   const heldAt = held ? rows.findLastIndex((row) => row.id === held) : -1;
   const shownTo = heldAt + 1; // the rows down to the one the person is on stay drawn
   const draw = (row: ForYouRow) => (
-    <div key={row.key} className={sorting && places.length > LIVE && (at.get(row.id) ?? 0) >= LIVE ? 'flow-item flow-wait' : 'flow-item'}
+    <div key={rowKeyOf(row)} className={sorting && places.length > LIVE && (at.get(row.id) ?? 0) >= LIVE ? 'flow-item flow-wait' : 'flow-item'}
       onPointerDownCapture={on(row.id)} onFocusCapture={on(row.id)}>
       <FillContext value={row.key === firstCard}>
         {row.request
@@ -252,7 +254,7 @@ function MineRows({ flow, sorting, bare = false, pipeline, none }: MineProps & {
   );
   // `bare`: inside a list of its own (Tasks' For you pill), its count in the pill
   const list = (
-    <Capped list={rows} keyOf={(row) => row.key} cap={Math.max(LIST_CAP, shownTo)} show={Math.max(LIST_SHOW, shownTo)} height={cards ? PHONE_ROW_H : ROW_H} measure more={undefined} draw={draw}
+    <Capped list={rows} keyOf={rowKeyOf} cap={Math.max(LIST_CAP, shownTo)} show={Math.max(LIST_SHOW, shownTo)} height={cards ? PHONE_ROW_H : ROW_H} measure more={undefined} draw={draw}
       moreRow={(n, open) => <RowMore key="more" n={n} onClick={open} />} />
   );
   if (!rows.length && none) return none;

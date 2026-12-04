@@ -37,10 +37,17 @@ def test_the_queue_goes_with_its_rows_and_a_second_run_changes_nothing(c):
     [
         "CREATE VIEW outside_late AS SELECT id FROM org_rule_late",
         "CREATE TABLE outside_late(id TEXT PRIMARY KEY, l TEXT REFERENCES org_rule_late(id))",
+        'CREATE TABLE "outside ""late"""(id TEXT PRIMARY KEY, l TEXT REFERENCES org_rule_late(id))',
     ],
-    ids=["view", "foreign-key"],
+    ids=["view", "foreign-key", "quoted-name"],
 )
 def test_a_queue_something_else_depends_on_stays(c, outside):
     c.execute(outside)
     MIGRATION.up(c)
     assert present(c)
+
+
+def test_a_table_named_with_a_quote_does_not_stop_the_drop(c):
+    c.execute('CREATE TABLE "odd""name"(id TEXT PRIMARY KEY)')
+    MIGRATION.up(c)
+    assert not present(c)

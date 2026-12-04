@@ -574,6 +574,26 @@ def test_needs_you_counts_each_kind_and_lists_the_items_oldest_first():
     assert hubtools.needs_you_show(Recorder(), {"kind": "ask"})["items"] == [{"kind": "ask"}, {"kind": "ask"}]
 
 
+def test_a_kind_matches_a_tasks_row_by_any_wait_on_it_once():
+    """Needs you lists one row per task, its waits in `children`: a ❓ under an OK finds that task's row, once."""
+    row = {
+        "kind": "ask",
+        "task_id": "T1",
+        "children": [{"kind": "ask", "id": "a1"}, {"kind": "question", "id": "qmark:q1"}],
+    }
+
+    class Grouped(Recorder):
+        def get(self, path, **query):
+            return (
+                {"items": [row, {"kind": "ask", "task_id": "T2"}]}
+                if path == "needs-you"
+                else super().get(path, **query)
+            )
+
+    assert hubtools.needs_you_show(Grouped(), {"kind": "question"})["items"] == [row]
+    assert len(hubtools.needs_you_show(Grouped(), {"kind": "ask"})["items"]) == 2
+
+
 def test_the_old_mention_kind_is_still_accepted_and_matches_nothing():
     """Needs you lists no @ now (#4762); an old `--kind mention` still parses and gives an empty list."""
     assert hubcli.parser().parse_args(["needs-you", "show", "--kind", "mention"]).fn == "needs-you show"

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { NeedsYouItem } from '@/api/schema';
-import { needsWaits } from '@/data/needs';
-import { forYouCount, forYouItems, forYouRows } from './needs';
+import { needsRowKey, needsWaits } from '@/data/needs';
+import { forYouCount, forYouItems, forYouRows, rowKeyOf } from './needs';
 import type { FlowItem } from './queries';
 
 const task = (id: string, entries: { id: string; wait: string; line: string }[]): FlowItem =>
@@ -26,6 +26,21 @@ describe('For you: one row per task', () => {
     expect(rows[0]!.entries?.map((e) => e.id)).toEqual(['v1:r1', 'qmark:m1']);
     expect(rows[0]!.entries?.map((e) => e.wait)).toEqual(['r1', 'qmark:m1']);
     expect(forYouCount(flow)).toBe(2);
+  });
+
+  it("keys a task's row by its task, so answering the item that leads it draws the same row", () => {
+    const before = forYouRows(flow)[0]!;
+    const after = forYouRows({ ...flow, items: [task('t1', [{ id: 'qmark:m1', wait: 'qmark:m1', line: 'Which host?' }])], itemOrder: ['qmark:m1'] })[0]!;
+    expect(after.key).not.toBe(before.key);
+    expect(rowKeyOf(after)).toBe(rowKeyOf(before));
+    expect(rowKeyOf(before)).toBe('task:t1');
+  });
+
+  it("names every wait on one task by its task's row in Tico's order, and anything else by its own id", () => {
+    expect(needsRowKey({ id: 'v1:r1', kind: 'ask', task_id: 't1' })).toBe('task:t1');
+    expect(needsRowKey({ id: 'qmark:m1', kind: 'question', task_id: 't1' })).toBe('task:t1');
+    expect(needsRowKey({ id: 'qmark:m2', kind: 'question', task_id: null })).toBe('qmark:m2');
+    expect(needsRowKey({ id: 'access:a1', kind: 'access' })).toBe('access:a1');
   });
 
   it('lists each item on its own for the Agent bar', () => {

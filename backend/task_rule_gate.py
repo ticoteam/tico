@@ -429,12 +429,13 @@ class TaskRules:
     @staticmethod
     def _refused(c: Any, who: Any, verdict: Row, ask: bool) -> None:
         """What stops a write before the gate: a cause here (`LOCAL`) refuses a bot's ask and makes any write wait out
-        a busy check; a bot's ask a rule covers is refused with the rule's words. A bot's ask that only Warn rules meet
-        is never refused here: it is asked, with its warning."""
+        a busy check; a bot's ask a rule covers is refused with the rule's words. A write that only Warn rules meet (a
+        bot's ask, a done note, a person's ask) is never refused here, busy or not: it is saved, with its warning when
+        one was found (org_rule_check.apply lets an unchecked Warn-only write through)."""
+        if only_warns(verdict):
+            return
         cause = local_cause(verdict)
         bot_ask = ask and H.is_bot(str(verdict.get("author") or ""))
-        if bot_ask and only_warns(verdict):
-            return
         if bot_ask and cause:
             raise Problem("task_rule_unchecked", NOT_ASKED_LOCAL[cause], 503, retryable=True)
         if cause == "busy":

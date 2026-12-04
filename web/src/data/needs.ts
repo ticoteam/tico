@@ -12,6 +12,14 @@ const PAGES = 50;
 export const needsWaits = (it: NeedsYouItem): NeedsYouItem[] =>
   it.children?.length ? it.children.map((w) => (w.task === undefined && it.task !== undefined ? { ...w, task: it.task } : w)) : [it];
 
+/** The kinds a task's row holds every wait of (backend/views_needs.py GROUPED_KINDS). */
+const GROUPED = new Set<NeedsYouItem['kind']>(['ask', 'question', 'task']);
+
+/** An item's place in Tico's saved order (backend/needs_order.py row_key): every wait on one task is that task's row,
+    `task:<id>`, so answering the wait that leads it keeps the row's place; any other item is its own id. */
+export const needsRowKey = (it: Pick<NeedsYouItem, 'id' | 'kind' | 'task_id'>): string =>
+  it.task_id && GROUPED.has(it.kind) ? `task:${it.task_id}` : it.id;
+
 /**
  * Every item of the Needs you list (GET /api/v2/needs-you), page after page, each task's waits one by one (needsWaits): a page names the next with `next`. A
  * cursor from a list that moved meanwhile starts again from the top (`restart`), so what was read before it is dropped.

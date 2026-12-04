@@ -24,7 +24,9 @@ def _used(conn, name):
         if kind in ("view", "trigger") and _names(sql, name):
             return True
         if kind == "table" and any(
-            str(row[2]).lower() == name.lower() for row in conn.execute(f'PRAGMA foreign_key_list("{other}")')
+            # a parameter, not a quoted name: a table named with a `"` reads as any other
+            str(row[0]).lower() == name.lower()
+            for row in conn.execute('SELECT "table" FROM pragma_foreign_key_list(?)', (other,))
         ):
             return True
     return False

@@ -149,9 +149,11 @@ Work a person has to go and do is a sub-task for them, not an ask. An @ in the c
 ### ❓ on a bot's message
 
 A bot that needs one person's reply marks its own chat message ❓ for them. Nothing is sent: the message shows a small,
-muted "?" at its top right and is in that person's Needs you, under its task's title. A ❓ in a direct chat waits on a
-private task of the two of them that the message names, held by the bot when the person may read its work, else by the
-person; asking again on a retry finds the same task. A ❓ from before with no task is still listed under the bot's
+muted "?" at its top right and is in that person's Needs you, under its task's title. A ❓ in a direct chat of just the two of them waits on a
+private task of the two that the message names, held by the bot when the person may read its work, else by the person;
+asking again on a retry finds the same task. The task is titled "A question for" the person and holds none of the
+question's words, which stay in the chat for whoever may read it there. It ends with its question: done when the person
+replies, closed when the bot asks a newer one in that chat or takes it back. A ❓ from before with no task is still listed under the bot's
 name and cleared by a reply. In the task's chat, or the person's own 1:1 chat with the bot, it is a Question card: the
 question, up to three answers the bot offers as buttons, and a reply box. A tap sends that answer as their reply; a reply
 in that chat clears it too (in a shared chat, a plain reply is the only way).

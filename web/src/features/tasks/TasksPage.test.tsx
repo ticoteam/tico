@@ -177,7 +177,7 @@ it('finishes the route’s Needs you read when the shell unsubscribes', async ()
   const stop = new QueryObserver(queryClient, flowQuery).subscribe(() => {});
   stop();
   respond({ status: 200, body: { items: [] } });
-  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, version: null, itemIds: [], itemOrder: [], nextWake: null });
+  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, version: null, itemIds: [], rowIds: [], itemOrder: [], nextWake: null });
 });
 
 it('keeps the Reconcile summary on a Needs you row that folds several items of one task', async () => {
@@ -1015,7 +1015,7 @@ describe('Needs you @s5 @s112', () => {
     }
   });
 
-  it('asks Tico to sort again when a task already on the list asks a second thing', async () => {
+  it("asks Tico to sort again when a new task joins the list, never for a second thing on a task's row", async () => {
     const urls: string[] = [];
     const ask = (n: number, id = `v:t${n}`) => ({ kind: 'ask', id, task_id: `t${n}`, requirement_id: id, line: '', since: ago(60 - n),
       task: { id: `t${n}`, number: n, title: `Task ${n}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null } });
@@ -1028,7 +1028,10 @@ describe('Needs you @s5 @s112', () => {
     show(<NeedsYouPage />, '/needs-you');
     expect(await screen.findByTitle('Task 2')).toBeTruthy();
     await waitFor(() => expect(sorts()).toBe(1));
-    items = [ask(1), ask(1, 'v:t1:second'), ask(2)]; // the same two rows, three things asked
+    items = [ask(1), ask(1, 'v:t1:second'), ask(2)]; // the same two rows, three things asked: Tico's order is the same
+    await act(() => queryClient.refetchQueries({ queryKey: ['flow'] }));
+    expect(sorts()).toBe(1);
+    items = [...items, ask(3)];
     await act(() => queryClient.refetchQueries({ queryKey: ['flow'] }));
     await waitFor(() => expect(sorts()).toBe(2));
   });
@@ -1227,7 +1230,7 @@ describe('Needs you @s5 @s112', () => {
     const keys = virtual.keys.at(-1)!;
     expect(keys).toHaveLength(120);
     expect(new Set(keys).size).toBe(120);
-    expect(keys.slice(0, 2)).toEqual(['a:0:1', 'a:1:1']);
+    expect(keys.slice(0, 2)).toEqual(['task:t0', 'task:t1']);
   });
 
   it('All (its link picks it) lists claimable work and explains a row on demand; no tabs, no archive of its own', async () => {

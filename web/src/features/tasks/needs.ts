@@ -73,6 +73,11 @@ export type ForYouRow =
   | { key: string; id: string; request: FlowRequest; task?: undefined; entry?: undefined; entries?: undefined }
   | { key: string; id: string; task: FlowItem; entry: FlowEntry; entries: FlowEntry[]; request?: undefined };
 
+/** A row's React key: a request's own, a task's row by its task (`task:<id>`), so answering or snoozing the item that
+    leads it never draws the row anew (an answer typed in its ❓ card stays). Each item keeps its own id for its
+    actions (`entry.id`). */
+export const rowKeyOf = (row: ForYouRow): string => (row.task ? `task:${row.task.id}` : row.key);
+
 /** A task row read before its entries were kept stands for one item: the one its line names. */
 const entriesOf = (t: FlowItem): FlowEntry[] => t.entries ?? [{ id: t.id, wait: t.id, line: t.reason ?? '', ...(t.about && { about: t.about }), ...(t.questions?.[0] && { question: t.questions[0] }) }];
 
@@ -135,7 +140,7 @@ export function forYouRows(flow: ForYouRead, keys: readonly string[] = forYouKey
 /** Each item For you's rows stand for, one by one: a request, and each item on a task as a row of its own (`entry`).
     The Agent bar lists each. */
 export const forYouItems = (rows: readonly ForYouRow[]): ForYouRow[] =>
-  rows.flatMap((row) => (row.task ? row.entries.map((entry) => ({ ...row, key: entry.id, entry, entries: [entry] })) : [row]));
+  rows.flatMap<ForYouRow>((row) => (row.task ? row.entries.map((entry) => ({ ...row, key: entry.id, entry, entries: [entry] })) : [row]));
 
 /** How many rows For you draws, on one pipeline when `pipeline` is named. */
 export const forYouCount = (flow: ForYouRead, pipeline?: string): number => forYouRows(flow, undefined, pipeline).length;
@@ -297,7 +302,7 @@ export function settleRequestGone(id: string): void {
   queryClient.setQueryData(flowQuery.queryKey, (f: Flow | undefined) => {
     if (!f?.requests?.some((r) => r.id === id)) return f;
     const out = (ids: string[] | undefined) => ids?.filter((x) => x !== id);
-    return { ...f, requests: f.requests.filter((r) => r.id !== id), count: Math.max(0, f.count - 1), order: out(f.order), itemOrder: out(f.itemOrder), itemIds: out(f.itemIds) };
+    return { ...f, requests: f.requests.filter((r) => r.id !== id), count: Math.max(0, f.count - 1), order: out(f.order), itemOrder: out(f.itemOrder), itemIds: out(f.itemIds), rowIds: out(f.rowIds) };
   });
   settleNeedsYou();
 }

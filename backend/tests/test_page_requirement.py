@@ -458,23 +458,24 @@ def test_a_bots_question_to_the_person_a_people_only_page_waits_on_is_asked_besi
     assert rid in [w.requirement_id for w in W.waiting_on(c, row["id"]) if w.ask and w.who == card.who]
 
 
-def test_answering_the_page_approval_clears_the_bots_question_to_that_person(c, store):
-    """The safety net: a ❓ asked before the page waited on the person (allowed then) clears when they answer the
-    approval, OK or send back, so their Needs you never keeps a second card for the same task."""
+@pytest.mark.parametrize("value", ["ok", "no"])
+def test_answering_the_page_approval_leaves_a_separate_question_to_that_person_open(c, store, value):
+    """Needs you lists the approval and a ❓ on one row, each answered on its own: OK'ing or sending back the page
+    settles the approval alone, and the ❓ waits for its own reply while the task stays open."""
     po = "bot:product-owner"
     X.bot(c, "product-owner")
-    rid = _pipeline(c, person=BEN)
+    build = {"name": "Build", "owner": "assignee", "requirements": [{"kind": "owner_done"}]}
+    made = X.pipeline(c, "product", "Product", (*_stages(person=BEN), build), manager="bot:manager")
+    rid = made["requirements"]["Spec"][0]
     row = _owned(c, po)
     asked = Q.ask(c, po, row["id"], BEN, "Should negate accept strings?")
     fid, _ = _page(c, store)
     _say(c, _attach(c, row, "page:" + fid, by=po), "met")
     assert (_standing(c, row).state, _standing(c, row).on) == (R.WAITING, BEN)
-    assert [m["id"] for m in Q.on_task(c, row["id"])] == [asked["id"]]
-    A.answer(c, row["id"], rid, BEN, "no", "Strings too, please")
-    assert not Q.on_task(c, row["id"]), "the approval was the ask: the ❓ cleared with it"
-    cleared = Q.get(c, asked["id"])
-    assert (cleared["cleared_reason"], cleared["cleared_by_id"]) == ("approval", BEN)
-    assert not cleared["cleared_message_id"], "not counted as a reply"
+    A.answer(c, row["id"], rid, BEN, value, "Strings too, please")
+    assert H.task(c, row["id"])["status"] == "open"
+    assert [m["id"] for m in Q.on_task(c, row["id"])] == [asked["id"]], "the ❓ is not the approval"
+    assert not Q.get(c, asked["id"])["cleared_at"]
 
 
 def test_after_a_send_back_a_met_page_a_person_oks_is_asked_of_the_same_person(c, store):

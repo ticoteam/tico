@@ -621,7 +621,12 @@ def needs_you_show(api, args):
     by_kind = {}
     for item in items:
         by_kind[item.get("kind")] = by_kind.get(item.get("kind"), 0) + 1
-    shown = [item for item in items if not args.get("kind") or item.get("kind") == args["kind"]]
+
+    def kinds(item):
+        # a task's row stands for every wait on it (`children`): its lead's kind and each of theirs
+        return {item.get("kind")} | {child.get("kind") for child in item.get("children") or ()}
+
+    shown = [item for item in items if not args.get("kind") or args["kind"] in kinds(item)]
     limit = 20 if args.get("limit") is None else args["limit"]
     # An item's line is what its ask is about when the server says (`about`: a page's title, a payee and amount).
     listed = [{**item, "line": item["about"]} if item.get("about") else item for item in shown[:limit]]

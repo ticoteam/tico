@@ -67,6 +67,7 @@ import secrets
 import sqlite3
 import threading
 import weakref
+from time import monotonic
 from types import SimpleNamespace
 from typing import Any, Literal, NamedTuple
 
@@ -379,14 +380,15 @@ def calls_for(store):
         return calls
 
 
-def _ask(calls, engine, state, questions, label, level):
-    """The engine's answer within the level's deadline: (result, None) or (None, error code): `timeout`, or `busy` and
-    `breaker` at once, asking nothing. The deadline is the call's own too (`J.within`): the Gateway and TypeSafe each
-    stop at it, so the thread and its slot end with it."""
+def _ask(calls, engine, state, questions, label, level, seconds=None):
+    """The engine's answer within the level's deadline, or `seconds` when the check has less left (`check_as`'s shared
+    one): (result, None) or (None, error code): `timeout`, or `busy` and `breaker` at once, asking nothing. The deadline
+    is the call's own too (`J.within`): the Gateway and TypeSafe each stop at it, so the thread and its slot end with
+    it."""
     refused, probe = calls.admit()
     if refused:
         return None, refused
-    seconds = deadline(level)
+    seconds = deadline(level) if seconds is None else seconds
     box = {}
 
     def work():
@@ -485,10 +487,10 @@ def _place_now(c, place, author, recipients):
     return place or None
 
 
-def _judged(store, engine, qset, level, operation, batch, questions, state, draft, is_person):
+def _judged(store, engine, qset, level, operation, batch, questions, state, draft, is_person, seconds=None):
     """One call of a check, on one batch of its rules: (the ids of the rules it found broken, or None; the error code;
-    the `judge.call` event's id, or None when nothing was asked)."""
-    result, error = _ask(calls_for(store), engine, state, questions, qset["label"], level)
+    the `judge.call` event's id, or None when nothing was asked). `seconds`: what is left of the check's deadline."""
+    result, error = _ask(calls_for(store), engine, state, questions, qset["label"], level, seconds)
     if error in ("busy", "breaker", "budget"):
         return None, error, None  # nothing was asked: no judge.call row
     if result is not None and not isinstance(result, dict):
@@ -644,9 +646,17 @@ def check_as(
             if calls_today(c, people=is_person) + len(batches) > cap:
                 return {**verdict, "outcome": "unchecked", "error": "day_cap"}
         broken, failed, errors, calls = [], [], [], []
+        # A write every rule only warns waits once for the whole check, however many calls its rules need: one
+        # deadline for them all, and the batches it leaves are unchecked (`timeout`), asking nothing.
+        until = monotonic() + deadline(level) if all(r["if_broken"] == "warn" for r in rules) else None
         for batch, questions, state in batches:
+            left = None if until is None else until - monotonic()
+            if left is not None and left <= 0:
+                failed += [r["id"] for r in batch]
+                errors.append("timeout")
+                continue
             found, error, call = _judged(
-                store, engine, qset, level, operation, batch, questions, state, draft, is_person
+                store, engine, qset, level, operation, batch, questions, state, draft, is_person, left
             )
             calls += [call] if call else []
             if found is None:

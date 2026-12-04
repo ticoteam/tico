@@ -2,8 +2,8 @@
 """A ❓: a mark a bot puts on its own chat message, for one named person. It means "needs your reply", nothing more:
 nothing is sent for it (no notice, no push, no mail). Needs you lists it, and the bot is not chased while it waits on
 its own open ❓ (waiting_on.of). A ❓ asked in the bot's direct chat with the person waits on a private task of the two
-of them that its message names (`dm_task`), so Needs you lists every ❓ with a task; one from before that has none is
-still listed, answered and cleared as it was.
+of them that its message names (`dm_task`), so Needs you lists every ❓ with a task, and the task ends with it
+(`settle`); one from before that has none is still listed, answered and cleared as it was.
 
 - Only a bot marks, and only its own message. Tico itself never authors one.
 - The person must be on the roster, in the bot's reach (as an ask is), and able to read the message.
@@ -21,8 +21,7 @@ still listed, answered and cleared as it was.
   their own. A free-text ❓ (none offered, or from before) is the same card without them.
 
 It clears when the person replies in that chat, in their own hand or by their Assistant on their word (`replied`, from
-hubdb._write_message: `cleared_via` keeps which); when the person answers the stage's page approval on its task
-(`approval_answered`, from answers.answer); when its task ends (done or closed: the migration's trigger; merged:
+hubdb._write_message: `cleared_via` keeps which); when its task ends (done or closed: the migration's trigger; merged:
 task_merge; deleted: task_engine.on_delete); when the bot takes it back (`take_back`) or deletes its message; or when
 the bot marks a newer message in the chat. Give to moves an open one to another person (`give`). An answer from its
 card names the ❓ it answers (task_comments_routes `replying_to`): the check and the reply are one write, so a second
@@ -637,12 +636,15 @@ def mark(
     checked: bool = True,
     choices: Iterable[object] | None = None,
     recount: bool = True,
+    in_chat: bool = False,
 ) -> Row:
     """Mark the bot's own message ❓ for `person`, replacing the bot's open ❓ in that chat. Returns the mark, with
     `replaced` the open ❓ it cleared ({id, line, created_at}) or None. `choices`: up to three suggested answers.
     `recount` False: the caller marks many for one bot and recounts its status once after them (H._recount).
     `checked` False: a question Tico's own feature words and addresses for the bot (`ask`), so neither the bot's reach
-    nor the words' shape is the bot's to answer for; the person must still be able to read the chat."""
+    nor the words' shape is the bot's to answer for; the person must still be able to read the chat. `in_chat`: the
+    message's task is its direct chat's question task (`mark_dm`): the person is asked as in that chat (its reach, a
+    reply to them there included), and the task holds only the wait."""
     if not H.is_bot(bot) or bot == H.TICO_ACTOR:
         H.refuse(conn, bot, "identity", "Only a bot marks a message ❓")
     message = H.message(conn, message_id)
@@ -658,7 +660,7 @@ def mark(
     from . import org_rule_check as _org_rule_check
 
     body = str(cast(Any, _org_rule_check).unwarned(str(message.get("body") or "")))
-    target = _check(conn, bot, task_id, person, body, message, checked=checked)
+    target = _check(conn, bot, "" if in_chat else task_id, person, body, message, checked=checked)
     offered = clean_choices(conn, bot, choices)
     line = first_line(body)
     room = room_of(conv)
@@ -668,7 +670,7 @@ def mark(
         run_asks.check(conn, bot, target, task_id or room)
     at = H.now()
     before = conn.execute(
-        "SELECT id, line, created_at FROM question_marks WHERE room_id=? AND bot_id=? AND cleared_at IS NULL",
+        "SELECT id, line, created_at, task_id FROM question_marks WHERE room_id=? AND bot_id=? AND cleared_at IS NULL",
         (room, bot),
     ).fetchone()
     replaced: Row | None = dict(before) if before else None
@@ -677,6 +679,8 @@ def mark(
         "WHERE room_id=? AND bot_id=? AND cleared_at IS NULL",
         (at, bot, room, bot),
     )
+    if replaced:
+        settle(conn, [replaced.pop("task_id")], "replaced", bot)
     row = {
         "id": H.new_id(),
         "message_id": message["id"],
@@ -784,9 +788,17 @@ def mark_dm(
     choices: Iterable[object] | None = None,
 ) -> tuple[Row, Row | None]:
     """Mark the bot's message ❓ for `person`, on its task when it is in their direct chat (`dm_task`). Returns the mark
-    and that task, or None. The task waits on the person from here, so the wake its filing queued for the bot goes."""
+    and that task, or None. Who is asked, and whether they may be, is checked as in that chat before the task is filed:
+    a reply to someone who wrote to the bot there is still allowed. The task waits on the person from here, so the
+    wake its filing queued for the bot goes."""
+    if not _dm_chat(conn, bot, person, message):
+        return mark(conn, bot, str(message["id"]), person, checked=checked, choices=choices), None
+    from . import org_rule_check as _org_rule_check
+
+    body = str(cast(Any, _org_rule_check).unwarned(str(message.get("body") or "")))
+    _check(conn, bot, "", person, body, message, checked=checked)
     task = dm_task(conn, bot, person, message, auth=auth)
-    marked = mark(conn, bot, str(message["id"]), person, checked=checked, choices=choices)
+    marked = mark(conn, bot, str(message["id"]), person, checked=checked, choices=choices, in_chat=task is not None)
     if task:
         from . import task_engine
 
@@ -810,26 +822,45 @@ def _reads_bot(conn: sqlite3.Connection, person: str, bot: str, auth: Any = None
     return not level or bool(level["read"])
 
 
+def _dm_chat(conn: sqlite3.Connection, bot: str, person: str, message: Row) -> bool:
+    """Whether the message is in the direct chat of exactly the bot and the person: a root chat on no task whose
+    audience is its own people (a member-private DM, or a migrated chat read by its participant list) and whose people,
+    participants and members together, are those two and no one else. A three-way DM, a Home or a company thread is
+    not."""
+    from . import threads as _threads
+
+    threads = cast(Any, _threads)
+    target = str(H.resolve_actor(conn, person) or person)
+    if not H.is_human(target):
+        return False
+    conv: Row | None = threads.root_of(conn, message.get("conversation_id"))
+    if not conv or conv.get("task_id") or threads.audience_of(conv) not in ("members", "personal", "participants"):
+        return False
+    people = {str(p) for p in conv.get("participants") or []}
+    people |= {str(r[0]) for r in conn.execute("SELECT actor FROM thread_members WHERE thread_id=?", (conv["id"],))}
+    return people == {bot, target}
+
+
+DM_TITLE = "A question for {person}"  # never the question's words: who reads the task need not read the chat
+
+
 def dm_task(conn: sqlite3.Connection, bot: str, person: str, message: Row, *, auth: Any = None) -> Row | None:
-    """The task a bot's ❓ in its direct chat with `person` waits on, so Needs you lists it with its task as any other
-    wait: private to the two of them, held by the bot when the person may read its work, else by the person (as
-    POST /api/v2/tasks files a bot's task for a person). The message names it (`refs.task`), so the ❓ marked on the
-    message is on the task while the person's reply in the chat still answers it, and a second call for the same
-    message (a retry, Send anyway) finds that task again. None for a message in any other chat or already on a task:
-    its ❓ is marked where it is."""
-    conv: Row | None = H.conversation(conn, message.get("conversation_id"))
-    if not conv or conv.get("task_id") or conv.get("scope") != "direct":
+    """The task a bot's ❓ in its direct chat with `person` (`_dm_chat`) waits on, so Needs you lists it with its task as
+    any other wait: private to the two of them, held by the bot when the person may read its work, else by the person
+    (as POST /api/v2/tasks files a bot's task for a person). Its title names the person, never the question, and it has
+    no body: a manager who reads the bot's tasks may not read the chat, so the words stay on the message, behind its own
+    read check. The message names it (`refs.task`), so the ❓ marked on the message is on the task while the person's
+    reply in the chat still answers it, and a second call for the same message (a retry, Send anyway) finds that task
+    again. It ends with its ❓ (`settle`). None for a message in any other chat or already on a task: its ❓ is marked
+    where it is."""
+    if not _dm_chat(conn, bot, person, message):
         return None
     named = H.task(conn, H.refs_task_id(H._json(message.get("refs"), {}) or {}))
     if named:
         return cast(Row, named)
     target = str(H.resolve_actor(conn, person) or person)
-    if not H.is_human(target):
-        return None
     holder = bot if _reads_bot(conn, target, bot, auth) else target
-    from . import org_rule_check as _org_rule_check
-
-    title = first_line(cast(Any, _org_rule_check).unwarned(str(message.get("body") or "")))
+    title = DM_TITLE.format(person=H.person_name(conn, target))
     with H.private_write(True):
         made: Row = H.task_create(
             conn,
@@ -847,7 +878,45 @@ def dm_task(conn: sqlite3.Connection, bot: str, person: str, message: Row, *, au
         "UPDATE messages SET refs=json_set(CASE WHEN json_valid(refs) THEN refs ELSE '{}' END, '$.task', ?) WHERE id=?",
         (made["id"], message["id"]),
     )
+    H.event(conn, bot, QUESTION_TASK, made["id"], {"message": message["id"]})
     return made
+
+
+QUESTION_TASK = (
+    "question.task"  # the event that files a direct chat's question task (`dm_task`): its task is its target
+)
+SETTLED = {
+    "replied": ("done", "Answered in the chat."),
+    "replaced": ("closed", "A newer question in the chat replaced this one."),
+    "taken_back": ("closed", "The question was taken back."),
+}
+
+
+def settle(
+    conn: sqlite3.Connection, task_ids: Iterable[object], reason: str, by: str, reply: object = None
+) -> list[str]:
+    """End each open direct-chat question task (`dm_task`) among `task_ids` with its ❓: done when the person replied
+    (`reply`, the message that answered it, kept on the event), closed when the bot replaced its question or took it
+    back. Any other task is left as it is. Returns the tasks it ended."""
+    ids = sorted({str(t) for t in task_ids if t})
+    if not ids:
+        return []
+    stubs = [
+        str(r[0])
+        for r in conn.execute(
+            "SELECT DISTINCT t.id FROM events e JOIN tasks t ON t.id=e.target WHERE e.action=? AND t.status='open' "
+            "AND e.target IN (SELECT value FROM json_each(?)) ORDER BY t.id",
+            (QUESTION_TASK, H._dump(ids)),
+        )
+    ]
+    status, note = SETTLED[reason]
+    for tid in stubs:
+        if status == "done":
+            H.task_done(conn, H.TICO_ACTOR, tid, note)
+        else:
+            H.task_close(conn, H.TICO_ACTOR, tid, note)
+        H.event(conn, by, "question.task.settled", tid, {"reason": reason, **({"reply": reply} if reply else {})})
+    return stubs
 
 
 def take_back(conn: sqlite3.Connection, mid: str, by: str) -> Row | None:
@@ -867,6 +936,7 @@ def take_back(conn: sqlite3.Connection, mid: str, by: str) -> Row | None:
     )
     H._recount(conn, by)
     H.event(conn, by, "question.cleared", found["id"], {"reason": "taken_back", "to": found["person_id"]})
+    settle(conn, [found["task_id"]], "taken_back", by)
     return found
 
 
@@ -884,21 +954,42 @@ def cleared_by(conn: sqlite3.Connection, mid: str, message_id: object) -> bool:
     return bool(found) and found[0] == message_id
 
 
+ELSEWHERE = "A question in a chat"  # a ❓'s line on its task when it was asked in another chat (`task_line`)
+
+
+def task_line(mark: Mapping[str, Any], task: Mapping[str, Any]) -> str:
+    """A ❓'s line as its task lists it (waiting_on.of): its words when it was asked on the task's own chat, else
+    ELSEWHERE, a task row without its chat included. A direct chat's question task (`dm_task`) is read by people who
+    may not read that chat (the bot's managers), and the words are the chat's: `offered_to` shows them to a reader of
+    the message."""
+    own = str(task.get("conversation_id") or "")
+    return str(mark["line"]) if own and mark["room_id"] == own else ELSEWHERE
+
+
 def offered_to(conn: sqlite3.Connection, reader: Any, waits: list[Row]) -> list[Row]:
-    """A task's waits as the request reads them, each ❓'s with the answers it offers (`choices`) only when `reader`
-    may read its marked message: the answers are its words. `reader` is the request's own threads viewer (its identity
-    and Auth, credential scope and all), as a read of that message would use; never one rebuilt from the actor id. A
-    handful of reads per task, and none for a ❓ offering none."""
+    """A task's waits as the request reads them, each ❓'s with the answers it offers (`choices`), and its words when
+    the task lists it as asked elsewhere (`task_line`), only when `reader` may read its marked message: both are its
+    words. `reader` is the request's own threads viewer (its identity and Auth, credential scope and all), as a read
+    of that message would use; never one rebuilt from the actor id. A handful of reads per task, and none for a ❓
+    asked on the task's chat offering none. The turn is one of these waits, so it reads the same."""
     from . import threads as _threads
 
     threads = cast(Any, _threads)
     for wait in waits:
         mid = mark_id(wait.get("requirement_id"))
         found = get(conn, mid) if mid else None
-        offered = choices_of(found) if found else []
-        message = H.message(conn, found["message_id"]) if found and offered else None
+        if not found:
+            continue
+        offered = choices_of(found)
+        hidden = wait.get("line") == ELSEWHERE and found["line"] != ELSEWHERE
+        if not offered and not hidden:
+            continue
+        message = H.message(conn, found["message_id"])
         if message and threads.message_readable(conn, reader, message):
-            wait["choices"] = offered
+            if offered:
+                wait["choices"] = offered
+            if hidden:
+                wait["line"] = found["line"]
     return waits
 
 
@@ -985,8 +1076,8 @@ def replied(conn: sqlite3.Connection, message: Mapping[str, Any], conv: Mapping[
     (`trusted_via`, never the client's refs) it still clears each (`plain_answers`). Whatever it clears reaches each asking agent
     (threads.deliver); a ❓ whose agent may not read the message stays open.
     A reply counts as progress on the task (task_engine.progress_mark). Returns the tasks of the marks it cleared, each
-    once ('' for a direct chat's): a shared chat can hold marks for several tasks, and the reply itself need not name
-    any."""
+    once ('' for a direct chat's from before): a shared chat can hold marks for several tasks, and the reply itself need
+    not name any. A direct chat's question task ends with its answer (`settle`) and is not among them."""
     sender = str(message.get("sender_id") or "")
     if not H.is_human(sender) or message.get("kind") == "notice":
         return []
@@ -1035,33 +1126,10 @@ def replied(conn: sqlite3.Connection, message: Mapping[str, Any], conv: Mapping[
     )
     for bot in sorted({str(r[1]) for r in found}):
         H._recount(conn, bot)
-    return sorted({str(r[2] or "") for r in found})
-
-
-def approval_answered(conn: sqlite3.Connection, task_id: object, person: str, answer_id: str) -> list[str]:
-    """A person OK'd or sent back a stage's page on a task: that approval was the ask, so each open ❓ to them on the
-    task clears with it (`cleared_reason` 'approval'), as a reply clears one. Not a reply: no `cleared_message_id`, so it
-    is not counted as one (task_engine.progress_mark); the answer itself is the task's progress. Returns the marks'
-    ids."""
-    if not task_id or not H.is_human(person):
-        return []
-    found = conn.execute(
-        "SELECT id, bot_id FROM question_marks WHERE task_id=? AND person_id=? AND cleared_at IS NULL",
-        (str(task_id), person),
-    ).fetchall()
-    if not found:
-        return []
-    ids = [str(r[0]) for r in found]
-    conn.execute(
-        "UPDATE question_marks SET cleared_at=?, cleared_reason='approval', cleared_by_id=? "
-        "WHERE id IN (SELECT value FROM json_each(?)) AND cleared_at IS NULL",
-        (H.now(), person, H._dump(ids)),
-    )
-    for bot in sorted({str(r[1]) for r in found}):
-        H._recount(conn, bot)
-    for mid in ids:
-        H.event(conn, person, "question.cleared", mid, {"reason": "approval", "answer": answer_id})
-    return ids
+    tasks = {str(r[2] or "") for r in found}
+    # a direct chat's question task ends with its answer, which the event names
+    ended = settle(conn, tasks, "replied", sender, reply=message["id"])
+    return sorted(tasks - set(ended))
 
 
 def after_reply(conn: sqlite3.Connection, task_id: object, by: str, why: str = "Replied") -> None:

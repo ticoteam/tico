@@ -722,7 +722,9 @@ def of(
         out = [wait for wait in out if not (wait.state in (BOT, PAUSED) and not wait.fix and wait.who in asking)]
     for m in marks:
         since = m.get("given_at") or m["created_at"]  # a ❓ given to someone waits on them from the give
-        out.append(Wait(PERSON, m["person_id"], m["line"], question_marks.wait_id(m), since, ask=True))
+        out.append(
+            Wait(PERSON, m["person_id"], question_marks.task_line(m, row), question_marks.wait_id(m), since, ask=True)
+        )
     if blockers:
         # It depends on a task still open: that is all it waits on, nobody's turn, until the task ends (task_depends).
         # An OK or an answer asked of a person, and a cause a person fixes first, stay theirs, as under a bot's snooze.

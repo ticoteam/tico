@@ -225,6 +225,26 @@ describe('Tasks', () => {
     expect((await pills()).some(([name]) => name === 'Done')).toBe(false);
   });
 
+  it("Snoozed gives each snoozed item on one task's row its own Unsnooze, by its own id", async () => {
+    const t = brief('t9', 9, 'Pay the plumber', 'eng');
+    const until = '2099-01-01T00:00:00Z';
+    snoozedAsks = [{
+      ...SNOOZED_ASK,
+      children: [
+        { id: 'v1:t9', kind: 'ask', task_id: 't9', line: 'Approve the transfer', since: '2026-11-20T09:00:00Z', snoozed_until: until },
+        { id: 'qmark:m9', kind: 'question', task_id: 't9', line: 'Which account?', since: '2026-11-21T09:00:00Z', snoozed_until: until, href: '/threads/c9' },
+      ],
+      task: t,
+    }];
+    show('/tasks?pill=snoozed');
+    expect(await screen.findByTitle('Which account?')).toBeTruthy();
+    expect(screen.getByTitle('Approve the transfer')).toBeTruthy();
+    const buttons = screen.getAllByRole('button', { name: 'Unsnooze' });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1]!);
+    await waitFor(() => expect(posts.filter((p) => p.url === '/api/v2/needs-you/unsnooze')).toEqual([{ url: '/api/v2/needs-you/unsnooze', body: { id: 'qmark:m9' } }]));
+  });
+
   it('with nothing waiting on you, For you says so and its pill has no count', async () => {
     needs = [];
     show('/tasks');
