@@ -415,15 +415,14 @@ def _many_sql(kind: str) -> str:
     return claim_held_sql(many=True)
 
 
-WAITS = (CLAIM_HELD, RATE_LIMITED)  # task reads that name each bot with its wait's end
-
-
 def _held_bots(kind: str, bots: str, now: str) -> set[str]:
-    """The bots a task read (`_task_reads`) names: for a wait (WAITS) only those whose wait is still ahead of `now`."""
+    """The bots a task read (`_task_reads`) names: for CLAIM_HELD only those whose wait is still ahead of `now`. A rate
+    limit's hold holds its bot while it is open, past its until_at too: it ends only once none of its runs is still
+    held (limits.readmit_due lets them go, up to a tick's share at a time), and its until_at is when they start."""
     found: set[str] = set()
     for each in bots.split(","):
         bot, _, until = each.partition(" ")
-        if bot and (kind not in WAITS or until > now):
+        if bot and (kind != CLAIM_HELD or until > now):
             found.add(bot)
     return found
 
@@ -637,9 +636,10 @@ def limited_until(c: Any, job: Row) -> str | None:
 
 
 def _rate_limited(a: _Ask) -> bool:
+    # Held until limits.readmit_due lets the run go, which clears its hold_kind: a run past its until_at that waits for
+    # the next tick's share is still held, and its until_at is still when it starts.
     if a.job is not None:
-        until = limited_until(a.c, a.job)
-        return bool(until) and str(until) > str(H.now())
+        return limited_until(a.c, a.job) is not None
     return a.on_task(RATE_LIMITED)
 
 

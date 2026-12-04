@@ -1042,6 +1042,26 @@ def arrived_after_end(conn: "sqlite3.Connection", task: Row, created_at: str) ->
     return ended_note(conn, str(task["id"]))
 
 
+_ON_ENGINE = "SELECT 1 FROM tasks WHERE id=? AND pipeline_id IS NOT NULL"
+
+
+def charged_task(conn: "sqlite3.Connection", message_id: str) -> str | None:
+    """The engine task a run on this message is charged to (limits `task.auto_run`, turn_budgets.charge): the task its
+    wake key names, else the one `message_task` reads, when that task is on the engine; None for a run about no engine
+    task, and for the server's "/goal clear", which does no work on one. The same task `may_start_decision` admits."""
+    H = _h()
+    found = conn.execute("SELECT wake_key, refs, sender_id FROM messages WHERE id=?", (message_id,)).fetchone()
+    if not found:
+        return None
+    refs: Row = H._json(found[1], {}) or {}
+    if found[2] == H.TICO_ACTOR and refs.get("command") and refs.get("goal_action") == "clear":
+        return None
+    for named in (str(found[0]).split(":", 1)[0] if found[0] else None, message_task(conn, message_id)):
+        if named and conn.execute(_ON_ENGINE, (named,)).fetchone():
+            return str(named)
+    return None
+
+
 def ended_note(conn: "sqlite3.Connection", task_id: str) -> bool:
     """Say in the task's history, at most once a day (limits `task.ended_note`), that work arrived after it ended and
     did not run: never silent, never a chat line. Answers whether it wrote one."""

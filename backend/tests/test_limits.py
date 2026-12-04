@@ -371,6 +371,10 @@ def test_a_hold_with_jobs_past_one_ticks_share_stays_until_they_all_go_back(c, g
     time_machine.move_to(limits.iso(until), tick=False)
     assert len(limits.readmit_due(c)) == limits.READMIT_AT_MOST
     assert c.execute("SELECT released_at FROM holds WHERE id=?", (hold["id"],)).fetchone()[0] is None  # one still held
+    # The one left for the next tick is still paused by the limit, on its run and on its task, though its time passed.
+    left = dict(c.execute("SELECT * FROM jobs WHERE held=1 AND hold_kind='limited'").fetchone())
+    assert "rate limit" in (holds.queued_reason(c, "builder", job=left) or "")
+    assert task_wakes.task_cause(c, row["id"], BUILDER) == task_wakes.RATE_LIMITED
     E.snooze(c, row["id"], ANA)
     assert c.execute("SELECT released_how FROM holds WHERE id=?", (hold["id"],)).fetchone()[0] == "moot"
     assert not c.execute("SELECT 1 FROM jobs WHERE held=1 AND hold_kind='limited'").fetchone()  # none left stuck
@@ -392,3 +396,32 @@ def test_a_requeue_paused_by_its_limit_says_until_when_once(c, general):
 def test_the_prune_seeks_old_hits_by_time(c):
     plan = " ".join(str(r[3]) for r in c.execute("EXPLAIN QUERY PLAN DELETE FROM limit_hits WHERE at<?", (T0,)))
     assert "limit_hits_at" in plan, plan
+
+
+@pytest.mark.parametrize("acted", [False, True])
+def test_a_run_handed_back_before_it_started_gives_its_limits_back_only_if_it_did_nothing(api, acted):
+    machine = runner(api, "ana")
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    post(api, "tasks", {"owner": "ops", "title": "Plan the week", "body": "Draft it."})
+    aid = claim(api, machine)["id"]
+    if acted:
+        with api.app.state.store.transaction() as c:
+            c.execute("UPDATE attempts SET writes=1 WHERE id=?", (aid,))  # it wrote before its start was acknowledged
+    post(api, f"attempts/{aid}/complete", {"outcome": "interrupted", "last_seq": 0}, machine["token"])
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT state FROM attempts WHERE id=?", (aid,)).fetchone()[0] == "expired"  # handed back
+        assert bool(_hits_of(c, aid)) is acted
+
+
+def test_a_run_is_charged_to_its_engine_task_and_never_to_a_wake_keys_stray_prefix(c, general):
+    row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
+    assert task_wakes.charged_task(c, _start_job(c, row["id"])["message_id"]) == row["id"]
+    stray = H.new_id()
+    c.execute(
+        "INSERT INTO messages (id, conversation_id, sender_id, recipient_id, kind, body, refs, created_at, wake_key) "
+        "VALUES (?,?,?,?,'notice','News.','{}',?,?)",
+        (stray, row["conversation_id"], H.TICO_ACTOR, BUILDER, H.now(), "not-a-task:x:owner:0"),
+    )
+    assert task_wakes.charged_task(c, stray) is None  # its key names no engine task: charged to none, as admitted
+    assert task_wakes.charged_task(c, "no-such-message") is None

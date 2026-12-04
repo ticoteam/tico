@@ -16,6 +16,12 @@ from typing import Any, TYPE_CHECKING
 if TYPE_CHECKING:
     from .execution import Execution
 
+# A lease that did something before its start was acknowledged: a tool call, or a write.
+ACTED_SQL = (
+    "SELECT 1 FROM attempt_events WHERE attempt_id=? AND kind='tool' UNION ALL "
+    "SELECT 1 FROM attempts WHERE id=? AND writes>0 LIMIT 1"
+)
+
 # What execution.Execution binds as its methods.
 __all__ = [
     "expire",
@@ -119,14 +125,7 @@ def expire(
                 continue
             # A start that reported a tool call or a push did run something: like a running turn, it may have
             # pushed, sent or paid, so it is held for a check (auto_reconcile), never put back in line blindly.
-            acted = (
-                row["state"] == "leased"
-                and c.execute(
-                    "SELECT 1 FROM attempt_events WHERE attempt_id=? AND kind='tool' UNION ALL "
-                    "SELECT 1 FROM attempts WHERE id=? AND writes>0 LIMIT 1",
-                    (row["id"], row["id"]),
-                ).fetchone()
-            )
+            acted = row["state"] == "leased" and c.execute(ACTED_SQL, (row["id"], row["id"])).fetchone()
             retry_state = state = "queued" if row["state"] == "leased" and not acted else "uncertain"
             jobs = c.execute(
                 "SELECT j.id,j.message_id,t.status AS task_status FROM jobs j "
@@ -525,7 +524,10 @@ def hand_back(
     )
     from . import limits
 
-    limits.release_action(c, row["id"])  # handed back before it started: the limits it was charged give the run back
+    if not c.execute(ACTED_SQL, (row["id"], row["id"])).fetchone():
+        # Handed back before it started, having done nothing: the limits it was charged give the run back. One that
+        # called a tool or wrote first keeps its charge, as it does when its lease lapses (`expire`).
+        limits.release_action(c, row["id"])
     E.task_reads.run_moved(c, row["id"])
     E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
     if payer:

@@ -1370,8 +1370,7 @@ class Execution:
             return {"attempt": None, "dropped": True}
         from . import task_wakes
 
-        decision = task_wakes.may_start_decision(c, row["message_id"])
-        if not isinstance(decision, task_wakes.Admit):
+        if not task_wakes.may_start(c, row["message_id"]):
             # The engine canceled its wake: the bot has no turn on the task now, the task ended, or the visit started
             # its 7 runs since it last changed. Under this write lock, so two claims never both take the seventh. The
             # never-stuck check writes a lost wake again for a bot that still has a turn, and hands a task at 7 runs to
@@ -1493,9 +1492,10 @@ class Execution:
         # The rate limits, charged last, by the run's own id: the bot's per-minute pace and the task's automatic runs
         # (turn_budgets.charge). Over one, the claim defers the job (`limited`) and takes the next.
         aid = H.new_id()
-        charged = turn_budgets.charge(c, row, msg, aid, decision.task_id)
+        charge_task = task_wakes.charged_task(c, row["message_id"])
+        charged = turn_budgets.charge(c, row, msg, aid, charge_task)
         if isinstance(charged, limits.Limited):
-            return {"attempt": None, "dropped": True, "limited": (charged, decision.task_id)}
+            return {"attempt": None, "dropped": True, "limited": (charged, charge_task)}
         generation = row["generation"] + int(burst is not None)
         token = secrets.token_urlsafe(32)
         until = H.shift(H.now(), seconds=self.store.settings.lease_seconds)
