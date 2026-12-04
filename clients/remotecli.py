@@ -319,7 +319,7 @@ def run(args, who=None):
         return {"written": hubtools.write_fixture(found, Path(args.out or "."))}
     if fn == "roadmap tasks":
         return via_tool(client, args)
-    if args.cmd in ("chat", "replay"):
+    if args.cmd == "chat":
         return via_tool(client, args)
     if fn == "audit":
         return via_tool(client, args)
