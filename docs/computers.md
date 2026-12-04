@@ -247,10 +247,8 @@ When a tool cannot write its data folder, Health names the reported folder probl
 
 ### Which connection a bot runs on
 
-An agent uses its **Paid by** choice for the tool running the turn. An older runner can take the turn when that payer
-matches the computer's current provider for the tool. For a pool, the older runner keeps its current plan while
-that plan belongs to the pool and can pay. A legacy computer can refresh its last delivered Claude plan while
-it hosts an agent still authorized for the plan. A turn with a different payer waits for the computer to update.
+An agent uses its **Paid by** choice for the tool running the turn, handed to that turn alone. A computer whose
+runner cannot take a turn's own credential (`attempt_credentials_v1`) is asked to update before it runs a paid turn.
 
 ### Company subscriptions
 

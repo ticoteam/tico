@@ -202,7 +202,7 @@
         "attempt_credential_required": {"type": "boolean", "x-note": "Sent only with attempt_credentials_v1. The runner must wait for a valid credential before starting the turn."},
         "attempt_credential": {"type": "object", "additionalProperties": true, "x-note": "The selected payer credential and optional Codex shell payer for this attempt. Sent only with attempt_credentials_v1, outside the claim receipt, and never persisted by the runner."},
         "local_model_keys_only": {"type": "boolean", "x-note": "The runner ignores cached shared model keys when this server uses per-agent payers. Older servers omit it."},
-        "subscriptions": {"type": "array", "x-note": "Provider ids and kinds, never values. For model_exit delivery, exit_generation binds the claim to the selected exit. The direct primary payer comes from attempt_credential or credential-runtime for a matching old runner. A shell payer comes in attempt_credential.shell.", "items": {"type": "object", "additionalProperties": true}},
+        "subscriptions": {"type": "array", "x-note": "Provider ids and kinds, never values. For model_exit delivery, exit_generation binds the claim to the selected exit. The direct primary payer comes from attempt_credential. A shell payer comes in attempt_credential.shell.", "items": {"type": "object", "additionalProperties": true}},
         "source_continuation": {"type": "object", "additionalProperties": true},
         "worktrees": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
         "learned": {"oneOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}]},

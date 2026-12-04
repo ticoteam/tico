@@ -585,7 +585,7 @@ def _ordered(c, subs, runtime, ctx=None):
     return sorted(subs, key=lambda sub: pick_key(sub, _plan_usage(c, row(c, sub["id"]) or sub, runtime, ctx)))
 
 
-def _pick(c, runner_id, runtime, entry, loads=None, *, scoped=False):
+def _pick(c, runner_id, runtime, entry, loads=None):
     """The plan a turn on `runtime` here signs in with from a person's set (`entry`, as `_given` reads it), or None when
     every plan is held or needs reconnecting. The plan in use stays while it is available, so a bot's session does not
     restart each time the readings shift; else the next is the first available plan in pick order (`pick_key`). Read
@@ -596,18 +596,11 @@ def _pick(c, runner_id, runtime, entry, loads=None, *, scoped=False):
     if current and available(c, current, runtime, loads):
         return current
     values = read_cache.cache(c)
-    key = ("model_subscriptions.pick", runner_id, runtime, scoped)
+    key = ("model_subscriptions.pick", runner_id, runtime)
     if values is not None and key in values:
         return values[key]
     ready = [m for m in entry["members"] if available(c, m, runtime, loads)]
-    if scoped:
-        chosen = min(
-            ready,
-            key=lambda sub: pick_key(sub, _plan_usage(c, sub, runtime, payer_usage_context(sub))),
-            default=None,
-        )
-    else:
-        chosen = (_ordered(c, ready, runtime) or [None])[0]
+    chosen = (_ordered(c, ready, runtime) or [None])[0]
     if values is not None:
         values[key] = chosen
     return chosen
@@ -668,33 +661,6 @@ def _runner_takes(runner, sub):
         # A runner that cannot put the token in a turn's own file never gets one: its turns run as if none were given.
         return claude_login.takes_turns(runner)
     return bool(runner)
-
-
-def legacy_current(c, runner_id, runtime, caps, loads=None):
-    """The payer an older computer can carry, using only its binding and the bound plans' usage."""
-    from .agent_subscriptions import CAPABILITY
-    from . import claude_login
-
-    if "model_subscriptions_v1" not in caps or CAPABILITY in caps:
-        return None
-    given = loads.given if loads is not None else given_of(c, [runner_id])
-    current = given.get((runner_id, runtime))
-    if current and current.get("person"):
-        current = _pick(c, runner_id, runtime, current, loads, scoped=True)
-    if (
-        current
-        and available(c, current, runtime, loads)
-        and (current["kind"] != "claude_login" or claude_login.CAPABILITY in caps)
-        and carries(current["kind"], caps)
-    ):
-        return current
-    return None
-
-
-def legacy_matches(c, runner_id, runtime, sub, caps):
-    """A runner with a shared binding can carry the turn's exact payer and revision."""
-    current = legacy_current(c, runner_id, runtime, caps)
-    return bool(current and (current["id"], current["revision"]) == (sub["id"], sub["revision"]))
 
 
 def held_plan(c, runner_id, runtime, loads=None, profile=""):
@@ -2879,7 +2845,7 @@ def hand_out(c, attempt_id, chosen, runner_id):
                 "name": sub["name"],
                 "revision": sub["revision"],
                 "billing": spec["billing"],
-                "source": "agent" if delivery and delivery != "legacy" else "computer",
+                "source": "agent" if delivery else "computer",
                 **metadata,
             }
         )
@@ -2972,18 +2938,13 @@ def payer_refusal(c, runner_id, attempt_id, delivery):
             sub, route = bound
             return None if plan_exits.remotely_ready(c, sub, route) else plan_exits.waiting(plan_exits.selected(c, sub))
         return PAYER_UNAVAILABLE
-    if delivery not in ("claim", "legacy"):
+    if delivery != "claim":
         return PAYER_UNAVAILABLE
     given = _leased_payer(c, runner_id, attempt_id, delivery)
     if not (sub := _lease_subscription(c, given)) or not _direct_payer(c, runner_id, given, sub):
         return PAYER_UNAVAILABLE
     caps = H._json(given["capabilities"], []) or []
-    ready = (
-        legacy_matches(c, runner_id, given["runtime"], sub, caps)
-        if delivery == "legacy"
-        else CAPABILITY in caps and carries(sub["kind"], caps)
-    )
-    return None if ready else PAYER_UNAVAILABLE
+    return None if CAPABILITY in caps and carries(sub["kind"], caps) else PAYER_UNAVAILABLE
 
 
 def _direct_payer(c, runner_id, given, sub):
@@ -3043,38 +3004,10 @@ def claim_credential(c, vault, runner_id, attempt_id, delivery="claim"):
     return _lease_value(c, vault, given, sub, delivery)
 
 
-def legacy_credential(c, vault, who):
-    """Open a legacy turn's payer through the computer's current shared binding."""
-    given = _leased_payer(c, who.runner_id, who.attempt_id, "legacy")
-    if (
-        not (sub := _lease_subscription(c, given))
-        or not _direct_payer(c, who.runner_id, given, sub)
-        or not legacy_matches(c, who.runner_id, given["runtime"], sub, H._json(given["capabilities"], []) or [])
-    ):
-        return None
-    if credential := _lease_value(c, vault, given, sub):
-        if given["runtime"] == "claude":
-            # Remember the plan actually delivered so its refresh still has a destination after expiry.
-            c.execute(
-                "UPDATE computer_subscriptions SET subscription_id=? WHERE runner_id=? AND runtime=? "
-                "AND person=? AND person<>'' AND subscription_id IS NOT ?",
-                (sub["id"], who.runner_id, given["runtime"], sub["owner_id"], sub["id"]),
-            )
-        H.event(
-            c,
-            who.actor,
-            "subscription.sent_to_computer",
-            sub["id"],
-            {"attempt": who.attempt_id, "runner": who.runner_id, "runtime": given["runtime"]},
-        )
-    return credential
-
-
 def refreshed(c, vault, who, body):
     """A runner sends back a ChatGPT login its CLI refreshed in a turn it ran on it. Only from a live run (leased or
-    running on this computer, with a current lease) that was handed the subscription. Legacy attempts still rely
-    on their computer's binding. The stored revision must match the turn's and the file must belong to the same
-    account. A kept file moves the run's record to the new revision."""
+    running on this computer, with a current lease) that was handed the subscription. The stored revision must match
+    the turn's and the file must belong to the same account. A kept file moves the run's record to the new revision."""
     if who.role != "runner":
         raise Problem("forbidden", "Only a registered computer may send this", 403)
     given = c.execute(
@@ -3101,8 +3034,6 @@ def refreshed(c, vault, who, body):
         return {"stored": False}  # only the exit's refresh lease can update a managed turn
     if sub["revision"] != body.revision or given["revision"] != body.revision:
         return {"stored": False}
-    if given["delivery"] == "legacy" and payer_refusal(c, who.runner_id, body.attempt, "legacy"):
-        raise Problem("stale_lease", "That run has ended or no longer signs in with this subscription", 409)
     value, preview = checked("codex_login", body.value.get_secret_value())
     old = json.loads(value_of(c, vault.cipher, sub) or "{}")
     account = lambda v: (v.get("tokens") or {}).get("account_id") or ""
