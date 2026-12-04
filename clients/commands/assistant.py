@@ -2,6 +2,7 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
+import argparse
 import json
 import re
 from pathlib import Path
@@ -793,17 +794,26 @@ ASSISTANT = (
 # `tico update ...` and `tico changelog ...` (clients/cli_spec.py). `update create` is still built in
 # clients/hubcli.py, with its own argument list.
 UPDATE = (Group("update", "create, read and reply to the bots' and people's updates"),)
+# `--kind` was the daily/weekly switch. Installed playbooks still pass it (`tico update list --kind weekly`), so it is
+# parsed, hidden and never sent: every update is one kind now.
+RETIRED_KIND = Arg("kind", flag="--kind", local=True, help=argparse.SUPPRESS)
 # After the hand-built `update create`, so `tico update` lists its leaves in the order it always has.
 UPDATE_AFTER_CREATE = (
     Command(
         "update redo",
         "ask the bots again for a past day's update in the current shape (owner)",
-        args=(Arg("day", flag="--day"), Arg("bots", flag="--bot"), Arg("managers", flag="--with-managers")),
+        args=(
+            Arg("day", flag="--day"),
+            Arg("bots", flag="--bot"),
+            Arg("managers", flag="--with-managers"),
+            RETIRED_KIND,
+        ),
         example="tico update redo --day 2026-11-14 --bot builder",
     ),
     Command(
         "update list",
         "updates from bots and people, newest first",
+        args=(RETIRED_KIND,),
         example="tico update list --unread",
     ),
     Command("update show", example="tico update show u1"),

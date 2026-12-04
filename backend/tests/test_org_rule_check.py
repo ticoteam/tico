@@ -1924,6 +1924,18 @@ def test_send_anyway_delivers_a_held_chat_and_update_once(ruled, monkeypatch):
     assert len([call for call in judge.calls if call["label"].startswith("rule-check")]) == 2
 
 
+def test_send_anyway_posts_a_legacy_week_in_review_held_with_only_its_slides(ruled, monkeypatch):
+    api, _ = ruled
+    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
+    color_rule(api, if_broken="escalate", reviewer="ben")
+    slides = {"goal": "Synthetic goal", "done": ["Our favorite color is blue."], "focus": ["Ship it"], "blockers": []}
+    held = post(api, "updates", {"body": "", "slides": slides, "kind": "weekly"}, token="ops-test")["held"]["id"]
+    assert send_anyway(api, held)["hold"]["state"] == "sent"
+    assert [r["body"] for r in sql(api, "SELECT body FROM updates WHERE bot='ops'")] == [
+        "- Our favorite color is blue.\n- Next, Ship it"
+    ]
+
+
 def test_send_anyway_refuses_an_automation_whose_actor_changed(ruled):
     api, _ = ruled
     color_rule(api, if_broken="escalate", reviewer="ben")

@@ -203,6 +203,14 @@ def _update_text(body):
     return body.body.strip()
 
 
+def _unified(body):
+    """A post in the one shape: a legacy week in review held with only `slides` (an empty body) becomes their bullets,
+    so its rule check and Send anyway read and post words instead of failing as empty."""
+    if body.body.strip() or not body.slides:
+        return body
+    return body.model_copy(update={"body": updates.legacy_slides_body(body.slides)})
+
+
 def _update_write(c, who, body, rc=None, replayed=False, named_day=True):
     """One update, as `POST /api/v2/updates` posts it and Send anyway replays it (`replayed`): a bot's is checked
     against the org rules for the whole company, which reads it. Held, nothing is posted; warned, the line leads
@@ -217,6 +225,7 @@ def _update_write(c, who, body, rc=None, replayed=False, named_day=True):
         author = who.actor
     else:
         raise Problem("identity", "A bot or a person posts their own update", 403)
+    body = _unified(body)
     if not replayed and not named_day:
         body = body.model_copy(update={"day": updates.today()})
     try:
@@ -261,7 +270,7 @@ def _update_fixed(body):
         date.fromisoformat(day)
     except ValueError:
         raise Problem("day", "An update is for today, or for the day Tico asked you to redo", 422) from None
-    return body.model_copy(update={"day": day})
+    return _unified(body).model_copy(update={"day": day})
 
 
 @router.post("/api/v2/updates")
@@ -398,7 +407,15 @@ def update_settings(request: Request, bot: str, body: M.UpdateSettings, deps: In
         nonlocal bot
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         may_edit_routines(c, who, bot)
-        return {"bot": bot, **updates.set_settings(c, bot, body.daily, body.weekly, body.every_days)}
+        if body.daily is not None or body.weekly is not None:
+            # Retired: an author's cadence is every_days alone. Echoing daily=false back would look like a bot was
+            # turned off when it is still asked; the stored columns stay for a rollback.
+            raise Problem(
+                "retired_field",
+                "daily and weekly no longer change anything: set every_days (1 to 30) for how often it writes",
+                422,
+            )
+        return {"bot": bot, **updates.set_settings(c, bot, every_days=body.every_days)}
 
     return mutate(request, body, work)
 

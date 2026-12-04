@@ -22,7 +22,7 @@ covered (the calendar month just ended).
 
 ## 3. Collect the month's story
 
-Read `tico update list --kind weekly` and `tico meeting search --since <first of month>`. Apply `.claude/skills/write-investor-and-board-updates/SKILL.md`: three to five
+Read `tico update list` and `tico meeting search --since <first of month>`. Apply `.claude/skills/write-investor-and-board-updates/SKILL.md`: three to five
 highlights, one to three lowlights, each dated and sourced, with the exclusions removed.
 
 ## 4. Write the asks

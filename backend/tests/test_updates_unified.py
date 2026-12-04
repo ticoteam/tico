@@ -215,3 +215,159 @@ def test_a_manager_steers_from_counts_and_clipped_latest_updates_of_reports_it_m
     steer = [x for x in text.splitlines() if x.startswith("- Research —")]
     assert steer == ["- Research — no check-in — 1 runs / 1 no-change — 0 unlinked open tasks"]
     assert "$" not in text.split("Your reports (since your last update):")[1]
+
+
+def test_the_migration_keeps_the_sent_request_over_a_lower_ranked_queued_one():
+    db = sqlite3.connect(":memory:")
+    db.executescript(
+        "CREATE TABLE update_queue(id TEXT PRIMARY KEY, bot TEXT, kind TEXT, day TEXT, rank INTEGER, state TEXT, "
+        "reason TEXT, done_at TEXT, UNIQUE(bot, kind, day));"
+        "CREATE TABLE updates(id TEXT PRIMARY KEY, bot TEXT, kind TEXT, day TEXT, UNIQUE(bot, kind, day));"
+    )
+    db.executemany(
+        "INSERT INTO update_queue(id,bot,kind,day,rank,state) VALUES(?,?,?,?,?,?)",
+        [
+            ("queued-first", "ops", "daily", DAY, 0, "queued"),
+            ("sent-later", "ops", "weekly", DAY, 5, "sent"),
+            ("sent-3", "finance", "daily", DAY, 3, "sent"),
+            ("sent-1", "finance", "weekly", DAY, 1, "sent"),
+        ],
+    )
+    db.executescript(MIGRATION.read_text())
+    rows = {r[0]: r[1:] for r in db.execute("SELECT id, kind, state FROM update_queue")}
+    assert rows["sent-later"] == ("update", "sent"), "the request out keeps the day: its job settles against it"
+    assert rows["queued-first"] == ("daily", "skipped")
+    assert rows["sent-1"] == ("update", "sent") and rows["sent-3"] == ("daily", "skipped"), "two out: the lower rank"
+
+
+def test_an_earlier_post_that_day_does_not_settle_a_request_still_out(api):
+    day = updates.today()
+    earlier = H.shift(H.now(), minutes=-30)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at) "
+            "VALUES('legacy','ops','daily',?,'x','- Synthetic earlier words',?,?)",
+            (day, earlier, earlier),
+        )
+        asked(c, "ops", day, state="sent", sent_at=H.now())
+        row = c.execute("SELECT * FROM update_queue WHERE bot='ops' AND day=?", (day,)).fetchone()
+        assert updates.settle_sent(c, row) is True, "still going: its run and receipts are waited for"
+        assert c.execute("SELECT state FROM update_queue WHERE id=?", (row["id"],)).fetchone()[0] == "sent"
+        updates.post(c, "ops", "- Synthetic new words", day=day)
+        assert updates.settle_sent(c, row) is False
+        assert c.execute("SELECT state FROM update_queue WHERE id=?", (row["id"],)).fetchone()[0] == "posted"
+
+
+def test_a_scheduled_request_on_a_day_already_posted_is_not_sent(api):
+    day = updates.today()
+    with api.app.state.store.transaction() as c:
+        updates.post(c, "ops", "- Synthetic words", day=day)
+        asked(c, "ops", day, state="queued")
+        updates.dispatch(c, build=False)
+        row = c.execute(
+            "SELECT state, message_id, reason FROM update_queue WHERE bot='ops' AND day=?", (day,)
+        ).fetchone()
+    assert (row["state"], row["message_id"]) == ("posted", None), "asked already: no second request"
+    assert row["reason"] == updates.ALREADY_POSTED
+
+
+def test_a_historical_redo_reads_nothing_posted_or_run_after_its_day(api, monkeypatch):
+    bot(api, "research", "Research")
+    monkeypatch.setattr(
+        updates,
+        "direct_reports",
+        lambda c, author, chart=None: [H.resolve_bot(c, "research")["id"]] if author == "ops" else [],
+    )
+    then, later = "2026-09-29T18:00:00.000000Z", H.now()
+    with api.app.state.store.transaction() as c:
+        research = H.resolve_bot(c, "research")["id"]
+        updates.post(c, research, "- Synthetic report then", day="2026-09-28")
+        c.execute("UPDATE updates SET created_at=?, updated_at=? WHERE bot=?", (then, then, research))
+        updates.post(c, research, "- Synthetic report later", day=updates.today())
+        for at in (then, later):
+            c.execute(
+                "INSERT INTO attempts(id,bot_id,created_at,state,writes,did_nothing) VALUES(?,?,?,'completed',0,1)",
+                (H.new_id(), research, at),
+            )
+        c.execute(
+            "INSERT INTO goals(id,title,owner_id,created_at,created_by_id,updated_at) "
+            "VALUES('g_r','Synthetic goal',?,?,'human:ana',?)",
+            (H.bot_actor(research), then, then),
+        )
+        for at, signal in ((then, "at_risk"), (later, "on_track")):
+            c.execute(
+                "INSERT INTO goal_checkins(id,goal_id,created_at,author,sender_id,body,signal) "
+                "VALUES(?,'g_r',?,?,?,'Synthetic check-in',?)",
+                (H.new_id(), at, H.bot_actor(research), H.bot_actor(research), signal),
+            )
+        text = updates.request_text(c, "ops", DAY, redo=True)
+        asked(c, "ops", DAY, state="sent", redo=1, sent_at=H.now())
+        posted = updates.post(c, "ops", "- Synthetic redo", day=DAY)
+        then_id = c.execute("SELECT id FROM updates WHERE bot=? AND day='2026-09-28'", (research,)).fetchone()[0]
+    assert "Synthetic report then" in text and "Synthetic report later" not in text
+    assert "- Research — at risk (2026-09-29) — 1 runs / 1 no-change" in text
+    assert posted["inputs"] == [{"id": then_id, "author": research}], "its links stop at the day's end too"
+
+
+def test_a_redone_scheduled_ask_still_counts_for_its_slot(api):
+    friday, monday = "2026-09-25", "2026-09-28"
+    with api.app.state.store.transaction() as c:
+        updates.set_settings(c, "ops", every_days=7)
+        asked(c, "ops", friday, state="posted", sent_at=H.now())
+        assert updates.last_asked(c, "ops") == friday
+        updates.redo(c, friday, ["ops"])
+        row = c.execute("SELECT redo, sent_at, state FROM update_queue WHERE bot='ops' AND day=?", (friday,)).fetchone()
+        assert tuple(row) == (1, None, "queued"), "the redo is asked like any request"
+        assert updates.last_asked(c, "ops") == friday, "the Friday ask is not forgotten"
+        assert not updates.is_due(c, "ops", monday), "no second ask in the same slot"
+        assert updates.is_due(c, "ops", "2026-10-02")
+
+
+def test_a_snoozed_tasks_old_ask_stays_out_of_the_cleanup_list(api):
+    old = H.shift(H.now(), days=-10)
+    with api.app.state.store.transaction() as c:
+        snoozed = task(c, "Synthetic snoozed ask")
+        ask_mark(c, snoozed["id"], old)
+        c.execute(
+            "INSERT INTO snoozes(id,task_id,by_id,created_at) VALUES(?,?,'bot:ops',?)",
+            (H.new_id(), snoozed["id"], H.now()),
+        )
+        assert updates.quiet_tasks(c, "ops", H.now()) == []
+
+
+def test_a_retry_asks_only_for_the_post_and_never_the_cleanup_again(api):
+    day = updates.today()
+    with api.app.state.store.transaction() as c:
+        task(c, "Synthetic stale task", updated_at=H.shift(H.now(), days=-10))
+        asked(c, "ops", day, state="queued", tries=1)
+        row = c.execute("SELECT * FROM update_queue WHERE bot='ops' AND day=?", (day,)).fetchone()
+        body = updates.send_request(c, row)["body"]
+    for repeated in ("Clean up", "tico_goal_checkin", "file at most one task", "Learnings for", "Steer from"):
+        assert repeated not in body, repeated
+    assert "tico_update_create" in body and "Open:\n- Synthetic stale task" in body, "the facts to write from stay"
+    assert body.startswith(updates.RETRY_LEAD.format(day=day))
+
+
+def test_a_legacy_double_post_day_reads_the_row_written_last_everywhere(api):
+    from backend import automation_actions
+
+    day = updates.today()
+    older, newer = H.shift(H.now(), minutes=-20), H.shift(H.now(), minutes=-10)
+    with api.app.state.store.transaction() as c:
+        for uid, kind, body, at in (
+            ("d1", "daily", "- Synthetic daily", older),
+            ("w1", "weekly", "- Synthetic weekly", newer),
+        ):
+            c.execute(
+                "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at) VALUES(?,'ops',?,?,'x',?,?,?)",
+                (uid, kind, day, body, at, at),
+            )
+        assert "Synthetic weekly" in automation_actions._pointer(c, "ops", "Synthetic briefing")
+        assert "What you posted then:\n- Synthetic weekly" in updates.request_text(c, "ops", day, redo=True)
+        assert updates.post(c, "ops", "- Synthetic new words", day=day)["id"] == "w1"
+        assert updates.day_update(c, "ops", day, "id")["id"] == "w1"
+        asked(c, "ops", day, kind="daily", state="skipped", rank=0)
+        asked(c, "ops", day, kind="weekly", state="queued", rank=5)
+        updates.requeue(c, "ops", day, 9, "again")
+        rows = {r["kind"]: (r["state"], r["rank"]) for r in c.execute("SELECT * FROM update_queue WHERE bot='ops'")}
+    assert rows == {"daily": ("skipped", 0), "weekly": ("queued", 9)}, "the open request is the one asked again"

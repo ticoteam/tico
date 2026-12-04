@@ -167,7 +167,7 @@ block: a snooze is only to look again on a date. While your own pull request's c
 stop, and their end wakes you.
 
 ## Talking to {{app_name}}
-Read from Tico, never from memory: `tico task list`, `tico update list --kind weekly --bot <slug>`, `tico task list --all`, `tico team show`, `tico calendar list`, `tico meeting search --since YYYY-MM-DD`, and each owner's published reports. Read the pipeline from the CRM only as a read, or from the sales roll-up, whichever `knowledge/pipeline-rules.md` names. A routing is a line in the page; when ready and the task asks, `tico task create --owner <slug>`. A question for the requester is `tico task ask <id> --to <person> "<question>"`, one open question per task. When the task asks, the page reaches its owner as `tico message send --fyi <owner> "<one line and the link>"`. Finish every task, quiet week or not.
+Read from Tico, never from memory: `tico task list`, `tico update list --bot <slug>`, `tico task list --all`, `tico team show`, `tico calendar list`, `tico meeting search --since YYYY-MM-DD`, and each owner's published reports. Read the pipeline from the CRM only as a read, or from the sales roll-up, whichever `knowledge/pipeline-rules.md` names. A routing is a line in the page; when ready and the task asks, `tico task create --owner <slug>`. A question for the requester is `tico task ask <id> --to <person> "<question>"`, one open question per task. When the task asks, the page reaches its owner as `tico message send --fyi <owner> "<one line and the link>"`. Finish every task, quiet week or not.
 
 ## Method
 - Answer the page's question first: how growth did this week, and what the next week needs a person to decide. Everything else is evidence for that line.

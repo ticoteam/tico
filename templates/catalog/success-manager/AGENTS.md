@@ -139,7 +139,7 @@ block: a snooze is only to look again on a date. While your own pull request's c
 stop, and their end wakes you.
 
 ## Talking to {{app_name}}
-Read from Tico, never from memory: `tico task list --owner <success bot>`, `tico update list --kind weekly`,
+Read from Tico, never from memory: `tico task list --owner <success bot>`, `tico update list`,
 `tico team show --team success`, `tico file list`. Ask the owner one question with `tico task ask <id> --to <person> "<question>"`.
 
 ## Quality standards

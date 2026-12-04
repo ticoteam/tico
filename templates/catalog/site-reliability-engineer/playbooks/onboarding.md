@@ -7,7 +7,7 @@ Runs once, on the first message or task you receive, while setup has not finishe
 ## 1. Read before you ask
 
     tico task show <id>
-    tico update list --kind daily
+    tico update list
 
 Check what you can already reach: a Slack incident channel in your access, exports a human attached, tasks and updates that mention an outage,
 and imported meetings (`tico meeting search "incident"`). Do not ask what these already say. If you cannot read the incident

@@ -59,6 +59,7 @@ START_HOUR = 5  # the day's queue is built from 05:00 Pacific
 RUN_LIMIT_S = 75 * 60  # a request whose run has not ended in this long is given up on
 PICKUP_LIMIT_S = 20 * 60  # ...and one no computer picked up in this long: move on (it may still post later)
 KIND = "update"  # the kind every new update and request is written as; older rows keep daily or weekly
+ALREADY_POSTED = "it had posted that day already"
 MANAGER_WAIT_S = 90 * 60  # a manager waits this long for late reports, then writes with what it has
 # A queued request's reason while its bot waits out a usage limit or its Paid by plan: it stays queued, is asked once
 # the bot can run, and no manager waits on it.
@@ -123,13 +124,18 @@ def slot(day, every_days):
     return (when - timedelta(days=(when - FRIDAY).days % max(1, every_days))).isoformat()
 
 
+# A scheduled (not redo) request that counts as asked: sent, tried, posted, or skipped by the old zero-work rule.
+ASKED_SQL = "redo=0 AND (sent_at IS NOT NULL OR tries>0 OR state='posted' OR reason IN ({marks}))".format(
+    marks=",".join("?" * len(LEGACY_ASKED_REASONS))
+)
+
+
 def last_asked(c, author):
-    """The latest day this author was asked for an update: a request sent, tried, posted, or skipped by the old
-    zero-work rule. A request never sent (the bot paused, busy all day) does not count, so the next day asks it."""
-    marks = ",".join("?" * len(LEGACY_ASKED_REASONS))
+    """The latest day this author was asked for an update: a scheduled request sent, tried, posted, or skipped by the
+    old zero-work rule, or one that was and was redone since (`asked_at`, kept by `requeue`). A request never sent
+    (the bot paused, busy all day) does not count, so the next day asks it."""
     return c.execute(
-        "SELECT max(day) FROM update_queue WHERE bot=? AND redo=0 AND (sent_at IS NOT NULL OR tries>0 "
-        f"OR state='posted' OR reason IN ({marks}))",
+        f"SELECT max(day) FROM update_queue WHERE bot=? AND (asked_at IS NOT NULL OR {ASKED_SQL})",
         (author, *LEGACY_ASKED_REASONS),
     ).fetchone()[0]
 
@@ -280,11 +286,23 @@ def window(c, author, every_days=None, day=None):
     return max(last or floor, floor)
 
 
-def team_updates(c, author, day, since=None, reports=None):
-    """(each readable direct report's latest update posted since `since`, the author's window; the reports asked on
-    `day` that have not posted for it, as (author, why) with the wait they are under or "") for a manager's request.
-    Each update row says whether it is flagged `meetings`, so a person's draft carries the flag up and a bot never
-    gets its text."""
+def request_window(c, author, day, redo=False, every_days=None):
+    """(since, until) a request for `day` reads its facts in: from its `window` with no end, or for a redo the cadence
+    up to that day's end, so nothing posted or run after the day leaks into a historical rewrite. Every fact a request
+    and its post read (finished tasks, reports' updates and their input links, run counts, goal signals) keeps both."""
+    every = settings(c, author)["every_days"] if every_days is None else every_days
+    if not redo:
+        return window(c, author, every, day), "9999"
+    start = datetime.combine(datetime.fromisoformat(day).date(), datetime.min.time(), ZONE)
+    utc = lambda at: at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+    return utc(start - timedelta(days=every - 1)), utc(start + timedelta(days=1))
+
+
+def team_updates(c, author, day, since=None, reports=None, until="9999"):
+    """(each readable direct report's latest update posted in [`since`, `until`), the author's window; the reports
+    asked on `day` that have not posted for it, as (author, why) with the wait they are under or "") for a manager's
+    request. Each update row says whether it is flagged `meetings`, so a person's draft carries the flag up and a bot
+    never gets its text."""
     reports = readable_reports(c, author) if reports is None else reports
     if not reports:
         return [], []
@@ -292,9 +310,9 @@ def team_updates(c, author, day, since=None, reports=None):
     marks = ",".join("?" * len(reports))
     latest = {}
     for r in c.execute(
-        f"SELECT id, bot, day, body, meetings FROM updates WHERE bot IN ({marks}) AND created_at>=? "
+        f"SELECT id, bot, day, body, meetings FROM updates WHERE bot IN ({marks}) AND created_at>=? AND created_at<? "
         "ORDER BY created_at, id",
-        (*reports, since),
+        (*reports, since, until),
     ):
         latest[r["bot"]] = dict(r)  # the newest of each report wins
     posted = {r[0] for r in c.execute(f"SELECT bot FROM updates WHERE day=? AND bot IN ({marks})", (day, *reports))}
@@ -310,9 +328,10 @@ def team_updates(c, author, day, since=None, reports=None):
     return [latest[a] for a in reports if a in latest], missing
 
 
-def steering_lines(c, author, reports, since):
-    """One count-only line per readable bot report over the manager's window, for it to steer by: its latest goal
-    signal, its runs and how many changed nothing, and its open shared tasks linked to no goal. No spend."""
+def steering_lines(c, author, reports, since, until="9999"):
+    """One count-only line per readable bot report over the manager's window [`since`, `until`), for it to steer by:
+    its latest goal signal, its runs and how many changed nothing, and its open shared tasks linked to no goal (as they
+    are now). No spend."""
     shared = shared_tasks_sql(_hidden_for(c, author))
     out = []
     for report in reports:
@@ -321,12 +340,13 @@ def steering_lines(c, author, reports, since):
         actor = H.bot_actor(report)
         signal = c.execute(
             "SELECT k.signal, k.created_at FROM goal_checkins k JOIN goals g ON g.id=k.goal_id "
-            "WHERE g.owner_id=? AND k.signal IS NOT NULL ORDER BY k.created_at DESC LIMIT 1",
-            (actor,),
+            "WHERE g.owner_id=? AND k.signal IS NOT NULL AND k.created_at<? ORDER BY k.created_at DESC LIMIT 1",
+            (actor, until),
         ).fetchone()
         runs, idle = c.execute(
-            "SELECT count(*), coalesce(sum(did_nothing=1),0) FROM attempts WHERE bot_id=? AND created_at>=?",
-            (report, since),
+            "SELECT count(*), coalesce(sum(did_nothing=1),0) FROM attempts WHERE bot_id=? AND created_at>=? "
+            "AND created_at<?",
+            (report, since, until),
         ).fetchone()
         unlinked = c.execute(
             f"SELECT count(*) FROM tasks WHERE owner_id=? AND status='open' AND coalesce(goal_id,'')='' AND {shared}",
@@ -544,13 +564,24 @@ def _finish(c, row, state, reason=None):
     c.execute("UPDATE update_queue SET state=?, done_at=?, reason=? WHERE id=?", (state, H.now(), reason, row["id"]))
 
 
-def settle_sent(c, row):
-    """The request out now: posted, ended without a post, or still going. True while it is going."""
-    redo = row["redo"] if "redo" in row.keys() else 0
-    posted = c.execute(
-        "SELECT * FROM updates WHERE bot=? AND day=?" + (" AND updated_at>=?" if redo else ""),
-        (row["bot"], row["day"], *([row["sent_at"]] if redo else [])),
+def day_update(c, author, day, columns="*", since=None):
+    """The author's update for `day`: the one lookup of (author, day) that posting, a redo's old words, a request's
+    settling and automation pointers share. On a legacy day with both a daily and a weekly the one written last wins;
+    `kind` is never read. With `since`, only an update created or rewritten at or after it."""
+    where, args = "bot=? AND day=?", [author, day]
+    if since is not None:
+        where, args = where + " AND coalesce(updated_at, created_at)>=?", [*args, since]
+    return c.execute(
+        f"SELECT {columns} FROM updates WHERE {where} ORDER BY coalesce(updated_at, created_at) DESC, id DESC LIMIT 1",
+        args,
     ).fetchone()
+
+
+def settle_sent(c, row):
+    """The request out now: posted, ended without a post, or still going. True while it is going. Only a post written
+    since the request went out settles it: one from earlier that day (a legacy daily, the words a redo rewrites) does
+    not, so the request's run and its receipts are waited for."""
+    posted = day_update(c, row["bot"], row["day"], since=row["sent_at"] or "")
     if posted:
         learning_feedback(c, row, posted)
         _finish(c, row, "posted")
@@ -676,8 +707,8 @@ def request_slots(c, bot, suggestion_items=None, since=None):
 
 def quiet_tasks(c, bot, since):
     """The update turn's cleanup list, oldest first, at most CLEANUP_MAX: the bot's own open shared tasks nobody touched
-    since `since` and that are not snoozed, and its own uncleared ❓ on a shared task older than two days. A ❓ asked in
-    a chat (no task) never goes in: its line is private chat text. Each is `#<number> <title>`, a ❓ marked so."""
+    since `since`, and its own uncleared ❓ on a shared task older than two days; a snoozed task is in neither. A ❓
+    asked in a chat (no task) never goes in: its line is private chat text. Each is `#<number> <title>`, a ❓ marked so."""
     actor = H.bot_actor(bot)
     shared = shared_tasks_sql(_hidden_for(c, bot), "t.")
     rows = c.execute(
@@ -687,7 +718,8 @@ def quiet_tasks(c, bot, since):
         "AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id=t.id AND s.ended_at IS NULL) "
         "UNION ALL SELECT t.number, t.title, 'ask' AS k, q.created_at AS at FROM question_marks q "
         "JOIN tasks t ON t.id=q.task_id WHERE q.bot_id=? AND q.cleared_at IS NULL AND q.created_at<? "
-        f"AND q.task_id<>'' AND {shared}) ORDER BY at LIMIT ?",
+        f"AND q.task_id<>'' AND {shared} "
+        "AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id=t.id AND s.ended_at IS NULL)) ORDER BY at LIMIT ?",
         (actor, since, actor, H.shift(H.now(), days=-2), CLEANUP_MAX),
     ).fetchall()
     return [f"#{r['number']} {'❓ ' if r['k'] == 'ask' else ''}{r['title']}" for r in rows]
@@ -714,34 +746,58 @@ def _goal_line(c, goal):
     return line
 
 
-def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, suggestion_items=None):
+RETRY_LEAD = (
+    "Time for your update ({day}), again: an earlier try of this request ended without posting it. Only post the "
+    "update now. Do not clean up tasks, check in on goals, move or file a task, act on suggestions or save learnings "
+    "again: what the earlier try did stands, and doing it twice writes it twice."
+)
+
+
+def _post_step(post_day):
+    return (
+        f"Post your update with tico_update_create{post_day} (or `tico update create`): three bullets in plain "
+        "English and nothing else, no title, headings, sections, task ids or internal codes. Each bullet is one line: "
+        "what you did, what you do next, or what waits on a person (say who). Lead with your worst goal signal. Add a "
+        "`Blocked:` bullet for each blocker and a `Suggestion:` bullet for each suggestion you acted on, if any. At "
+        f"most {LIMITS['bullet']} words a bullet and {LIMITS['words']} in all, not counting those two. If nothing "
+        "happened, post one honest line saying so."
+    )
+
+
+def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, suggestion_items=None, retry=False):
     """What the bot is asked, with its facts: done since its last update (never more than its cadence ago), open
     work, what waits on a person, its goals with their ids, its stale tasks and ❓ to clean up, learnings and
     suggestions, and for a manager its reports' latest updates and a count-only line each to steer by. It writes from
     these, so the turn is short: a bounded cleanup, a check-in per goal, at most one task moved up or filed, and the
-    update. A redo takes that day's window and the bot's old update to rewrite. Task facts are the ones every member
-    may read (`shared_tasks_sql`): this request is in the bot's main session."""
+    update. A redo takes that day's window (`request_window`, both ends) and the bot's old update to rewrite. A
+    `retry` (an earlier try ended without a post) asks only for the post and the receipts the earlier try owes, never
+    the cleanup, check-ins or task filing again. Task facts are the ones every member may read (`shared_tasks_sql`):
+    this request is in the bot's main session."""
     actor = H.bot_actor(bot)
     every = settings(c, bot)["every_days"]
-    if redo:
-        start = datetime.combine(datetime.fromisoformat(day).date(), datetime.min.time(), ZONE)
-        utc = lambda at: at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
-        since, until = utc(start - timedelta(days=every - 1)), utc(start + timedelta(days=1))
-    else:
-        since, until = window(c, bot, every, day), "9999"
+    since, until = request_window(c, bot, day, redo, every)
     slots = request_slots(c, bot, [] if redo else suggestion_items, since)
     if learning_items is not None:
         slots["learnings"] = [i["line"] for i in learning_items]
     if redo:
         slots["suggestions"], slots["quiet_tasks"] = [], []
+    batch = str(batch_id or "the request id")
+    receipts = []
+    if retry and not redo and (slots["learnings"] or slots["suggestions"]):
+        receipts = [
+            "",
+            "If the earlier try kept learnings or acted on suggestions, pass learnings_saved and suggestions_seen as "
+            "it would have when posting, with delivery_batch_id=" + batch + ", and report learnings_saved: n in your "
+            "final reply.",
+        ]
     elif slots["suggestions"]:
         slots["suggestions"] = [
             *slots["suggestions"],
             "When posting an update, pass suggestions_seen with only the ids you acted on and "
-            "delivery_batch_id=" + str(batch_id or "the request id") + ".",
+            "delivery_batch_id=" + batch + ".",
         ]
     learning_block = []
-    if slots["learnings"] and not redo:
+    if slots["learnings"] and not redo and not retry:
         learning_block = [
             "",
             "Learnings for you:",
@@ -750,7 +806,7 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
             "out of shared memory, and send instruction or settings changes to Agent Ops. Commit and push changes.",
             *["- " + str(item) for item in slots["learnings"][:LEARNINGS_MAX]],
             "Report learnings_saved: n (including zero) in your final reply. When posting an update, "
-            "also pass learnings_saved and delivery_batch_id=" + str(batch_id or "the request id") + ".",
+            "also pass learnings_saved and delivery_batch_id=" + batch + ".",
         ]
     line = lambda rows, f: "\n".join("- " + f(r) for r in rows) or "- (none)"
     shared = shared_tasks_sql(_hidden_for(c, bot))
@@ -770,24 +826,22 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
         (actor,),
     ).fetchall()
     post_day = f" with day {day}" if redo else ""
-    ask = [
-        f"Time for your update ({day}). Keep this turn short: do these steps in order, then carry on.",
-        "",
-        "1. Clean up: for each item under Clean up, take one quick action and no deep research: close it if it is "
-        "done or no longer needed, snooze it if it waits on something, or answer or clear a stale ❓. Never open a "
-        "new ❓; if closing a task is refused, snooze it instead. Only your own tasks.",
-        "2. Check in on each of your goals below, one check-in each with a signal: tico_goal_checkin (or "
-        '`tico goal checkin <id> "<one line>" --signal on_track|at_risk|off_track`). You may link up to three of '
-        "your open tasks that serve a goal to it (tico_task_update with goal_id).",
-        "3. You may move at most one open task to the top of your queue, or file at most one task. Do not start the "
-        "work in this turn: your normal runs pick it up.",
-        f"4. Post your update with tico_update_create{post_day} (or `tico update create`): three bullets in plain "
-        "English and nothing else, no title, headings, sections, task ids or internal codes. Each bullet is one line: "
-        "what you did, what you do next, or what waits on a person (say who). Lead with your worst goal signal. Add a "
-        "`Blocked:` bullet for each blocker and a `Suggestion:` bullet for each suggestion you acted on, if any. At "
-        f"most {LIMITS['bullet']} words a bullet and {LIMITS['words']} in all, not counting those two. If nothing "
-        "happened, post one honest line saying so.",
-    ]
+    if retry:
+        ask = [RETRY_LEAD.format(day=day), "", _post_step(post_day)]
+    else:
+        ask = [
+            f"Time for your update ({day}). Keep this turn short: do these steps in order, then carry on.",
+            "",
+            "1. Clean up: for each item under Clean up, take one quick action and no deep research: close it if it is "
+            "done or no longer needed, snooze it if it waits on something, or answer or clear a stale ❓. Never open a "
+            "new ❓; if closing a task is refused, snooze it instead. Only your own tasks.",
+            "2. Check in on each of your goals below, one check-in each with a signal: tico_goal_checkin (or "
+            '`tico goal checkin <id> "<one line>" --signal on_track|at_risk|off_track`). You may link up to three of '
+            "your open tasks that serve a goal to it (tico_task_update with goal_id).",
+            "3. You may move at most one open task to the top of your queue, or file at most one task. Do not start "
+            "the work in this turn: your normal runs pick it up.",
+            "4. " + _post_step(post_day),
+        ]
     facts = [
         "",
         f"Finished {'then' if redo else 'since your last update'}:",
@@ -799,19 +853,24 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
         "Your goals:",
         line(goals, lambda r: _goal_line(c, r)),
     ]
-    if not redo:
+    if not redo and not retry:
         facts += ["Clean up (untouched since your last update):", line(slots["quiet_tasks"], str)]
         facts += ["Suggestions:", line(slots["suggestions"], str)]
-    facts += learning_block
+    facts += learning_block + receipts
     reports = readable_reports(c, bot)
-    team, missing = team_updates(c, bot, day, since, reports)
+    team, missing = team_updates(c, bot, day, since, reports, until)
     if reports:
         ask.insert(
             1,
             "You manage a team: your update is your own work and what matters from theirs, naming who did it. Sum it "
-            "up in your own words; do not copy their bullets. Steer from the lines below: for a report off track, "
-            "stalled or spinning (many runs, little change), reprioritize or close its off-goal tasks, change its "
-            "cadence, or raise one clear blocker to whoever you report to.",
+            "up in your own words; do not copy their bullets."
+            + (
+                ""
+                if retry
+                else " Steer from the lines below: for a report off track, stalled or spinning (many runs, little "
+                "change), reprioritize or close its off-goal tasks, change its cadence, or raise one clear blocker to "
+                "whoever you report to."
+            ),
         )
         facts += ["Your team's latest updates:"]
         # A bot may not read a flagged update: it learns that the report posted, not what.
@@ -825,15 +884,13 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
             facts.append(
                 "No update from: " + ", ".join(_label(c, a) + (f" ({why})" if why else "") for a, why in missing)
             )
-        if lines := steering_lines(c, bot, reports, since):
+        if not retry and (lines := steering_lines(c, bot, reports, since, until)):
             facts += ["Your reports (since your last update):", *["- " + x for x in lines]]
         # The company's CI build time today, one line (backend/ci_runs.py digest_line), for the manager to report on.
         if ci_line := ci_runs.digest_line(c):
             facts.append(ci_line)
     if redo:
-        old = c.execute(
-            "SELECT body FROM updates WHERE bot=? AND day=? ORDER BY kind=? DESC LIMIT 1", (bot, day, KIND)
-        ).fetchone()
+        old = day_update(c, bot, day, "body")
         ask.insert(1, f"This redoes your update for {day} in the current shape; write it as of that day.")
         if old:
             facts += ["What you posted then:", old["body"]]
@@ -1231,7 +1288,8 @@ def send_request(c, row, assistant=None):
     suggestion_items = [] if redo else suggestions.pending(c, row["bot"], row["id"])
     refs = {"update_request": row["id"], "wake": "update"}
     if "tries" in row.keys() and row["tries"]:
-        # A retry repeats the request word for word; its try number keeps it from being dropped as a duplicate wake.
+        # A retry asks only for the post (request_text's `retry`); its try number keeps it from being dropped as a
+        # duplicate wake.
         refs["try"] = row["tries"]
     if not redo:
         # A shipped routine: it waits for a warm session up to a day, then runs cold, in a fresh session
@@ -1249,6 +1307,7 @@ def send_request(c, row, assistant=None):
             learning_items=items,
             batch_id=row["id"],
             suggestion_items=suggestion_items,
+            retry=bool(row["tries"]) if "tries" in row.keys() else False,
         ),
         kind="notice",
         refs=run_triggers.stamp(refs, "schedule", row["id"], purpose="write update"),
@@ -1285,7 +1344,7 @@ def dispatch(c, at=None, assistant=None, build=True):
     chart = None
     for row in c.execute(
         "SELECT q.* FROM update_queue q JOIN bots b ON b.id=q.bot WHERE q.state='queued' "
-        "AND (q.day=? OR q.redo=1) ORDER BY q.day=? DESC, q.rank",
+        "AND (q.day=? OR q.redo=1) ORDER BY q.day=? DESC, q.rank, q.id",
         (day, day),
     ).fetchall():
         bot = H.bot(c, row["bot"]) or {}
@@ -1294,6 +1353,10 @@ def dispatch(c, at=None, assistant=None, build=True):
             continue
         if row["bot"] == H.RULES_OWNER:  # a request queued before it could not publish
             _finish(c, row, "skipped", "the Rules Owner publishes no update")
+            continue
+        if not row["redo"] and day_update(c, row["bot"], row["day"], "id"):
+            # It posted that day already (a legacy daily on the migration day, its own post, a late retry): asked.
+            _finish(c, row, "posted", ALREADY_POSTED)
             continue
         if wait := _would_wait(c, row["bot"]):
             c.execute("UPDATE update_queue SET reason=? WHERE id=?", (WAIT_PREFIX + wait, row["id"]))
@@ -1335,18 +1398,27 @@ def dispatch(c, at=None, assistant=None, build=True):
     return None
 
 
+def queue_row(c, author, day):
+    """The author's request for `day`: an open one first, then the lowest rank and id. `kind` is never read."""
+    return c.execute(
+        "SELECT * FROM update_queue WHERE bot=? AND day=? ORDER BY state IN ('queued','sent') DESC, rank, id LIMIT 1",
+        (author, day),
+    ).fetchone()
+
+
 def requeue(c, author, day, rank, reason, redo=None):
     """Ask this author again for `day`: its request for that day, whatever kind it was written as, goes back in the
     queue in place (keeping its redo mark unless `redo` is given); with none, a new one is written. One request per
-    author and day, so a legacy day never gets a second card."""
-    row = c.execute(
-        "SELECT id FROM update_queue WHERE bot=? AND day=? ORDER BY kind=? DESC, rank LIMIT 1", (author, day, KIND)
-    ).fetchone()
+    author and day, so a legacy day never gets a second card. A scheduled request that was asked keeps that in
+    `asked_at` before its redo clears its send, so `last_asked` never forgets the slot."""
+    row = queue_row(c, author, day)
     if row:
         c.execute(
-            "UPDATE update_queue SET state='queued', rank=?, tries=0, redo=coalesce(?,redo), message_id=NULL, sent_at=NULL, "
-            "done_at=NULL, held_at=NULL, reason=? WHERE id=?",
-            (rank, redo, reason, row["id"]),
+            "UPDATE update_queue SET asked_at=coalesce(asked_at, CASE WHEN "
+            + ASKED_SQL
+            + " THEN coalesce(sent_at, done_at, ?) END), state='queued', rank=?, tries=0, redo=coalesce(?,redo), "
+            "message_id=NULL, sent_at=NULL, done_at=NULL, held_at=NULL, reason=? WHERE id=?",
+            (*LEGACY_ASKED_REASONS, H.now(), rank, redo, reason, row["id"]),
         )
         return
     c.execute(
@@ -1391,6 +1463,17 @@ def redo(c, day, bots=None, managers=False):
     for n, slug in enumerate(chosen, 1):
         requeue(c, slug, when.isoformat(), last + n, "asked again in the current shape", redo=1)
     return chosen
+
+
+def legacy_slides_body(slides):
+    """A legacy week in review's slides as bullets in the one shape: done as said, focus as what comes next, blockers as
+    `Blocked:` flags. The goal and KPIs were slide furniture and are left out."""
+    one = lambda v: " ".join(re.sub(r"^\s*[-*•]\s+", "", str(v or "")).split())
+    items = lambda key: [one(b) for b in (slides.get(key) or []) if one(b)] if isinstance(slides, dict) else []
+    lines = ["- " + b for b in items("done")]
+    lines += ["- Next, " + b for b in items("focus")]
+    lines += ["- Blocked: " + b for b in items("blockers")]
+    return "\n".join(lines)
 
 
 def _decode(row):
@@ -1538,15 +1621,14 @@ def post(
     first = body.splitlines()[0]
     headline = MD_LINK.sub(r"\1", re.sub(r"^\s*[-*•]\s+", "", first))[:200]
     now = H.now()
-    existing = c.execute(
-        "SELECT id, kind, drafted_by, edited_by, inputs, meetings FROM updates WHERE bot=? AND day=? "
-        "ORDER BY kind=? DESC LIMIT 1",
-        (bot, day, KIND),
-    ).fetchone()
+    existing = day_update(c, bot, day, "id, kind, drafted_by, edited_by, inputs, meetings")
     if drafted_by and own_words(c, bot, day):
         raise Problem("own_update", "They wrote their own update today; a draft does not replace it", 409)
     if inputs is None:
-        inputs = [u["id"] for u in team_updates(c, bot, day)[0]]
+        # A redo's post links the inputs its request was written from: the reports' updates up to that day's end.
+        redone = c.execute("SELECT 1 FROM update_queue WHERE bot=? AND day=? AND redo=1", (bot, day)).fetchone()
+        since, until = request_window(c, bot, day, redo=redone is not None)
+        inputs = [u["id"] for u in team_updates(c, bot, day, since, until=until)[0]]
     inputs_json = json.dumps(list(inputs)) if inputs else None
     source_json = json.dumps(source, sort_keys=True) if source else None
     seen_json = json.dumps([str(s) for s in suggestions_seen]) if suggestions_seen else None
@@ -1624,7 +1706,8 @@ def post(
         thread_cards.post_card(c, uid, bot, day)
     if (learnings_saved is not None or suggestions_seen is not None) and not is_person(bot):
         batch = c.execute(
-            "SELECT * FROM update_queue WHERE bot=? AND " + ("id=?" if delivery_batch_id else "day=? AND state='sent'"),
+            "SELECT * FROM update_queue WHERE bot=? AND "
+            + ("id=?" if delivery_batch_id else "day=? AND state='sent' ORDER BY rank, id LIMIT 1"),
             (bot, delivery_batch_id) if delivery_batch_id else (bot, day),
         ).fetchone()
         if batch:

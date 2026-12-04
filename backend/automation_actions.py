@@ -798,7 +798,7 @@ def _pointer(c, poster, title):
         f"- Market briefing: {' '.join(words[:POINTER_WORDS])}{'…' if len(words) > POINTER_WORDS else ''} "
         f"([read]({BRIEFING_LINK}))"
     )
-    row = c.execute("SELECT body FROM updates WHERE bot=? AND day=?", (poster, updates.today())).fetchone()
+    row = updates.day_update(c, poster, updates.today(), "body")
     # A warned daily's warn line stays its own paragraph on top (unwarned), out of the bullets kept.
     from .org_rule_check import unwarned
 

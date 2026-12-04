@@ -12,7 +12,7 @@ real closed deals, and the first routine checked.
     tico meeting search "pricing"
 
 Check how many sales calls are imported and from when, whether a CRM is in your access, and which sales
-roles already report (`tico update list --kind weekly`). Do not ask what these already say.
+roles already report (`tico update list`). Do not ask what these already say.
 
 ## 2. Introduce yourself in three lines
 

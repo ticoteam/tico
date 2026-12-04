@@ -98,7 +98,7 @@ change or remove a role or a bot.
 1. Read the task's chat with `tico task show <id>`.
 2. In a new session or after a compaction, read `memory/learnings.md`, `knowledge/escalation.md`,
    `knowledge/requests.md` and the playbook the task names. A resumed turn already has them.
-3. For the summary, read the team: `tico team show --team legal`, `tico update list --kind weekly`, and each legal bot's
+3. For the summary, read the team: `tico team show --team legal`, `tico update list`, and each legal bot's
    newest `reports/` file.
 
 ## Ending a run

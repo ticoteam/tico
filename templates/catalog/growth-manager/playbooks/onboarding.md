@@ -12,7 +12,7 @@ Done when: Growth has its channels, a month per channel and revenue per customer
     tico task show <id>
     tico team show
     tico task list --all
-    tico update list --kind weekly --limit 6
+    tico update list --limit 6
     tico task list --status open
     tico task show <id>      # a few tasks in your pipelines: their stages, owners and requirements
 

@@ -796,3 +796,19 @@ def test_learnings_night_counts_one_item_in_the_singular(api):
         updates.send_request(c, queue(c))
     assert status(old) == "1 item expired"
     assert status(fresh) == "1 item sent in Update"
+
+
+def test_a_slow_cadence_binds_every_item_its_request_shows(api):
+    with api.app.state.store.transaction() as c:
+        updates.set_settings(c, "ops", every_days=14)
+        task = H.task_create(
+            c, "human:ana", "Invoice rules", "Friday is the cutoff.", "bot:ops", lint=False, private=False
+        )
+        old = keep_items(c, [{"key": "rule", "source": "task", "ref": {"task": task["id"]}}], H.shift(H.now(), days=-8))
+        row = queue(c)
+        message = updates.send_request(c, row)
+        assert "Learnings for you:" in message["body"], "an eight-day-old item waits out a fourteen-day cadence"
+        bound = c.execute("SELECT update_batch_id FROM learning_deliveries WHERE run_id=?", (old,)).fetchone()[0]
+        assert bound == row["id"], "what the prompt showed is bound to its batch, so its saved count lands"
+        learnings.record_saved(c, "ops", row["id"], 1)
+        assert c.execute("SELECT learnings_saved FROM learning_deliveries WHERE run_id=?", (old,)).fetchone()[0] == 1

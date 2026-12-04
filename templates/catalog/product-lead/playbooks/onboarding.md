@@ -10,7 +10,7 @@ the real roadmap, and the first routine checked.
     tico goal list --all
     tico team show
     tico task list
-    tico update list --kind weekly --limit 6
+    tico update list --limit 6
 
 Check which product bots exist and whether GitHub or the roadmap doc is readable. Do not ask what these
 already say.

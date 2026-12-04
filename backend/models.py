@@ -2100,6 +2100,7 @@ class UpdateReply(Contract):
 
 
 class UpdateSettings(Contract):
+    # Retired: a write naming either is refused (422) so no caller reads a bot as turned off; every_days is the cadence.
     daily: bool | None = None
     weekly: bool | None = None
     every_days: StrictInt | None = Field(default=None, ge=1, le=30)

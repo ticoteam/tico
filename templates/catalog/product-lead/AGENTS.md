@@ -87,7 +87,7 @@ Always:
    `knowledge/decision-log.md`, `knowledge/prioritisation-practice.md` and the playbook. A resumed turn already has
    them.
 3. Read the week: `tico goal list --all`, `tico task list`,
-   `tico update list --kind weekly`, and each product bot's newest file in `reports/`.
+   `tico update list`, and each product bot's newest file in `reports/`.
 
 ## Ending a run
 1. Update `knowledge/roadmap.md` and `knowledge/decision-log.md`, leave a short progress note on the task, and commit

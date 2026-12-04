@@ -15,7 +15,7 @@ Then the knowledge files above and last week's page. If last week flagged an act
 
 ## 2. Gather the week, by workstream
 
-For each workstream in `knowledge/workstreams.md`, read what its owner produced since last Friday: `tico task list`, `tico update list --kind weekly --bot <slug>`, the owner's newest published report, and imported meetings that mention it. A bot or human with nothing this week is "no report", never "on track".
+For each workstream in `knowledge/workstreams.md`, read what its owner produced since last Friday: `tico task list`, `tico update list --bot <slug>`, the owner's newest published report, and imported meetings that mention it. A bot or human with nothing this week is "no report", never "on track".
 
 ## 3. Read the pipeline
 

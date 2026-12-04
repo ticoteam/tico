@@ -21,7 +21,7 @@ Then `knowledge/rhythm.md`, `knowledge/duties.md`, `knowledge/vendors.md` and la
 `reports/`. Read live sources, not memory:
 
     tico task list
-    tico update list --kind weekly
+    tico update list
     tico calendar list
 
 Skim the reports the Operations bots published since last Monday (`project-coordinator`, `procurement-manager`,
