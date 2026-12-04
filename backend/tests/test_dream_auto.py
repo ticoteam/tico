@@ -318,13 +318,12 @@ def test_an_auto_dreams_question_reaches_its_manager_without_ask_ingest(gate):
 
 def test_the_schedule_runs_the_dream_step_once_per_bucket(api, monkeypatch):
     """The scheduled run claims its bucket in the store: the first tick in a bucket runs the dream step, and a second
-    tick in the same bucket starts no second run. A restart keeps no memory, so it changes nothing. Collect and Clean up
-    are skipped here: they are not under test."""
+    tick in the same bucket starts no second run. A restart keeps no memory, so it changes nothing. Clean up is skipped
+    here: it is not under test."""
     aged(api)
     store, auth = api.app.state.store, api.app.state.auth
     worked(api, "ops", 10)
     quiet = {"status": "skipped", "reason": "not under test"}
-    monkeypatch.setitem(M.LIVE, "collect", lambda c, ctx: quiet)
     monkeypatch.setitem(M.LIVE, "clean_up", lambda c, ctx: quiet)
     monkeypatch.setattr(M, "_start", lambda s, a, run_id, only, wait: M._execute(s, a, run_id, only))
     at = now()
@@ -438,7 +437,7 @@ def test_a_dream_refused_only_by_wake_limits_retries_on_a_later_run_that_day(api
     worked(api, "ops", 10, when=H.parse_ts(first_at) - timedelta(hours=1))
     previous = H.shift(first_at, days=-1)
     with store.transaction() as c:
-        c.execute("UPDATE maintenance_steps SET enabled=0 WHERE key NOT IN ('collect','dream')")
+        c.execute("UPDATE maintenance_steps SET enabled=0 WHERE key NOT IN ('clean_up','dream')")
         M.save_step(c, "human:ana", {"key": "dream", "max_bots": 1})
         c.execute("UPDATE maintenance_steps SET last_started_at=?,cursor_at=? WHERE key='dream'", (previous, previous))
 
@@ -449,7 +448,7 @@ def test_a_dream_refused_only_by_wake_limits_retries_on_a_later_run_that_day(api
                     L.record(write, bot)
         return {"status": "ran"}
 
-    monkeypatch.setitem(M.LIVE, "collect", earlier_wakes)  # a step that runs before Dream
+    monkeypatch.setitem(M.LIVE, "clean_up", earlier_wakes)  # a step that runs before Dream
     with settings(store, test_identities={}):
         first, _ = M.run_now(store, auth, "human:ana", wait=True)
         row = steps_by_key(first)["dream"]

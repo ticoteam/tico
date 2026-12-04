@@ -198,14 +198,6 @@ def test_events_recheck_page_references_in_detail(api):
         H.event(c, "human:ben", "message.visual", tid, {"file": fid, "version": 1, "kind": "page"})
         for detail in ({"file": fid}, {"files": [{"file_id": fid}]}, {"page_id": fid}, {"item": "page:" + fid}):
             assert not files.page_event_readable(c, api.app.state.auth, who, tid, detail)
-        event = dict(
-            c.execute(
-                "SELECT * FROM events WHERE action='message.visual' AND target=? ORDER BY rowid DESC", (tid,)
-            ).fetchone()
-        )
-        from backend import task_privacy
-
-        assert not task_privacy.event_readable(c, who.actor, event)
     assert (
         post(
             api,

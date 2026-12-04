@@ -5,9 +5,7 @@ once the server has said the requester may (backend/bot_copy.py): it checks the 
 grants credentials; this module makes the repository and the commits.
 
 A copy is a fresh repository with one commit: the original's files at the commit it was at, not its history.
-Nothing is linked afterwards except `copied_from: {bot, sha}` on the server, which "update from the original" and
-"suggest to the original" read. Both work on the instructions only (`AGENTS.md`, `skills/`, `.claude/skills/`, `playbooks/`), file by file,
-with `git merge-file` for the three-way merge.
+Nothing is linked afterwards except `copied_from: {bot, sha}` on the server, which records where it came from.
 
 Secrets never travel: dotenv files, `secrets/`, key files and credentials are left out whatever else is asked.
 """
@@ -24,12 +22,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from clients.manifest import folder_dir, manifest_path, repo_dir, tools_of
+from clients.manifest import folder_dir, repo_dir, tools_of
 
-# What "the original's instructions" means. AGENT.md is the instruction file of a repository the runner has not moved
-# to AGENTS.md yet: kept in scope so the move reads as one deletion and one addition.
-INSTRUCTION_FILES = ("AGENTS.md", "AGENT.md")
-SCOPE = (*INSTRUCTION_FILES, "skills/", ".claude/skills/", "playbooks/")
 # Where a bot's skill folders are: where Claude Code loads them first, then the older place.
 SKILL_FOLDERS = (".claude/skills", "skills")
 # Left out unless the person asked for the original's memory: what the bot learned and did, not how it works.
@@ -44,7 +38,6 @@ SECRET_FILE = re.compile(
     re.I,
 )
 MAX_FILE = 5_000_000  # a file larger than this is not copied
-MAX_TEXT = 200_000  # a file larger than this is not suggested as text
 SKILL = re.compile(r"^[a-z0-9][a-z0-9._-]{0,79}$")
 
 
@@ -59,11 +52,6 @@ class CopyError(Exception):
 def is_secret(rel):
     parts = str(rel).split("/")
     return any(part.lower() in SECRET_DIRS for part in parts[:-1]) or bool(SECRET_FILE.match(parts[-1]))
-
-
-def in_scope(rel):
-    rel = str(rel)
-    return rel in INSTRUCTION_FILES or any(rel.startswith(prefix) for prefix in SCOPE[len(INSTRUCTION_FILES) :])
 
 
 def is_memory(rel):
@@ -301,11 +289,6 @@ def tools_at_head(workspace, original, theirs=None):
     return head(path), declared_tools(tree(path, head(path)))
 
 
-# ----------------------------------------------------------------------------- update from the original
-def scoped(files):
-    return {rel: data for rel, data in files.items() if in_scope(rel) and not is_secret(rel)}
-
-
 def _text(data):
     return (data or b"").decode("utf-8", "replace").splitlines(keepends=True)
 
@@ -318,145 +301,6 @@ def unified(rel, before, after, cut=4000):
         "b/" + rel if after is not None else "/dev/null",
     )
     return "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in lines)[:cut]
-
-
-def merge3(mine, base, theirs):
-    """(merged bytes, clean) for three versions of one file, by `git merge-file`; binary files never merge."""
-    if b"\0" in mine + base + theirs:
-        return None, False
-    with tempfile.TemporaryDirectory() as folder:
-        paths = []
-        for name, data in (("mine", mine), ("base", base), ("theirs", theirs)):
-            paths.append(Path(folder) / name)
-            paths[-1].write_bytes(data)
-        done = subprocess.run(
-            ["git", "merge-file", "-p", *map(str, paths)], capture_output=True, stdin=subprocess.DEVNULL, timeout=30
-        )
-    return done.stdout, done.returncode == 0
-
-
-def plan_update(base, now, mine):
-    """What bringing a copy up to date would do, file by file: {changes: {path: bytes|None}, conflicts: [...]}.
-    `base` is the original's files when it was copied, `now` its files today, `mine` the copy's. None is a deletion."""
-    changes, conflicts = {}, []
-    for rel in sorted({*base, *now, *mine}):
-        b, o, c = base.get(rel), now.get(rel), mine.get(rel)
-        if o == b or c == o:
-            continue  # the original did not change it, or the copy already says the same
-        if c == b:
-            changes[rel] = o  # only the original changed it
-            continue
-        if o is not None and c is not None:
-            merged, clean = merge3(c, b or b"", o)
-            if clean:
-                changes[rel] = merged
-                continue
-        conflicts.append(
-            {
-                "path": rel,
-                "reason": "deleted on one side and changed on the other"
-                if o is None or c is None
-                else "changed on both sides",
-                "original_changes": unified(rel, b, o),
-                "copy_changes": unified(rel, b, c),
-            }
-        )
-    return {"changes": changes, "conflicts": conflicts}
-
-
-def update_from_original(workspace, original, slug, base_sha, theirs=None, folder=None):
-    """Bring the copy's instructions up to date with the original's, in one commit on the copy's repository, or
-    change nothing and answer the conflicts. {status: updated|current|conflicts, ...}."""
-    if not base_sha:
-        raise CopyError(
-            "no_base",
-            "This copy has no recorded starting point. Once you have compared it with the original "
-            "by hand, `tico bot update-from-original <bot> --resolved` records that it is up to date.",
-        )
-    theirs, mine_path = theirs or source(workspace, original), source(workspace, slug, "the copy", folder)
-    current = head(theirs)
-    base = scoped(tree(theirs, base_sha))
-    now = scoped(tree(theirs, current))
-    wrote = dirty(mine_path, *SCOPE)
-    if wrote:
-        raise CopyError(
-            "dirty",
-            f"The copy has changes that are not committed ({', '.join(wrote[:5])}). Commit or discard them first.",
-        )
-    mine = scoped(tree(mine_path, head(mine_path)))
-    shown = git(theirs, "diff", base_sha, current, "--", *SCOPE)
-    result = {
-        "original": original,
-        "from_sha": base_sha,
-        "current_sha": current,
-        "original_diff": (shown.stdout.decode("utf-8", "replace") if shown else "")[:20000],
-        "copy_changes": sorted(rel for rel in {*mine, *base} if mine.get(rel) != base.get(rel)),
-    }
-    plan = plan_update(base, now, mine)
-    if plan["conflicts"]:
-        return {
-            **result,
-            "status": "conflicts",
-            "conflicts": plan["conflicts"],
-            "would_update": sorted(plan["changes"]),
-            "detail": "Nothing was changed. Settle each conflict with the person, edit the copy's file, commit it, "
-            "then `tico bot update-from-original <bot> --resolved`.",
-        }
-    if not plan["changes"]:
-        return {**result, "status": "current", "updated": []}
-    for rel, data in plan["changes"].items():
-        out = mine_path / rel
-        if data is None:
-            out.unlink(missing_ok=True)
-        else:
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(data)
-    made = commit(mine_path, sorted(plan["changes"]), f"Update from {original}: {base_sha[:12]} to {current[:12]}")
-    if not made:
-        raise CopyError("git", "the merged files are in the copy's folder but git could not commit them")
-    return {**result, "status": "updated", "updated": sorted(plan["changes"]), "commit": made}
-
-
-def settle(workspace, original, slug, theirs=None, folder=None):
-    """`--resolved`: the original's commit the copy now counts as up to date with, once nothing in the copy is uncommitted."""
-    theirs, mine = theirs or source(workspace, original), source(workspace, slug, "the copy", folder)
-    wrote = dirty(mine, *SCOPE)
-    if wrote:
-        raise CopyError(
-            "dirty", f"The copy has changes that are not committed ({', '.join(wrote[:5])}). Commit them first."
-        )
-    return head(theirs)
-
-
-# ----------------------------------------------------------------------------- suggest to the original
-def suggestion(workspace, original, slug, base_sha, paths=None, theirs=None, folder=None):
-    """The copy's own changes to its instructions, as files the original could take: {files, held_back, diff}.
-    A file the original changed too since the copy was made is held back: a suggestion must not undo what it did."""
-    if not base_sha:
-        raise CopyError("no_base", "This copy has no recorded starting point, so its own changes cannot be told apart.")
-    theirs, mine_path = theirs or source(workspace, original), source(workspace, slug, "the copy", folder)
-    base, now = scoped(tree(theirs, base_sha)), scoped(tree(theirs, head(theirs)))
-    mine = scoped(tree(mine_path, head(mine_path)))
-    wanted = [str(p).strip("/") for p in paths or []]
-    files, held, diff = [], [], []
-    for rel in sorted({*base, *mine}):
-        b, c = base.get(rel), mine.get(rel)
-        if c == b or (wanted and not any(rel == p or rel.startswith(p + "/") for p in wanted)):
-            continue
-        if now.get(rel) != b and now.get(rel) != c:
-            held.append(rel)
-            continue
-        if c is not None and (len(c) > MAX_TEXT or b"\0" in c):
-            held.append(rel)
-            continue
-        try:
-            text = None if c is None else c.decode("utf-8")
-        except UnicodeError:
-            held.append(rel)
-            continue
-        files.append({"path": rel, "content": text})
-        diff.append(unified(rel, b, c, cut=20000))
-    return {"files": files, "held_back": held, "diff": "".join(diff)[:90000]}
 
 
 # ----------------------------------------------------------------------------- a skill
@@ -614,58 +458,6 @@ def place(person, slug, computer):
         return {"placement": person.post(f"bots/{slug}/place", {"computer": computer})}
     except APIError as exc:
         return {"placement": {"placed": False, "problem": exc.detail}}
-
-
-@refusing
-def run_update(person, args, workspace=None):
-    """`tico bot update-from-original`: the server says the copy is the requester's and what it was copied from; the three-way
-    merge is a commit on the copy's repository here; the server then records the original's commit the copy is up to date with."""
-    root = workspace or workspace_of()
-    slug = args["bot"]
-    plan = person.post(f"bots/{slug}/update-from-original", {})
-    with opened(root, plan["original"], person, folder=plan.get("original_folder")) as theirs:
-        if args.get("resolved"):
-            result = {
-                "status": "resolved",
-                "current_sha": settle(root, plan["original"], slug, theirs, plan.get("folder")),
-            }
-        else:
-            result = update_from_original(
-                root, plan["original"], slug, plan.get("base_sha") or "", theirs, plan.get("folder")
-            )
-    if result["status"] != "conflicts":
-        person.post(
-            f"bots/{slug}/update-from-original", {"applied_sha": result["current_sha"]}, key=args.get("operation_id")
-        )
-    return {"bot": slug, "original": plan["original"], **result}
-
-
-@refusing
-def run_suggest(person, args, workspace=None):
-    """`tico bot suggest-to-original`: the copy's own changes to its instructions go to the server, which opens a pull request on the
-    original's repository when the requester may write to it, else files a task for the original's owner with the diff."""
-    root = workspace or workspace_of()
-    slug = args["bot"]
-    plan = person.post(f"bots/{slug}/update-from-original", {})
-    with opened(root, plan["original"], person, folder=plan.get("original_folder")) as theirs:
-        found = suggestion(
-            root, plan["original"], slug, plan.get("base_sha") or "", args.get("paths"), theirs, plan.get("folder")
-        )
-    if not found["files"]:
-        return {
-            "bot": slug,
-            "original": plan["original"],
-            "suggested": False,
-            "held_back": found["held_back"],
-            "detail": "Nothing to suggest: the copy has no changes to its instructions that the original does not already have."
-            + (
-                " Files the original changed too are held back; update from the original first."
-                if found["held_back"]
-                else ""
-            ),
-        }
-    body = {**found, **({"title": args["title"]} if args.get("title") else {})}
-    return person.post(f"bots/{slug}/suggest-to-original", body, key=args.get("operation_id"))
 
 
 @refusing

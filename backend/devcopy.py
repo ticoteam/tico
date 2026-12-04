@@ -78,9 +78,6 @@ EMPTY = (
     # reconnect cards: an open one is a wake the copy could send; the refusals only settle those
     "task_reconnects",
     "google_signin_refusals",
-    # The retired Nightly memory tidy pilot's ledger: history only.
-    "memory_tidy_passes",
-    "memory_tidy_packets",
     # routines and watchers
     "webhooks",
     "webhook_events",
@@ -219,7 +216,6 @@ EMPTY = (
     "email_sends",  # the legacy email audit from before cutover
     "email_send_operations",
     "email_send_previews",
-    "email_legacy_automations",
     "mail_unsubscribes",  # one-click unsubscribes sent from the source: a copy sends none
     "mail_drafts",  # ids of the source's Gmail drafts
     # mail, Slack, GitHub, Granola, meeting bots, support
@@ -304,7 +300,6 @@ EMPTY = (
     "call_participants",
     "call_holds",
     "call_bot_notes",
-    "call_voice_options",
     "call_follow_ups",
     # Who waits on an agent's reply to their Assistant's ask: live state of the source's runs, answered or not there.
     "awaiting_replies",
@@ -350,9 +345,6 @@ HISTORY = {
     "skill_usage_dailies": "used_on",
     "unlisted_skill_usage_dailies": "used_on",
     "skill_suggestions": "created_at",
-    # A manager action points at its run: the action is cut first.
-    "factory_manager_actions": "created_at",
-    "factory_manager_runs": "started_at",
     # Run steps before their runs: a step row points at its run.
     "maintenance_run_steps": "started_at",
     "maintenance_runs": "started_at",
@@ -488,11 +480,9 @@ KEEP = frozenset(
         "kpi_readings",
         "kpis",
         "learning_cursors",
-        # Threads: the search index (its triggers follow the messages kept), and the digest and follow-up ledgers, which
-        # stop the copy emailing or nudging again what the source already did.
+        # Threads: the search index (its triggers follow the messages kept), and the digest ledger, which stops the copy
+        # emailing again what the source already did.
         "thread_digests",
-        "thread_followups",
-        "thread_earlier_notices",
         "thread_rankings",
         "learning_deliveries",
         "learning_items",
@@ -535,7 +525,6 @@ KEEP = frozenset(
         "hq_help_tasks",
         "entity_connections",
         "entity_notes",
-        "entity_views",
         "entity_suppressions",
         "entity_sources",
         "entity_merges",
@@ -590,8 +579,6 @@ KEEP = frozenset(
         "pipeline_notes",  # a pipeline's and its stages' notes: settings, nothing in them acts
         "pipeline_note_changes",  # each note's edit history, kept with its note
         "stage_pick_turns",
-        # Keep-warm's old per-stage setting (removed): unread, left until every install ran the migration that made it.
-        "stage_keep_warm",
         # Failed-run holds before migration 20261117072000_holds_failing moves them into `holds`: a copy is pruned
         # before its first start runs that migration, so an unlisted table here would be emptied and its holds lost.
         "run_backoff",

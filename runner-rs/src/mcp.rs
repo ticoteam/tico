@@ -766,18 +766,6 @@ impl Reach {
     }
 }
 
-/// Why an entry's `mcp:` block cannot be used, or "".
-#[allow(dead_code)]
-pub fn problem_of(entry: &Value) -> String {
-    if !entry.is_object() || !has_mcp(entry) {
-        return String::new();
-    }
-    match clean_mcp(&entry["mcp"], &entry_env(entry)) {
-        Ok(_) => String::new(),
-        Err(e) => format!("The MCP block is not valid: {e}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

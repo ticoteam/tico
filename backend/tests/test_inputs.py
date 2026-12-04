@@ -197,10 +197,10 @@ def test_deferred_input_moves_to_the_next_run_and_the_first_run_keeps_its_task(a
     with api.app.state.store.read() as c:
         assert packet["id"] in task_privacy.attempt_tasks(c, first["id"])
         assert task_privacy.attempt_readable(c, "bot:ops", first["id"])
-        event = c.execute(
-            "SELECT * FROM events WHERE action='attempt.input.moved' AND target=?", (first["id"],)
+        assert c.execute(
+            "SELECT 1 FROM events WHERE action='attempt.input.moved' AND target=?", (first["id"],)
         ).fetchone()
-        assert not task_privacy.event_readable(c, "human:ana", event)
+    assert not sql(api, f"SELECT id FROM events WHERE action='attempt.input.moved' AND target='{first['id']}'")
 
 
 def test_a_deferred_input_moves_to_the_next_run_after_the_history_sweep_indexed_the_first(api):

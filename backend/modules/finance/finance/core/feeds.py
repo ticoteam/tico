@@ -13,7 +13,6 @@ from typing import Any, cast
 
 from .errors import invalid
 
-SIGNATURE_TOLERANCE = 300  # seconds a signed delivery may be old (Mercury recommends 5 minutes)
 # Mercury transaction statuses, in Mercury's spelling: pending is an authorization or an in-flight transfer; sent has
 # posted. The rest end it.
 POSTED, PENDING = "sent", "pending"
@@ -154,28 +153,6 @@ def mercury_txn(raw: dict[str, Any], version: int = 0) -> FeedTxn:
         version=version,
         raw=raw,
     )
-
-
-def verify_signature(
-    header: str, body: bytes, secret: str, now: float, tolerance: int = SIGNATURE_TOLERANCE
-) -> tuple[bool, str]:
-    """Mercury's `Mercury-Signature: t=<unix>,v1=<hex>`: HMAC-SHA256 of `<t>.<raw body>` under the endpoint secret,
-    compared in constant time, refused when older than `tolerance`. (ok, why not)."""
-    if not secret:
-        return False, "no signing secret"
-    parts: dict[str, list[str]] = {}
-    for piece in str(header or "").split(","):
-        k, _, v = piece.strip().partition("=")
-        parts.setdefault(k, []).append(v)
-    stamp, sent = (parts.get("t") or [""])[0], parts.get("v1") or []
-    if not stamp.isdigit() or not sent:
-        return False, "no signature"
-    if abs(now - int(stamp)) > tolerance:
-        return False, "the signature is too old"
-    want = hmac.new(secret.encode(), stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
-    if not any(hmac.compare_digest(want, s.strip().lower()) for s in sent):
-        return False, "the signature does not match"
-    return True, ""
 
 
 def sign(body: bytes, secret: str, stamp: int) -> str:

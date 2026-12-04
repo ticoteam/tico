@@ -208,7 +208,9 @@ def test_deleted_page_refs_stay_scrubbed_for_everyone_and_events_stay_denied(api
             shown = visuals.decorate(c, who, api.app.state.files, b"test", "", [{"refs": refs}])
             assert_placeholder(shown, "A deleted page", fid)
             assert not files.page_event_readable(c, api.app.state.auth, who, tid, event["detail"])
-            assert not task_privacy.event_readable(c, who.actor, event)
+        query = f"SELECT detail FROM events WHERE target='{tid}' AND action='message.visual'"
+        shown = api.post("/api/v2/sql", json={"sql": query}, headers=headers(person + "-test"))
+        assert shown.status_code == 200 and shown.json()["rows"] == [], (person, shown.text)
         assert_placeholder(get(api, "messages/" + comment["id"], token=person + "-test"), "A deleted page", fid)
 
 

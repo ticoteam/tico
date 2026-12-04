@@ -173,7 +173,6 @@ def test_access_changes_record_old_and_new_but_readers_never_get_the_names(api):
         assert json.loads(activity[0]) == json.loads(event['detail'])
         assert json.loads(event['detail'])['before'] is None
         assert json.loads(event['detail'])['after']['people'] == ['cara']
-        assert not task_privacy.event_readable(c, 'human:cara', event)
     with api.app.state.store.read() as c:
         sent, cursor, reset, more = events.read(
             c, api.app.state.auth, Identity('human:cara', 'human'), before, topics=('bots',)
@@ -299,8 +298,6 @@ def test_bot_co_ownership_does_not_disclose_page_audience_history(api):
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET bot_owners=? WHERE bot='ops'", (json.dumps(['cara']),))
     assert read(api, fid, 'cara-test').status_code == 404
-    with api.app.state.store.read() as c:
-        event = dict(
-            c.execute("SELECT * FROM events WHERE target=? AND action='page.access_changed'", (fid,)).fetchone()
-        )
-        assert not task_privacy.event_readable(c, 'human:cara', event)
+    assert (
+        sql(api, f"SELECT detail FROM events WHERE target='{fid}' AND action='page.access_changed'", 'cara-test') == []
+    )

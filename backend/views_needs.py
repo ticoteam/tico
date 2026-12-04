@@ -340,9 +340,7 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
 
     visible = auth.task_sql(c, who)
     raw = list(waiting_on.needs(c, who.actor, snoozed, shots=True))  # with paid shots to reconcile: shown only
-    mentions: list[dict[str, Any]] = []  # an @ is not a wait: it is in Threads' Needs attention, not here (#4762)
     wanted = {i["task_id"] for i in raw if i.get("task_id")} | {t for i in raw for t in i.get("tasks") or ()}
-    wanted |= {m["task_id"] for m in mentions if m.get("task_id")}
     readable = V._readable_task_ids(c, visible, wanted)  # pyright: ignore[reportPrivateUsage] - views' own _readable_task_ids, read through V so a patch of views reaches it
     briefs: dict[str | None, dict[str, Any]] = (
         {} if count_only else V._briefs(c, auth, who, readable, visible, waiting_on.turn_viewer(who))  # pyright: ignore[reportPrivateUsage] - views' own _briefs, read through V so a patch of views reaches it

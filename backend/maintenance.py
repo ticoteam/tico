@@ -30,7 +30,7 @@ from fastapi import Request
 
 from . import api_routing, learnings, suggestions, updates
 from . import models as M
-from .maintenance_steps import check_health, clean_up, collect, dream, learn, suggest, update
+from .maintenance_steps import check_health, clean_up, dream, learn, suggest, update
 from .store import H, Problem
 from .updates import START_HOUR, ZONE
 from . import sources as SRC
@@ -42,9 +42,8 @@ REGISTRY_KEY = "maintenance"  # registry_metadata: the run's schedule, pause and
 STEP_SOURCES = {"check_health": "check-health"}  # what a step's own lines are written as
 # Stuck tasks are the never-stuck check's, on the Heartbeat (backend/never_stuck.py): no Maintenance step. A stored
 # find_stuck row from migration 0090 is left alone: only the steps named here run or show.
-ORDER = ("collect", "clean_up", "check_health", "learn", "suggest", "update", "dream")
+ORDER = ("clean_up", "check_health", "learn", "suggest", "update", "dream")
 NAMES = {
-    "collect": "Collect",
     "clean_up": "Clean up",
     "check_health": "Check health",
     "learn": "Learn",
@@ -52,13 +51,8 @@ NAMES = {
     "update": "Update",
     "dream": "Dream",
 }
-EVERY_RUN = (
-    "collect",
-    "clean_up",
-    "check_health",
-)  # "How often" is every run, and fixed
+EVERY_RUN = ("clean_up", "check_health")  # "How often" is every run, and fixed
 LIVE = {
-    "collect": collect.run,
     "clean_up": clean_up.run,
     "check_health": check_health.run,
     "learn": learn.run,
@@ -340,7 +334,7 @@ def _steps(store, auth, run_id, only, tally):
             plan[key] = ("skipped", f"before {START_HOUR:02d}:00 Pacific: today's cycle has not started")
         else:
             plan[key] = ("run", None)
-    # Each step reads from its own cursor. Collect reads from the oldest cursor among the steps about to run.
+    # Each step reads from its own cursor.
     windows = {
         key: steps[key]["cursor_at"] or H.shift(now, days=-WINDOW_BACK.days) for key in names if plan[key][0] == "run"
     }
@@ -352,8 +346,7 @@ def _steps(store, auth, run_id, only, tally):
         if status != "run":
             _log(store, run_id, key, status, reason, now, tally)
             continue
-        window_start = min(windows.values()) if key == "collect" else windows[key]
-        _run_step(store, auth, run_id, key, steps[key], window_start, now, cap, tally)
+        _run_step(store, auth, run_id, key, steps[key], windows[key], now, cap, tally)
 
 
 def _log(store, run_id, key, status, reason, now, tally):
@@ -631,8 +624,6 @@ def save_step(c, actor, change):
     after["enabled"] = bool(after["enabled"])
     if key in EVERY_RUN and after["frequency"] != "run":
         raise Problem("invalid", f"{NAMES[key]} runs every run", 422)
-    if key == "collect" and not after["enabled"]:
-        raise Problem("invalid", "Collect is always on", 422)
     if after["frequency"] == "custom":
         if after["custom_every"] is None or after["custom_unit"] not in ("hours", "days"):
             raise Problem("invalid", "A custom schedule needs a number and hours or days", 422)

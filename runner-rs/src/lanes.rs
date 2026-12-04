@@ -3,7 +3,7 @@
 //! the lanes busy here (`busy_lanes`); the heartbeat advertises the capabilities, each dropped for ten minutes
 //! by a server that refuses it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -83,45 +83,6 @@ pub const CAPABILITIES: &[&str] = &[
 const DROP_FOR: Duration = Duration::from_secs(600);
 // A 0.6.0 hub that reports only a list refusal can need several posts while the runner drops capabilities.
 pub const MAX_HEARTBEAT_POSTS: u32 = 20;
-
-#[derive(Clone, Debug)]
-pub struct Running {
-    pub runtimes: BTreeSet<String>,
-}
-
-fn running() -> &'static Mutex<HashMap<String, Running>> {
-    static R: OnceLock<Mutex<HashMap<String, Running>>> = OnceLock::new();
-    R.get_or_init(Default::default)
-}
-
-/// Note a claimed attempt's lane and the runtimes it may use (its own and its fallback's).
-pub fn track(attempt: &Value) {
-    let config = &attempt["config"];
-    let mut runtimes: BTreeSet<String> = [text_of(&config["runtime"])].into_iter().collect();
-    if let Some(hop) = crate::fallback::configured(config) {
-        runtimes.insert(hop.runtime);
-    }
-    runtimes.remove("");
-    let row = Running { runtimes };
-    running()
-        .lock()
-        .unwrap()
-        .insert(text_of(&attempt["id"]), row);
-}
-
-pub fn forget(aid: &str) {
-    running().lock().unwrap().remove(aid);
-}
-
-#[allow(dead_code)] // the harness installer's mid-turn guard reads it
-pub fn runtimes_in_use() -> BTreeSet<String> {
-    running()
-        .lock()
-        .unwrap()
-        .values()
-        .flat_map(|r| r.runtimes.iter().cloned())
-        .collect()
-}
 
 fn dropped() -> &'static Mutex<HashMap<String, Instant>> {
     static D: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
@@ -653,13 +614,6 @@ mod tests {
             lane(&json!({"bot": "ops", "config": {}, "conversation": {"id": "c"}})),
             "main"
         );
-        track(
-            &json!({"id": "a1", "bot": "ops", "config": {"runtime": "codex", "fallback": {"harness": "claude", "model": "m"}}, "task": {"id": "t1"}}),
-        );
-        track(&json!({"id": "a2", "bot": "ops", "config": {"runtime": "codex"}}));
-        assert!(runtimes_in_use().contains("claude"));
-        forget("a1");
-        forget("a2");
         assert_eq!(
             refused_field(
                 "body.capabilities: bad",

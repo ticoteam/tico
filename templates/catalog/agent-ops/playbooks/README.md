@@ -15,8 +15,7 @@ Done when: the matching playbook has been read and its own Done when line is met
 - `turn-on-sending.md`: let a message bot's mail go out, to the recipients the human names.
 - `connect-a-hermes-profile.md`: connect a Hermes or OpenClaw profile with a pairing code, ask how often it syncs, and fix one
   that is not reporting in or was archived.
-- `copy-a-bot.md`: copy a bot, bring a copy up to date with its original, suggest its changes back. A copy is an ordinary bot
-  the requester owns; nothing stays linked until they ask.
+- `copy-a-bot.md`: copy a bot. A copy is an ordinary bot the requester owns; nothing stays linked.
 - `copy-a-skill.md`: copy a skill from one bot to others.
 - `set-up-a-bot.md`: a new bot's repository, from the template.
 - `set-up-a-watcher.md`: a watcher script in a bot's software folder.

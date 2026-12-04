@@ -144,13 +144,12 @@ def clean(body):
 def save(c, actor, person, body):
     """Save a person's own settings (person = their actor) or the team default (person = TEAM)."""
     value = clean(body)
-    # The retired column stays for older databases; its stored value never affects settings or decisions.
     c.execute(
-        "INSERT INTO ask_ingest_settings(person,mode,budget,chores_budget,criteria,updated_at,updated_by) "
-        "VALUES(?,?,?,?,?,?,?) ON CONFLICT(person) DO UPDATE SET mode=excluded.mode, budget=excluded.budget, "
+        "INSERT INTO ask_ingest_settings(person,mode,budget,criteria,updated_at,updated_by) "
+        "VALUES(?,?,?,?,?,?) ON CONFLICT(person) DO UPDATE SET mode=excluded.mode, budget=excluded.budget, "
         "criteria=excluded.criteria, updated_at=excluded.updated_at, "
         "updated_by=excluded.updated_by",
-        (person, value["mode"], value["budget"], 5, json.dumps(value["criteria"]), H.now(), actor),
+        (person, value["mode"], value["budget"], json.dumps(value["criteria"]), H.now(), actor),
     )
     H.event(
         c,
