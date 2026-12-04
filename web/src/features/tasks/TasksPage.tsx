@@ -55,6 +55,7 @@ import { ALL_TASKS, filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type TasksSearch
 import { StepSwipe, tomorrowMorning } from './swipe';
 import { Chips, TaskFind } from './TaskFind';
 import './tasks.css';
+import { closingKeyboard } from '@/lib/keyboard';
 
 const FOLD_PREF = 'tasks.fold.v1';
 /** `tico-next:tasks.open.v1:<pipeline>`: what of the board is drawn open past its stages, all shut until opened: Done and
@@ -425,7 +426,7 @@ function RenameBox({ p, stage, onDone }: { p: Pipeline; stage: Stage; onDone: ()
       autoFocus
       onChange={(e) => setName(e.target.value)}
       onKeyDown={onKeyDown}
-      onBlur={onDone}
+      onBlur={() => closingKeyboard() || onDone()}
     />
   );
 }
