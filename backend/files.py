@@ -452,6 +452,27 @@ def owned_page_rows(c, ids):
     return {i: memo[i] for i in ids if isinstance(i, str) and memo.get(i)}
 
 
+def _check_owned_page_provenance(c, file_id, attempt):
+    """Refuse adding a version from a narrower run to a wider owned page (`own_permissions=1`).
+
+    Owned pages skip per-version provenance checks on read, so every write path (`POST /api/v2/pages`,
+    `POST /api/v2/files/uploads`, `add_version`) must enforce provenance before storing a version.
+    """
+    if not attempt:
+        return
+    try:
+        page_row = c.execute("SELECT audience,own_permissions FROM pages WHERE file_id=?", (file_id,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        _no_table(exc, "no such column: audience", "no such column: own_permissions")
+        return
+    if page_row and page_row["own_permissions"] and page_row["audience"] is not None:
+        from . import page_access
+
+        run_prov = page_access.provenance_audience(c, attempt_ids=(attempt,))
+        if not run_prov.get("everyone") and page_access.is_widening_beyond_audience(c, run_prov, page_row["audience"]):
+            raise Problem("privacy", "Private run output cannot be written to a wider page", 403)
+
+
 def restricted_pages(c):
     """Pages with an explicit Listed audience (`everyone` is false), whether owned or legacy container-bounded."""
     privacy.snapshot(c)
@@ -1762,6 +1783,8 @@ class Files:
                 fid=fid,
             )
         )
+        if not created and attempt:
+            _check_owned_page_provenance(c, row["id"], attempt)
         last = c.execute(
             "SELECT * FROM bot_file_versions WHERE file_id=? AND version=?", (row["id"], row["current_version"])
         ).fetchone()
@@ -2468,22 +2491,8 @@ class Files:
                     self.require_page_writer(c, page_who, existing)
                 elif who.via == "assistant" and not self.visible(c, who, existing, {}):
                     raise Problem("not_found", "Page not found", 404)
-            if existing and page_publish and attempt:
-                existing_page_row = c.execute(
-                    "SELECT audience,own_permissions FROM pages WHERE file_id=?", (existing["id"],)
-                ).fetchone()
-                if (
-                    existing_page_row
-                    and existing_page_row["own_permissions"]
-                    and existing_page_row["audience"] is not None
-                ):
-                    from . import page_access
-
-                    run_prov = page_access.provenance_audience(c, attempt_ids=(attempt,))
-                    if not run_prov.get("everyone") and page_access.is_widening_beyond_audience(
-                        c, run_prov, existing_page_row["audience"]
-                    ):
-                        raise Problem("privacy", "Private run output cannot be written to a wider page", 403)
+            if existing and attempt:
+                _check_owned_page_provenance(c, existing["id"], attempt)
             stored_task = existing["task_id"] if existing else None
             H._writer(c, self.actor_of(who, bot), task_id=stored_task, attempt_id=attempt)
             with H.refusal_task(task or stored_task):
@@ -3196,13 +3205,18 @@ class Files:
                 c.execute("SELECT * FROM bot_file_activity WHERE file_id=? ORDER BY id DESC LIMIT 500", (fid,))
             )
             H.prime_tasks(c, {r["task_id"] for r in raw_rows})
+            ref_cache = {}
             rows = []
             for r in raw_rows:
                 if r["action"] in manager_only and not manager:
                     continue
                 if r["task_id"] and not privacy.task_readable(c, who, H.task(c, r["task_id"])):
                     continue
-                if not page_event_readable(c, self.auth, who, fid, r["detail"]):
+                data = H._json(r["detail"], {}) if isinstance(r["detail"], str) else r["detail"]
+                if isinstance(data, dict) and any(k in data for k in ("before", "after", "added", "requester")):
+                    if not manager:
+                        continue
+                if data and page_ref_denials(c, self.auth, who, [data], ref_cache):
                     continue
                 rows.append(
                     {

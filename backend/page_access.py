@@ -10,6 +10,7 @@ explicit permissions (`Everyone` or `Listed [...]`), snapshotted from their cont
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Iterable
 from typing import Any, Literal, cast
 
@@ -377,26 +378,104 @@ def version_attempt_ids(c: Any, file_id: str) -> list[str]:
     ]
 
 
-def provenance_audience(c: Any, *, attempt_ids: Iterable[str] = ()) -> dict[str, Any]:
-    """Intersection of readers across every private task and private live meeting in `attempt_ids`.
+def _attempt_input_page_ids(c: Any, aid: str) -> set[str]:
+    """Every page file id named by `aid`'s job message, inputs, and reply chains (matching `attempt_pages_readable`)."""
+    from . import files, read_cache, task_privacy
 
-    Returns `EVERYONE_AUDIENCE` when no attempt touched any private task or private live meeting.
-    """
-    ids = sorted({str(a) for a in attempt_ids if a})
+    values = read_cache.cache(c)
+    messages = values.get(("attempt_messages", aid)) if values is not None else None
+    if messages is None:
+        messages = [dict(row) for row in c.execute(task_privacy.ATTEMPT_MESSAGES_SQL, (aid, aid)).fetchall()]
+    if not messages:
+        return set()
+    parents = task_privacy.reply_chain_rows(c, messages)
+    payloads: list[Any] = []
+    seen_msgs: set[str] = set()
+    for message in messages:
+        refs = H._json(message.get("refs"), {}) or {}
+        if isinstance(refs, dict):
+            payloads.extend(refs.get(key) for key in task_privacy.PAGE_MESSAGE_KEYS)
+        mid = message.get("in_reply_to")
+        depth = 0
+        while mid and mid not in seen_msgs and depth < task_privacy.REPLY_CHAIN_LIMIT:
+            seen_msgs.add(str(mid))
+            depth += 1
+            parent = parents[mid] if mid in parents else H.message(c, mid, include_deleted=True)
+            if not parent:
+                break
+            prefs = H._json(parent.get("refs"), {}) or {}
+            if isinstance(prefs, dict):
+                payloads.extend(prefs.get(key) for key in task_privacy.PAGE_MESSAGE_KEYS)
+            mid = parent.get("in_reply_to")
+    return set(files.page_references(payloads, c))
+
+
+def _input_page_audience(c: Any, file_id: str, *, seen_pages: set[str], seen_attempts: set[str]) -> dict[str, Any]:
+    """Effective read audience of a page referenced as input by a run."""
+    if file_id in seen_pages:
+        return dict(EVERYONE_AUDIENCE)
+    seen_pages.add(file_id)
+    try:
+        row = c.execute(
+            "SELECT f.*,p.audience,p.own_permissions FROM pages p JOIN bot_files f ON f.id=p.file_id WHERE p.file_id=?",
+            (file_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return dict(EVERYONE_AUDIENCE)
+    if not row:
+        return dict(EVERYONE_AUDIENCE)
+    if row["own_permissions"] and row["audience"] is not None:
+        parsed = parse_stored_audience(row["audience"])
+        return parsed if parsed is not None else dict(EMPTY_LISTED_AUDIENCE)
+    aud = container_audience(c, row)
+    if row["audience"] is not None:
+        legacy = parse_stored_audience(row["audience"])
+        if legacy is not None:
+            aud = intersect_audiences(c, aud, legacy)
+    ver_aids = [a for a in version_attempt_ids(c, file_id) if a not in seen_attempts]
+    if ver_aids:
+        aud = intersect_audiences(
+            c, aud, _provenance_audience(c, attempt_ids=ver_aids, seen_attempts=seen_attempts, seen_pages=seen_pages)
+        )
+    return aud
+
+
+def _provenance_audience(
+    c: Any,
+    *,
+    attempt_ids: Iterable[str] = (),
+    seen_attempts: set[str] | None = None,
+    seen_pages: set[str] | None = None,
+) -> dict[str, Any]:
+    seen_a = set() if seen_attempts is None else seen_attempts
+    seen_p = set() if seen_pages is None else seen_pages
+    ids = sorted({str(a) for a in attempt_ids if a} - seen_a)
     if not ids:
         return dict(EVERYONE_AUDIENCE)
+    seen_a.update(ids)
     from . import live_privacy, task_privacy
 
     result: dict[str, Any] = dict(EVERYONE_AUDIENCE)
     live_sources = live_privacy.sources(c)
     for aid in ids:
         for tid in sorted(task_privacy.attempt_tasks(c, aid)):
-            task = H.task(c, tid)
-            if task and H.task_private(c, task):
-                result = intersect_audiences(c, result, _task_audience(c, tid))
+            result = intersect_audiences(c, result, _task_audience(c, tid))
         for mid in sorted(live_sources.attempt(aid)):
             result = intersect_audiences(c, result, _live_meeting_audience(c, str(mid)))
+        for pid in sorted(_attempt_input_page_ids(c, aid)):
+            result = intersect_audiences(
+                c, result, _input_page_audience(c, pid, seen_pages=seen_p, seen_attempts=seen_a)
+            )
     return result
+
+
+def provenance_audience(c: Any, *, attempt_ids: Iterable[str] = ()) -> dict[str, Any]:
+    """Intersection of readers across every task (private or restricted-bot open), private live meeting,
+    and input page referenced by `attempt_ids`.
+
+    Returns `EVERYONE_AUDIENCE` when no attempt touched any restricted task, meeting, or page.
+    """
+    return _provenance_audience(c, attempt_ids=attempt_ids)
 
 
 def container_audience(c: Any, row: Any, *, attempt_id: str = "") -> dict[str, Any]:
@@ -622,8 +701,9 @@ def target_references_page(c: Any, auth: Any, who: Any, target: str, fid: str) -
             messages = [
                 dict(m)
                 for m in c.execute(
-                    "SELECT * FROM messages WHERE conversation_id=? AND deleted_at IS NULL",
-                    (cid,),
+                    "SELECT * FROM messages WHERE conversation_id=? AND deleted_at IS NULL "
+                    "AND (instr(COALESCE(body,''), ?) > 0 OR instr(COALESCE(refs,''), ?) > 0)",
+                    (cid, fid, fid),
                 )
             ]
             if messages:

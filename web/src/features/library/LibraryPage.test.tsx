@@ -160,4 +160,69 @@ describe('LibraryPage sandbox', () => {
       expect(calls.some((c) => c.url.includes('/api/v2/pages/p1/convert') && c.method === 'POST')).toBe(true),
     );
   });
+
+  it('offers one-click Share with participants when share_offer.can_share is true', async () => {
+    seedPage();
+    const shown = queryClient.getQueryData(libraryPageQuery('p1').queryKey) as { page: Record<string, unknown> };
+    queryClient.setQueryData(libraryPageQuery('p1').queryKey, {
+      ...shown,
+      can_share: true,
+      can_request_access: false,
+      share_offer: { target: 'task:t1', missing_count: 2, can_share: true, can_request_access: false },
+      page: { ...shown.page, file_id: 'p1', audience_mode: 'listed' },
+    } as never);
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? init.body : undefined });
+      return new Response(
+        JSON.stringify({
+          target: 'task:t1',
+          added: { people: ['cara'], teams: [], bots: [] },
+          can_manage: true,
+          can_share: true,
+          can_convert: false,
+          can_request_access: false,
+          page: { ...shown.page, file_id: 'p1', audience_mode: 'listed' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
+    const shareBtn = await screen.findByRole('button', { name: 'Share with participants (2)' });
+    fireEvent.click(shareBtn);
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (c) => c.url.includes('/api/v2/pages/p1/share') && c.method === 'POST' && c.body?.includes('task:t1'),
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it('offers Request access for non-maintainers and calls request-access', async () => {
+    seedPage();
+    const shown = queryClient.getQueryData(libraryPageQuery('p1').queryKey) as { page: Record<string, unknown> };
+    queryClient.setQueryData(libraryPageQuery('p1').queryKey, {
+      ...shown,
+      can_manage: false,
+      can_share: false,
+      can_request_access: true,
+      page: { ...shown.page, file_id: 'p1', audience_mode: 'listed' },
+    } as never);
+    const calls: Array<{ url: string; method: string }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method ?? 'GET' });
+      return new Response(
+        JSON.stringify({ requested: true, can_share: false, can_request_access: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
+    const reqBtn = await screen.findByRole('button', { name: 'Request access' });
+    fireEvent.click(reqBtn);
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.includes('/api/v2/pages/p1/request-access') && c.method === 'POST')).toBe(true),
+    );
+    expect(await screen.findByRole('button', { name: 'Access requested' })).toBeTruthy();
+  });
 });

@@ -159,8 +159,10 @@ def test_new_versions_keep_audience_and_publish_can_replace_or_clear_it(api):
         json={'name': 'weekly.html', 'task': tid, 'text': HTML.decode(), 'audience': None},
         headers=headers(attempt['token']),
     )
-    assert r.status_code == 200, r.text
-    assert r.json()['page']['audience'] is None
+    assert r.status_code == 403, r.text
+    # A human maintainer can clear explicit access back to inherited (or open it explicitly).
+    cleared = edit(api, fid, None)
+    assert cleared['page']['audience'] is None
     assert read(api, fid, 'cara-test').status_code == 200
 
 

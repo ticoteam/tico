@@ -18,7 +18,18 @@ import { Document, ReadFault } from '@/pagekinds';
 import { FileGet } from './FileViewer';
 import { Face, validAt, when } from './parts';
 import { PageActionDialog, type PageAction } from './PageActionDialog';
-import { convertPage, fileUrl, fileVersionsQuery, libraryPageQuery, pageHref, refreshPages, type FileVersion, type PagesSearch } from './queries';
+import {
+  convertPage,
+  fileUrl,
+  fileVersionsQuery,
+  libraryPageQuery,
+  pageHref,
+  refreshPages,
+  requestPageAccess,
+  sharePage,
+  type FileVersion,
+  type PagesSearch,
+} from './queries';
 
 const sandbox = 'allow-popups allow-popups-to-escape-sandbox';
 const markedSandbox = `allow-scripts ${sandbox}`;
@@ -45,6 +56,9 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
   const prior = useQuery({ ...pageVersionQuery(id, against ?? 0), enabled: !!against });
   const [action, setAction] = useState<PageAction | null>(null);
   const [converting, setConverting] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [requesting, setRequesting] = useState(false);
+  const [requested, setRequested] = useState(false);
   const handleConvert = async () => {
     setConverting(true);
     try {
@@ -52,6 +66,26 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
       await refreshPages(id);
     } finally {
       setConverting(false);
+    }
+  };
+  const handleShare = async () => {
+    const target = data.share_offer?.target;
+    if (!target) return;
+    setSharing(true);
+    try {
+      await sharePage(id, target);
+      await refreshPages(id);
+    } finally {
+      setSharing(false);
+    }
+  };
+  const handleRequestAccess = async () => {
+    setRequesting(true);
+    try {
+      await requestPageAccess(id, data.share_offer?.target ? { target: data.share_offer.target } : {});
+      setRequested(true);
+    } finally {
+      setRequesting(false);
     }
   };
   const replace = (change: PagesSearch) => void router.navigate({ href: pageHref({ ...search, ...change }), replace: openedFromThread });
@@ -94,6 +128,16 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
             )}
             {page.audience_mode === 'listed' && <Pill>Listed</Pill>}
             {page.audience_mode === 'everyone' && <Pill>Everyone</Pill>}
+            {data.share_offer?.can_share && (
+              <Button variant="quiet" disabled={sharing} busy={sharing} onClick={() => void handleShare()}>
+                Share with participants ({data.share_offer.missing_count})
+              </Button>
+            )}
+            {!data.share_offer?.can_share && (data.can_request_access || data.share_offer?.can_request_access) && (
+              <Button variant="quiet" disabled={requesting || requested} busy={requesting} onClick={() => void handleRequestAccess()}>
+                {requested ? 'Access requested' : 'Request access'}
+              </Button>
+            )}
             {page.archived && <Pill>Archived</Pill>}
           </span>
         }

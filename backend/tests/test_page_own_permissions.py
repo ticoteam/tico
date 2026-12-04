@@ -10,7 +10,8 @@ from backend import media, page_access, pages as pages_mod, sql as S
 from backend.auth import Identity
 from backend.store import H, Problem
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401
-from backend.tests.helpers.api import get, headers, post, restrict  # noqa: F401
+from backend.tests.helpers.api import assign, claim, get, headers, post, ready, restrict, runner  # noqa: F401
+from backend.tests.helpers.company import bot
 from backend.tests.helpers.files import turn
 from backend.tests.helpers.groups import send
 from backend.tests.helpers.page_audience import edit, promoted
@@ -1049,3 +1050,209 @@ def test_inherited_page_list_uses_constant_queries_across_distinct_bots(api):
     bot_label_selects_inherit = sum("FROM bots" in q for q in inherited_stmts)
     bot_label_selects_owned = sum("FROM bots" in q for q in owned_stmts)
     assert bot_label_selects_inherit == bot_label_selects_owned == 1
+
+
+def test_plain_upload_to_existing_owned_page_enforces_provenance(api):
+    """Opus R2 Blocker #1: POST /api/v2/files/uploads to an existing Everyone owned page from a private task
+    attempt must be refused with 403 rather than leaking private-run bytes into v2."""
+    ops = bot(api, "ops")
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+
+    # Create an open Everyone owned page on bot:ops with name="shared.html" (bot-scoped).
+    created = api.post(
+        "/api/v2/pages",
+        json={"name": "shared.html", "title": "Shared report", "text": "<p>v1 public</p>", "scope": "bot"},
+        headers=headers(ops),
+    )
+    assert created.status_code == 200, created.text
+    fid = created.json()["page"]["file_id"]
+    assert read(api, fid, "cara-test").status_code == 200
+
+    # Start a private task run for Ben on ops.
+    priv_task = post(
+        api, "tasks", {"owner": "ops", "title": "Private audit", "body": "SECRET", "private": True}, "ben-test"
+    )["id"]
+    attempt = claim(api, machine, "ops")
+
+    # Plain upload (NOT /api/v2/pages) targeting the same (bot, name) with scope=bot must be blocked.
+    upload_bot_scope = api.post(
+        "/api/v2/files/uploads",
+        params={"bot": "ops", "name": "shared.html", "scope": "bot", "attempt": attempt["id"]},
+        content=b"<p>SECRET v2</p>",
+        headers={**headers(attempt["token"]), "content-type": "text/html"},
+    )
+    assert upload_bot_scope.status_code == 403, upload_bot_scope.text
+
+    # Also test an open-task owned page targeted via plain upload with matching task=.
+    open_task = post(api, "tasks", {"owner": "ops", "title": "Open task", "body": "Public", "private": False})["id"]
+    open_page = api.post(
+        "/api/v2/pages",
+        json={"name": "open-shared.html", "title": "Open", "text": "<p>v1</p>", "task": open_task},
+        headers=headers(ops),
+    )
+    assert open_page.status_code == 200, open_page.text
+    open_fid = open_page.json()["page"]["file_id"]
+    assert read(api, open_fid, "cara-test").status_code == 200
+
+    upload_open_task = api.post(
+        "/api/v2/files/uploads",
+        params={"bot": "ops", "name": "open-shared.html", "task": open_task, "attempt": attempt["id"]},
+        content=b"<p>SECRET v2</p>",
+        headers={**headers(attempt["token"]), "content-type": "text/html"},
+    )
+    assert upload_open_task.status_code == 403, upload_open_task.text
+
+    # Cara still only sees v1 and never sees SECRET bytes.
+    r1 = read(api, fid, "cara-test")
+    assert r1.status_code == 200 and b"SECRET" not in r1.content
+    r2 = read(api, open_fid, "cara-test")
+    assert r2.status_code == 200 and b"SECRET" not in r2.content
+    _ = priv_task
+
+
+def test_provenance_includes_input_listed_pages_and_restricted_bot_open_tasks(api):
+    """Opus R2 Should-fix #2: a run reading a Listed input page or running on an open task whose bot has a
+    restricted Read policy cannot write to an Everyone owned page (403)."""
+    ops = bot(api, "ops")
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+
+    # P1: Listed page (Ben + ops only); P2: Everyone owned page.
+    p1_res = api.post(
+        "/api/v2/pages",
+        json={"name": "p1-listed.html", "title": "P1 Listed", "text": "<p>P1</p>", "scope": "bot"},
+        headers=headers(ops),
+    )
+    assert p1_res.status_code == 200, p1_res.text
+    p1 = p1_res.json()["page"]["file_id"]
+    edit(api, p1, {"people": ["ben"], "bots": ["ops"]})
+    p2_res = api.post(
+        "/api/v2/pages",
+        json={"name": "p2-public.html", "title": "P2 Public", "text": "<p>P2</p>", "scope": "bot"},
+        headers=headers(ops),
+    )
+    assert p2_res.status_code == 200, p2_res.text
+    p2 = p2_res.json()["page"]["file_id"]
+    assert read(api, p1, "cara-test").status_code == 404
+    assert read(api, p2, "cara-test").status_code == 200
+
+    # Start a run on an open task whose job message references Listed page P1 via refs.target.
+    post(api, "tasks", {"owner": "ops", "title": "Review P1", "body": "Summarize", "private": False})
+    attempt = claim(api, machine, "ops")
+    store = api.app.state.store
+    with store.transaction() as c:
+        job_row = c.execute(
+            "SELECT m.id, m.refs FROM attempts a JOIN jobs j ON j.id=a.job_id JOIN messages m ON m.id=j.message_id WHERE a.id=?",
+            (attempt["id"],),
+        ).fetchone()
+        assert job_row is not None
+        c.execute("UPDATE messages SET refs=? WHERE id=?", (json.dumps({"target": "page:" + p1}), job_row["id"]))
+
+    # Writing from that run to Everyone page P2 must be blocked (403).
+    blocked = api.post(
+        "/api/v2/pages",
+        json={"page": p2, "name": "p2-public.html", "text": "<p>leaked P1</p>"},
+        headers=headers(attempt["token"]),
+    )
+    assert blocked.status_code == 403, blocked.text
+
+    # Also verify a brand-new page created by that run snapshots P1's Listed audience (not Everyone).
+    derived = api.post(
+        "/api/v2/pages",
+        json={"name": "p1-summary.html", "title": "Summary", "text": "<p>summary</p>", "scope": "bot"},
+        headers=headers(attempt["token"]),
+    )
+    assert derived.status_code == 200, derived.text
+    derived_fid = derived.json()["page"]["file_id"]
+    assert read(api, derived_fid, "cara-test").status_code == 404
+
+    # Restrict bot:ops Read policy to Ben only and start a run on an open task for ops.
+    with store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={"people": ["ben"], "bots": ["ops"]}, write={"everyone": True})
+    open_tid = post(
+        api, "tasks", {"owner": "ops", "title": "Restricted bot open task", "body": "Work", "private": False}
+    )["id"]
+    open_attempt = claim(api, machine, "ops")
+    blocked_open = api.post(
+        "/api/v2/pages",
+        json={"page": p2, "name": "p2-public.html", "text": "<p>leaked from restricted bot task</p>"},
+        headers=headers(open_attempt["token"]),
+    )
+    assert blocked_open.status_code == 403, blocked_open.text
+    _ = open_tid
+
+
+def test_activity_log_avoids_per_row_file_queries(api):
+    """Opus R2 Should-fix #3: GET /api/v2/files/{fid}/activity hoists file_visible/may_manage once outside the loop
+    and does not run per-row bot_files lookups across many activity rows."""
+    ops = bot(api, "ops")
+    fid = api.post(
+        "/api/v2/pages",
+        json={"name": "busy.html", "title": "Busy", "text": "<p>v1</p>", "scope": "bot"},
+        headers=headers(ops),
+    ).json()["page"]["file_id"]
+    store = api.app.state.store
+    now = H.now()
+    with store.transaction() as c:
+        for i in range(30):
+            c.execute(
+                "INSERT INTO bot_file_activity(file_id,actor,action,detail,created_at) VALUES(?,?,?,?,?)",
+                (fid, "human:ben", "modified", json.dumps({"n": i}), now),
+            )
+        c.execute(
+            "INSERT INTO bot_file_activity(file_id,actor,action,detail,created_at) VALUES(?,?,?,?,?)",
+            (fid, "human:ben", "page.access_requested", json.dumps({"requester": "human:cara"}), now),
+        )
+
+    who = Identity("human:cara", "human", "cara@acme.example")
+    # Warm caches first.
+    api.app.state.files.activity_log(who, fid)
+
+    statements = []
+    orig_read = store.read
+
+    class TracingRead:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def __enter__(self):
+            self._c = self._conn.__enter__()
+            self._c.set_trace_callback(statements.append)
+            return self._c
+
+        def __exit__(self, *exc):
+            self._c.set_trace_callback(None)
+            return self._conn.__exit__(*exc)
+
+    store.read = lambda: TracingRead(orig_read())
+    try:
+        res = api.app.state.files.activity_log(who, fid)
+    finally:
+        store.read = orig_read
+
+    assert len(res["activity"]) >= 30
+    assert not any(a["action"] == "page.access_requested" for a in res["activity"])
+    bot_files_selects = [q for q in statements if "FROM bot_files" in q]
+    assert len(bot_files_selects) <= 3, (
+        f"Expected O(1) bot_files queries, got {len(bot_files_selects)}: {bot_files_selects}"
+    )
+
+
+def test_bot_cannot_widen_owned_listed_page_by_resetting_audience_to_null(api):
+    """Opus R2 Polish #5: a bot cannot widen a Listed owned page by sending audience=None."""
+    ops = bot(api, "ops")
+    fid = api.post(
+        "/api/v2/pages",
+        json={"name": "listed-owned.html", "title": "Listed", "text": "<p>v1</p>", "scope": "bot"},
+        headers=headers(ops),
+    ).json()["page"]["file_id"]
+    edit(api, fid, {"people": ["ben"], "bots": ["ops"]})
+    assert read(api, fid, "cara-test").status_code == 404
+
+    # Bot attempting PATCH audience=None on an open-bot Listed owned page must be refused (403).
+    denied_patch = api.patch(f"/api/v2/pages/{fid}", json={"audience": None}, headers=headers(ops))
+    assert denied_patch.status_code == 403, denied_patch.text
+    assert read(api, fid, "cara-test").status_code == 404

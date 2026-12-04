@@ -954,14 +954,21 @@ class Pages:
             raise Problem("forbidden", "Only page managers change access", 403)
         if auth_mod.not_in_person(who, tap=True):
             raise Problem("forbidden", "Changing page access requires confirmation", 403)
+        stored = c.execute("SELECT audience,own_permissions FROM pages WHERE file_id=?", (row["id"],)).fetchone()
+        before, before_own = stored["audience"], int(stored["own_permissions"])
         if who.role == "bot":
             all_attempts = {*(str(a) for a in attempt_ids if a)}
             if getattr(who, "attempt_id", ""):
                 all_attempts.add(str(who.attempt_id))
+            if value is None and before is not None:
+                before_aud = page_access.parse_stored_audience(before)
+                container_aud = page_access.effective_container_audience(
+                    c, row, attempt_ids=all_attempts, include_versions=True
+                )
+                if before_aud is not None and page_access.is_widening_beyond_audience(c, before_aud, container_aud):
+                    raise Problem("forbidden", "A bot cannot widen a private page by resetting its access", 403)
             if page_access.is_widening_beyond_container(c, row, value, attempt_ids=all_attempts, include_versions=True):
                 raise Problem("forbidden", "A bot cannot widen a private page beyond its container", 403)
-        stored = c.execute("SELECT audience,own_permissions FROM pages WHERE file_id=?", (row["id"],)).fetchone()
-        before, before_own = stored["audience"], int(stored["own_permissions"])
         next_own = 0 if value is None else (1 if who.role in ("owner", "human") else before_own)
         if before == value and before_own == next_own:
             return
