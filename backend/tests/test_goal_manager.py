@@ -20,7 +20,13 @@ def routines(api):
     """The Strategy Owner's routines as they run now: each its automation (backend/routines.py `row`), deleted ones left
     out."""
     with api.app.state.store.read() as c:
-        rows = {r["id"]: R.row(c, r["id"]) for r in c.execute("SELECT id FROM schedules WHERE bot='strategy-owner'")}
+        rows = {
+            r[0]: R.row(c, r[0])
+            for r in c.execute(
+                "SELECT json_extract(flow, '$.source.id') FROM automations WHERE owner_id='bot:strategy-owner' "
+                "AND json_extract(flow, '$.source.kind')='routine'"
+            )
+        }
     return {sid: row for sid, row in rows.items() if row and row["automation"] and not row["deleted_at"]}
 
 

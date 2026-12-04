@@ -33,8 +33,7 @@ def _write_assistant_routines(api):
 
 
 def _row(api):
-    """The routine as the person sees it: a routine written the new way moves to an automation at once
-    (redesign_migration.adopt), and its schedule row is then soft-deleted; `routines.row` reads the automation."""
+    """The routine as the person sees it: its automation, which `routines.row` reads."""
     with api.app.state.store.read() as c:
         return routines.row(c, SWEEP)
 

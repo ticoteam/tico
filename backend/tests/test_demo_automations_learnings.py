@@ -171,11 +171,11 @@ def occurrences_between(trigger, start, end):
 
 def sweep_automation_id(api):
     """The Assistant's daily sweep (routine key daily-sweep, templates/catalog/assistant/bot.yaml) as its automation:
-    a routine moves to an automation (redesign_migration.adopt), and redesign_migrated keeps the pair."""
+    its flow names the routine as its source."""
     with api.app.state.store.read() as db:
         [(aid,)] = db.execute(
-            "SELECT m.automation FROM redesign_migrated m JOIN schedules s ON s.id = m.id "
-            "WHERE m.kind='routine' AND s.routine_key='daily-sweep'"
+            "SELECT id FROM automations WHERE json_extract(flow, '$.source.kind')='routine' "
+            "AND json_extract(flow, '$.source.id') LIKE '%:daily-sweep'"
         ).fetchall()
     return aid
 

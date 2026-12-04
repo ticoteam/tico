@@ -38,12 +38,12 @@ MONTHLY = {
 
 
 def _rows(api):
-    """Every schedule row the key has (a deleted or moved one stays, with deleted_at set)."""
+    """Every automation the routine has been (a deleted one stays, with deleted_at set)."""
     with api.app.state.store.read() as c:
         return [
             dict(row)
             for row in c.execute(
-                "SELECT id, cron, deleted_at FROM schedules WHERE bot='assistant' AND routine_key='daily-sweep'"
+                "SELECT id, deleted_at FROM automations WHERE json_extract(flow, '$.source.id')=?", (SWEEP,)
             )
         ]
 
@@ -65,8 +65,8 @@ def _restart(api):
 
 
 def test_the_assistant_gets_its_daily_sweep_once_and_an_edit_a_delete_or_a_lost_row_survive_restarts(environment):
-    """The key is also kept in the bot's config (`routines_seeded`), so no schedule row going missing brings it back.
-    Once moved, a routine's on/off and its words are the automation's: a person's edit there stays through a restart."""
+    """The key is also kept in the bot's config (`routines_seeded`), so its automation going missing never brings it
+    back. A routine's on/off and its words are the automation's: a person's edit there stays through a restart."""
     from backend import automations
 
     api = environment(seed=COO)
@@ -101,11 +101,11 @@ def test_the_assistant_gets_its_daily_sweep_once_and_an_edit_a_delete_or_a_lost_
         who = api.app.state.auth.owner_identity(c)
         routines.remove(c, who.actor, SWEEP)
     api = _restart(api)
-    assert len(_rows(api)) == 1 and _row(api)["deleted_at"] is not None  # still deleted, no new row
-    # A schedule row gone (its config row goes with it) is still not recreated.
+    assert len(_rows(api)) == 1 and _row(api)["deleted_at"] is not None  # still deleted, no new automation
+    # Its automation gone altogether is still not recreated.
     with api.app.state.store.transaction() as c:
-        c.execute("DELETE FROM schedule_config WHERE schedule_id=?", (SWEEP,))
-        c.execute("DELETE FROM schedules WHERE id=?", (SWEEP,))
+        c.execute("DELETE FROM automation_versions WHERE automation_id=?", (auto_id,))
+        c.execute("DELETE FROM automations WHERE id=?", (auto_id,))
     api = _restart(api)
     assert _rows(api) == []
     api.__exit__(None, None, None)
@@ -125,11 +125,11 @@ def test_at_startup_only_the_assistant_gets_a_routine_a_bootstrap_bot_with_routi
     (folder / "playbooks" / "monthly-report.md").write_text("Report {{company_name}}'s month.\n")
     assert _ensure(api) == [("assistant", "daily-sweep")]
     with api.app.state.store.read() as c:
-        assert c.execute("SELECT COUNT(*) FROM schedules WHERE bot='bk'").fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM automations WHERE owner_id='bot:bk'").fetchone()[0] == 0
     api = _restart(api)
     assert _ensure(api) == []
     with api.app.state.store.read() as c:
-        assert c.execute("SELECT COUNT(*) FROM schedules WHERE bot='bk'").fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM automations WHERE owner_id='bot:bk'").fetchone()[0] == 0
     api.__exit__(None, None, None)
 
 
