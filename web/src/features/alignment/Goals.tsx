@@ -1,14 +1,15 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { announce } from '@/kit/Drag';
 import { IconButton } from '@/kit/IconButton';
-import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
+import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import type { TreeGoal } from '@/features/company/exports';
-import { COLOUR_NAME, isColour, nextColour, stepGoal } from './model';
+import { COLOUR_NAME, isColour, nextColour, stepGoal, type MoveTarget } from './model';
 import { usePress } from './parts';
 
 /* A list of goals as Alignment draws them, the company's and each teammate's alike: a dot that changes colour on a tap,
-   a title that edits in place, "⋯" with Mark done, Archive and Auto, and `+ Add goal` at the end. A goal drags to a
-   new place or a new owner; Alt+ArrowUp and Alt+ArrowDown move it on the keyboard. */
+   a title that edits in place, "⋯" with Mark done, Move to, Archive and Auto, and `+ Add goal` at the end. A goal
+   drags to a new place, or to a new owner when the viewer may hand it on; Alt+ArrowUp and Alt+ArrowDown move it on the
+   keyboard, and Move to hands it on from the keyboard or a phone. */
 
 export interface GoalListProps {
   /** Who the goals belong to: `company` or the teammate's actor id. */
@@ -16,39 +17,66 @@ export interface GoalListProps {
   goals: readonly TreeGoal[];
   /** Each goal's element, for dragging. */
   drag: (el: HTMLElement | null) => void;
-  /** May the viewer add a goal here. */
+  /** May the viewer add a goal here and put these goals in order: the list takes drops only then. */
   mayAdd: boolean;
   /** The goal the address names: marked and brought into view. */
   selected?: string;
   addLabel?: string;
+  /** The lists a goal the viewer may hand on can go to (Move to), this one left out. */
+  targets?: readonly MoveTarget[];
 }
 
-export function GoalList({ owner, goals, drag, mayAdd, selected, addLabel = 'Add goal' }: GoalListProps) {
+export function GoalList({ owner, goals, drag, mayAdd, selected, addLabel = 'Add goal', targets = [] }: GoalListProps) {
   const order = goals.map((g) => g.id);
+  const elsewhere = targets.filter((t) => t.owner !== owner);
   return (
-    <ul className="al-goals" data-owner={owner} aria-label="Goals">
+    <ul className="al-goals" data-owner={owner} data-arrange={mayAdd ? '' : undefined} aria-label="Goals">
       {goals.map((g) => (
-        <GoalLine key={g.id} g={g} owner={owner} order={order} drag={drag} selected={g.id === selected} />
+        <GoalLine key={g.id} g={g} owner={owner} order={order} arrange={mayAdd} targets={elsewhere} drag={drag} selected={g.id === selected} />
       ))}
       {mayAdd && <AddGoal owner={owner} label={addLabel} />}
     </ul>
   );
 }
 
-function GoalLine({ g, owner, order, drag, selected }: { g: TreeGoal; owner: string; order: readonly string[]; drag: (el: HTMLElement | null) => void; selected: boolean }) {
+interface GoalLineProps {
+  g: TreeGoal;
+  owner: string;
+  order: readonly string[];
+  /** May the viewer put this list in order. */
+  arrange: boolean;
+  targets: readonly MoveTarget[];
+  drag: (el: HTMLElement | null) => void;
+  selected: boolean;
+}
+
+function GoalLine({ g, owner, order, arrange, targets, drag, selected }: GoalLineProps) {
   const press = usePress();
   const [editing, setEditing] = useState(false);
   const kept = useRef(false);
+  // Enter or Escape hands the focus back to the title; Tab out of the box goes on as usual.
+  const back = useRef(false);
+  const title = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (editing || !back.current) return;
+    back.current = false;
+    title.current?.focus();
+  }, [editing]);
   const mine = g.may_edit !== false;
+  const movable = mine && !!g.may_move;
   const colour = isColour(g.status) ? g.status : null;
-  const save = (title: string) => {
+  const save = (text: string) => {
     setEditing(false);
     if (kept.current) return void (kept.current = false);
-    const t = title.trim();
+    const t = text.trim();
     if (t && t !== g.title) void press('goals.update', { goal: g.id, title: t });
   };
+  const moveTo = (t: MoveTarget) => {
+    void press('goals.move', { goal: g.id, owner: t.owner, order: [...t.order.filter((id) => id !== g.id), g.id] });
+    announce(`${g.title} moved to ${t.name}`);
+  };
   const keys = (e: KeyboardEvent<HTMLLIElement>) => {
-    if (!mine || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || (e.target as Element).closest('input')) return;
+    if (!mine || !arrange || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || (e.target as Element).closest('input')) return;
     e.preventDefault();
     const next = stepGoal(order, g.id, e.key === 'ArrowUp' ? -1 : 1);
     if (!next) return;
@@ -60,6 +88,7 @@ function GoalLine({ g, owner, order, drag, selected }: { g: TreeGoal; owner: str
       ref={mine ? drag : undefined}
       className={selected ? 'al-goal is-selected' : 'al-goal'}
       data-goal={g.id}
+      data-move={movable ? '' : undefined}
       data-target={`goal:${g.id}`}
       onKeyDown={keys}
     >
@@ -80,16 +109,20 @@ function GoalLine({ g, owner, order, drag, selected }: { g: TreeGoal; owner: str
           autoFocus
           onBlur={(e) => save(e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') e.currentTarget.blur();
+            if (e.key === 'Enter') {
+              back.current = true;
+              e.currentTarget.blur();
+            }
             if (e.key === 'Escape') {
               e.stopPropagation();
               kept.current = true;
+              back.current = true;
               e.currentTarget.blur();
             }
           }}
         />
       ) : (
-        <button type="button" className="al-title" disabled={!mine} title={g.title} onClick={() => setEditing(true)}>
+        <button ref={title} type="button" className="al-title" disabled={!mine} title={g.title} onClick={() => setEditing(true)}>
           {g.title}
         </button>
       )}
@@ -97,6 +130,13 @@ function GoalLine({ g, owner, order, drag, selected }: { g: TreeGoal; owner: str
         <Menu trigger={<IconButton icon="more" label={`More for ${g.title}`} size="sm" quiet className="al-more" />}>
           <MenuItem label="Mark done" icon="check" onSelect={() => void press('goals.close', { goal: g.id, status: 'done' })} />
           {g.status_source === 'person' && <MenuItem label="Auto" icon="auto" onSelect={() => void press('goals.autoColour', { goal: g.id })} />}
+          {movable && targets.length > 0 && (
+            <MenuSub label="Move to" icon="arrow">
+              {targets.map((t) => (
+                <MenuItem key={t.owner} label={t.name} onSelect={() => moveTo(t)} />
+              ))}
+            </MenuSub>
+          )}
           <MenuRule />
           <MenuItem label="Archive" icon="archive" onSelect={() => void press('goals.close', { goal: g.id, status: 'dropped' })} />
         </Menu>

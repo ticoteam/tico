@@ -18,6 +18,8 @@ const missing: Reply = { status: 404, body: {} };
 const broken: Reply = { status: 500, body: {} };
 
 const posts: { path: string; body: Record<string, unknown> }[] = [];
+/** POSTs the server refuses (500), by path. */
+const refused = new Set<string>();
 /** What a message to an agent's DM answers: the message and the thread it went to, or a hold. */
 let dmReply: Record<string, unknown> | Promise<Record<string, unknown>> = { id: 'm1', conversation_id: 'dm-gm1', thread_id: 'dm-gm1' };
 
@@ -33,9 +35,11 @@ function serve(over: Record<string, Reply> = {}, urls: URL[] = []) {
     const u = new URL(String(url), 'http://x');
     const path = u.pathname.replace('/api/v2', '');
     if ((init?.method ?? 'GET') === 'POST') {
-      posts.push({ path, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
-      // a message to an agent's DM answers with the message and the thread it went to
-      const sent = path === '/threads/dm/messages' ? await dmReply : {};
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      posts.push({ path, body });
+      if (refused.has(path)) return new Response(JSON.stringify({ error: { code: 'broken', detail: 'Broken', retryable: false } }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      // a message to an agent's DM answers with the message and the thread it went to; a new KPI with itself
+      const sent = path === '/threads/dm/messages' ? await dmReply : path === '/kpis' ? { kpi: { id: 'k8', name: body.name }, links: [], readings: [] } : {};
       return new Response(JSON.stringify(sent), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     urls.push(u);
@@ -133,6 +137,7 @@ beforeAll(() => {
 beforeEach(() => {
   queryClient.clear();
   posts.length = 0;
+  refused.clear();
   queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'person', slug: null });
   directory();
 });
@@ -525,6 +530,58 @@ describe('A KPI on Growth', () => {
   it('opens at its old Goals address: a KPI panel is one of Growth\'s own', () => {
     expect(validateGrowthSearch({ panel: 'kpi:k1' })).toEqual({ panel: 'kpi:k1' });
     expect(validateGrowthSearch({ panel: 'kpi-place:k1' })).toEqual({ panel: 'kpi-place:k1' });
+    // Add KPI, on its own or on a goal
+    expect(validateGrowthSearch({ panel: 'kpi-new' })).toEqual({ panel: 'kpi-new' });
+    expect(validateGrowthSearch({ panel: 'kpi-new:g1' })).toEqual({ panel: 'kpi-new:g1' });
+  });
+
+  it('lists every KPI the reader may read that the read does not show, each opening beside the board', async () => {
+    const goalKpi = { ...DETAIL.kpi, id: 'k7', name: 'Repeat buyers', unit: '', latest: { ...reading, value: 12 } };
+    serve({ '/growth/read': ok({ ...READ, metrics: [kpi('k1', 'Waitlist', 'count', 340)] }), '/kpis': ok({ kpis: [DETAIL.kpi, goalKpi] }), '/kpis/k7': ok({ ...DETAIL, kpi: goalKpi }) });
+    const router = show('/company/growth?month=2026-10');
+    const kpis = await screen.findByRole('region', { name: 'KPIs' });
+    const row = (await within(kpis).findByText('Repeat buyers')).closest('tr')!;
+    expect(within(row).getByText('12')).toBeTruthy();
+    expect(within(kpis).getAllByText('Waitlist')).toHaveLength(1); // the read's own is not listed twice
+    fireEvent.click(within(row).getByRole('link', { name: 'Repeat buyers' }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ panel: 'kpi:k7' }));
+  });
+
+  it('adds a KPI from the KPIs, and opens it once made', async () => {
+    serve({ '/kpis': ok({ kpis: [] }), '/kpis/k8': ok({ ...DETAIL, kpi: { ...DETAIL.kpi, id: 'k8', name: 'Repeat buyers' } }) });
+    const router = show('/company/growth?month=2026-10');
+    const kpis = await screen.findByRole('region', { name: 'KPIs' });
+    fireEvent.click(within(kpis).getByRole('button', { name: 'Add KPI' }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ panel: 'kpi-new' }));
+    const form = await screen.findByRole('complementary', { name: 'Add KPI' });
+    fireEvent.change(within(form).getByRole('textbox', { name: 'Name' }), { target: { value: 'Repeat buyers' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(posts).toContainEqual({ path: '/kpis', body: { name: 'Repeat buyers', unit: '', direction: 'up', owner: null, kind: 'none' } }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ panel: 'kpi:k8' }));
+  });
+
+  it('a goal picked for a KPI not on it yet links it with the target; a refusal keeps the form open, saying so', async () => {
+    const tree = { goals: [{ id: 'g1', title: 'Grow the waitlist', owner_id: 'human:me', parent_id: null, rank: 0, status: null, created_at: '2026-11-01T00:00:00Z', kpis: [], open_tasks: 0 }], owners: {}, unaligned: {}, other_kpis: [], proposals: [] };
+    serve({ '/kpis/k1': ok(DETAIL), '/goals/tree': ok(tree) });
+    const router = show('/company/growth?month=2026-10&panel=kpi-edit:k1');
+    const form = await screen.findByRole('complementary', { name: 'Edit KPI' });
+    fireEvent.click(within(form).getByRole('combobox', { name: 'Goal' }));
+    const option = await screen.findByRole('option', { name: 'Grow the waitlist' });
+    fireEvent.pointerDown(option, { pointerType: 'mouse' });
+    fireEvent.click(option);
+    fireEvent.change(await within(form).findByRole('spinbutton', { name: 'Target' }), { target: { value: '500' } });
+
+    refused.add('/goals/g1/kpis');
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
+    expect(await within(form).findByRole('alert')).toBeTruthy();
+    expect(router.state.location.search).toMatchObject({ panel: 'kpi-edit:k1' });
+
+    refused.clear();
+    posts.length = 0;
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ panel: 'kpi:k1' }));
+    expect(posts.map((p) => p.path)).toEqual(['/kpis/k1', '/goals/g1/kpis']);
+    expect(posts[1]!.body).toMatchObject({ kpi_id: 'k1', kind: 'improve', target: 500 });
   });
 });
 

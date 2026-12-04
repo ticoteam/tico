@@ -51,7 +51,8 @@ PAGES: dict[str, dict[str, str]] = {
     "roadmap": {"name": "Roadmap", "default": "general-manager"},
     "company": {"name": "Company", "default": "general-manager"},  # Company's dashboards, its teams', the Company page
     "strategy": {"name": "Strategy", "default": "strategy-owner"},  # Strategy's other tabs: Market, Org, Brand
-    "goals": {"name": "Alignment", "default": "strategy-owner"},  # /alignment: goals and updates by the org chart (and old /updates)
+    # /alignment: goals and updates by the org chart (and old /updates)
+    "goals": {"name": "Alignment", "default": "strategy-owner"},
     "products": {"name": "Products", "default": "product-lead"},
     "finance": {"name": "Finance", "default": "finance-owner"},  # with Bills (Payables)
     "growth": {"name": "Growth", "default": "growth-manager"},

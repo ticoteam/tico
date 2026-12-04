@@ -10,10 +10,10 @@ import { Menu, MenuItem } from '@/kit/Menu';
 import { Segmented } from '@/kit/Segmented';
 import { List } from '@/pagekinds';
 import { goalNeedsQuery, goalsTreeQuery, type TreeGoal } from '@/features/company/exports';
-import { latestUpdatesQuery, updateTitle, type Cadence, type Update } from '@/features/threads/exports';
+import { latestUpdatesQuery, updateHistoryQuery, updateTitle, type Cadence, type Update } from '@/features/threads/exports';
 import { GoalList } from './Goals';
-import { bareId, CADENCES, cadenceLabel, COMPANY, companyGoals, goalsByOwner, latestByAuthor, myTeam, orgRows, placeGoal, shownRows, type OrgRow, type Shown } from './model';
-import { usePress } from './parts';
+import { bareId, CADENCES, cadenceLabel, COMPANY, companyGoals, goalsByOwner, latestByAuthor, moveTargets, myTeam, orgRows, placeGoal, shownRows, type MoveTarget, type OrgRow, type Shown } from './model';
+import { takesGoal, usePress } from './parts';
 import { Proposals } from './Proposals';
 import type { AlignmentSearch } from './routing';
 import { UpdateDrawer } from './UpdateDrawer';
@@ -44,6 +44,9 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
   const latest = useMemo(() => latestByAuthor(feed?.updates ?? [], dir), [feed, dir]);
   const team = useMemo(() => myTeam(rows, me), [rows, me]);
   const top = useMemo(() => companyGoals(tree.goals), [tree.goals]);
+  // The lists the viewer may put in order: the company's for its owner; a teammate's for them and anyone above them.
+  const mayArrange = useMemo(() => (r: OrgRow | null) => owner || (!!r && (r.actor.id === me || (!!me && r.above.includes(me)))), [owner, me]);
+  const targets = useMemo(() => moveTargets(rows, goals, top, mayArrange), [rows, goals, top, mayArrange]);
   // A goal the address names is shown even when its owner is outside My team.
   const named = search.goal ? tree.goals.find((g) => g.id === search.goal) : undefined;
   const namedOwner = named && (dir?.byId[named.owner_id]?.id ?? named.owner_id);
@@ -55,11 +58,12 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
   }, [search.goal, dir]);
 
   // A goal dropped on another goal goes before it; dropped on a list, it goes last. The list's owner becomes its owner.
+  // Only a list the viewer may put in order takes a drop, and another owner's only a goal the viewer may hand on.
   const drag = useDrag({
     zones: '.al .al-goal, .al .al-goals',
     // the title drags (a press without a move still edits it); the dot, ⋯ and a box being typed in stay clicks
-    controls: 'input, a, .al-dot, .al-more, .al-add-btn, .al-fold, .al-latest, .al-cad',
-    takes: (zone, dragged) => zone !== dragged,
+    controls: 'input, a, .al-dot, .al-more, .al-add-btn, .al-fold, .al-latest, .al-cad, .al-hist',
+    takes: takesGoal,
     drop: (zone, dragged) => {
       const gid = (dragged as HTMLElement).dataset.goal;
       const list = zone.closest<HTMLElement>('.al-goals');
@@ -101,7 +105,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
             </button>
           </div>
           <section className="al-co" aria-label="Company goals">
-            <GoalList owner={COMPANY} goals={top} drag={drag} mayAdd={owner} selected={search.goal} addLabel="Add company goal" />
+            <GoalList owner={COMPANY} goals={top} drag={drag} mayAdd={mayArrange(null)} selected={search.goal} addLabel="Add company goal" targets={targets} />
           </section>
           <section className="al-org" aria-label="Teammates">
             {shown.map((s) => (
@@ -114,7 +118,8 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
                 folded={!filtering && folded.has(s.row.actor.id)}
                 onFold={s.row.reports && !filtering ? () => fold(s.row.actor.id) : undefined}
                 drag={drag}
-                mayAdd={owner || s.row.actor.id === me || (!!me && s.row.above.includes(me))}
+                mayAdd={mayArrange(s.row)}
+                targets={targets}
                 selected={search.goal}
                 open={search.open}
               />
@@ -155,11 +160,13 @@ interface TeammateProps {
   drag: (el: HTMLElement | null) => void;
   /** The viewer is this teammate, above them, or the company's owner: the goal writes take theirs. */
   mayAdd: boolean;
+  /** Where a goal of theirs the viewer may hand on can go (Move to). */
+  targets: readonly MoveTarget[];
   selected?: string;
   open?: string;
 }
 
-function Teammate({ s, goals, update, cadence, folded, onFold, drag, mayAdd, selected, open }: TeammateProps) {
+function Teammate({ s, goals, update, cadence, folded, onFold, drag, mayAdd, targets, selected, open }: TeammateProps) {
   const press = usePress();
   const { actor, depth, reports }: OrgRow = s.row;
   return (
@@ -173,7 +180,7 @@ function Teammate({ s, goals, update, cadence, folded, onFold, drag, mayAdd, sel
         <Avatar kind={actor.kind} name={actor.name} hue={actor.hue} live={actor.working} size={22} />
         <span className="al-name">{actor.name}</span>
       </div>
-      {!s.context && <GoalList owner={actor.id} goals={goals} drag={drag} mayAdd={mayAdd} selected={selected} />}
+      {!s.context && <GoalList owner={actor.id} goals={goals} drag={drag} mayAdd={mayAdd} selected={selected} targets={targets} />}
       {!s.context && (
         <div className="al-up">
           {cadence && <CadenceTag bot={actor.slug ?? bareId(actor.id)} c={cadence} />}
@@ -189,11 +196,36 @@ function Teammate({ s, goals, update, cadence, folded, onFold, drag, mayAdd, sel
               <Ago at={update.created_at} className="row-age" />
             </button>
           ) : (
-            <span className="al-none">No update yet</span>
+            <History author={actor.kind === 'agent' ? bareId(actor.id) : actor.id} name={actor.name} />
           )}
         </div>
       )}
     </div>
+  );
+}
+
+/** A teammate with no update out of the archive: "No update yet", which opens their past updates (an archived one
+    stays reachable from here) and says so when there are none. Read only once opened. */
+function History({ author, name }: { author: string; name: string }) {
+  const press = usePress();
+  const [open, setOpen] = useState(false);
+  const q = useQuery({ ...updateHistoryQuery(author), enabled: open });
+  const past = q.data ?? [];
+  return (
+    <Menu
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
+        <button type="button" className="al-none al-hist" aria-label={`Past updates from ${name}`}>
+          No update yet
+        </button>
+      }
+    >
+      {past.map((u) => (
+        <MenuItem key={u.id} label={updateTitle(u)} onSelect={() => void press('updates.open', { update: u.id })} />
+      ))}
+      {!past.length && <MenuItem label={q.isSuccess ? 'None yet' : q.isError ? "Couldn't load" : 'Loading'} disabled onSelect={() => {}} />}
+    </Menu>
   );
 }
 

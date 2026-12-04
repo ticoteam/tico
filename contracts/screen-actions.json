@@ -4328,6 +4328,89 @@
       }
     },
     {
+      "id": "kpis.create",
+      "title": "Add a KPI: its name, unit, direction and who reads it, and with a goal, its target and by-when",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "description": "a goal id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "unit": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "direction": {
+            "enum": [
+              "up",
+              "down"
+            ]
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "description": "a day, 2026-01-01"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^(human|bot):\\S+$",
+                "description": "a teammate, human:… or bot:…"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "goal",
+          "name",
+          "unit",
+          "direction",
+          "target",
+          "deadline",
+          "owner"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "kpis.open",
       "title": "Open a KPI",
       "kind": "view",
@@ -4364,6 +4447,23 @@
         "required": [
           "kpi"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "kpis.openNew",
+      "title": "Add a KPI, on a goal or on its own",
+      "kind": "view",
+      "input": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "a goal id"
+          }
+        },
         "additionalProperties": false
       }
     },
@@ -4458,7 +4558,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 200,
-                "description": "a KPI id"
+                "description": "a goal id"
               },
               {
                 "type": "null"

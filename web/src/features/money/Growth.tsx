@@ -1,4 +1,5 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
+import type { Kpi } from '@/api/schema';
 import { useState, type FormEvent } from 'react';
 import { useActor, useDirectory } from '@/data';
 import { fmtMoney } from '@/lib';
@@ -17,9 +18,11 @@ import { ChannelPanel } from './GrowthPanels';
 import { KpiPanels, kpiPanelOf } from './KpiPanels';
 import { axis, count, firstRead, growthMonths, isYm, loudHealth, monShort, monthName, pct, ratio, readDay, statusWord, valueKind } from './model';
 import { ActLink, usePhone, usePress } from './parts';
+import { amount } from '@/features/company/exports';
 import {
   growthManager,
   growthReadQuery,
+  kpisQuery,
   pageOwnersQuery,
   segmentsQuery,
   type GrowthChannel,
@@ -136,15 +139,20 @@ function GrowthBoard({ search }: { search: GrowthSearch }) {
   const thisMonth = day.slice(0, 7);
   const open = panelOf(search.panel);
   const opened = open?.[0] === 'channel' ? open[1] : undefined;
-  const kpiOpen = kpiPanelOf(search.panel)?.kid;
+  const kpiPanel = kpiPanelOf(search.panel);
+  const kpiOpen = kpiPanel?.kid || undefined;
+  // Every KPI the reader may read that the read does not show (a goal's own measure): listed under the KPIs.
+  const readable = useQuery(kpisQuery).data?.kpis;
 
   const tiles = tilesOf(d);
   // Before revenue (every funnel tile 0 or left out), the company's own KPIs lead and the funnel folds below them.
   const funnelBlank = tiles.every((t) => !t.fig.value);
   const metrics = d.metrics ?? [];
+  const inRead = new Set(metrics.map((m) => m.id));
+  const others = (readable ?? []).filter((k) => !inRead.has(k.id));
   const kpisLead = funnelBlank && metrics.length > 0;
   const anyone = d.channels.some((c) => c.signups > 0 || (c.new_customers ?? 0) > 0);
-  const blank = funnelBlank && !metrics.length && !anyone;
+  const blank = funnelBlank && !metrics.length && !anyone && !others.length;
   const loud = loudHealth(d.health);
 
   // Past four tiles a trend line leaves no room for the figure: the tiles then show figures alone (finance.js: the four
@@ -245,11 +253,11 @@ function GrowthBoard({ search }: { search: GrowthSearch }) {
           <Channels read={d} selected={opened} phone={phone} cac={valueKind(d) !== 'retention'} />
           <Trends read={d} />
           <Retention rows={d.retention ?? []} phone={phone} />
-          {!kpisLead ? <Kpis metrics={metrics} selected={kpiOpen} /> : metrics.length > 6 && <Kpis metrics={metrics.slice(6)} selected={kpiOpen} />}
+          <Kpis metrics={kpisLead ? metrics.slice(6) : metrics} others={others} selected={kpiOpen} />
           <HealthFoot health={d.health} quietOnly={loud.length > 0} />
         </div>
       }
-      panel={opened ? <ChannelPanel slug={opened} month={month} row={row} /> : kpiOpen ? <KpiPanels panel={search.panel} /> : null}
+      panel={opened ? <ChannelPanel slug={opened} month={month} row={row} /> : kpiPanel ? <KpiPanels panel={search.panel} /> : null}
     />
   );
 }
@@ -544,10 +552,21 @@ function Retention({ rows, phone }: { rows: readonly GrowthCohort[]; phone: bool
   );
 }
 
-function Kpis({ metrics, selected }: { metrics: readonly GrowthMetric[]; selected?: string }) {
-  if (!metrics.length) return null;
+/** The KPIs: the read's own (its figures for the month), then every other KPI the reader may read, at its latest
+    reading; Add KPI makes one. */
+function Kpis({ metrics, others, selected }: { metrics: readonly GrowthMetric[]; others: readonly Kpi[]; selected?: string }) {
+  const press = usePress();
   return (
-    <Section name="KPIs" count={metrics.length} target="growth:kpis">
+    <Section
+      name="KPIs"
+      count={metrics.length + others.length || undefined}
+      target="growth:kpis"
+      actions={
+        <Button variant="quiet" icon="plus" onClick={() => void press('kpis.openNew', {})}>
+          Add KPI
+        </Button>
+      }
+    >
       <Table label="KPIs">
         <colgroup>
           <col />
@@ -573,6 +592,17 @@ function Kpis({ metrics, selected }: { metrics: readonly GrowthMetric[]; selecte
               <td className="num t-fig">{metricValue(m)}</td>
             </tr>
           ))}
+          {others.map((k) => (
+            <tr key={k.id} className={k.id === selected ? 'is-selected' : undefined} data-target={`kpi:${k.id}`}>
+              <td className="t-name">
+                <ActLink to={GROWTH} search={{ tab: undefined, panel: `kpi:${k.id}` }} action="kpis.open" input={{ kpi: k.id }} className="t-link">
+                  {k.name}
+                </ActLink>
+              </td>
+              <td className="num t-fig">{k.latest ? amount(k.latest.value, k.unit) : ''}</td>
+            </tr>
+          ))}
+          {!metrics.length && !others.length && <EmptyRow span={2}>No KPIs yet</EmptyRow>}
         </tbody>
       </Table>
     </Section>

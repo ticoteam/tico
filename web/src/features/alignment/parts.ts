@@ -17,3 +17,11 @@ export function usePress() {
     [router],
   );
 }
+
+/** Whether a goal list (or a goal in it) takes `dragged`: only a list the viewer may put in order (`data-arrange`), and
+    another owner's only a goal the viewer may hand on (`data-move`), so a drop the server would refuse is never offered. */
+export function takesGoal(zone: Element, dragged: HTMLElement): boolean {
+  const list = zone.closest<HTMLElement>('.al-goals');
+  if (zone === dragged || !list || list.dataset.arrange === undefined) return false;
+  return list.dataset.owner === dragged.closest<HTMLElement>('.al-goals')?.dataset.owner || dragged.dataset.move !== undefined;
+}

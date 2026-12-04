@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
-import { useActor } from '@/data';
+import { useActorIdentity } from '@/data/directory';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { IconButton } from '@/kit/IconButton';
@@ -40,7 +40,7 @@ export function UpdateDrawer({ id, goals, cadence }: { id: string; goals: (autho
 function Opened({ u, goals, every, onClose }: { u: Update; goals: readonly TreeGoal[]; every: number | undefined; onClose: () => void }) {
   const press = usePress();
   const author = authorOf(u);
-  const who = useActor(author);
+  const who = useActorIdentity(author);
   const marked = useRef<string | null>(null);
   useEffect(() => {
     // Opening an update reads it; once per update shown.

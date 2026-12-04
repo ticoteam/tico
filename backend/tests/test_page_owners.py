@@ -122,7 +122,18 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
     # A personal page (Calendar, Mail, Needs you, Learned, Flow) is Tico's: no page owner of its own. The dead
     # keys no page reaches (including old per-section Settings splits) are gone.
     # Updates is part of Alignment (the goals page) now.
-    for gone in ('calendar', 'meetings', 'mail', 'learnings', 'replay', 'sql', 'seat', 'computers', 'changelog', 'updates'):
+    for gone in (
+        'calendar',
+        'meetings',
+        'mail',
+        'learnings',
+        'replay',
+        'sql',
+        'seat',
+        'computers',
+        'changelog',
+        'updates',
+    ):
         assert gone not in pages, gone
     put(api, 'page-owners/calendar', {'bot': 'general-manager'}, expected=404)
     assert {p['bot'] for p in pages.values()} == {'bot:general-manager'}

@@ -207,13 +207,14 @@ def _may_colour(c, who, row):
     return who.actor in (row["owner_id"], _parent_owner(c, row)) or stands_above(c, who, row["owner_id"])
 
 
-def _colour_rights(c, who, rows):
-    """`_may_colour` for each of `rows`, with the org chart read once: the Alignment page draws a dot and a title
-    that edit in place only where the caller may change them."""
+def _goal_rights(c, who, rows):
+    """`_may_colour` (`may_edit`) and the move rule of `goal_update` (`may_move`) for each of `rows`, with the org chart
+    read once: the Alignment page draws a dot and a title that edit in place, and a goal that drags to another owner,
+    only where the caller may change them."""
     if is_manager(who):
-        return {row["id"]: False for row in rows}
+        return {row["id"]: {"may_edit": False, "may_move": False} for row in rows}
     if who.role == "owner":
-        return {row["id"]: True for row in rows}
+        return {row["id"]: {"may_edit": True, "may_move": True} for row in rows}
     owners = {row["id"]: row["owner_id"] for row in rows}
     above = {}
     if who.role in ("human", "bot"):
@@ -224,8 +225,53 @@ def _colour_rights(c, who, rows):
     for row in rows:
         parent = row.get("parent_id")
         parent_owner = owners.get(parent) if parent in owners else _parent_owner(c, row)
-        out[row["id"]] = who.actor in (row["owner_id"], parent_owner) or above.get(row["owner_id"], False)
+        over = above.get(row["owner_id"], False)
+        out[row["id"]] = {
+            "may_edit": who.actor in (row["owner_id"], parent_owner) or over,
+            "may_move": who.actor == parent_owner or over,
+        }
     return out
+
+
+def _order_ranks(c, auth, who, gid, owner, order):
+    """The new rank of each goal `order` (the owner's goals top to bottom, `gid` among them) moves. A goal keeps its
+    rank while it still sits above the one before it, so a goal dropped between two others changes only the ranks
+    that must make room. Every other goal named must be the owner's, and each one that moves must be the caller's to
+    change: all checked before anything is written, so a goal's move and its new order land together or not at all."""
+    if gid not in order or len(set(order)) != len(order):
+        raise Problem("order", "order names each of the owner's goals once, this one among them", 422)
+    rows, held = {}, []
+    for other in order:
+        if other == gid:
+            held.append(None)  # its own place is the one being found
+            continue
+        row = G.goal(c, other)
+        if not row or row["owner_id"] != owner or not readable_goals(c, auth, who, [row]):
+            raise Problem("order", "order names only the goals of the owner this goal goes to", 422)
+        rows[other] = row
+        held.append(row["rank"])
+    ranks, prev = {}, None
+    for i, other in enumerate(order):
+        now = held[i]
+        if now is not None and (prev is None or now > prev):
+            rank = now
+        elif prev is not None:
+            rank = prev + 1
+        else:  # first, with no rank of its own: just above the next goal that has one
+            rank = next((r - 1 for r in held[i + 1 :] if r is not None), 0)
+        prev = rank
+        if other == gid:
+            ranks[gid] = rank
+        elif rank != now:
+            if not _may_colour(c, who, rows[other]):
+                raise Problem(
+                    "forbidden",
+                    "Putting a teammate's goals in a new order is for their owner, "
+                    "the owner of the goal they serve, or someone above their owner",
+                    403,
+                )
+            ranks[other] = rank
+    return ranks
 
 
 def _may_log(c, who, record):
@@ -850,13 +896,13 @@ def goals_tree(request: Request, deps: Injected):
             said[row["goal_id"]] = dict(row)
         hidden = _hidden_owners(c, auth, who)
         secret = _hidden_names(c, hidden) if hidden else set()
-        rights = _colour_rights(c, who, rows)
+        rights = _goal_rights(c, who, rows)
         for row in rows:
             row["kpis"] = _readable_kpis(by_goal.get(row["id"], []), hidden)
             _scrub_status(row, secret)
             row["open_tasks"] = open_counts.get(row["id"], 0)
             row["checkin"] = said.get(row["id"])
-            row["may_edit"] = rights[row["id"]]
+            row.update(rights[row["id"]])
         unaligned = {
             r["owner_id"]: r["n"]
             for r in c.execute(
@@ -1478,7 +1524,7 @@ def goal_status_auto(request: Request, gid: str, body: M.Empty, deps: Injected):
     **api_v2(
         "Goals",
         "updateGoal",
-        "Change a goal's title, body, parent, owner or place in its owner's order",
+        "Change a goal's title, body, parent, owner or place in its owner's order (`order` writes the whole order with it)",
         "GoalResult",
     ),
 )
@@ -1520,25 +1566,25 @@ def goal_update(request: Request, gid: str, body: M.GoalUpdate, deps: Injected):
                 record = K.kpi(c, link["kpi_id"])
                 if record:
                     _refuse_exposed(c, auth, {**row, "owner_id": owner}, record["owner_id"])
-        return {
-            "goal": _goal_view(
-                c,
-                auth,
-                who,
-                G.update(
-                    c,
-                    who.actor,
-                    gid,
-                    title=body.title,
-                    body=body.body,
-                    parent_id=body.parent_id,
-                    owner=owner,
-                    rank=body.rank,
-                    top=body.top,
-                    bet_id=body.bet_id,
-                ),
-            )
-        }
+        ranks = _order_ranks(c, auth, who, gid, owner or row["owner_id"], body.order) if body.order else {}
+        rank = ranks.pop(gid, body.rank)
+        if body.order and rank == row["rank"] and (owner or row["owner_id"]) == row["owner_id"]:
+            rank = None  # its own place stays: no change written
+        moved = G.update(
+            c,
+            who.actor,
+            gid,
+            title=body.title,
+            body=body.body,
+            parent_id=body.parent_id,
+            owner=owner,
+            rank=rank,
+            top=body.top and not body.order,
+            bet_id=body.bet_id,
+        )
+        for other, rank in ranks.items():
+            G.update(c, who.actor, other, rank=rank)
+        return {"goal": _goal_view(c, auth, who, moved)}
 
     return _mutate(request, deps, body, work)
 

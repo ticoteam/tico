@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
 import { AlignmentPage } from './AlignmentPage';
+import { takesGoal } from './parts';
 import { alignmentSearch } from './routing';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -41,7 +42,8 @@ const TREE = {
     goal('g0', 'company', 'Reach 1,000 Acme customers', { may_edit: false, status: 'green' }),
     goal('g1', 'human:bo', 'Answer every lead in a day', { rank: 1, status: 'green', checkin: { id: 'c1', goal_id: 'g1', created_at: '2026-12-01T00:00:00Z', author: 'human:bo', sender_id: 'human:bo', body: 'Two leads waited', signal: 'at_risk' } }),
     goal('g2', 'human:bo', 'Close the books by the 5th', { rank: 2 }),
-    goal('g3', 'bot:ops', 'Send every invoice on time', { status: 'red' }),
+    // Bo sits above Ops: he may hand its goal on
+    goal('g3', 'bot:ops', 'Send every invoice on time', { status: 'red', may_move: true }),
     goal('g4', 'human:cy', 'Hire two cooks', { may_edit: false }),
   ],
   owners: {},
@@ -55,6 +57,8 @@ let needs: unknown[] = [];
 /** What the server holds now: a colour or cadence sent is what the next read gives back. */
 let tree = structuredClone(TREE);
 let every = 7;
+/** The updates as the server holds them now: a read or archive sent is what the next read gives back. */
+let held: Record<string, typeof U1> = {};
 
 function serve() {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -66,6 +70,10 @@ function serve() {
       const colour = /^\/goals\/([^/]+)\/status$/.exec(path);
       if (colour) tree = { ...tree, goals: tree.goals.map((g) => (g.id === colour[1] ? { ...g, status: body.status as never } : g)) };
       if (path === '/bots/ops/updates') every = body.every_days as number;
+      for (const id of (body.ids as string[] | undefined) ?? []) {
+        if (path === '/updates/archive' && held[id]) held[id] = { ...held[id], archived: body.archived as boolean };
+        if (path === '/updates/read' && held[id]) held[id] = { ...held[id], read: body.read !== false };
+      }
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     const r: Reply =
@@ -74,11 +82,11 @@ function serve() {
         : path === '/goals/needs-you'
           ? ok({ items: needs })
           : path === '/updates' && u.searchParams.get('bot')
-            ? ok({ updates: [U1, U0], unread: 1 })
+            ? ok({ updates: [held.u1, U0], unread: 1 })
             : path === '/updates'
-              ? ok({ updates: [U1], unread: 1, next_before: null, cadence: { ops: { every_days: every, may_edit: true } } })
+              ? ok({ updates: [held.u1].filter((x) => !x!.archived), unread: 1, next_before: null, cadence: { ops: { every_days: every, may_edit: true } } })
               : path === '/updates/u1'
-                ? ok({ update: U1, thread: [] })
+                ? ok({ update: held.u1, thread: [] })
                 : { status: 404, body: {} };
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
@@ -100,13 +108,18 @@ const row = (name: string) => screen.getByText(name, { selector: '.al-name' }).c
 const strip = () => screen.getByRole('region', { name: 'Company goals' });
 const named = () => screen.getAllByText(/^(Ana|Bo|Cy|Dev|Ops)$/, { selector: '.al-name' }).map((e) => e.textContent);
 
-beforeAll(() => queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } }));
+beforeAll(() => {
+  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
+  // jsdom draws nothing, so it has no scrollIntoView: a goal the address names is brought into view with it
+  Element.prototype.scrollIntoView ??= () => {};
+});
 beforeEach(() => {
   queryClient.clear();
   posts.length = 0;
   needs = [];
   tree = structuredClone(TREE);
   every = 7;
+  held = { u1: { ...U1 } };
   queryClient.setQueryData(['me'], { id: 'human:bo', email: '', role: 'person', slug: null });
   const byId: Record<string, Actor> = {};
   for (const a of ACTORS) Object.assign(byId, { [a.id]: a, ...(a.slug && { [a.slug]: a }) });
@@ -177,12 +190,74 @@ describe('Alignment', () => {
     posts.length = 0;
     const first = row('Bo').querySelector<HTMLElement>('[data-goal="g1"]')!;
     fireEvent.keyDown(first, { key: 'ArrowDown', altKey: true });
-    await waitFor(() =>
-      expect(posts).toEqual([
-        { path: '/goals/g2', body: { rank: 1 } },
-        { path: '/goals/g1', body: { rank: 2 } },
-      ]),
-    );
+    // one write: the server takes the whole order or none of it
+    await waitFor(() => expect(posts).toEqual([{ path: '/goals/g1', body: { order: ['g2', 'g1'] } }]));
+  });
+
+  it('offers a drop only on a list the viewer may put in order, another owner’s only for a goal they may hand on', async () => {
+    show('/alignment?scope=all');
+    const ops = await waitFor(() => row('Ops'));
+    const theirs = ops.querySelector<HTMLElement>('[data-goal="g3"]')!;
+    const mine = row('Bo').querySelector<HTMLElement>('[data-goal="g1"]')!;
+    const list = (name: string) => row(name).querySelector('.al-goals')!;
+    expect(takesGoal(list('Dev'), theirs)).toBe(true);
+    expect(takesGoal(mine, theirs)).toBe(true); // before Bo's own goal
+    expect(takesGoal(list('Cy'), theirs)).toBe(false); // Cy is not under Bo: the server would refuse her new order
+    expect(takesGoal(list('Ana'), theirs)).toBe(false);
+    expect(takesGoal(strip().querySelector('.al-goals')!, theirs)).toBe(false); // the company's is its owner's
+    expect(takesGoal(list('Bo'), mine)).toBe(true); // a new place in its own list
+    expect(takesGoal(list('Dev'), mine)).toBe(false); // Bo may not hand his own goal on
+  });
+
+  it('hands a goal on from ⋯ Move to, to the lists the viewer may put in order, last in its new list', async () => {
+    show();
+    const ops = await waitFor(() => row('Ops'));
+    fireEvent.click(within(ops).getByRole('button', { name: 'More for Send every invoice on time' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to' }));
+    const dev = await screen.findByRole('menuitem', { name: 'Dev' });
+    expect(screen.getByRole('menuitem', { name: 'Bo' })).toBeTruthy();
+    for (const no of ['Ops', 'Cy', 'Ana', 'Company']) expect(screen.queryByRole('menuitem', { name: no })).toBeNull();
+    fireEvent.click(dev);
+    await waitFor(() => expect(posts).toEqual([{ path: '/goals/g3', body: { owner: 'human:dev', order: ['g3'] } }]));
+    // a goal the viewer may not hand on has no Move to
+    fireEvent.click(within(row('Bo')).getByRole('button', { name: 'More for Answer every lead in a day' }));
+    await screen.findByRole('menuitem', { name: 'Mark done' });
+    expect(screen.queryByRole('menuitem', { name: 'Move to' })).toBeNull();
+  });
+
+  it('hands the focus back to the title after Enter or Escape', async () => {
+    show();
+    const bo = await waitFor(() => row('Bo'));
+    const title = (name: string | RegExp) => within(row('Bo')).getByRole('button', { name });
+    fireEvent.click(title('Close the books by the 5th'));
+    fireEvent.keyDown(within(bo).getByRole('textbox', { name: 'Goal' }), { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(title('Close the books by the 5th')));
+    fireEvent.click(title('Close the books by the 5th'));
+    const box = within(bo).getByRole('textbox', { name: 'Goal' });
+    fireEvent.change(box, { target: { value: 'Close the books by the 3rd' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(document.activeElement).toBe(title(/^Close the books by the/)));
+  });
+
+  it('a goal named outside My team shows All; My team lets it go, and stays', async () => {
+    const router = show('/alignment?goal=g4');
+    await screen.findByText('Cy', { selector: '.al-name' });
+    expect(named()).toEqual(['Ana', 'Bo', 'Dev', 'Ops', 'Cy']);
+    fireEvent.click(within(screen.getByRole('group', { name: 'Whose goals' })).getByRole('button', { name: 'My team' }));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(named()).toEqual(['Bo', 'Dev', 'Ops']);
+  });
+
+  it('archiving the open update says so at once; an author with no update out of the archive keeps a way to theirs', async () => {
+    const router = show('/alignment?open=u1');
+    const panel = await screen.findByRole('complementary', { name: 'Invoices sent' });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Archive' }));
+    expect(await within(panel).findByRole('button', { name: 'Move back' })).toBeTruthy();
+    await waitFor(() => expect(posts).toContainEqual({ path: '/updates/archive', body: { ids: ['u1'], archived: true } }));
+    // Ops's newest is archived now: its "No update yet" opens its past updates, the archived ones too
+    fireEvent.click(await within(row('Ops')).findByRole('button', { name: 'Past updates from Ops' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Ledger checked' }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ open: 'u0' }));
   });
 
   it('changes an agent’s cadence from its tag', async () => {
@@ -217,6 +292,17 @@ describe('Alignment', () => {
 });
 
 describe('Alignment proposals', () => {
+  it('an update opened beside the chart takes the proposals’ place; Escape on it closes the update first', async () => {
+    needs = [{ id: 'n1', kind: 'kpi_stale', title: 'KPIs to read', kpis: [{ kpi_id: 'k1', kpi_name: 'Weekly signups' }] }];
+    const router = show('/alignment?panel=proposals&open=u1');
+    const update = await screen.findByRole('complementary', { name: 'Invoices sent' });
+    act(() => void fireEvent.keyDown(update, { key: 'Escape' }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ panel: 'proposals' }));
+    expect(await screen.findByRole('complementary', { name: /Proposals/ })).toBeTruthy();
+    fireEvent.click(await within(row('Ops')).findByRole('button', { name: /Invoices sent/ }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ open: 'u1' }));
+  });
+
   it('opens what waits beside the chart, a stale KPI linking to its Growth panel', async () => {
     needs = [{ id: 'n1', kind: 'kpi_stale', title: 'KPIs to read', kpis: [{ kpi_id: 'k1', kpi_name: 'Weekly signups', reason: 'No reading in 14 days' }] }];
     const router = show();

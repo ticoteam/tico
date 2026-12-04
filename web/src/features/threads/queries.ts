@@ -370,10 +370,10 @@ export const updateHistoryQuery = (author: string) =>
 
 /** How often a bot writes its update, 1 to 30 days. */
 export function setCadence(bot: string, every_days: number) {
-  return write<unknown>({
+  return write({
     key: updateKeys.latest,
     optimistic: (d: LatestUpdates | undefined) => d && { ...d, cadence: { ...d.cadence, [bot]: { may_edit: true, ...d.cadence[bot], every_days } } },
-    send: (idempotencyKey) => api.post(`/api/v2/bots/${encodeURIComponent(bot)}/updates`, { every_days }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('POST /api/v2/bots/{bot}/updates', { path: { bot }, body: { every_days } }, { idempotencyKey }),
   });
 }
 
@@ -410,10 +410,17 @@ export function markUpdatesRead(ids: string[] | 'all', read = true) {
 /** Archive or move back. Rows keep their place with the new mark; each list shows only its own side (inArchive). */
 export function archiveUpdates(ids: string[], archived = true) {
   const mark = markFlat(ids, { archived });
+  // An open update reads its own key: it says Archived (or Move back) at once too.
+  const details = ids.map(updateKeys.one);
   return write({
-    key: [...TABS.map(updateKeys.list), ...flatKeys()],
-    optimistic: (d: UpdateList | Flat | undefined) =>
-      d && (Array.isArray(d) || 'cadence' in d ? onFlat(d, mark) : { ...d, pages: d.pages.map((p) => ({ ...p, updates: p.updates.map((u) => (ids.includes(u.id) ? { ...u, archived } : u)) })) }),
+    key: [...TABS.map(updateKeys.list), ...details, ...flatKeys()],
+    optimistic: (d: UpdateList | Update | Flat | undefined) =>
+      d &&
+      (Array.isArray(d) || 'cadence' in d
+        ? onFlat(d, mark)
+        : 'pages' in d
+          ? { ...d, pages: d.pages.map((p) => ({ ...p, updates: p.updates.map((u) => (ids.includes(u.id) ? { ...u, archived } : u)) })) }
+          : { ...d, archived }),
     send: (idempotencyKey) => operation('POST /api/v2/updates/archive', { body: { ids, archived } }, { idempotencyKey }),
   });
 }

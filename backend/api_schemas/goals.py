@@ -179,6 +179,10 @@ SCHEMAS.update(
                 "type": "boolean",
                 "description": "Whether the caller may set its colour and change its words (its owner, the owner of the goal it serves, or anyone above its owner)",
             },
+            may_move={
+                "type": "boolean",
+                "description": "Whether the caller may hand it to another owner (the owner of the goal it serves, or anyone above its owner)",
+            },
         ),
         "GoalTree": obj(
             {

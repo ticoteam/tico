@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { KpiDetail, KpiReadingView } from '@/api/schema';
-import { useActor, useActors } from '@/data';
+import { useActorIdentity, useIdentities } from '@/data/directory';
 import { amount, Face, goalsTreeQuery, NameOf } from '@/features/company/exports';
 import { Button } from '@/kit/Button';
 import { LineChart } from '@/kit/Chart';
@@ -17,14 +17,18 @@ import { ReadFault, SidePanel } from '@/pagekinds';
 import { usePress } from './parts';
 import { kpiQuery, placedKpisQuery, type GrowthRole, type PlacedKpi } from './queries';
 
-/* A KPI opened beside Growth (`?panel=kpi:<id>`), its form (`kpi-edit:<id>`) and its place in the KPI tree
-   (`kpi-place:<id>`): the web's one place to log a reading, change a KPI, set its target and by-when, or its role. */
+/* A KPI opened beside Growth (`?panel=kpi:<id>`), its form (`kpi-edit:<id>`), a new one (`kpi-new`, or `kpi-new:<goal>`
+   on a goal) and its place in the KPI tree (`kpi-place:<id>`): the web's one place to add a KPI, log a reading, change
+   one, set its target and by-when, or its role. */
 
 const FLAGS: Record<string, string> = { red: 'Behind', yellow: 'At risk' };
 const flag = (status: string | null | undefined) => (status ? FLAGS[status] : undefined);
 
-/** Which KPI panel `panel` names, if any: `kpi:`, `kpi-edit:` or `kpi-place:` and its id. */
-export function kpiPanelOf(panel: string | undefined): { kind: 'kpi' | 'kpi-edit' | 'kpi-place'; kid: string } | null {
+/** Which KPI panel `panel` names, if any: `kpi:`, `kpi-edit:` or `kpi-place:` and its id, or `kpi-new` and the goal it
+    goes on (`kid` is that goal's id, or ""). */
+export function kpiPanelOf(panel: string | undefined): { kind: 'kpi' | 'kpi-edit' | 'kpi-place' | 'kpi-new'; kid: string } | null {
+  const fresh = /^kpi-new(?::(\S*))?$/.exec(panel ?? '');
+  if (fresh) return { kind: 'kpi-new', kid: fresh[1] ?? '' };
   const m = /^(kpi|kpi-edit|kpi-place):(\S+)$/.exec(panel ?? '');
   return m ? { kind: m[1] as 'kpi' | 'kpi-edit' | 'kpi-place', kid: m[2]! } : null;
 }
@@ -32,6 +36,7 @@ export function kpiPanelOf(panel: string | undefined): { kind: 'kpi' | 'kpi-edit
 export function KpiPanels({ panel }: { panel: string | undefined }) {
   const p = kpiPanelOf(panel);
   if (!p) return null;
+  if (p.kind === 'kpi-new') return <KpiForm key={`new:${p.kid}`} goal={p.kid || null} />;
   if (p.kind === 'kpi-edit') return <KpiEdit key={p.kid} kid={p.kid} />;
   if (p.kind === 'kpi-place') return <KpiPlace key={p.kid} kid={p.kid} />;
   return <KpiPanel key={p.kid} kid={p.kid} />;
@@ -40,7 +45,7 @@ export function KpiPanels({ panel }: { panel: string | undefined }) {
 /** Who or what recorded a reading: a teammate's face and name, or, for Tico's own readings from a connected tool, the
     tool's mark and name. */
 function From({ r, when }: { r: KpiReadingView; when: string }) {
-  const a = useActor(r.actor_id);
+  const a = useActorIdentity(r.actor_id);
   // A teammate's id is 'human:<id>' or 'bot:<slug>'; Tico's own readings carry its bare system id.
   const mate = a ?? (r.actor_id?.includes(':') ? { name: r.actor_name || r.actor_id.slice(r.actor_id.indexOf(':') + 1), kind: r.actor_id.startsWith('bot:') ? 'agent' : 'person' } : null);
   const name = mate?.name ?? (r.source || r.actor_name || 'Tico');
@@ -210,29 +215,32 @@ function KpiEdit({ kid }: { kid: string }) {
   return <KpiForm kpi={q.data} />;
 }
 
-/** Change a KPI: name, unit, who reads it; with a goal, its target, direction and by when (they live on that goal's
-    link to the KPI). */
-function KpiForm({ kpi }: { kpi: KpiDetail }) {
-  const k = kpi.kpi;
-  const link = kpi.links[0];
-  const actors = useActors();
+/** Add a KPI, or change one (`kpi`): name, unit, who reads it; with a goal, its target, direction and by when (they live
+    on that goal's link to the KPI). The form stays open, saying so, until every change is taken. */
+function KpiForm({ kpi, goal = null }: { kpi?: KpiDetail; goal?: string | null }) {
+  const k = kpi?.kpi;
+  const link = kpi?.links[0];
+  const actors = useIdentities()?.actors ?? [];
   const goals = useQuery(goalsTreeQuery).data?.goals ?? [];
   const press = usePress();
-  const [name, setName] = useState(k.name);
-  const [goalId, setGoalId] = useState<string | null>(link?.goal_id ?? null);
-  const [unit, setUnit] = useState(k.unit || 'none');
-  const [direction, setDirection] = useState<'up' | 'down'>(k.direction === 'down' ? 'down' : 'up');
+  const [name, setName] = useState(k?.name ?? '');
+  const [goalId, setGoalId] = useState<string | null>(link?.goal_id ?? goal);
+  const [unit, setUnit] = useState(k?.unit || 'none');
+  const [direction, setDirection] = useState<'up' | 'down'>(k?.direction === 'down' ? 'down' : 'up');
   const [target, setTarget] = useState(link?.target != null ? String(link.target) : '');
   const [deadline, setDeadline] = useState<Date | null>(link?.deadline ? new Date(`${link.deadline}T12:00:00`) : null);
-  const [owner, setOwner] = useState<string | null>(k.owner_id || null);
+  const [owner, setOwner] = useState<string | null>(k?.owner_id || null);
   const [bad, setBad] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const save = async () => {
     const t = target.trim() === '' ? null : Number(target);
     if (!name.trim() || (t != null && !Number.isFinite(t))) return setBad(true);
     setBusy(true);
+    setFailed(false);
     try {
-      await press('kpis.update', { kpi: k.id, goal: goalId, name: name.trim(), unit: unit === 'none' ? '' : unit, direction, target: t, deadline: deadline ? ymd(deadline) : null, owner });
+      const fields = { goal: goalId, name: name.trim(), unit: unit === 'none' ? '' : unit, direction, target: goalId ? t : null, deadline: goalId && deadline ? ymd(deadline) : null, owner };
+      setFailed(!(await (k ? press('kpis.update', { kpi: k.id, ...fields }) : press('kpis.create', fields))));
     } finally {
       setBusy(false);
     }
@@ -240,16 +248,21 @@ function KpiForm({ kpi }: { kpi: KpiDetail }) {
   const live = goals.filter((g) => !g.id.startsWith('tmp:') && g.status !== 'done' && g.status !== 'dropped');
   return (
     <SidePanel
-      title="Edit KPI"
+      title={k ? 'Edit KPI' : 'Add KPI'}
       target="panel:kpi-form"
       className="kpi-pnl"
       onClose={() => void press('growth.closePanel', {})}
       foot={
         <>
+          {failed && (
+            <p className="kf-err" role="alert">
+              Couldn't save
+            </p>
+          )}
           <Button variant="primary" busy={busy} onClick={() => save()}>
             Save
           </Button>
-          <Button variant="quiet" onClick={() => void press('kpis.open', { kpi: k.id })}>
+          <Button variant="quiet" onClick={() => void (k ? press('kpis.open', { kpi: k.id }) : press('growth.closePanel', {}))}>
             Cancel
           </Button>
         </>

@@ -31,6 +31,7 @@ describe('the trail over every page', () => {
     ['/company/growth', 'Growth', ['TIDY → /', 'Company → /company', 'Growth']],
     ['/company/strategy/market', 'Strategy', ['TIDY → /', 'Company → /company', 'Strategy']],
     ['/company/risk/disputes', 'Disputes', ['TIDY → /', 'Company → /company', 'Risk → /company/risk', 'Disputes']],
+    ['/alignment', 'Alignment', ['TIDY → /', 'Alignment']],
     ['/updates/daily', 'Updates', ['TIDY → /', 'Updates']],
     ['/updates/archive', 'Archive', ['TIDY → /', 'Updates → /updates', 'Archive']],
     ['/tags/urgent', 'urgent', ['TIDY → /', 'Tags → /tags', 'urgent']],

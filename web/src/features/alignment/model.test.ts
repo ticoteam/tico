@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { Actor } from '@/data';
 import type { TreeGoal } from '@/features/company/exports';
 import type { Update } from '@/features/threads/exports';
-import { atRisk, cadenceLabel, companyGoals, goalsByOwner, latestByAuthor, myTeam, nextColour, orgRows, placeGoal, shownRows, stepGoal } from './model';
+import { atRisk, cadenceLabel, companyGoals, goalsByOwner, latestByAuthor, moveTargets, myTeam, nextColour, orgRows, placeGoal, shownRows, stepGoal } from './model';
 import { alignmentSearch, fromGoals, fromUpdates } from './routing';
 
-/* Alignment's rules apart from drawing: the chart from reports_to, My team, the filters, colours, cadence and the
+/* Alignment's rules apart from drawing: the chart from org_parent (else reports_to), My team, the filters, colours, cadence and the
    moves. Made-up teammates at Acme only. */
 
 const person = (id: string, name: string, reportsTo?: string): Actor => ({ id: `human:${id}`, kind: 'person', name, ...(reportsTo && { reportsTo: `human:${reportsTo}` }) });
@@ -24,11 +24,38 @@ const OLD: Actor = { id: 'bot:old', kind: 'agent', name: 'Old', lifecycle: 'arch
 const ALL = [OPS, DEV, CY, BO, ANA, TICO, OLD];
 const dir = { byId: Object.fromEntries(ALL.flatMap((a) => [[a.id, a], ...(a.slug ? [[a.slug, a]] : [])])) as Record<string, Actor> };
 
+describe('Move to', () => {
+  it('offers the lists the viewer may put in order, each goal going last so no goal there moves', () => {
+    const rows = orgRows(ALL);
+    const goals = goalsByOwner([goal('g1', 'human:bo', { rank: 1 }), goal('g2', 'human:dev', { rank: 1 })], dir);
+    const bo = (r: Parameters<Parameters<typeof moveTargets>[3]>[0]) => !!r && (r.actor.id === 'human:bo' || r.above.includes('human:bo'));
+    expect(moveTargets(rows, goals, [], bo)).toEqual([
+      { owner: 'human:bo', name: 'Bo', order: ['g1'] },
+      { owner: 'human:dev', name: 'Dev', order: ['g2'] },
+      { owner: 'bot:ops', name: 'Ops', order: [] },
+    ]);
+    // the company's owner may put every list in order, the company's first
+    expect(moveTargets(rows, goals, [goal('g0', 'company')], () => true).map((t) => t.name)).toEqual(['Company', 'Ana', 'Bo', 'Dev', 'Ops', 'Cy']);
+  });
+});
+
 describe('the chart', () => {
   it('draws each teammate under their manager, people before agents, never the Assistant or an archived agent', () => {
     const rows = orgRows(ALL);
     expect(rows.map((r) => `${'  '.repeat(r.depth)}${r.actor.name}`)).toEqual(['Ana', '  Bo', '    Dev', '    Ops', '  Cy']);
     expect(rows.find((r) => r.actor.name === 'Bo')).toMatchObject({ reports: 2, above: ['human:ana'] });
+  });
+
+  it('hangs each teammate where the server places it (org_parent), so My team matches the server’s chart', () => {
+    // Ops names a manager that is archived and Eve none at all: the server hangs them under Bo and Ana. From reports_to
+    // alone they would start branches of their own, and Kit, under Ops, would leave Bo's team with it.
+    const ops: Actor = { ...OPS, reportsTo: 'bot:old', orgParent: 'human:bo' };
+    const eve: Actor = { id: 'bot:eve', kind: 'agent', name: 'Eve', slug: 'eve', orgParent: 'human:ana' };
+    const kit: Actor = { id: 'bot:kit', kind: 'agent', name: 'Kit', slug: 'kit', reportsTo: 'bot:ops', orgParent: 'bot:ops' };
+    const top: Actor = { ...ANA, orgParent: '' };
+    const rows = orgRows([top, { ...BO, orgParent: 'human:ana' }, { ...CY, orgParent: 'human:ana' }, { ...DEV, orgParent: 'human:bo' }, ops, eve, kit, OLD]);
+    expect(rows.map((r) => `${'  '.repeat(r.depth)}${r.actor.name}`)).toEqual(['Ana', '  Bo', '    Dev', '    Ops', '      Kit', '  Cy', '  Eve']);
+    expect([...myTeam(rows, 'human:bo')]).toEqual(['human:bo', 'human:dev', 'bot:ops', 'bot:kit']);
   });
 
   it('draws a reports_to loop once, at the top', () => {
@@ -121,6 +148,10 @@ describe('the address', () => {
     expect(fromUpdates({})).toEqual({});
     expect(fromGoals('kpi:k1')).toEqual({ to: '/company/growth', search: { panel: 'kpi:k1' } });
     expect(fromGoals('goal:g1')).toEqual({ to: '/alignment', search: { goal: 'g1' } });
+    // Add KPI lands on Growth's own form, on the goal it named
+    expect(fromGoals('kpi-new:g1')).toEqual({ to: '/company/growth', search: { panel: 'kpi-new:g1' } });
+    expect(fromGoals('kpi-new:')).toEqual({ to: '/company/growth', search: { panel: 'kpi-new' } });
+    expect(fromGoals('kpi-new')).toEqual({ to: '/company/growth', search: { panel: 'kpi-new' } });
     expect(fromGoals(undefined)).toEqual({ to: '/alignment', search: {} });
   });
 });

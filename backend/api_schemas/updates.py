@@ -33,6 +33,12 @@ SCHEMAS.update(
                 "additionalProperties": obj({"every_days": "i", "may_edit": "b"}, required=["every_days", "may_edit"]),
             },
         ),
+        # A bot's update settings (backend/updates.py settings): every_days is its cadence; daily and weekly are
+        # retired, kept for a rollback.
+        "BotUpdateSettings": obj(
+            {"bot": "s", "daily": "b", "weekly": "b", "every_days": "i"},
+            required=["bot", "daily", "weekly", "every_days"],
+        ),
         "UpdateDetail": obj({"update": ref("UpdateView"), "thread": "a"}),
         "UpdatesMarked": obj({"marked": "i", "read": "b"}),
         "UpdateArchiveResult": obj(

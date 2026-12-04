@@ -264,6 +264,8 @@ describe('company writes', () => {
     await handBackGoalColour('g 1');
     queryClient.setQueryData(goalsTreeQuery.queryKey, { goals: [{ id: 'g1', owner_id: 'human:ana', rank: 1 }, { id: 'g2', owner_id: 'human:ana', rank: 2 }] } as never);
     await moveGoal('g2', 'human:ana', ['g2', 'g1']);
+    // to another owner: the owner and the new order in one write, so a refusal leaves both as they were
+    await moveGoal('g1', 'human:bo', ['g3', 'g1']);
     await decideNeed('p/2', 'reject');
     await decideNeed('p 3', 'confirm', 0);
     expect(writes()).toMatchInlineSnapshot(`
@@ -274,8 +276,8 @@ describe('company writes', () => {
         "POST /api/v2/goals/g%201/status {"status":"done","note":""} key",
         "POST /api/v2/goals/g%2F1/status {"status":"yellow","note":""} key",
         "POST /api/v2/goals/g%201/status/auto {} key",
-        "POST /api/v2/goals/g2 {"rank":1} key:g2",
-        "POST /api/v2/goals/g1 {"rank":2} key:g1",
+        "POST /api/v2/goals/g2 {"order":["g2","g1"]} key",
+        "POST /api/v2/goals/g1 {"owner":"human:bo","order":["g3","g1"]} key",
         "POST /api/v2/proposals/p%2F2/decide {"decision":"reject"} key",
         "POST /api/v2/proposals/p%203/decide {"decision":"confirm","option":0} key",
       ]

@@ -256,4 +256,5 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 .kpi-pnl .kf-c{display:flex;gap:var(--s-2);min-width:0}
 .kpi-pnl .kf-c>*{min-width:0;flex:1}
 .kpi-pnl .kf-c>.kf-num{width:92px;flex:none}
+.kpi-pnl .kf-err{margin:0 auto 0 0;color:var(--ink);font-size:var(--t-sm)}
 .kpi-pnl .kf-c .kf-num input{text-align:right;font-variant-numeric:tabular-nums}

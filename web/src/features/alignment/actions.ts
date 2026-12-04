@@ -21,7 +21,8 @@ export const filterAlignment = defineAction({
     here(
       router,
       {
-        ...(scope !== undefined && { scope: scope === 'all' ? 'all' : undefined }),
+        // A goal the address names outside My team shows All: back to My team lets that goal go, or All would return.
+        ...(scope !== undefined && { scope: scope === 'all' ? 'all' : undefined, ...(scope === 'team' && { goal: undefined }) }),
         ...(risk !== undefined && { status: risk ? 'at_risk' : undefined }),
         ...(q !== undefined && { q: q.trim() || undefined }),
       },

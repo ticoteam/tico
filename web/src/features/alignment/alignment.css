@@ -58,6 +58,10 @@
 .al .al-headline{flex:1;min-width:0;font-size:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .al .al-unread{flex:none;width:6px;height:6px;border-radius:50%;background:var(--ink)}
 .al .al-none{font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
+/* no update out of the archive: the same quiet words, a press away from the past ones */
+.al .al-hist{height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;cursor:pointer}
+.al .al-hist:hover{background:var(--hover)}
+.al .al-hist:focus-visible{outline:var(--focus-ring)}
 
 /* a narrow page (an update open beside it): who on top, then goals, then the update, as on a phone */
 @container (max-width: 640px){

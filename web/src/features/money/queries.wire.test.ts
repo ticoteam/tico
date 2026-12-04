@@ -39,6 +39,7 @@ import {
   taxQuery,
   transactionsQuery,
   tryDecision,
+  createKpi,
   updateKpi,
   vendorsQuery,
   type Budget,
@@ -283,24 +284,33 @@ describe('Finance writes by operation', () => {
 
 describe('KPIs on Growth', () => {
   it('reads a KPI and the placed KPIs; logs a reading, edits, places and archives one', async () => {
-    answer = (url) => (url.includes('/growth/') ? { kpis: [] } : { kpi: { id: 'k 1', name: 'MRR', link: null }, readings: [] });
+    answer = (url) => (url.includes('/growth/') ? { kpis: [] } : { kpi: { id: 'k 1', name: 'MRR', link: null }, links: [{ goal_id: 'g 1' }], readings: [] });
     await queryClient.fetchQuery(kpiQuery('k 1'));
     await queryClient.fetchQuery(placedKpisQuery);
     await addReading('k/1', 4.5, 'human:ana');
     const kpi = { name: 'MRR', unit: 'USD', direction: 'up', owner: 'human:ana', target: 100, deadline: '2026-12-31' } as never;
     await updateKpi('k 1', 'g 1', kpi);
+    // a goal it is not linked to yet: linked with the target, never a target for a link that is not there (a 404)
+    await updateKpi('k 1', 'g 2', kpi);
     await updateKpi('k 2', null, kpi);
     await archiveKpi('k/1');
     await placeKpi('k1', 'k0', null);
+    answer = () => ({ kpi: { id: 'k9', name: 'Repeat buyers' }, links: [], readings: [] });
+    await createKpi('g 1', kpi);
+    await createKpi(null, kpi);
     expect(sent.map((x) => `${x.method} ${x.url} ${x.body === null ? '' : JSON.stringify(x.body)}`.trim())).toEqual([
       'GET /api/v2/kpis/k%201',
       'GET /api/v2/growth/kpis',
       'POST /api/v2/kpis/k%2F1/readings {"value":4.5}',
       'POST /api/v2/kpis/k%201 {"name":"MRR","unit":"USD","direction":"up","owner":"human:ana"}',
       'POST /api/v2/goals/g%201/kpis/k%201 {"kind":"improve","target":100,"deadline":"2026-12-31"}',
+      'POST /api/v2/kpis/k%201 {"name":"MRR","unit":"USD","direction":"up","owner":"human:ana"}',
+      'POST /api/v2/goals/g%202/kpis {"kpi_id":"k 1","kind":"improve","target":100,"deadline":"2026-12-31"}',
       'POST /api/v2/kpis/k%202 {"name":"MRR","unit":"USD","direction":"up","owner":"human:ana"}',
       'POST /api/v2/kpis/k%2F1/archive {}',
       'POST /api/v2/kpis/k1 {"parent_kpi_id":"k0","growth_role":null}',
+      'POST /api/v2/kpis {"name":"MRR","unit":"USD","direction":"up","owner":"human:ana","goal_id":"g 1","kind":"improve","target":100,"deadline":"2026-12-31"}',
+      'POST /api/v2/kpis {"name":"MRR","unit":"USD","direction":"up","owner":"human:ana","kind":"none"}',
     ]);
   });
 });

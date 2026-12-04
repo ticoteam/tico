@@ -40,6 +40,9 @@ class GoalUpdate(Contract):
     rank: int | None = None
     top: bool = False
     bet_id: str | None = Field(default=None, max_length=200)  # "" unlinks it from its strategy bet
+    # The owner's goals top to bottom once this one is placed (after a move, the new owner's): every rank it changes
+    # is written with the move, in one transaction, or nothing is.
+    order: list[ID] | None = Field(default=None, min_length=1, max_length=500)
 
 
 class GoalRefresh(Contract):

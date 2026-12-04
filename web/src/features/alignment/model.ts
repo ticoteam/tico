@@ -2,7 +2,7 @@ import type { Actor, Directory } from '@/data';
 import type { TreeGoal } from '@/features/company/exports';
 import type { Update } from '@/features/threads/exports';
 
-/* Alignment's shape, apart from drawing: the org chart (`reports_to`) as rows, each teammate's live goals and newest
+/* Alignment's shape, apart from drawing: the org chart (as the server places each one, `org_parent`) as rows, each teammate's live goals and newest
    update, and the filters (My team or All, Yellow & red, Search). */
 
 export type Colour = 'green' | 'yellow' | 'red';
@@ -67,14 +67,19 @@ export interface OrgRow {
 const onChart = (a: Actor) => !a.assistant && a.lifecycle !== 'archived';
 const order = (a: Actor, b: Actor) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'person' ? -1 : 1);
 
-/** The chart top down: each teammate under the one they report to, people before agents, then by name. Someone whose
-    manager is not on the chart starts a branch of their own. */
+/** Whom a teammate hangs under: the server's placing (`orgParent`: an archived manager skipped, an agent with no
+    manager of its own under its team's lead or the founder), else, from a directory that does not say, `reportsTo`. */
+const upOf = (a: Actor) => (a.orgParent !== undefined ? a.orgParent : a.reportsTo);
+
+/** The chart top down: each teammate under the one they hang under on the server's chart, people before agents, then
+    by name. Someone whose manager is not on the chart starts a branch of their own. */
 export function orgRows(actors: readonly Actor[]): OrgRow[] {
   const shown = actors.filter(onChart);
   const ids = new Set(shown.map((a) => a.id));
   const kids = new Map<string, Actor[]>();
   for (const a of shown) {
-    const up = a.reportsTo && ids.has(a.reportsTo) && a.reportsTo !== a.id ? a.reportsTo : '';
+    const raw = upOf(a);
+    const up = raw && ids.has(raw) && raw !== a.id ? raw : '';
     kids.set(up, [...(kids.get(up) ?? []), a]);
   }
   const out: OrgRow[] = [];
@@ -88,7 +93,7 @@ export function orgRows(actors: readonly Actor[]): OrgRow[] {
     }
   };
   walk('', 0, []);
-  // a reports_to loop leaves its teammates unreached: the first of them starts a branch at the top
+  // a loop in the chart leaves its teammates unreached: the first of them starts a branch at the top
   for (const a of shown.filter((x) => !seen.has(x.id)).sort(order)) {
     if (seen.has(a.id)) continue;
     seen.add(a.id);
@@ -147,6 +152,22 @@ export function shownRows(rows: readonly OrgRow[], f: Filters, team: ReadonlySet
       for (const m of r.above) context.add(m);
     }
   return scoped.filter((r) => keep.has(r.actor.id) || context.has(r.actor.id)).map((row) => ({ row, context: !keep.has(row.actor.id) }));
+}
+
+/** A list a goal can be handed to (Move to): its owner, as the menu names it, and its goals top to bottom. */
+export interface MoveTarget {
+  owner: string;
+  name: string;
+  order: readonly string[];
+}
+
+/** The lists the viewer may put goals in, so may hand a goal to: the company's for its owner, and each teammate the
+    viewer is or sits above (`mayArrange`), in chart order. A goal goes last, so no goal already there moves. */
+export function moveTargets(rows: readonly OrgRow[], goals: ReadonlyMap<string, TreeGoal[]>, company: readonly TreeGoal[], mayArrange: (row: OrgRow | null) => boolean): MoveTarget[] {
+  const ids = (list: readonly TreeGoal[] | undefined) => (list ?? []).map((g) => g.id);
+  const out: MoveTarget[] = mayArrange(null) ? [{ owner: COMPANY, name: 'Company', order: ids(company) }] : [];
+  for (const r of rows) if (mayArrange(r)) out.push({ owner: r.actor.id, name: r.actor.name, order: ids(goals.get(r.actor.id)) });
+  return out;
 }
 
 /** A goal's place after a drop or Alt+Arrow: `list` with `gid` taken out and put before `before` (or last). */

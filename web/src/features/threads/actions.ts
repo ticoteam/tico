@@ -333,8 +333,9 @@ export const markMailUnreadAction = defineAction({
 
 /* ---------------------------------------------------------------- updates: read on Alignment, each beside its author */
 
+/** The update takes the place beside the chart: the proposals there close (Escape closes the update, then nothing). */
 const openUpdateIn = (router: AnyRouter, { update }: { update: string }) =>
-  router.navigate({ to: '/alignment', search: (prev: Record<string, unknown>) => ({ ...(router.state.location.pathname === '/alignment' ? prev : {}), open: update }) as never });
+  router.navigate({ to: '/alignment', search: (prev: Record<string, unknown>) => ({ ...(router.state.location.pathname === '/alignment' ? prev : {}), panel: undefined, open: update }) as never });
 
 export const openUpdate = defineAction({
   id: 'updates.open',

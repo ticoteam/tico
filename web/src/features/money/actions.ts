@@ -30,6 +30,7 @@ import {
   addReading,
   archiveKpi,
   placeKpi,
+  createKpi,
   updateKpi,
   type Decided,
 } from './queries';
@@ -956,6 +957,7 @@ export const setLine = defineAction({
 // ---------------------------------------------------------------- KPIs, opened from Growth's tiles
 
 const kpi = z.string().check(z.minLength(1), z.maxLength(200), z.describe('a KPI id'));
+const goalId = z.string().check(z.minLength(1), z.maxLength(200), z.describe('a goal id'));
 const toKpi = (router: AnyRouter, panel: string) => go(router, GROWTH, { tab: undefined, panel });
 
 export const openKpi = defineAction({
@@ -994,7 +996,7 @@ export const kpiUpdate = defineAction({
   kind: 'change',
   input: z.strictObject({
     kpi,
-    goal: z.nullable(kpi),
+    goal: z.nullable(goalId),
     name: z.string().check(z.minLength(1), z.maxLength(200)),
     unit: z.string().check(z.maxLength(20)),
     direction: z.enum(['up', 'down'] as const),
@@ -1002,12 +1004,47 @@ export const kpiUpdate = defineAction({
     deadline: z.nullable(day),
     owner: z.nullable(mate),
   }),
+  // The form closes only once every change is taken: a refusal leaves it open, saying so.
   run: async ({ router }, { kpi, goal, ...f }) => {
+    const out = await updateKpi(kpi, goal, f);
     await toKpi(router, `kpi:${kpi}`);
-    return updateKpi(kpi, goal, f);
+    return out;
   },
   did: () => 'Changed the KPI',
   target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
+});
+
+export const openKpiNew = defineAction({
+  id: 'kpis.openNew',
+  title: 'Add a KPI, on a goal or on its own',
+  kind: 'view',
+  input: z.strictObject({ goal: z.optional(goalId) }),
+  run: ({ router }, { goal }) => toKpi(router, goal ? `kpi-new:${goal}` : 'kpi-new'),
+  did: () => 'Opened the new KPI form',
+  target: () => ({ kind: 'panel', id: 'kpi-form' }),
+});
+
+export const kpiCreate = defineAction({
+  id: 'kpis.create',
+  title: 'Add a KPI: its name, unit, direction and who reads it, and with a goal, its target and by-when',
+  kind: 'change',
+  input: z.strictObject({
+    goal: z.nullable(goalId),
+    name: z.string().check(z.minLength(1), z.maxLength(200)),
+    unit: z.string().check(z.maxLength(20)),
+    direction: z.enum(['up', 'down'] as const),
+    target: z.nullable(z.number()),
+    deadline: z.nullable(day),
+    owner: z.nullable(mate),
+  }),
+  // The form closes onto the new KPI once it is made.
+  run: async ({ router }, { goal, ...f }) => {
+    const out = await createKpi(goal, f);
+    await toKpi(router, `kpi:${out.kpi.id}`);
+    return out;
+  },
+  did: ({ name }) => `Added “${name}”`,
+  target: (_input, out) => (out ? { kind: 'kpi', id: out.kpi.id } : null),
 });
 
 export const kpiArchive = defineAction({

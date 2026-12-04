@@ -593,27 +593,18 @@ export function handBackGoalColour(gid: string) {
   });
 }
 
-/** Move a goal to `owner` (or keep it) and put `order`, that owner's goals top to bottom, in that rank order: the
-    goal's owner first, then each rank that changed, one write each, so a refusal stops before the rest. */
+/** Move a goal to `owner` (or keep it) and put `order`, that owner's goals top to bottom, in that order: one write, so
+    the server takes the new owner and every rank it changes together, or refuses the lot (backend/goal_routes.py
+    goal_update). */
 export function moveGoal(gid: string, owner: string, order: readonly string[]) {
   const rank = new Map(order.map((id, i) => [id, i + 1]));
-  // what the tree held before the move is shown: which owner and ranks the server still has
-  const before = queryClient.getQueryData<GoalTree>(treeKey)?.goals ?? [];
-  return write<unknown>({
+  const was = queryClient.getQueryData<GoalTree>(treeKey)?.goals.find((g) => g.id === gid);
+  const handed = !!was && was.owner_id !== owner;
+  return write<GoalResult>({
     key: treeKey,
     optimistic: (t: GoalTree | undefined) =>
       mapGoals(t, (g) => (g.id === gid ? { ...g, owner_id: owner, rank: rank.get(g.id) ?? g.rank } : rank.has(g.id) ? { ...g, rank: rank.get(g.id)! } : g)),
-    send: async (idempotencyKey) => {
-      const was = before.find((g) => g.id === gid);
-      if (was && was.owner_id !== owner)
-        await operation('POST /api/v2/goals/{gid}', { path: { gid }, body: { owner } }, { idempotencyKey: `${idempotencyKey}:owner` });
-      for (const [id, r] of rank) {
-        const g = before.find((x) => x.id === id);
-        if (g && g.rank === r && id !== gid) continue;
-        await operation('POST /api/v2/goals/{gid}', { path: { gid: id }, body: { rank: r } }, { idempotencyKey: `${idempotencyKey}:${id}` });
-      }
-      return null;
-    },
+    send: (idempotencyKey) => operation('POST /api/v2/goals/{gid}', { path: { gid }, body: { ...(handed && { owner }), order: [...order] } }, { idempotencyKey }),
   });
 }
 
