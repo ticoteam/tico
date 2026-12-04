@@ -124,6 +124,8 @@ TAGS = {
     # Calendar (docs/dev/calendar-contract.md, HTTP): one way in for Google, Tico and derived calendars.
     'Calendar': "Calendars of people, bots, shared calendars and teams: Google read live, Tico events, runs, due dates and time "
     "away merged into one list of occurrences (docs/dev/calendar-contract.md).",
+    # Permissions read/explain views (backend/permissions_view.py): S13-scoped subject, resource, explain, requests and rules.
+    'Permissions': "Inspect who can see, read, write, and manage actors and resources, explain access decisions, and read company permission rules and access requests.",
 }
 
 
@@ -218,9 +220,23 @@ def stable_path(app):
     stream: the answers that carry display names (app.py). Built once per app, on first use."""
     pattern = getattr(app.state, "stable_path", None)
     if pattern is None:
+        path_params = {
+            (route.path_format, name)
+            for route in app.routes
+            if MARK in (getattr(route, "openapi_extra", None) or {})
+            for name in re.findall(r"\{([^}:]+):path\}", getattr(route, "path", ""))
+        }
+
+        def _pattern_for(path, spelling):
+            def _repl(match):
+                name = match.group(1)
+                return ".+" if (path, name) in path_params else "[^/]+"
+
+            return re.sub(r"\\\{([^}]+)\\\}", _repl, re.escape(spelling))
+
         pattern = app.state.stable_path = re.compile(
             "|".join(
-                re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(spelling))
+                _pattern_for(path, spelling)
                 for path, *_ in operations(app)
                 if path != "/api/v2/events"
                 for spelling in (path, *legacy_of(path))

@@ -464,6 +464,11 @@ ASSISTANT_TOOLS = frozenset(
         "tico_bot_model",
         "tico_bot_access",
         "tico_bot_owners",
+        # Permissions inspection (backend/permissions_view.py): server enforces S13 anti-leak scoping.
+        "tico_permissions_me",
+        "tico_permissions_show",
+        "tico_permissions_resource",
+        "tico_permissions_check",
         "tico_automation_list",
         "tico_automation_get",
         "tico_automation_recent_runs",
@@ -554,6 +559,10 @@ DEVELOPER_TOOLS = frozenset(
         "tico_repo_review",
         # Access to a tool or a repository a code bot needs (backend/access_requests.py), never a task to a person.
         "tico_access_request",
+        "tico_permissions_me",
+        "tico_permissions_show",
+        "tico_permissions_resource",
+        "tico_permissions_check",
         "tico_task_release",
         "tico_task_worktree_add",
         "tico_task_worktree_attach",

@@ -108,6 +108,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Alerts | Personal phone verification, consent and opt-in paging, paid by the company at $1 per accepted alert. |
 | Skills | The company's approved skills: proposals and approval, screening state, and installs for bots and people ([guide](skills.md)). |
 | Calendar | Calendars of people, bots, shared calendars and teams: Google read live, Tico events, runs, due dates and time away merged into one list of occurrences ([guide](dev/calendar-contract.md)). |
+| Permissions | Inspect who can see, read, write, and manage actors and resources, explain access decisions, and read company permission rules and access requests. |
 <!-- api-tags:end -->
 
 Internal developer tutorials: [Listening](listening.md#read-and-save) and [Needs you batches](needs-you-batches.md).
