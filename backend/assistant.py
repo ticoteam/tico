@@ -349,6 +349,7 @@ CARD = [
         ("POST", r"/api/v2/bots/[^/]+/budget"),
         ("PUT", r"/api/v2/usage/limits(/[^/]+)?"),
         ("PUT", r"/api/v2/usage/pools/(company|groups/[^/]+)"),
+        ("PATCH", r"/api/v2/limits"),
         ("POST", r"/api/v2/bots/[^/]+/cloud-machine(/replace)?"),
         # A hire spends on each seat it fills.
         ("POST", r"/api/v2/seats/[^/]+/hire"),
@@ -784,6 +785,7 @@ _PROPOSABLE_AGENT_OPS = [
         ("PUT", r"/api/v2/access/(limits|allow)"),
         ("PUT", r"/api/v2/usage/limits(/[^/]+)?"),
         ("PUT", r"/api/v2/usage/pools/(company|groups/[^/]+)"),
+        ("PATCH", r"/api/v2/limits"),
         ("DELETE", r"/api/v2/automations/[^/]+"),
         ("POST", r"/api/v2/automations/[^/]+/delete"),
         ("POST", r"/api/v2/(?:runners|computers)/[^/]+/(member-bots|revoke|restart|browser-host)"),
@@ -1296,6 +1298,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
         (r"/api/v2/postal/orders", lambda g: "Order a postal address for the mailbox: " + values(body)),
         (r"/api/v2/bots/([^/]+)/budget", lambda g: f"Change bot {bot(g[0])}'s run budget: " + values(body)),
+        (r"/api/v2/limits", lambda g: f"Change limit ({body.get('target', 'limit')}): " + values(body)),
         (
             r"/api/v2/github/product-repos",
             lambda g: f"Create the private, empty GitHub repository {body.get('org', '')}/{body.get('name', '')}",

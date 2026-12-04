@@ -14,6 +14,7 @@ export interface LimitsSearch {
   scope?: string;
   action?: string;
   period?: string;
+  edit?: string;
 }
 
 export const LIMITS_ROOT = ['limits'] as const;

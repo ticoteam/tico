@@ -7,6 +7,7 @@ export const Route = createFileRoute('/limits')({
     ...(typeof raw.scope === 'string' && raw.scope ? { scope: raw.scope } : {}),
     ...(typeof raw.action === 'string' && raw.action ? { action: raw.action } : {}),
     ...(typeof raw.period === 'string' && raw.period ? { period: raw.period } : {}),
+    ...(typeof raw.edit === 'string' && raw.edit ? { edit: raw.edit } : {}),
   }),
   loaderDeps: ({ search }) => ({ scope: search.scope }),
   loader: ({ deps, context: { queryClient } }) => loadLimits(queryClient, deps.scope),

@@ -37,7 +37,34 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
   const data = q.data;
   const people = useDirectory(peopleOf) ?? NO_PEOPLE;
   const [editing, setEditing] = useState<DrawerEdit | null>(null);
+  const [dismissedLink, setDismissedLink] = useState<string>('');
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const linkKey = search.period || search.edit ? `${scope ?? 'company'}|${search.edit ?? ''}|${search.period ?? ''}` : '';
+  const deepLinkEdit: DrawerEdit | null = (() => {
+    if (!data || !linkKey || dismissedLink === linkKey) return null;
+    const match =
+      (search.edit ? data.money.rows.find((r) => r.target === search.edit && r.can_edit) : undefined) ??
+      (data.scope.kind === 'bot'
+        ? data.money.rows.find((r) => r.target === 'ai_agent' && r.can_edit)
+        : data.scope.kind === 'team'
+          ? data.money.rows.find((r) => r.target === 'ai_team_pool' && r.can_edit)
+          : data.money.rows.find((r) => (r.target === 'ai_default' || r.target === 'ai_company_pool') && r.can_edit));
+    return match ? { kind: 'money', row: match, initialPeriod: search.period } : null;
+  })();
+  const activeEdit = editing ?? deepLinkEdit;
+
+  const doReleaseRunaway = async (botSlug: string, label: string, busyKey: string) => {
+    setBusyId(busyKey);
+    try {
+      await releaseRunaway(botSlug, scope);
+      toast({ text: `Released ${label}`, kind: 'done' });
+    } catch (err) {
+      toast({ text: err instanceof Error && err.message ? err.message : 'Could not release', kind: 'failed' });
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const scopeOptions = [
     { value: 'company', label: 'Company' },
@@ -58,15 +85,7 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
   const onActiveAction = async (item: LimitActiveItem) => {
     if (!data) return;
     if (item.action_kind === 'release_runaway' && item.scope_id) {
-      setBusyId(item.id);
-      try {
-        await releaseRunaway(item.scope_id, scope);
-        toast({ text: `Released ${item.subject_name}`, kind: 'done' });
-      } catch (err) {
-        toast({ text: err instanceof Error ? err.message : 'Could not release', kind: 'failed' });
-      } finally {
-        setBusyId(null);
-      }
+      await doReleaseRunaway(item.scope_id, item.subject_name, item.id);
       return;
     }
     if (item.action_kind === 'resume_company') {
@@ -87,6 +106,15 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
       );
       if (match) {
         setEditing({ kind: 'money', row: match, initialPeriod: item.period ?? undefined });
+      } else if (item.target === 'ai_agent' && item.scope_id) {
+        void navigate({
+          to: '/limits',
+          search: {
+            scope: `bot:${item.scope_id}`,
+            edit: 'ai_agent',
+            ...(item.period ? { period: item.period } : {}),
+          },
+        });
       }
     }
   };
@@ -301,17 +329,7 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
                         <Button
                           className="btn-sm"
                           busy={busyId === `safety:${data.scope.id}`}
-                          onClick={() =>
-                            void (async () => {
-                              setBusyId(`safety:${data.scope.id}`);
-                              try {
-                                await releaseRunaway(data.scope.id, scope);
-                                toast({ text: `Released ${data.scope.label}`, kind: 'done' });
-                              } finally {
-                                setBusyId(null);
-                              }
-                            })()
-                          }
+                          onClick={() => void doReleaseRunaway(data.scope.id, data.scope.label, `safety:${data.scope.id}`)}
                         >
                           Release incident
                         </Button>
@@ -354,13 +372,16 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
         ) : undefined
       }
       />
-      {editing && data && (
+      {activeEdit && data && (
         <LimitDrawer
-          edit={editing}
+          edit={activeEdit}
           catalog={data}
           currentScope={scope}
           people={people}
-          onClose={() => setEditing(null)}
+          onClose={() => {
+            setEditing(null);
+            if (linkKey) setDismissedLink(linkKey);
+          }}
         />
       )}
     </>

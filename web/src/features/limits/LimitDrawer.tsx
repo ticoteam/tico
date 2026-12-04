@@ -55,7 +55,9 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
           ? String(edit.row.cap_usd)
           : ''
       : '';
-  const isAlerts = edit.kind === 'money' && edit.row.target === 'alerts_company';
+  const isAlerts = edit.kind === 'money' && (edit.row.target === 'alerts_company' || edit.row.target === 'alerts_me');
+  const isLetters = edit.kind === 'money' && edit.row.target === 'letters_monthly';
+  const maxAlerts = edit.kind === 'money' && edit.row.target === 'alerts_me' ? 10_000 : 100_000;
   const [amount, setAmount] = useState(initAmount);
   const [noLimit, setNoLimit] = useState(edit.kind === 'money' ? !isAlerts && initAmount === '' : false);
 
@@ -91,13 +93,16 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
   };
 
   const numAmount = amount.trim() === '' ? null : Number(amount);
-  const zeroWarning = edit.kind === 'money' && !isAlerts && !noLimit && numAmount === 0;
+  const zeroWarning = edit.kind === 'money' && !isAlerts && !isLetters && !noLimit && numAmount === 0;
+  const nonIntegerAlerts =
+    edit.kind === 'money' && isAlerts && numAmount !== null && Number.isFinite(numAmount) && !Number.isInteger(numAmount);
 
   const canSave = (() => {
     if (edit.kind === 'money') {
       if (noLimit) return !isAlerts;
       if (numAmount === null || !Number.isFinite(numAmount)) return false;
-      if (isAlerts) return numAmount >= 0 && numAmount <= 100_000;
+      if (isAlerts) return Number.isInteger(numAmount) && numAmount >= 0 && numAmount <= maxAlerts;
+      if (isLetters) return numAmount >= 0;
       return numAmount > 0;
     }
     if (edit.kind === 'runaway') {
@@ -179,7 +184,8 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
     if (edit.kind === 'money') {
       const pmeta = PERIOD_META[period] ?? { label: period, reset: '' };
       if (noLimit) return `${edit.row.title} will have no ${pmeta.label.toLowerCase()} limit.`;
-      if (isAlerts && numAmount === 0) return 'Paid phone alerts will be disabled for the company.';
+      if (isAlerts && numAmount === 0) return 'Paid phone alerts will be disabled.';
+      if (isLetters && numAmount === 0) return 'Physical letters will be blocked ($0 monthly postage budget).';
       return `${edit.row.title} may spend up to $${numAmount ?? 0} per ${pmeta.label.toLowerCase()}. At the limit, it ${edit.row.behavior}. ${pmeta.reset}`;
     }
     if (edit.kind === 'runaway') {
@@ -235,12 +241,24 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
               </div>
             )}
             <Field
-              label={isAlerts ? 'Dollars a month (0 disables paid alerts)' : `Dollars per ${(PERIOD_META[period]?.label ?? period).toLowerCase()}`}
+              label={
+                isAlerts
+                  ? 'Whole dollars a month (0 disables paid alerts)'
+                  : isLetters
+                    ? 'Dollars a month (0 blocks postage)'
+                    : `Dollars per ${(PERIOD_META[period]?.label ?? period).toLowerCase()}`
+              }
               type="number"
               value={noLimit ? '' : amount}
               disabled={noLimit}
               onValueChange={setAmount}
-              error={zeroWarning ? 'Use No limit instead' : undefined}
+              error={
+                zeroWarning
+                  ? 'Use No limit instead'
+                  : nonIntegerAlerts
+                    ? 'Whole dollars only'
+                    : undefined
+              }
               autoFocus
             />
             {!isAlerts && (

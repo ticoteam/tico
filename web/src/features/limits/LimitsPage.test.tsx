@@ -214,4 +214,69 @@ describe('LimitsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/limits') && s.method === 'PATCH')).toBe(true));
   });
+
+  it('consumes ?period=daily deep-link to open the authorized editor and handles Safety net release errors', async () => {
+    const data = catalogFixture({
+      scope: { kind: 'bot', id: 'ada', label: 'Ada' },
+      active: [],
+      money: {
+        rows: [
+          {
+            id: 'ai.agent:ada',
+            target: 'ai_agent',
+            scope_id: 'ada',
+            title: 'AI runs, Ada',
+            subtitle: 'Own cap',
+            summary: '$50 a month',
+            window_label: 'UTC month',
+            behavior: 'pauses new runs',
+            cap_usd: 50,
+            spent_usd: 12,
+            percent: 24,
+            origin: 'own',
+            overrides_count: 0,
+            can_edit: true,
+            redacted: false,
+            supported_periods: ['monthly', 'daily'],
+            periods: [
+              { period: 'monthly', label: 'Month', reset_label: 'UTC month', cap_usd: 50, spent_usd: 12, origin: 'own' },
+              { period: 'daily', label: 'Day', reset_label: 'UTC day', cap_usd: 10, spent_usd: 2, origin: 'own' },
+            ],
+            href: null,
+          },
+        ],
+        count_subscription: true,
+        can_toggle_subscription: true,
+      },
+      safety: {
+        ...catalogFixture().safety,
+        held: true,
+        can_release: true,
+      },
+    });
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/v2/limits/release') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ error: { code: 'forbidden', message: 'Not allowed' } }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (String(url).includes('/api/v2/limits')) {
+        return new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    show(<LimitsPage search={{ scope: 'bot:ada', period: 'daily' }} />);
+    // Deep link ?period=daily automatically opens the drawer on the Day window.
+    expect(await screen.findByLabelText('Dollars per day')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Safety net release error displays a failure toast instead of unhandled rejection.
+    fireEvent.click(screen.getByRole('button', { name: 'Release incident' }));
+    expect(await screen.findByText('Could not release')).toBeTruthy();
+  });
 });

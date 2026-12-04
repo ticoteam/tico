@@ -181,3 +181,138 @@ def test_call_follow_up_records_task_cap_and_trips_on_second_send(api):
     catalog = get(api, "limits?scope=bot:inbox")
     tc_row = next(r for r in catalog["pace"]["rows"] if r["id"] == "task_caps")
     assert tc_row["pairs"] and tc_row["pairs"][0]["used_today"] == 1
+
+
+def test_input_validation_guards_against_accidental_clear_and_fractional_alerts(api):
+    _patch(api, "limits", {"target": "ai_default", "period": "monthly", "amount_usd": 75})
+    # Omitting amount_usd without no_limit/use_default must fail 422 and preserve $75.
+    _patch(api, "limits", {"target": "ai_default", "period": "monthly"}, expected=422)
+    after = get(api, "limits")
+    default_row = next(r for r in after["money"]["rows"] if r["id"] == "ai.agent_default")
+    assert default_row["cap_usd"] == 75.0
+
+    # Fractional dollar on alerts must fail 422 instead of rounding $0.49 to $0 (disabling paid alerts).
+    _patch(api, "limits", {"target": "alerts_company", "amount_usd": 0.49}, expected=422)
+    _patch(api, "limits", {"target": "alerts_me", "amount_usd": 0.49}, expected=422)
+
+    # Letters explicitly allows $0 (0 blocks postage) as well as no_limit=True.
+    after_zero = _patch(api, "limits", {"target": "letters_monthly", "amount_usd": 0})
+    letters_row = next(r for r in after_zero["money"]["rows"] if r["id"] == "letters.monthly")
+    assert letters_row["cap_usd"] == 0.0
+
+
+def test_idempotent_replay_rebuilds_catalog_under_current_permissions(api, monkeypatch):
+    class _Cut:
+        name = "Secret Finance Cap"
+        period = "month"
+        budget_id = "fin-secret-1"
+        until = "2026-11-01T00:00:00Z"
+
+    class _Cuts:
+        def of(self, bot):
+            return _Cut() if bot == "ops" else None
+
+    finance = area_hooks.finance()
+    monkeypatch.setattr(finance, "cutoffs", lambda c, at=None: _Cuts())
+    monkeypatch.setattr(finance, "can_read_budget", lambda c, actor, bid: True)
+
+    idem = str(uuid.uuid4())
+    r1 = api.patch(
+        "/api/v2/limits",
+        json={"target": "decide_monthly", "amount_usd": 90},
+        headers={"Authorization": "Bearer ana-test", "Idempotency-Key": idem},
+    )
+    assert r1.status_code == 200
+    assert any("Secret Finance Cap" in item["sentence"] for item in r1.json()["active"])
+
+    # Revoke Finance read access and replay the exact same Idempotency-Key: secret name must NOT replay.
+    monkeypatch.setattr(finance, "can_read_budget", lambda c, actor, bid: False)
+    r2 = api.patch(
+        "/api/v2/limits",
+        json={"target": "decide_monthly", "amount_usd": 90},
+        headers={"Authorization": "Bearer ana-test", "Idempotency-Key": idem},
+    )
+    assert r2.status_code == 200
+    assert not any("Secret Finance Cap" in item["sentence"] for item in r2.json()["active"])
+
+
+def test_privacy_filtering_redacts_pools_tasks_routines_and_provider_ids(api, monkeypatch):
+    from backend import assistant, usage_limits
+
+    store = api.app.state.store
+    # Assistant classifies PATCH /api/v2/limits as a Confirm card (never plain run).
+    assert any(m == "PATCH" and p.fullmatch("/api/v2/limits") for m, p in assistant.CARD)
+
+    with store.transaction() as c:
+        usage_limits.save_pool(c, usage_limits.COMPANY, {"monthly_usd": 1.0}, "human:ana")
+        # Record $5 of real spend for ops in current month.
+        now = H.now()
+        c.execute(
+            "INSERT INTO attempts(id, bot_id, created_at, started_at, settled_at, est_cost_usd, billing) "
+            "VALUES('att-lim-spend', 'ops', ?, ?, ?, 5.0, 'api')",
+            (now, now, now),
+        )
+        # Private task hold on a task cara cannot see.
+        c.execute(
+            "INSERT INTO tasks(id, title, requester_id, owner_id, status, visibility, created_at, updated_at) "
+            "VALUES('task-priv-lim', 'Secret task', 'human:ana', 'bot:ops', 'open', 'private', ?, ?)",
+            (now, now),
+        )
+        holds.put(
+            c,
+            holds.LIMITED,
+            "task",
+            "task-priv-lim",
+            actor=H.TICO_ACTOR,
+            action="pr.requeue",
+            until_at=H.shift(now, seconds=3600),
+            details={"count": 5, "limit": 5, "window": "day"},
+        )
+        # Provider quota hold with raw computer/login-profile id.
+        holds.put(
+            c,
+            holds.LOGIN_LIMIT,
+            "login",
+            "runner-secret-42:prof-x:claude",
+            actor=H.TICO_ACTOR,
+            reason="Provider quota reached",
+        )
+
+    # Admin sees real $5 spend meter on company pool and clean provider label (no raw login-profile id).
+    owner_view = get(api, "limits")
+    comp_row = next(r for r in owner_view["money"]["rows"] if r["id"] == "ai.company_pool")
+    assert comp_row["spent_usd"] == 5.0
+    prov_items = [i for i in owner_view["active"] if i["kind"] == "provider_quota"]
+    assert prov_items and "runner-secret-42" not in str(prov_items)
+
+    # Restricted member who cannot see every bot must NOT see company pool amounts in Right now,
+    # private task holds, or provider quota holds.
+    monkeypatch.setattr(api.app.state.auth, "visible_bot", lambda c, who, slug: slug == "ops")
+    member_view = get(api, "limits", token="cara-test")
+    member_spend = [i for i in member_view["active"] if i["kind"] == "spend" and i["subject_id"] == "ops"]
+    assert member_spend and "$5" not in member_spend[0]["sentence"] and "$1" not in member_spend[0]["sentence"]
+    assert not any(i["subject_id"] == "task-priv-lim" for i in member_view["active"])
+    assert not any(i["kind"] == "provider_quota" for i in member_view["active"])
+
+
+def test_autonomous_bot_cannot_patch_limits_and_release_checks_visibility(api, monkeypatch):
+    # Autonomous bot identity cannot mutate via PATCH /api/v2/limits without human confirmation.
+    from backend.store import Problem
+    from backend.tests.helpers.groups_leads import as_bot
+
+    token = "ops-lim-test"
+    as_bot(api, "ops", token)
+    _patch(
+        api,
+        "limits",
+        {"target": "runaway_bot", "scope_id": "ops", "turns_per_hour": 0, "expected_revision": 1},
+        token=token,
+        expected=403,
+    )
+
+    # Hidden bot returns 404 on release via turn_budgets.check_release.
+    def _deny(c, who, slug):
+        raise Problem("not_found", "Bot not found", 404)
+
+    monkeypatch.setattr(api.app.state.auth, "require_see", _deny)
+    post(api, "limits/release", {"bot": "ops"}, token=token, expected=404)

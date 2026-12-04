@@ -37,7 +37,7 @@ STEP_CHARS = 80
 LIVE_JOBS = ("queued", "leased", "running", "input")
 RUNNING = ("leased", "running")
 SIGN_IN_REASONS = ("not_ready", "readiness_unknown", "sign_in_rejected", "sign_in_missing", "login_upgrade", "profile")
-BUDGET_REASONS = ("limit", "out_of_credit", "runaway", "cloud_locked")
+BUDGET_REASONS = ("limit", "out_of_credit", "cloud_locked")
 BUSY_REASONS = ("bot_limit", "lane_held", "maintaining", "no_slot", "busy", "handed_back")
 SIGN_IN_STATES = ("missing", "failed", "rejected", "unknown")
 OFFLINE = "Its computer is offline"
@@ -598,6 +598,8 @@ def _blocked(c, bot, location, refusal):
 
         words = limit_words(refusal.get("payer")) or wait_reasons.say(reason)[0]
         return words, _fix("#/bot/" + slug + "/model", "Switch model"), reason
+    if reason == "runaway":
+        return "Stopped by runaway guard", _fix(f"/limits?scope=bot:{slug}", "Open Limits"), reason
     if reason in BUDGET_REASONS:
         return OUT_OF_BUDGET, _fix("/company/finance?tab=budgets", "Open Finance"), reason
     label = machine.get("label") or "its computer"
