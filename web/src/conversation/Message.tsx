@@ -388,13 +388,13 @@ function Proposal({ aid }: { aid: string }) {
               disabled={reconcile.pending}
               onClick={() => reconcile.run({ action: aid, resolution: 'acknowledge_done' })}
             >
-              Mark already applied
+              Already applied
             </Button>
             <Button
               disabled={reconcile.pending}
               onClick={() => reconcile.run({ action: aid, resolution: 'acknowledge_failed' })}
             >
-              Mark not applied
+              Not applied
             </Button>
           </div>
         </section>
