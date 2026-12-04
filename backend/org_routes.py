@@ -479,6 +479,25 @@ def bot_detail(request: Request, deps: Injected, bot: str):
                 manages=_manages(c, wait_threads.viewer(None, who), bot),
             )
             value["routines"] = routines.of_bot(c, bot)
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watcher_runs'").fetchone():
+                runners = {str(r[0]): str(r[1] or r[0]) for r in c.execute("SELECT id, label FROM runners").fetchall()}
+                value["watchers"] = [
+                    {
+                        "name": str(w["name"]),
+                        "where": runners.get(str(w["runner_id"]), str(w["runner_id"])),
+                        "last": w["finished_at"],
+                        "every": w["every"],
+                        "exit_code": w["exit_code"],
+                        "timed_out": bool(w["timed_out"]),
+                    }
+                    for w in c.execute(
+                        "SELECT name, runner_id, finished_at, every, exit_code, timed_out "
+                        "FROM watcher_runs WHERE bot IN (?, ?) ORDER BY name",
+                        (bot, value.get("slug") or bot),
+                    ).fetchall()
+                ]
+            else:
+                value["watchers"] = []
         reports = value.get("reports_to") or ""
         if reports.startswith("human:"):
             person = H.human(c, reports[6:])

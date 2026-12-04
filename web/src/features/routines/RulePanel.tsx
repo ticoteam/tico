@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { ApiError } from '@/api/client';
 import { answerLine, jumpTo, RuleCheck } from '@/conversation';
 import { queryClient, useActors } from '@/data';
 import { pipelinesQuery } from '@/features/tasks/routing';
@@ -19,11 +20,24 @@ import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { fmtDate } from '@/lib';
 import { SidePanel } from '@/pagekinds';
-import { RULES, type RuleTab } from './actions';
+import { ROUTINES, type RuleScope } from './actions';
 import { PartyPick, useNamer } from './CompanyRules';
 import { DuePanel } from './DuePanel';
 import { Face, press, RemoveItem, useConfirmRemove, useName, Verb, Word } from './parts';
-import { orgRulesQuery, partiesOf, ruleBreaksQuery, ruleHistoryMore, ruleHistoryQuery, ruleSourcesQuery, stageRulesQuery, teamsQuery, type RuleBreaks } from './queries';
+import {
+  orgRuleQuery,
+  orgRulesQuery,
+  partiesOf,
+  placeMonitorsQuery,
+  ruleBreaksQuery,
+  ruleHistoryMore,
+  ruleHistoryQuery,
+  ruleSourcesQuery,
+  saveMonitor,
+  stageRulesQuery,
+  teamsQuery,
+  type RuleBreaks,
+} from './queries';
 import type { RuleBreak } from '@/conversation';
 import type { OrgRule, RuleHold, RuleVersion, StageRule } from './types';
 import { agentWords, BROKEN, cap, dayWords, exactWords, isSkipRule, STAGE_EVENTS, STAGE_THENS, STAGE_TIMERS, stageParts } from './words';
@@ -31,11 +45,12 @@ import { agentWords, BROKEN, cap, dayWords, exactWords, isSkipRule, STAGE_EVENTS
 /* One rule, as a panel (rules.js rulePanel): When, Check and Then as facts, then the tasks it holds. Edit turns the
    panel into the rule's editor; `org:new` and `stage:new` open the editor empty. */
 
-export function RulePanel({ panel, tab, onClose }: { panel: string; tab: RuleTab; onClose: () => void }) {
-  const [kind, id = ''] = panel.split(/:(.*)/s) as ['org' | 'stage' | 'due', string?];
+export function RulePanel({ panel, scope, onClose }: { panel: string; scope?: RuleScope; onClose: () => void }) {
+  const [kind, id = ''] = panel.split(/:(.*)/s) as ['org' | 'stage' | 'due' | 'rule', string?];
   if (kind === 'due') return <DuePanel id={id} onClose={onClose} />;
+  if (kind === 'rule' && id === 'new') return <NewRulePanel initialScope={scope} onDone={onClose} onClose={onClose} />;
   if (kind === 'stage') return id === 'new' ? <StageEditor onDone={onClose} onClose={onClose} /> : <StageView id={id} onClose={onClose} />;
-  if (id === 'new') return <OrgEditor outside={tab === 'outside'} onDone={onClose} onClose={onClose} />;
+  if (id === 'new') return <OrgEditor outside={scope === 'external'} onDone={onClose} onClose={onClose} />;
   return <OrgView id={id} onClose={onClose} />;
 }
 
@@ -63,19 +78,29 @@ function Head({ onEdit, onRemove, can, tmp }: { onEdit: () => void; onRemove: ()
 
 const brokenWords = (r: Pick<OrgRule, 'if_broken'>) => BROKEN.find((b) => b.value === (r.if_broken ?? 'block'))?.label ?? 'Block';
 
+const whereLabel = (terms: readonly string[] | null | undefined): string => {
+  if (!terms?.length) return '';
+  return terms
+    .map((t) => INTERNAL_WHENS.find((w) => w.value === t)?.label ?? t)
+    .join(', ');
+};
+
 function OrgView({ id, onClose }: { id: string; onClose: () => void }) {
   const active = useQuery(orgRulesQuery('active'));
   const suggested = useQuery(orgRulesQuery('suggested'));
-  const r = active.data?.find((x) => x.id === id) ?? suggested.data?.find((x) => x.id === id);
+  const fromList = active.data?.find((x) => x.id === id) ?? suggested.data?.find((x) => x.id === id);
+  const one = useQuery({ ...orgRuleQuery(id), enabled: !fromList && !id.startsWith('tmp:') });
+  const r = fromList ?? one.data;
   const [editing, setEditing] = useState(false);
   const remove = useConfirmRemove();
   const name = useNamer();
   const reviewer = useName(r?.reviewer ? `human:${r.reviewer.id}` : null);
-  if (!r) return <Gone title="Rule" loading={active.isPending} onClose={onClose} />;
+  if (!r) return <Gone title="Rule" loading={active.isPending || one.isPending} onClose={onClose} />;
   if (editing) return <OrgEditor rule={r} outside={r.kind === 'external'} onDone={() => setEditing(false)} onClose={onClose} />;
   const tmp = r.id.startsWith('tmp:');
   const quote = r.cite && !r.cite.hidden && r.cite.quote ? r.cite : null;
   const dues = r.due ?? [];
+  const whenText = whereLabel(r.where);
   return (
     <SidePanel
       className="rr"
@@ -87,6 +112,7 @@ function OrgView({ id, onClose }: { id: string; onClose: () => void }) {
       <section className="rail-sec">
         <p className="inst t-read">{agentWords(r.text)}</p>
         <Facts label="About">
+          {whenText && <LabelValue label="When">{whenText}</LabelValue>}
           <LabelValue label="If broken">{r.if_broken === 'escalate' ? `Ask ${reviewer || r.reviewer?.name || 'the manager'}` : brokenWords(r)}</LabelValue>
           <LabelValue label="Who">{partiesOf(r.who).map(name).join(', ')}</LabelValue>
           {r.source?.name && <LabelValue label="From">{r.source.name}</LabelValue>}
@@ -122,10 +148,10 @@ function OrgView({ id, onClose }: { id: string; onClose: () => void }) {
             )}
           </h3>
           {dues.map((d) => (
-            <Row key={d.id} className="prun" title={dueWords(d)} href={`${RULES}?tab=due&panel=${encodeURIComponent(`due:${d.id}`)}`} target={`due:${d.id}`}>
+            <Row key={d.id} className="prun" title={dueWords(d)} href={`${ROUTINES}?panel=${encodeURIComponent(`due:${d.id}`)}`} target={`due:${d.id}`}>
               <span className="run-at">{dayWords(d.due_on)}</span>
               <span className="row-sub">{dueWords(d)}</span>
-              {d.status === 'overdue' ? <Word>Late</Word> : <span className="row-age" />}
+              {d.status === 'overdue' ? <Word>Overdue</Word> : <span className="row-age" />}
             </Row>
           ))}
           {!!r.due_more && <p className="row-sub">{`${r.due_more} more`}</p>}
@@ -213,10 +239,177 @@ const FROM_KINDS = [
 ] as const;
 type FromKind = (typeof FROM_KINDS)[number]['value'];
 
-function OrgEditor({ rule, outside, onDone, onClose }: { rule?: OrgRule; outside: boolean; onDone: () => void; onClose: () => void }) {
+const NEW_RULE_SCOPES = [
+  { value: 'internal', label: 'Internal' },
+  { value: 'external', label: 'External' },
+  { value: 'pipelines', label: 'Pipeline' },
+  { value: 'agents', label: 'Agent' },
+  { value: 'system', label: 'System' },
+] as const;
+type NewRuleScope = (typeof NEW_RULE_SCOPES)[number]['value'];
+
+/** Real backend `where` terms accepted by backend/org_rules.py (`kind:ask`, `kind:dm`, `has_outside_members`). */
+const INTERNAL_WHENS = [
+  { value: '', label: 'Every message or action' },
+  { value: 'kind:ask', label: 'Before asking a person' },
+  { value: 'kind:dm', label: 'In direct chats' },
+  { value: 'has_outside_members', label: 'With outside members' },
+] as const;
+const KNOWN_INTERNAL_WHENS = new Set<string>(INTERNAL_WHENS.map((w) => w.value));
+
+/** Unified + Add rule panel supporting Internal, External, Pipeline/Stage, Agent, and System. */
+function NewRulePanel({ initialScope, onDone, onClose }: { initialScope?: RuleScope; onDone: () => void; onClose: () => void }) {
+  const defaultScope: NewRuleScope =
+    initialScope === 'external' || initialScope === 'pipelines' || initialScope === 'agents' || initialScope === 'system' ? initialScope : 'internal';
+  const [scope, setScope] = useState<NewRuleScope>(defaultScope);
+  const navigate = useNavigate();
+  const actors = useActors();
+  const agents = actors.filter((a) => a.kind === 'agent');
+  const [agentSlug, setAgentSlug] = useState<string>(agents[0]?.slug ?? agents[0]?.id.replace(/^bot:/, '') ?? '');
+  const health = useQuery({ ...placeMonitorsQuery('system:health'), enabled: scope === 'system' });
+  const healthRule = health.data?.groups[0]?.monitors[0];
+  const [healthDraft, setHealthDraft] = useState<{ revision: number; ask: string } | null>(null);
+  const [healthConflict, setHealthConflict] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const scopePick = (
+    <div className="rr-field">
+      <span className="set-name">Where</span>
+      <Segmented label="Where" options={NEW_RULE_SCOPES} value={scope} onValueChange={setScope} />
+    </div>
+  );
+
+  if (scope === 'internal' || scope === 'external') {
+    return <OrgEditor outside={scope === 'external'} top={scopePick} onDone={onDone} onClose={onClose} />;
+  }
+  if (scope === 'pipelines') {
+    return <StageEditor top={scopePick} onDone={onDone} onClose={onClose} />;
+  }
+  if (scope === 'agents') {
+    const selected = agents.find((a) => (a.slug ?? a.id.replace(/^bot:/, '')) === agentSlug);
+    return (
+      <SidePanel
+        className="rr"
+        title="New rule"
+        target="panel:rule:new"
+        onClose={onClose}
+        foot={
+          <>
+            <Button
+              variant="primary"
+              disabled={!agentSlug}
+              onClick={() => {
+                onClose();
+                void navigate({ to: `/team/${encodeURIComponent(agentSlug)}` as never, search: { tab: 'settings' } as never });
+              }}
+            >
+              Open agent
+            </Button>
+            <Button variant="quiet" onClick={onClose}>
+              Cancel
+            </Button>
+          </>
+        }
+      >
+        <section className="rail-sec rr-form">
+          {scopePick}
+          <Select
+            label="Agent"
+            options={agents.map((a) => ({ value: a.slug ?? a.id.replace(/^bot:/, ''), label: a.name }))}
+            value={agentSlug}
+            onValueChange={setAgentSlug}
+            placeholder="Pick an agent"
+          />
+          <p className="row-sub">
+            {selected
+              ? `Wake rules for ${selected.name} live on its Settings page.`
+              : 'Pick an agent to edit its wake rules on its Settings page.'}
+          </p>
+        </section>
+      </SidePanel>
+    );
+  }
+
+  // System: Edit existing Health rule (locked revision on edit)
+  const askVal = healthDraft ? healthDraft.ask : (healthRule?.ask ?? '');
+  const saveHealth = async () => {
+    if (!healthRule) return;
+    const rev = healthDraft ? healthDraft.revision : healthRule.revision;
+    setBusy(true);
+    setHealthConflict(null);
+    try {
+      await saveMonitor('system:health', {
+        monitor_id: healthRule.id,
+        revision: rev,
+        ask: askVal.trim(),
+        do: 'file',
+      });
+      onDone();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        const fresh = await queryClient.fetchQuery(placeMonitorsQuery('system:health')).catch(() => null);
+        const latest = fresh?.groups[0]?.monitors[0];
+        const latestAsk = latest?.ask?.trim() || 'Always runs';
+        setHealthConflict(`Someone else updated this rule to "${latestAsk}". Review before saving again.`);
+        if (latest) setHealthDraft({ revision: latest.revision, ask: askVal });
+      } else {
+        throw err;
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <SidePanel
+      className="rr"
+      title={healthRule ? 'Edit Health rule' : 'Health rule'}
+      target="panel:rule:new"
+      onClose={onClose}
+      foot={
+        <>
+          <Button variant="primary" busy={busy} disabled={!healthRule || !healthRule.can_edit} onClick={() => void saveHealth()}>
+            Save
+          </Button>
+          <Button variant="quiet" onClick={onClose}>
+            Cancel
+          </Button>
+        </>
+      }
+    >
+      <section className="rail-sec rr-form">
+        {scopePick}
+        <Facts label="Health rule">
+          <LabelValue label="When">On a health warning</LabelValue>
+          <LabelValue label="Do">Create task for Agent Ops</LabelValue>
+        </Facts>
+        {healthConflict && (
+          <p className="row-sub" role="alert">
+            {healthConflict}
+          </p>
+        )}
+        <Field
+          label="Only if"
+          area
+          value={askVal}
+          onValueChange={(v) => {
+            if (!healthRule) return;
+            setHealthDraft((cur) => ({ revision: cur ? cur.revision : healthRule.revision, ask: v }));
+          }}
+          placeholder="Leave blank to always run"
+        />
+      </section>
+    </SidePanel>
+  );
+}
+
+function OrgEditor({ rule, outside, top, onDone, onClose }: { rule?: OrgRule; outside: boolean; top?: ReactNode; onDone: () => void; onClose: () => void }) {
   const actors = useActors();
   const sources = useQuery({ ...ruleSourcesQuery, enabled: outside }).data ?? [];
+  const existingWhere = rule?.where ?? [];
+  const initialWhere = existingWhere.find((t) => KNOWN_INTERNAL_WHENS.has(t)) ?? '';
+  const extraWhere = existingWhere.filter((t) => !KNOWN_INTERNAL_WHENS.has(t));
   const [text, setText] = useState(rule?.text ?? '');
+  const [whereTerm, setWhereTerm] = useState<string>(initialWhere);
   const [broken, setBroken] = useState<'block' | 'escalate' | 'warn'>(rule?.if_broken ?? 'block');
   // under Ask first, nobody picked is the manager above whoever broke it
   const [reviewer, setReviewer] = useState<string>(rule?.reviewer ? `human:${rule.reviewer.id}` : MANAGER);
@@ -235,12 +428,20 @@ function OrgEditor({ rule, outside, onDone, onClose }: { rule?: OrgRule; outside
 
   const save = async () => {
     if (!ready) return;
+    const nextWhere = [...(whereTerm ? [whereTerm] : []), ...extraWhere];
     const org = {
       text: text.trim(),
       ifBroken: broken,
       ...(broken === 'escalate' && reviewer !== MANAGER ? { reviewer } : {}),
       who,
-      ...(outside ? { outside: true, ...(from === NEW_FROM ? { newSource: { name: fromName.trim(), kind: fromKind } } : from ? { source: from } : {}) } : {}),
+      ...(outside
+        ? {
+            outside: true,
+            ...(from === NEW_FROM ? { newSource: { name: fromName.trim(), kind: fromKind } } : from ? { source: from } : {}),
+          }
+        : {
+            where: nextWhere,
+          }),
     };
     setBusy(true);
     const ok = await press(rule ? 'rules.update' : 'rules.add', rule ? { rule: rule.id, kind: 'org', org } : { kind: 'org', org });
@@ -251,7 +452,7 @@ function OrgEditor({ rule, outside, onDone, onClose }: { rule?: OrgRule; outside
   return (
     <SidePanel
       className="rr"
-      title={rule ? 'Rule' : outside ? 'New outside rule' : 'New rule'}
+      title={rule ? 'Rule' : outside ? 'New external rule' : 'New rule'}
       target={rule ? `rule:${rule.id}` : 'panel:rule:new'}
       onClose={onClose}
       foot={
@@ -266,7 +467,9 @@ function OrgEditor({ rule, outside, onDone, onClose }: { rule?: OrgRule; outside
       }
     >
       <section className="rail-sec rr-form">
-        <Field label="Rule" area value={text} onValueChange={setText} placeholder="An agent emails a customer for the first time" autoFocus={!rule} />
+        {top}
+        {!outside && <Select label="When" options={INTERNAL_WHENS} value={whereTerm} onValueChange={setWhereTerm} />}
+        <Field label="Only if" area value={text} onValueChange={setText} placeholder="An agent emails a customer for the first time" autoFocus={!rule} />
         <PartyPick label="Who" value={who} onChange={setWho} />
         {outside && <Select label="From" options={fromOptions} value={from} onValueChange={setFrom} placeholder="Pick one" />}
         {outside && from === NEW_FROM && (
@@ -276,8 +479,8 @@ function OrgEditor({ rule, outside, onDone, onClose }: { rule?: OrgRule; outside
           </>
         )}
         <div className="rr-field">
-          <span className="set-name">If broken</span>
-          <Segmented label="If broken" options={BROKEN} value={broken} onValueChange={setBroken} />
+          <span className="set-name">Do</span>
+          <Segmented label="Do" options={BROKEN} value={broken} onValueChange={setBroken} />
         </div>
         {broken === 'escalate' && <Select label="Ask" options={people} value={reviewer} onValueChange={setReviewer} />}
       </section>
@@ -525,17 +728,20 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
   return { fields, foot };
 }
 
-function StageEditor({ rule, onDone, onClose }: { rule?: StageRule; onDone: () => void; onClose: () => void }) {
+function StageEditor({ rule, top, onDone, onClose }: { rule?: StageRule; top?: ReactNode; onDone: () => void; onClose: () => void }) {
   const form = useStageRuleForm({ rule, onSaved: rule ? onDone : undefined, onCancel: onDone });
   return (
     <SidePanel
       className="rr"
-      title={rule ? rule.name || 'Rule' : 'New stage rule'}
+      title={rule ? rule.name || 'Rule' : 'New rule'}
       target={rule ? `rule:${rule.id}` : 'panel:rule:new'}
       onClose={onClose}
       foot={form.foot}
     >
-      <section className="rail-sec rr-form">{form.fields}</section>
+      <section className="rail-sec rr-form">
+        {top}
+        {form.fields}
+      </section>
     </SidePanel>
   );
 }

@@ -1,6 +1,14 @@
 // What the routines, rules and runs addresses may say: the address checks read them before the routines' actions load.
 
-/** The Rules tabs, in the mock's order: `?tab=` ('' is Company). */
+/** The flat Rules table's scope filter pills (`?scope=`, omitted is All). */
+export const RULE_SCOPES = ['all', 'internal', 'external', 'pipelines', 'agents', 'system'] as const;
+export type RuleScope = (typeof RULE_SCOPES)[number];
+
+/** The flat Rules table's action filter dropdown (`?action=`, '' is All actions). */
+export const RULE_ACTIONS = ['', 'wake', 'block', 'hold', 'move_forward', 'create_task', 'note'] as const;
+export type RuleActionFilter = (typeof RULE_ACTIONS)[number];
+
+/** Legacy Rules `?tab=` values accepted only to normalize/redirect cleanly. */
 export const RULE_TABS = ['', 'stages', 'built-in', 'outside', 'due', 'wakes', 'on-tasks', 'suggested'] as const;
 export type RuleTab = (typeof RULE_TABS)[number];
 

@@ -13,14 +13,15 @@ import { toast } from '@/kit/Toast';
 import { FilterRow, List, PageMore, Section, type PageTab } from '@/pagekinds';
 import { BUILTINS, ROUTINES, type Builtin, type RoutineState } from './actions';
 import { BuiltinPanel } from './BuiltinPanel';
+import { DuePanel } from './DuePanel';
 import { NewInbox } from './Templates';
-import { Face, Find, press, Rows, Word } from './parts';
-import { heartbeatQuery, hooksQuery, maintenanceQuery, routinesQuery, systemJobsQuery, type RunRange, type RunStatus } from './queries';
+import { Face, Find, press, Rows, RuleRow, useName, Word } from './parts';
+import { dueQuery, heartbeatQuery, hooksQuery, maintenanceQuery, routinesQuery, systemJobsQuery, type RunRange, type RunStatus } from './queries';
 import { RoutinePanel } from './RoutinePanel';
 import { RunsTab } from './RunsTab';
-import type { Hook, Routine, SystemJob } from './types';
+import type { DueDate, Hook, Routine, SystemJob } from './types';
 import { HookDialog, WebhookPanel } from './WebhookPanel';
-import { endedWords, isOn, maintenanceWords, runnerOf, startsWords, triggerWords } from './words';
+import { agentWords, dayWords, endedWords, isOn, maintenanceWords, runnerOf, startsWords, triggerWords } from './words';
 import './routines.css';
 
 /* Routines (pages/3-company/rules.js routinesScreen, webhooksScreen): a List. Routines in sections by what starts
@@ -80,11 +81,14 @@ const has = (words: string, q: string | undefined) => !q || words.toLowerCase().
 
 function RoutinesTab({ panel, q, state }: { panel?: string; q?: string; state?: RoutineState }) {
   const all = useSuspenseQuery(routinesQuery).data;
+  const due = useQuery(dueQuery).data ?? [];
   const hooks = useQuery({ ...hooksQuery, enabled: all.some((r) => r.trigger.type === 'webhook' && !!r.trigger.id) });
   const open = panel?.startsWith('routine:') ? panel.slice(8) : null;
   const built = panel?.startsWith('builtin:') ? (BUILTINS.find((b) => `builtin:${b}` === panel) ?? null) : null;
+  const dueOpen = panel?.startsWith('due:') ? panel.slice(4) : null;
   const hookName = (id: string) => hooks.data?.find((h) => h.id === id)?.name;
   const routines = all.filter((r) => (!state || stateOf(r) === state) && (!q || has(`${r.name ?? ''} ${triggerWords(r.trigger, { hook: hookName })}`, q)));
+  const dueList = !state ? due.filter((d) => !q || has(d.rule.text, q)) : [];
   const listed = (to: { q?: string; state?: RoutineState }) => void press('routines.list', to);
   const known = new Set(SECTIONS.map(([t]) => t));
   const groups: [string, Routine[]][] = [
@@ -154,10 +158,43 @@ function RoutinesTab({ panel, q, state }: { panel?: string; q?: string; state?: 
           ) : (
             <Empty title="No routines yet">{add}</Empty>
           )}
-          {!state && <BuiltInSection selected={built} q={q} showEmpty={!none && !routines.length} />}
+          {dueList.length > 0 && (
+            <Section name="Due dates" count={dueList.length} target="section:due">
+              {dueList.map((d) => (
+                <RoutineDueRow key={d.id} d={d} q={q} selected={dueOpen === d.id} />
+              ))}
+            </Section>
+          )}
+          {!state && <BuiltInSection selected={built} q={q} showEmpty={!none && !routines.length && !dueList.length} />}
         </>
       }
-      panel={open ? <RoutinePanel key={open} id={open} onClose={close} /> : built ? <BuiltinPanel which={built} onClose={close} /> : null}
+      panel={
+        open ? (
+          <RoutinePanel key={open} id={open} onClose={close} />
+        ) : built ? (
+          <BuiltinPanel which={built} onClose={close} />
+        ) : dueOpen ? (
+          <DuePanel key={dueOpen} id={dueOpen} onClose={close} />
+        ) : null
+      }
+    />
+  );
+}
+
+function RoutineDueRow({ d, q, selected }: { d: DueDate; q?: string; selected: boolean }) {
+  const owner = useName(d.owner);
+  return (
+    <RuleRow
+      how="date"
+      parts={[agentWords(d.rule.text), ...(d.task_days ? [`${d.task_days} days before`, ...(owner ? [`${owner} gets a task`] : [])] : [])]}
+      to={ROUTINES}
+      search={{ ...(q ? { q } : {}), panel: `due:${d.id}` }}
+      selected={selected}
+      word={d.status === 'overdue' ? 'Overdue' : undefined}
+      cols={{ who: true, at: true }}
+      who={d.owner}
+      at={dayWords(d.due_on)}
+      target={`due:${d.id}`}
     />
   );
 }

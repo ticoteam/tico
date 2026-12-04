@@ -129,16 +129,12 @@ function settingsAddress(tab: string, card: string, q: URLSearchParams): string 
   return at(`/settings/${section}`, section === 'history' && who && /^(bot|human):\S+$/.test(who) ? { who: who.startsWith('bot:') ? 'agents' : 'people' } : {});
 }
 
-/** Old Rules tabs (ui/app/pages-shell.ts RU_TABS) at the new page's (features/routines RULE_TABS). */
-const RULES_TAB: Record<string, string> = {
-  internal: '',
-  external: 'outside',
-  stages: 'stages',
-  due: 'due',
-  wakes: 'wakes',
-  automations: 'on-tasks',
-  builtin: 'built-in',
-  suggested: 'suggested',
+/** Old Rules tabs (ui/app/pages-shell.ts RU_TABS) at the flat Rules page (or Routines for due/automations). */
+const RULES_SCOPE: Record<string, string> = {
+  external: 'external',
+  stages: 'pipelines',
+  wakes: 'agents',
+  builtin: 'system',
 };
 /** Finance tabs both apps have; the old My budget is the overview now. */
 const FINANCE_TABS = new Set(['pnl', 'transactions', 'budgets', 'payables', 'receivables', 'balance', 'cards', 'tax', 'attribution', 'sources', 'access']);
@@ -245,7 +241,16 @@ export const ROWS: readonly Row[] = [
   { page: 'Risk, one risk', path: /^#\/risk\/r\/([^/]+)$/, to: ([slug]) => at('/company/risk', { risk: dec(slug) }) },
   // Obligations was a tab; the new design shows them as each matter's dates on Risk.
   { page: 'Risk', path: new RegExp(`^#/risk${tail}$`), to: () => '/company/risk' },
-  { page: 'Rules', path: /^#\/rules(?:\/([^/]+))?\/?$/, to: ([tab]) => at('/company/rules', { tab: RULES_TAB[dec(tab)] || null }) },
+  {
+    page: 'Rules',
+    path: /^#\/rules(?:\/([^/]+))?\/?$/,
+    to: ([tab]) => {
+      const t = dec(tab);
+      if (t === 'due' || t === 'automations') return '/company/routines';
+      if (t === 'suggested') return at('/company/rules', { suggested: 1 });
+      return at('/company/rules', { scope: RULES_SCOPE[t] || null });
+    },
+  },
   { page: 'Products', path: /^#\/products(?:\/(.+))?$/, to: ([key]) => at('/company/products', { panel: key ? dec(key) : null }) },
   {
     page: 'Library › Skills',

@@ -7034,6 +7034,15 @@
                   "description": "*, group:<id>, bot:<id> or human:<id>"
                 }
               },
+              "where": {
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                }
+              },
               "outside": {
                 "type": "boolean"
               },
@@ -7208,22 +7217,34 @@
     },
     {
       "id": "rules.list",
-      "title": "Search the rules on a tab",
+      "title": "Filter or search the rules",
       "kind": "view",
       "input": {
         "type": "object",
         "properties": {
-          "tab": {
+          "scope": {
+            "enum": [
+              "all",
+              "internal",
+              "external",
+              "pipelines",
+              "agents",
+              "system"
+            ]
+          },
+          "action": {
             "enum": [
               "",
-              "stages",
-              "built-in",
-              "outside",
-              "due",
-              "wakes",
-              "on-tasks",
-              "suggested"
+              "wake",
+              "block",
+              "hold",
+              "move_forward",
+              "create_task",
+              "note"
             ]
+          },
+          "suggested": {
+            "type": "boolean"
           },
           "q": {
             "type": "string",
@@ -7261,9 +7282,11 @@
         "properties": {
           "kind": {
             "enum": [
-              "org",
-              "stage",
-              "outside"
+              "internal",
+              "external",
+              "pipelines",
+              "agents",
+              "system"
             ]
           }
         },
@@ -7307,16 +7330,14 @@
               "stage"
             ]
           },
-          "tab": {
+          "scope": {
             "enum": [
-              "",
-              "stages",
-              "built-in",
-              "outside",
-              "due",
-              "wakes",
-              "on-tasks",
-              "suggested"
+              "all",
+              "internal",
+              "external",
+              "pipelines",
+              "agents",
+              "system"
             ]
           }
         },
@@ -7632,6 +7653,15 @@
                   "maxLength": 200,
                   "pattern": "^(\\*|(group|bot|human):\\S+)$",
                   "description": "*, group:<id>, bot:<id> or human:<id>"
+                }
+              },
+              "where": {
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
                 }
               },
               "outside": {

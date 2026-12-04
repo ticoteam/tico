@@ -119,7 +119,7 @@ describe('words and the address', () => {
   it('reads an id that looks like a number back as text, and keeps only the tabs, filters, statuses and ranges it knows @s509', () => {
     expect(validateListeningSearch({ watch: 12, tab: 'sources', match: 7 })).toEqual({ watch: '12', tab: 'sources', match: '7' });
     expect(validateRoutinesSearch({ tab: 'nope', panel: 'routine:5' })).toEqual({ panel: 'routine:5' });
-    expect(validateRulesSearch({ tab: 'stages', who: 'group:3', panel: 'x' })).toEqual({ tab: 'stages', who: 'group:3' });
+    expect(validateRulesSearch({ tab: 'stages', who: 'group:3', panel: 'x' })).toEqual({ scope: 'pipelines', who: 'group:3' });
     expect(validateRoutinesSearch({ q: 'numbers', state: 'failed' })).toEqual({ q: 'numbers', state: 'failed' });
     expect(validateRoutinesSearch({ state: 'nope' })).toEqual({});
     expect(validateRoutinesSearch({ tab: 'runs', q: 'x' })).toEqual({ tab: 'runs' });
