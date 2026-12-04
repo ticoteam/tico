@@ -704,7 +704,7 @@ def chat_peer(c: Connection, v: threads.Viewer, room: dict[str, Any] | None) -> 
 
 
 def _readable_chat_activity(
-    c: Connection, v: threads.Viewer, rows: list[dict[str, Any]]
+    c: Connection, v: threads.Viewer, rows: list[dict[str, Any]], *, auth=None
 ) -> Iterator[tuple[dict[str, Any], dict[str, Any], int]]:
     from . import threads
 
@@ -717,17 +717,20 @@ def _readable_chat_activity(
     H.prime_message_rows(c, rows)
     prime_messages(c, rows)
     reader = actor(v.who)
+    effective_auth = auth or v.auth
     for m in rows:
-        if threads.thread_readable(c, v, m["conversation_id"]) and message_readable(c, reader, m, current=True):
+        if threads.thread_readable(c, v, m["conversation_id"]) and message_readable(
+            c, reader, m, current=True, auth=effective_auth
+        ):
             task = H.task_untagged(c, tasks[m["id"]])
             if task:
                 yield m, task, positions[m["id"]]
 
 
-def _chat_activity_position(c: Connection, v: threads.Viewer, bot: str, cursor: str) -> int | None:
+def _chat_activity_position(c: Connection, v: threads.Viewer, bot: str, cursor: str, *, auth=None) -> int | None:
     """A conversation page can continue at the last visible activity when it filled before the chat window ended."""
     row = c.execute(_CHAT_ACTIVITY_CANDIDATES.format(position="rowid") + " AND m.id=?", (bot, cursor)).fetchone()
-    if row and next(_readable_chat_activity(c, v, [dict(row)]), None):
+    if row and next(_readable_chat_activity(c, v, [dict(row)], auth=auth), None):
         return row["activity_position"]
     return None
 
@@ -741,6 +744,7 @@ def chat_activity(
     *,
     by_rowid: bool = False,
     since: str | None = None,
+    auth=None,
 ) -> tuple[list[dict[str, Any]], int | None]:
     """Read the chat page's half-open window in one stream, checking its candidates in batches.
 
@@ -759,7 +763,7 @@ def chat_activity(
     out: list[dict[str, Any]] = []
     cutoff = None
     while rows := [dict(r) for r in islice(candidates, CHAT_ACTIVITY_PAGE_SIZE + 1)]:
-        for message, task, order in _readable_chat_activity(c, v, rows):
+        for message, task, order in _readable_chat_activity(c, v, rows, auth=auth):
             if len(out) == CHAT_ACTIVITY_PAGE_SIZE:
                 return list(reversed(out)), cutoff
             words = (message["body"] or "").lstrip()
@@ -799,7 +803,7 @@ def page(
         clauses.append("seq IS NOT NULL")
     if before:
         if v is not None and bot and before.startswith(_ACTIVITY_CURSOR_PREFIX):
-            upper = _chat_activity_position(c, v, bot, before.removeprefix(_ACTIVITY_CURSOR_PREFIX))
+            upper = _chat_activity_position(c, v, bot, before.removeprefix(_ACTIVITY_CURSOR_PREFIX), auth=auth)
         else:
             anchor = c.execute(
                 "SELECT rowid,* FROM messages WHERE id=? AND conversation_id=?", (before, cid)
@@ -913,7 +917,7 @@ def page(
     out = {"messages": messages, "has_more": more, "next_before": next_before}
     if v is not None and bot:
         floor = positions[len(messages) - 1] if next_before else 0
-        activity, cutoff = chat_activity(c, v, bot, floor, upper, by_rowid=True, since=since)
+        activity, cutoff = chat_activity(c, v, bot, floor, upper, by_rowid=True, since=since, auth=auth)
         if activity:
             out["task_activity"] = activity
         if cutoff is not None:

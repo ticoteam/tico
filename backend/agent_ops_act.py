@@ -597,6 +597,8 @@ def classify(method, path, body=None, rules=None, to_bot=None):
         return "do" if isinstance(body, dict) and set(body) == {"report_suggestion_outcomes"} else None
     if any(m == method and p.fullmatch(path) for m, p in CONFIRM):
         return "confirm"
+    if method == "PUT" and RULES.fullmatch(path) and confirm_rules(body):
+        return "confirm"
     if method == "POST" and MESSAGES.fullmatch(path):
         return "do" if to_bot and isinstance(body, dict) and to_bot(body.get("to")) else "confirm"
     if (
