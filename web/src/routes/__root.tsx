@@ -84,6 +84,7 @@ import {
   type OrgNode,
   type TrailPart,
 } from '@/shell';
+import { closedPanel } from '@/shell/panelSearch';
 import { usePhoneCards } from '@/shell/phone';
 import { PageIntro, TicoSheet, YourTurn, useTicoPower } from '@/tico';
 import { dot } from '@/tico/dot';
@@ -294,8 +295,9 @@ function App() {
     [router],
   );
 
+  // The panel beside a page is its `?panel=`, or on Alignment the update it opened (`?open=`), which closes first.
   const closePanel = () =>
-    void router.navigate({ to: '.', search: ({ panel: _, ...rest }: Record<string, unknown>) => rest } as never);
+    void router.navigate({ to: '.', search: (prev: Record<string, unknown>) => closedPanel(router.state.location.pathname, prev) } as never);
 
   /* What each place holds in this arrangement (layout.md 6): a teammate's chat stretching, with their page as the
      column beside it; otherwise the page, and a second chat when one is open. */

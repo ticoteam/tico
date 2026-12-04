@@ -1,16 +1,9 @@
-import { createFileRoute } from '@tanstack/react-router';
-import { UpdatesPage } from '@/features/threads/exports';
-import { loadUpdates, updatesSearch } from '@/features/threads/routing';
-import { pageSearch } from '@/lib';
+import { createFileRoute, redirect } from '@tanstack/react-router';
+import { fromUpdates } from '@/features/alignment/routing';
 
+/* Updates is part of Alignment now: an old link lands there, with the update it named open beside its author. */
 export const Route = createFileRoute('/updates/')({
-  validateSearch: updatesSearch,
-  loaderDeps: ({ search }) => ({ open: search.open }),
-  loader: ({ deps: { open }, context: { queryClient } }) => loadUpdates(queryClient, 'all', open),
-  component: UpdatesRoute,
+  beforeLoad: ({ search }) => {
+    throw redirect({ to: '/alignment', search: fromUpdates(search as Record<string, unknown>), replace: true });
+  },
 });
-
-function UpdatesRoute() {
-  const { open } = Route.useSearch({ select: (s) => pageSearch(s), structuralSharing: true });
-  return <UpdatesPage tab="all" open={open} />;
-}

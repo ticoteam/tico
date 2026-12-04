@@ -1,20 +1,18 @@
 import type { AnyRouter } from '@tanstack/react-router';
 import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
-import { meQuery } from '@/data';
 import {
   acceptSize,
-  addReading,
-  archiveKpi,
   closeGoal,
+  handBackGoalColour,
+  moveGoal,
+  setGoalColour,
   createGoal,
-  createKpi,
   createFactory,
   createProduct,
   createRisk,
   decideProposal,
   moveTeammate,
-  placeKpi,
   setTeamLead,
   publishBrand,
   saveBrandDraft,
@@ -22,10 +20,8 @@ import {
   setUpMarket,
   sizeMarket,
   updateGoal,
-  updateKpi,
   updateProduct,
   updateRisk,
-  type KpiFields,
 } from './queries';
 import { chatAddress } from '@/lib';
 
@@ -38,7 +34,7 @@ const actor = z.string().check(z.minLength(1), z.maxLength(200), z.regex(/^(huma
 const goalOwner = z.string().check(z.minLength(1), z.maxLength(200), z.regex(/^((human|bot):\S+|company)$/), z.describe('company, human:<id> or bot:<slug>'));
 const day = z.string().check(z.regex(/^\d{4}-\d{2}-\d{2}$/), z.describe('a date, 2026-12-31'));
 
-const GOALS = '/company/strategy/goals';
+const ALIGNMENT = '/alignment';
 const BRAND = '/company/strategy/brand';
 const MARKET = '/company/strategy/market';
 const ORG = '/company/strategy/org';
@@ -103,29 +99,9 @@ export const openGoal = defineAction({
   title: 'Open a goal',
   kind: 'view',
   input: z.strictObject({ goal: id }),
-  run: ({ router }, { goal }) => go(router, GOALS, { panel: `goal:${goal}` }),
+  run: ({ router }, { goal }) => go(router, ALIGNMENT, { goal }),
   did: () => 'Opened the goal',
   target: ({ goal }) => ({ kind: 'goal', id: goal }),
-});
-
-export const openKpi = defineAction({
-  id: 'kpis.open',
-  title: 'Open a KPI',
-  kind: 'view',
-  input: z.strictObject({ kpi: id }),
-  run: ({ router }, { kpi }) => go(router, GOALS, { panel: `kpi:${kpi}` }),
-  did: () => 'Opened the KPI',
-  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
-});
-
-export const openKpiForm = defineAction({
-  id: 'kpis.openForm',
-  title: 'Add or edit a KPI',
-  kind: 'view',
-  input: z.strictObject({ goal: z.optional(id), kpi: z.optional(id) }),
-  run: ({ router }, { goal, kpi }) => go(router, GOALS, { panel: kpi ? `kpi-edit:${kpi}` : `kpi-new:${goal ?? ''}` }),
-  did: () => 'Opened the KPI form',
-  target: () => ({ kind: 'panel', id: 'kpi-form' }),
 });
 
 export const openProduct = defineAction({
@@ -190,6 +166,36 @@ export const goalClose = defineAction({
   did: ({ status }) => (status === 'done' ? 'Marked the goal done' : 'Archived the goal'),
 });
 
+export const goalColour = defineAction({
+  id: 'goals.setColour',
+  title: 'Set a goal’s colour by hand',
+  kind: 'change',
+  input: z.strictObject({ goal: id, colour: z.enum(['green', 'yellow', 'red'] as const) }),
+  run: (_ctx, { goal, colour }) => setGoalColour(goal, colour),
+  did: ({ colour }) => `Set it ${colour}`,
+  target: ({ goal }) => ({ kind: 'goal', id: goal }),
+});
+
+export const goalAutoColour = defineAction({
+  id: 'goals.autoColour',
+  title: 'Hand a goal’s colour back to its check-ins',
+  kind: 'change',
+  input: z.strictObject({ goal: id }),
+  run: (_ctx, { goal }) => handBackGoalColour(goal),
+  did: () => 'Handed the colour back',
+  target: ({ goal }) => ({ kind: 'goal', id: goal }),
+});
+
+export const goalMove = defineAction({
+  id: 'goals.move',
+  title: 'Move a goal to a teammate, or within their goals',
+  kind: 'change',
+  input: z.strictObject({ goal: id, owner: goalOwner, order: z.array(id).check(z.minLength(1), z.maxLength(100)) }),
+  run: (_ctx, { goal, owner, order }) => moveGoal(goal, owner, order),
+  did: () => 'Moved the goal',
+  target: ({ goal }) => ({ kind: 'goal', id: goal }),
+});
+
 /** Yes or no on what a teammate proposes for a goal or a KPI (a target, a measure, new words, a flag, a why). */
 export const goalDecide = defineAction({
   id: 'goals.decide',
@@ -199,62 +205,6 @@ export const goalDecide = defineAction({
   run: (_ctx, { proposal, decision }) => decideProposal(proposal, decision),
   did: ({ decision }) => (decision === 'confirm' ? 'Said yes' : 'Said no'),
   target: (_input, out) => (out?.proposal.goal_id ? { kind: 'goal', id: out.proposal.goal_id } : null),
-});
-
-const kpiFields = {
-  name: z.string().check(z.minLength(1), z.maxLength(200)),
-  unit: z.string().check(z.maxLength(20)),
-  direction: z.enum(['up', 'down'] as const),
-  target: z.nullable(z.number()),
-  deadline: z.nullable(day),
-  owner: z.nullable(actor),
-};
-const fields = (i: KpiFields): KpiFields => ({ name: i.name, unit: i.unit, direction: i.direction, target: i.target, deadline: i.deadline, owner: i.owner });
-
-export const kpiCreate = defineAction({
-  id: 'kpis.create',
-  title: 'Add a KPI to a goal',
-  kind: 'change',
-  input: z.strictObject({ goal: id, ...kpiFields }),
-  run: async ({ router }, input) => {
-    const out = await createKpi(input.goal, fields(input));
-    await go(router, GOALS, { panel: `goal:${input.goal}` });
-    return out;
-  },
-  did: ({ name }) => `Added “${name}”`,
-  target: (_input, out) => (out ? { kind: 'kpi', id: out.kpi.id } : null),
-});
-
-export const kpiUpdate = defineAction({
-  id: 'kpis.update',
-  title: 'Change a KPI',
-  kind: 'change',
-  input: z.strictObject({ kpi: id, goal: id, ...kpiFields }),
-  run: async ({ router }, input) => {
-    await go(router, GOALS, { panel: `kpi:${input.kpi}` });
-    return updateKpi(input.kpi, input.goal, fields(input));
-  },
-  did: () => 'Changed the KPI',
-  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
-});
-
-export const kpiArchive = defineAction({
-  id: 'kpis.archive',
-  title: 'Archive a KPI',
-  kind: 'change',
-  input: z.strictObject({ kpi: id }),
-  run: (_ctx, { kpi }) => archiveKpi(kpi),
-  did: () => 'Archived the KPI',
-});
-
-export const kpiAddReading = defineAction({
-  id: 'kpis.addReading',
-  title: 'Add a KPI reading',
-  kind: 'change',
-  input: z.strictObject({ kpi: id, value: z.number() }),
-  run: ({ queryClient }, { kpi, value }) => addReading(kpi, value, queryClient.getQueryData(meQuery.queryKey)?.id ?? null),
-  did: ({ value }) => `Added a reading of ${value}`,
-  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
 });
 
 // ---------------------------------------------------------------- products and risk
@@ -456,24 +406,7 @@ export const marketSetParam = defineAction({
   target: ({ size }) => ({ kind: 'estimate', id: size }),
 });
 
-// ---------------------------------------------------------------- KPI places and the Org chart
-
-const role = z.enum(['north_star', 'input', 'guardrail', 'check_signups', 'check_new_customers', 'check_cost'] as const);
-
-/** What a KPI feeds and its role in the KPI tree (Loop, Step and the funnel stage are gone). */
-export const kpiPlace = defineAction({
-  id: 'kpis.place',
-  title: 'Place a KPI in the KPI tree',
-  kind: 'change',
-  input: z.strictObject({ kpi: id, feeds: z.nullable(id), role: z.nullable(role) }),
-  run: async ({ router }, { kpi, feeds, role }) => {
-    const out = await placeKpi(kpi, feeds, role);
-    await go(router, GOALS, { panel: `kpi:${kpi}` });
-    return out;
-  },
-  did: () => 'Placed the KPI',
-  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
-});
+// ---------------------------------------------------------------- the Org chart
 
 export const openOrgMate = defineAction({
   id: 'org.openTeammate',

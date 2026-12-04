@@ -118,6 +118,7 @@ def updates_list(
     archive: bool = False,
     include_archive: bool = False,
     scope: str | None = None,
+    cadence: bool = False,
 ):
     store = deps.store
     auth = deps.auth
@@ -126,10 +127,11 @@ def updates_list(
     # `kind` is accepted and not read: every update is one kind now, and older clients still send their tab's.
     with store.read() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-        return updates.listing(
+        readable = _update_visible(c, auth, who, mine, _update_scope(scope))
+        out = updates.listing(
             c,
             who.actor,
-            _update_visible(c, auth, who, mine, _update_scope(scope)),
+            readable,
             bot=bot,
             unread=unread,
             before=before,
@@ -139,6 +141,32 @@ def updates_list(
             may_read=_update_visible(c, auth, who),
             meetings=updates.meeting_reader(who),
         )
+        if cadence:
+            out["cadence"] = _cadence(c, request, auth, who, readable)
+        return out
+
+
+def _cadence(c, request, auth, who, readable):
+    """Every readable bot's `every_days` in one read, and whether the caller may change it (`may_edit_routines`):
+    the Alignment page draws one cadence tag per bot without a settings read each. A shared Assistant's run reads as
+    the person it acts for too (`auth.run_viewer`), so it names no bot that person may not read, and none at all for
+    a run whose person is gone."""
+    may_edit_routines = _services(request).may_edit_routines
+    bots = {a for a in readable if not updates.is_person(a)}
+    viewer = auth.run_viewer(c, who)
+    if viewer is not who:
+        if viewer.role not in ("owner", "human", "bot"):
+            return {}
+        bots &= _update_visible(c, auth, viewer)
+    out = {}
+    for bot, every_days in updates.cadences(c, bots).items():
+        try:
+            may_edit_routines(c, who, bot)
+            may_edit = True
+        except Problem:
+            may_edit = False
+        out[bot] = {"every_days": every_days, "may_edit": may_edit}
+    return out
 
 
 @router.get(
@@ -385,7 +413,9 @@ def update_reply(request: Request, uid: str, body: M.UpdateReply, deps: Injected
 
 @router.get(
     "/api/v2/bots/{bot}/updates",
-    **api_v2("Updates", "getBotUpdateSettings", "A bot's update settings: daily, weekly and every_days"),
+    **api_v2(
+        "Updates", "getBotUpdateSettings", "A bot's update settings: daily, weekly and every_days", "BotUpdateSettings"
+    ),
 )
 def update_settings_show(request: Request, bot: str, deps: Injected):
     store = deps.store
@@ -397,7 +427,15 @@ def update_settings_show(request: Request, bot: str, deps: Injected):
         return {"bot": bot, **updates.settings(c, bot)}
 
 
-@router.post("/api/v2/bots/{bot}/updates")
+@router.post(
+    "/api/v2/bots/{bot}/updates",
+    **api_v2(
+        "Updates",
+        "setBotUpdateSettings",
+        "Set how often a bot writes its update: every_days, 1 to 30 (daily and weekly are retired and refused)",
+        "BotUpdateSettings",
+    ),
+)
 def update_settings(request: Request, bot: str, body: M.UpdateSettings, deps: Injected):
     mutate = deps.mutate
     may_edit_routines = _services(request).may_edit_routines

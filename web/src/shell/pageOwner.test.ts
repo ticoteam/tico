@@ -6,6 +6,7 @@ import { barFolded, fromPage, pageAt } from './pageOwner';
 const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico' | null]> = {
   '[_]dev.dot.tsx': ['/_dev/dot', '_dev', null],
   '[_]dev.kinds.tsx': ['/_dev/kinds', '_dev', null],
+  'alignment.tsx': ['/alignment', 'goals', 'page'],
   'calendar.tsx': ['/calendar', 'calendar', 'tico'],
   'call.$room.tsx': ['/call/r1', 'call', null],
   'company.finance.tsx': ['/company/finance', 'finance', 'page'],
@@ -19,7 +20,7 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'company.rules.tsx': ['/company/rules', 'rules', 'page'],
   'company.rules_.links.tsx': ['/company/rules/links', 'rules', 'page'],
   'company.strategy.tsx': ['/company/strategy', 'strategy', 'page'],
-  'company.strategy_.$tab.tsx': ['/company/strategy/goals', 'goals', 'page'],
+  'company.strategy_.$tab.tsx': ['/company/strategy/market', 'strategy', 'page'],
   'company.usage.tsx': ['/company/usage', 'usage', 'page'],
   // old Flow links: they only pass on, to the task and to Needs you
   'flow.$task.tsx': ['/flow/t1', 'flow', null],
@@ -53,8 +54,8 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'threads.index.tsx': ['/threads', 'threads', 'tico'],
   'threads.mail.tsx': ['/threads/mail', 'mail', 'tico'],
   'threads.messaging.tsx': ['/threads/messaging', 'messaging', 'page'],
-  'updates.$tab.tsx': ['/updates/daily', 'updates', 'page'],
-  'updates.index.tsx': ['/updates', 'updates', 'page'],
+  'updates.$tab.tsx': ['/updates/daily', 'goals', 'page'],
+  'updates.index.tsx': ['/updates', 'goals', 'page'],
 };
 
 describe('the page map', () => {
@@ -96,7 +97,7 @@ describe('the page map', () => {
   it('carries the open item as a pointer, with no words, in from_page', () => {
     expect(fromPage(pageAt('/library/d%201'))).toEqual({ page: 'docs', label: 'Docs', item: { kind: 'doc', id: 'd 1' } });
     expect(fromPage(pageAt('/tasks/eng'))).toEqual({ page: 'tasks', label: 'Tasks', item: { kind: 'pipeline', id: 'eng' } });
-    expect(fromPage(pageAt('/company/strategy/goals'))).toEqual({ page: 'goals', label: 'Goals' });
+    expect(fromPage(pageAt('/alignment'))).toEqual({ page: 'goals', label: 'Alignment' });
   });
 
   it('opens the bar on a wide window, folds it under, keeps a hand choice, and an ask opens it', () => {

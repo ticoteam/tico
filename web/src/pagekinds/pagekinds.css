@@ -96,6 +96,10 @@
   .widget .spark{display:none}
 }
 .widget:first-child{padding-left:0;border-left:0}
+button.widget{border-width:0 0 0 1px;border-style:solid;border-color:var(--line);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;border-radius:0}
+button.widget:first-child{border-left:0}
+button.widget:hover .widget-title{color:var(--ink)}
+button.widget:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .widget:last-child{padding-right:0}
 .widget-main{display:grid;gap:calc(var(--s-0) + 1px);min-width:0}
 .widget-title{font-size:var(--t-sm);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

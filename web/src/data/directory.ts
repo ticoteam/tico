@@ -22,6 +22,10 @@ export interface Actor {
   teamId?: string;
   /** Who they report to, by actor id ('human:<id>' or 'bot:<id>'), when that one is in the directory. */
   reportsTo?: string;
+  /** Who they hang under on the org chart as the server places them (`org_parent`, a department stepped through to the
+      person it reports to, an archived manager skipped, an agent with no manager of its own under its team's lead or
+      the founder): an actor id, or "" at the top. Left out when the server did not say. */
+  orgParent?: string;
   /** The Assistant (Tico itself), which is no teammate on the chart. */
   assistant?: boolean;
   /** An agent's template (templates/catalog/<template>), when it has one. */
@@ -73,6 +77,8 @@ interface OrgGroup {
   order?: number;
   /** `bot:<id>` or `person:<id>`. */
   lead?: string;
+  /** The person (bare id) the department reports to. */
+  reports_to?: string;
 }
 
 // The old app's hues (ui/app/avatars.ts personHue and avHue), so a face keeps its colour across both apps.
@@ -119,6 +125,8 @@ export function buildDirectory(org: GetOrgResponse, lines: StatusLine[]): Direct
   const statuses = new Map(lines.map((l) => [l.bot, l]));
   // Who each one reports to, as written (a bare person id, a bot's id or slug, or 'human:<id>'): read once all are known.
   const boss = new Map<Actor, string>();
+  // Where the server hangs each one (`p:<id>`, `b:<id>`, `g:<group>` or ""): read once all are known.
+  const placed = new Map<Actor, string>();
   const people: Actor[] = org.people.map((p) => {
     const name = text(p.name) ?? p.id;
     const a: Actor = {
@@ -132,6 +140,7 @@ export function buildDirectory(org: GetOrgResponse, lines: StatusLine[]): Direct
       hue: personHue(name),
     };
     if (text(p.reports_to)) boss.set(a, p.reports_to!);
+    if (typeof p.org_parent === 'string') placed.set(a, p.org_parent);
     return a;
   });
   const agents: Actor[] = org.bots.map((b) => {
@@ -152,6 +161,7 @@ export function buildDirectory(org: GetOrgResponse, lines: StatusLine[]): Direct
       ...statusOf(statuses.get(b.id)),
     };
     if (text(b.reports_to)) boss.set(a, b.reports_to!);
+    if (typeof b.org_parent === 'string') placed.set(a, b.org_parent);
     return a;
   });
   const dir = index([...people, ...agents]);
@@ -165,6 +175,18 @@ export function buildDirectory(org: GetOrgResponse, lines: StatusLine[]): Direct
   for (const [a, ref] of boss) {
     const up = actorOf(ref, a.kind);
     if (up && up !== a) a.reportsTo = up.id;
+  }
+  // A department is stepped through to the person it reports to, as the server walks the chart (backend/goals.py above).
+  const deptBoss = new Map(groups.map((g) => [g.id, text(g.reports_to) ?? '']));
+  for (const [a, key] of placed) {
+    let at = key;
+    for (const seen = new Set<string>(); at.startsWith('g:') && !seen.has(at); ) {
+      seen.add(at);
+      const up = deptBoss.get(at.slice(2));
+      at = up ? `p:${up}` : '';
+    }
+    const up = at.startsWith('p:') ? dir.byId[`human:${at.slice(2)}`] : at.startsWith('b:') ? dir.byId[`bot:${at.slice(2)}`] : undefined;
+    a.orgParent = up && up !== a ? up.id : '';
   }
   const lead = (ref: string | undefined) => (ref && actorOf(ref, 'agent')?.id) || '';
   dir.teams = groups.map((g, i) => ({ id: g.id, name: teams.get(g.id) ?? g.id, parent: g.parent ?? '', order: g.order ?? i, lead: lead(g.lead) }));

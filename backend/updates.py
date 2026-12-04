@@ -157,6 +157,19 @@ def settings(c, bot):
     return {"daily": bool(row["daily"]), "weekly": bool(row["weekly"]), "every_days": row["every_days"]}
 
 
+def cadences(c, bots):
+    """`settings(c, bot)["every_days"]` for each of `bots`, in one read; the Rules Owner never writes one."""
+    bots = sorted(set(bots) - {H.RULES_OWNER})
+    if not bots:
+        return {}
+    held = dict(
+        c.execute(
+            "SELECT bot, every_days FROM update_settings WHERE bot IN (" + ",".join("?" * len(bots)) + ")", bots
+        ).fetchall()
+    )
+    return {bot: held.get(bot, EVERY_DAYS_DEFAULT) for bot in bots}
+
+
 def set_settings(c, bot, daily=None, weekly=None, every_days=None):
     now = settings(c, bot)
     daily = now["daily"] if daily is None else bool(daily)

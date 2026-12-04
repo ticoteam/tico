@@ -98,15 +98,6 @@
 .lt-to{flex:0 1000 auto;color:var(--muted);font-size:var(--t-sm);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .lt-body{white-space:pre-wrap;overflow-wrap:anywhere}
 
-/* ---------- an update: who, what they report, their name, how old ---------- */
-.up-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto 132px 36px 20px;column-gap:calc(var(--s-2) + var(--s-0));color:var(--ink-2)}
-.up-row.is-unread{color:var(--ink)}
-.up-row.is-unread .row-title{font-weight:var(--w-strong)}
-.up-row .row-pills{padding:0}
-.up-who{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--t-sm);color:var(--muted)}
-.pk-body:has(>.up-vl){overflow:hidden;display:flex;flex-direction:column}
-.up-vl{flex:1;min-height:0;overflow:auto;scrollbar-width:none}
-
 /* ---------- one update, opened ---------- */
 .read-by{display:flex;align-items:center;gap:var(--s-2);height:28px;margin-bottom:calc(var(--s-3) + var(--s-0));font-size:var(--t-sm);color:var(--muted)}
 .read-by b{color:var(--ink);font-weight:var(--w-strong)}

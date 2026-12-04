@@ -22,6 +22,14 @@ import type {
   FinanceSources,
   FinanceAccess,
   FinanceTransactions,
+  Kpi,
+  KpiCreate,
+  KpiDetail,
+  KpiList,
+  KpiReadingResult,
+  KpiReadingView,
+  KpiTarget,
+  KpiUpdate,
   Trigger,
 } from '@/api/schema';
 import { directoryQuery, isNetworkError, pageOwnersQuery, QUIET_STALE_MS, queryClient, quietRoot, write, type Directory, type PageOwnerRow } from '@/data';
@@ -33,6 +41,7 @@ import { newId } from '@/lib';
 quietRoot('finance');
 quietRoot('budget');
 quietRoot('growth');
+quietRoot('kpis');
 
 const quiet = { staleTime: QUIET_STALE_MS } as const;
 const enc = encodeURIComponent;
@@ -825,4 +834,120 @@ export function cachedTx(qc: QueryClient, id: string): Tx | undefined {
     }
   }
   return undefined;
+}
+
+// ---------------------------------------------------------------- KPIs: Growth's panel reads and changes them
+
+export const kpiQuery = (kid: string) =>
+  queryOptions({
+    queryKey: ['kpis', 'detail', kid],
+    queryFn: ({ signal }) => operation('GET /api/v2/kpis/{kid}', { path: { kid } }, { signal }),
+  });
+
+/** A KPI change moves Growth's figures too: its read is asked again once the server has taken it. */
+const regrow = <T,>(out: T) => {
+  void queryClient.invalidateQueries({ queryKey: ['growth'] });
+  return out;
+};
+
+export function addReading(kid: string, value: number, by: string | null) {
+  const now = new Date().toISOString();
+  const shown: KpiReadingView = { id: `tmp:${newId()}`, value, period_end: now, created_at: now, actor_id: by, definition_version: 0, quality: 'measured' };
+  return write<KpiReadingResult>({
+    key: kpiQuery(kid).queryKey,
+    optimistic: (cur: KpiDetail | undefined) => cur && { ...cur, readings: [shown, ...cur.readings], kpi: { ...cur.kpi, latest: shown } },
+    send: async (idempotencyKey) => regrow(await operation('POST /api/v2/kpis/{kid}/readings', { path: { kid }, body: { value } }, { idempotencyKey })),
+  });
+}
+
+export interface KpiFields {
+  name: string;
+  unit: string;
+  direction: 'up' | 'down';
+  target: number | null;
+  deadline: string | null;
+  owner: string | null;
+}
+
+/** Every KPI the reader may read (GET /api/v2/kpis): Growth lists those its read does not already show. */
+export const kpisQuery = queryOptions({
+  queryKey: ['kpis', 'list'],
+  queryFn: ({ signal }) => operation('GET /api/v2/kpis', {}, { signal }),
+});
+
+/** A KPI's name, unit, direction and who reads it; with a goal, its target and by-when on that goal's link. A goal the
+    KPI is not linked to yet is linked with the target (POST /goals/{gid}/kpis), never sent a target for a link that is
+    not there. */
+export function updateKpi(kid: string, goal: string | null, f: KpiFields) {
+  const update: KpiUpdate = { name: f.name, unit: f.unit, direction: f.direction, owner: f.owner };
+  const target: KpiTarget = { kind: f.target == null ? 'none' : 'improve', target: f.target, deadline: f.deadline };
+  const linked = !!goal && !!queryClient.getQueryData<KpiDetail>(kpiQuery(kid).queryKey)?.links?.some((l) => l.goal_id === goal);
+  const shown = (k: Kpi): Kpi => ({ ...k, name: f.name, unit: f.unit, direction: f.direction, ...(goal && { link: { goal_id: goal, ...k.link, kind: target.kind ?? 'none', target: f.target, deadline: f.deadline } }) });
+  return write<unknown>({
+    key: kpiQuery(kid).queryKey,
+    optimistic: (cur: KpiDetail | undefined) => cur && { ...cur, kpi: shown(cur.kpi) },
+    send: async (idempotencyKey) => {
+      await operation('POST /api/v2/kpis/{kid}', { path: { kid }, body: update }, { idempotencyKey });
+      if (goal && linked) await operation('POST /api/v2/goals/{gid}/kpis/{kid}', { path: { gid: goal, kid }, body: target }, { idempotencyKey: `${idempotencyKey}:target` });
+      else if (goal) await operation('POST /api/v2/goals/{gid}/kpis', { path: { gid: goal }, body: { kpi_id: kid, ...target } }, { idempotencyKey: `${idempotencyKey}:link` });
+      if (goal) void queryClient.invalidateQueries({ queryKey: ['goals'] });
+      return regrow(null);
+    },
+  });
+}
+
+/** A new KPI, on a goal when one is named (its target and by-when on that link), else on its own. It shows once the
+    server has made it. */
+export function createKpi(goal: string | null, f: KpiFields) {
+  const body: KpiCreate = {
+    name: f.name,
+    unit: f.unit,
+    direction: f.direction,
+    owner: f.owner,
+    ...(goal ? { goal_id: goal, kind: f.target == null ? 'none' : 'improve', target: f.target, deadline: f.deadline } : { kind: 'none' }),
+  };
+  return write<KpiDetail>({
+    key: kpisQuery.queryKey,
+    wait: true,
+    optimistic: (l: KpiList | undefined) => l,
+    send: async (idempotencyKey) => {
+      const out = await operation('POST /api/v2/kpis', { body }, { idempotencyKey });
+      if (goal) void queryClient.invalidateQueries({ queryKey: ['goals'] });
+      return regrow(out);
+    },
+    settle: (l: KpiList | undefined, r) => l && { ...l, kpis: [...l.kpis.filter((k) => k.id !== r.kpi.id), r.kpi] },
+  });
+}
+
+export function archiveKpi(kid: string) {
+  return write<KpiDetail>({
+    key: kpiQuery(kid).queryKey,
+    optimistic: (cur: KpiDetail | undefined) => cur,
+    send: async (idempotencyKey) => regrow(await operation('POST /api/v2/kpis/{kid}/archive', { path: { kid }, body: {} }, { idempotencyKey })),
+  });
+}
+
+/** A KPI's place in the KPI tree (GET /api/v2/growth/kpis; not in the schema): what it feeds and its role. */
+export type GrowthRole = NonNullable<KpiUpdate['growth_role']>;
+export interface PlacedKpi {
+  id: string;
+  name: string;
+  parent_kpi_id: string | null;
+  growth_role: GrowthRole | null;
+  may_edit?: boolean;
+}
+export const placedKpisQuery = queryOptions({
+  queryKey: ['kpis', 'placed'],
+  queryFn: async ({ signal }) => (await api.get<{ kpis?: PlacedKpi[] }>('/api/v2/growth/kpis', { signal })).kpis ?? [],
+});
+
+/** What a KPI feeds and its role; one North Star at a time, so naming one moves the role from the old. */
+export function placeKpi(kid: string, feeds: string | null, role: GrowthRole | null) {
+  const body: KpiUpdate = { parent_kpi_id: feeds, growth_role: role };
+  return write<unknown>({
+    key: placedKpisQuery.queryKey,
+    optimistic: (ks: PlacedKpi[] | undefined) =>
+      ks?.map((k) => (k.id === kid ? { ...k, parent_kpi_id: feeds, growth_role: role } : role === 'north_star' && k.growth_role === 'north_star' ? { ...k, growth_role: null } : k)),
+    send: async (idempotencyKey) => regrow(await operation('POST /api/v2/kpis/{kid}', { path: { kid }, body }, { idempotencyKey })),
+  });
 }

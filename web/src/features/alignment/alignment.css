@@ -1,0 +1,95 @@
+/* Alignment (features/alignment): the company's goals over the org chart. A teammate is one compact row: who on the
+   left, indented by depth, with their goals; their cadence and newest update on the right. */
+
+.al .al-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2);margin-bottom:var(--s-4)}
+.al .al-risk,.al .al-props{display:inline-flex;align-items:center;gap:var(--s-1);height:var(--pill-h);border:0;line-height:1;cursor:pointer;background:none}
+.al .al-risk[aria-pressed="true"],.al .al-props[aria-pressed="true"]{color:var(--ink);background:var(--selected)}
+.al .al-props b{font-weight:var(--w-strong);color:var(--ink)}
+.al .al-risk:focus-visible,.al .al-props:focus-visible{outline:var(--focus-ring)}
+
+/* a goal's colour: a dot that changes on a tap */
+.al .al-dot{flex:none;width:10px;height:10px;padding:0;border:0;border-radius:50%;background:var(--track);box-shadow:inset 0 0 0 1px var(--line-strong);cursor:pointer}
+.al .al-dot[data-c="green"]{background:var(--goal-green);box-shadow:none}
+.al .al-dot[data-c="yellow"]{background:var(--goal-yellow);box-shadow:none}
+.al .al-dot[data-c="red"]{background:var(--goal-red);box-shadow:none}
+.al .al-dot:disabled,.al .al-dot.is-still{cursor:default}
+.al button.al-dot:not(:disabled):hover{transform:scale(1.2)}
+.al .al-dot:focus-visible{outline:var(--focus-ring);outline-offset:2px}
+
+/* the goals */
+.al .al-goals{display:flex;flex-direction:column;min-width:0;margin:0;padding:0;list-style:none}
+.al .al-goals[data-drop]{background:var(--hover);border-radius:var(--r-row)}
+.al .al-goal{display:flex;align-items:center;gap:var(--s-2);min-height:28px;padding:0 var(--s-1);border-radius:var(--r-row)}
+.al .al-goal:hover{background:var(--hover)}
+.al .al-goal.is-selected{background:var(--selected)}
+.al .al-goal[data-drop]{box-shadow:inset 0 2px 0 var(--focus)}
+.al .al-goal.is-drag{opacity:.5}
+.al .al-title{flex:1;min-width:0;padding:0;border:0;background:none;font-size:var(--t-base);color:var(--ink);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text}
+.al .al-title:disabled{cursor:default;color:var(--ink)}
+.al .al-title:focus-visible{outline:var(--focus-ring);border-radius:var(--r-chip)}
+.al .al-edit{flex:1;min-width:0;height:26px;padding:0 var(--s-1);border:0;border-radius:var(--r-chip);background:var(--well);font-size:var(--t-field);color:var(--ink);outline:var(--focus-ring)}
+.al .al-more{opacity:0}
+.al .al-goal:hover .al-more,.al .al-goal:focus-within .al-more,.al .al-more[aria-expanded="true"]{opacity:1}
+.al .al-add{display:flex;align-items:center;min-height:28px;padding:0 var(--s-1)}
+.al .al-add-btn{padding:0;border:0;background:none;font-size:var(--t-sm);color:var(--muted);cursor:pointer}
+.al .al-add-btn:hover{color:var(--ink)}
+.al .al-add-btn:focus-visible{outline:var(--focus-ring);border-radius:var(--r-chip)}
+
+/* the company's goals: the strip over the chart */
+.al .al-co{padding:var(--s-2) var(--s-3);margin-bottom:var(--s-4);border-radius:var(--r-card);background:var(--surface-card);box-shadow:inset 0 0 0 1px var(--line)}
+.al .al-co .al-title{font-weight:var(--w-strong)}
+
+/* the chart: one row per teammate */
+.al .al-org{display:flex;flex-direction:column;container-type:inline-size}
+.al .al-row{display:grid;grid-template-columns:minmax(120px,180px) minmax(0,3fr) minmax(0,2fr);align-items:start;gap:var(--s-3);padding:var(--s-1) 0;border-top:1px solid var(--line)}
+.al .al-row.is-context{opacity:.6}
+.al .al-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;min-height:28px;padding-left:calc(var(--d, 0) * var(--s-4))}
+.al .al-fold{flex:none;width:20px}
+.al .al-fold.is-folded svg{transform:rotate(-90deg)}
+.al .al-name{min-width:0;font-weight:var(--w-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al .al-up{display:flex;align-items:center;gap:var(--s-2);min-width:0;min-height:28px}
+.al .al-cad{flex:none;display:inline-flex;align-items:center;border:0;line-height:1;background:none;cursor:pointer}
+.al span.al-cad{cursor:default}
+.al .al-cad:focus-visible{outline:var(--focus-ring)}
+.al .al-latest{display:flex;align-items:center;gap:var(--s-2);flex:1;min-width:0;height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;color:var(--ink);text-align:left;cursor:pointer}
+.al .al-latest:hover{background:var(--hover)}
+.al .al-latest.is-selected{background:var(--selected)}
+.al .al-latest:focus-visible{outline:var(--focus-ring)}
+.al .al-headline{flex:1;min-width:0;font-size:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al .al-unread{flex:none;width:6px;height:6px;border-radius:50%;background:var(--ink)}
+.al .al-none{font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
+/* no update out of the archive: the same quiet words, a press away from the past ones */
+.al .al-hist{height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;cursor:pointer}
+.al .al-hist:hover{background:var(--hover)}
+.al .al-hist:focus-visible{outline:var(--focus-ring)}
+
+/* a narrow page (an update open beside it): who on top, then goals, then the update, as on a phone */
+@container (max-width: 640px){
+  .al .al-row{grid-template-columns:minmax(0,1fr);gap:var(--s-1);padding:var(--s-2) 0}
+  .al .al-row .al-goals,.al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-3) + var(--s-6))}
+  .al .al-row .al-who{padding-left:calc(var(--d, 0) * var(--s-3))}
+}
+
+/* the update beside the chart */
+.al-drawer .al-by{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-2);margin:0 0 var(--s-3);font-size:var(--t-sm);color:var(--muted)}
+.al-drawer .al-by b{color:var(--ink);font-weight:var(--w-strong)}
+.al-drawer .al-body section h3,.al-drawer .al-sec h3{margin:var(--s-4) 0 var(--s-1);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink-2)}
+.al-drawer .al-sec{margin-top:var(--s-4)}
+.al-drawer .al-checkins,.al-drawer .al-past{display:flex;flex-direction:column;gap:var(--s-1);margin:0;padding:0;list-style:none}
+.al-drawer .al-checkins li{display:flex;align-items:baseline;gap:var(--s-2);font-size:var(--t-sm)}
+.al-drawer .al-checkins b{font-weight:var(--w-strong)}
+.al-drawer .al-dot{flex:none;display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--track)}
+.al-drawer .al-dot[data-c="green"]{background:var(--goal-green)}
+.al-drawer .al-dot[data-c="yellow"]{background:var(--goal-yellow)}
+.al-drawer .al-dot[data-c="red"]{background:var(--goal-red)}
+.al-drawer .al-past-row{display:flex;align-items:center;gap:var(--s-2);width:100%;height:28px;padding:0 var(--s-1);border:0;border-radius:var(--r-row);background:none;color:var(--ink);text-align:left;cursor:pointer}
+.al-drawer .al-past-row:hover{background:var(--hover)}
+.al-drawer .al-past-row:focus-visible{outline:var(--focus-ring)}
+.al-drawer .al-past-title{flex:1;min-width:0;font-size:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al-drawer .al-none{font-size:var(--t-sm);color:var(--muted)}
+
+/* a phone: who on top, then goals, then the update, each full width */
+:root[data-layout="cards"] .al .al-row{grid-template-columns:minmax(0,1fr);gap:var(--s-1);padding:var(--s-2) 0}
+:root[data-layout="cards"] .al .al-row .al-goals,:root[data-layout="cards"] .al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-3) + var(--s-6))}
+:root[data-layout="cards"] .al .al-who{padding-left:calc(var(--d, 0) * var(--s-3))}
+:root[data-layout="cards"] .al .al-more{opacity:1}

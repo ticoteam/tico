@@ -15,16 +15,28 @@ export interface FiguresStripProps {
 export function FiguresStrip({ figures, label = 'Figures' }: FiguresStripProps) {
   return (
     <div className="widgets pk-figs" role="group" aria-label={label}>
-      {figures.map((f) => (
-        <div key={f.label} className="widget" data-target={f.target}>
-          <div className="widget-main">
-            <span className="widget-title">{f.label}</span>
-            <b>{f.value}</b>
-            <span className="widget-sub">{f.sub}</span>
+      {figures.map((f) => {
+        const body = (
+          <>
+            <span className="widget-main">
+              <span className="widget-title">{f.label}</span>
+              <b>{f.value}</b>
+              <span className="widget-sub">{f.sub}</span>
+            </span>
+            {f.spark}
+          </>
+        );
+        // a figure that opens its own detail (a KPI beside Growth) is one press
+        return f.open ? (
+          <button key={f.label} type="button" className="widget is-open" data-target={f.target} onClick={f.open}>
+            {body}
+          </button>
+        ) : (
+          <div key={f.label} className="widget" data-target={f.target}>
+            {body}
           </div>
-          {f.spark}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

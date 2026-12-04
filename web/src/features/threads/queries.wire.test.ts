@@ -116,8 +116,8 @@ describe('texts by operation', () => {
 describe('updates by operation', () => {
   it('reads each tab with its own query', async () => {
     answer = () => ({ updates: [], unread: 0, next_before: null });
-    for (const tab of ['all', 'daily', 'archive'] as const) await queryClient.fetchInfiniteQuery(updateListQuery(tab));
-    expect(urls()).toEqual(['GET /api/v2/updates?limit=50', 'GET /api/v2/updates?kind=daily&limit=50', 'GET /api/v2/updates?archive=true&limit=50']);
+    for (const tab of ['all', 'archive'] as const) await queryClient.fetchInfiniteQuery(updateListQuery(tab));
+    expect(urls()).toEqual(['GET /api/v2/updates?limit=50', 'GET /api/v2/updates?archive=true&limit=50']);
   });
 
   it('marks read and archives with their bodies and a fresh Idempotency-Key', async () => {

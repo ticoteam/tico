@@ -68,7 +68,7 @@ export const INTROS: Readonly<Record<string, Intro>> = {
   pipeline: { line: 'Shape how work moves: its stages, and who does each.' },
   'needs-you': { line: 'Everything that waits on you, in one place.' },
   roadmap: { line: 'What comes now, next and later, and what shipped.' },
-  updates: { line: 'What changed across the company.' },
+  alignment: { line: 'Every teammate’s goals and newest update, on the org chart.' },
   tags: { line: 'Tags gather tasks from every pipeline.' },
   learned: { line: 'What Tico has learned about how you work.' },
   calendar: { line: 'Meetings, launches and deadlines land here. Agents add them as they plan.' },
@@ -104,9 +104,12 @@ export function introKey(path: string): string | null {
       return !a || THREAD_TABS.has(a) ? 'threads' : null;
     case 'settings':
       return a === 'style-guide' ? null : 'settings';
-    case 'updates':
+    case 'alignment':
+      return a ? null : top;
     case 'tags':
       return top;
+    case 'updates':
+      return 'alignment';
     case 'team':
       return a && !b ? 'who' : null;
     default:

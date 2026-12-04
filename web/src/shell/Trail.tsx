@@ -94,10 +94,8 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       add('Threads', '/threads');
       if (a && THREADS.has(a)) add(words(a), at('threads', a));
       break;
-    case 'updates':
-      add('Updates', '/updates');
-      // daily and weekly are its tabs
-      if (a === 'archive') add('Archive', at('updates', a));
+    case 'alignment':
+      add('Alignment', '/alignment');
       break;
     case 'settings':
       add('Settings', '/settings');

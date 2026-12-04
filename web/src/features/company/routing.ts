@@ -1,17 +1,17 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { brandQuery, floorQuery, goalsTreeQuery, groupsQuery, marketBriefingQuery, marketSpendQuery, mattersQuery, productsQuery, revenueQuery, riskQuery, risksQuery, ruleLinksQuery, spendQuery, strategyQuery } from './queries';
+import { brandQuery, floorQuery, groupsQuery, marketBriefingQuery, marketSpendQuery, mattersQuery, productsQuery, revenueQuery, riskQuery, risksQuery, ruleLinksQuery, spendQuery, strategyQuery } from './queries';
 import type { StrategySearch } from './StrategyPage';
 
 // What the routes use before a page's code loads: the address checks and the first reads. No components here: the
 // first load imports this file, and a page comes through exports.ts with its route.
 
-/** Strategy's tabs, in the mock's order; each is its own address under /company/strategy. */
-export const STRATEGY_TABS = ['strategy', 'market', 'org', 'goals', 'brand'] as const;
+/** Strategy's tabs, in the mock's order; each is its own address under /company/strategy. Goals moved to /alignment. */
+export const STRATEGY_TABS = ['strategy', 'market', 'org', 'brand'] as const;
 export type StrategyTab = (typeof STRATEGY_TABS)[number];
 
 const text = (v: unknown) => (typeof v === 'string' && v.length > 0 && v.length <= 200 ? v : undefined);
 
-/** `?panel=`: a stage, a goal, a KPI, a form, a product, a matter. */
+/** `?panel=`: a stage, a form, a product, a matter. */
 export const panelSearch = (s: Record<string, unknown>): { panel?: string } => ({ panel: text(s.panel) });
 const whole = (v: unknown) => {
   const n = typeof v === 'string' ? Number(v) : v;
@@ -34,7 +34,6 @@ export function loadCompany(qc: QueryClient) {
   return floor;
 }
 export function loadStrategy(qc: QueryClient, tab: StrategyTab): Promise<unknown> | undefined {
-  if (tab === 'goals') return qc.ensureQueryData(goalsTreeQuery);
   if (tab === 'org') return qc.ensureQueryData(groupsQuery);
   if (tab === 'brand') return qc.ensureQueryData(brandQuery);
   if (tab === 'strategy') return qc.ensureQueryData(strategyQuery);
@@ -45,3 +44,6 @@ export const loadProducts = (qc: QueryClient) => qc.ensureQueryData(productsQuer
 export const loadRisk = (qc: QueryClient, risk?: string) => (risk ? qc.ensureQueryData(riskQuery(risk)) : qc.ensureQueryData(risksQuery));
 export const loadDisputes = (qc: QueryClient) => qc.ensureQueryData(mattersQuery('disputes'));
 export const loadRuleLinks = (qc: QueryClient) => qc.ensureQueryData(ruleLinksQuery);
+
+/** Goals' reads for the Alignment page, before its code loads. */
+export { goalNeedsQuery, goalsTreeQuery } from './queries';

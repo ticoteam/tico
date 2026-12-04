@@ -34,6 +34,8 @@ const textKeys = { list: ['texts', 'list'] as const, one: (id: string) => ['text
 export const updateKeys = {
   list: (tab: string) => ['updates', 'list', tab] as const,
   one: (id: string) => ['updates', 'one', id] as const,
+  latest: ['updates', 'latest'] as const,
+  history: (author: string) => ['updates', 'history', author] as const,
 };
 
 // No topic carries mail, texts or updates: they are read again after the person's own writes and on reconnect.
@@ -306,7 +308,7 @@ export const textQuery = (id: string) =>
 /* ---------------------------------------------------------------- updates */
 
 /** `archive` is the updates the person archived (or a later day's update replaced). */
-export type UpdateTab = 'all' | 'daily' | 'weekly' | 'archive';
+export type UpdateTab = 'all' | 'archive';
 interface UpdatePage {
   updates: Update[];
   unread: number;
@@ -319,9 +321,7 @@ export const updateListQuery = (tab: UpdateTab) =>
     queryKey: updateKeys.list(tab),
     // The menu can stop observing while the page loader still needs the same request.
     queryFn: async ({ pageParam }) =>
-      (await operation('GET /api/v2/updates', {
-        query: { kind: tab === 'daily' || tab === 'weekly' ? tab : undefined, archive: tab === 'archive' || undefined, limit: PAGE, before: pageParam },
-      })) as UpdatePage,
+      (await operation('GET /api/v2/updates', { query: { archive: tab === 'archive' || undefined, limit: PAGE, before: pageParam } })) as UpdatePage,
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_before ?? undefined,
   });
@@ -332,7 +332,52 @@ export const updateQuery = (id: string) =>
     queryFn: async ({ signal }) => (await operation('GET /api/v2/updates/{uid}', { path: { uid: id } }, { signal })).update as Update,
   });
 
-const TABS: UpdateTab[] = ['all', 'daily', 'weekly', 'archive'];
+/** A bot's cadence as the feed gives it with `cadence`: how often it writes, and whether this reader may change it. */
+export interface Cadence {
+  every_days: number;
+  may_edit: boolean;
+}
+/** What Alignment's right side reads: the feed out of the archive (a newer update archives an author's older one, so
+    it holds about one per author: each author's newest is its first), and every readable bot's cadence. */
+export interface LatestUpdates {
+  updates: Update[];
+  cadence: Record<string, Cadence>;
+}
+const LATEST_PAGE = 100;
+const LATEST_PAGES = 5;
+export const latestUpdatesQuery = queryOptions({
+  queryKey: updateKeys.latest,
+  queryFn: async ({ signal }): Promise<LatestUpdates> => {
+    const out: LatestUpdates = { updates: [], cadence: {} };
+    let before: string | undefined;
+    for (let page = 0; page < LATEST_PAGES; page++) {
+      const p = await operation('GET /api/v2/updates', { query: { limit: LATEST_PAGE, before, cadence: page === 0 || undefined } }, { signal });
+      if (page === 0) out.cadence = p.cadence ?? {};
+      out.updates.push(...(p.updates as Update[]));
+      if (!p.next_before) break;
+      before = p.next_before;
+    }
+    return out;
+  },
+});
+
+/** One author's recent updates, archived ones too: the open update's history. `author` is a bot's id or human:<id>. */
+export const updateHistoryQuery = (author: string) =>
+  queryOptions({
+    queryKey: updateKeys.history(author),
+    queryFn: async ({ signal }) => (await operation('GET /api/v2/updates', { query: { bot: author, include_archive: true, limit: 10 } }, { signal })).updates as Update[],
+  });
+
+/** How often a bot writes its update, 1 to 30 days. */
+export function setCadence(bot: string, every_days: number) {
+  return write({
+    key: updateKeys.latest,
+    optimistic: (d: LatestUpdates | undefined) => d && { ...d, cadence: { ...d.cadence, [bot]: { may_edit: true, ...d.cadence[bot], every_days } } },
+    send: (idempotencyKey) => operation('POST /api/v2/bots/{bot}/updates', { path: { bot }, body: { every_days } }, { idempotencyKey }),
+  });
+}
+
+const TABS: UpdateTab[] = ['all', 'archive'];
 const setRead = (ids: string[] | 'all', read: boolean) => (d: UpdateList | undefined) =>
   d && {
     ...d,
@@ -341,15 +386,22 @@ const setRead = (ids: string[] | 'all', read: boolean) => (d: UpdateList | undef
       updates: p.updates.map((u) => (ids === 'all' || ids.includes(u.id) ? { ...u, read } : u)),
     })),
   };
+/** The same mark on a flat list of updates (Alignment's latest and an author's history). */
+const markFlat = (ids: string[] | 'all', patch: Partial<Update>) => (list: Update[]) => list.map((u) => (ids === 'all' || ids.includes(u.id) ? { ...u, ...patch } : u));
+/** Alignment's keys, whatever they hold: the latest (with cadence) or one author's history. */
+const flatKeys = () => [updateKeys.latest, ...queryClient.getQueriesData({ queryKey: ['updates', 'history'] }).map(([key]) => key)];
+type Flat = LatestUpdates | Update[];
+const onFlat = (d: Flat | undefined, f: (list: Update[]) => Update[]) => d && (Array.isArray(d) ? f(d) : { ...d, updates: f(d.updates) });
 
 export function markUpdatesRead(ids: string[] | 'all', read = true) {
   const details = ids === 'all'
     ? queryClient.getQueriesData<Update>({ queryKey: ['updates', 'one'] }).map(([key]) => key)
     : ids.map(updateKeys.one);
   const markList = setRead(ids, read);
+  const mark = markFlat(ids, { read });
   return write({
-    key: [...TABS.map(updateKeys.list), ...details],
-    optimistic: (d: UpdateList | Update | undefined) => d && ('pages' in d ? markList(d) : { ...d, read }),
+    key: [...TABS.map(updateKeys.list), ...details, ...flatKeys()],
+    optimistic: (d: UpdateList | Update | Flat | undefined) => d && (Array.isArray(d) || 'cadence' in d ? onFlat(d, mark) : 'pages' in d ? markList(d) : { ...d, read }),
     send: (idempotencyKey) =>
       operation('POST /api/v2/updates/read', { body: ids === 'all' ? { all: true } : { ids, read } }, { idempotencyKey }),
   });
@@ -357,10 +409,18 @@ export function markUpdatesRead(ids: string[] | 'all', read = true) {
 
 /** Archive or move back. Rows keep their place with the new mark; each list shows only its own side (inArchive). */
 export function archiveUpdates(ids: string[], archived = true) {
+  const mark = markFlat(ids, { archived });
+  // An open update reads its own key: it says Archived (or Move back) at once too.
+  const details = ids.map(updateKeys.one);
   return write({
-    key: TABS.map(updateKeys.list),
-    optimistic: (d: UpdateList | undefined) =>
-      d && { ...d, pages: d.pages.map((p) => ({ ...p, updates: p.updates.map((u) => (ids.includes(u.id) ? { ...u, archived } : u)) })) },
+    key: [...TABS.map(updateKeys.list), ...details, ...flatKeys()],
+    optimistic: (d: UpdateList | Update | Flat | undefined) =>
+      d &&
+      (Array.isArray(d) || 'cadence' in d
+        ? onFlat(d, mark)
+        : 'pages' in d
+          ? { ...d, pages: d.pages.map((p) => ({ ...p, updates: p.updates.map((u) => (ids.includes(u.id) ? { ...u, archived } : u)) })) }
+          : { ...d, archived }),
     send: (idempotencyKey) => operation('POST /api/v2/updates/archive', { body: { ids, archived } }, { idempotencyKey }),
   });
 }

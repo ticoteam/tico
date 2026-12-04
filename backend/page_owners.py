@@ -39,7 +39,7 @@ KEY = "page_owners"
 # lists them so). web/src/shell/pageOwner.ts maps every address to its key: a page with an item open (a pipeline) asks
 # the item's owner first, then the page's, then the General Manager. A default names a bot a new company has where one
 # fits (the built-ins: general-manager, strategy-owner, finance-owner, librarian, agent-ops, automations-owner,
-# updates-owner, tools-owner); the others (growth-manager, legal-owner, product-lead) are catalogue bots a company may
+# tools-owner); the others (growth-manager, legal-owner, product-lead) are catalogue bots a company may
 # not have hired: their pages fall back to the General Manager. A page may name a second bot in line (`then`): Tools goes
 # to an IT Support Specialist a company hired when it has no Tools Owner, and only then to the General Manager.
 # Rules and Risk are the Legal Owner's (Rules merged into Legal, Nov 21); the built-in Rules Owner still reads the
@@ -49,10 +49,10 @@ KEY = "page_owners"
 PAGES: dict[str, dict[str, str]] = {
     "tasks": {"name": "Tasks", "default": "general-manager"},  # a pipeline's own manager answers while one is shown
     "roadmap": {"name": "Roadmap", "default": "general-manager"},
-    "updates": {"name": "Updates", "default": "updates-owner"},
     "company": {"name": "Company", "default": "general-manager"},  # Company's dashboards, its teams', the Company page
     "strategy": {"name": "Strategy", "default": "strategy-owner"},  # Strategy's other tabs: Market, Org, Brand
-    "goals": {"name": "Goals", "default": "strategy-owner"},
+    # /alignment: goals and updates by the org chart (and old /updates)
+    "goals": {"name": "Alignment", "default": "strategy-owner"},
     "products": {"name": "Products", "default": "product-lead"},
     "finance": {"name": "Finance", "default": "finance-owner"},  # with Bills (Payables)
     "growth": {"name": "Growth", "default": "growth-manager"},

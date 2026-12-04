@@ -3,7 +3,7 @@ import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import { chatAddress } from '@/lib';
 import { ApiError } from '@/api/client';
-import { directoryQuery, queryClient } from '@/data';
+import { directoryQuery, meQuery, queryClient } from '@/data';
 import { budgetDay, lastFullMonth, monthName } from './model';
 import {
   addBudget,
@@ -27,6 +27,11 @@ import {
   setBillsAddress,
   setBudgetAmount,
   accessQuery,
+  addReading,
+  archiveKpi,
+  placeKpi,
+  createKpi,
+  updateKpi,
   type Decided,
 } from './queries';
 import { FINANCE_TAB_IDS } from './search';
@@ -947,4 +952,137 @@ export const setLine = defineAction({
   },
   did: (_i, out) => waits(out, 'Saved'),
   target: ({ tx }) => ({ kind: 'tx', id: tx }),
+});
+
+// ---------------------------------------------------------------- KPIs, opened from Growth's tiles
+
+const kpi = z.string().check(z.minLength(1), z.maxLength(200), z.describe('a KPI id'));
+const goalId = z.string().check(z.minLength(1), z.maxLength(200), z.describe('a goal id'));
+const toKpi = (router: AnyRouter, panel: string) => go(router, GROWTH, { tab: undefined, panel });
+
+export const openKpi = defineAction({
+  id: 'kpis.open',
+  title: 'Open a KPI',
+  kind: 'view',
+  input: z.strictObject({ kpi }),
+  run: ({ router }, { kpi }) => toKpi(router, `kpi:${kpi}`),
+  did: () => 'Opened the KPI',
+  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
+});
+
+export const openKpiForm = defineAction({
+  id: 'kpis.openForm',
+  title: 'Edit a KPI',
+  kind: 'view',
+  input: z.strictObject({ kpi }),
+  run: ({ router }, { kpi }) => toKpi(router, `kpi-edit:${kpi}`),
+  did: () => 'Opened the KPI form',
+  target: () => ({ kind: 'panel', id: 'kpi-form' }),
+});
+
+export const openKpiPlace = defineAction({
+  id: 'kpis.openPlace',
+  title: 'Place a KPI: what it feeds and its role',
+  kind: 'view',
+  input: z.strictObject({ kpi }),
+  run: ({ router }, { kpi }) => toKpi(router, `kpi-place:${kpi}`),
+  did: () => 'Opened the KPI’s place',
+  target: () => ({ kind: 'panel', id: 'kpi-place' }),
+});
+
+export const kpiUpdate = defineAction({
+  id: 'kpis.update',
+  title: 'Change a KPI: its name, unit, direction and who reads it, and with a goal, its target and by-when',
+  kind: 'change',
+  input: z.strictObject({
+    kpi,
+    goal: z.nullable(goalId),
+    name: z.string().check(z.minLength(1), z.maxLength(200)),
+    unit: z.string().check(z.maxLength(20)),
+    direction: z.enum(['up', 'down'] as const),
+    target: z.nullable(z.number()),
+    deadline: z.nullable(day),
+    owner: z.nullable(mate),
+  }),
+  // The form closes only once every change is taken: a refusal leaves it open, saying so.
+  run: async ({ router }, { kpi, goal, ...f }) => {
+    const out = await updateKpi(kpi, goal, f);
+    await toKpi(router, `kpi:${kpi}`);
+    return out;
+  },
+  did: () => 'Changed the KPI',
+  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
+});
+
+export const openKpiNew = defineAction({
+  id: 'kpis.openNew',
+  title: 'Add a KPI, on a goal or on its own',
+  kind: 'view',
+  input: z.strictObject({ goal: z.optional(goalId) }),
+  run: ({ router }, { goal }) => toKpi(router, goal ? `kpi-new:${goal}` : 'kpi-new'),
+  did: () => 'Opened the new KPI form',
+  target: () => ({ kind: 'panel', id: 'kpi-form' }),
+});
+
+export const kpiCreate = defineAction({
+  id: 'kpis.create',
+  title: 'Add a KPI: its name, unit, direction and who reads it, and with a goal, its target and by-when',
+  kind: 'change',
+  input: z.strictObject({
+    goal: z.nullable(goalId),
+    name: z.string().check(z.minLength(1), z.maxLength(200)),
+    unit: z.string().check(z.maxLength(20)),
+    direction: z.enum(['up', 'down'] as const),
+    target: z.nullable(z.number()),
+    deadline: z.nullable(day),
+    owner: z.nullable(mate),
+  }),
+  // The form closes onto the new KPI once it is made.
+  run: async ({ router }, { goal, ...f }) => {
+    const out = await createKpi(goal, f);
+    await toKpi(router, `kpi:${out.kpi.id}`);
+    return out;
+  },
+  did: ({ name }) => `Added “${name}”`,
+  target: (_input, out) => (out ? { kind: 'kpi', id: out.kpi.id } : null),
+});
+
+export const kpiArchive = defineAction({
+  id: 'kpis.archive',
+  title: 'Archive a KPI',
+  kind: 'change',
+  input: z.strictObject({ kpi }),
+  run: async ({ router }, { kpi }) => {
+    const out = await archiveKpi(kpi);
+    await closeHere(router);
+    return out;
+  },
+  did: () => 'Archived the KPI',
+});
+
+export const kpiAddReading = defineAction({
+  id: 'kpis.addReading',
+  title: 'Add a KPI reading',
+  kind: 'change',
+  input: z.strictObject({ kpi, value: z.number() }),
+  run: ({ queryClient: qc }, { kpi, value }) => addReading(kpi, value, qc.getQueryData(meQuery.queryKey)?.id ?? null),
+  did: ({ value }) => `Added a reading of ${value}`,
+  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
+});
+
+const kpiRole = z.enum(['north_star', 'input', 'guardrail', 'check_signups', 'check_new_customers', 'check_cost'] as const);
+
+/** What a KPI feeds and its role in the KPI tree. */
+export const kpiPlace = defineAction({
+  id: 'kpis.place',
+  title: 'Place a KPI in the KPI tree',
+  kind: 'change',
+  input: z.strictObject({ kpi, feeds: z.nullable(kpi), role: z.nullable(kpiRole) }),
+  run: async ({ router }, { kpi, feeds, role }) => {
+    const out = await placeKpi(kpi, feeds, role);
+    await toKpi(router, `kpi:${kpi}`);
+    return out;
+  },
+  did: () => 'Placed the KPI',
+  target: ({ kpi }) => ({ kind: 'kpi', id: kpi }),
 });

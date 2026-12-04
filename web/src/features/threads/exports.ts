@@ -3,10 +3,10 @@
 export { ThreadsPage, type ThreadsPageProps } from './ThreadsPage';
 export { ThreadsIndex } from './ThreadPane';
 export { MailPage, MessagingPage, type MailPageProps, type MessagingPageProps } from './MailPage';
-export { UpdatesPage, type UpdatesPageProps } from './UpdatesPage';
 export type { ChatSheetProps } from './ChatSheet';
 export { LearnedPage } from './LearnedPage';
-export { loadThreads, updatesSearch, loadUpdates, loadLearned, type UpdatesSearch } from './routing';
+export { loadThreads, loadLearned } from './routing';
+export { byDay, dayLabel, updateRest, updateTitle, type Update } from './model';
 export type { MenuThreadsProps } from './MenuThreads';
 export type { MessagePickProps } from './MessagePick';
 
@@ -22,6 +22,10 @@ export {
   textListQuery,
   updateListQuery,
   updateQuery,
+  latestUpdatesQuery,
+  updateHistoryQuery,
   type UpdateTab,
+  type Cadence,
+  type LatestUpdates,
 } from './queries';
 import { lazy } from 'react';

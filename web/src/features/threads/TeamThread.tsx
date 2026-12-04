@@ -28,10 +28,10 @@ const asMessage = (u: Update, by: { id: string; name: string }): ChatMessage => 
 /** An update's card: what kind, its headline, and Replies when it has some. It opens the update. */
 function UpdateCard({ u }: { u: Update }) {
   return (
-    <Link className="kcard" to="/updates" search={{ open: u.id }} data-target={`update:${u.id}`}>
+    <Link className="kcard" to="/alignment" search={{ open: u.id }} data-target={`update:${u.id}`}>
       <span className="kh">
         <Icon name="updates" />
-        {u.kind === 'weekly' ? 'Weekly update' : 'Daily update'}
+        Update
       </span>
       <p>{u.headline || updateTitle(u)}</p>
       {u.replies ? <span className="kf">Replies</span> : null}

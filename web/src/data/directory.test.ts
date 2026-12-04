@@ -83,6 +83,19 @@ describe('directory', () => {
     ]);
   });
 
+  it('places each one where the server hangs it, a department stepped through to the person it reports to', () => {
+    const placed = {
+      ...org,
+      people: [...org.people, { id: 'p2', name: 'Ira', org_parent: 'p:p1' }],
+      bots: [...org.bots, { id: 'qa', display_name: 'QA', status: 'active', org_parent: 'b:gone', access }],
+      org_groups: [{ id: 'g1', name: 'Engineering', reports_to: 'p2' }],
+    } as unknown as GetOrgResponse;
+    const d = buildDirectory(placed, []);
+    expect([d.byId['human:p1']?.orgParent, d.byId['human:p2']?.orgParent]).toEqual(['', 'human:p1']);
+    expect(d.byId['bot:builder']?.orgParent).toBe('human:p2');
+    expect(d.byId['bot:qa']?.orgParent).toBe(''); // a manager not in the directory: the top
+  });
+
   it('changes only the one agent whose status moved and preserves teams', () => {
     const d = dir();
     expect(d.teams).toEqual([{ id: 'g1', name: 'Engineering', parent: '', order: 0, lead: '' }]);
@@ -173,7 +186,7 @@ describe('directory', () => {
   it('answers the same identities while only status lines change, with every alias kept', () => {
     const d = dir();
     const ids = identitiesOf(d);
-    expect(ids.byId['bot:builder']).toEqual({ id: 'bot:builder', kind: 'agent', name: 'Builder', slug: 'builder', avatar: null, team: 'Engineering', teamId: 'g1', hue: d.byId['bot:builder']!.hue, lifecycle: 'active' });
+    expect(ids.byId['bot:builder']).toEqual({ id: 'bot:builder', kind: 'agent', name: 'Builder', slug: 'builder', avatar: null, team: 'Engineering', teamId: 'g1', hue: d.byId['bot:builder']!.hue, lifecycle: 'active', orgParent: '' });
     expect(ids.byId['builder']).toBe(ids.byId['bot:builder']);
     // a bare id an agent has answers the agent, as byId does; the person keeps their own id form
     expect(ids.byId['p1']).toBe(ids.byId['bot:p1']);

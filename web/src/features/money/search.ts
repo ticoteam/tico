@@ -71,7 +71,7 @@ export interface GrowthSearch {
   segment?: string;
   /** YYYY-MM; the last full month when left out. */
   month?: string;
-  /** `channel:<slug>`. */
+  /** `channel:<slug>`, or a KPI: `kpi:<id>`, `kpi-edit:<id>`, `kpi-place:<id>`. */
   panel?: string;
 }
 
@@ -81,7 +81,7 @@ const PANEL = /^(line|budget|channel):\S+$/;
 const BOOK_PANEL = /^(bill|invoice|card|tx):\S+$/;
 /** A source on Sources, a teammate on Access (`mate:human:<id>`). */
 const ADMIN_PANEL = /^(source|mate):\S+$/;
-const GROWTH_PANEL = /^channel:\S+$/;
+const GROWTH_PANEL = /^(channel|kpi|kpi-edit|kpi-place):\S+$|^kpi-new(:\S+)?$/;
 
 /** `?tab=pnl&period=quarter&basis=cash&from=2026-07&panel=line:<account>&as=human:<id>`; anything else is dropped. */
 export function validateFinanceSearch(raw: Record<string, unknown>): FinanceSearch {
@@ -109,7 +109,7 @@ export function validateFinanceSearch(raw: Record<string, unknown>): FinanceSear
   return out;
 }
 
-/** `?segment=<slug>&month=2026-10&panel=channel:<slug>`. The Sources tab is gone: its old addresses land on the board. */
+/** `?segment=<slug>&month=2026-10&panel=channel:<slug>` (or `kpi:<id>`, or `kpi-new` and `kpi-new:<goal>` for a new KPI). The Sources tab is gone: its old addresses land on the board. */
 export function validateGrowthSearch(raw: Record<string, unknown>): GrowthSearch {
   const out: GrowthSearch = {};
   const segment = text(raw.segment, 80);
