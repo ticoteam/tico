@@ -354,6 +354,35 @@ def test_a_warn_only_done_note_or_persons_ask_with_every_call_slot_busy_is_saved
     assert set(reasons(api)) == {"busy"}
 
 
+def test_a_persons_write_with_the_days_calls_spent_is_never_held(ruled, monkeypatch):
+    """A person's own write goes unchecked when the people's calls are spent, its judged part under a Directory
+    check included: the Directory clearing it at commit never leaves the spent calls to hold it."""
+    from backend import org_rule_check as K
+    from backend import task_rule_gate
+
+    api, judge = ruled
+    made = rule(api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}})
+    no_calls_left(monkeypatch)
+    task = task_for_ops(api)
+    post(api, f"tasks/{task['id']}/asks", {"to": "ben", "line": "Is red okay?", "kind": "ok", "version": 1})
+    assert len(asks_on(api, task)) == 1 and judge.calls == []
+    block = {"id": made["id"], "version": made["version"], "if_broken": "block", "text": COLOR}
+    spent = {
+        "author": "human:ana",
+        "operation": "message",
+        "outcome": "unchecked",
+        "error": "day_cap",
+        "rules": [block],
+    }
+    spent |= {"recipients": ["human:ben"], "broken": [], "matched": [[made["id"], made["version"]]]}
+    structured = {"check": "structured", "author": "human:ana", "operation": "message", "judged": spent}
+    assert task_rule_gate.held_locally(spent) == spent
+    kept = task_rule_gate.held_locally(structured)
+    assert kept["judged"] == spent
+    with api.app.state.store.transaction() as c:
+        assert K.apply(c, kept) is None
+
+
 def test_a_rule_past_what_one_call_judges_still_holds_the_write(ruled, monkeypatch):
     api, judge = ruled
     from clients import judge as J

@@ -2766,7 +2766,7 @@ class Execution:
 
         if not org_rule_check.holds(rule_check):
             return None
-        broken = [r for r in rule_check["rules"] if r["id"] in rule_check["broken"] and r["if_broken"] != "warn"]
+        broken = org_rule_check.holding_rules(rule_check)
         note = org_rule_check.held_note(c, "bot:" + row["bot_id"], broken[0])
         found = c.execute(
             "SELECT m.conversation_id FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.id=?", (row["job_id"],)

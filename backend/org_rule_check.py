@@ -328,8 +328,9 @@ GATE_HOLD = "gate.hold"
 GATE_CALL = "decide.gate"
 GATE_AUTHOR = "decide.gate_author"
 GATE_COMPANY = "company"
-# What `_ask` answers when it asked nothing: a reserved call it never made goes back (`release_gate`).
-UNASKED = ("busy", "breaker", "budget")
+# What a call answers when it asked nothing (`_ask`'s busy and breaker, a spend cap refused before the provider): a
+# reserved call it never made goes back (`release_gate`).
+UNASKED = ("busy", "breaker", "budget", "spend_cap", "unconfigured")
 # The longest output a rule with typed questions reads whole (`_typed`); a longer one is too large to check, never cut
 # short: a verdict on its head would pass, and be cached as passing, for a tail nobody read. Half a call's state, so
 # quoting and the rest of the blob still fit.
@@ -349,9 +350,14 @@ def gate_monitor(rule):
 
 def _typed(store, engine, rule, operation, output, sender_name, recipient_names, gate=False):
     """A rule with typed questions, asked alone about this one output: (broken, error code). `gate`: a bot's enforcing
-    check, its call already reserved (`reserve_gate`), so it is not charged to `monitor.call` too."""
+    check, its call already reserved (`reserve_gate`), so it is not charged to `monitor.call` too. It takes a slot of
+    the same set as the check's other calls (`calls_for`): every slot in use, it asks nothing (`busy`)."""
     from . import monitor_core
 
+    calls = calls_for(store, gate)
+    refused, probe = calls.admit()
+    if refused:
+        return None, refused
     monitor = gate_monitor(rule)
     item = monitor_core.Item(
         id=rule["id"],
@@ -362,9 +368,15 @@ def _typed(store, engine, rule, operation, output, sender_name, recipient_names,
         reader_key="solo",
         max_chars=MAX_CHARS,
     )
-    answer = monitor_core.ask(store, engine, monitor, [item], charge=not gate).answers[0]
+    try:
+        answer = monitor_core.ask(store, engine, monitor, [item], charge=not gate).answers[0]
+    finally:
+        calls.slots.release()
     if isinstance(answer, BaseException):
-        return None, J.error_code(answer) if isinstance(answer, J.JudgeError) else "shape"
+        code = J.error_code(answer) if isinstance(answer, J.JudgeError) else "shape"
+        calls.done(None if code in UNASKED or isinstance(answer, monitor_core.Limited) else False, probe)
+        return None, code
+    calls.done(True, probe)
     return monitor_core.decide(monitor, answer)["action"] != "pass", None
 
 
@@ -671,6 +683,7 @@ def check_as(
     if not author:
         return None
     verdict = None
+    pending, unasked = [], []  # reserved calls not yet made, and those a call gave back unasked (`reserve_gate`)
     try:
         recipients = sorted({r for r in recipients or () if r and r != author})
         is_person = H.is_human(author)
@@ -731,19 +744,24 @@ def check_as(
             # A rule with typed questions is asked on its own (`_typed`); the rest share the rule-check call.
             typed = [r for r in rules if r.get("questions") and gate_monitor(r)]
             plain = [r for r in rules if r not in typed]
-            batches = J.pack(
-                plain,
-                lambda batch: (
-                    _questions(qset, batch),
-                    {
-                        "rules": [{"id": f"r{n}", "text": r["text"]} for n, r in enumerate(batch, 1)],
-                        "operation": OPERATIONS.get(operation, operation),
-                        "output": output,
-                        "from": sender_name,
-                        "to": recipient_names,
-                        "context": ctx,
-                    },
-                ),
+            # No plain rule, no plain call: `J.pack` of nothing is one empty call.
+            batches = (
+                []
+                if not plain
+                else J.pack(
+                    plain,
+                    lambda batch: (
+                        _questions(qset, batch),
+                        {
+                            "rules": [{"id": f"r{n}", "text": r["text"]} for n, r in enumerate(batch, 1)],
+                            "operation": OPERATIONS.get(operation, operation),
+                            "output": output,
+                            "from": sender_name,
+                            "to": recipient_names,
+                            "context": ctx,
+                        },
+                    ),
+                )
             )
             if batches is None or (typed and len(output) > MAX_CHARS):
                 return {**verdict, "outcome": "too_large", "broken": [r["id"] for r in rules]}
@@ -761,7 +779,15 @@ def check_as(
         reserved = reserve_gate(store, author, len(batches) + len(typed)) if gate else []
         if not isinstance(reserved, list):
             return {**verdict, "outcome": "unchecked", "error": "day_cap"}
-        unasked = []
+        pending = list(reserved)
+
+        def spent(asked):
+            """One reserved call used: made (`asked`), or given back."""
+            if pending:
+                done = pending.pop()
+                if not asked:
+                    unasked.append(done)
+
         broken, failed, errors, calls = [], [], [], []
         # A write every rule only warns waits once for the whole check, however many calls its rules need: one
         # deadline for them all, and the batches it leaves are unchecked (`timeout`), asking nothing.
@@ -771,27 +797,27 @@ def check_as(
             if left is not None and left <= 0:
                 failed += [r["id"] for r in batch]
                 errors.append("timeout")
-                unasked += reserved[len(unasked) : len(unasked) + 1]
+                spent(False)
                 continue
             found, error, call = _judged(
                 store, engine, qset, level, operation, batch, questions, state, draft, is_person, left, gate
             )
-            if error in UNASKED:
-                unasked += reserved[len(unasked) : len(unasked) + 1]
+            spent(error not in UNASKED)
             calls += [call] if call else []
             if found is None:
                 failed += [r["id"] for r in batch]
                 errors.append(error)
             else:
                 broken += found
-        release_gate(store, unasked)
         for rule in typed:
             held, error = _typed(store, engine, rule, operation, output, sender_name, recipient_names, gate)
+            spent(error not in UNASKED)
             if held is None:
                 failed.append(rule["id"])
                 errors.append(error)
             elif held:
                 broken.append(rule["id"])
+        release_gate(store, unasked)
         call = calls[0] if calls else None
         if failed and len(failed) == len(rules):
             return {**verdict, "outcome": "unchecked", "error": errors[0], "call": call}
@@ -816,8 +842,13 @@ def check_as(
         return {**verdict, "broken": broken, "outcome": "broken" if broken else "pass", "call": call}
     except Exception as exc:
         # Only the judge being out fails open (`_ask` turns its failures into error codes: a timeout, an error, a
-        # malformed answer, the breaker). Anything else is a fault here: the write fails, never goes unchecked.
+        # malformed answer, the breaker). Anything else is a fault here: the write fails, never goes unchecked, and
+        # the reserved calls it did not make go back.
         LOG.exception("Rule check failed")
+        try:
+            release_gate(store, [*pending, *unasked])
+        except Exception:  # the 503 below is the answer; a hit left over only ages out of its day
+            LOG.exception("Releasing reserved rule-check calls failed")
         raise Problem("rule_check", CHECK_FAILED, 503, retryable=True) from exc
 
 
@@ -1262,16 +1293,42 @@ def refused(problem):
     return {"refused": problem}
 
 
+def fails_closed(verdict):
+    """The Block or Escalate rules a bot's unchecked verdict left unchecked, which `_fail_closed` holds the write on
+    (the day's calls spent, Decide out, a timeout); empty for a person's own write, a draft, Decide not configured or
+    rules changed under the check."""
+    if not verdict or "refused" in verdict or "applied" in verdict or verdict.get("check") == "structured":
+        return []
+    if verdict.get("draft") or H.is_human(verdict.get("author")):
+        return []
+    if verdict.get("outcome") != "unchecked" and not verdict.get("unchecked_rules"):
+        return []
+    if verdict.get("error") in (*UNCONFIGURED, "rules_changed"):
+        return []
+    rules = verdict.get("rules") or []
+    unchecked = set(verdict.get("unchecked_rules") or [r["id"] for r in rules])
+    return [r for r in rules if r["id"] in unchecked and r.get("if_broken") in ("block", "escalate")]
+
+
+def holding_rules(verdict):
+    """The rules a verdict holds the write on: the Block or Escalate rules found broken, then those `fails_closed`."""
+    if not verdict or verdict.get("check") == "structured" or "refused" in verdict:
+        return []
+    broken = []
+    if verdict.get("outcome") in ("broken", "too_large"):
+        broken = [r for r in verdict["rules"] if r["id"] in verdict["broken"] and r["if_broken"] != "warn"]
+    return broken + [r for r in fails_closed(verdict) if r not in broken]
+
+
 def holds(verdict):
     """Whether a verdict will hold the write (so a caller skips ask ingest's own call: a block skips it, and so does a
-    refusal)."""
+    refusal). A bot's unchecked verdict on a Block or Escalate rule holds too (`fails_closed`): Send anyway, a replay
+    or an approved mail never takes it for a pass."""
     if verdict and "refused" in verdict:
         return True
     if verdict and verdict.get("check") == "structured":
         return verdict["outcome"] == "held"
-    if not verdict or verdict["outcome"] not in ("broken", "too_large"):
-        return False
-    return any(r["if_broken"] != "warn" for r in verdict["rules"] if r["id"] in verdict["broken"])
+    return bool(holding_rules(verdict))
 
 
 # ----------------------------------------------------------------------------- inside the write
@@ -2619,12 +2676,20 @@ def _rechecked(c, hold, check, audience=None, auth=None):
     if not verdict:
         return None
     if holds(verdict):
-        if verdict.get("error"):
+        if verdict.get("error") and verdict.get("check") == "structured":
             raise Problem(
                 "unchecked",
                 f"The Contacts rules could not be checked ({verdict['error']}), so this stays held until a person "
                 "checks it.",
                 409,
+            )
+        if fails_closed(verdict):
+            raise Problem(
+                "unchecked",
+                "A rule added or changed since it was held could not be checked "
+                f"({verdict.get('error') or 'unchecked'}), so it stays held. Try again later.",
+                409,
+                retryable=True,
             )
         broken = [r for r in verdict["rules"] if r["id"] in verdict["broken"]] or verdict["rules"]
         raise Problem(
@@ -3185,6 +3250,8 @@ def mail_decide(c, prep):
                 "rules": [],
             }
         gate = apply(c, verdict, output, replay) if verdict else None
+        if gate and gate.get("held"):
+            return outcome(gate)
         return {
             **outcome(gate),
             "outcome": "warn" if gate and gate.get("warned") else "pass",

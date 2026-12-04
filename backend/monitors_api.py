@@ -11,7 +11,8 @@
   each task. Charged to the caller's `monitor.preview` limit and written as one `monitor.preview` event with the
   place and the digest (monitor_core.preview_digest); a preview whose every answer failed writes none.
 - `POST /api/v2/monitors/{kind}:{id}`: a person saves a sweep Monitor there (new, or `monitor_id` at its `revision`,
-  which must be a Monitor of that same place). A Monitor that can change a task (anything but leave_alone,
+  which must be a Monitor of that same place). Refused (422 `disabled`) while it carries typed questions, as every
+  Monitor does: `save` is the write itself. A Monitor that can change a task (anything but leave_alone,
   monitor_actions.MUTATING) is saved only after the same person previewed that same Monitor at that place within
   monitor_core.PREVIEWED_S.
 """
@@ -305,56 +306,69 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
     return {"results": results, "event": event["id"], "digest": sealed}
 
 
+# What a Monitor's typed DSL is written in. Over HTTP none of it is taken (`monitors_save`): `tico api` and the MCP
+# `tico_api` tool forward any /api/v2 path, internal or not, so only the fence keeps it from outside callers.
+TYPED = ("questions", "then_map", "every_minutes", "recheck_minutes", "limits")
+
+
+def save(c: Any, auth: Any, who: Any, on: str, fields: Row) -> Row:
+    """Save the Monitor `fields` (MonitorSave's shape) where `on` says, as `who`: new, or `monitor_id` at its
+    `revision`. One that can change a task needs a preview of the same draft by the same person within the hour."""
+    place = _on(c, auth, who, on)
+    if not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
+        raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Monitors.", 403)
+    monitor = _draft_monitor(fields)
+    data: Row = {
+        "name": fields["name"] or "Monitor",
+        "pipeline_id": place["pipeline_id"] or "",
+        "stages": [place["stage_id"]] if place["kind"] == "stage" else [],
+        "target_id": place["id"] if place["kind"] == "task" else "",
+        "event": "timer",
+        "timer": fields["timer"],
+        "cond": fields["cond"],
+        "jev": "",
+        "then": SR.MONITOR,
+        "then_params": {},
+        "reason": fields["reason"],
+        "questions": monitor["questions"],
+        "then_map": monitor["then_map"],
+        "every_minutes": fields["every_minutes"],
+        "recheck_minutes": fields["recheck_minutes"],
+    }
+    if fields.get("monitor_id"):
+        # Only a Monitor of this very place changes here: never another pipeline's, the company's or a rule that is
+        # not a Monitor, whatever its id.
+        if fields.get("revision") is None:
+            raise Problem("validation", "Changing a Monitor needs its revision as read", 422)
+        existing = SR.get(c, fields["monitor_id"])
+        if not existing or existing.get("then") != SR.MONITOR:
+            raise Problem("not_found", "No such Monitor", 404)
+        if not _same_place(existing, data):
+            raise Problem("forbidden", "This Monitor watches another place: change it there.", 403)
+    where = _place_on(place)
+    sealed = monitor_core.preview_digest(fields, on=where, monitor_id=fields.get("monitor_id") or "")
+    if _acts(monitor) and H.is_human(who.actor) and not monitor_core.previewed(c, who.actor, where, sealed):
+        raise Problem("preview_first", "Preview this Monitor before saving it: it can act on tasks.", 409)
+    if fields.get("monitor_id"):
+        return {"id": SR.edit(c, who.actor, fields["monitor_id"], data, fields.get("revision"))["id"]}
+    return {"id": SR.add(c, who.actor, data)["id"]}
+
+
 @router.post("/api/v2/monitors/{on}")
 def monitors_save(request: Request, on: str, body: MonitorSave, deps: Injected) -> Row:
-    """Save the Monitor where `on` says. One that can change a task needs a preview of the same draft by the same
-    person within the hour. Only a person saves one: no bot or outside agent writes typed questions."""
+    """Saving a Monitor over HTTP: refused while typed questions are not taken from any caller (`TYPED`). Only a
+    person saves one (`save`), and no bot or outside agent writes typed questions."""
     store = deps.store
     who: Any = request.state.identity
     deps.auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
     if not H.is_human(who.actor):
         raise Problem("forbidden", "Only a person saves a Monitor.", 403)
     fields = body.model_dump()
+    if any(fields.get(key) not in (None, [], {}) for key in TYPED):
+        raise Problem("disabled", "Typed Monitor authoring is disabled; plain Rules launch next.", 422)
 
     def work(c: Any) -> Row:
-        place = _on(c, deps.auth, who, on)
-        if not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
-            raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Monitors.", 403)
-        monitor = _draft_monitor(fields)
-        data: Row = {
-            "name": fields["name"] or "Monitor",
-            "pipeline_id": place["pipeline_id"] or "",
-            "stages": [place["stage_id"]] if place["kind"] == "stage" else [],
-            "target_id": place["id"] if place["kind"] == "task" else "",
-            "event": "timer",
-            "timer": fields["timer"],
-            "cond": fields["cond"],
-            "jev": "",
-            "then": SR.MONITOR,
-            "then_params": {},
-            "reason": fields["reason"],
-            "questions": monitor["questions"],
-            "then_map": monitor["then_map"],
-            "every_minutes": fields["every_minutes"],
-            "recheck_minutes": fields["recheck_minutes"],
-        }
-        if fields.get("monitor_id"):
-            # Only a Monitor of this very place changes here: never another pipeline's, the company's or a rule
-            # that is not a Monitor, whatever its id.
-            if fields.get("revision") is None:
-                raise Problem("validation", "Changing a Monitor needs its revision as read", 422)
-            existing = SR.get(c, fields["monitor_id"])
-            if not existing or existing.get("then") != SR.MONITOR:
-                raise Problem("not_found", "No such Monitor", 404)
-            if not _same_place(existing, data):
-                raise Problem("forbidden", "This Monitor watches another place: change it there.", 403)
-        where = _place_on(place)
-        sealed = monitor_core.preview_digest(fields, on=where, monitor_id=fields.get("monitor_id") or "")
-        if _acts(monitor) and H.is_human(who.actor) and not monitor_core.previewed(c, who.actor, where, sealed):
-            raise Problem("preview_first", "Preview this Monitor before saving it: it can act on tasks.", 409)
-        if fields.get("monitor_id"):
-            return {"id": SR.edit(c, who.actor, fields["monitor_id"], data, fields.get("revision"))["id"]}
-        return {"id": SR.add(c, who.actor, data)["id"]}
+        return save(c, deps.auth, who, on, fields)
 
     made: Row = deps.mutate(request, body, work)
     with _read(store) as c:

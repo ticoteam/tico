@@ -457,6 +457,10 @@ def stage_rules_edit(request: Request, rule_id: str, body: StageRuleEdit, deps: 
         row = _row(c, rule_id)
         if row.get("retired_at"):
             raise Problem("conflict", "This rule is retired.", 409)
+        if row.get("then") == SR.MONITOR:
+            # A Monitor changes only where its typed questions are previewed: here it is only retired, never moved
+            # to another place or given a timer no preview saw.
+            raise Problem("disabled", "A Monitor is not changed here: retire it instead.", 422)
         if row["revision"] != body.revision:
             raise Problem("conflict", "The rule changed since you read it. Read it again.", 409)
         fields = _checked(c, body.model_dump())

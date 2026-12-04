@@ -256,3 +256,39 @@ def test_a_retire_flag_in_the_request_does_not_skip_the_refusal(api):
     for token in ("ana-test", "ops-test"):
         got = add(api, {**body, "then_params": {"retire": True}}, token=token, expected=422)
         assert got["error"]["detail"] == NEEDS_TIMER
+
+
+def test_a_stored_monitor_is_only_retired_here_never_retargeted(api):
+    """The stable stage-rule edit never changes a Monitor: moving it, renaming it or changing its timer would skip the
+    preview its typed questions need. Retiring it still works."""
+    from backend import stage_rules as SR
+
+    engineering(api)
+    with api.app.state.store.transaction() as c:
+        made = SR.add(
+            c,
+            "human:ana",
+            {
+                "name": "Vendor watch",
+                "pipeline_id": "eng",
+                "stages": [BUILD],
+                "event": "timer",
+                "timer": {"kind": "quiet", "hours": 4},
+                "then": SR.MONITOR,
+                "questions": [{"id": "stuck", "type": "yes_no", "ask": "Is the vendor reply overdue?"}],
+                "then_map": {"rules": [{"if": {"stuck": "yes"}, "do": "leave_alone"}], "else": "leave_alone"},
+            },
+        )
+    path = f"stage-rules/{made['id']}"
+    for change in (
+        {"pipeline": "prod", "stages": ["prod-spec"]},
+        {"name": "Renamed"},
+        {"timer": {"kind": "quiet", "hours": 1}},
+    ):
+        post(api, path, {"revision": made["revision"], **change}, expected=422)
+    with api.app.state.store.read() as c:
+        kept = SR.get(c, made["id"])
+    assert (kept["pipeline_id"], kept["stages"], kept["name"]) == ("eng", [BUILD], "Vendor watch")
+    post(api, path + "/retire", {"revision": made["revision"]})
+    with api.app.state.store.read() as c:
+        assert SR.get(c, made["id"])["retired_at"]

@@ -146,9 +146,12 @@ def local_cause(verdict: Row | None) -> str | None:
 
 
 def held_locally(verdict: Row | None) -> Row | None:
-    """A verdict whose day's calls were spent, on the hold path: every rule it meets broken as `too_large` is, the
-    cause kept (`local`), so `org_rule_check.apply` holds it or warns that it went unchecked."""
+    """A bot's verdict whose day's calls were spent, on the hold path: every rule it meets broken as `too_large` is,
+    the cause kept (`local`), so `org_rule_check.apply` holds it or warns that it went unchecked. A person's own write
+    stays unchecked (it is never held for a check that could not run), its judged part included."""
     if not verdict or "refused" in verdict or "applied" in verdict:
+        return verdict
+    if H.is_human(str(verdict.get("author") or "")):
         return verdict
     if verdict.get("check") == "structured":
         judged: Row | None = verdict.get("judged")

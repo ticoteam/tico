@@ -1316,6 +1316,34 @@ def test_send_anyway_after_the_rule_changed_checks_again_and_keeps_the_nonce(rul
     assert sent["hold"]["state"] == "sent" and len(bodies(api, "favorite color is gold")) == 1
 
 
+def test_send_anyway_never_sends_past_a_new_block_rule_it_could_not_check(ruled, monkeypatch):
+    from backend import limits
+
+    api, judge = ruled
+    color_rule(api, if_broken="escalate", reviewer="ben")
+    held = say(api, "Our favorite color is gold")["held"]
+    view = get(api, f"rule-holds/{held['id']}", token="ben-test")
+    rule(api, {"kind": "internal", "text": "Never share the launch date.", "who": {"bots": ["ops"]}})
+    monkeypatch.setattr(K, "reserve_gate", lambda *a, **k: limits.Limited("full", 0))
+    r = api.post(f"/api/v2/rule-holds/{held['id']}/send", json={"nonce": view["nonce"]}, headers=headers("ben-test"))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "unchecked", r.text
+    assert hold_row(api, held["id"])["state"] == "held" and bodies(api, "favorite color is gold") == []
+    assert len(sql(api, "SELECT id FROM org_rule_holds")) == 1
+    monkeypatch.undo()
+    sent = post(api, f"rule-holds/{held['id']}/send", {"nonce": view["nonce"]}, token="ben-test")
+    assert sent["hold"]["state"] == "sent" and len(bodies(api, "favorite color is gold")) == 1
+
+
+def test_a_bots_unchecked_verdict_on_a_block_rule_holds_and_a_persons_does_not():
+    block, warn = {"id": "r1", "if_broken": "block", "text": "b"}, {"id": "r2", "if_broken": "warn", "text": "w"}
+    spent = {"author": "bot:ops", "outcome": "unchecked", "error": "day_cap", "broken": [], "rules": [block, warn]}
+    assert K.holds(spent) and K.holding_rules(spent) == [block]
+    assert not K.holds({**spent, "author": "human:ana"})
+    assert not K.holds({**spent, "error": "no_engine"}) and not K.holds({**spent, "draft": True})
+    assert not K.holds({**spent, "rules": [warn]})
+    assert K.holds({**spent, "outcome": "pass", "unchecked_rules": ["r1"]})
+
+
 def test_a_mail_approval_is_spent_once(ruled):
     api, _ = ruled
     color_rule(api, if_broken="escalate", reviewer="ben")
@@ -1566,6 +1594,41 @@ def test_a_flooding_bot_spends_only_its_own_enforcing_room_and_is_then_held(rule
     assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["day_cap"]
     # Another bot's room is its own.
     assert "held" not in say(api, "Build 4 is green.", token="finance-test") and len(judge.calls) == 3
+
+
+def test_a_bots_enforcing_check_gives_back_the_calls_it_never_made(ruled, monkeypatch):
+    """A typed gate with every enforcing slot in use, a call the spend cap refused before the provider, and a fault in
+    the check each leave the bot's reserved Decide calls as they were."""
+    from backend import limits
+    from backend.tests.helpers.org_rules import builtin_off
+    from clients import judge as J
+
+    api, judge = ruled
+    builtin_off(api)  # the typed rule is the check's only call
+    made = color_rule(api)
+    asked = [{"id": "color", "type": "yes_no", "ask": "Does it tell Acme's favorite color?"}]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE org_rules SET questions=? WHERE id=?", (json.dumps(asked), made["id"]))
+    store = api.app.state.store
+    store.settings.rule_check_concurrency = 1
+
+    def reserved():
+        with store.read() as c:
+            return limits.count(c, "bot:ops", K.GATE_AUTHOR, 0)
+
+    slots = K.calls_for(store, gate=True).slots
+    assert slots.acquire(blocking=False)
+    try:
+        assert say(api, "Build 1 is green.")["held"] and judge.calls == []  # busy: unchecked, held
+    finally:
+        slots.release()
+    assert reserved() == 0
+    judge.fail = J.JudgeError("spend_cap", "the month's cap")
+    assert say(api, "Build 2 is green.")["held"] and reserved() == 0
+    judge.fail = None
+    monkeypatch.setattr(K, "_typed", lambda *a, **k: 1 / 0)
+    r = api.post("/api/v2/messages", json={"to": "ana", "text": "Build 3 is green."}, headers=headers("ops-test"))
+    assert r.status_code == 503 and reserved() == 0, r.text
 
 
 # ---- Send anyway: privacy, snapshot, full inputs, a new Warn ------------------------------------------------------

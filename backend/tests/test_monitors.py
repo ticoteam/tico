@@ -698,6 +698,22 @@ DRAFT = {
 }
 
 
+def _save(api, on, body, token="ana-test"):
+    """Save a Monitor through the internal write (monitors_api.save) as the token's person: (status, code), 200 saved.
+    HTTP takes no typed questions (`test_typed_monitor_authoring_is_refused_over_http`)."""
+    from backend import monitors_api as MAPI
+    from backend.store import Problem
+
+    who = api.app.state.store.settings.test_identities[token]
+    fields = MAPI.MonitorSave.model_validate(body).model_dump()
+    try:
+        with api.app.state.store.transaction() as c:
+            MAPI.save(c, api.app.state.auth, who, on, fields)
+    except Problem as refused:
+        return refused.status, refused.code
+    return 200, None
+
+
 def test_a_monitor_that_acts_is_previewed_by_the_same_person_before_it_is_saved(api, monkeypatch):
     from backend.tests.helpers.api import headers
 
@@ -706,8 +722,7 @@ def test_a_monitor_that_acts_is_previewed_by_the_same_person_before_it_is_saved(
         X.bot(c, "manager")
         X.pipeline(c, manager=MANAGER)
         X.new_task(c, ANA, "Chase the vendor", assignee=BUILDER)
-    r = api.post("/api/v2/monitors/pipeline:general", json=DRAFT, headers=headers("ana-test"))
-    assert r.status_code == 409 and r.json()["error"]["code"] == "preview_first", r.text
+    assert _save(api, "pipeline:general", DRAFT) == (409, "preview_first")
     monkeypatch.setattr(T, "_engine", lambda store: None)
     r = api.post("/api/v2/monitors/pipeline:general/preview", json={"draft": DRAFT}, headers=headers("ana-test"))
     assert r.status_code == 409 and r.json()["error"]["code"] == "decide_unconfigured", r.text
@@ -721,16 +736,16 @@ def test_a_monitor_that_acts_is_previewed_by_the_same_person_before_it_is_saved(
             c.execute("SELECT COUNT(*) FROM messages WHERE json_extract(refs, '$.monitor') IS NOT NULL").fetchone()[0]
             == 0
         )
-    r = api.post("/api/v2/monitors/pipeline:general", json=DRAFT, headers=headers("ana-test"))
-    assert r.status_code == 200, r.text
+    assert _save(api, "pipeline:general", DRAFT) == (200, None)
     listed = api.get("/api/v2/monitors?on=pipeline:general", headers=headers("ana-test"))
     assert listed.status_code == 200, listed.text
     assert "Vendor watch" in json.dumps(listed.json())
 
 
-def test_typed_monitor_fields_are_written_by_a_person_on_an_internal_route_only(api):
-    """No bot, outside agent or stable-API caller writes typed questions: saving and previewing are not in the v2
-    document, a bot's save is refused, and the stable stage-rule routes refuse the Monitor fields."""
+def test_typed_monitor_authoring_is_refused_over_http(api, monkeypatch):
+    """No caller writes typed questions over HTTP, a person included: `tico api` forwards any /api/v2 path. Saving and
+    previewing are not in the v2 document, a save with typed fields is refused even after a preview, and the stable
+    stage-rule routes refuse the Monitor fields."""
     from backend.tests.helpers.api import headers
     from backend.tests.helpers.org_rules import as_bot
 
@@ -741,6 +756,12 @@ def test_typed_monitor_fields_are_written_by_a_person_on_an_internal_route_only(
     as_bot(api, "builder", "builder-test")
     r = api.post("/api/v2/monitors/pipeline:general", json=DRAFT, headers=headers("builder-test"))
     assert r.status_code == 403, r.text
+    monkeypatch.setattr(T, "_engine", lambda store: Decide(lambda blob: {"stuck": "yes"}))
+    r = api.post("/api/v2/monitors/pipeline:general/preview", json={"draft": DRAFT}, headers=headers("ana-test"))
+    assert r.status_code == 200, r.text
+    for typed in (DRAFT, {**DRAFT, "questions": []}, {"name": "Vendor watch", "every_minutes": 30}):
+        r = api.post("/api/v2/monitors/pipeline:general", json=typed, headers=headers("ana-test"))
+        assert r.status_code == 422 and r.json()["error"]["code"] == "disabled", r.text
     paths = api.get("/api/v2/openapi.json", headers=headers()).json()["paths"]
     assert "/api/v2/monitors" in paths and not any(p.startswith("/api/v2/monitors/") for p in paths)
     timer = {"name": "Vendor watch", "pipeline": "general", "event": "timer", "timer": DRAFT["timer"]}
@@ -810,14 +831,10 @@ def test_a_monitor_is_previewed_and_changed_only_at_its_own_place(api, monkeypat
     )
     assert r.status_code == 404, r.text
     change = {**DRAFT, "monitor_id": other["id"]}
-    r = api.post("/api/v2/monitors/pipeline:general", json=change, headers=headers("ana-test"))
-    assert r.status_code == 422, r.text  # no revision
+    assert _save(api, "pipeline:general", change)[0] == 422  # no revision
     r = api.post("/api/v2/monitors/pipeline:general/preview", json={"draft": DRAFT}, headers=headers("ana-test"))
     assert r.status_code == 200, r.text
-    r = api.post(
-        "/api/v2/monitors/pipeline:general", json={**change, "revision": other["revision"]}, headers=headers("ana-test")
-    )
-    assert r.status_code == 403, r.text
+    assert _save(api, "pipeline:general", {**change, "revision": other["revision"]})[0] == 403
     with api.app.state.store.read() as c:
         assert SR.get(c, other["id"])["pipeline_id"] == ""
 
@@ -829,8 +846,7 @@ def test_a_preview_unlocks_only_the_same_monitor_at_the_same_place_and_only_when
     monkeypatch.setattr(T, "_engine", lambda store: Decide(fail=J.JudgeError("unavailable", "down")))
     r = api.post("/api/v2/monitors/pipeline:general/preview", json={"draft": DRAFT}, headers=headers("ana-test"))
     assert r.status_code == 200 and r.json()["event"] is None, r.text
-    r = api.post("/api/v2/monitors/pipeline:general", json=DRAFT, headers=headers("ana-test"))
-    assert r.status_code == 409, r.text  # every answer was an error: nothing was seen
+    assert _save(api, "pipeline:general", DRAFT)[0] == 409  # every answer was an error: nothing was seen
     monkeypatch.setattr(T, "_engine", lambda store: Decide(lambda blob: {"stuck": "yes"}))
     r = api.post("/api/v2/monitors/pipeline:general/preview", json={"draft": DRAFT}, headers=headers("ana-test"))
     assert r.status_code == 200 and r.json()["event"], r.text
@@ -839,10 +855,8 @@ def test_a_preview_unlocks_only_the_same_monitor_at_the_same_place_and_only_when
         ("pipeline:general", {**DRAFT, "timer": {"kind": "quiet", "hours": 1}}),
         ("pipeline:general", {**DRAFT, "every_minutes": 60}),
     ):
-        r = api.post(f"/api/v2/monitors/{on}", json=changed, headers=headers("ana-test"))
-        assert r.status_code == 409 and r.json()["error"]["code"] == "preview_first", (on, r.text)
-    r = api.post("/api/v2/monitors/pipeline:general", json=DRAFT, headers=headers("ana-test"))
-    assert r.status_code == 200, r.text
+        assert _save(api, on, changed) == (409, "preview_first"), on
+    assert _save(api, "pipeline:general", DRAFT) == (200, None)
 
 
 def test_a_bots_suggested_monitor_that_acts_is_previewed_before_a_person_accepts_it(api, monkeypatch):
