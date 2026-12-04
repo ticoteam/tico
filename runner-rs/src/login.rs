@@ -10,10 +10,6 @@
 //! it is no longer canceled, so a canceled or failed switch leaves the old login working), and lets the company's shared key sign a signed-out computer login in again.
 //! A computer login a person signed out stays signed out (signin.rs SIGNED_OUT_FILE).
 //!
-//! It also clears this computer's own model key (`clear_key`) and puts a new one in its place (`use_key`), or in place of
-//! the subscription its own login runs on (`to_key`, Switch to API key). No key ever travels in the queue: a new key is
-//! fetched from the app over the runner's own connection.
-//!
 //! Connect (`connect`, Settings > Models) signs a plan in for a company subscription and leaves this computer's own login
 //! as it was: the CLI prints a token, or writes its login in a home of its own. That one result goes to the server in its
 //! own request (`runner-logins/<id>/subscription`, backend/model_subscriptions.py) and is kept nowhere here. No line of a
@@ -39,15 +35,8 @@ use crate::util::{log, text_of};
 pub const LIFETIME_S: u64 = 15 * 60;
 /// Told to the server in every heartbeat: this runner knows the kinds beyond `sign_in`.
 pub const SIGN_OUT_CAPABILITY: &str = "model_sign_out_v1";
-/// Told to the server in every heartbeat: this runner clears and replaces its own model key (`clear_key`, `use_key`).
-pub const KEYS_CAPABILITY: &str = "model_keys_v1";
-/// Switch to subscription (`to_subscription`): a switch for the computer's own login that also takes its API key off.
-pub const SWITCH_TYPE_CAPABILITY: &str = "model_switch_type_v1";
 /// Remove (`remove`): a named subscription's login for one tool comes off the computer, then the subscription itself.
 pub const REMOVE_CAPABILITY: &str = "model_remove_v1";
-/// Switch to API key (`to_key`): a use_key job for the computer's own login on a subscription, which signs the
-/// subscription out once the key is in place.
-pub const SWITCH_TO_KEY_CAPABILITY: &str = "model_switch_to_key_v1";
 /// Connect (`connect`): this runner signs a plan in for a company subscription.
 pub const CONNECT_CAPABILITY: &str = "model_connect_v1";
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -724,7 +713,7 @@ const MAX_PHASES: usize = 60;
 /// One login command, from start to a verdict.
 pub struct Session {
     id: String,
-    /// sign_in | switch | sign_out | use_shared_key | clear_key | use_key | to_subscription | to_key | remove | connect (backend/model_login.py KINDS).
+    /// sign_in | switch | sign_out | use_shared_key | remove | connect (backend/model_login.py KINDS).
     kind: String,
     runtime: String,
     profile: String,
@@ -1515,40 +1504,6 @@ fn confirm_commit(s: &Session, late: &str) -> Result<(), (String, String)> {
     }
 }
 
-/// Switch to subscription, past its commit point: before the new login goes in, key logins are held and one already
-/// running is let finish, so none writes the key's login over the subscription. The key itself stays in use, and the
-/// company's copy stays on this computer, until the subscription works in place (then `mark_key_off`).
-fn hold_key_logins<'a>(
-    s: &Session,
-    runner: &'a Runner,
-) -> Result<crate::signin::KeyChange<'a>, (String, String)> {
-    let Some(held) = runner
-        .sign_in
-        .begin_key_change(&s.runtime, crate::signin::KEY_LOGIN_DRAIN)
-    else {
-        return Err((
-            "failed".into(),
-            format!(
-                "{} key is changing on this computer; try again in a minute",
-                s.runtime
-            ),
-        ));
-    };
-    if !runner
-        .sign_in
-        .wait_for_key_logins(&s.runtime, crate::signin::KEY_LOGIN_DRAIN)
-    {
-        return Err((
-            "failed".into(),
-            format!(
-                "{} is still signing in with its key; try again in a minute",
-                s.runtime
-            ),
-        ));
-    }
-    Ok(held)
-}
-
 fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: Duration) {
     let default = profile_for(&config, "").map(|p| p.name).unwrap_or_default();
     let fail = |state: &str, msg: &str| s.finish(state, msg, &runner, &default);
@@ -1575,9 +1530,8 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         Ok(found) => found,
         Err(e) => return fail("failed", &e),
     };
-    // A switch signs in on the side: the old login keeps working until the new one is in place. So does a switch to
-    // a subscription, whose old login is the API key. A Connect whose result is a file signs in there too, and leaves
-    // the computer's own login alone for good.
+    // A switch signs in on the side: the old login keeps working until the new one is in place. A Connect whose result
+    // is a file signs in there too, and leaves the computer's own login alone for good.
     let real_env = env.clone();
     if connect {
         // The sign-in is for the plan the person picks, whatever key this computer's own login uses.
@@ -1588,12 +1542,7 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
             env.remove(&key);
         }
     }
-    let to_subscription = s.kind == "to_subscription";
-    let switch = if s.kind == "switch"
-        || to_subscription
-        || full
-        || (connect && !login.connect_file.is_empty())
-    {
+    let switch = if s.kind == "switch" || full || (connect && !login.connect_file.is_empty()) {
         let sides = crate::model_subscriptions::turn_home(&s.runtime)
             .filter(|_| connect)
             .map(|_| plan_sides(&config.state_dir()));
@@ -1929,30 +1878,11 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
             let (home, side) = switch.as_ref().unwrap();
             let files = login.files.clone();
             match signed_in(&s.runtime, &exe, &env, false) {
-                (true, _) => match confirm_commit(&s, "Tico did not confirm the switch in time, so the old account stays")
-                    .and_then(|()| if to_subscription { hold_key_logins(&s, &runner).map(Some) } else { Ok(None) })
-                {
+                (true, _) => match confirm_commit(&s, "Tico did not confirm the switch in time, so the old account stays") {
                     Err(verdict) => verdict,
-                    Ok(_held) => match adopt_files(&files, home, side, &real_env) {
+                    Ok(()) => match adopt_files(&files, home, side, &real_env) {
                         Ok(moved) => match signed_in(&s.runtime, &exe, &real_env, false) {
-                            // Only now, with the subscription working in place, does the key come off: marked first,
-                            // then its copies deleted (both in `mark_key_off`, which puts every file back if one fails).
-                            (true, detail) => match if to_subscription { runner.sign_in.mark_key_off(&s.runtime) } else { Ok(()) } {
-                                Ok(()) => ("signed_in".into(), if detail.is_empty() { "Switched account".into() } else { detail }),
-                                Err(failed) => {
-                                    let keys = match &failed.undo {
-                                        None => "so it stays in use".to_string(),
-                                        Some(e) => format!("and its key files could not all be put back ({e}); add the key again"),
-                                    };
-                                    match restore(&moved, &real_env) {
-                                        Ok(()) => ("failed".into(), format!("Could not take the API key off on this computer ({}), {keys}", failed.error)),
-                                        Err(e) => {
-                                            keep_side = true;
-                                            ("failed".into(), format!("Could not take the API key off ({}), {keys}, and the old login could not be put back ({e}); its files are in {}", failed.error, side.display()))
-                                        }
-                                    }
-                                }
-                            },
+                            (true, detail) => ("signed_in".into(), if detail.is_empty() { "Switched account".into() } else { detail }),
                             _ => match restore(&moved, &real_env) {
                                 Ok(()) => ("failed".into(), format!("The new account did not work in place of the old one, so the old one is back on {}", s.runtime)),
                                 Err(e) => {
@@ -2121,7 +2051,7 @@ fn run_sign_out(s: Arc<Session>, runner: Arc<Runner>, config: Config) {
     s.finish("signed_out", said, &runner, &default);
 }
 
-/// The CLI and environment the computer's own key login runs with (signin.rs key_login), for a clear with no job.
+/// The CLI and environment the computer's own key login runs with (signin.rs key_login), for a clear from the app.
 pub fn key_cli(runtime: &str) -> Option<(String, Env)> {
     let exe = crate::env::which(
         &crate::harness_tools::executable_for(runtime),
@@ -2138,8 +2068,8 @@ fn by_key(detail: &str) -> bool {
     detail.to_lowercase().replace('_', " ").contains("api key")
 }
 
-/// Clear `runtime`'s key on this computer, for a clear_key job or a clear made in the app while this computer was
-/// away: marked signed out (the company's copy goes), its names taken out of the computer's own key file and
+/// Clear `runtime`'s key on this computer, for a clear made in the app while this computer was away (the key fetch's
+/// `clear_key`, signin.rs): marked signed out (the company's copy goes), its names taken out of the computer's own key file and
 /// `_shared.env`, the key logins already running let end, and a login the key became logged out with the CLI (`cli`:
 /// its executable and environment). A browser or subscription login is not the key's and stays.
 pub fn clear_key(
@@ -2171,518 +2101,6 @@ pub fn clear_key(
         ));
     }
     Ok(())
-}
-
-/// A clear_key job: the computer's own key for `runtime` is gone, and no key on this computer signs it in again
-/// until a person adds one or signs in.
-fn run_clear_key(s: Arc<Session>, runner: Arc<Runner>, config: Config) {
-    let default = profile_for(&config, "").map(|p| p.name).unwrap_or_default();
-    let cli = login_env(&s.runtime, &config, "").ok();
-    match clear_key(
-        &runner.sign_in,
-        &s.runtime,
-        cli.as_ref().map(|(exe, env, _)| (exe.as_str(), env)),
-    ) {
-        Ok(()) => {
-            let account = cli
-                .and_then(|(_, _, p)| p)
-                .map(|p| p.name)
-                .unwrap_or_default();
-            crate::accounts::forget(&account, &s.runtime);
-            s.finish("signed_out", "Key cleared", &runner, &default);
-        }
-        Err(e) => s.finish("failed", &e, &runner, &default),
-    }
-}
-
-/// The manifest's `api_key_login` (Codex: `login --with-api-key`) run in `env` with `key` on stdin, never in
-/// arguments or logs; whether it exited cleanly in time.
-fn login_with_key(exe: &str, args: &[String], key: &str, env: &Env) -> bool {
-    use std::io::Write;
-    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Ok(mut child) = model_command(exe, &argv, env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = writeln!(stdin, "{key}");
-    }
-    let until = Instant::now() + Duration::from_secs(30);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                kill(&mut child);
-                return false;
-            }
-        }
-    }
-}
-
-/// The manifest's `api_key_check` run with only the new key (`new`) for a sign-in, in an empty folder inside the side
-/// home `side` as its home and working folder (no settings or login of the subscription's in it): whether it exited
-/// cleanly in time and its JSON reply, if any, is not an error.
-fn key_works(
-    exe: &str,
-    caps: &crate::harness_tools::Capabilities,
-    names: &[String],
-    new: &Env,
-    env: &Env,
-    side: &std::path::Path,
-) -> bool {
-    let dir = side.join(".tico-check");
-    if file_command(&["mkdir", "-m", "700", &dir.display().to_string()], env).is_err() {
-        return false;
-    }
-    let dir = dir.as_path();
-    let mut env = env.clone();
-    for name in names.iter().chain(&caps.profile_home_overrides) {
-        env.remove(name);
-    }
-    env.extend(new.iter().map(|(k, v)| (k.clone(), v.clone())));
-    env.insert(caps.profile_home.clone(), dir.display().to_string());
-    let args: Vec<&str> = caps.api_key_check.iter().map(String::as_str).collect();
-    let Ok(mut child) = model_command(exe, &args, &env)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let until = Instant::now() + Duration::from_secs(90);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                kill(&mut child);
-                return false;
-            }
-        }
-    }
-    let Ok(out) = child.wait_with_output() else {
-        return false;
-    };
-    let said = String::from_utf8_lossy(&out.stdout);
-    let error = said
-        .lines()
-        .chain([said.trim()])
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .any(|v| v["is_error"] == true);
-    out.status.success() && !error
-}
-
-/// A use_key job: the key a person just added in the app for this computer takes the place of its own key for
-/// `runtime`. Fetched for this job by its id, never sent in the queue. A CLI that turns the key into a login of its own
-/// signs in with it on the side, as a switch does; until it has and Tico agrees it goes in (`finishing`), nothing on
-/// this computer changes, so a key that does not work, a cancel or a check that runs out leaves the old key and login
-/// as they were. The regular key fetch and key login wait meanwhile. Once in, the old key from the terminal goes.
-fn run_use_key(
-    s: Arc<Session>,
-    runner: Arc<Runner>,
-    config: Config,
-    handle: tokio::runtime::Handle,
-) {
-    let default = profile_for(&config, "").map(|p| p.name).unwrap_or_default();
-    let sign = &runner.sign_in;
-    let finish = |state: &str, message: &str| s.finish(state, message, &runner, &default);
-    let to_key = s.kind == "to_key";
-    let left = || {
-        if to_key {
-            "the subscription is still in use"
-        } else if sign.headless_secret(&s.runtime).is_some() {
-            "the old key is still in use"
-        } else {
-            "still no key"
-        }
-    };
-    if to_key
-        && crate::harness_tools::login_command(&s.runtime)
-            .is_some_and(|l| l.keychain.iter().any(|p| p == crate::runner::platform()))
-    {
-        // The subscription's login is in the system keychain here, not in files: a logout that half worked could not
-        // be put back.
-        let msg = format!("Switching to an API key isn't available for {} on this computer: sign out, then add a key", s.runtime);
-        return finish("failed", &msg);
-    }
-    let Some(change) = sign.begin_key_change(&s.runtime, crate::signin::KEY_LOGIN_DRAIN) else {
-        return finish(
-            "failed",
-            &format!(
-                "{} key is already changing on this computer; try again in a minute",
-                s.runtime
-            ),
-        );
-    };
-    if !sign.wait_for_key_logins(&s.runtime, crate::signin::KEY_LOGIN_DRAIN) {
-        return finish(
-            "failed",
-            &format!(
-                "{} is still signing in with a key on this computer; try again in a minute",
-                s.runtime
-            ),
-        );
-    }
-    let names = crate::signin::headless_names(&s.runtime);
-    let query = [("runtime", s.runtime.clone()), ("login", s.id.clone())];
-    let reply = handle
-        .block_on(runner.client.get_query("runner-model-credentials", &query))
-        .unwrap_or_default();
-    let mut new = Env::new();
-    for row in reply["credentials"].as_array().cloned().unwrap_or_default() {
-        let (k, v) = (
-            text_of(&row["env"]),
-            text_of(&row["value"]).trim().to_string(),
-        );
-        if row["source"] == "computer"
-            && names.contains(&k)
-            && !v.is_empty()
-            && !v.contains(['\r', '\n', '\0'])
-        {
-            new.insert(k, v);
-        }
-    }
-    let Some(key) = new.values().next().cloned() else {
-        return finish("failed", "The new key was not found; add it again");
-    };
-    let caps = crate::harness_tools::caps(&s.runtime);
-    let files = crate::harness_tools::login_command(&s.runtime)
-        .map(|l| l.files)
-        .unwrap_or_default();
-    // (executable, the login's environment, its home, the side home it signed in on with the new key)
-    let mut side = None;
-    if !caps.api_key_login.is_empty() {
-        let (exe, env, _) = match login_env(&s.runtime, &config, "") {
-            Ok(found) => found,
-            Err(e) => return finish("failed", &format!("{e}; {}", left())),
-        };
-        let (home, dir) = match begin_switch(&s.runtime, &s.id, &env, None) {
-            Ok(found) => found,
-            Err(e) => return finish("failed", &format!("{e}; {}", left())),
-        };
-        let mut on_side = env.clone();
-        on_side.insert(caps.profile_home.clone(), dir.display().to_string());
-        let works = login_with_key(&exe, &caps.api_key_login, &key, &on_side)
-            && matches!(signed_in(&s.runtime, &exe, &on_side, false), (true, d) if by_key(&d));
-        side = Some((exe, env, home, dir));
-        if !works {
-            discard_side(&s.runtime, side.as_ref());
-            return finish(
-                "failed",
-                &format!("The new key did not sign {} in; {}", s.runtime, left()),
-            );
-        }
-    } else if to_key {
-        // A CLI that reads its key from the environment: the provider is asked about the key in a side home with no
-        // login, so the subscription cannot answer for it. The side home then keeps the subscription's login files
-        // while it is signed out (to_key_in_place).
-        if caps.api_key_check.is_empty() {
-            return finish(
-                "failed",
-                &format!("{} cannot check a key from here; {}", s.runtime, left()),
-            );
-        }
-        let (exe, env, _) = match login_env(&s.runtime, &config, "") {
-            Ok(found) => found,
-            Err(e) => return finish("failed", &format!("{e}; {}", left())),
-        };
-        let (home, dir) = match begin_switch(&s.runtime, &s.id, &env, None) {
-            Ok(found) => found,
-            Err(e) => return finish("failed", &format!("{e}; {}", left())),
-        };
-        let works = key_works(&exe, &caps, &names, &new, &env, &dir);
-        side = Some((exe, env, home, dir));
-        if !works {
-            discard_side(&s.runtime, side.as_ref());
-            return finish(
-                "failed",
-                &format!("The new key did not work for {}; {}", s.runtime, left()),
-            );
-        }
-    }
-    if let Err((state, message)) = confirm_commit(&s, "Tico did not confirm the new key in time") {
-        discard_side(&s.runtime, side.as_ref());
-        return finish(
-            &state,
-            &if state == "cancelled" {
-                message
-            } else {
-                format!("{message}; {}", left())
-            },
-        );
-    }
-    if to_key {
-        let (state, message) = to_key_in_place(&s, sign, &config, &new, side.as_ref(), &files);
-        drop(change);
-        return finish(&state, &message);
-    }
-    // Past the commit point: Tico holds the new key as this computer's.
-    let mut moved_in = true;
-    if let Some((exe, env, home, dir)) = &side {
-        moved_in = match adopt_files(&files, home, dir, env) {
-            Ok(_) if signed_in(&s.runtime, exe, env, false).0 => true,
-            Ok(moved) => {
-                if let Err(e) = restore(&moved, env) {
-                    log(&format!(
-                        "Tico runner: {} old login could not be put back: {e}",
-                        s.runtime
-                    ));
-                }
-                false
-            }
-            Err(e) => {
-                log(&format!(
-                    "Tico runner: {} new key login could not be put in place: {e}",
-                    s.runtime
-                ));
-                false
-            }
-        };
-    }
-    discard_side(&s.runtime, side.as_ref());
-    let saved = sign
-        .set_computer_keys(&s.runtime, &new)
-        .and_then(|_| sign.unmark_signed_out(&s.runtime))
-        .and_then(|_| sign.unmark_key_off(&s.runtime));
-    if let Err(e) = sign.forget_hand_keys(&s.runtime) {
-        log(&format!(
-            "Tico runner: {} old key could not be deleted from _shared.env ({:?})",
-            s.runtime,
-            e.kind()
-        ));
-    }
-    drop(change);
-    if let Err(e) = saved {
-        sign.refresh_now(&s.runtime);
-        return finish("failed", &format!("The new key could not be saved on this computer ({:?}); it is fetched again at its next check", e.kind()));
-    }
-    if let (false, Some((exe, ..))) = (moved_in, &side) {
-        // The login could not be moved into place: made from the saved key the way the regular key login makes one.
-        sign.retry_key_login(&s.runtime);
-        if !handle.block_on(sign.key_login(&s.runtime, std::path::Path::new(exe))) {
-            return finish(
-                "failed",
-                &format!(
-                    "The new key is saved but did not sign {} in here",
-                    s.runtime
-                ),
-            );
-        }
-    }
-    finish("done", "The new key is in use");
-}
-
-/// Switch to API key, past its commit point (Tico can no longer cancel it, and does not hold the key as this computer's
-/// until it hears `done`). The key's login checked on the side goes in, the key is saved as this computer's with the
-/// marks that kept keys off lifted, and then the subscription is signed out, unless the login now reads as the API key:
-/// a CLI that keeps both in one login file (Codex's auth.json) has had the subscription replaced by the key's login
-/// already, and its logout would delete the new key's login. A CLI that keeps them apart (Claude Code: its login files
-/// or the keychain, the key in this computer's key file) logs the subscription out, and the key stays. A step that fails
-/// puts back everything changed before it, the login files and this runtime's keys and marks, so the subscription stays
-/// in use. Runs under the caller's key change, so the regular fetch and key login keep out meanwhile.
-fn to_key_in_place(
-    s: &Session,
-    sign: &crate::signin::SignIn,
-    config: &Config,
-    new: &Env,
-    side: Option<&(String, Env, std::path::PathBuf, std::path::PathBuf)>,
-    files: &[String],
-) -> (String, String) {
-    let failed = |why: String| ("failed".to_string(), why);
-    let before = match sign.keys_before(&s.runtime) {
-        Ok(found) => found,
-        Err(e) => {
-            discard_side(&s.runtime, side);
-            return failed(format!(
-                "Could not read this computer's keys ({:?}); the subscription is still in use",
-                e.kind()
-            ));
-        }
-    };
-    let Some((exe, env, home, dir)) = side else {
-        return failed("The new key was not checked; the subscription is still in use".into());
-    };
-    let (exe, env) = (exe.clone(), env.clone());
-    let profile = login_env(&s.runtime, config, "")
-        .ok()
-        .and_then(|(_, _, p)| p);
-    // A CLI that turns the key into a login of its own (Codex) puts it in place of the subscription's; one that reads
-    // the key from the environment (Claude Code) keeps its subscription's login files aside until it is signed out.
-    let adopt = !crate::harness_tools::caps(&s.runtime)
-        .api_key_login
-        .is_empty();
-    // What `undo` puts back: the files the key's login replaced, or the subscription's files kept aside.
-    let moved = std::cell::RefCell::new(vec![]);
-    if adopt {
-        match adopt_files(files, home, dir, &env) {
-            Ok(m) => *moved.borrow_mut() = m,
-            Err(e) => {
-                if !e.contains("could not be put back") {
-                    discard_side(&s.runtime, side);
-                }
-                return failed(
-                    e.replace("The new account", "The new key's login")
-                        .replace("the old one", "the subscription"),
-                );
-            }
-        }
-    }
-    // Every step after the files moved is undone the same way: login files first, then keys and marks.
-    let undo = |why: String| -> (String, String) {
-        let files_back = restore(&moved.borrow(), &env);
-        let keys_back = sign.put_keys_back(&before);
-        if files_back.is_ok() {
-            discard_side(&s.runtime, side);
-        }
-        match (files_back, keys_back) {
-            (Ok(()), Ok(())) => failed(format!("{why}, so the subscription is still in use")),
-            (Err(e), _) => failed(format!("{why}, and the subscription's login could not be put back ({e}); its files are in {}",
-                dir.display())),
-            (Ok(()), Err(e)) => failed(format!("{why}; the subscription is back, but this computer's keys could not all be put back ({:?})", e.kind())),
-        }
-    };
-    let saved = sign
-        .set_computer_keys(&s.runtime, new)
-        .and_then(|_| sign.unmark_signed_out(&s.runtime))
-        .and_then(|_| sign.unmark_key_off(&s.runtime))
-        .and_then(|_| sign.forget_hand_keys(&s.runtime));
-    if let Err(e) = saved {
-        return undo(format!(
-            "The new key could not be saved on this computer ({:?})",
-            e.kind()
-        ));
-    }
-    let logout = crate::harness_tools::login_command(&s.runtime)
-        .map(|l| l.logout)
-        .unwrap_or_default();
-    // A status check that gives no answer (it could not run, timed out or said something unreadable) is not "signed
-    // out": the switch is undone rather than taken on trust.
-    let status = || sign_in_status(&s.runtime, &exe, &env);
-    match status() {
-        // One login file: the key's login is the login now, and the subscription's went with the old file.
-        Some((true, detail)) if by_key(&detail) => {}
-        _ if adopt => {
-            return undo(format!(
-                "The new key's login did not work in place on {}",
-                s.runtime
-            ))
-        }
-        None => {
-            return undo(format!(
-                "Could not check whether {} is signed in to its subscription",
-                s.runtime
-            ))
-        }
-        Some((true, _)) if logout.is_empty() => {
-            return undo(format!(
-                "{} cannot sign its subscription out from here",
-                s.runtime
-            ))
-        }
-        Some((true, _)) => {
-            // Everything the logout may change is kept aside first, so a logout that half worked is put back whole.
-            match keep_aside(files, home, dir, &env) {
-                Ok(kept) => *moved.borrow_mut() = kept,
-                Err(e) => {
-                    return undo(format!(
-                        "The subscription's login could not be kept aside ({e})"
-                    ))
-                }
-            }
-            log_out(&exe, &logout, &env);
-            match status() {
-                Some((true, d)) if !by_key(&d) => {
-                    return undo(format!(
-                        "The subscription could not be signed out on {}",
-                        s.runtime
-                    ))
-                }
-                None => {
-                    return undo(format!(
-                        "Could not check that {} signed its subscription out",
-                        s.runtime
-                    ))
-                }
-                _ => {}
-            }
-        }
-        // Nothing signed in apart from the key: nothing to sign out.
-        Some((false, _)) => {}
-    }
-    discard_side(&s.runtime, side);
-    crate::accounts::forget(&profile.map(|p| p.name).unwrap_or_default(), &s.runtime);
-    (
-        "done".into(),
-        "Switched to the API key; the subscription is signed out".into(),
-    )
-}
-
-/// Copy each of a login's `files` under `home` into the side home `dir` (`.tico-old`, as `adopt_files` keeps them), so
-/// `restore` puts them back as they were; one that was not there is removed again.
-fn keep_aside(
-    files: &[String],
-    home: &std::path::Path,
-    dir: &std::path::Path,
-    env: &Env,
-) -> Result<Vec<Moved>, String> {
-    let mut kept = vec![];
-    for rel in files {
-        let to = home.join(rel);
-        // Only a file that is not there may be left out; a link, a folder or one that cannot be looked at stops
-        // the switch before anything is signed out.
-        match std::fs::symlink_metadata(&to) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                kept.push(Moved { to, kept: None });
-                continue;
-            }
-            Ok(m) if m.is_file() => {}
-            Ok(_) => return Err(format!("{rel} is not a plain file")),
-            Err(e) => return Err(format!("{rel} could not be read ({})", e.kind())),
-        }
-        let copy = dir.join(".tico-old").join(rel);
-        if let Some(parent) = copy.parent() {
-            file_command(
-                &["mkdir", "-p", "-m", "700", &parent.display().to_string()],
-                env,
-            )?;
-        }
-        file_command(
-            &[
-                "cp",
-                "-p",
-                &to.display().to_string(),
-                &copy.display().to_string(),
-            ],
-            env,
-        )?;
-        kept.push(Moved {
-            to,
-            kept: Some(copy),
-        });
-    }
-    Ok(kept)
-}
-
-/// Delete the side home a use_key job signed in on, if it made one.
-fn discard_side(
-    runtime: &str,
-    side: Option<&(String, Env, std::path::PathBuf, std::path::PathBuf)>,
-) {
-    if let Some((_, env, _, dir)) = side {
-        if let Err(e) = file_command(&["rm", "-rf", &dir.display().to_string()], env) {
-            log(&format!(
-                "Tico runner: {runtime} new key left {}: {e}",
-                dir.display()
-            ));
-        }
-    }
 }
 
 /// Whether `runtime` is surely not signed in on `profile`: its home holds no file but what Tico put there when it
@@ -2879,58 +2297,9 @@ impl Logins {
         let named = (!s.profile.is_empty())
             .then(|| profile_for(&config, &s.profile))
             .flatten();
-        // A key job runs for a runtime with no browser sign-in too, and only on the computer's own login.
-        let key_job = ["clear_key", "use_key", "to_key"].contains(&s.kind.as_str());
-        if !s.profile.is_empty()
-            && ["sign_in", "switch", "to_subscription", "connect"].contains(&s.kind.as_str())
-        {
+        if !s.profile.is_empty() && ["sign_in", "switch", "connect"].contains(&s.kind.as_str()) {
             // One login per tool per computer, used by all its bots: no named subscription signs in any more.
             s.finish("failed", "Each computer has one login per AI tool; sign in the computer's login, or add another runner for a different account", runner, &default);
-        } else if key_job && !s.profile.is_empty() {
-            s.finish(
-                "failed",
-                &format!(
-                    "Subscription {} holds no key of this computer's; only its own login has one",
-                    s.profile
-                ),
-                runner,
-                &default,
-            );
-        } else if key_job && crate::signin::headless_names(&s.runtime).is_empty() {
-            s.finish(
-                "failed",
-                &format!("This computer does not hold a key for {}", s.runtime),
-                runner,
-                &default,
-            );
-        } else if key_job
-            && self
-                .sessions
-                .values()
-                .any(|o| o.live() && o.runtime == s.runtime && o.profile == s.profile)
-        {
-            s.finish(
-                "failed",
-                &format!("Another sign-in is already running for {}", s.runtime),
-                runner,
-                &default,
-            );
-        } else if s.kind == "clear_key" {
-            let (s2, r2) = (s.clone(), runner.clone());
-            std::thread::spawn(move || run_clear_key(s2, r2, config));
-        } else if s.kind == "use_key" || s.kind == "to_key" {
-            match tokio::runtime::Handle::try_current() {
-                Ok(handle) => {
-                    let (s2, r2) = (s.clone(), runner.clone());
-                    std::thread::spawn(move || run_use_key(s2, r2, config, handle));
-                }
-                Err(_) => s.finish(
-                    "failed",
-                    "The runner could not fetch the new key",
-                    runner,
-                    &default,
-                ),
-            }
         } else if crate::harness_tools::login_command(&s.runtime).is_none() {
             s.finish(
                 "failed",
@@ -2943,7 +2312,6 @@ impl Logins {
             "switch",
             "sign_out",
             "use_shared_key",
-            "to_subscription",
             "remove",
             "connect",
         ]
@@ -2995,7 +2363,7 @@ impl Logins {
                 runner,
                 &default,
             );
-        } else if (s.kind == "switch" || s.kind == "to_subscription")
+        } else if s.kind == "switch"
             && crate::harness_tools::login_command(&s.runtime)
                 .is_some_and(|l| l.keychain.iter().any(|p| p == crate::runner::platform()))
         {
