@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import strategy_bot, goals as G, hubdb as H, kpis as K
+from backend import goals as G, hubdb as H, kpis as K
 from backend.tests.helpers.api import post  # noqa: F401
 
 NOW = datetime(2026, 10, 26, 12, tzinfo=timezone.utc)
@@ -126,25 +126,6 @@ def test_person_colour_on_subgoal_stays_and_strategy_only_suggests(api, clock):
         assert row["suggest_status"] == "red"
         assert row["suggest_note"].startswith("Check-in ") and row["suggest_note"].endswith(": off track")
         assert status_events(c, child) == history
-
-
-def test_regular_checks_off_leaves_blank_auto_and_person_subgoals_untouched(api, clock):
-    with api.app.state.store.transaction() as c:
-        parent = make_goal(c)
-        children = [make_goal(c, parent["id"]) for _ in range(3)]
-        checkin(c, children[1], "on_track", days=2)
-        G.apply_auto(c, children[1]["id"])
-        G.set_status(c, ACTOR, children[2]["id"], "green", "A temporary exception.")
-        for child in children:
-            checkin(c, child, "off_track", days=1)
-        strategy_bot.set_checks(c, ACTOR, False)
-        before = [G.goal(c, g["id"]) for g in children]
-        history = [status_events(c, g) for g in children]
-    result = post(api, "goals/refresh", {})
-    assert result["changed"] == result["suggested"] == []
-    with api.app.state.store.read() as c:
-        assert [G.goal(c, g["id"]) for g in children] == before
-        assert [status_events(c, g) for g in children] == history
 
 
 def test_first_pass_colours_existing_blank_subgoals_and_records_each_automatic_change(api, clock):

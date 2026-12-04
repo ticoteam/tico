@@ -167,8 +167,6 @@ def set_preference(request: Request, key: str, body: M.Preference, deps: Injecte
             "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
             (who.actor, key, encode(kept), at),
         )
-        if key == strategy_bot.HIDE_PREF:
-            strategy_bot.mirror_hide(c, who.actor, encode(value), at)
         return {"key": key, "value": kept}
 
     return deps.mutate(request, body, work)

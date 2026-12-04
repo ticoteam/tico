@@ -10,7 +10,6 @@ from backend import hubdb as H
 from backend import learned as L
 from backend import run_header
 from backend import strategy as S
-from backend import strategy_bot
 from backend.auth import Identity
 from backend.tests.helpers.api import assign, get, post, ready, runner
 from backend.tests.helpers.engine import new_task
@@ -205,15 +204,6 @@ def test_a_newer_check_in_recolours_a_goal_a_person_coloured(company):
         row = G.goal(c, goal["id"])
     assert (row["status"], row["status_source"], row["suggest_status"]) == ("green", "auto", None)
     assert row["status_note"].startswith("Check-in ") and row["status_note"].endswith(": on track")
-
-
-def test_a_check_in_colours_its_goal_while_the_regular_checks_are_off(company):
-    with company.transaction() as c:
-        strategy_bot.set_checks(c, "human:ana", False)
-        goal = G.create(c, "human:ana", "Ship v2", "human:ana")
-        G.checkin_add(c, "human:ana", goal["id"], "Ahead of plan.", "on_track")
-        assert G.goal(c, goal["id"])["status"] == "green"
-        assert G.refresh(c) == {"changed": [], "suggested": [], "checked": 0}
 
 
 def test_new_goal_kpi_target_and_why_proposals_are_refused(api):
@@ -457,7 +447,7 @@ def test_the_assistant_never_links_retargets_or_unlinks_a_kpi_and_growth_still_d
     post(api, f"goals/{goal['id']}/kpis", {"kpi_id": other["id"]})
 
 
-def test_the_goal_save_helper_replays_no_kpi_link_step():
+def test_the_goal_save_helper_sends_only_a_turned_down_suggestion():
     from clients.commands import goals as commands
 
     class Api:
@@ -469,7 +459,7 @@ def test_the_goal_save_helper_replays_no_kpi_link_step():
         try:
             commands.goal_save(Api(), args)
         except ValueError as exc:
-            assert "read-back save step" in str(exc)
+            assert "turned-down" in str(exc)
         else:
             raise AssertionError(path)
 

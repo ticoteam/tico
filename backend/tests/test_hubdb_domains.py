@@ -40,7 +40,6 @@ MOVED = {
         "TASK_EVENT_COLUMNS",
         "history_event",
         "_task_event",
-        "_strategy_changed",
         "task_history",
     ),
     hubdb_task_rooms: (

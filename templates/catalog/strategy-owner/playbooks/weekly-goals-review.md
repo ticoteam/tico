@@ -1,12 +1,10 @@
 # Weekly goals review
 
 A short message to the team owner, and to the Chief of Staff if the team has one (`tico team show` shows the
-bots; use the one that owns the weekly brief). Under 200 words. It is the Monday note to the owner, and
-only above Passive (`level` in `tico goal strategy-bot`): the server starts this routine when the level is above
-Passive and pauses it back at Passive. Leave the routine as it is; at Passive, a run of it ends with one line
-saying the note is off at Passive.
+bots; use the one that owns the weekly brief). Under 200 words. It is the Monday note to the owner, who starts or
+pauses this routine in Routines. Leave the routine as it is.
 
-Inputs: `tico goal list --all`, `tico proposal list`, the week's pass reports, `tico strategy show`, `tico goal strategy-bot`, and `tico lens runs`.
+Inputs: `tico goal list --all`, `tico proposal list`, the week's pass reports and `tico strategy show`.
 
 Run `playbooks/goals-make-sense.md` first, so the proposals it files are in the list. Facts first, then
 interpretation, labelled:
@@ -21,19 +19,8 @@ interpretation, labelled:
    goal and KPI you would suggest; a bet in both is one line, and none is a line too. When there is a version
    and `proof_since` in `tico strategy show` is null (How we know they want it is empty) or more than 30 days ago,
    run `playbooks/keep-proof-current.md` first, then add one line: how old it is, and that a proposal is in Needs you,
-   one was already waiting, or nothing new was found. At level 2, one line on
-   the recoveries waiting and what the approved ones changed. At level 3, one
-   line per decision you made this week (from `memory/decisions.md`: the goal, what you did, why), and that each has an Undo in
-   the Strategy Owner log.
-7. The level-3 offer, at level 2 only when `level3_offer.due` in `tico goal strategy-bot` is true (10 recoveries approved
-   in a row with your pick unchanged, and none offered in the last 30 days): one sentence saying so, and that the owner
-   can raise the level in Settings > Strategy Owner if they want. Then record it with
-   `tico goal strategy-bot-level3-offer`, so it
-   is offered once. Never raise the level yourself, never ask again before it is due, and never press.
-   Also one line suggesting a lens (`tico lens list`; Scenarios, Pre-mortem, Blue Ocean, or Startup idea check for a young company) when no lens has run
-   against the live strategy in the last 90 days (`tico lens runs`). It is a suggestion in the note; never
-   run one yourself from this routine.
+   one was already waiting, or nothing new was found.
 Say plainly when nothing needs attention. Send it with `tico message send <person> "<text>"`, and to the Chief of Staff
 the same text. Nothing goes outside the team.
 
-**Done when:** the note is sent to the owner (and to the Chief of Staff, if the team has one), under 200 words, or the run has ended with the one-line Passive note.
+**Done when:** the note is sent to the owner (and to the Chief of Staff, if the team has one), under 200 words.

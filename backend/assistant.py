@@ -773,6 +773,8 @@ _PROPOSABLE = [
         ("POST", r"/api/v2/access/(?:people|humans)(/[^/]+)?"),
         ("PUT", r"/api/v2/providers"),
         ("PATCH", r"/api/v2/files/[^/]+"),
+        # A goal read-back's own card (backend/goal_read_back.py): the tap saves exactly what Tico stored with it.
+        ("POST", r"/api/v2/goals/read-back/[^/]+/save"),
     )
 ]
 # What only Agent Ops may propose, for a person who asked it in chat (backend/agent_ops_act.py lists the routes it

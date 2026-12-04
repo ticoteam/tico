@@ -1743,7 +1743,7 @@ def task_create(
 
     # Bots (and Assistant/Agent Ops acting for a person) publish only through an approved publication.
     if visibility == 'public' or public_title or public_summary:
-        from .strategy_acts import gate  # pyright: ignore[reportUnknownVariableType]
+        from .person_only import gate  # pyright: ignore[reportUnknownVariableType]
 
         cast(Any, gate)(conn, actor, "publish", f"publish a new task's public text: {public_title or title}")
     bot_review = (H.is_bot(actor) or H.VIA.get()) and BOTS_NEED_A_PUBLISH_OK
@@ -2511,10 +2511,6 @@ def task_update(
     if rank is not None:
         sets.append("rank=:rank")
         args["rank"] = float(rank)
-        # A queue move writes no event of its own, except on a task a Strategy Owner decision changed: its Undo keeps a
-        # later move, even one back to the same place (backend/strategy_acts.py).
-        if float(rank) != row.get("rank") and H._strategy_changed(conn, task_id):
-            H._task_event(conn, task_id, actor, "rank", row.get("rank"), float(rank), note or "")
     if goal_id is not None and (goal_id or None) != row.get("goal_id"):
         sets.append("goal_id=:goal_id")
         args["goal_id"] = goal_id or None

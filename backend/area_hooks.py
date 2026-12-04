@@ -1,10 +1,9 @@
 # pyright: strict
-"""How Core reaches Finance, Market and the lenses, Non-Core areas, without importing them (scripts/landmines.py
+"""How Core reaches Finance and Market, Non-Core areas, without importing them (scripts/landmines.py
 `core-imports-app`, and `core-imports-module` for Finance and Market under backend/modules/). Each area registers here
 what Core calls of it (backend/modules/finance/registration.py for Finance, backend/modules/market/registration.py for
-Market, backend/modules/areas/registration.py for the lenses, each called by backend/api_routing.py register_modules),
-and Core reads it with `finance()`, `market()` or `lenses()`. Only backend/app.py, which builds and starts the app,
-still imports an area itself (the lenses; Finance's and Market's routes it imports as a registrar).
+Market, each called by backend/api_routing.py register_modules), and Core reads it with `finance()` or `market()`. Only
+backend/app.py, which builds and starts the app, imports Finance's and Market's routes, as a registrar.
 
 - Finance (backend/modules/finance/finance/ and the Finance Owner, backend/modules/finance/bookkeeper.py): Finance upkeep's reads and the Finance
   Owner's checks, an automation's routine filed in the Finance pipeline,
@@ -25,7 +24,6 @@ still imports an area itself (the lenses; Finance's and Market's routes it impor
   market history (learnings), a market claim readable in a task (Librarian setup) and when the daily curate routine has
   nothing to read (routines). Also the Librarian's market routines and the market snapshot a store's start seeds
   (backend/store.py), reached only after that start's own register_modules.
-- Lenses (backend/lenses.py): a lens's name, for a strategy proposal a lens filed (goal asks, strategy cards).
 
 Every process that serves Core registers first: create_app, `manage.py` commands and the test session. A process that
 did not gets a LookupError naming the missing step, never a silent default, so an area that is not there cannot look
@@ -365,18 +363,10 @@ class Market(Protocol):
         ...
 
 
-class Lenses(Protocol):
-    """What Core needs of the lenses."""
-
-    def name(self, lens_id: Any) -> str | None:
-        """A lens's name, or None for no such lens."""
-        ...
-
-
 _finance: Finance | None = None
 _finance_stores: StoreHooks[Finance] = StoreHooks()
 _market: Market | None = None
-_lenses: Lenses | None = None
+
 FINANCE = "finance"
 NOT_REGISTERED = "Finance is not registered: call backend.api_routing.register_modules() first"
 
@@ -648,11 +638,6 @@ def register_market(area: Market) -> None:
     _market = area
 
 
-def register_lenses(area: Lenses) -> None:
-    global _lenses
-    _lenses = area
-
-
 def finance() -> Finance:
     """Finance as Core reaches it, per store (finance_of). A LookupError only while no Finance is registered at all:
     a store that registered its own (Finance Off) reaches it even when the process registered none."""
@@ -665,9 +650,3 @@ def market() -> Market:
     if _market is None:
         raise LookupError("Market is not registered: call backend.api_routing.register_modules() first")
     return _market
-
-
-def lenses() -> Lenses:
-    if _lenses is None:
-        raise LookupError("Lenses is not registered: call backend.api_routing.register_modules() first")
-    return _lenses

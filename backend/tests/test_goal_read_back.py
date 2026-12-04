@@ -1,6 +1,6 @@
-"""Goals agreed in words (backend/goal_read_back.py; spec chat-first-goals.md, criteria 1-5, 8, 9, 11, 12): the owner's
-Assistant asks Tico to read back changes in the owner's chat, and the owner's yes to that message saves exactly what it
-read back, or nothing."""
+"""Goals read back (backend/goal_read_back.py; spec chat-first-goals.md): the owner's Assistant asks Tico to read
+back changes in the owner's chat, with a Confirm card under it. Only the owner's tap on that card saves, exactly the
+steps Tico stored, once; the Assistant's own turn saves nothing, however the owner replied."""
 
 import json
 
@@ -10,7 +10,7 @@ from backend import goal_read_back as GR
 from backend import goals as G
 from backend.store import H
 from backend.tests.helpers.api import get, post  # noqa: F401
-from backend.tests.helpers.assistant import asked, say, turn_message
+from backend.tests.helpers.assistant import asked, say
 from backend.tests.helpers.strategy_bot_chat import strategy_bot, turn
 from backend.tests.helpers.goal_read_back import goal
 
@@ -27,7 +27,7 @@ def finish(api, r, attempt, text="Done."):
 
 def reply(api, r, attempt, words):
     """The owner's Assistant turn ends on its read-back; the owner answers, and that starts its next turn."""
-    finish(api, r, attempt, "Want me to save it?")
+    finish(api, r, attempt, "It's on the card.")
     assert say(api, words)
     return post(api, "jobs/claim", {}, token=r["token"])["attempt"]
 
@@ -45,23 +45,27 @@ def room_messages(api):
         ]
 
 
-def backdate(api, minutes, *ids):
-    with api.app.state.store.transaction() as c:
-        for i, mid in enumerate(ids):
-            c.execute(
-                "UPDATE messages SET created_at=? WHERE id=?",
-                (H.shift(H.now(), seconds=-minutes * 60 - len(ids) + i), mid),
-            )
-
-
 def read_back(api, attempt, *changes, expected=200):
     return post(api, "goals/read-back", {"changes": list(changes)}, token=attempt["token"], expected=expected)
 
 
 def save(api, attempt, step, expected=200, ref="turn"):
+    """The Assistant's own turn making one of the read-back's saves, citing the owner's message."""
     return asked(
         api, step["path"].removeprefix("/api/v2/"), json.loads(step["body"]), attempt["token"], ref, expected=expected
     )
+
+
+def tap(api, back, token="ana-test"):
+    """The owner's tap on the read-back's Confirm card: the card as it settled."""
+    return post(api, f"assistant/actions/{back['action']}/confirm", {}, token=token)["action"]
+
+
+def saved(api, back):
+    with api.app.state.store.read() as c:
+        return c.execute(
+            "SELECT count(*) FROM events WHERE action=? AND target=?", (GR.SAVED, back["message_id"])
+        ).fetchone()[0]
 
 
 NEW_GOAL = {
@@ -72,7 +76,7 @@ NEW_GOAL = {
 }
 
 
-def test_a_new_goal_is_read_back_by_tico_and_a_plain_yes_saves_exactly_it_as_the_owner(api):
+def test_a_new_goal_is_read_back_with_a_confirm_card_and_only_the_tap_saves_exactly_it_once(api):
     strategy_bot(api)
     serves = goal(api, "Developers and small companies keep using Tico", owner="company")
     r, attempt = turn(api, "assistant", "ana-test", "Set a goal for Ops: get 100 companies to try Tico")
@@ -83,280 +87,45 @@ def test_a_new_goal_is_read_back_by_tico_and_a_plain_yes_saves_exactly_it_as_the
     assert text.startswith("I'll save this goal:\n**Get 100 companies to try Tico** · owner ")
     assert "supports “Developers and small companies keep using Tico”" in text
     assert "Why “Proof that small teams adopt it”" in text
-    assert text.endswith("Shall I save it?")
-    # Tico wrote it, as the Assistant's reply in the owner's chat; the turn's closing text is not posted after it.
+    assert text.endswith(GR.CLOSING)
+    # Tico wrote it, as the Assistant's reply in the owner's chat, with the card under it.
     said = room_messages(api)
-    assert (said[-1]["id"], said[-1]["sender_id"]) == (back["message_id"], "bot:assistant")
-    # Before the yes, nothing saves, cited or not.
+    assert (said[-2]["id"], said[-2]["sender_id"]) == (back["message_id"], "bot:assistant")
+    card = get(api, "assistant/actions/" + back["action"])["action"]
+    assert (card["status"], card["method"], card["path"]) == ("pending", "POST", GR.save_path(back["message_id"]))
+    # The Assistant's turn saves nothing, whatever the owner replied: not a step, not the card's own save.
     first, why = back["changes"][0]["steps"]
-    assert save(api, attempt, first, expected=403)["error"]["code"] == "not_agreed"
-    assert (
-        post(api, "goals", json.loads(first["body"]), token=attempt["token"], expected=403)["error"]["code"]
-        == "not_agreed"
-    )
     attempt = reply(api, r, attempt, "yes")
-    assert room_messages(api)[-2]["id"] == back["message_id"]
-    made = save(api, attempt, first)
-    gid = made["goal"]["id"]
-    link = made["read_back"]["link"]
-    assert made["read_back"] == {"change": 1, "step": 1, "steps": 2, "saved": True, "link": link}
-    assert link.endswith(f"/#/goals/{gid}")
-    # The Why goes on the goal this read-back made, and nowhere else.
-    save(api, attempt, {**why, "path": f"/api/v2/goals/{serves['id']}/why"}, expected=403)
-    save(api, attempt, {**why, "path": why["path"].replace(GR.NEW, gid)})
-    # Saved exactly as read back, and once.
+    for denied in (
+        save(api, attempt, first, expected=403),
+        post(api, "goals", json.loads(first["body"]), token=attempt["token"], expected=403),
+        asked(api, GR.save_path(back["message_id"]).removeprefix("/api/v2/"), {}, attempt["token"], "turn", 403),
+    ):
+        assert denied["error"]["code"] == "not_agreed"
+    assert saved(api, back) == 0
+    # The owner's tap saves both steps, as stored, as the owner.
+    done = tap(api, back)
+    assert done["status"] == "done", done
+    with api.app.state.store.read() as c:
+        gid = c.execute("SELECT id FROM goals WHERE title='Get 100 companies to try Tico'").fetchone()[0]
+        row = c.execute("SELECT actor FROM events WHERE action='goal.create' AND target=?", (gid,)).fetchone()
+    assert row["actor"] == "human:ana"
     shown = get(api, "goals/" + gid)["goal"]
-    assert (shown["title"], shown["owner_id"], shown["parent_id"]) == (
-        "Get 100 companies to try Tico",
+    assert (shown["owner_id"], shown["parent_id"], shown["why"]) == (
         "bot:ops",
         serves["id"],
+        "Proof that small teams adopt it",
     )
-    assert shown["why"] == "Proof that small teams adopt it"
-    assert save(api, attempt, first, expected=409)["error"]["code"] == "conflict"
-    # Recorded as the owner, via their Assistant, citing their yes and the read-back.
-    with api.app.state.store.read() as c:
-        row = c.execute("SELECT actor, detail FROM events WHERE action='goal.create' AND target=?", (gid,)).fetchone()
-    detail = H._json(row["detail"], {})
-    assert row["actor"] == "human:ana" and detail["via"] == "assistant"
-    assert {k: detail["delegation"][k] for k in ("for", "cited", "assistant", "goal_read_back", "change", "words")} == {
-        "for": "human:ana",
-        "cited": turn_message(api, attempt),
-        "assistant": "bot:assistant",
-        "goal_read_back": back["message_id"],
-        "change": 1,
-        "words": "yes",
-    }
+    assert saved(api, back) == 2
+    # Once: the card is spent, and the save itself refuses a second run.
+    post(api, f"assistant/actions/{back['action']}/confirm", {}, expected=409)
+    again = post(api, GR.save_path(back["message_id"]).removeprefix("/api/v2/"), {}, expected=409)["error"]
+    assert again["code"] == "conflict"
     status = get(api, "goals/read-back/" + back["message_id"], attempt["token"])["changes"][0]
-    assert (status["saved"], status["agreed"], status["link"]) == (True, True, made["read_back"]["link"])
+    assert status["saved"] is True and status["link"].endswith(f"/#/goals/{gid}")
 
 
-def test_a_plan_of_28_goals_is_read_back_once_and_one_yes_saves_all_28(api):
-    # Spec one-yes-per-request, criterion 1: the whole plan at once, one yes, every change saved, no second read-back.
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Set goals for all my owner bots")
-    plan = [{"kind": "goal_create", "title": f"Owner goal {i}", "owner": "ops"} for i in range(1, 29)]
-    back = read_back(api, attempt, *plan)
-    assert len(back["changes"]) == 28
-    assert back["text"].startswith("I'll save these 28 changes:\n1. ")
-    assert back["text"].endswith("Shall I save all 28?")
-    attempt = reply(api, r, attempt, "yes")
-    for ch in back["changes"]:
-        save(api, attempt, ch["steps"][0])
-    titles = {g["title"] for g in get(api, "goals?all=true")["goals"]}
-    assert {f"Owner goal {i}" for i in range(1, 29)} <= titles
-    # One plan, one read-back: nothing else of Tico's in the chat after the yes.
-    reads = [m for m in room_messages(api) if m["body"].startswith("I'll save")]
-    assert [m["id"] for m in reads] == [back["message_id"]]
-
-
-def test_agreement_in_the_owners_own_words_saves(api):
-    # Criterion 2: any reply that clearly agrees; the Assistant judges the words, Tico no longer lists them.
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Set a goal for Ops")
-    for words in ("sure, go for it", "do it", "No problem, save it", "y"):
-        step = read_back(api, attempt, {**NEW_GOAL, "title": words})["changes"][0]["steps"][0]
-        attempt = reply(api, r, attempt, words)
-        assert save(api, attempt, step)["goal"]["title"] == words, words
-
-
-def test_the_owners_words_by_number_still_limit_what_is_saved():
-    six = set(range(1, 7))
-    for words in ("yes", "sure, go for it", "ok, thanks", "yes but make it 50", "go"):
-        assert GR.agreed(words, 6) == six, words
-    assert GR.agreed("yes to 1 and 3", 6) == {1, 3}
-    assert GR.agreed("yes to 1, 3 and 5, no to 2", 6) == {1, 3, 5}
-    assert GR.agreed("yes to #2", 6) == {2}
-    assert GR.agreed("yes except 2", 6) == {1, 3, 4, 5, 6}
-    assert GR.agreed("yes to all but 2 and 4", 6) == {1, 3, 5, 6}
-    # A number the plan does not have is not a yes: the Assistant asks again.
-    for words in ("yes to 7", "yes to 1, no to 1", "yes except 1, 2, 3, 4, 5, 6", "yes to 0"):
-        assert GR.agreed(words, 6) is None, words
-
-
-def test_a_question_between_the_plan_and_the_yes_keeps_the_plan(api):
-    # Criterion 3: a question, its answer, a notice in between: the later yes saves the plan without a new read-back.
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Set a goal for Ops")
-    back = read_back(api, attempt, NEW_GOAL)
-    step = back["changes"][0]["steps"][0]
-    attempt = reply(api, r, attempt, "what does weekly mean here?")
-    finish(api, r, attempt, "It is counted every Monday.")
-    with api.app.state.store.transaction() as c:
-        room = H.conversation(c, get(api, "assistant")["room_id"])
-        H._write_message(
-            c, H.TICO_ACTOR, "human:ana", "Ops finished a task", room, "notice", {"assistant": True}, None, None
-        )
-    assert say(api, "great, go ahead")
-    attempt = post(api, "jobs/claim", {}, token=r["token"])["attempt"]
-    assert save(api, attempt, step)["read_back"]["saved"] is True
-    assert [m["id"] for m in room_messages(api) if m["body"].startswith("I'll save")] == [back["message_id"]]
-
-
-def test_a_change_asked_for_replaces_the_plan_and_only_the_changed_plan_saves(api):
-    # Criterion 4: nothing is saved until the owner agrees to the changed plan; the old plan no longer saves.
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Set a goal for Ops")
-    old = read_back(api, attempt, NEW_GOAL)["changes"][0]["steps"][0]
-    attempt = reply(api, r, attempt, "make it 50 companies")
-    changed = {**NEW_GOAL, "title": "Get 50 companies to try Tico"}
-    new = read_back(api, attempt, changed)["changes"][0]["steps"][0]
-    attempt = reply(api, r, attempt, "yes")
-    refused = save(api, attempt, old, expected=403)["error"]
-    assert refused["code"] == "not_agreed"
-    assert save(api, attempt, new)["goal"]["title"] == "Get 50 companies to try Tico"
-    # A plan read back after the yes replaces the one the yes answered.
-    attempt = reply(api, r, attempt, "and one for Support")
-    first = read_back(api, attempt, {**NEW_GOAL, "title": "Answer support in a day"})["changes"][0]["steps"][0]
-    attempt = reply(api, r, attempt, "yes")
-    read_back(api, attempt, {**NEW_GOAL, "title": "Answer support in an hour"})
-    refused = save(api, attempt, first, expected=403)["error"]
-    assert refused["code"] == "not_agreed" and "newer read-back" in refused["detail"]
-    titles = {g["title"] for g in get(api, "goals?all=true")["goals"]}
-    assert NEW_GOAL["title"] not in titles and "Answer support in a day" not in titles
-
-
-def test_after_the_yes_thanks_changes_nothing_and_stop_halts_the_rest(api):
-    # Criterion 5: what is agreed is saved; only a stop halts it, and the read-back says what was and wasn't saved.
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Set three goals for Ops")
-    plan = [{"kind": "goal_create", "title": f"Ops goal {i}", "owner": "ops"} for i in (1, 2, 3)]
-    back = read_back(api, attempt, *plan)
-    steps = [ch["steps"][0] for ch in back["changes"]]
-    attempt = reply(api, r, attempt, "yes")
-    save(api, attempt, steps[0])
-    with api.app.state.store.transaction() as c:
-        room = H.conversation(c, get(api, "assistant")["room_id"])
-        H._write_message(c, "human:ana", "bot:assistant", "thanks!", room, "say", {"assistant": True}, None, None)
-    save(api, attempt, steps[1])
-    with api.app.state.store.transaction() as c:
-        H._write_message(c, "human:ana", "bot:assistant", "stop", room, "say", {"assistant": True}, None, None)
-    refused = save(api, attempt, steps[2], expected=403)["error"]
-    assert refused["code"] == "not_agreed" and "stop" in refused["detail"]
-    status = get(api, "goals/read-back/" + back["message_id"], attempt["token"])["changes"]
-    assert [s["saved"] for s in status] == [True, True, False]
-    assert "stop" in status[2]["reason"]
-    titles = {g["title"] for g in get(api, "goals?all=true")["goals"]}
-    assert {"Ops goal 1", "Ops goal 2"} <= titles and "Ops goal 3" not in titles
-
-
-def test_the_stop_words_halt_and_a_yes_that_opens_with_no_does_not():
-    for words in (
-        "stop",
-        "Stop!",
-        "wait",
-        "hold on",
-        "cancel that",
-        "no",
-        "don't save the rest",
-        "never mind",
-        # A stop anywhere in the message, as a voice transcript gives it.
-        "please stop",
-        "ok stop",
-        "actually, wait",
-        "hang on",
-        "hold up",
-        "that is wrong, stop",
-    ):
-        assert GR.halts(words), words
-    for words in (
-        "thanks",
-        "no problem",
-        "no worries, thanks",
-        "great",
-        "what about Support?",
-        "Now the next one",
-        # "no" and "don't" inside an agreement are not a stop; only at the start of a reply.
-        "yes to 1 and 3, no to 2",
-        "yes, no changes",
-        "looks good, no objections",
-        "sure, I don't mind",
-        "go ahead, no need to ask again",
-        "yes please, can't wait",
-        "thanks, no more for now",
-    ):
-        assert not GR.halts(words), words
-
-
-def test_agreements_that_say_no_or_dont_inside_them_save(api):
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Set three goals for Ops")
-    plan = [{"kind": "goal_create", "title": f"Ops goal {i}", "owner": "ops"} for i in (1, 2, 3)]
-    steps = [ch["steps"][0] for ch in read_back(api, attempt, *plan)["changes"]]
-    attempt = reply(api, r, attempt, "yes to 1 and 3, no to 2")
-    save(api, attempt, steps[0])
-    save(api, attempt, steps[2])
-    assert save(api, attempt, steps[1], expected=403)["error"]["code"] == "not_agreed"
-    for words in ("yes, no changes", "sure, I don't mind"):
-        attempt = reply(api, r, attempt, "and one more")
-        step = read_back(api, attempt, {**NEW_GOAL, "title": words})["changes"][0]["steps"][0]
-        attempt = reply(api, r, attempt, words)
-        assert save(api, attempt, step)["goal"]["title"] == words, words
-
-
-def test_thanks_no_more_after_the_yes_keeps_saving(api):
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Set two goals for Ops")
-    plan = [{"kind": "goal_create", "title": f"Ops goal {i}", "owner": "ops"} for i in (1, 2)]
-    steps = [ch["steps"][0] for ch in read_back(api, attempt, *plan)["changes"]]
-    attempt = reply(api, r, attempt, "yes")
-    save(api, attempt, steps[0])
-    with api.app.state.store.transaction() as c:
-        room = H.conversation(c, get(api, "assistant")["room_id"])
-        H._write_message(
-            c, "human:ana", "bot:assistant", "thanks, no more for now", room, "say", {"assistant": True}, None, None
-        )
-    save(api, attempt, steps[1])
-
-
-def test_a_stop_cited_as_the_yes_saves_nothing(api):
-    # A message that would halt the saves after the yes is not a yes either.
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Set a goal for Ops")
-    step = read_back(api, attempt, NEW_GOAL)["changes"][0]["steps"][0]
-    for words in ("wait", "ok stop", "no, make it 50"):
-        attempt = reply(api, r, attempt, words)
-        refused = save(api, attempt, step, expected=403)["error"]
-        assert refused["code"] == "not_agreed", words
-    assert [g for g in get(api, "goals?all=true")["goals"] if g["title"] == NEW_GOAL["title"]] == []
-
-
-def test_after_a_yes_by_number_only_a_yes_by_number_saves_more_of_that_plan(api):
-    # A later "thanks" or "ok" cited as agreement does not widen a yes to some: the Assistant reads back what is left.
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Set three goals for Ops")
-    plan = [{"kind": "goal_create", "title": f"Ops goal {i}", "owner": "ops"} for i in (1, 2, 3)]
-    steps = [ch["steps"][0] for ch in read_back(api, attempt, *plan)["changes"]]
-    attempt = reply(api, r, attempt, "yes to 1 and 3")
-    save(api, attempt, steps[0])
-    save(api, attempt, steps[2])
-    attempt = reply(api, r, attempt, "ok thanks")
-    refused = save(api, attempt, steps[1], expected=403)["error"]
-    assert refused["code"] == "not_agreed" and "by number" in refused["detail"]
-    attempt = reply(api, r, attempt, "yes to 2")
-    save(api, attempt, steps[1])
-
-
-def test_a_plan_stands_past_thirty_minutes(api):
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Set a goal for Ops")
-    asked_for = turn_message(api, attempt)
-    back = read_back(api, attempt, NEW_GOAL)
-    backdate(api, 120, asked_for, back["message_id"])
-    attempt = reply(api, r, attempt, "yes")
-    assert save(api, attempt, back["changes"][0]["steps"][0])["goal"]["title"] == NEW_GOAL["title"]
-
-
-def test_only_the_owners_reply_after_the_plan_saves(api):
-    # Stays: Tico still needs the owner's own message after the plan, and saves only what the plan shows.
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Set a goal for Ops")
-    step = read_back(api, attempt, NEW_GOAL)["changes"][0]["steps"][0]
-    # The turn that read the plan back cites the request, which came before it: not agreed.
-    assert save(api, attempt, step, expected=403)["error"]["code"] == "not_agreed"
-    assert [g for g in get(api, "goals?all=true")["goals"] if g["title"] == NEW_GOAL["title"]] == []
-
-
-def test_a_save_that_differs_from_the_read_back_is_refused_and_saves_nothing(api):
+def test_a_step_the_turn_changes_is_refused_not_agreed_and_the_tap_saves_the_stored_one(api):
     strategy_bot(api)
     other = goal(api, "Keep the bots running")
     target = goal(api, "Launch the docs")
@@ -365,6 +134,7 @@ def test_a_save_that_differs_from_the_read_back_is_refused_and_saves_nothing(api
     step = back["changes"][0]["steps"][0]
     attempt = reply(api, r, attempt, "yes")
     for changed in (
+        step,  # the step as read back
         {**step, "body": '{"title": "Ship the docs v2"}'},  # another value
         {**step, "body": '{"title": "Ship the docs", "owner": "assistant"}'},  # another field
         {**step, "path": f"/api/v2/goals/{other['id']}"},  # another goal
@@ -375,8 +145,37 @@ def test_a_save_that_differs_from_the_read_back_is_refused_and_saves_nothing(api
         "Launch the docs",
         "Keep the bots running",
     ]
-    # The same save, said another way (an owner by slug or by actor), is the same save.
-    assert save(api, attempt, step)["goal"]["title"] == "Ship the docs"
+    assert tap(api, back)["status"] == "done"
+    assert [get(api, "goals/" + g["id"])["goal"]["title"] for g in (target, other)] == [
+        "Ship the docs",
+        "Keep the bots running",
+    ]
+
+
+def test_a_plan_of_28_goals_is_read_back_once_and_one_tap_saves_all_28(api):
+    strategy_bot(api)
+    _, attempt = turn(api, "assistant", "ana-test", "Set up the owner goals")
+    plan = [{"kind": "goal_create", "title": f"Owner goal {i}", "owner": "ops"} for i in range(1, 29)]
+    back = read_back(api, attempt, *plan)
+    assert back["text"].startswith("I'll save these 28 changes:\n1. **Owner goal 1**")
+    assert len(room_messages(api)) and tap(api, back)["status"] == "done"
+    with api.app.state.store.read() as c:
+        titles = {r[0] for r in c.execute("SELECT title FROM goals WHERE title LIKE 'Owner goal %'")}
+    assert titles == {f"Owner goal {i}" for i in range(1, 29)}
+
+
+def test_a_new_read_back_replaces_the_old_one_and_only_its_card_saves(api):
+    strategy_bot(api)
+    row = goal(api, "Launch the docs")
+    r, attempt = turn(api, "assistant", "ana-test", "Rename the docs goal")
+    first = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Ship the docs"})
+    attempt = reply(api, r, attempt, "No, make it Publish the docs")
+    second = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Publish the docs"})
+    stale = tap(api, first)
+    assert stale["status"] == "failed" and "newer read-back" in json.dumps(stale)
+    assert get(api, "goals/" + row["id"])["goal"]["title"] == "Launch the docs"
+    assert tap(api, second)["status"] == "done"
+    assert get(api, "goals/" + row["id"])["goal"]["title"] == "Publish the docs"
 
 
 def test_a_change_to_a_goal_reads_back_was_and_now_for_the_changed_fields_only(api):
@@ -430,92 +229,58 @@ def six_changes(api):
     )
 
 
-def test_yes_to_1_and_3_of_six_saves_only_those_and_says_why_not_for_the_rest(api):
+def test_six_changes_are_one_card_and_its_tap_settles_the_suggestion_too(api):
     a, b, c3, d, wording, changes = six_changes(api)
     r, attempt = turn(api, "assistant", "ana-test", "Go through my goals")
     back = read_back(api, attempt, *changes)
     lines = back["text"].split("\n")
     assert lines[0] == "I'll save these 6 changes:" and lines[1].startswith("1. Change **Launch the docs**: title was")
-    assert lines[3].startswith("3. Change **Hire a support lead**: title was")
     assert lines[4] == (
         "4. Accept the suggestion on **Win ten customers**: Title was “Win ten customers”, now "
         "“Win ten paying customers”"
     )
-    assert back["text"].endswith("Shall I save all 6?")
-    steps = [ch["steps"][0] for ch in back["changes"]]
-    attempt = reply(api, r, attempt, "yes to 1 and 3")
-    save(api, attempt, steps[0])
-    save(api, attempt, steps[2])
-    for n in (2, 4, 5, 6):
-        refused = save(api, attempt, steps[n - 1], expected=403)["error"]
-        assert refused["code"] == "not_agreed" and f"did not say yes to change {n}" in refused["detail"]
+    assert tap(api, back)["status"] == "done"
     assert get(api, "goals/" + a["id"])["goal"]["title"] == "Ship the docs"
-    assert get(api, "goals/" + b["id"])["goal"]["why"] == ""
-    assert get(api, "goals/" + d["id"])["goal"]["title"] == "Hire a support lead by March"
-    assert get(api, "goals/" + c3["id"])["goal"]["title"] == "Win ten customers"
-    status = get(api, "goals/read-back/" + back["message_id"], attempt["token"])["changes"]
-    assert [(s["n"], s["saved"], s["agreed"]) for s in status] == [
-        (1, True, True),
-        (2, False, False),
-        (3, True, True),
-        (4, False, False),
-        (5, False, False),
-        (6, False, False),
-    ]
-    assert {s["reason"] for s in status if not s["saved"]} == {"The owner did not say yes to it"}
-
-
-def test_yes_to_all_settles_a_suggestion_and_its_card_leaves(api):
-    a, b, c3, d, wording, changes = six_changes(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Go through the suggestions")
-    back = read_back(api, attempt, changes[3])
-    attempt = reply(api, r, attempt, "go ahead")
-    assert save(api, attempt, back["changes"][0]["steps"][0])["proposal"]["status"] == "confirmed"
+    assert get(api, "goals/" + b["id"])["goal"]["why"] == "Customers rely on them"
     assert get(api, "goals/" + c3["id"])["goal"]["title"] == "Win ten paying customers"
+    with api.app.state.store.read() as c:
+        assert G.proposal(c, wording["id"])["status"] == "confirmed"
 
 
 def test_a_suggestion_someone_settled_after_the_read_back_saves_nothing_and_says_so(api):
     a, b, c3, d, wording, changes = six_changes(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Go through the suggestions")
-    back = read_back(api, attempt, changes[3])
-    attempt = reply(api, r, attempt, "yes")
+    _, attempt = turn(api, "assistant", "ana-test", "Go through the suggestions")
+    back = read_back(api, attempt, changes[0], changes[3])
     with api.app.state.store.transaction() as c:
         G.decide(c, "human:ana", wording["id"], "reject")
-    refused = save(api, attempt, back["changes"][0]["steps"][0], expected=409)["error"]
+    refused = post(api, GR.save_path(back["message_id"]).removeprefix("/api/v2/"), {}, expected=409)["error"]
     assert refused["code"] == "goal_changed" and "ana turned down the suggestion" in refused["detail"]
+    # All or nothing: change 1 was not saved either.
+    assert get(api, "goals/" + a["id"])["goal"]["title"] == "Launch the docs"
     assert get(api, "goals/" + c3["id"])["goal"]["title"] == "Win ten customers"
+    assert saved(api, back) == 0
 
 
 def test_a_goal_someone_changed_after_the_read_back_saves_nothing_and_says_what_changed(api):
     strategy_bot(api)
     row = goal(api, "Launch the docs")
     r, attempt = turn(api, "assistant", "ana-test", "Rename the docs goal")
-    back = read_back(
-        api,
-        attempt,
+    plan = (
         {"kind": "goal_update", "goal_id": row["id"], "title": "Ship the docs"},
         {"kind": "goal_update", "goal_id": row["id"], "why": "New teams start from them"},
     )
-    attempt = reply(api, r, attempt, "yes")
+    back = read_back(api, attempt, *plan)
     with api.app.state.store.transaction() as c:
         G.update(c, "human:ben", row["id"], title="Publish the docs")
-    for ch in back["changes"]:
-        refused = save(api, attempt, ch["steps"][0], expected=409)["error"]
-        assert refused["code"] == "goal_changed"
-        assert "ben changed the title from “Launch the docs” to “Publish the docs”" in refused["detail"]
+    stale = tap(api, back)
+    assert stale["status"] == "failed"
+    assert "ben changed the title from “Launch the docs” to “Publish the docs”" in json.dumps(stale, ensure_ascii=False)
     shown = get(api, "goals/" + row["id"])["goal"]
     assert (shown["title"], shown["why"]) == ("Publish the docs", "")
     # Its own saves are not someone else's change: a fresh read-back saves both.
     attempt = reply(api, r, attempt, "Try again")
-    back = read_back(
-        api,
-        attempt,
-        {"kind": "goal_update", "goal_id": row["id"], "title": "Ship the docs"},
-        {"kind": "goal_update", "goal_id": row["id"], "why": "New teams start from them"},
-    )
-    attempt = reply(api, r, attempt, "yes")
-    for ch in back["changes"]:
-        save(api, attempt, ch["steps"][0])
+    back = read_back(api, attempt, *plan)
+    assert tap(api, back)["status"] == "done"
     shown = get(api, "goals/" + row["id"])["goal"]
     assert (shown["title"], shown["why"]) == ("Ship the docs", "New teams start from them")
 
@@ -523,24 +288,23 @@ def test_a_goal_someone_changed_after_the_read_back_saves_nothing_and_says_what_
 def test_what_stays_a_click_is_refused_at_read_back_with_one_reason_and_nothing_is_posted(api):
     strategy_bot(api)
     row = goal(api, "Launch the docs")
-    r, attempt = turn(api, "assistant", "ana-test", "Make the docs goal green and log 40 pages")
+    _, attempt = turn(api, "assistant", "ana-test", "Make the docs goal green and log 40 pages")
     before = len(room_messages(api))
-    for change, word in (
-        ({"kind": "goal_update", "goal_id": row["id"], "status": "green"}, "colour"),
-        ({"kind": "colour", "goal_id": row["id"], "status": "red"}, "colour"),
-        ({"kind": "done", "goal_id": row["id"]}, "done or dropped"),
-        ({"kind": "dropped", "goal_id": row["id"]}, "done or dropped"),
-        ({"kind": "archive", "kpi_id": "k1"}, "archiving"),
-        ({"kind": "reading", "kpi_id": "k1", "value": 40}, "reading"),
-        ({"kind": "vision", "vision": "Every company runs on Tico"}, "Vision"),
-        ({"kind": "recovery", "goal_id": row["id"]}, "recovery suggestion"),
+    for change in (
+        {"kind": "colour", "goal_id": row["id"], "status": "red"},
+        {"kind": "done", "goal_id": row["id"]},
+        {"kind": "archive", "kpi_id": "k1"},
+        {"kind": "reading", "kpi_id": "k1", "value": 40},
+        {"kind": "vision", "vision": "Every company runs on Tico"},
     ):
         refused = read_back(
             api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Ship the docs"}, change, expected=403
         )["error"]
-        assert refused["code"] == "stays_a_click" and word in refused["detail"], (change, refused)
+        assert refused["code"] == "stays_a_click" and refused["detail"] == GR.NOT_READ_BACK, (change, refused)
         assert refused["detail"].count(".") == 1  # one sentence the Assistant can say
-        assert refused["detail"].startswith("Nothing was saved: ")
+    # A colour as a goal field is not one of a goal change's fields.
+    refused = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "status": "green"}, expected=422)
+    assert "status" in refused["error"]["detail"]
     assert len(room_messages(api)) == before
     assert get(api, "goals/" + row["id"])["goal"]["title"] == "Launch the docs"
     # What could not be saved by the owner's own click is refused before it is read back.
@@ -556,7 +320,7 @@ def test_what_stays_a_click_is_refused_at_read_back_with_one_reason_and_nothing_
     )
 
 
-def test_only_the_owners_strategy_bot_turn_saves_on_a_yes(api):
+def test_only_the_owners_assistant_reads_back(api):
     strategy_bot(api)
     from backend.tests.helpers.assistant import assistant_turn
 
@@ -577,7 +341,7 @@ def test_repeated_changes_are_refused_before_posting_a_draft(api):
     assert room_messages(api) == before
 
 
-def test_cli_read_back_and_cited_save_use_the_server_agreement(api, monkeypatch, capsys):
+def test_cli_reads_back_and_a_cited_goal_save_is_refused(api, monkeypatch, capsys):
     from clients import hubcli, remotecli
     from clients.tico import APIError
     from backend.tests.helpers.api import headers
@@ -587,61 +351,57 @@ def test_cli_read_back_and_cited_save_use_the_server_agreement(api, monkeypatch,
             pass
 
         def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            extra = {'X-Tico-On-Behalf-Of': delegate} if delegate else {}
-            response = api.request(method, '/api/v2/' + path, json=body, headers={**headers(attempt['token']), **extra})
+            extra = {"X-Tico-On-Behalf-Of": delegate} if delegate else {}
+            response = api.request(method, "/api/v2/" + path, json=body, headers={**headers(attempt["token"]), **extra})
             value = response.json()
             if response.status_code >= 400:
-                error = value['error']
-                raise APIError(error['code'], error['detail'], response.status_code, False)
+                error = value["error"]
+                raise APIError(error["code"], error["detail"], response.status_code, False)
             return value
 
         def get(self, path, **query):
-            response = api.get('/api/v2/' + path, headers=headers(attempt['token']))
+            response = api.get("/api/v2/" + path, headers=headers(attempt["token"]))
             assert response.status_code == 200, response.text
             return response.json()
 
         def post(self, path, body, key=None):
-            return self.call('POST', path, body, key)
+            return self.call("POST", path, body, key)
 
     strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", 'Set two goals')
-    monkeypatch.setattr(remotecli, 'Client', TurnClient)
-    monkeypatch.setenv('HUB_API_URL', 'https://synthetic.invalid')
+    r, attempt = turn(api, "assistant", "ana-test", "Set two goals")
+    monkeypatch.setattr(remotecli, "Client", TurnClient)
+    monkeypatch.setenv("HUB_API_URL", "https://synthetic.invalid")
     changes = [
-        {'kind': 'goal_create', 'owner': 'company', 'title': 'First', 'why': 'Purpose'},
-        {'kind': 'goal_create', 'owner': 'company', 'title': 'Second'},
+        {"kind": "goal_create", "owner": "company", "title": "First", "why": "Purpose"},
+        {"kind": "goal_create", "owner": "company", "title": "Second"},
     ]
-    assert hubcli.main(['goal', 'read-back', json.dumps(changes)]) == 0
+    assert hubcli.main(["goal", "read-back", json.dumps(changes)]) == 0
     back = json.loads(capsys.readouterr().out)
-    assert back['message_id'] == room_messages(api)[-1]['id']
-    assert back['text'].endswith('Shall I save both?')
-    attempt = reply(api, r, attempt, 'yes')
-    # No citation is not authorization, even during the yes turn.
-    assert hubcli.main(['goal', 'create', '--owner', 'company', '--title', 'First']) == 2
-    assert json.loads(capsys.readouterr().out)['error'] == 'not_agreed'
-    assert hubcli.main(['goal', 'create', '--owner', 'company', '--title', 'First', '--on-behalf-of', 'turn']) == 0
-    gid = json.loads(capsys.readouterr().out)['id']
-    step = back['changes'][0]['steps'][1]
-    assert (
-        hubcli.main(
-            [
-                'goal',
-                'save',
-                step['method'],
-                step['path'],
-                step['body'],
-                '--created-goal',
-                gid,
-                '--on-behalf-of',
-                'turn',
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
+    assert back["message_id"] == room_messages(api)[-2]["id"] and back["action"]
+    assert back["text"].endswith(GR.CLOSING)
+    attempt = reply(api, r, attempt, "yes")
+    # A yes in words is not the tap: cited or not, the turn makes no goal.
+    assert hubcli.main(["goal", "create", "--owner", "company", "--title", "First"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"] == "not_agreed"
+    assert hubcli.main(["goal", "create", "--owner", "company", "--title", "First", "--on-behalf-of", "turn"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"] == "not_agreed"
     with api.app.state.store.read() as c:
-        assert G.goal(c, gid)['why'] == 'Purpose'
-        assert not c.execute("SELECT id FROM goals WHERE title='Second'").fetchone()
+        assert not c.execute("SELECT id FROM goals WHERE title IN ('First','Second')").fetchone()
+
+
+def test_a_tap_saves_a_goal_without_optional_measures_and_later_sync_does_not_nag(api):
+    from backend import goal_asks as GA
+
+    strategy_bot(api)
+    _, attempt = turn(api, "assistant", "ana-test", "Publish the guide")
+    back = read_back(api, attempt, {"kind": "goal_create", "title": "Publish the guide", "owner": "ops"})
+    assert "warning" not in back["text"].lower()
+    assert tap(api, back)["status"] == "done"
+    with api.app.state.store.transaction() as c:
+        made = c.execute("SELECT id FROM goals WHERE title='Publish the guide'").fetchone()[0]
+        GA.sync(c, "ana", at=H.shift(H.now(), seconds=40 * 86400))
+        assert not c.execute("SELECT 1 FROM goal_proposals WHERE goal_id=?", (made,)).fetchone()
+    assert get(api, "goals/" + made)["goal"]["kpis"] == []
 
 
 def test_read_back_refuses_goals_measures_and_suggestions_the_strategy_bot_cannot_read(api):
@@ -674,23 +434,6 @@ def test_read_back_refuses_goals_measures_and_suggestions_the_strategy_bot_canno
         assert room_messages(api) == before
     assert get(api, "goals/" + hidden["id"])["goal"]["title"] == "Private inbox objective"
     assert get(api, "goals/" + public["id"])["goal"]["kpis"] == []
-
-
-def test_a_yes_saves_a_goal_without_optional_measures_and_later_sync_does_not_nag(api):
-    from backend import goal_asks as GA
-
-    strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Publish the guide")
-    back = read_back(api, attempt, {"kind": "goal_create", "title": "Publish the guide", "owner": "ops"})
-    assert "warning" not in back["text"].lower()
-    step = back["changes"][0]["steps"][0]
-    assert save(api, attempt, step, expected=403)["error"]["code"] == "not_agreed"
-    attempt = reply(api, r, attempt, "yes")
-    made = save(api, attempt, step)["goal"]
-    assert made["kpis"] == []
-    with api.app.state.store.transaction() as c:
-        GA.sync(c, "ana", at=H.shift(H.now(), seconds=40 * 86400))
-        assert not c.execute("SELECT 1 FROM goal_proposals WHERE goal_id=?", (made["id"],)).fetchone()
 
 
 def test_unattended_strategy_bot_can_file_a_card_but_cannot_save_a_goal_or_target(api):
@@ -735,15 +478,14 @@ def test_read_back_cannot_be_read_or_saved_after_strategy_bot_read_access_is_rev
     from backend.tests.helpers.api import restrict
 
     strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Publish the guide")
+    _, attempt = turn(api, "assistant", "ana-test", "Publish the guide")
     row = goal(api, "Publish the guide")
     back = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Publish guide today"})
-    attempt = reply(api, r, attempt, "yes")
     with api.app.state.store.transaction() as c:
         restrict(c, "ops", people=["ana"])
     denied = get(api, "goals/read-back/" + back["message_id"], attempt["token"], expected=403)
     assert denied["error"]["detail"] == "The Strategy Owner can't see that bot's goals."
-    save(api, attempt, back["changes"][0]["steps"][0], expected=403)
+    assert tap(api, back)["status"] == "failed"
     assert get(api, "goals/" + row["id"])["goal"]["title"] == "Publish the guide"
 
 
@@ -801,9 +543,8 @@ def test_legacy_read_backs_require_a_fresh_draft_before_read_or_save(api):
     strategy_bot(api)
     parent = goal(api, "Private old parent", owner="finance")
     child = goal(api, "Publish the guide", parent_id=parent["id"])
-    r, attempt = turn(api, "assistant", "ana-test", "Unlink the parent")
+    _, attempt = turn(api, "assistant", "ana-test", "Unlink the parent")
     back = read_back(api, attempt, {"kind": "goal_update", "goal_id": child["id"], "parent_id": ""})
-    attempt = reply(api, r, attempt, "yes")
     with api.app.state.store.transaction() as c:
         stored = c.execute(
             "SELECT detail FROM events WHERE action=? AND target=?", (GR.EVENT, back["message_id"])
@@ -818,15 +559,12 @@ def test_legacy_read_backs_require_a_fresh_draft_before_read_or_save(api):
         restrict(c, "finance", people=["ana"])
     for denied in (
         get(api, "goals/read-back/" + back["message_id"], attempt["token"], expected=403),
-        save(api, attempt, back["changes"][0]["steps"][0], expected=403),
+        post(api, GR.save_path(back["message_id"]).removeprefix("/api/v2/"), {}, expected=403),
     ):
         assert denied["error"]["code"] == "not_agreed"
-        assert "Call read-back first" in denied["error"]["detail"]
+        assert "Read the plan back" in denied["error"]["detail"]
         assert "Private old parent" not in str(denied)
-    with api.app.state.store.read() as c:
-        assert not c.execute(
-            "SELECT 1 FROM events WHERE action=? AND target=?", (GR.SAVED, back["message_id"])
-        ).fetchone()
+    assert saved(api, back) == 0
 
 
 @pytest.mark.parametrize("change_kind", ["goal", "suggestion"])
@@ -836,49 +574,36 @@ def test_conflicts_do_not_name_a_bot_editor_in_stored_read_or_save(api, change_k
     strategy_bot(api)
     row = goal(api, "Publish the guide")
     suggestion = propose(api, "goal_wording", {"title": "Publish guide today"}, row["id"])
-    r, attempt = turn(api, "assistant", "ana-test", "Update the guide goal")
+    _, attempt = turn(api, "assistant", "ana-test", "Update the guide goal")
     change = (
         {"kind": "goal_update", "goal_id": row["id"], "title": "Publish guide today"}
         if change_kind == "goal"
         else {"kind": "suggestion", "proposal_id": suggestion["id"], "decision": "confirm"}
     )
     back = read_back(api, attempt, change)
-    attempt = reply(api, r, attempt, "yes")
     with api.app.state.store.transaction() as c:
         if change_kind == "goal":
             G.update(c, "bot:inbox", row["id"], title="Publish guide tomorrow")
         else:
             G.decide(c, "bot:inbox", suggestion["id"], "reject")
     stored = get(api, "goals/read-back/" + back["message_id"], attempt["token"])
-    refused = save(api, attempt, back["changes"][0]["steps"][0], expected=409)
+    refused = post(api, GR.save_path(back["message_id"]).removeprefix("/api/v2/"), {}, expected=409)
     assert "someone" in stored["changes"][0]["reason"] and "someone" in refused["error"]["detail"]
     assert "inbox" not in str(stored) and "inbox" not in str(refused)
     assert get(api, "goals/" + row["id"])["goal"]["title"] != "Publish guide today"
 
 
-@pytest.mark.parametrize("edited", ["title", "why", "owner", "created_owner"])
+@pytest.mark.parametrize("edited", ["title", "why", "owner"])
 def test_revoked_read_back_access_is_checked_before_conflict_details(api, edited):
     from backend.tests.helpers.api import restrict
 
     strategy_bot(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Publish the guide")
-    if edited == "created_owner":
-        change = {"kind": "goal_create", "title": "Publish the guide", "owner": "ops", "why": "Public purpose"}
-    else:
-        row = goal(api, "Publish the guide")
-        change = {"kind": "goal_update", "goal_id": row["id"], "title": "Publish guide today"}
-    back = read_back(api, attempt, change)
-    attempt = reply(api, r, attempt, "yes")
-    steps = back["changes"][0]["steps"]
-    if edited == "created_owner":
-        row = save(api, attempt, steps[0])["goal"]
-        step = {**steps[1], "path": steps[1]["path"].replace(GR.NEW, row["id"])}
-    else:
-        step = steps[0]
-    # Access revocation alone and an accessible edit each passed earlier tests.
-    # Combine them: even a refusal must not reveal the newly private values.
+    _, attempt = turn(api, "assistant", "ana-test", "Publish the guide")
+    row = goal(api, "Publish the guide")
+    back = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Publish guide today"})
+    # Even a refusal must not reveal the newly private values.
     with api.app.state.store.transaction() as c:
-        if edited in ("owner", "created_owner"):
+        if edited == "owner":
             G.update(c, "human:ana", row["id"], owner="bot:inbox")
         else:
             restrict(c, "ops", people=["ana"])
@@ -889,15 +614,9 @@ def test_revoked_read_back_access_is_checked_before_conflict_details(api, edited
             else:
                 G.update(c, "human:ana", row["id"], title="Private revised words")
         before = dict(G.goal(c, row["id"]))
-        events = c.execute(
-            "SELECT count(*) FROM history_events WHERE subject_type='goal' AND subject_id=?", (row["id"],)
-        ).fetchone()[0]
-        saved = c.execute(
-            "SELECT count(*) FROM events WHERE action=? AND target=?", (GR.SAVED, back["message_id"])
-        ).fetchone()[0]
     for denied in (
         get(api, "goals/read-back/" + back["message_id"], attempt["token"], expected=403),
-        save(api, attempt, step, expected=403),
+        post(api, GR.save_path(back["message_id"]).removeprefix("/api/v2/"), {}, expected=403),
     ):
         assert denied["error"] == {
             "code": "forbidden",
@@ -907,15 +626,4 @@ def test_revoked_read_back_access_is_checked_before_conflict_details(api, edited
         assert "Private revised words" not in str(denied) and "inbox" not in str(denied)
     with api.app.state.store.read() as c:
         assert dict(G.goal(c, row["id"])) == before
-        assert (
-            c.execute(
-                "SELECT count(*) FROM history_events WHERE subject_type='goal' AND subject_id=?", (row["id"],)
-            ).fetchone()[0]
-            == events
-        )
-        assert (
-            c.execute(
-                "SELECT count(*) FROM events WHERE action=? AND target=?", (GR.SAVED, back["message_id"])
-            ).fetchone()[0]
-            == saved
-        )
+    assert saved(api, back) == 0

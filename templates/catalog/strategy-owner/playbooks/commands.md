@@ -10,9 +10,7 @@ with --all, kpi readings, and any `--help` or `--version` probe of a name not li
 - `tico strategy show`: the live strategy: summary, vision, the sections, bets (id, statement, wrong-if), their goals and
   health, and `proof_since` (when How we know they want it last changed; null when empty).
 - `tico strategy versions`: the versions, newest first (each save is one). `tico strategy diff --from <n> --to <n>`: what changed between two.
-- `tico goal strategy-bot`: your level, whether the regular checks run, and `asked_today` per person.
-- Level 3 only: `tico goal strategy-bot-decide "<reason>" '<changes json>' --goal-id <goal>`: creates or reorders bot tasks
-  (`playbooks/acts-on-its-own.md`).
+- `tico goal strategy-bot`: your name, as the owner set it.
 - `tico goal company`: the vision and description (read only).
 - `tico strategy vision --task <id> "<vision>"`: only on the server's vision question, the vision the owner sent there, in
   their words (`playbooks/vision-question.md`).
@@ -64,8 +62,6 @@ with --all, kpi readings, and any `--help` or `--version` probe of a name not li
 - `tico market show <entity-id>`: one market entity: its events and links. `company/self` is the team's own entry.
 - `tico market delta`: what changed in the market recently, with sources.
 - `tico doc search --market "<topic>"`: searches the market pages.
-- `tico lens list`: the lenses. `tico lens run <id>`: runs one (`playbooks/run-a-lens.md`).
-- `tico lens show <run id>`: a lens run that was still running: its status and result.
 - `tico team show`: the team chart. `tico group list`: the groups.
 - `tico group update <id> ...` and `tico org reports-to <who> <manager>`: an org change the owner asked for, where the server
   lets you (`playbooks/owner-chat.md`).

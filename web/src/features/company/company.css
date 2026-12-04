@@ -361,8 +361,6 @@
 /* ---------- tier 2: Needs you over the goal tree, a record's dates and files, the brand rail, a segment's asks ---------- */
 .pnl .need-row{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);column-gap:var(--s-2)}
 .pnl .need-row .row-age{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right}
-.pnl .rec-opt{margin-top:var(--s-2);font-size:var(--t-sm);color:var(--ink-2)}
-.pnl .rec-opt ul{margin:var(--s-1) 0 var(--s-2);padding-left:var(--s-4)}
 .pnl .dt{display:grid;grid-template-columns:14px minmax(0,1fr) auto;align-items:center;column-gap:var(--s-2h);min-height:var(--row)}
 .pnl .dt-mark,.co .rk-d .row-mark{display:flex;align-items:center;justify-content:center}
 .pnl .dt.is-done .row-title{color:var(--ink-2)}

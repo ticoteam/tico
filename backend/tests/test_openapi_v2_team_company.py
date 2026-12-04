@@ -142,7 +142,7 @@ def test_rule_links_declare_each_link(call):
 def test_a_proposal_kind_is_any_the_server_files(document):
     """Every kind backend/goals.py files (brand_draft among them, which Brand reads) is in the contract's list."""
     kind = schema_of(document, "GoalProposalView")["properties"]["kind"]
-    assert sorted(kind["enum"]) == sorted(goals.PROPOSALS)
+    assert sorted(kind["enum"]) == sorted([*goals.PROPOSALS, "recovery"])  # retired, still on older rows
 
 
 def test_an_agent_page_reads_declared_answers(api, call):

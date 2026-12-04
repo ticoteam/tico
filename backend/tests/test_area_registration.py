@@ -1,6 +1,6 @@
-"""Core reaches Finance (its reads and the Finance Owner), Market and the lenses only through backend/area_hooks.py,
-which backend/modules/finance/registration.py (Finance), backend/modules/market/registration.py (Market) and
-backend/modules/areas/registration.py (the lenses) fill from api_routing.register_modules. That no Core file but
+"""Core reaches Finance (its reads and the Finance Owner) and Market only through backend/area_hooks.py, which
+backend/modules/finance/registration.py (Finance) and backend/modules/market/registration.py (Market) fill from
+api_routing.register_modules. That no Core file but
 backend/app.py imports any of them is scripts/tests/test_landmines.py's to check."""
 
 from pathlib import Path
@@ -11,7 +11,6 @@ from backend import api_routing, area_hooks
 
 
 def test_each_area_hook_holds_its_registration_once_however_often_it_registers():
-    from backend.modules.areas import registration as areas
     from backend.modules.finance import registration as finance_reg
     from backend.modules.market import registration as market_reg
 
@@ -21,16 +20,13 @@ def test_each_area_hook_holds_its_registration_once_however_often_it_registers()
         area_hooks.finance_of(None) is finance_reg.FINANCE
     )  # finance() reaches it per store: backend/tests/test_store_hooks.py
     assert area_hooks.market() is market_reg.MARKET
-    assert area_hooks.lenses() is areas.LENSES
 
 
-def test_market_registers_itself_and_the_areas_registration_keeps_only_the_lenses(monkeypatch):
+def test_market_registers_itself(monkeypatch):
     """M-2: Market's hook class lives in Market's own package (backend/modules/market/registration.py), as Finance's
-    does (A-4), and is always registered (no module_state); backend/modules/areas/registration.py keeps the lenses."""
-    from backend.modules.areas import registration as areas
+    does (A-4), and is always registered (no module_state)."""
     from backend.modules.market import registration as market_reg
 
-    assert not hasattr(areas, "Market") and not hasattr(areas, "MARKET") and not hasattr(areas, "_market")
     assert market_reg.Market.__module__ == "backend.modules.market.registration"
     monkeypatch.setattr(area_hooks, "_market", None)  # a process before register_modules
     api_routing.register_modules()
@@ -40,13 +36,10 @@ def test_market_registers_itself_and_the_areas_registration_keeps_only_the_lense
 def test_an_area_nobody_registered_is_an_error_not_a_quiet_default(monkeypatch):
     monkeypatch.setattr(area_hooks, "_finance", None)
     monkeypatch.setattr(area_hooks, "_market", None)
-    monkeypatch.setattr(area_hooks, "_lenses", None)
     with pytest.raises(LookupError, match="register_modules"):
         area_hooks.finance()
     with pytest.raises(LookupError, match="register_modules"):
         area_hooks.market()
-    with pytest.raises(LookupError, match="register_modules"):
-        area_hooks.lenses()
 
 
 def test_the_hooks_call_each_module_as_it_is_when_they_run(monkeypatch):
@@ -245,14 +238,12 @@ def test_the_finance_hooks_the_rest_of_core_reaches_call_each_module_as_it_is_wh
     assert visible._finance_book(None, None, fin, ["contact-a"]) is None
 
 
-def test_the_market_and_lens_hooks_the_rest_of_core_reaches_call_each_module_as_it_is_when_they_run(monkeypatch):
-    """Context search, the market notes, the Librarian's market history and setup text, the daily curate routine's
-    skip and a lens's name (C-5e) reach Market and the lenses through the hooks: stand-ins swapped in after
-    register_modules are what Core calls."""
+def test_the_market_hooks_the_rest_of_core_reaches_call_the_module_as_it_is_when_they_run(monkeypatch):
+    """Context search, the market notes, the Librarian's market history and setup text and the daily curate routine's
+    skip reach Market through the hooks: stand-ins swapped in after register_modules are what Core calls."""
     from types import SimpleNamespace
 
-    from backend import goal_asks, routines, strategy, strategy_bot
-    from backend.modules.areas import registration as areas
+    from backend import routines
     from backend.modules.market import registration as market_reg
 
     api_routing.register_modules()
@@ -274,9 +265,6 @@ def test_the_market_and_lens_hooks_the_rest_of_core_reaches_call_each_module_as_
             nothing_to_curate=lambda c, settings, local: "Nothing new to curate",
         ),
     )
-    monkeypatch.setattr(
-        areas, "_lenses", SimpleNamespace(lens=lambda lens_id: {"name": "Pre-mortem"} if lens_id == "pm" else None)
-    )
     market = area_hooks.market()
     assert market.page_doc_ids(None) == frozenset({"doc-1"})
     assert market.notes(None) == [note]
@@ -290,13 +278,8 @@ def test_the_market_and_lens_hooks_the_rest_of_core_reaches_call_each_module_as_
     assert market.routine_skip(None, None, curate, None) == "Nothing new to curate"
     assert market.routine_skip(None, None, {**curate, "playbook": "Curate it my way."}, None) is None
     assert market.routine_skip(None, None, {**curate, "bot": "general-manager"}, None) is None
-    assert area_hooks.lenses().name("pm") == "Pre-mortem" and area_hooks.lenses().name("nope") is None
     # Core's own callers read the same stand-ins.
-    monkeypatch.setattr(strategy_bot, "held_routine", lambda c, schedule: None)
     assert routines.no_input(None, None, curate, None) == "Nothing new to curate"
-    lens_card = {"kind": "strategy_draft", "payload": {"source": strategy.LENS, "lens": "pm"}}
-    assert goal_asks._lens_name(lens_card) == "Pre-mortem"
-    assert strategy.card_view(None, lens_card)["lens_name"] == "Pre-mortem"
 
 
 def test_finances_setup_at_each_start_reaches_finance_through_its_hook(monkeypatch):

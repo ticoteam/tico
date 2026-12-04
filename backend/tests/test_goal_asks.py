@@ -1,6 +1,5 @@
 """What the Goals page needs from a person is a Strategy Owner task (backend/goal_asks.py): one per KPI or proposal, kind
-and person, in Tasks and Decide, closed by itself once resolved. Only above Passive: at Passive nobody is asked anything
-(spec: Strategy Owner v3, test 20). `goal_manager(api)` is an install the owner set to Passive."""
+and person, in Tasks and Decide, closed by itself once resolved."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -9,7 +8,7 @@ from backend.store import H
 from backend.tests.helpers.api import get, post  # noqa: F401
 from backend.tests.helpers.goal_cards import filed_earlier
 from backend.tests.helpers.kpis import goal_with_kpi, log
-from backend.tests.helpers.goal_asks import MANAGER, asks, goal_manager, needs_tasks, raise_level, sync
+from backend.tests.helpers.goal_asks import MANAGER, asks, goal_manager, needs_tasks, sync
 from backend.tests.helpers.strategy import add_bet, publish, write
 
 
@@ -32,7 +31,7 @@ def stale_asks(api, owner="human:ana"):
 
 
 def test_a_stale_kpi_is_one_task_for_its_owner_closed_by_a_fresh_reading(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     kpi = post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})["kpi"]
     [task] = stale_asks(api)
     assert (task["kind"], task["ref"], task["status"]) == ("kpi_stale", GA.KPIS_REF, "open")
@@ -61,7 +60,7 @@ def test_a_stale_kpi_is_one_task_for_its_owner_closed_by_a_fresh_reading(api):
 
 
 def test_several_stale_measures_for_one_person_are_one_task_listing_them_all(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     names = ["Calls made", "Demos booked", "Trials started"]
     kpis = [post(api, "kpis", {"name": name, "owner": "me", "cadence": "weekly"})["kpi"] for name in names]
     [task] = stale_asks(api)
@@ -77,7 +76,7 @@ def test_several_stale_measures_for_one_person_are_one_task_listing_them_all(api
 
 
 def test_a_measure_that_gets_a_number_leaves_the_list_and_the_last_one_closes_the_ask(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     kpis = [
         post(api, "kpis", {"name": name, "owner": "me", "cadence": "weekly"})["kpi"]
         for name in ("Calls made", "Demos booked")
@@ -98,7 +97,7 @@ def test_a_measure_that_gets_a_number_leaves_the_list_and_the_last_one_closes_th
 def test_a_measure_ask_from_before_the_bundle_is_folded_into_the_one_ask(api):
     """An install from before the bundle has one ask per measure. Those close as folded into the one ask, which
     lists the measures still waiting, and their close note never says a reading was logged."""
-    goal_manager(api, level=2)
+    goal_manager(api)
     kpis = [
         post(api, "kpis", {"name": name, "owner": "me", "cadence": "weekly"})["kpi"]
         for name in ("Calls made", "Demos booked")
@@ -127,7 +126,7 @@ def test_a_measure_ask_from_before_the_bundle_is_folded_into_the_one_ask(api):
 
 
 def test_a_bundled_ask_that_closes_does_not_say_it_went_to_another_person(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     mine = post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})["kpi"]
     goal_with_kpi(api, token="ben-test", owner="ben")  # Ben's own out-of-date measure: his ask, not Ana's
     [ana_task] = stale_asks(api, "human:ana")
@@ -138,33 +137,22 @@ def test_a_bundled_ask_that_closes_does_not_say_it_went_to_another_person(api):
         assert row["status"] == "closed" and "Now asked of" not in close_note(c, ana_task["id"])
 
 
-def test_a_red_kpi_ask_filed_earlier_closes_once_goals_track_no_kpis(api, monkeypatch):
-    """An ask filed while goals tracked KPIs is closed by the next pass, with the line that says why."""
-    goal_manager(api, level=2)
-    goal, kpi = goal_with_kpi(api, token="ben-test", owner="ben")
-    item = {
-        "kind": "kpi_red",
-        "ref": kpi["id"],
-        "owner": "human:ben",
-        "goal_id": goal["id"],
-        "goal_title": goal["title"],
-        "kpi_id": kpi["id"],
-        "kpi_name": kpi["name"],
-        "reason": "Below target",
-    }
-    wanted = GA.wanted
-    monkeypatch.setattr(GA, "wanted", lambda *a, **k: [*wanted(*a, **k), item])
+def test_a_retired_ask_filed_earlier_closes_at_the_next_pass(api):
+    """An ask of a kind nothing files any more (an off-track KPI, a recovery) is closed by the next pass, saying so."""
+    goal_manager(api)
+    kpi = post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})["kpi"]
+    [task] = stale_asks(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE goal_asks SET kind='kpi_red', ref=? WHERE task_id=?", (kpi["id"], task["id"]))
+    log(api, kpi["id"], 12, period_end=H.now())
     sync(api)
-    [red] = [a for a in asks(api, "human:ben") if a["kind"] == "kpi_red"]
-    monkeypatch.setattr(GA, "wanted", wanted)
-    sync(api)
-    assert red["id"] in {t["id"] for t in manager_tasks(api, "closed")}
+    assert task["id"] in {t["id"] for t in manager_tasks(api, "closed")}
     with api.app.state.store.read() as c:
-        assert "goals no longer track KPIs" in close_note(c, red["id"])
+        assert "nothing is waiting on you here any more" in close_note(c, task["id"])
 
 
 def test_a_proposal_asks_whoever_decides_it_and_closes_when_decided(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     goal, kpi = goal_with_kpi(api, token="ben-test", owner="ben")
     log(api, kpi["id"], 45, token="ben-test", period_end=H.now())
     with filed_earlier():
@@ -197,7 +185,7 @@ def test_a_proposal_asks_whoever_decides_it_and_closes_when_decided(api):
 
 
 def test_a_task_the_person_closed_is_not_asked_again_while_the_cause_stands(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})
     [task] = stale_asks(api)
     with api.app.state.store.transaction() as c:
@@ -208,7 +196,7 @@ def test_a_task_the_person_closed_is_not_asked_again_while_the_cause_stands(api)
 
 
 def test_a_task_marked_done_while_the_cause_stands_is_asked_again(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})
     [task] = stale_asks(api)
     with api.app.state.store.transaction() as c:
@@ -221,24 +209,6 @@ def test_a_task_marked_done_while_the_cause_stands_is_asked_again(api):
     assert again["id"] != task["id"] and again["status"] == "open"
     with api.app.state.store.read() as c:
         assert H.task(c, task["id"])["status"] == "done"  # a Done stands: nothing closes it after it
-
-
-def test_at_passive_nobody_is_asked_anything_and_what_was_asked_still_closes(api):
-    """Spec test 20 (candidate): at Passive, a stale KPI and an empty vision file nothing and show nothing in Needs you.
-    An ask filed before the level went down stays and closes by itself once resolved."""
-    goal_manager(api)
-    kpi = post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})["kpi"]
-    assert sync(api) == {"created": [], "closed": []} and not asks(api)
-    assert get(api, "goals/needs-you")["items"] == []
-    raise_level(api, 2)
-    sync(api)
-    [stale] = stale_asks(api)
-    assert {a["kind"] for a in asks(api, "human:ana")} == {"vision", "kpi_stale"}
-    raise_level(api, 1)
-    assert sync(api)["created"] == []  # nothing new at Passive
-    log(api, kpi["id"], 12, period_end=H.now())
-    sync(api)
-    assert stale["id"] in {t["id"] for t in manager_tasks(api, "closed")}  # resolved: it still closes
 
 
 def test_a_bots_id_never_reaches_the_text_people_read(api):
@@ -281,7 +251,7 @@ def vision_asks(api):
 def test_the_vision_ask_closes_once_a_vision_is_saved_not_at_the_next_hourly_pass(api):
     """Acme rc.3 bug 6: "Tell your Strategy Owner what this team is for" stayed in Needs you for up to an hour after
     the owner wrote the vision and published, until the hourly kpi_asks pass."""
-    goal_manager(api, level=2)
+    goal_manager(api)
     sync(api)
     [ask] = vision_asks(api)
     assert ask["status"] == "open"
@@ -296,7 +266,7 @@ def test_the_vision_ask_closes_once_a_vision_is_saved_not_at_the_next_hourly_pas
 
 
 def test_publishing_a_strategy_with_a_vision_closes_the_vision_ask(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     sync(api)
     [ask] = vision_asks(api)
     add_bet(api)

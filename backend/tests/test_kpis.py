@@ -138,8 +138,6 @@ def goal_of(api, goal_id, token="ana-test"):
 def test_archive_restore_preserves_kpi_history_and_marks_it_on_goals(api):
     goal, kpi = goal_with_kpi(api)
     logged = log(api, kpi["id"], 52, evidence="https://bi.example/activation", note="September", period_end=H.now())
-    with api.app.state.store.transaction() as c:
-        strategy_bot.set_level(c, "human:ana", 2)  # above Passive, a stale KPI waits in Needs you
     stale = post(api, "kpis", {"name": "Unreported measure", "owner": "me"})["kpi"]
 
     def listed():
@@ -271,7 +269,7 @@ def test_the_goal_manager_reads_and_writes_facts_but_a_target_needs_the_owners_c
     log(api, kpi["id"], 45, token=token, evidence="https://analytics.example/q/12", period_end=H.now())
     assert post(api, "goals/refresh", {}, token=token)["checked"] >= 1
     # ...and nothing else: not the target, the definition, a colour, a new KPI or a new link. A target is refused and
-    # becomes a proposal in the owner's Needs you (backend/strategy_acts.py `gate`); the rest are refused.
+    # becomes a proposal in the owner's Needs you (backend/person_only.py `gate`); the rest are refused.
     post(
         api,
         f"goals/{goal['id']}/kpis/{kpi['id']}",

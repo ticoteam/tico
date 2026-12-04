@@ -472,14 +472,13 @@ import {
   type DateMark,
 } from './queries';
 
-/** Yes or no on what waits on you in Goals: a suggested change to the strategy or the brand book, a KPI, a target, or
-    a recovery (`option`: the one approved; left out, the Strategy Owner's pick). */
+/** Yes or no on what waits on you in Goals: a suggested change to the strategy or the brand book, a KPI or a target. */
 export const goalsAnswer = defineAction({
   id: 'goals.answer',
   title: 'Answer a suggestion that waits on you in Goals',
   kind: 'change',
-  input: z.strictObject({ proposal: id, decision: z.enum(['confirm', 'reject'] as const), option: z.optional(z.int().check(z.minimum(0))) }),
-  run: (_ctx, { proposal, decision, option }) => decideNeed(proposal, decision, option),
+  input: z.strictObject({ proposal: id, decision: z.enum(['confirm', 'reject'] as const) }),
+  run: (_ctx, { proposal, decision }) => decideNeed(proposal, decision),
   did: ({ decision }) => (decision === 'confirm' ? 'Approved it' : 'Rejected it'),
   target: () => ({ kind: 'panel', id: 'needs' }),
 });

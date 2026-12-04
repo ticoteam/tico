@@ -9,7 +9,6 @@ import pytest
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, headers, post
-from backend.tests.helpers.company import with_strategy_bot
 from backend.tests.helpers.engine import ok_ask
 from backend.tests.helpers.org_rule_check import (  # noqa: F401 - fixtures
     COLOR,
@@ -24,7 +23,6 @@ from backend.tests.helpers.org_rule_check import (  # noqa: F401 - fixtures
 )
 from backend.tests.helpers.openapi_v2 import conforms, undeclared
 from backend.tests.helpers.org_rules import rule
-from backend.tests.helpers.strategy_bot_level import level
 
 
 def row(api, task_id):
@@ -534,39 +532,6 @@ def test_a_warned_send_back_carries_the_line_on_its_note_without_editing_the_tas
     [answer] = sql(api, "SELECT notes FROM answers WHERE requirement_id=?", (asked["requirement_id"],))
     assert answer["notes"].startswith("Warning:")
     assert row(api, task["id"])["note"] == before["note"]
-
-
-def strategy_rule(api, if_broken="block"):
-    return rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["strategy-owner"]}, "if_broken": if_broken})
-
-
-def test_a_strategy_bot_decision_that_breaks_a_rule_is_held_and_changes_nothing(ruled):
-    api, _ = ruled
-    token = with_strategy_bot(api)
-    level(api, 3)
-    strategy_rule(api)
-    before = sql(api, "SELECT count(*) AS n FROM tasks")[0]["n"]
-    change = {"do": "create", "owner": "ops", "title": "Repaint the site", "body": "Our favorite color is red."}
-    r = api.post(
-        "/api/v2/strategy-bot/decisions",
-        json={"reason": "The brand needs it.", "changes": [change]},
-        headers=headers(token),
-    )
-    assert r.status_code == 200 and r.json()["held"], r.text
-    assert sql(api, "SELECT count(*) AS n FROM tasks")[0]["n"] == before
-
-
-def test_a_warned_strategy_bot_decision_carries_the_line_on_what_it_writes(ruled):
-    api, _ = ruled
-    token = with_strategy_bot(api)
-    level(api, 3)
-    strategy_rule(api, "warn")
-    change = {"do": "create", "owner": "ops", "title": "Repaint the site", "body": "Our favorite color is red."}
-    made = post(api, "strategy-bot/decisions", {"reason": "The brand.", "changes": [change]}, token=token)
-    assert made["rule_warning"] and len(made["done"]) == 1, made
-    with api.app.state.store.read() as c:
-        words = H.task_words(c, made["done"][0]["task_id"])
-    assert words.startswith("Warning:"), words
 
 
 def batch_with_an_ask(api):

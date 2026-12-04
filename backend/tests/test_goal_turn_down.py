@@ -1,5 +1,5 @@
 """The owner's "no" in their Assistant chat to a goal suggestion (backend/goal_routes.py `turned-down`; spec
-chat-first-goals.md, criterion 7): no read-back and no second yes. Tico stores it at once as a turned-down suggestion on
+chat-first-goals.md, criterion 7): no read-back and no Confirm card. Tico stores it at once as a turned-down suggestion on
 the goal, with the owner's words as its reason, and changes nothing else."""
 
 import pytest
@@ -60,21 +60,12 @@ def test_a_no_in_chat_is_stored_as_turned_down_with_the_owners_words_and_changes
         assert c.execute("SELECT count(*) FROM kpis").fetchone()[0] == 0
 
 
-def test_a_bare_no_is_stored_with_no_reason(api):
+def test_a_bare_no_is_stored_as_it_was_said(api):
     strategy_bot(api)
     g = goal(api, "Get 100 companies to try Tico", owner="ops")
     r, attempt = turn(api, "assistant", "ana-test", "No.")
     out = turn_down(api, attempt, suggestion(g["id"]))["proposal"]
-    assert (out["status"], out["decision_note"]) == ("rejected", "")
-
-
-def test_a_reply_that_is_not_a_no_records_nothing(api):
-    strategy_bot(api)
-    g = goal(api, "Get 100 companies to try Tico", owner="ops")
-    r, attempt = turn(api, "assistant", "ana-test", "Yes, but make it 50")
-    refused = turn_down(api, attempt, suggestion(g["id"]), expected=403)["error"]
-    assert refused["code"] == "not_a_no"
-    assert proposals(api) == []
+    assert (out["status"], out["decision_note"]) == ("rejected", "No.")
 
 
 def test_another_persons_assistant_cannot_turn_the_owners_suggestion_down(api):
@@ -169,15 +160,6 @@ def test_a_no_is_recorded_when_the_assistant_does_not_act_without_asking(api):
         assert c.execute("SELECT count(*) FROM kpis").fetchone()[0] == 0
 
 
-def test_with_autonomous_actions_off_a_reply_that_is_not_a_no_still_records_nothing(api):
-    strategy_bot(api)
-    g = goal(api, "Get 100 companies to try Tico", owner="ops")
-    autonomous_actions(api, False)
-    r, attempt = turn(api, "assistant", "ana-test", "Yes, but make it 50")
-    assert turn_down(api, attempt, suggestion(g["id"]), expected=403)["error"]["code"] == "not_a_no"
-    assert proposals(api) == []
-
-
 def test_a_no_worded_differently_retires_the_waiting_card_it_refers_to(api):
     """The card on screen is the one the "no" is about: its words differ from the owner's, yet it is rejected, not left
     under Needs you beside a second rejected row. Another goal's card of the same kind is left alone."""
@@ -194,33 +176,6 @@ def test_a_no_worded_differently_retires_the_waiting_card_it_refers_to(api):
     assert (out["status"], out["decision_note"]) == ("rejected", "No, leave it without a number.")
     assert [p["id"] for p in proposals(api, "pending")] == [elsewhere["id"]]
     assert [p["id"] for p in proposals(api, "rejected") if p["goal_id"] == g["id"]] == [card["id"]]
-
-
-@pytest.mark.parametrize("words", ["No problem, save it", "No worries, go ahead", "no prob, ok"])
-def test_a_yes_that_opens_with_no_is_not_a_no(api, words):
-    strategy_bot(api)
-    g = goal(api, "Get 100 companies to try Tico", owner="ops")
-    r, attempt = turn(api, "assistant", "ana-test", words)
-    refused = turn_down(api, attempt, suggestion(g["id"]), expected=403)["error"]
-    assert refused["code"] == "not_a_no"
-    assert proposals(api) == []
-
-
-@pytest.mark.parametrize(
-    "words",
-    [
-        "No problem, leave it.",
-        "No problem, just leave it.",
-        "No problem, but leave it.",
-        "No problem at all, leave it.",
-    ],
-)
-def test_a_no_that_opens_like_a_yes_word_is_still_a_no(api, words):
-    strategy_bot(api)
-    g = goal(api, "Get 100 companies to try Tico", owner="ops")
-    r, attempt = turn(api, "assistant", "ana-test", words)
-    out = turn_down(api, attempt, suggestion(g["id"]))["proposal"]
-    assert (out["status"], out["decision_note"]) == ("rejected", words)
 
 
 def measure(name, target):

@@ -145,7 +145,6 @@ from .hubdb_history import (
     TASK_EVENT_COLUMNS as TASK_EVENT_COLUMNS,
     history_event as history_event,
     _task_event as _task_event,
-    _strategy_changed as _strategy_changed,
     task_history as task_history,
 )
 from .hubdb_task_rooms import (

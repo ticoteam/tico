@@ -45,7 +45,7 @@ def draft(api, body, expected=200, token=BOT):
 
 
 def test_the_strategy_owner_writes_the_draft_only_on_the_owners_words_on_its_task(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     as_bot(api, "strategy-owner")
     sections = {"serve": "Small landlords.", "not": "Enterprise property managers."}
     assert draft(api, {"sections": sections}, 403)["error"]["code"] == "forbidden"  # no task: it proposes instead
@@ -61,7 +61,7 @@ def test_the_strategy_owner_writes_the_draft_only_on_the_owners_words_on_its_tas
 
 
 def test_another_bot_naming_a_task_still_only_proposes(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     task = asked(api)
     as_bot(api, "finance")
     r = api.put(
@@ -73,7 +73,7 @@ def test_another_bot_naming_a_task_still_only_proposes(api):
 
 
 def test_what_the_strategy_owner_saves_on_the_owners_words_is_live_and_the_note_says_whose(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     as_bot(api, "strategy-owner")
     task = asked(api)
     draft(api, {"sections": {"serve": "Small landlords.", "not": "Enterprise."}, "task": task})
@@ -97,7 +97,7 @@ def test_a_first_message_counts_only_as_the_words_of_whoever_wrote_it(api):
     """A task has no description a bot could write or rewrite for the owner: what it asks is its first message, from
     whoever wrote it. The bot's own words, even quoting the owner, prove nothing; only the owner's own messages and
     answers on the task do, and nobody can put words in the task some other way."""
-    goal_manager(api, level=2)
+    goal_manager(api)
     as_bot(api, "strategy-owner")
     with api.app.state.store.transaction() as c:
         filed = H.task_create(c, G.AUTO_ACTOR, "Update who we serve", SAID, G.AUTO_ACTOR, lint=False)
@@ -117,7 +117,7 @@ def test_an_answer_about_who_we_serve_ends_up_in_that_section_of_the_live_strate
     """The add-to-flow round trip: the Strategy Owner asks Ana a ❓ on a task of its own, she replies in free text, and it
     writes her answer into "Who we serve" (and the bet it changes) citing the task, live at once. Only that section
     moves: the summary stays as it was."""
-    goal_manager(api, level=2)
+    goal_manager(api)
     as_bot(api, "strategy-owner")
     draft(
         api,
@@ -154,7 +154,7 @@ def test_an_answer_about_who_we_serve_ends_up_in_that_section_of_the_live_strate
 
 def test_a_one_word_answer_of_the_owners_is_enough_to_write(api):
     """Any answer or comment the owner wrote on the task counts, a one-word "Yes" reply included; none still refuses."""
-    goal_manager(api, level=2)
+    goal_manager(api)
     as_bot(api, "strategy-owner")
     with api.app.state.store.transaction() as c:
         task = H.task_create(

@@ -1,7 +1,7 @@
 # Work the owner asks for through their Assistant
 
 The owner never chats with you directly. They ask their Assistant, and it hands you a task that opens with their
-words quoted. You work it as yourself, with your own rights and within your level in `AGENTS.md`: the Assistant's
+words quoted. You work it as yourself, with your own rights, as `AGENTS.md` says: the Assistant's
 rights for its person are not yours.
 
 Inputs: the task, whose opening quotes the owner's words, and the record it points to.

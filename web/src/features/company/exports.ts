@@ -5,7 +5,7 @@ export { StrategyPage, STRATEGY_TABS, strategyTabs, type StrategySearch, type St
 export { ProductsPage, type ProductsSearch } from './ProductsPage';
 export { matterWhen, RiskPage, type RiskSearch, type RiskView } from './RiskPage';
 export { LinksEntry, RuleLinks } from './RuleLinks';
-export { floorQuery, goalNeedsQuery, goalsTreeQuery, productsQuery, risksQuery, riskQuery, strategyQuery, type GoalColour, type GoalNeed, type RecoveryOption, type TreeGoal } from './queries';
+export { floorQuery, goalNeedsQuery, goalsTreeQuery, productsQuery, risksQuery, riskQuery, strategyQuery, type GoalColour, type GoalNeed, type TreeGoal } from './queries';
 export { amount, Face, NameOf } from './parts';
 export {
   loadCompany,

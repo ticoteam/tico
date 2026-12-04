@@ -9,8 +9,6 @@ Run this when:
 - the Monday note finds proof empty or older than 30 days (`playbooks/weekly-goals-review.md`);
 - the owner asks for it through their Assistant.
 
-At Passive, run it only when the owner asks.
-
 **Budget.** About 15 minutes. Read the sources below once; do not search the same source twice.
 
 ## 1. Check what is there
@@ -60,8 +58,7 @@ If the text says what the live one says, stop: there is nothing to propose. Othe
 
     tico proposal create --kind strategy_draft --payload-file proof.json --reason "<one sentence: what changed in the evidence>"
 
-with `{"sections": {"proof": "..."}}`. It is one item in the owner's Needs you and counts toward their 5 a day
-(`asked_today` in `tico goal strategy-bot`); at 5, keep it for tomorrow. When a fact bears on a bet (retention under a
+with `{"sections": {"proof": "..."}}`. It is one item in the owner's Needs you. When a fact bears on a bet (retention under a
 bet's wrong-if, say), name the bet in the reason; `playbooks/bet-tripped.md` handles a bet that trips.
 
 **Done when:** one proposal changing `proof` is pending, or you found nothing new and said so. Every number in it has a

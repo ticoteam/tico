@@ -1,6 +1,5 @@
 # pyright: strict
-"""Market plugs into Core here (M-2 moved it out of backend/modules/areas/registration.py, which keeps the lenses, as
-A-4 did for Finance). Core imports none of Market (scripts/landmines.py `core-imports-module`): Core names what it needs
+"""Market plugs into Core here, as Finance does. Core imports none of Market (scripts/landmines.py `core-imports-module`): Core names what it needs
 in backend/area_hooks.py, and `register` fills it. backend/api_routing.py `register_modules` calls it once a process;
 calling it again changes nothing. Market is always registered: it has no Off (backend/module_state.py does not name it).
 backend/app.py adds Market's routes.

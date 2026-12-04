@@ -73,25 +73,18 @@ def catalog(request: Request, deps: Injected):
     **api_v2(
         "Goals",
         "getStrategyBot",
-        "The Strategy Owner's name, whether its regular checks run, how much it does (its level, with each level's sentence and who changed it when), and how many items it put in each person's Needs you today against its cap of 5 (everyone's for the owner, admins and the Strategy Owner; your own for anyone else)",
+        "The Strategy Owner's name",
         "StrategyBotView",
     ),
 )
 def strategy_bot_settings(request: Request, deps: Injected):
-    """The Strategy Owner's name, level and regular checks (backend/strategy_bot.py). How many items it put in each
-    person's Needs you today is the owner's, an admin's and the Strategy Owner's to read; anyone else sees only their
-    own count."""
-    store = deps.store
+    """The Strategy Owner's name (backend/strategy_bot.py)."""
     auth = deps.auth
-    who = request.state.identity
-    auth.domain(who)
+    auth.domain(request.state.identity)
     from . import strategy_bot
 
-    with store.read() as c:
-        value = strategy_bot.named(c, strategy_bot.view(c))
-    if who.actor != "bot:" + strategy_bot.SLUG and auth.company_role(who) not in ("owner", "admin"):
-        value["asked_today"] = {k: n for k, n in value["asked_today"].items() if k == who.actor}
-    return value
+    with deps.store.read() as c:
+        return strategy_bot.view(c)
 
 
 @router.get("/api/v2/setup")

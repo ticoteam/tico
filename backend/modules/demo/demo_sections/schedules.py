@@ -14,7 +14,7 @@ schedule, set before the window starts (the bookkeeping the scheduler keeps, as 
 import json
 from datetime import timedelta, timezone
 
-from backend import automations, cloud_access, routines, strategy_bot
+from backend import automations, cloud_access, routines
 from .. import demo_content as D
 from backend import runner_states
 from backend.execution import AWAKE_GAP
@@ -76,7 +76,7 @@ def seed(b):
     start = b.now - WINDOW
     b.clock.at = start
     b.write(lambda c: routines.ensure_task_sweep(c, at=start))
-    b.write(_keep_monday_note_off)
+
     contact = {}
     b.write(lambda c: contact.update(saved=_contact_before(c, start)))
     box = {}
@@ -105,14 +105,6 @@ def seed(b):
     b.write(lambda c: _set_next_due(c, box["rows"], b.now))
     if b.clock.at > b.now:
         raise RuntimeError("a schedule run finished after the build's now")
-
-
-def _keep_monday_note_off(c):
-    """The Weekly goals review stays off, as the demo has always shown it. The server starts it at startup unless its one
-    go has been taken (strategy_bot.reconcile), so that go is marked taken here; nothing else about the note changes."""
-    record = strategy_bot._record(c)
-    if not record.get("review_settled"):
-        strategy_bot._save(c, {**record, "review_settled": True})
 
 
 def _stamp(at):

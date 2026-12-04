@@ -1,22 +1,16 @@
 """What the Goals page needs from a person, as tasks the Strategy Owner asks (docs/goals-and-kpis.md, "Needs you").
 
-Only above Passive (backend/strategy_bot.py `proactive`): at Passive, `sync` files nothing new and Needs you shows only
-what was already asked. A task filed before stays until it is resolved, as below.
-
-Three things wait on a person: a KPI off track (red) on a goal they own, the measures they keep whose reading is out of
-date (stale or missing), and a proposal to confirm or reject. Each is one task, requested by the Strategy Owner and owned
-by the person who must act, so it shows in Tasks and Decide like any other ask. One per KPI off track or per proposal,
-kind and person (`goal_asks`), never two. A person's out-of-date measures are one ask for all of them, listing each, as
-their Why lines are. `sync` files what is new and closes what is resolved: a fresh reading, a KPI back on track, a
-proposal decided, or the thing now someone else's. A task the person closed while the cause stands is left
-alone, and asked again only once the cause has cleared and come back.
+Two things wait on a person: the measures they keep whose reading is out of date (stale or missing), and a proposal to
+confirm or reject. Each is one task, requested by the Strategy Owner and owned by the person who must act, so it shows in
+Tasks and Decide like any other ask. One per proposal, kind and person (`goal_asks`), never two. A person's out-of-date
+measures are one ask for all of them, listing each, as their Why lines are. `sync` files what is new and closes what is
+resolved: a fresh reading, a proposal decided, or the thing now someone else's. A task the person closed while the cause
+stands is left alone, and asked again only once the cause has cleared and come back.
 
 Two more wait on a person: the company's vision, while it is empty (one question to the environment owner, asked by
 the Strategy Owner on a task it holds, so it is a question in their list and not a to-do; the Strategy Owner saves the
 vision they reply with, strategy.save_asked_vision), and the Why lines the Strategy Owner proposed (one bundled ask per person who decides them, never one per goal).
-Asks are filed most important first (`ORDER`). At level 2 and 3 a recovery the Strategy Owner proposes for a goal
-(backend/strategy_suggest.py) is its own item, with its options, and takes the place of asking that goal's owner why a
-KPI is off track.
+Asks are filed most important first (`ORDER`).
 
 A company goal or KPI is the environment owner's to act on. A bot's red or stale KPI is the bot's own work (the Strategy
 Bot's pass asks it), so no task is filed for it; a proposal about a bot's goal or KPI goes to the nearest person above
@@ -24,7 +18,6 @@ the bot on the org chart, as only a person decides one."""
 
 import logging
 
-from . import area_hooks
 from .batch_work import isolated
 from . import needs_shape, person_asks, question_marks, strategy_bot
 from . import goals as G
@@ -35,8 +28,8 @@ from .store import H
 
 log = logging.getLogger("tico.goal_asks")
 
-KINDS = ("vision", "kpi_red", "recovery", "why", "proposal", "kpi_stale")
-ORDER = {kind: n for n, kind in enumerate(KINDS)}  # the vision first, then a goal off track, then the rest
+KINDS = ("vision", "why", "proposal", "kpi_stale")
+ORDER = {kind: n for n, kind in enumerate(KINDS)}  # the vision first, then the rest
 WHY_REF = "goals"  # one bundled Why ask per person
 KPIS_REF = "kpis"  # one bundled ask per person for the measures whose reading is out of date
 BUNDLED = ("why", "kpi_stale")  # kinds asked once per person, not once per goal or KPI
@@ -88,19 +81,8 @@ def wanted(conn, owner_id, at=None, reads=None):
     roster id. `reads` (readers) says whose measures a person may read; without it no bot's measure is named."""
     org = None
     items = []
-    strategy_proactive = strategy_bot.proactive(conn)  # above Passive: the vision ask and Why lines in Needs you
-    # At Passive nothing new is asked, but an ask filed above it stays until its cause is resolved.
-    filed = (
-        set()
-        if strategy_proactive
-        else {(r[0], r[1]) for r in conn.execute("SELECT kind, owner FROM goal_asks WHERE kind IN ('vision','why')")}
-    )
     # The vision is the strategy's, and the owner is asked about their own draft (backend/strategy.py).
-    if (
-        owner_id
-        and not S.vision(conn, editor=True)
-        and (strategy_proactive or ("vision", H.human_actor(owner_id)) in filed)
-    ):
+    if owner_id and not S.vision(conn, editor=True):
         items.append({"kind": "vision", "ref": "company", "owner": H.human_actor(owner_id)})
     owned = [dict(r) for r in conn.execute("SELECT * FROM kpis WHERE archived_at IS NULL ORDER BY created_at")]
     data = K.effective_many(conn, [r["id"] for r in owned])
@@ -122,39 +104,16 @@ def wanted(conn, owner_id, at=None, reads=None):
     for who, kpis in stale.items():
         items.append({"kind": "kpi_stale", "ref": KPIS_REF, "owner": who, "kpis": kpis})
     whys = {}
-    from . import strategy_suggest
-
-    suggests = strategy_suggest.suggests(conn)
     for p in G.proposals(conn, "pending"):
-        if p["kind"] == "recovery":
-            # Only while it suggests (level 2 or 3); lowering the level withdraws them.
-            goal = G.goal(conn, p["goal_id"]) if suggests and p["goal_id"] else None
-            if goal:
-                org = org or _org(conn)
-                who = _person(conn, goal["owner_id"], owner_id, org)
-                if who:
-                    items.append(
-                        {
-                            "kind": "recovery",
-                            "ref": p["id"],
-                            "owner": who,
-                            "proposal": p,
-                            "goal_id": goal["id"],
-                            "goal_title": goal["title"],
-                            "options": strategy_suggest.options_view(conn, p),
-                            "ask": strategy_suggest.ask_text(conn, p, goal["title"]),
-                        }
-                    )
-            continue
         if p["kind"] == "goal_why":
             # Never one task per goal: each person who decides Why lines is asked once for all of theirs.
-            goal = G.goal(conn, p["goal_id"]) if (strategy_proactive or filed) and p["goal_id"] else None
+            goal = G.goal(conn, p["goal_id"]) if p["goal_id"] else None
             if goal and goal.get("bet_id"):
                 continue  # a goal that serves a bet has its why: the bet
             if goal:
                 org = org or _org(conn)
                 who = _person(conn, goal["owner_id"], owner_id, org)
-                if who and (strategy_proactive or ("why", who) in filed):
+                if who:
                     whys.setdefault(who, {})[goal["id"]] = {
                         "goal_id": goal["id"],
                         "goal_title": goal["title"],
@@ -231,22 +190,6 @@ def _change(p, kpi_name):
     return p["kind"]
 
 
-def urgent(item):
-    """A card a tripped bet or a strategy save brought: filed now, at every level, outside the Strategy Owner's 5 a
-    day. Trips are rare (once per bet per wrong-if) and a wrong bet should not wait a day."""
-    p = item.get("proposal") or {}
-    return item.get("kind") == "proposal" and (
-        p.get("kind") == S.REALIGN
-        or (p.get("kind") == "strategy_draft" and (p.get("payload") or {}).get("source") == S.TRIPPED)
-    )
-
-
-def _lens_name(p):
-    """The lens a strategy proposal came from (`source: lens`, backend/lenses.py), by name, or None."""
-    payload = p.get("payload") or {}
-    return area_hooks.lenses().name(payload.get("lens")) if payload.get("source") == S.LENS else None
-
-
 def _short_reason(kpi):
     """A measure's reason without its name in front, which the list line already gives: "has no reading yet",
     "is stale, last read 3 weeks ago (weekly)"."""
@@ -266,7 +209,7 @@ def _still_needed(item):
 def _ask(conn, item, manager=strategy_bot.NAME):
     """The task's title and body: the ask first, in plain words. `manager` is the bot's name
     (backend/strategy_bot.py)."""
-    name, goal = item.get("kpi_name") or "", item.get("goal_title") or ""
+    name = item.get("kpi_name") or ""
     closes = "This closes by itself once "
     if item["kind"] == "vision":
         body = (
@@ -277,8 +220,6 @@ def _ask(conn, item, manager=strategy_bot.NAME):
             f"vision is saved."
         )
         return VISION_QUESTION, body
-    if item["kind"] == "recovery":
-        return item["ask"]
     if item["kind"] == "why":
         lines = "\n".join(f"- {g['goal_title']}: \"{g['why']}\"" for g in item.get("goals") or [])
         title = "These goals need a Why line"
@@ -298,13 +239,6 @@ def _ask(conn, item, manager=strategy_bot.NAME):
             f"{lines}\n"
             f"Add the latest {'number' if one else 'numbers'} on the Goals page, or tell the {manager} on this task "
             f"where {'it comes' if one else 'they come'} from. {closes}{'it is' if one else 'every one is'} logged."
-        )
-        return title, body
-    if item["kind"] == "kpi_red":
-        title = f"Check why {name} is off track on {goal}"
-        body = (
-            f"{title}: {item['reason']}. Add a check-in on the goal saying what happens next, or propose a "
-            f"different target on the Goals page. {closes}{name} is back on track."
         )
         return title, body
     p = item["proposal"]
@@ -330,13 +264,10 @@ def _ask(conn, item, manager=strategy_bot.NAME):
         )
         return title, body
     if p["kind"] == "strategy_draft":
-        lens = _lens_name(p)
-        if lens:
-            title += f" from the {lens} lens"
         body = (
             f"{title}. {H.actor_name(conn, p['proposed_by'])} proposed it"
             + (" from this week's market briefing" if (p.get("payload") or {}).get("source") == "briefing" else "")
-            + (f" because {p['reason'].rstrip('.')}" if p.get("reason") and not lens else "")
+            + (f" because {p['reason'].rstrip('.')}" if p.get("reason") else "")
             + f": {_change(p, name)}. Add to strategy makes it live on the Strategy page (#/strategy). No, leave it "
             f"changes nothing. Decide it under Needs you on the Goals page. {closes}it is decided."
         )
@@ -379,11 +310,9 @@ def _vision_question(conn, item, title, body):
 
 # Why each ask matters to the person, said under its question.
 WHYS = {
-    "kpi_red": "A measure on your goal is off track, and you own what happens next.",
     "kpi_stale": "Goals are judged on their numbers, and these have no current reading.",
     "proposal": "It changes a goal or a measure you decide.",
     "why": "Each goal says why it matters, so everyone knows what it serves.",
-    "recovery": "Your goal has fallen behind, and this is how your bots could recover it.",
 }
 WHY_DEFAULT = "It keeps the team's goals current."
 
@@ -475,17 +404,7 @@ def _resolved(conn, kind, ref):
         return "Resolved: no Why line is waiting on you."
     if kind == "kpi_stale":
         return "Resolved: no measure is waiting on you for a number any more."
-    if kind == "kpi_red":
-        return "Resolved: goals no longer track KPIs."
     row = G.proposal(conn, ref)
-    if kind == "recovery" and row:
-        from . import strategy_suggest
-
-        done = strategy_suggest.result_text(conn, row)
-        if done:
-            return done
-        if row["status"] == "rejected":
-            return f"Resolved: {row['decision_note'] or 'rejected; nothing changed'}."
     if row and row["status"] != "pending":
         return f"Resolved: the proposal was {row['status']} by {H.actor_name(conn, row['decided_by'] or '')}.".replace(
             " by .", "."
@@ -522,8 +441,6 @@ def sync(conn, owner_id, at=None, reads=None):
     for one row: a failure is recorded and the rest go on (backend/batch_work.py)."""
     if not manager_ready(conn):
         return {"created": [], "closed": []}
-    # at Passive nothing new is filed; what was asked still closes when resolved
-    asks = strategy_bot.proactive(conn)
     # Only someone on the roster: a refused ask counts against the Strategy Owner (rule 8), every hour.
     want = {
         (i["kind"], i["ref"], i["owner"]): i
@@ -534,15 +451,6 @@ def sync(conn, owner_id, at=None, reads=None):
     created, closed = [], []
     # A bundled ask is one person's: another person's ask of the same kind is not where this one went.
     moved = {(kind, ref): owner for kind, ref, owner in want if kind not in BUNDLED}
-    room = {}  # each person's room left today in the Strategy Owner's 5 a day
-
-    def has_room(owner):
-        if not asks:
-            return False
-        if owner not in room:
-            room[owner] = strategy_bot.room_today(conn, owner)
-        return room[owner] > 0
-
     for key, row in list(have.items()):
         task = H.task(conn, row["task_id"])
         if key[0] == "vision" and key in want and task and _old_vision(task):
@@ -566,8 +474,6 @@ def sync(conn, owner_id, at=None, reads=None):
             ):
                 _reword(conn, task, want[key])
             continue
-        if again and not has_room(key[2]):
-            continue  # asked again on a day with room; until then it stays as the person left it
         with isolated(conn, "goal_ask_close", row["task_id"], private=True):
             if task and task["status"] in LIVE:
                 if again:
@@ -588,9 +494,6 @@ def sync(conn, owner_id, at=None, reads=None):
     for key, item in want.items():
         if key in have:
             continue
-        rush = urgent(item)
-        if not rush and not has_room(item["owner"]):
-            continue  # the next day's room, most important first (ORDER)
         with isolated(conn, "goal_ask_file", ":".join(key)):
             title, body = _ask(conn, item, strategy_bot.name(conn))
             if H.TITLE_LINT == "refuse" and H.lint_title(title):
@@ -632,8 +535,6 @@ def sync(conn, owner_id, at=None, reads=None):
                 (*key, made["id"], H.now()),
             )
             created.append(made["id"])
-            if not rush:
-                room[item["owner"]] -= 1
     return {"created": created, "closed": closed}
 
 
@@ -643,19 +544,12 @@ def for_person(conn, actor, items):
     rows = {
         (r["kind"], r["ref"]): r["task_id"] for r in conn.execute("SELECT * FROM goal_asks WHERE owner=?", (actor,))
     }
-    # An ask not filed yet shows only while today's room holds it, most important first (`items` are in ORDER): the
-    # rest wait for the next day, as their tasks do (`sync`). At Passive nothing new is asked, so only filed ones show.
-    room = strategy_bot.room_today(conn, actor) if strategy_bot.proactive(conn) else 0
     out = []
     for item in items:
         task_id = rows.get((item["kind"], item["ref"]))
         task = H.task(conn, task_id) if task_id else None
         if task_id and not (task and task["status"] == "open"):
             continue
-        if not task_id and not urgent(item):
-            if room <= 0:
-                continue
-            room -= 1
         view = {k: v for k, v in item.items() if k not in ("owner", "measure_name", "private")}
         if task:
             view["task"] = {"id": task["id"], "title": task["title"], "status": task["status"]}
@@ -665,15 +559,15 @@ def for_person(conn, actor, items):
 
 
 # The decisions that stand as themselves in a person's Needs you (kind `goal`, views_needs.goal_items), in place of the
-# ❓ on the Strategy Owner task filed for them, so one decision is listed once: a proposal or a recovery to decide, and
-# the Why lines the Strategy Owner proposed.
-FOR_YOU = ("proposal", "recovery", "why")
+# ❓ on the Strategy Owner task filed for them, so one decision is listed once: a proposal to decide, and the Why lines
+# the Strategy Owner proposed.
+FOR_YOU = ("proposal", "why")
 FILED_REF = "goal_ask"  # the message refs key naming the decision (`<kind>:<ref>`) a filed ❓ asks
 
 
 def asked_of(conn, person, owner_id=None, reads=None):
     """[{kind, ref, task_id, title, created_at, mark_id, proposals}] of the decisions filed for `person` (goal_asks)
-    that still wait on them: the task that asks it open, a proposal or recovery still pending, the Why ask while a Why
+    that still wait on them: the task that asks it open, a proposal still pending, the Why ask while a Why
     of theirs waits (`proposals`, its pending Why proposals' ids, sorted: the bundle as it is now, which is what a
     snooze of it holds). `mark_id` is the ❓ it was filed with (`_filed_marks`), the one row it stands in place of. Only
     `person`'s own: a decision asked of a teammate is theirs. `owner_id` and `reads` as `wanted` takes them."""
@@ -681,7 +575,7 @@ def asked_of(conn, person, owner_id=None, reads=None):
         return []
     rows = conn.execute(
         "SELECT g.kind, g.ref, g.task_id, g.created_at, t.title FROM goal_asks g JOIN tasks t ON t.id = g.task_id "
-        "WHERE g.owner=? AND g.kind IN (?,?,?) AND t.status='open' ORDER BY g.created_at",
+        f"WHERE g.owner=? AND g.kind IN ({','.join('?' * len(FOR_YOU))}) AND t.status='open' ORDER BY g.created_at",
         (person, *FOR_YOU),
     ).fetchall()
     if not rows:

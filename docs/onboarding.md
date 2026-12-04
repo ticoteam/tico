@@ -536,8 +536,7 @@ update, without a click, once a model is chosen and a computer is enrolled; unti
 The fourth, the [Strategy Owner](goals-and-kpis.md#the-strategy-bot), keeps the KPIs and sets goals' automatic colours. It is
 built the same way (a required, bootstrap card; a team from before it existed gets it on update once a model is chosen
 and a computer is enrolled). Its routines start paused: the server arms the daily KPI pass once the first KPI exists, and the
-weekly goals review (the Monday note) is started too, since every install starts at **Suggests actions**; choosing
-**Passive** pauses it ([Your Strategy Owner](strategy-bot.md)).
+weekly goals review (the Monday note) stays paused until the owner starts it in Routines ([Your Strategy Owner](strategy-bot.md)).
 
 The Design Owner (`design-owner`) owns design: the brand book, the Brand card and the look of what the team makes. It is
 built the same way (a required, bootstrap card; a team from before it existed gets it on update once a model is chosen
