@@ -39,16 +39,37 @@ def queue_work(api):
 def test_states_against_the_servers_release():
     state = runner_versions.state
     assert state("0.3.0") == "current" and state("0.4.0") == "current"  # a newer runner still works
-    assert state("0.2.5") == "needs_update" and state("0.2.0") == "needs_update"
+    assert state("0.2.5", server="0.2.9") == "needs_update" and state("0.2.0", server="0.2.9") == "needs_update"
     assert state("0.1.9") == "incompatible" and state("0.1.9", "updating") == "incompatible"
-    assert state("0.2.5", "updating") == "updating"
+    assert state("0.2.5", "updating", server="0.2.9") == "updating"
     assert state("dev") == "unknown" and state("") == "unknown"  # not on a release: never paused
     assert state("0.3.0-rc.1") == "needs_update"  # a release outranks its candidates
     assert state("0.2.5", server="dev") == "unknown"
     assert not runner_versions.incompatible("dev") and not runner_versions.incompatible("")
 
 
-def test_an_incompatible_runner_does_not_claim(api):
+def test_a_runner_more_than_the_window_behind_the_server_is_paused_until_it_updates(monkeypatch):
+    """The standing window (MAX_RUNNER_LAG patch releases on the server's minor line) pauses a runner that stopped
+    updating, so no compatibility path has to outlive it; MIN_RUNNER_RELEASE still holds below it."""
+    lag, incompatible, floor = runner_versions.MAX_RUNNER_LAG, runner_versions.incompatible, runner_versions.floor
+    monkeypatch.setattr(runner_versions, "MIN_RUNNER_RELEASE", "0.6.450")
+    server = "0.6.%d" % (470 + lag)
+    assert floor(server) == "0.6.470" and not incompatible("0.6.470", server) and incompatible("0.6.469", server)
+    assert not incompatible("0.7.2", server)  # newer than the server
+    assert incompatible("0.5.999", "0.6.3") and incompatible("0.6.999", "1.0.0")  # an older minor or major line
+    assert floor("0.6.452") == "0.6.450" and incompatible("0.6.449", "0.6.452")  # the fixed floor is later
+    assert incompatible("0.6.450-rc.1", "dev") and not incompatible("0.6.450", "dev")  # a dev server: the floor alone
+    # A candidate of the floor release is below the floor, but a server on that candidate takes its own runner.
+    assert not incompatible("0.6.450-rc.1", "0.6.450-rc.1") and incompatible("0.6.450-rc.1", "0.6.450-rc.2")
+    assert not incompatible("", server) and not incompatible("dev", server)  # a runner on no release
+    # A release candidate server takes a runner on its own candidate, and the window ignores candidates' order.
+    assert not incompatible("0.7.0-rc.1", "0.7.0-rc.1") and not incompatible("0.7.0-rc.2", "0.7.0")
+    assert runner_versions.state("0.6.469", server=server) == "incompatible"
+    assert runner_versions.view({"release": "0.6.469"}, server)["min_runner"] == "0.6.470"
+
+
+def test_an_incompatible_runner_does_not_claim(api, monkeypatch):
+    monkeypatch.setenv("TICO_VERSION", "0.2.9")
     r = queue_work(api)
     report(api, r, "0.1.0")
     reply = post(api, "jobs/claim", {"bot": None}, token=r["token"])
@@ -144,13 +165,14 @@ def test_a_pinned_computer_shows_outdated_but_its_owner_is_not_nudged(api):
 
 
 def test_repeated_update_deferrals_show_the_blocked_cause_in_health_and_release_the_hold(api, tmp_path, monkeypatch):
+    monkeypatch.setenv("TICO_VERSION", "0.2.9")  # inside the window: still given work
     from runner_support import release_update as ru
 
     r = queue_work(api)
-    report(api, r, "0.2.5", update={"state": "updating", "target": "0.3.0", "error": ""})
+    report(api, r, "0.2.5", update={"state": "updating", "target": "0.2.9", "error": ""})
     reason = "the runner binary is not published yet"
     for _ in range(ru.MAX_DEFERRALS):
-        outcome = ru.defer_update(tmp_path, "0.3.0", reason)
+        outcome = ru.defer_update(tmp_path, "0.2.9", reason)
         report(api, r, "0.2.5", update=outcome)
         with api.app.state.store.read() as c:
             assert not runner_versions.holding_since(c, r["runner_id"])
@@ -164,11 +186,12 @@ def test_repeated_update_deferrals_show_the_blocked_cause_in_health_and_release_
 
 
 def test_transient_update_retries_never_report_a_hold_or_blocked_in_health(api, tmp_path, monkeypatch):
+    monkeypatch.setenv("TICO_VERSION", "0.2.9")  # inside the window: still given work
     from runner_support import release_update as ru
 
     r = queue_work(api)
     for reason in ("active work", "checkout lock busy", "Git gate busy") * 3:
-        outcome = ru.defer_update(tmp_path, "0.3.0", reason, transient=True)
+        outcome = ru.defer_update(tmp_path, "0.2.9", reason, transient=True)
         report(api, r, "0.2.5", update=outcome)
         with api.app.state.store.read() as c:
             assert not runner_versions.holding_since(c, r["runner_id"])
@@ -592,6 +615,7 @@ def test_a_checkout_that_does_not_start_through_runner_support_is_held_on_its_ow
     the transitional release that does not report runner_support stays on its own release until it does, and Computers
     says why. Docker starts through its image and follows the server."""
     monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    monkeypatch.setattr(runner_versions, "MAX_RUNNER_LAG", 100)  # these computers are far behind on purpose
     old, newer, silent, clear, docker = (
         runner(api, label=name) for name in ("Old job", "Newer", "Silent", "Clear", "Docker")
     )
@@ -636,6 +660,7 @@ def test_computers_say_a_computer_is_updating_through_the_transitional_release_f
     from backend import health
 
     monkeypatch.setenv("TICO_VERSION", "0.6.400")
+    monkeypatch.setattr(runner_versions, "MAX_RUNNER_LAG", 100)  # these computers are far behind on purpose
     old, docker = runner(api, label="Old Mac"), runner(api, label="Docker")
     report(api, old, "0.6.300", kind="mac", update={"state": "updating", "target": "0.6.351"})
     report(api, docker, "0.6.300", kind="docker")

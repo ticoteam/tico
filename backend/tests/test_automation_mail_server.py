@@ -10,7 +10,7 @@ from backend.modules.channels.mail import mailbox_access
 from backend.store import H
 from backend.tests.helpers.api import post, runner  # noqa: F401
 from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401
-from backend.tests.helpers.automation_mail_actions import BOX, automate, claim, last_run, later, owned_by_ana
+from backend.tests.helpers.automation_mail_actions import BOX, automate, last_run, later, owned_by_ana
 from backend.tests.helpers.gmail_live import gmail_http  # noqa: F401
 from backend.tests.helpers.google_workspace import personal
 from backend.tests.helpers.google_workspace_authz import place, workspace_key  # noqa: F401
@@ -182,13 +182,6 @@ def test_chains_waiting_on_an_earlier_action_do_not_crowd_out_ready_work(api, li
     assert all(r["state"] in ("queued", "claimed") for r in rows(api) if r["id"] != ready)
 
 
-def test_an_older_computer_that_asks_for_actions_is_handed_none(api, live):
-    machine = organizer(api)
-    queued(api, "archive", "label", "leave", "draft", "send", "forward", "unsubscribe")
-    assert claim(api, machine["token"]) == {"actions": []}
-    assert all(r["state"] == "queued" and r["attempts"] == 0 for r in rows(api))
-
-
 def test_a_personal_connection_is_acted_on_by_the_server(api, live, monkeypatch):
     from backend import google_tokens
 
@@ -300,7 +293,6 @@ def test_only_the_server_recovers_expired_workspace_computer_leases(api, live):
             "UPDATE automation_mail_actions SET state='claimed',claimed_by=?,claimed_at=?,attempts=1 WHERE id=?",
             (machine["runner_id"], H.shift(H.now(), minutes=-M.MAIL_LEASE_MINUTES - 1), mid),
         )
-    assert claim(api, machine["token"]) == {"actions": []}
     assert rows(api)[0]["state"] == "claimed" and not live["writes"]
     M.drain_workspace_mail(api.app.state.store)
     (row,) = rows(api)

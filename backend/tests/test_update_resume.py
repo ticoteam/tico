@@ -16,7 +16,7 @@ from backend.tests.helpers.api import assign, claim, get, post, runner  # noqa: 
 from backend.tests.helpers.task_lanes import RUNNER_CAPABILITIES
 
 # Real releases at or above the runner floor (0.6.0): a computer below it is paused, which is not what these cover.
-OLD, NEW = "0.6.0", "0.6.1"
+OLD, NEW = "0.6.450", "0.6.451"
 CAPPED = "Paused at the computer's drain time limit; work and session saved, queued to continue"
 WAITING = "Handed back before starting because the computer is updating or restarting; queued to continue"
 

@@ -62,8 +62,10 @@ health check and automatic rollback described below.
 ## How they relate
 
 - The server knows its release (`GET /api/v2/runners/desired` returns it, except as the next point says, and
-  Settings > Computers shows it) and the oldest computer release it accepts, `MIN_RUNNER_RELEASE` in `backend/runner_versions.py`. The release that changes
-  the contract between runner and server raises that number.
+  Settings > Computers shows it) and the oldest computer release it accepts (`floor` in `backend/runner_versions.py`):
+  `MIN_RUNNER_RELEASE`, which the release that changes the contract between runner and server raises, or the
+  standing window's start, `MAX_RUNNER_LAG` (15) patch releases behind the server's release on its minor line,
+  whichever is later. A computer on an older minor or major release than the server's is below the window.
 - While the server is past `TRANSITIONAL_RUNNER_RELEASE` (0.6.351, beside it), a Mac or Linux checkout below it, or
   one that reported no release, is told that release instead of the server's, by `runners/desired` and the event
   stream's `ready` alike, and the server's once it reports it. A server on 0.6.351 or older names its own release as
@@ -81,7 +83,7 @@ health check and automatic rollback described below.
   | Up to date | on the server's release, or newer |
   | Updating | switching now; it takes no new work until the update ends |
   | Needs update | older than the server but still accepted. It updates as soon as no run is going ([how it waits](#a-mac-or-linux-checkout)), or it says why it cannot (pinned, local changes, no updater, no supervisor) next to the last update error |
-  | Incompatible (bots paused) | older than the minimum. It takes no work, and says why, instead of failing runs. Its queued work waits and runs after it updates |
+  | Incompatible (bots paused) | older than the minimum, or more than 15 releases behind the server's. It takes no work, and says why, instead of failing runs. Its queued work waits and runs after it updates |
   | Release not reported | a computer that predates this, or a development build. It is never paused |
 
 - A server that is a development build (no release) has nothing to compare, so computers keep following `main` as
@@ -573,12 +575,15 @@ refuses anything else (an older release, a prerelease of v0.6.0 such as v0.6.0-r
 reason, before it changes anything. A prerelease above the floor (v0.6.259-rc.1, v0.7.0-rc.1) is accepted. The places:
 Update now and the update key (`POST /api/v2/system/update`), a target Tico support sets for a hosted server (stable
 releases only), `scripts/install.sh --version` (server and runner), `install-wsl.ps1 -Version`, `setup/cell.py`
-add and update, the release train and the release journey (`backend/release_floor.py`). A computer below v0.6.0 gets
-no work, but still reads the release to update to.
+add and update, the release train and the release journey (`backend/release_floor.py`). A computer below the runner
+floor gets no work, but still reads the release to update to.
 
 ## For maintainers
 
-Bump `MIN_RUNNER_RELEASE` in the release that changes the runner/server contract, and say so in the changelog.
+Bump `MIN_RUNNER_RELEASE` in the release that changes the runner/server contract, and say so in the changelog. The
+standing window gives work only to computers at most `MAX_RUNNER_LAG` (15) releases behind the server, so a
+compatibility path for older runners can be deleted once the server is more than 15 releases (16 or more) past the
+last release whose runner needed it.
 Ship the server and runner image for that release together, and expect computers to move within a few minutes of
 the server's restart.
 

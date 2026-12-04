@@ -41,9 +41,5 @@ def last_run(api, aid):
     return get(api, f"automations/{aid}/runs")["runs"][0]
 
 
-def claim(api, token, expected=200):
-    return post(api, "automations/mail-actions/claim", {"mailbox": BOX}, token, expected=expected)
-
-
 def later(minutes):
     return time_machine.travel(datetime.now(timezone.utc) + timedelta(minutes=minutes), tick=False)

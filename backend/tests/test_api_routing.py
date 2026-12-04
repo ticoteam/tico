@@ -376,7 +376,6 @@ MOVED += (
     "compute_pool",
     "computers_routes",
     "connectors",
-    "connectors_floor",
     "context_search",
     "counsel",
     "directory",

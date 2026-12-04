@@ -2,10 +2,12 @@
 
 A runner reports its release (`0.3.0`, or "" for a checkout that is not on a release tag), its kind
 (mac, linux, docker) and how its self-update stands. The server answers with the release it runs
-(`GET /api/v2/runners/desired`); runners follow that, never GitHub. `MIN_RUNNER_RELEASE` is the
-oldest runner this server accepts: raise it in the release that changes the runner/server contract.
-A runner below it is paused (it gets no work, with the reason) instead of failing turns. A runner that
-does not report a release (before this existed, or a development checkout) is never paused.
+(`GET /api/v2/runners/desired`); runners follow that, never GitHub. The oldest runner this server gives work to
+(`floor`) is the later of `MIN_RUNNER_RELEASE` and the standing window: `MAX_RUNNER_LAG` patch releases behind the
+server's own release on its minor line. A runner below it, or on an older minor or major release than the server's, is
+paused (it gets no work, with the reason) instead of failing turns, and still updates through runners/desired. A runner
+that does not report a release (a development checkout) is never paused, and a development server, which has no
+release, applies `MIN_RUNNER_RELEASE` alone.
 
 A computer behind the server's release, or on no release at all, is outdated: Computers flags it, and its
 owner gets one notice per server release once it has stayed outdated for `NUDGE_AFTER_S`. The wait leaves
@@ -13,22 +15,20 @@ room for the self-update that normally follows a server release within minutes, 
 stuck gets a nudge.
 """
 
-from typing import Any
-
 from . import releases
 from .store import H
 from . import sources as SRC
 
-MIN_RUNNER_RELEASE = "0.6.0"
+MIN_RUNNER_RELEASE = "0.6.450"
+# The standing window: a compatibility path for older runners lives at most this many patch releases, because a runner
+# further behind is paused until it updates (`incompatible`).
+MAX_RUNNER_LAG = 15
 # The release a Mac or Linux checkout below it updates to first, never straight past it (`through`): v0.6.315 moved the
 # runner's units off the legacy runner/ package at start and v0.6.351 moved a cloud machine's boot unit. A computer's
 # update runs on its old release's code, and its supervisor then starts what its units name, so one that jumped past the
 # package's deletion would start the old command, fail and roll back. runner/ is deleted, its cloud boot forwarder last:
 # keep this hold and its tag. A Docker runner is image based and is not held.
 TRANSITIONAL_RUNNER_RELEASE = "0.6.351"
-# Templates sent to runners under an older name, {template: old name}: a runner's catalog is its own copy
-# (runner_support/catalog_job.py), an older one knows Agent Ops' only as `botops`, and a newer one reads either (#4863).
-OLD_TEMPLATE_NAMES = {H.AGENT_OPS_SLUG: "botops"}
 NUDGE_AFTER_S = 3600
 KINDS = ("mac", "linux", "docker")
 LABELS = {
@@ -60,7 +60,7 @@ def desired():
     """What a runner should be on: this server's release, or "" for a build that has none (dev). What a new install is
     offered (GET config runner_compat); a computer that asks is told `target` (desired_for)."""
     server = releases.version()
-    return {"version": server if releases.parse(server) else "", "min_runner": MIN_RUNNER_RELEASE}
+    return {"version": server if releases.parse(server) else "", "min_runner": floor(server)}
 
 
 def target(row, kind=""):
@@ -119,9 +119,31 @@ def remember_kind(c, runner_id, kind):
     )
 
 
-def incompatible(release):
-    parsed = releases.parse(release)
-    return bool(parsed and parsed < releases.parse(MIN_RUNNER_RELEASE))
+def _window(server=None):
+    """(major, minor, patch) of the oldest release the standing window takes, or None on a development server."""
+    want = releases.parse(releases.version() if server is None else server)
+    return (want[0], want[1], max(0, want[2] - MAX_RUNNER_LAG)) if want else None
+
+
+def floor(server=None):
+    """The oldest runner release this server gives work to, as a release: MIN_RUNNER_RELEASE or the window's start."""
+    window = _window(server)
+    if not window or window <= releases.parse(MIN_RUNNER_RELEASE)[:3]:
+        return MIN_RUNNER_RELEASE
+    return "%d.%d.%d" % window
+
+
+def incompatible(release, server=None):
+    """Whether this server pauses a runner on `release`: below MIN_RUNNER_RELEASE (its candidates included), or below
+    the window by release number. A server always takes a runner on its own release, even a candidate of the floor
+    release, and the window compares major, minor and patch alone. Never a runner on no release."""
+    have = releases.parse(release)
+    if not have:
+        return False
+    if have == releases.parse(releases.version() if server is None else server):
+        return False
+    window = _window(server)
+    return have < releases.parse(MIN_RUNNER_RELEASE) or bool(window and have[:3] < window)
 
 
 def at_least(c, runner_id, minimum):
@@ -145,7 +167,7 @@ def outdated(release, server=None):
 def state(release, update_state="", server=None):
     """One of current, updating, needs_update, incompatible, unknown."""
     server = releases.version() if server is None else server
-    if incompatible(release):
+    if incompatible(release, server):
         return "incompatible"
     if update_state == "updating":
         return "updating"
@@ -365,7 +387,7 @@ def paused(c, runner_id):
         return ""
     return (
         f"This computer runs Tico {row['release']}, which this server ({releases.version()}) cannot work with; "
-        f"it needs {MIN_RUNNER_RELEASE} or later. Its bots are paused until it updates."
+        f"it needs {floor()} or later. Its bots are paused until it updates."
     )
 
 
@@ -437,7 +459,7 @@ def view(row, server=None):
         "error": NO_SUPERVISOR
         if str(row.get("update_error") or "").startswith("nothing would start this runner")
         else row.get("update_error") or "",
-        "min_runner": MIN_RUNNER_RELEASE,
+        "min_runner": floor(server),
     }
 
 
@@ -542,14 +564,3 @@ def health_check(computers, server=None):
         if online
         else "No computer is online to compare.",
     }
-
-
-def wire_template(config: dict[str, Any]) -> dict[str, Any]:
-    """A bot's config as every runner reads it: a renamed template under its old name, which all of them know."""
-    old = OLD_TEMPLATE_NAMES.get(str((config or {}).get("template") or ""))
-    return {**config, "template": old} if old else config
-
-
-def reported_template(name: str) -> str:
-    """The template a runner names, under this release's name for it."""
-    return next((new for new, old in OLD_TEMPLATE_NAMES.items() if old == name), name)

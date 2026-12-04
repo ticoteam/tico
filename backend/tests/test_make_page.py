@@ -304,7 +304,7 @@ def test_make_page_keeps_private_chat_history_and_other_queued_work_out_of_the_t
         c.execute("UPDATE tasks SET private=1 WHERE id=?", (other["id"],))
     machine, attempt, message = start(api, t["id"])
     assert [m["id"] for m in attempt["history"]] == [message["id"]]
-    assert attempt["next_run"] == [] and attempt["notes"] == []
+    assert attempt["notes"] == []
     assert attempt["deferred"] == "" and attempt["chat_goal"] is None
     assert isinstance(attempt["make_page"]["task"], dict)
     say(api, "An unrelated private follow-up", "ben-test")

@@ -1,0 +1,303 @@
+{
+  "title": "Tico runner wire contract",
+  "version": "1.2",
+  "x-note": "The core turn path between a runner and its server (docs/runner-wire-contract.md). Requests are the server's own models (requests.json, generated from backend/models.py); answers and errors are declared here from what the handlers send. An object with additionalProperties false is fully declared: the server sends nothing else. One with additionalProperties true is not contracted below that level yet: readers keep it as opaque JSON. x-open-enum marks a string whose readers must accept values not listed.",
+  "endpoints": {
+    "heartbeat": {"method": "POST", "path": "/api/v2/runners/heartbeat", "request": "Heartbeat", "answer": "HeartbeatAnswer"},
+    "claim": {"method": "POST", "path": "/api/v2/jobs/claim", "request": "Claim", "answer": "ClaimAnswer"},
+    "start_place": {"method": "POST", "path": "/api/v2/attempts/{aid}/start-place", "request": "StartPlace", "answer": "StartPlaceAnswer"},
+    "started": {"method": "POST", "path": "/api/v2/attempts/{aid}/started", "request": "Started", "answer": "StartedAnswer"},
+    "events": {"method": "POST", "path": "/api/v2/attempts/{aid}/events", "request": "EventBatch", "answer": "EventsAnswer", "x-note": "A pre-start hand-back adds planned_drain to the open status payload alongside yielded. runner.rs retries without planned_drain on a 422 naming it."},
+    "renew": {"method": "POST", "path": "/api/v2/attempts/{aid}/renew", "request": "Empty", "answer": "RenewAnswer"},
+    "complete": {"method": "POST", "path": "/api/v2/attempts/{aid}/complete", "request": "Completion", "answer": "CompleteAnswer"},
+    "browser_commands": {"method": "GET", "path": "/api/v2/runner-browser-commands", "answer": "BrowserCommandsAnswer"},
+    "runner_events": {"method": "GET", "path": "/api/v2/runners/me/events", "stream": {
+      "ready": "ReadyFrame", "runner": "RunnerFrame", "reset": "ResetFrame", "expired": "ExpiredFrame"}}
+  },
+  "error": "ErrorEnvelope",
+  "gated": {
+    "complete.request.failure": "runner-rs/src/execute.rs: sent only once runners/desired says run_failure; the failed run's typed failure (runner-rs/src/hosts/failure.rs, task #4501)",
+    "heartbeat.request.worktrees[].backed_up": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422 (drop_held); the worktree report still goes, without its wip/ copy's state (task #3448)",
+    "heartbeat.request.worktrees[].backup_error": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422 (drop_held); the worktree report still goes, without its wip/ copy's state (task #3448)",
+    "browser_commands": "runner-rs/src/browser/host.rs backs off on an older server without this endpoint; expires_in is optional to old readers, and new runners accept its absence from old servers",
+    "heartbeat.request.readiness.worktree_recovery": "runner-rs/src/readiness_extra.rs OPTIONAL: an older server's 422 drops this field for ten minutes; retired worktrees are not allocated to computers without this capability",
+    "start_place.request.harness_allocated": "runner-rs/src/execute.rs post_allocated: a 422 naming harness_allocated retries without the field",
+    "started.request.harness_allocated": "runner-rs/src/execute.rs post_allocated: a 422 naming harness_allocated retries without the field",
+    "start_place.request.waiting": "runner-rs/src/execute.rs wait_before_start: an older server's 422 on a computer busy: memory N% reason retries with pre-start requirements",
+    "heartbeat.request.entry": "runner-rs/src/follow.rs fields: sent only once runners/desired says runner_entry; which package started the runner, for deleting runner/ (task #4343)",
+    "heartbeat.request.readiness.bots.*.burst_preparation": "Sent for a candidate offered by runners/assignments?burst=true, gated by features.burst_preparation on runners/desired.",
+    "x-note": "Request fields, values and endpoints a runner sends only after the server says it takes them (or drops on a 422 that names them). The check allows them in the new-runner/old-server direction. Key: '<endpoint>.request<path>' as the check prints it; value: how the runner gates it.",
+    "heartbeat.request.device_id": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422 for ten minutes; computers without a device identity are never auto-retired",
+    "heartbeat.request.capabilities[]=\"private_lanes_v1\"": "runner-rs lanes::refused_field drops it on the 422 that refuses it and sends it again ten minutes later",
+    "heartbeat.request.capabilities[]=\"model_subscriptions_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes",
+    "heartbeat.request.capabilities[]=\"attempt_credentials_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes",
+    "heartbeat.request.capabilities[]=\"model_exit_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one first",
+    "heartbeat.request.capabilities[]=\"antigravity_plan_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one first; without it no Antigravity plan Connect, install or turn goes to that computer",
+    "heartbeat.request.capabilities[]=\"model_exit_claude_v1\"": "runner-rs/src/lanes.rs refused_field drops this on an older server's 422; a routed Claude claim requires it",
+    "heartbeat.request.capabilities[]=\"model_exit_codex_v1\"": "runner-rs/src/lanes.rs refused_field drops this on an older server's 422, after antigravity_acp_v1 and burst_preparation_v1; a routed Codex claim requires it",
+    "heartbeat.request.capabilities[]=\"burst_preparation_v1\"": "runner-rs/src/lanes.rs drops this capability when an older hub refuses it.",
+    "heartbeat.request.capabilities[]=\"burst_lease_v1\"": "Sent only after the hub reports a Burst lease, and dropped if refused after a hub rollback.",
+    "complete.request.burst_checkout": "Sent only when the claim includes burst_repository, which advertises support for this completion field.",
+    "heartbeat.request.capabilities[]=\"antigravity_acp_v1\"": "runner-rs/src/lanes.rs refused_field drops this first on an older server's 422; without it no Antigravity plan Connect, install or turn goes to that computer",
+    "heartbeat.request.capabilities: the reader's maxItems": "runner-rs/src/lanes.rs refused_field: when an older server refuses the capability count, the runner drops burst_lease_v1 if sent, then antigravity_acp_v1, then burst_preparation_v1, then model_exit_codex_v1, then model_exit_claude_v1, then antigravity_plan_v1, then model_exit_v1, then attempt_credentials_v1 if needed",
+    "heartbeat.request.capabilities[]=\"browser_exit_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes",
+    "heartbeat.request.capabilities[]=\"model_subscription_activation_v1\"": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422; only a claim with activate metadata triggers hop-time fetch, and that fetch requires subscription_activated acknowledgement after rollback",
+    "heartbeat.request.capabilities[]=\"model_connect_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes",
+    "heartbeat.request.capabilities[]=\"claude_login_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes; without it no full Claude login is handed to that computer",
+    "heartbeat.request.capabilities[]=\"threads_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes",
+    "heartbeat.request.capabilities[]=\"harness_allocation_v1\"": "runner-rs/src/lanes.rs refused_field drops it on an older server's 422; without allocation reporting the hub preserves existing grants under memory pressure",
+    "heartbeat.request.capabilities[]=\"browser_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes; without it no browser command is sent to that computer",
+    "heartbeat.request.capabilities[]=\"plan_switch_resume_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes; without it a move between Claude plans starts that computer's Claude sessions fresh, as before",
+    "heartbeat.request.capabilities[]=\"push_hints_v1\"": "runner-rs/src/lanes.rs refused_field: an older server's 422 on capabilities drops the newest one for ten minutes; without it no `pushed` event is sent to that computer, and its chat turns trust its own fetch for up to 5 minutes, as before",
+    "heartbeat.request.capabilities[]=\"voice_sessions_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422; only an advertising runner can claim a resident voice session",
+    "heartbeat.request.capabilities[]=\"relay_hints_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it no `importers` event is sent to that computer, and it reads its config and meeting importers every minute as before (events.rs relays_pushed)",
+    "heartbeat.request.capabilities[]=\"voice_inputs_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it no voice input hint is pushed to that computer and the runner keeps polling voice inputs every 400 ms (events.rs)",
+    "heartbeat.request.capabilities[]=\"voice_session_resume_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it a harness that requires it (Codex, voice_session_runner) gets no resident call session on that computer",
+    "heartbeat.request.capabilities[]=\"fork_session_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it that computer is handed no fork_thread, so such a job runs as an ordinary turn (backend/execution.py FORK_SESSION)",
+    "heartbeat.request.capabilities[]=\"fresh_session_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it that computer is not told and resumes as usual (backend/execution.py FRESH_SESSION)",
+    "heartbeat.request.capabilities[]=\"plan_usage_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it no plan read is asked of that computer",
+    "heartbeat.request.capabilities[]=\"memory_tidy_keep_v1\"": "today's runner never sends it (runner-rs/src/lanes.rs CAPABILITIES); the server keeps the value for 0.6.x runners",
+    "heartbeat.request.readiness.trust": "runner-rs/src/readiness.rs trust_field: sent only once GET config says readiness_trust (fallback.rs server_takes_trust)",
+    "heartbeat.request.readiness.relationship_lanes": "runner-rs/src/runner.rs sends it once GET config says readiness_relationship_lanes",
+    "heartbeat.request.readiness.bots.*.harness": "runner-rs/src/readiness.rs sends it for the relationship worker once GET config says readiness_relationship_lanes, or for a prepared Burst candidate once runners/desired says burst_preparation",
+    "heartbeat.request.readiness.browser": "runner-rs/src/runner.rs: sent only once GET config says readiness_browser (fallback.rs server_takes_browser)",
+    "heartbeat.request.readiness.disk_cleanup": "runner-rs/src/readiness_extra.rs OPTIONAL: an older server's 422 drops this field for ten minutes; it reports only what the computer already cleaned",
+    "heartbeat.request.readiness.session_worktrees": "runner-rs/src/readiness_extra.rs OPTIONAL: an older server's 422 drops this field for ten minutes; it only reports each bot's session worktrees and their size",
+    "heartbeat.request.readiness.runtimes.*.weekly": "runner-rs/src/profiles.rs for_server: a window's origin and subscription_id are sent only once the heartbeat answer says subscription_usage_sources (runner.rs)",
+    "heartbeat.request.readiness.runtimes.*.five_hour": "runner-rs/src/profiles.rs for_server: a window's origin and subscription_id are sent only once the heartbeat answer says subscription_usage_sources (runner.rs)",
+    "heartbeat.request.readiness.runtimes.*.weekly.attempt_id": "runner-rs/src/profiles.rs for_server: sent only when the heartbeat answer says subscription_usage_attempts",
+    "heartbeat.request.readiness.runtimes.*.five_hour.attempt_id": "runner-rs/src/profiles.rs for_server: sent only when the heartbeat answer says subscription_usage_attempts",
+    "complete.request.usage.cache_write_tokens": "runner-rs/src/execute.rs served: sent only when the server's features say usage_cache_writes; otherwise counted in input_tokens",
+    "complete.request.usage.segments[].cache_write_tokens": "runner-rs/src/execute.rs served: sent only when the server's features say usage_cache_writes; otherwise counted in input_tokens",
+    "complete.request.usage.cache_write_1h_tokens": "runner-rs/src/execute.rs served: sent only when the server's features say usage_cache_writes and usage_cache_write_1h; an older server guesses the split",
+    "complete.request.usage.segments[].cache_write_1h_tokens": "runner-rs/src/execute.rs served: sent only when the server's features say usage_cache_writes and usage_cache_write_1h; an older server guesses the split",
+    "complete.request.timings": "runner-rs/src/execute.rs: sent only when the server's features say run_timings",
+    "complete.request.notes": "runner-rs/src/execute.rs serves_session: sent only when the server's features say run_notes",
+    "complete.request.parent_message_id": "echoed only from the claim's message.parent_message_id, which only a server with native threads sends; an older server's claim has none, so the runner never sends it there"
+  },
+  "$defs": {
+    "BrowserCommandsAnswer": {
+      "type": "object", "additionalProperties": false, "required": ["commands"],
+      "properties": {"commands": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/BrowserRelayCommand"}}}
+    },
+    "BrowserRelayCommand": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "account", "tool", "verb", "args", "sites", "profile", "where", "expires_in"],
+      "properties": {
+        "id": {"type": "string"}, "account": {"type": "string"}, "tool": {"type": "string"},
+        "verb": {"type": "string", "x-open-enum": true},
+        "args": {"type": "object", "additionalProperties": true},
+        "sites": {"type": "array", "maxItems": 50, "items": {"type": "string"}},
+        "profile": {"type": "string"}, "where": {"enum": ["central", "own"]},
+        "bot": {"type": "string"}, "value": {"type": "string"},
+        "expires_in": {"type": "number", "minimum": 0, "maximum": 30,
+          "x-note": "Seconds remaining when this payload leaves the server; the runner subtracts time spent waiting locally and never starts an expired command."}
+      }
+    },
+    "ErrorEnvelope": {
+      "type": "object", "additionalProperties": false, "required": ["error"],
+      "properties": {"error": {"$ref": "#/$defs/Error"}}
+    },
+    "Error": {
+      "type": "object", "additionalProperties": true, "required": ["code", "detail", "retryable"],
+      "x-note": "A refusal may carry one more fact beside these (store.Problem extra); readers ignore what they do not know.",
+      "properties": {
+        "code": {"type": "string", "x-open-enum": true, "enum": [
+          "validation", "idempotency_key", "busy", "storage_unavailable", "identity", "forbidden", "stale_lease",
+          "already_started", "start_wait", "burst_draining", "wrong_thread", "event_conflict", "event_gap", "terminal", "escape",
+          "privacy", "not_found"]},
+        "detail": {"type": "string"},
+        "retryable": {"type": "boolean"}
+      }
+    },
+    "HeartbeatAnswer": {
+      "type": "object", "additionalProperties": false,
+      "required": ["server_time", "start_places", "runtime_credential_source", "subscription_accounts",
+                   "worktree_record_stamp", "worktree_actions", "performance", "turns_at_once", "assignments"],
+      "properties": {
+        "server_time": {"type": "string"},
+        "start_places": {"type": "boolean", "x-note": "The server takes start_places on claims (Claim.start_places)."},
+        "runtime_credential_source": {"type": "boolean"},
+        "subscription_accounts": {"type": "boolean"},
+        "subscription_usage_sources": {"type": "boolean", "x-note": "The server reads a usage window's origin and subscription_id (backend/model_subscriptions.py provenance); absent from older servers, so the runner sends neither (runner-rs profiles.rs for_server)."},
+        "subscription_usage_attempts": {"type": "boolean", "x-note": "The server reads the attempt_id of a subscription usage window."},
+        "model_exit": {"type": "boolean", "x-note": "The runner holds the model link open while this is true. With plan exit routing enabled, the hub sends it only to a runner advertising model_exit_v1 and supervising a selected plan. Claude setup tokens qualify on any platform; full Claude logins qualify where they can be refreshed from a file (outside the Mac keychain). Codex exits advertise model_exit_codex_v1 and need Codex 0.170.0 or newer to carry turns."},
+        "burst_lease": {"$ref": "#/$defs/BurstLease"},
+        "worktree_record_stamp": {"type": "boolean"},
+        "worktree_actions": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+        "worktree_actions_skipped": {"type": "integer", "minimum": 1},
+        "performance": {"type": "boolean"},
+        "browser_exit": {"type": "boolean", "x-note": "This computer's owner shares its internet with bots: the runner holds its exit link open (backend/browser_exit.py)."},
+        "browser_exit_bots": {"type": "array", "items": {"type": "string"}, "x-note": "The bots on this computer with a browser exit set (backend/browser_exit.py bots_on): the runner stops every other bot's proxy. Absent from older servers: the runner then keeps its proxies."},
+        "turns_at_once": {"type": ["integer", "null"], "minimum": 1},
+        "restart": {"const": true},
+        "assignments": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "x-note": "Always empty: a runner reads its bots from GET runners/assignments when a runner change of kind assignments tells it to; no runner since 0.4.0 reads this. Kept because the 0.5.0 and 0.6.0 contracts require it."}
+      }
+    },
+    "ClaimAnswer": {
+      "type": "object", "additionalProperties": false, "required": ["attempt"],
+      "properties": {
+        "attempt": {"oneOf": [{"$ref": "#/$defs/Attempt"}, {"type": "null"}]},
+        "burst_lease": {"$ref": "#/$defs/BurstLease"},
+        "paused": {"type": "string", "x-note": "Why this computer gets no work (runner_versions.paused)."},
+        "waiting": {"type": "string", "x-note": "Why no turn starts here now (computer busy, company turn limit)."}
+      }
+    },
+    "BurstLease": {
+      "type": "object", "additionalProperties": false, "required": ["confirmed_at_ms", "run_seconds", "draining"],
+      "properties": {
+        "confirmed_at_ms": {"type": "integer", "minimum": 0, "x-note": "The hub request time of the confirmed HQ renewal. An older renewal is ignored and rereading the same confirmation cannot extend a cutoff."},
+        "run_seconds": {"type": "integer", "minimum": 0, "x-note": "Confirmed HQ time remaining when the hub answered, minus the final 60 seconds reserved for settlement. The runner measures from its monotonic request send time."},
+        "draining": {"type": "boolean", "x-note": "Close new starts. A turn already accepted by the hub can settle until its run cutoff."}
+      }
+    },
+    "Attempt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "job_id", "bot", "lane", "generation", "lease_until", "lease_seconds", "token", "message",
+                   "conversation", "task", "history", "principal", "config", "chat_goal", "routine", "login_class",
+                   "recovery", "computer_label", "computer_logins_v1", "onboarding", "mailboxes", "next_run", "notes",
+                   "credential_vault", "gateway", "worktrees", "learned", "updates", "session_epoch", "bot_session_epoch"],
+      "properties": {
+        "id": {"type": "string"},
+        "job_id": {"type": "string"},
+        "bot": {"type": "string"},
+        "lane": {"type": "string"},
+        "generation": {"type": "integer"},
+        "lease_until": {"type": "string"},
+        "lease_seconds": {"type": "integer"},
+        "start_reservation_seconds": {"type": "integer", "x-note": "Sent when the claim asked with start_places."},
+        "start_reserved": {"const": true, "x-note": "The claim granted the turn its start place (backend/start_places.py admit); omitted when it did not. The runner keeps that place without asking start-place again before `started`, which asks the same admission (runner-rs/src/execute.rs keep_start_place). An older server omits it and the runner asks, as before; an older runner ignores it."},
+        "token": {"type": "string", "x-note": "The turn's own bearer token; a fixture holds a placeholder."},
+        "message": {"type": "object", "additionalProperties": true},
+        "conversation": {"type": "object", "additionalProperties": true},
+        "personal": {"const": true, "x-note": "The server's configured Assistant in a person's own room, or its voice session in a call there that is that person's alone (backend/execution.py claim, backend/rooms.py call_person); omitted otherwise. The runner runs the turn in a throwaway clone of the bot's checkout that it cannot push from, and keeps nothing it wrote (runner-rs/src/sessions.rs PersonalCopy). An older runner ignores it and only the server's memory history backstops apply."},
+        "task": {"oneOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}]},
+        "github_repository": {"type": "string", "x-note": "The one GitHub repository (owner/name) the task's work is in: the repository of every PR linked to the task and to the tasks it filed that the bot may read (backend/stage_inputs.py repository). The runner sets it as the turn's GH_REPO. Omitted when no PR is linked or they are in more than one repository; an older server omits it."},
+        "history": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+        "moved_history": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "x-note": "Optional replay after a computer move, ordered oldest first and excluding the current message and messages in the deferred block."},
+        "principal": {"type": ["string", "null"]},
+        "config": {"type": "object", "additionalProperties": true},
+        "chat_goal": {"oneOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}]},
+        "routine": {"oneOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}]},
+        "login_class": {"type": "string", "enum": ["release", "review", "other"], "x-open-enum": true, "x-note": "Always other: the one-turn-per-login queue it ordered is retired. Kept because the 0.5.0 and 0.6.0 contracts require it."},
+        "recovery": {"oneOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}]},
+        "computer_label": {"type": "string"},
+        "computer_logins_v1": {"type": "boolean"},
+        "onboarding": {"type": "string"},
+        "mailboxes": {"type": "array", "items": {"type": "string"}},
+        "mailbox_levels": {"type": "object", "x-note": "Each of `mailboxes` with this bot's level on it, read or read_write (backend/modules/channels/mail/mailbox_access.py levels_for). An older server omits it; a runner that ignores it mints full scope for `mailboxes` as before.", "additionalProperties": {"type": "string", "enum": ["read", "read_write"]}},
+        "next_run": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+        "notes": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+        "deferred": {"type": "string", "x-note": "The prompt's block on what was deferred to this turn: its count line (\"Deferred since your last turn: 2 comments, 1 task\"), then the deferred comments and messages themselves, one a line, a bounded page; empty when nothing; an older server omits it."},
+        "finance": {"oneOf": [{"type": "object", "additionalProperties": false, "required": ["lines", "as_of", "changed_since"], "properties": {"lines": {"type": "array", "items": {"type": "string"}}, "as_of": {"type": ["string", "null"]}, "changed_since": {"type": ["string", "null"]}}}, {"type": "null"}], "x-note": "The bot's Finance brief (backend/modules/finance/finance/brief.py turn_start, filled in by the claim route after its write): its lines, as_of and changed_since, sent only when they changed since the brief it last got; null otherwise. The runner puts the lines in the prompt's standing part. An older server omits it."},
+        "credential_vault": {"type": "boolean"},
+        "gateway": {"type": "boolean"},
+        "continue_thread": {"type": "string"},
+        "browser_exit": {"type": ["object", "null"], "x-note": "The computer this bot's browser reaches the web through (backend/browser_exit.py for_turn), or null for none: the runner then drops the bot's proxy. Only to a runner with browser_exit_v1.", "additionalProperties": true, "required": ["runner_id", "name"], "properties": {"runner_id": {"type": "string"}, "name": {"type": "string"}}},
+        "burst_repository": {"type": "string", "x-note": "On a Burst guest claim, verify that the prepared checkout still has this origin before starting."},
+        "attempt_credential_required": {"type": "boolean", "x-note": "Sent only with attempt_credentials_v1. The runner must wait for a valid credential before starting the turn."},
+        "attempt_credential": {"type": "object", "additionalProperties": true, "x-note": "The selected payer credential and optional Codex shell payer for this attempt. Sent only with attempt_credentials_v1, outside the claim receipt, and never persisted by the runner."},
+        "local_model_keys_only": {"type": "boolean", "x-note": "The runner ignores cached shared model keys when this server uses per-agent payers. Older servers omit it."},
+        "subscriptions": {"type": "array", "x-note": "Provider ids and kinds, never values. For model_exit delivery, exit_generation binds the claim to the selected exit. The direct primary payer comes from attempt_credential or credential-runtime for a matching old runner. A shell payer comes in attempt_credential.shell.", "items": {"type": "object", "additionalProperties": true}},
+        "source_continuation": {"type": "object", "additionalProperties": true},
+        "worktrees": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+        "learned": {"oneOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}]},
+        "make_page": {"type": "object", "additionalProperties": false, "required": ["task"], "properties": {"task": {"type": "object", "additionalProperties": true}}},
+        "task_context": {"$ref": "#/$defs/TaskContext"},
+        "pipeline_notes": {"type": "object", "additionalProperties": false, "properties": {"pipeline": {"type": "string", "minLength": 1}, "stage": {"type": "string", "minLength": 1}}, "x-note": "The task's pipeline and stage notes, each a rendered list (backend/pipeline_notes.py). The runner sends each once per session, again when its text changes or the session is new, in the turn's own message, never the standing part. Omitted when neither has a note in force; an older server omits it and an older runner ignores it."},
+        "updates": {"oneOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}]},
+        "run_header": {"type": "string", "maxLength": 2000, "x-note": "Where the turn's card stands now and, in a person's own Assistant turn, their Needs you and open handoffs (backend/run_header.py), read just after the claim as whoever the turn acts for. The runner puts it in the turn's own part of the prompt, never the standing part. Omitted when there is nothing to say or it could not be read in time; an older server omits it."},
+        "session_epoch": {"type": "integer"},
+        "session_fence": {"type": "integer"},
+        "bot_session_epoch": {"type": "integer"}
+      }
+    },
+    "TaskContext": {
+      "type": "object", "additionalProperties": false, "required": ["pages", "meetings"],
+      "properties": {
+        "pages": {"type": "array", "maxItems": 10, "items": {"$ref": "#/$defs/TaskContextPage"}},
+        "meetings": {"type": "array", "maxItems": 10, "items": {"$ref": "#/$defs/TaskContextMeeting"}}
+      }
+    },
+    "TaskContextPage": {
+      "type": "object", "additionalProperties": false, "required": ["id", "title", "version", "updated_at"],
+      "properties": {
+        "id": {"type": "string"}, "title": {"type": "string", "maxLength": 200},
+        "version": {"type": "integer"}, "updated_at": {"type": "string"}
+      }
+    },
+    "TaskContextMeeting": {
+      "type": "object", "additionalProperties": false, "required": ["id", "title", "date"],
+      "properties": {
+        "id": {"type": "string"}, "title": {"type": "string", "maxLength": 200}, "date": {"type": "string"}
+      }
+    },
+    "StartPlaceAnswer": {
+      "type": "object", "additionalProperties": false, "required": ["reserved"],
+      "properties": {
+        "reserved": {"type": "boolean"},
+        "start_until": {"type": "string"},
+        "stop": {"const": true},
+        "waiting": {"type": "string"}
+      }
+    },
+    "StartedAnswer": {
+      "type": "object", "additionalProperties": false, "required": ["started"],
+      "properties": {"started": {"const": true}}
+    },
+    "EventsAnswer": {
+      "type": "object", "additionalProperties": false, "required": ["ack_seq", "historical"],
+      "properties": {
+        "ack_seq": {"type": "integer", "minimum": 0},
+        "historical": {"type": "boolean", "x-note": "The lease had lapsed: the output is archived, not applied."}
+      }
+    },
+    "RenewAnswer": {
+      "type": "object", "additionalProperties": false, "required": ["lease_until", "lease_seconds"],
+      "properties": {
+        "lease_until": {"type": "string"},
+        "lease_seconds": {"type": "integer", "minimum": 0},
+        "stop": {"const": true},
+        "stop_reason": {"type": "string"}
+      }
+    },
+    "CompleteAnswer": {
+      "type": "object", "additionalProperties": false, "required": ["attempt_id", "outcome", "message"],
+      "properties": {
+        "attempt_id": {"type": "string"},
+        "outcome": {"type": "string", "enum": ["completed", "failed", "interrupted"]},
+        "message": {"oneOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}]},
+        "job_state": {"type": "string", "x-note": "A returned, never-started lease: the job's state after the hand-back."},
+        "filed": {"const": true, "x-note": "A late answer filed on its run rather than posted."}
+      }
+    },
+    "ReadyFrame": {
+      "type": "object", "additionalProperties": false, "required": ["seq", "after", "release"],
+      "properties": {
+        "seq": {"type": "integer"},
+        "after": {"type": "integer"},
+        "release": {"type": "string", "x-note": "The release runners should run; empty on a development server."}
+      }
+    },
+    "RunnerFrame": {
+      "type": "object", "additionalProperties": false, "required": ["seq", "kind", "bots"],
+      "properties": {
+        "seq": {"type": "integer"},
+        "kind": {"type": "string", "x-open-enum": true, "enum": [
+          "work", "assignments", "repositories", "credentials", "config", "worktrees", "restart", "performance",
+          "capacity", "logins", "harness_actions", "credential_imports", "subscription_refresh", "screen_open", "pushed", "voice_inputs",
+          "importers"],
+          "x-note": "A runner re-reads everything for a kind it does not know (runner-rs/src/events.rs channels)."},
+        "bots": {"type": "array", "items": {"type": "string"}},
+        "session_id": {"type": "string"},
+        "attempt_id": {"type": "string", "x-note": "The resident attempt whose voice inputs changed."},
+        "call_id": {"type": "string", "x-note": "The call of the resident attempt."}
+      }
+    },
+    "ResetFrame": {
+      "type": "object", "additionalProperties": false, "required": ["seq"],
+      "properties": {"seq": {"type": "integer"}}
+    },
+    "ExpiredFrame": {"type": "object", "additionalProperties": false, "properties": {}}
+  }
+}

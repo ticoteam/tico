@@ -185,25 +185,6 @@ def test_a_pre_limit_lane_start_or_restore_cannot_release_the_cooldown(api, monk
     assert claim(api, machine)
 
 
-def test_an_older_runner_advertising_retired_assignment_capabilities_still_heartbeats_and_claims(api):
-    """Temporary assignments are gone (#420); a runner from before still names them in its heartbeat."""
-    machine = runner(api)
-    assign(api, machine, "ops")
-    post(
-        api,
-        "runners/heartbeat",
-        {
-            "version": "old",
-            "platform": "test",
-            "readiness": {"ops": True},
-            "capabilities": ["assignment_instances_v1", "assignment_cleanup_v1", "task_lanes_v1"],
-        },
-        token=machine["token"],
-    )
-    post(api, "chat/ops", {"text": "Still there?"})
-    assert claim(api, machine)["bot"] == "ops"
-
-
 def _bot_chat(api, text, minutes_ago=0):
     """A queued message to ops with no task, not in a person's name (so no chat priority), queued `minutes_ago`."""
     post(api, "chat/ops", {"text": text})

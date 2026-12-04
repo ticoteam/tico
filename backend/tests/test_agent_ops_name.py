@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from backend import agent_ops_act, runner_versions, team_rules
+from backend import agent_ops_act, team_rules
 from backend import company_file as C
 from backend import bot_settings as BS
 from backend.slugs import slugify
@@ -35,23 +35,19 @@ def test_its_own_routes_are_its_ids_whatever_holds_the_slug():
         assert not agent_ops_act.OWN.fullmatch(agent_ops_act.by_id(by_slug, theirs))
 
 
-def test_every_computer_is_sent_the_template_by_the_name_all_of_them_know():
-    assert runner_versions.wire_template({"template": H.AGENT_OPS_SLUG, "runtime": "fake"})["template"] == "botops"
-    assert runner_versions.wire_template({"template": "librarian"}) == {"template": "librarian"}
-    # Its refresh report counts for Agent Ops under either name, and a newer runner reads the old name as the new one.
-    assert runner_versions.reported_template("botops") == runner_versions.reported_template("agent-ops") == "agent-ops"
+def test_a_runner_reads_the_old_template_name_as_the_new_one():
     cards = {H.AGENT_OPS_SLUG: {"bootstrap": True}}
     assert catalog_job.BotSetup.refresh_template(None, "botops", {"template": "botops"}, cards) == ("agent-ops", "")
 
 
-def test_its_assignment_names_the_old_template_in_config_and_config_json_alike(api):
+def test_its_assignment_names_its_template_in_config_and_config_json_alike(api):
     post(api, "bots/register", {"template": "agent-ops", "display_name": "Agent Ops"})
     r = runner(api)
     with api.app.state.store.read() as c:
         placed = c.execute("SELECT generation FROM assignments WHERE bot='botops'").fetchone()
     assign(api, r, "agent-ops", generation=placed["generation"] if placed else 0)
     (row,) = [a for a in get(api, "runners/assignments", token=r["token"]) if a["bot"] == H.FLEET_MAINTAINER]
-    assert row["config"]["template"] == json.loads(row["config_json"])["template"] == "botops"
+    assert row["config"]["template"] == json.loads(row["config_json"])["template"] == H.AGENT_OPS_SLUG
 
 
 def test_a_fresh_agent_ops_checkout_from_its_template_is_the_config_its_runner_is_sent(api):
@@ -244,12 +240,12 @@ def test_only_the_agent_ops_template_takes_its_slug_made_or_not(api):
         assert H.resolve_bot(c, "agent-ops") is None and H.bot(c, "botops") is None
 
 
-def test_a_claimed_turn_names_the_old_template_too(api, agent_ops):
+def test_a_claimed_turn_names_its_template_too(api, agent_ops):
     with api.app.state.store.transaction() as c:
         BS.update(c, "botops", {"template": "agent-ops"})
-    assert turn(api, agent_ops)["config"]["template"] == "botops"
+    assert turn(api, agent_ops)["config"]["template"] == H.AGENT_OPS_SLUG
     (row,) = [a for a in get(api, "runners/assignments", token=agent_ops["token"]) if a["bot"] == "botops"]
-    assert row["config"]["template"] == json.loads(row["config_json"])["template"] == "botops"
+    assert row["config"]["template"] == json.loads(row["config_json"])["template"] == H.AGENT_OPS_SLUG
 
 
 def test_a_route_is_classified_as_sent_and_resolved_only_for_its_own_routes():
