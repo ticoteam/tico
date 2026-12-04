@@ -585,20 +585,6 @@ def test_waiting_routes_never_send_upkeep_to_legacy_computers(api, computers, mo
         assert plan["usage"]["reason"] == "Waiting for the plan's exit computer"
 
 
-def test_legacy_runner_can_pick_from_a_personal_pool_with_routing_on(api, computers):
-    exit_runner, legacy = computers
-    sid = add(api)["id"]
-    other_sid = add(api, secret=OTHER, name="Another plan")["id"]
-    select(api, exit_runner)
-    assign(api, legacy, "ops")
-    heartbeat(api, legacy, "ops", legacy=True)
-    binding = legacy_give(api, {"runner_id": legacy["runner_id"], "runtime": "claude", "person": "human:ana"})
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (binding["subscription_id"],))
-        payer = MS.legacy_current(c, legacy["runner_id"], "claude", ["model_subscriptions_v1"])
-        assert {payer["id"], binding["subscription_id"]} == {sid, other_sid}
-
-
 def test_a_legacy_connect_cannot_poll_or_receive_a_code_after_routing_activates(api, computers, monkeypatch):
     _, other = computers
     exit_runner = computer(api, "Mac exit", "darwin")

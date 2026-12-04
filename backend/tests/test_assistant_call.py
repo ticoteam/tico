@@ -27,7 +27,7 @@ from backend.tests.helpers.goal_read_back import goal
 from backend.tests.helpers.member_bots import agent_ops  # noqa: F401 - fixture
 from backend.tests.helpers.strategy_bot_chat import strategy_bot
 from backend.tests.helpers.live_meetings import live  # noqa: F401 - the meet fixture needs the live API
-from backend.tests.helpers.model_subscriptions import TOKEN, add, company, give, machine, on, pick
+from backend.tests.helpers.model_subscriptions import TOKEN, add, company, machine, on, pick
 
 DONE = {"outcome": "completed", "last_seq": 0}
 
@@ -40,17 +40,15 @@ def _header_in_time(monkeypatch):
     monkeypatch.setattr(run_header, "BUDGET_SECONDS", 30.0)
 
 
-def _resident(api, *, legacy=False, voice=True):
+def _resident(api, *, voice=True):
     """A runner for the Assistant that keeps a resident voice session (not `voice`: each turn is a job of its own)."""
     credential_setup(api)
     company(api)
     default = get(api, "providers")["default"]
     on(api, "assistant", default["runtime"], default["model"])
     caps = ("model_subscriptions_v1", "private_lanes_v1", *(("voice_sessions_v1",) if voice else ()))
-    worker = machine(api, signed_in=not legacy, bot="assistant", caps=caps if legacy else (*caps, PAYER_CAPABILITY))
+    worker = machine(api, signed_in=True, bot="assistant", caps=(*caps, PAYER_CAPABILITY))
     sid = add(api)["id"]
-    if legacy:
-        give(api, worker, default["runtime"], sid)
     pick(api, "assistant", default["runtime"], sid)
     return worker
 
@@ -78,14 +76,13 @@ def _filed(api, task_id):
     return (*row, creator[0])
 
 
-def test_the_assistant_speaks_on_a_resident_runner_using_its_computer_binding(meet):
-    worker = _resident(meet, legacy=True)
+def test_the_assistant_speaks_on_a_resident_runner_with_its_turns_own_payer(meet):
+    worker = _resident(meet)
     rid = room(meet)["room_id"]
     call = start_call(meet, rid, bots=["assistant"])
     session = _claim(meet, worker)
     assert session["message"]["refs"]["live_meeting"]["voice_call"] == call["id"]
-    [sent] = get(meet, "credential-runtime", session["token"])["subscriptions"]
-    assert sent["value"] == TOKEN and session["subscriptions"][0]["source"] == "computer"
+    assert session["attempt_credential"]["value"] == TOKEN and session["subscriptions"][0]["source"] == "agent"
 
     calls = meet.app.state.calls
     join(meet, call["id"])

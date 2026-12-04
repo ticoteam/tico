@@ -114,7 +114,6 @@ def prime_machines(c: Any, slugs: Any):
     assigned = V._assigned_rows(c, sorted(set(slugs)))  # pyright: ignore[reportPrivateUsage] - views' own _assigned_rows, read through V so a patch of views reaches it
     read_cache.prime(c, V.ASSIGNED_SQL, assigned)
     signed_in: list[Any] = []
-    legacy = False
     for (bot,), row in assigned.items():
         if not row or row["revoked_at"]:
             continue
@@ -122,11 +121,8 @@ def prime_machines(c: Any, slugs: Any):
         detail = cast("dict[str, Any]", bot_readiness(document, bot))
         if detail.get("ready") is True and signed_in_by_lapsed_plan(document, detail, {}):
             signed_in.append(bot)
-            if not legacy:
-                caps: list[Any] = H._json(row["capabilities"], []) or []  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType] - hubdb's _json, as views.py read it
-                legacy = "model_subscriptions_v1" in caps and agent_subscriptions.CAPABILITY not in caps
     if signed_in:
-        agent_subscriptions.prime(c, signed_in, legacy=legacy)
+        agent_subscriptions.prime(c, signed_in)
 
 
 def _assigned_rows(c: Any, slugs: Any) -> dict[tuple[Any], dict[str, Any] | None]:
