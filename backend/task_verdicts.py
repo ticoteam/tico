@@ -278,8 +278,9 @@ def fair(
     return made
 
 
+# CROSS JOIN keeps SQLite driving from visits_entered instead of scanning every open task when visits is small/empty.
 CHECK_TASKS_SQL = (
-    "SELECT v.task_id, v.entered_at, v.id FROM visits v JOIN tasks t ON t.id = v.task_id WHERE v.left_at IS NULL "
+    "SELECT v.task_id, v.entered_at, v.id FROM visits v CROSS JOIN tasks t ON t.id = v.task_id WHERE v.left_at IS NULL "
     "AND t.status = 'open' AND EXISTS (SELECT 1 FROM requirements r WHERE (r.stage_id = v.stage_id OR "
     "r.visit_id = v.id) AND r.kind = 'check' AND r.withdrawn_at IS NULL) AND (v.entered_at, v.id) > (?, ?) "
     "ORDER BY v.entered_at, v.id LIMIT ?"
