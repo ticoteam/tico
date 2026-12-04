@@ -80,8 +80,8 @@ decides the review state for the person named in `owner_email`.
 The default list is live; `review=dismissed` reads the person's dismissed meetings, and `review=shared` the live
 meetings someone else filed that are shared with the reader (the Team, its participants or its attendees; not the ones
 the company owner may open only as owner). Every listed
-meeting has `review_state` (`pending`, `live` or `dismissed`). The rail's existing
-`GET /api/v2/updates/unread` also returns `meetings_pending`, scoped to the caller.
+meeting has `review_state` (`pending`, `live` or `dismissed`). The pending list's
+`pending_count` is scoped to the caller.
 `GET /api/v2/meetings/{id}` opens a meeting under the same access rules as the older detail route.
 Its `live_meeting_id` names the live meeting it was filed from, or is null; the page reads that live meeting's chat
 and attached bots through `GET /api/v2/live-meetings/{id}` under the live meeting's own rules.

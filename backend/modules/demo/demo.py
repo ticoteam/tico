@@ -58,7 +58,7 @@ RUNS = re.compile(
     r"|(?:runners|computers)/[^/]+/(?:logins|harness-actions|restart)|system/update)$"
 )
 # Writes a public (read-only) demo still takes, so the page can remember what a visitor has read.
-PUBLIC_WRITES = re.compile(r"^/api/v2/(?:updates/read|preferences/[^/]+|setup/getting-started/state)$")
+PUBLIC_WRITES = re.compile(r"^/api/v2/(?:preferences/[^/]+|setup/getting-started/state)$")
 
 AVATAR = re.compile(r"^/api/humans/([a-z0-9-]+)/photo$")
 

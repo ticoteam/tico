@@ -2,7 +2,6 @@
 
 import logging
 import sqlite3
-import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
@@ -329,23 +328,15 @@ def step_queue_check(ctx):
 
 
 def step_updates(ctx):
-    # Updates (backend/updates.py): pump the queue built by Maintenance, one bot asked at a time. Its own short
-    # transaction, so a failure here never holds back the routines above.
-    # A person's draft is written by the company's model in a background thread, so the call never
-    # holds the write lock; its row stays out until the thread posts it (or gives up on it).
-    from . import updates
+    # Updates (backend/updates.py): queue the bots whose update has gone stale and ask one at a time. Its own short
+    # transaction, so a failure here never holds back the routines above. Each bot's cadence is its own clock, so the
+    # pump queues them on every tick while Maintenance runs with its Update step on; paused, it only settles.
+    from . import maintenance, updates
 
-    store, settings = ctx.store, ctx.settings
-    with store.transaction() as c:
-        writer = updates.writer_for(c, settings, store)
-        sent = updates.dispatch(c, ctx.at, settings.assistant_bot if writer else None, build=False)
-    if sent and updates.is_person(sent):
-        threading.Thread(
-            target=updates.write_draft,
-            args=(store, sent, writer, settings.assistant_bot),
-            name="update-draft",
-            daemon=True,
-        ).start()
+    with ctx.store.transaction() as c:
+        step = maintenance.steps_of(c).get("update")
+        build = not maintenance.run_settings(c)["paused"] and bool(step and step["enabled"])
+        sent = updates.dispatch(c, ctx.at, build=build)
     return ("1 asked" if sent else "Nobody due"), not sent
 
 

@@ -1,11 +1,10 @@
-"""What an update request and a person's draft say waits on someone (backend/updates.py): the tasks' real waits
-(H.task_waits), on shared tasks only, and a person's answers from the engine's answers."""
+"""What an update request says waits on a person (backend/updates.py): the tasks' real waits (H.task_waits), on
+shared tasks only."""
 
 import pytest
 
 from backend import question_marks, updates
 from backend.store import H
-from backend.tests.helpers.engine import ok_ask
 
 ANA, BEN = "human:ana", "human:ben"
 DAY = "2026-11-10"
@@ -18,7 +17,7 @@ def c(company):
 
 
 def section(text, heading):
-    """The lines under `heading` in a request or a draft's facts, up to the next heading."""
+    """The lines under `heading` in a request, up to the next heading."""
     lines = text.split("\n")
     start = lines.index(heading) + 1
     out = []
@@ -38,28 +37,3 @@ def test_a_bots_task_with_an_open_ask_to_a_person_waits_on_that_person(c):
     waiting = section(updates.request_text(c, "ops", DAY), "Waiting on a person:")
     assert len(waiting) == 1 and waiting[0].startswith("Renew the Acme domain (")
     assert H.actor_name(c, BEN) in waiting[0]
-
-
-def test_a_persons_draft_lists_what_waits_on_someone_else(c):
-    mine = H.task_create(c, ANA, "Book the venue", "Please.", ANA, lint=False)
-    H.task_ask(c, ANA, mine["id"], BEN, "OK the 12th for you?", kind="ok")
-    given = H.task_create(c, ANA, "Draft the brief", "Please.", "bot:ops", lint=False)
-    H.task_create(c, ANA, "My own work", "Please.", ANA, lint=False)
-    facts = updates.draft_facts(c, ANA, DAY)[0]
-    waiting = section(facts, "Waiting on someone else:")
-    assert sorted(w.split(" (")[0] for w in waiting) == ["Book the venue", "Draft the brief"], waiting
-    assert given["id"]
-
-
-def test_a_persons_draft_reads_her_answers_from_the_answers(c):
-    task = H.task_create(c, "bot:ops", "Pick the launch date", "Please.", "bot:ops", lint=False)
-    added = ok_ask(c, task["id"], "bot:ops", ANA, "OK the 11th?")
-    first = H.task_answer(c, ANA, task["id"], added["requirement_id"], "no", "The 11th clashes")
-    H.task_answer_undo(c, ANA, first["answer_id"])  # taken back: not hers any more
-    H.task_answer(c, ANA, task["id"], added["requirement_id"], "ok", "The 11th works after all")
-    hidden = H.task_create(c, "bot:ops", "Private pick", "Please.", "bot:ops", lint=False, private=True)
-    other = ok_ask(c, hidden["id"], "bot:ops", ANA, "OK the secret?")
-    H.task_answer(c, ANA, hidden["id"], other["requirement_id"], "no", "Secret answer")
-    facts = updates.draft_facts(c, ANA, DAY)[0]
-    assert "On Pick the launch date: OK: The 11th works after all" in facts
-    assert "Secret answer" not in facts and "clashes" not in facts

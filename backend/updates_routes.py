@@ -1,4 +1,4 @@
-"""Update and message routes: updates, reads, replies, conversation messages."""
+"""Update and message routes: bots' updates, their cadence, conversation messages."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,7 +26,6 @@ class Services:
     owner_only: Callable[..., Any]
     rule_check: Callable[..., Any]
     rule_message_audience: Callable[..., Any]
-    send: Callable[..., Any]
 
 
 def wire(
@@ -38,7 +37,6 @@ def wire(
     owner_only: Callable[..., Any],
     rule_check: Callable[..., Any],
     rule_message_audience: Callable[..., Any],
-    send: Callable[..., Any],
 ) -> None:
     """The closures the update and conversation routes write through, kept on the app where the old register call
     stood, and Send anyway's replay of a held update (org_rule_check.replayer)."""
@@ -49,7 +47,6 @@ def wire(
         owner_only=owner_only,
         rule_check=rule_check,
         rule_message_audience=rule_message_audience,
-        send=send,
     )
 
     @org_rule_check.replayer("update", audience=lambda c, bot, replay: org_rule_check.company(c))
@@ -80,7 +77,7 @@ def _update_scope(scope):
 
 
 def _readable_update_ids(c, auth, who, ids):
-    """Validate the whole personal batch before a read/archive write can mutate any row."""
+    """Validate the whole personal batch before an archive write can mutate any row."""
     ids = list(dict.fromkeys(ids))
     if not ids:
         return ids
@@ -94,15 +91,12 @@ def _readable_update_ids(c, auth, who, ids):
 
 
 def _require_update(c, auth, who, row):
-    """A bot's update takes the bot's own gate (404 unseen, 403 seen without Read); a person's
-    is for everyone on the chart, so anyone else gets 404. One flagged `meetings` is not found for
-    anyone but a meeting reader (`updates.meeting_reader`)."""
-    if updates.withheld(c, who, row["id"]):
+    """A bot's update takes the bot's own gate (404 unseen, 403 seen without Read). A row a person's draft left behind
+    is no one's to read, and one flagged `meetings` is not found for anyone but a meeting reader
+    (`updates.meeting_reader`)."""
+    if updates.is_person(row["bot"]) or updates.withheld(c, who, row["id"]):
         raise Problem("not_found", "Update not found", 404)
-    if not updates.is_person(row["bot"]):
-        auth.require_read(c, who, row["bot"], "Update not found")
-    elif row["bot"] not in _update_visible(c, auth, who):
-        raise Problem("not_found", "Update not found", 404)
+    auth.require_read(c, who, row["bot"], "Update not found")
 
 
 @router.get("/api/v2/updates", **api_v2("Updates", "listUpdates", "Updates, newest first", "UpdateList"))
@@ -111,7 +105,6 @@ def updates_list(
     deps: Injected,
     kind: str | None = None,
     bot: str | None = None,
-    unread: bool = False,
     before: str | None = None,
     limit: int = 40,
     mine: bool = False,
@@ -133,7 +126,6 @@ def updates_list(
             who.actor,
             readable,
             bot=bot,
-            unread=unread,
             before=before,
             limit=max(1, min(limit, 100)),
             archive=archive,
@@ -147,53 +139,29 @@ def updates_list(
 
 
 def _cadence(c, request, auth, who, readable):
-    """Every readable bot's `every_days` in one read, and whether the caller may change it (`may_edit_routines`):
+    """Every readable bot's `every_hours` in one read, and whether the caller may change it (`may_edit_routines`):
     the Alignment page draws one cadence tag per bot without a settings read each. A shared Assistant's run reads as
     the person it acts for too (`auth.run_viewer`), so it names no bot that person may not read, and none at all for
     a run whose person is gone."""
     may_edit_routines = _services(request).may_edit_routines
-    bots = {a for a in readable if not updates.is_person(a)}
+    bots = set(readable)
     viewer = auth.run_viewer(c, who)
     if viewer is not who:
         if viewer.role not in ("owner", "human", "bot"):
             return {}
         bots &= _update_visible(c, auth, viewer)
     out = {}
-    for bot, every_days in updates.cadences(c, bots).items():
+    for bot, every_hours in updates.cadences(c, bots).items():
         try:
             may_edit_routines(c, who, bot)
             may_edit = True
         except Problem:
             may_edit = False
-        out[bot] = {"every_days": every_days, "may_edit": may_edit}
+        out[bot] = {"every_hours": every_hours, "may_edit": may_edit}
     return out
 
 
-@router.get(
-    "/api/v2/updates/unread", **api_v2("Updates", "countUnreadUpdates", "How many updates are unread", "Unread")
-)
-def updates_unread(request: Request, deps: Injected, mine: bool = False, scope: str | None = None):
-    store = deps.store
-    auth = deps.auth
-    who = request.state.identity
-    auth.domain(who)
-    with store.read() as c:
-        from .channel_hooks import calls
-
-        return {
-            "unread": updates.count_unread(
-                c,
-                who.actor,
-                _update_visible(c, auth, who, mine, _update_scope(scope)),
-                meetings=updates.meeting_reader(who),
-            ),
-            "meetings_pending": calls().pending_count(c, who),
-        }
-
-
-@router.get(
-    "/api/v2/updates/{uid}", **api_v2("Updates", "getUpdate", "One update and the replies to it", "UpdateDetail")
-)
+@router.get("/api/v2/updates/{uid}", **api_v2("Updates", "getUpdate", "One update", "UpdateDetail"))
 def update_show(request: Request, uid: str, deps: Injected):
     store = deps.store
     auth = deps.auth
@@ -204,26 +172,8 @@ def update_show(request: Request, uid: str, deps: Injected):
         if not row:
             raise Problem("not_found", "Update not found", 404)
         _require_update(c, auth, who, row)
-        read = c.execute("SELECT 1 FROM update_reads WHERE update_id=? AND actor=?", (uid, who.actor)).fetchone()
-        # A reply lands in the replier's own room with the bot; show only rooms this caller may read.
-        rooms_ok = {}
-
-        def readable(message):
-            cid = message["conversation_id"]
-            if cid not in rooms_ok:
-                try:
-                    auth.conversation(c, who, cid)
-                    rooms_ok[cid] = True
-                except Problem:
-                    rooms_ok[cid] = False
-            return rooms_ok[cid]
-
-        thread = [m for m in updates.thread(c, uid) if readable(m)]
         row = updates.with_inputs(c, row, _update_visible(c, auth, who), updates.meeting_reader(who))
-        return {
-            "update": {**row, "read": bool(read), "archived": updates.archived(c, who.actor, uid)},
-            "thread": thread,
-        }
+        return {"update": {**row, "archived": updates.archived(c, who.actor, uid, updates.meeting_reader(who))}}
 
 
 def _update_text(body):
@@ -245,14 +195,10 @@ def _update_write(c, who, body, rc=None, replayed=False, named_day=True):
     the update (its headline). `body` names its day (update_fixed), so a replay posts the update that was held, or
     nothing: a day that can no longer be posted is a 409, the hold kept. A live post that named no day (`named_day`
     False) is for the day it is written, since the rule check may have run past midnight."""
-    # A bot posts its own; a person posts their own, for today, as `human:<id>`. A person's
-    # draft is written by the server (updates.write_draft), never posted through here.
-    if who.role == "bot":
-        author = H.actor_id(who.actor)
-    elif who.role in ("owner", "human") and not who.via:
-        author = who.actor
-    else:
-        raise Problem("identity", "A bot or a person posts their own update", 403)
+    # An update is a bot's own: people write none.
+    if who.role != "bot":
+        raise Problem("identity", "Only a bot posts its own update", 403)
+    author = H.actor_id(who.actor)
     body = _unified(body)
     if not replayed and not named_day:
         body = body.model_copy(update={"day": updates.today()})
@@ -277,8 +223,6 @@ def _update_write(c, who, body, rc=None, replayed=False, named_day=True):
             author,
             body.body,
             day=body.day,
-            replace_draft=body.replace_draft,
-            reader=updates.meeting_reader(who),
             warning=org_rule_check.warn_line(rule),
             learnings_saved=body.learnings_saved,
             suggestions_seen=body.suggestions_seen,
@@ -332,32 +276,6 @@ def update_redo(request: Request, body: M.UpdateRedo, deps: Injected):
 
 
 @router.post(
-    "/api/v2/updates/read", **api_v2("Updates", "markUpdatesRead", "Mark updates read or unread", "UpdatesMarked")
-)
-def updates_read(request: Request, body: M.UpdateRead, deps: Injected):
-    auth = deps.auth
-    mutate = deps.mutate
-    who = request.state.identity
-
-    def work(c):
-        views.human_only(who)
-        if body.all:
-            visible = _update_visible(c, auth, who)
-            ids = updates.inbox_ids(
-                c,
-                who.actor,
-                visible,
-                created_after=H.shift(H.now(), days=-30),
-                meetings=updates.meeting_reader(who),
-            )
-        else:
-            ids = _readable_update_ids(c, auth, who, body.ids)
-        return {"marked": updates.mark(c, who.actor, ids, read=body.read), "read": body.read}
-
-    return mutate(request, body, work)
-
-
-@router.post(
     "/api/v2/updates/archive",
     **api_v2("Updates", "archiveUpdates", "Archive or restore updates for the signed-in person", "UpdateArchiveResult"),
 )
@@ -370,52 +288,17 @@ def updates_archive(request: Request, body: M.UpdateArchive, deps: Injected):
     def work(c):
         views.human_only(who)
         ids = _readable_update_ids(c, auth, who, body.ids)
-        updates.set_archived(c, who.actor, ids, archived=body.archived)
+        updates.set_archived(c, who.actor, ids, archived=body.archived, meetings=updates.meeting_reader(who))
         for uid in ids:
             H.event(c, who.actor, "update.archive" if body.archived else "update.restore", uid, {})
-        return {
-            "updated": len(ids),
-            "archived": body.archived,
-            "unread": updates.count_unread(
-                c, who.actor, _update_visible(c, auth, who), meetings=updates.meeting_reader(who)
-            ),
-        }
-
-    return mutate(request, body, work)
-
-
-@router.post(
-    "/api/v2/updates/{uid}/reply", **api_v2("Updates", "replyToUpdate", "Reply to an update (goes to the bot)")
-)
-def update_reply(request: Request, uid: str, body: M.UpdateReply, deps: Injected):
-    auth = deps.auth
-    mutate = deps.mutate
-    send = _services(request).send
-    who = request.state.identity
-
-    def work(c):
-        views.human_only(who)
-        row = updates.one(c, uid)
-        if not row:
-            raise Problem("not_found", "Update not found", 404)
-        _require_update(c, auth, who, row)
-        if updates.is_person(row["bot"]):
-            raise Problem("reply", "A person's update takes no replies here; message them instead", 422)
-        # A reply is both a comment on the update and a message in the bot's
-        # chat, so the bot's session gets it and it shows in both places.
-        text = f"Re your update \"{row['headline']}\": {body.text}"
-        message = send(c, who, M.MessageCreate(to="bot:" + row["bot"], text=text, refs={"update": uid}))
-        updates.mark(c, who.actor, [uid], read=True)
-        return {"message": message, "thread": updates.thread(c, uid)}
+        return {"updated": len(ids), "archived": body.archived}
 
     return mutate(request, body, work)
 
 
 @router.get(
     "/api/v2/bots/{bot}/updates",
-    **api_v2(
-        "Updates", "getBotUpdateSettings", "A bot's update settings: daily, weekly and every_days", "BotUpdateSettings"
-    ),
+    **api_v2("Updates", "getBotUpdateSettings", "A bot's update cadence: every_hours, 0 for off", "BotUpdateSettings"),
 )
 def update_settings_show(request: Request, bot: str, deps: Injected):
     store = deps.store
@@ -432,7 +315,7 @@ def update_settings_show(request: Request, bot: str, deps: Injected):
     **api_v2(
         "Updates",
         "setBotUpdateSettings",
-        "Set how often a bot writes its update: every_days, 1 to 30 (daily and weekly are retired and refused)",
+        "Set how often a bot writes its update: every_hours, 0 (off) to 720",
         "BotUpdateSettings",
     ),
 )
@@ -445,15 +328,11 @@ def update_settings(request: Request, bot: str, body: M.UpdateSettings, deps: In
         nonlocal bot
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         may_edit_routines(c, who, bot)
-        if body.daily is not None or body.weekly is not None:
-            # Retired: an author's cadence is every_days alone. Echoing daily=false back would look like a bot was
-            # turned off when it is still asked; the stored columns stay for a rollback.
-            raise Problem(
-                "retired_field",
-                "daily and weekly no longer change anything: set every_days (1 to 30) for how often it writes",
-                422,
-            )
-        return {"bot": bot, **updates.set_settings(c, bot, every_days=body.every_days)}
+        # every_days is an older client's cadence: the same in hours.
+        hours = body.every_hours if body.every_hours is not None else body.every_days and body.every_days * 24
+        if hours is None:
+            return {"bot": bot, **updates.settings(c, bot)}
+        return {"bot": bot, **updates.set_settings(c, bot, hours)}
 
     return mutate(request, body, work)
 

@@ -851,66 +851,6 @@ UPDATES = {
 }
 # A bot that skipped a day, as real ones do: (slug, days back). Four days back is never a Friday.
 UPDATE_GAPS = (("creators", 4),)
-# A person's update is the Assistant's draft of their day, from their leads' same-day updates (the seed posts it as a draft
-# labelled so). Two sets of bullets alternate by day, as the bots' do.
-PEOPLE_UPDATES = {
-    "human:ben": {
-        "daily": (
-            (
-                "Support is running 14 calibration redos and calling the owners.",
-                "Two owners failed the redo twice; both are waiting on my call.",
-                "Port customs still holds 300 units; logistics is chasing the broker.",
-            ),
-            (
-                "Support closed nine of the 14 calibration redos.",
-                "The unit swap for owners who fail twice is waiting on my decision.",
-                "The $310 port fee is still open; the freight invoice waits on it.",
-            ),
-        ),
-    },
-    "human:cara": {
-        "daily": (
-            (
-                "Spent $3,700 of the $4,000 weekly ad budget on search and social.",
-                "Cost per Home Pro sale is $71; one ad set with no sales is paused.",
-                "The downtown shop list has 60 names, and eleven calls are logged.",
-            ),
-            (
-                "Two downtown shops want a demo next week; Sales is booking them.",
-                "The ad budget stays at $4,000 a week until Ana rules on the December cap.",
-                "The Crown Hotel follow-up waits on my approval before it goes.",
-            ),
-        ),
-    },
-    "human:eli": {
-        "daily": (
-            (
-                "Firmware 2.4 is held at the 5 percent ring while the lens-mount fix goes out.",
-                "The lens-mount fix is in review; PR Reviewer waits on one Linux test.",
-                "Ring 3 waits on my sign-off and cloud's holiday scene load check.",
-            ),
-            (
-                "Ring 2 ran 48 hours on 1,100 devices with no crashes.",
-                "Calibration retries fell from 16 in 100 to 3 in 100 in the test build.",
-                "Ring 3 stays held until cloud confirms the Thursday load numbers.",
-            ),
-        ),
-    },
-    "human:ana": {
-        "daily": (
-            (
-                "The Home Pro price is on my list: $449 now, $479 for December.",
-                "Pricing expects 6 to 9 percent fewer units at $479, about 300 kits.",
-                "The FCC filing, the Larkford bid and the December ad cap wait on me.",
-            ),
-            (
-                "The rivals sit $20 to $40 above Home Pro, so we still win on price.",
-                "The season is 6,000 units; 4,450 are out.",
-                "Three decisions are on my list; the rest are with the team.",
-            ),
-        ),
-    },
-}
 
 # Each bot's status focus right now, one short line.
 FOCUS = {

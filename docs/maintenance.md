@@ -18,7 +18,7 @@ In order:
 | Check health | Plain-code health checks: urgent findings file at once, noisy ones on their second run. Setup problems become Agent Ops tasks; Tico bugs follow the support report path. | Every run |
 | Learn (beta) | Scores activity with Tico Decide and keeps up to 15 items per bot for its next Update turn. Off by default. The nightly timer and System routines control are retired; both legacy Run now endpoints run this step. | Once a day |
 | Suggest | Makes company skills' Remove and Ask to submit suggestions from this install's own data for the Skills page ([Skills](skills.md#suggestions)). With Privacy consent, also fetches suggestions from Tico Gateway with count-only stats, at most once every 24 hours, and keeps them for each bot's next Update. | Once a day |
-| Update | Builds the day's update queue from 05:00: every bot and person due on their cadence is asked, work or not. The server keeps sending requests and drafting people's updates after the run ends. | Once a day |
+| Update | Queues every bot due on its own cadence from 05:00, work or not, deepest on the org chart first; while this step is on, the server queues bots as they come due and keeps sending requests after the run ends. | Once a day |
 | Dream | The auto dream: starts a dream for up to "Most bots per run" bots (three by default, 1 to 20). | Once a day |
 
 ## How often
