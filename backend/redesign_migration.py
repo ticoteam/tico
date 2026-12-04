@@ -209,11 +209,12 @@ def add_wake_rules(c, scope_kind, scope_id, rows, via="wake rules"):
     who, out = system_who(c), []
     for part in range(0, len(rows), F.MAX_STEPS):
         chunk = rows[part : part + F.MAX_STEPS]
+        need_enabled = any(r.get("enabled", 1) for r in chunk)
         found = next(
             (
                 (row, flow)
                 for row, flow in reversed(_wakes_of(c, scope_kind, scope_id))
-                if len(flow["steps"]) + len(chunk) <= F.MAX_STEPS
+                if (not need_enabled or row["enabled"]) and len(flow["steps"]) + len(chunk) <= F.MAX_STEPS
             ),
             None,
         )

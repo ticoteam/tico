@@ -416,8 +416,12 @@ def materialise(c, bot, source, enforce_cap=True):
     if enforce_cap and c.execute("SELECT count(*) FROM rules").fetchone()[0] + len(held) + len(found) > rules.MAX_ROWS:
         raise Problem("conflict", "The rule list is full; delete a rule before this bot can have its own", 409)
     table = c.execute("SELECT max(position) FROM rules WHERE scope_kind='bot' AND scope_id=?", (bot,)).fetchone()[0]
-    mine = [r["position"] for r in held if (r["scope_kind"], r["scope_id"]) == ("bot", bot)]
-    start = max([table or 0, *mine]) + 1
+    mine = [
+        int(r["position"])
+        for r in held
+        if (r["scope_kind"], r["scope_id"]) == ("bot", bot) and str(r.get("position", "")).lstrip("-").isdigit()
+    ]
+    start = max([int(table or 0), *mine]) + 1
     at = H.now()
     rows = [
         {
