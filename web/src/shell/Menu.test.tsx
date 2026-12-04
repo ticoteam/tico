@@ -379,10 +379,10 @@ describe('Menu', () => {
     localStorage.clear();
   });
 
-  it('on a phone, the menu is a card from the bar’s Company icon: the pick, the "?" and a way to tuck it away in its head, no foot; search is on the bar @s1210', async () => {
+  it('on a phone, the menu is a card from the bar’s Menu icon: the pick, the "?" and a way to tuck it away in its head, no foot; search is on the bar @s1210', async () => {
     const root = createRootRoute({ component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} />} /> });
     render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) })} />);
-    fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Company' }));
+    fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
     const card = screen.getByRole('dialog', { name: 'Menu' });
     const nav = within(card).getByRole('navigation', { name: 'Main' });
     for (const name of ['Tasks', 'Alignment', 'Calendar', 'Company', 'Library']) expect(within(nav).getByRole('link', { name: new RegExp(`^${name}`) })).toBeTruthy();
@@ -417,7 +417,7 @@ describe('Menu', () => {
   it('with the title bar, a phone’s menu card still has the pick in its head', async () => {
     const root = createRootRoute({ component: () => <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<Menu {...PROPS} titleBar />} /> });
     render(<RouterProvider router={createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/tasks'] }) })} />);
-    fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Company' }));
+    fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
     const head = screen.getByRole('dialog', { name: 'Menu' }).querySelector<HTMLElement>('.m-head')!;
     expect(within(head).getByRole('button', { name: /^Fernhill/ })).toBeTruthy();
   });

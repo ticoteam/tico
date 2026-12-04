@@ -48,20 +48,24 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 /* the app's one offline bar, right above the bar of icons (kit/OfflineBar's slot) */
 .phone>.ph-offline{grid-row:3;grid-column:1;position:relative;z-index:calc(var(--z-tico) + 1);padding:0 12px}
 
-/* ---------- the bar: Search · Tico · Company · Agent, icons only ---------- */
+/* ---------- the bar: Search · Menu · Tico · Page · Agent, icons only, always five, never shifting ---------- */
 .phone>.tabbar{grid-row:4;grid-column:1;position:relative;z-index:calc(var(--z-tico) + 1);height:var(--tabbar);padding:0 calc(env(safe-area-inset-right,0px) + 12px) var(--sab) calc(env(safe-area-inset-left,0px) + 12px);
   display:flex;align-items:center;justify-content:space-around;gap:4px;background:var(--raised);--surface:var(--raised);border-top:1px solid var(--line)}
-.phone .tab{width:52px;height:44px;border:0;border-radius:12px;background:none;display:grid;place-items:center;padding:0;color:var(--muted);cursor:pointer;-webkit-tap-highlight-color:transparent;
+.phone .tab{flex:0 1 52px;min-width:44px;height:44px;border:0;border-radius:12px;background:none;display:grid;place-items:center;padding:0;color:var(--muted);cursor:pointer;-webkit-tap-highlight-color:transparent;
   transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
-.phone .tab>.ico{width:22px;height:22px}
+.phone .tab>.ico,.phone .tab-face>.ico{width:22px;height:22px}
 .phone .tab[aria-current]{background:var(--selected);color:var(--ink)}
 .phone .tab:focus-visible{outline:var(--focus-ring);outline-offset:-2px}
 .phone .tab .co-mark{width:24px;height:24px;border-radius:7px;font-size:12px;background:var(--ink);color:var(--raised)}
-.phone .tab-company{position:relative}
+.phone .tab-menu{position:relative}
 /* what waits on you, on the company's mark */
-.phone .tab-company .lip-end{position:absolute;right:8px;top:6px;display:flex}
+.phone .tab-menu .lip-end{position:absolute;right:8px;top:6px;display:flex}
+/* no chat on this page: the Agent icon keeps its place, dimmed */
+.phone .tab[aria-disabled="true"]{cursor:default}
+.phone .tab[aria-disabled="true"]>*{opacity:.38}
+.phone .tab-face{display:grid;place-items:center}
 /* the agent comes out as Tico hands work on */
-@media (prefers-reduced-motion:no-preference){:root:not([data-motion="off"]) .phone .tab-agent{animation:tab-in 420ms cubic-bezier(.3,1.6,.5,1) both}}
+@media (prefers-reduced-motion:no-preference){:root:not([data-motion="off"]) .phone .tab-agent>.tab-face{animation:tab-in 420ms cubic-bezier(.3,1.6,.5,1) both}}
 @keyframes tab-in{from{transform:scale(0);opacity:0}to{transform:scale(1);opacity:1}}
 
 /* the page's frame, shared by every page on a phone */
