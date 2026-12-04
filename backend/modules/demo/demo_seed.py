@@ -563,16 +563,6 @@ class Builder:
                     key=key,
                     at=self.ago(days=6),
                 )
-            # The Librarian's market routines were made with the wall clock; every routine is next due after `now`.
-            for row in c.execute(
-                "SELECT s.id,s.cron,coalesce(sc.timezone,'America/Los_Angeles') zone FROM schedules s "
-                "LEFT JOIN schedule_config sc ON sc.schedule_id=s.id WHERE s.event_name IS NULL AND s.cron<>''"
-            ).fetchall():
-                c.execute(
-                    "UPDATE schedules SET next_due_at=?,updated_at=? WHERE id=?",
-                    (stamp(next_due(row["cron"], self.now, row["zone"])), stamp(self.now), row["id"]),
-                )
-            c.execute("UPDATE schedules SET updated_at=? WHERE event_name IS NOT NULL", (stamp(self.now),))
 
         self.write(work)
 
@@ -794,26 +784,9 @@ class Builder:
                 if trigger == "routine" and bot in scheduled:
                     continue
                 self.at(hours=hours)
-                task = None
-                routine = (
-                    c.execute("SELECT id,title FROM schedules WHERE bot=? ORDER BY id LIMIT 1", (bot,)).fetchone()
-                    if trigger == "routine"
-                    else None
-                )
-                if routine:
-                    task = hubdb.task_create(
-                        c, hubdb.TICO_ACTOR, routine["title"], summary, "bot:" + bot, deduplicate=False
-                    )
                 # The run's note is the bot's own words, never a message from a person; Runs finds the run by it.
-                note = hubdb.say(c, "bot:" + bot, "human:ana", summary, refs={"task": task["id"]} if task else {})
-                turn = hubdb.turn_start(
-                    c,
-                    hubdb.TICO_ACTOR,
-                    bot,
-                    trigger=trigger,
-                    message_id=note["id"],
-                    task_id=task["id"] if task else None,
-                )
+                note = hubdb.say(c, "bot:" + bot, "human:ana", summary, refs={})
+                turn = hubdb.turn_start(c, hubdb.TICO_ACTOR, bot, trigger=trigger, message_id=note["id"], task_id=None)
                 self.clock.at += timedelta(minutes=4)
                 model, provider, billing = D.USAGE[bot]
                 tokens_in, tokens_out = tokens_in * D.RUN_REQUESTS, tokens_out * D.RUN_REQUESTS
@@ -834,16 +807,6 @@ class Builder:
                         "billing": billing,
                     },
                 )
-                if task:
-                    say_done(c, "bot:" + bot, task["id"], summary)
-                    c.execute(
-                        "INSERT INTO schedule_occurrences VALUES(?,?,?,'completed')",
-                        (routine["id"], turn["started_at"], task["id"]),
-                    )
-                    c.execute(
-                        "UPDATE schedules SET last_fired_at=max(coalesce(last_fired_at,''),?) WHERE id=?",
-                        (turn["started_at"], routine["id"]),
-                    )
                 hubdb.status_result(c, hubdb.TICO_ACTOR, bot, last_result=summary, last_turn_at=H.now())
             # A change's reason is written on the row it closes, so each step's why goes in with the next one.
             for bot, steps in D.STATUS_STEPS.items():

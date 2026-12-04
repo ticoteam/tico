@@ -237,7 +237,7 @@ def test_a_new_install_moves_team_rules_and_tells_the_owner_once_someone_owns_it
     assert len(tasks) + len(notes) == 1
 
 
-def test_a_routine_written_after_the_cutover_becomes_an_automation_in_the_same_write(api):
+def test_a_routine_made_after_the_cutover_is_an_automation_with_no_old_row(api):
     from backend import routines
 
     first_start(api)
@@ -249,8 +249,18 @@ def test_a_routine_written_after_the_cutover_becomes_an_automation_in_the_same_w
             {"title": "Late routine", "text": "Check in.", "cron": "0 10 * * *", "timezone": "UTC"},
         )
     sid = made["id"]
-    assert rows(api, "SELECT deleted_at FROM schedules WHERE id=?", (sid,))[0]["deleted_at"]
-    assert marks(api)[("routine", sid)]["automation"]
+    assert not rows(api, "SELECT 1 FROM schedules WHERE id=?", (sid,)) and ("routine", sid) not in marks(api)
+    [auto] = rows(api, "SELECT id, flow FROM automations WHERE id=?", (made["automation"],))
+    flow = json.loads(auto["flow"])
+    assert flow["source"] == {"kind": "routine", "id": sid}
+    assert flow["trigger"] == {"type": "schedule", "cron": "0 10 * * *", "tz": "UTC"}
+    assert flow["steps"][0]["type"] == "bot_turn" and flow["steps"][0]["prompt"] == "Check in."
+    assert rows(api, "SELECT status FROM automation_versions WHERE automation_id=?", (auto["id"],)) == [
+        {"status": "active"}
+    ]
+    assert rows(api, "SELECT via FROM audit_log WHERE object=? AND before IS NULL", ("automation:" + auto["id"],)) == [
+        {"via": "routine"}
+    ]
 
 
 def test_the_hubs_what_wakes_bots_is_adopted_not_doubled(api):

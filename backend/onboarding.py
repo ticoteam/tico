@@ -1536,8 +1536,8 @@ class Onboarding:
     def _seed_routines(self, c, who, slug, template):
         """The template's `routines:` (older: `schedules:`) become the bot's first routines, once. A routine a person
         changed or deleted is never put back: only a key the bot has never had is created. The bot's config names every
-        key it has had (`routines_seeded`), so a key stays seeded even if its schedule row is gone; a key whose row
-        exists (deleted, moved to an automation or changed) counts as seeded too. (A bot Agent Ops builds gets these from
+        key it has had (`routines_seeded`), and a key the bot had as an automation or an old routine row
+        (`routines.had`, deleted or changed ones included) counts as seeded too. (A bot Agent Ops builds gets these from
         `tico bot create`; a built-in one is made here.) Returns the keys it created."""
         row = c.execute("SELECT 1 FROM bot_config WHERE bot=?", (slug,)).fetchone()
         declared = BS.read(c, slug)
@@ -1547,7 +1547,7 @@ class Onboarding:
             key = entry["id"]
             if key in seeded:
                 continue
-            if c.execute("SELECT 1 FROM schedules WHERE bot=? AND routine_key=?", (slug, key)).fetchone():
+            if routines.had(c, slug, key):
                 seeded.append(key)
                 continue
             routines.create(
@@ -1705,7 +1705,7 @@ class Onboarding:
         for entry, (sid, row) in found:
             if row["enabled"] or not routines.untouched(c, sid, row):
                 continue
-            routines.switch_on(c, who.actor, sid, row)
+            routines.switch_on(c, who.actor, row)
             H.event(
                 c, who.actor, "bot.routine_armed", slug, {"routine": entry["id"], "automation": row.get("automation")}
             )

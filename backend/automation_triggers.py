@@ -344,9 +344,14 @@ def _no_input(c: Any, row: Any, settings: Any, at: Any, zone: Any):
     source = flow.get("source")
     if not isinstance(source, dict) or cast("dict[Any, Any]", source).get("kind") != "routine" or settings is None:
         return None
-    schedule = c.execute("SELECT * FROM schedules WHERE id=?", (cast("dict[Any, Any]", source).get("id"),)).fetchone()
-    if not schedule:
-        return None
+    sid = str(cast("dict[Any, Any]", source).get("id") or "")
+    bot, _, key = sid.partition(":")
+    # A routine the cutover moved keeps its old row; one made as an automation is named by its id, `<bot>:<key>`.
+    schedule = c.execute("SELECT * FROM schedules WHERE id=?", (sid,)).fetchone() or {
+        "id": sid,
+        "bot": bot,
+        "routine_key": key,
+    }
     # Its words are the automation's now: a team that rewrote them (or added steps) gave it other work.
     steps = flow.get("steps") or cast("list[Any]", [])
     words = steps[0].get("prompt") if len(steps) == 1 and steps[0].get("type") == "bot_turn" else None

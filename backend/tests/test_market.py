@@ -8,7 +8,7 @@ from pathlib import Path
 from backend.modules.market import market as M
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, runner, setup_attempt  # noqa: F401
-from backend import bot_settings as BS
+from backend import bot_settings as BS, routines
 from backend.tests.helpers.market import _librarian, _seed
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,26 +29,18 @@ def test_the_librarian_gets_the_market_routines_and_the_old_market_analyst_is_re
         BS.write(c, 'market-analyst', {"runtime": "fake", "host": "keeper"})
         task = H.task_create(c, "human:ana", "Check Northwind pricing", "", "bot:market-analyst", lint=False)
         M.ensure_curator(c)
-        keys = {r["routine_key"]: r for r in c.execute("SELECT * FROM schedules WHERE bot='librarian'")}
-        assert set(keys) >= {"curate-the-market", "urgent-market-insight"}
-        assert keys["urgent-market-insight"]["cron"] in ("", None)
+        assert routines.row(c, "librarian:curate-the-market")["cron"] == "0 4 * * *"
+        assert routines.row(c, "librarian:urgent-market-insight")["on"] == "market.insight.urgent"
         assert H.bot(c, "market-analyst")["state"] == "archived"
         assert (
             c.execute("SELECT owner_id FROM tasks WHERE id=?", (task["id"],)).fetchone()["owner_id"] == "bot:librarian"
         )
-        c.execute(
-            "UPDATE schedules SET deleted_at=? WHERE bot='librarian' AND routine_key='curate-the-market'", (H.now(),)
-        )
+        routines.remove(c, "human:ana", "librarian:curate-the-market")
         M.ensure_curator(c)
         again = c.execute(
-            "SELECT COUNT(*) FROM schedules WHERE bot='librarian' AND routine_key='curate-the-market'"
-        ).fetchone()[0]
-        assert (
-            again == 1
-            and c.execute(
-                "SELECT deleted_at FROM schedules WHERE bot='librarian' AND routine_key='curate-the-market'"
-            ).fetchone()[0]
-        )
+            "SELECT deleted_at FROM automations WHERE json_extract(flow, '$.source.id')='librarian:curate-the-market'"
+        ).fetchall()
+        assert len(again) == 1 and again[0]["deleted_at"]
 
 
 def test_the_server_enforces_writers_evidence_vocabulary_and_no_delete(api, tmp_path):
@@ -330,7 +322,7 @@ def test_graph_and_entity_pages_are_bounded_and_focus_works_beyond_the_first_pag
 def test_the_daily_curate_pass_is_skipped_when_it_has_nothing_to_read(api):
     """No new insight on a weekday: no task, the skip on record as `automation.skipped`. An insight brings it
     back."""
-    import backend.routines as routines
+
     from backend.scheduler import Scheduler
 
     _librarian(api)

@@ -35,7 +35,10 @@ def real_starters(api, *names):
 def support_routine(api):
     """The support bot's first routine as it runs now: its automation (backend/routines.py `row`)."""
     with api.app.state.store.read() as c:
-        sid = c.execute("SELECT id FROM schedules WHERE bot='support-owner'").fetchone()[0]
+        sid = c.execute(
+            "SELECT json_extract(flow, '$.source.id') FROM automations WHERE owner_id='bot:support-owner' "
+            "AND json_extract(flow, '$.source.kind')='routine'"
+        ).fetchone()[0]
         return routines.row(c, sid)
 
 

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from backend import providers
+from backend import providers, routines
 from backend.config import Settings
 from backend.store import H
 from backend import bot_settings as BS
@@ -364,7 +364,11 @@ LIBRARIAN_MANIFEST = {
 def _routines(api):
     with api.app.state.store.read() as c:
         return [
-            dict(row) for row in c.execute("SELECT id,cron,playbook,deleted_at FROM schedules WHERE bot='librarian'")
+            routines.row(c, r[0])
+            for r in c.execute(
+                "SELECT json_extract(flow, '$.source.id') FROM automations WHERE owner_id='bot:librarian' "
+                "AND json_extract(flow, '$.source.kind')='routine'"
+            )
         ]
 
 
@@ -388,7 +392,7 @@ def test_the_librarian_is_always_built_with_its_daily_routine_seeded_once(enviro
     api.post("/api/v2/setup/complete", json={}, headers=signed_in())
     assert len(_routines(api)) == 1  # twice is still one
     with api.app.state.store.transaction() as c:  # a person deleted it
-        c.execute("UPDATE schedules SET deleted_at=? WHERE bot='librarian'", (H.now(),))
+        routines.remove(c, "human:ana", "librarian:refresh-the-map")
     api.post("/api/v2/setup/complete", json={}, headers=signed_in())
     assert [r["deleted_at"] is not None for r in _routines(api)] == [True]  # and it stays deleted
 

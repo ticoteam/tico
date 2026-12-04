@@ -146,8 +146,9 @@ def _owners_automation_task(c, auth, task, refs):
         return False
     source = (H._json(row["flow"], {}) or {}).get("source")
     if isinstance(source, dict) and source.get("kind") == "routine":
+        # A routine the cutover moved keeps its old row and its bot; one made as an automation is Agent Ops' (above).
         found = c.execute("SELECT bot FROM schedules WHERE id=?", (source.get("id"),)).fetchone()
-        if not found or found["bot"] != H.FLEET_MAINTAINER or not _owners_routine(c, auth, source["id"]):
+        if (found and found["bot"] != H.FLEET_MAINTAINER) or not _owners_routine(c, auth, source.get("id")):
             return False
     actors = {r[0] for r in c.execute("SELECT actor FROM automation_versions WHERE automation_id=?", (automation_id,))}
     for r in c.execute("SELECT actor, via FROM audit_log WHERE object=?", ("automation:" + automation_id,)):

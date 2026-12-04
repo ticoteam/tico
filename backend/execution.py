@@ -1747,9 +1747,9 @@ class Execution:
             ).fetchone()
             if saved:
                 routine = dict(saved)
-                from .routines import _moved
+                from .routines import automation_of
 
-                moved = _moved(c, saved["id"])[1]
+                moved = automation_of(c, saved["id"])
                 if moved:  # moved to an automation: that is what a change to its text goes to
                     routine["automation"] = moved["id"]
             elif task.get("routine"):
