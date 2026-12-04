@@ -483,7 +483,7 @@ def test_a_finished_red_candidate_of_the_next_release_is_reported():
     assert plan(FakeGitHub(), finished=dict(finished, conclusion="success"))["red"] is None
 
 
-CEILING_HOLD = "Full runs: ceiling reached (10/day) · next after 00:00 UTC"
+CEILING_HOLD = "Full runs: ceiling reached (12/day) · next after 00:00 UTC"
 
 
 def test_a_run_the_ceiling_stopped_holds_the_train_and_is_never_a_failure():
@@ -677,18 +677,18 @@ def test_plan_step_early_return_order_and_ceiling_precheck_and_full_dispatch():
     assert checked == [10], "ceiling_stopped must only be called on the single head_failed run"
     assert (picked["action"], picked["mode"], picked["anchor"], picked["carried"]) == ("dispatch", "full", None, None)
 
-    # 4. ceiling pre-check: >= 9 non-incremental runs today UTC holds automatic cuts; 8 allows; manual still dispatches.
+    # 4. ceiling pre-check: >= 11 non-incremental runs today UTC holds automatic cuts; 10 allows; manual still dispatches.
     prior_today = NOW.replace(hour=1, minute=0)  # same UTC day, before 07:00 PT (15:00 UTC)
-    eight_runs = [out(B, id=i, at=prior_today + timedelta(minutes=i)) for i in range(1, 9)]
+    under_runs = [out(B, id=i, at=prior_today + timedelta(minutes=i)) for i in range(1, rt.DAILY_FULL_PRECHECK)]
     # An incremental run today does not count toward the full-run pre-check.
     inc = dict(
         out(B, id=99, at=prior_today + timedelta(minutes=20)), display_title=rt.title(B, "v0.6.200", "v0.6.199", A)
     )
-    assert rt.plan_step(FakeGitHub([*eight_runs, inc]), NOW)["action"] == "dispatch"
-    nine_runs = [*eight_runs, out(B, id=9, at=prior_today + timedelta(minutes=10))]
-    held = rt.plan_step(FakeGitHub(nine_runs), NOW)
+    assert rt.plan_step(FakeGitHub([*under_runs, inc]), NOW)["action"] == "dispatch"
+    at_runs = [*under_runs, out(B, id=rt.DAILY_FULL_PRECHECK, at=prior_today + timedelta(minutes=30))]
+    held = rt.plan_step(FakeGitHub(at_runs), NOW)
     assert held["action"] == "wait" and "pre-check" in held["why"]
-    forced = rt.plan_step(FakeGitHub(nine_runs), NOW, manual=True)
+    forced = rt.plan_step(FakeGitHub(at_runs), NOW, manual=True)
     assert (forced["action"], forced["mode"], forced["anchor"], forced["carried"]) == ("dispatch", "full", None, None)
 
     # 5. Fresh window dispatches mode="full" without ever calling failed_tokens or cut_short.
