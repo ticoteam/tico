@@ -1112,8 +1112,8 @@ class HubServices:
         with store.read() as c:
             engine = server_engine(store, c, self.hub.app.state.judge)
             scope = A.acts_as(c, self.auto) or H.TICO_ACTOR
-        if engine is None:  # no decision model, or the month's decision cap is reached
-            return None
+            if engine is None or limits.over(c, scope, DECIDE_CALL, at=limits.clock_ms()):
+                return None
         J.validate(values, questions, label)
         taken = reserve_call(store, scope, DECIDE_CALL)
         if isinstance(taken, limits.Limited):
@@ -1156,8 +1156,8 @@ class HubServices:
         with store.read() as c:
             engine = server_engine(store, c, self.hub.app.state.judge)
             scope = A.acts_as(c, self.auto) or H.TICO_ACTOR
-        if engine is None:  # no decision model, or the month's decision cap is reached
-            return None
+            if engine is None or limits.over(c, scope, DECIDE_CALL, at=limits.clock_ms()):
+                return None
 
         def charged(state, questions, called=None):
             taken = reserve_call(store, scope, DECIDE_CALL)
