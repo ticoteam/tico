@@ -719,7 +719,9 @@ def test_the_replay_gives_the_servers_verdict_for_a_page_jev_did_not_see_whole(t
     (tmp_path / "tasks").mkdir()
     (tmp_path / "answers").mkdir()
     (tmp_path / "pages" / "file-a@1.json").write_text(json.dumps({"text": "Two reviews. " * (P.TEXT_CHARS // 10)}))
-    (tmp_path / "pages" / "file-b@1.json").write_text(json.dumps({"text": "Two reviews at d34ae47."}))
+    # Task #5996: the page names its builder and second review, so the makers named decide the maker part.
+    named = "Two reviews at d34ae47. Builder: Claude Opus 5.5. Second review: GPT-6 Luna at d34ae47."
+    (tmp_path / "pages" / "file-b@1.json").write_text(json.dumps({"text": named}))
     short = {"title": "T", "body": "", "version": 1, "links": []}
     (tmp_path / "tasks" / "t.json").write_text(json.dumps(short))
     (tmp_path / "tasks" / "u.json").write_text(json.dumps(short | {"request": {"text": "x" * (P.SPEC_CHARS + 1)}}))

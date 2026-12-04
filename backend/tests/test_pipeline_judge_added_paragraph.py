@@ -20,8 +20,11 @@ PAGE = {
     "digest": "d",
     "url": "https://x.example",
     "file_version": 0,
-    "text": "Review 1 by GPT-6.1 Terra at d34ae47. Built by Claude Opus. Second review by GPT at d34ae47. No findings.",
+    "text": "Review 1 by GPT-6.1 Terra at d34ae47. Built by Claude Opus 5.5. Second review by GPT-6 Luna at d34ae47. No "
+    "findings.",
 }
+# Task #5996: the makers are compared in code, so a second review by the builder's maker is one the page names.
+SAME_MAKER = {**PAGE, "text": PAGE["text"].replace("GPT-6 Luna", "Claude Sonnet 5.5")}
 PARTS = ["part_two", "part_names", "part_maker", "part_commit", "part_checked", "part_findings"]
 
 
@@ -37,9 +40,9 @@ def _parts_engine(ps, asked=None):
     return ask
 
 
-def _judge(ps, rubric=LIVE, asked=None):
+def _judge(ps, rubric=LIVE, asked=None, page=PAGE):
     return P.judge_once(
-        None, {"id": "r", "name": "Review page", "rubric": rubric}, PAGE, engine=_parts_engine(ps, asked)
+        None, {"id": "r", "name": "Review page", "rubric": rubric}, page, engine=_parts_engine(ps, asked)
     )
 
 
@@ -65,7 +68,7 @@ def test_the_added_paragraph_can_hold_a_page_back_and_the_builder_maker_rule_sti
     assert "A bug or follow-up" in missed["reason"]
     hedged = _judge({"added": 0.45})
     assert hedged["verdict"] == "unsure" and "added paragraph" in hedged["reason"], hedged
-    same_maker = _judge({"maker": 0.1})
+    same_maker = _judge({}, page=SAME_MAKER)
     assert same_maker["verdict"] == "not_met" and "builder's maker" in same_maker["reason"], same_maker
     one_review = _judge({"two": 0.05, "maker": 0.05})
     assert one_review["reason"] == "No second review that names its model.", one_review["reason"]

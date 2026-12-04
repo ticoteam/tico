@@ -41,6 +41,7 @@ from . import decide_groups as DG
 from . import file_library
 from . import hubdb
 from . import judge as server_judge
+from . import review_makers as RM
 
 # These modules are untyped: through Any, their calls are Any here, not partially unknown (as in stranded_resume.py).
 H: Any = hubdb
@@ -1274,6 +1275,36 @@ def _call_failed(base: dict[str, Any], exc: BaseException) -> dict[str, Any]:
     return _failed(base, "The judge call failed")
 
 
+# Task #5996: the Review check's maker part compares the builder's maker with the second review's in code
+# (backend/review_makers.py), not in the model's answer: a page with a Claude Opus 5.5 build and a Claude Opus 5.5 second
+# review beside an OpenAI primary scored 0.18 to 0.57 on it over runs. When the page names one maker for each, they
+# decide the part (SAME no, DIFFERENT yes); when it names none, several, or a second review at another commit, the
+# model's answer stands but can be no higher than MAKER_UNDECIDED, under the part's yes line, so a person decides.
+MAKER_PART = "maker"
+MAKER_UNDECIDED = 0.5
+# The rules in code that decide a check's verdict besides its questions and bars: part of a verdict's identity (#5994).
+CODE_RULES: dict[str, tuple[str, ...]] = {"two_reviews": (RM.RULE,)}
+
+
+def _heads(state: dict[str, Any]) -> list[str]:
+    """The commits the work is judged at: the context's `heads` (task_pages.judged_against), one per linked PR."""
+    context: object = state.get("work", {}).get("context")
+    heads: object = cast("dict[str, Any]", context).get("heads") if isinstance(context, dict) else None
+    return [str(sha) for sha in cast("dict[str, Any]", heads).values() if sha] if isinstance(heads, dict) else []
+
+
+def _maker_in_code(check: str, parts: dict[str, float], state: dict[str, Any]) -> dict[str, float]:
+    """`parts` with the maker part decided by what the page names (MAKER_PART), on the checks that ask it."""
+    if MAKER_PART not in parts or not any(part.key == MAKER_PART for part in CHECKS.get(check, ())):
+        return parts
+    found = RM.attribute(state["attachment"].get("text"), _heads(state))
+    if found.outcome == RM.SAME:
+        return {**parts, MAKER_PART: 0.0}
+    if found.outcome == RM.DIFFERENT:
+        return {**parts, MAKER_PART: 1.0}
+    return {**parts, MAKER_PART: min(parts[MAKER_PART], MAKER_UNDECIDED)}
+
+
 def _finish(
     base: dict[str, Any],
     requirement: dict[str, Any],
@@ -1294,6 +1325,7 @@ def _finish(
             if got is not None:
                 parts[str(key)] = got
     if check is not None and parts:
+        parts = _maker_in_code(check, parts, state)
         verdict, p, reason = _part_lines(check, parts, added)
     elif p is None:
         return _failed(base, "The judge's answer could not be read")

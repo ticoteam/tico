@@ -498,7 +498,16 @@ def test_each_shipped_check_is_asked_as_its_parts_now_and_as_it_read_before():
     assert (result["verdict"], result["reason"]) == ("unsure", "Can't tell if the version production runs is named.")
 
 
+# Task #5996: the builder's and the second review's makers are compared in code (backend/review_makers.py), so a page
+# the model is asked about names them: Anthropic built it and OpenAI gave the second review. UNDECIDED_REVIEW_TEXT names
+# no builder and a second review by no known model, so the model's maker answer stands there, held under the yes line.
 REVIEW_TEXT = (
+    "Builder: Claude Opus 5.5 (Anthropic), from the head commit's co-author trailer.\n"
+    "Review 1 by GPT-6.1 Terra at d34ae47.\nWhat I read: the diff and its tests.\n"
+    "Second opinion: GPT-6 Luna (OpenAI) reviewed d34ae47.\n"
+    "issue (blocking): backend/x.py:12 drops the last line, so the parser fails."
+)
+UNDECIDED_REVIEW_TEXT = (
     "Review 1 by GPT-6.1 Terra at d34ae47.\nWhat I read: the diff and its tests.\n"
     "Second opinion: tico-medium-1.0 reviewed d34ae47; its maker was not reported.\n"
     "issue (blocking): backend/x.py:12 drops the last line, so the parser fails."
@@ -550,7 +559,8 @@ def test_the_live_review_bar_with_the_builder_rule_is_asked_as_five_parts_one_of
     assert (good["verdict"], good["reason"]) == ("met", "Every part is there.")
     maker = asked[-1]["part_maker"]["instructions"]
     assert "model that built the change" in maker and "different maker" in maker, maker
-    hedged = P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.45}))
+    undecided = {**page, "text": UNDECIDED_REVIEW_TEXT}
+    hedged = P.judge_once(None, req, undecided, engine=_parts_engine({"maker": 0.45}))
     assert hedged["verdict"] == "unsure" and "builder" in hedged["reason"], hedged
 
 
@@ -558,7 +568,7 @@ def test_a_second_review_by_the_builders_maker_or_no_builder_named_is_not_met_an
     """Task #3970: a page whose second review is by the builder's maker, or that never names the model that built the
     change, reads low on the maker part: it is not met, never met, and the reason says what to fix."""
     req = {"id": "r", "name": "Review page", "rubric": LIVE_REVIEW_BAR}
-    page = {**ATTACHMENT, "text": REVIEW_TEXT}
+    page = {**ATTACHMENT, "text": UNDECIDED_REVIEW_TEXT}
     same = P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.1}))
     assert same["verdict"] == "not_met", same
     assert "second review is by the builder's maker" in same["reason"], same["reason"]
@@ -585,9 +595,13 @@ def test_a_review_page_needs_both_model_names_and_a_second_review_by_another_mak
     page = {**ATTACHMENT, "text": REVIEW_TEXT}
     family = P.judge_once(None, req, page, engine=_parts_engine({"names": 0.1}))
     assert family["verdict"] == "not_met" and "model name" in family["reason"], family
-    near = P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.55}))
+    undecided = {**page, "text": UNDECIDED_REVIEW_TEXT}
+    near = P.judge_once(None, req, undecided, engine=_parts_engine({"maker": 0.55}))
     assert near["verdict"] == "unsure" and "builder" in near["reason"], near
-    assert P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.6}))["verdict"] == "met"
+    # Task #5996: where the page decides the makers, the model's maker answer does not; where it does not, the answer is
+    # held under the yes line, so a person decides.
+    assert P.judge_once(None, req, page, engine=_parts_engine({"maker": 0.55}))["verdict"] == "met"
+    assert P.judge_once(None, req, undecided, engine=_parts_engine({"maker": 0.95}))["verdict"] == "unsure"
     assert P.judge_once(None, req, page, engine=_parts_engine({"names": 0.55}))["verdict"] == "met", "only maker is 0.6"
 
 
