@@ -280,9 +280,11 @@ def window(c, author, every_days=None, day=None):
     redoing or replacing the day's own update keeps its window, but never more than its cadence ago."""
     every = settings(c, author)["every_days"] if every_days is None else every_days
     floor = H.shift(H.now(), days=-every)
-    last = c.execute("SELECT max(created_at) FROM updates WHERE bot=? AND day<?", (author, day or today())).fetchone()[
-        0
-    ]
+    row = c.execute(
+        "SELECT created_at FROM updates WHERE bot=? AND day<? ORDER BY day DESC, created_at DESC LIMIT 1",
+        (author, day or today()),
+    ).fetchone()
+    last = row[0] if row else None
     return max(last or floor, floor)
 
 
@@ -1757,19 +1759,37 @@ def purge_rejected(c):
     ):
         if not lint(org_rule_check.unwarned(row["body"]), row["format_version"]):
             continue
+        if is_person(row["bot"]) and row["day"] < today():
+            continue  # dispatch drafts people only for today; keep historical human updates intact
         c.execute("DELETE FROM update_reads WHERE update_id=?", (row["id"],))
         c.execute("DELETE FROM update_archive_overrides WHERE update_id=?", (row["id"],))
         c.execute("DELETE FROM updates WHERE id=?", (row["id"],))
         last = c.execute("SELECT coalesce(max(rank), 0) FROM update_queue WHERE day=?", (row["day"],)).fetchone()[0]
-        requeue(c, row["bot"], row["day"], last + 1, "asked again: the last one broke the update rules")
+        requeue(
+            c,
+            row["bot"],
+            row["day"],
+            last + 1,
+            "asked again: the last one broke the update rules",
+            redo=1 if row["day"] < today() else None,
+        )
         H.event(c, H.TICO_ACTOR, "update.rejected", row["id"], {"bot": row["bot"]})
         removed.append(row["bot"])
     # The ones #635 deleted as "not given" (too long) are asked again the same way.
     for row in c.execute(
         "SELECT * FROM update_queue WHERE kind=? AND state='missed' AND reason LIKE 'its update was too long%'", (KIND,)
     ).fetchall():
+        if is_person(row["bot"]) and row["day"] < today():
+            continue
         last = c.execute("SELECT coalesce(max(rank), 0) FROM update_queue WHERE day=?", (row["day"],)).fetchone()[0]
-        requeue(c, row["bot"], row["day"], last + 1, "asked again: the last one broke the update rules")
+        requeue(
+            c,
+            row["bot"],
+            row["day"],
+            last + 1,
+            "asked again: the last one broke the update rules",
+            redo=1 if row["day"] < today() else None,
+        )
         removed.append(row["bot"])
     return removed
 

@@ -371,3 +371,44 @@ def test_a_legacy_double_post_day_reads_the_row_written_last_everywhere(api):
         updates.requeue(c, "ops", day, 9, "again")
         rows = {r["kind"]: (r["state"], r["rank"]) for r in c.execute("SELECT * FROM update_queue WHERE bot='ops'")}
     assert rows == {"daily": ("skipped", 0), "weekly": ("queued", 9)}, "the open request is the one asked again"
+
+
+def test_window_starts_from_the_latest_logical_day_not_a_later_backfill(api):
+    today = updates.today()
+    older_day = H.shift(today + "T12:00:00.000000Z", days=-5)[:10]
+    recent_day = H.shift(today + "T12:00:00.000000Z", days=-2)[:10]
+    recent_at = H.shift(H.now(), days=-2)
+    backfill_at = H.shift(H.now(), hours=-1)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at) VALUES('u-old','ops','update',?,'x','- Old',?,?)",
+            (older_day, backfill_at, backfill_at),
+        )
+        c.execute(
+            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at) VALUES('u-new','ops','update',?,'x','- New',?,?)",
+            (recent_day, recent_at, recent_at),
+        )
+        assert updates.window(c, "ops", every_days=7, day=today) == recent_at
+
+
+def test_purge_rejected_marks_past_bot_recovery_redo_and_spares_past_human_drafts(api, monkeypatch):
+    monkeypatch.setattr(H, "STYLE_LINT", "refuse")
+    past = H.shift(updates.today() + "T12:00:00.000000Z", days=-1)[:10]
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at,format_version) "
+            "VALUES('bad-bot','ops','update',?,'x','no bullet at all',?,?,2)",
+            (past, now, now),
+        )
+        c.execute(
+            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at,format_version) "
+            "VALUES('bad-human','human:ana','update',?,'x','no bullet at all',?,?,2)",
+            (past, now, now),
+        )
+        removed = updates.purge_rejected(c)
+        bot_q = c.execute("SELECT state, redo FROM update_queue WHERE bot='ops' AND day=?", (past,)).fetchone()
+        human_kept = c.execute("SELECT id FROM updates WHERE id='bad-human'").fetchone()
+    assert removed == ["ops"]
+    assert (bot_q["state"], bot_q["redo"]) == ("queued", 1)
+    assert human_kept is not None
