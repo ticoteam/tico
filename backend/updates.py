@@ -265,7 +265,7 @@ def team_updates(c, author, reports=None, until="9999"):
     for report in reports:
         row = c.execute(
             "SELECT id, bot, day, body, meetings, coalesce(updated_at, created_at) AS at FROM updates "
-            "WHERE bot=? AND created_at<? ORDER BY coalesce(updated_at, created_at) DESC, id DESC LIMIT 1",
+            "WHERE bot=? AND coalesce(updated_at, created_at)<? ORDER BY coalesce(updated_at, created_at) DESC, id DESC LIMIT 1",
             (report, until),
         ).fetchone()
         if row:
