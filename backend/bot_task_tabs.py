@@ -36,6 +36,26 @@ ROWS = 200
 
 # key -> name, in the order the page lists them.
 TABS = {"needs": "Needs you", "active": "Open", "blocked": "Waiting", "others": "Assigned to others"}
+# What each tab showed when tabs were editable filters, kept on the read so a client of the stable API still finds
+# its fields: `builtin` (none for Assigned to others, as then), `show_count` and the rows (`conditions`) it matches.
+SHOWN = {
+    "needs": {"builtin": "needs", "conditions": [{"field": "needs", "value": "you"}]},
+    "active": {
+        "builtin": "active",
+        "conditions": [{"field": "assigned_to", "value": "this_bot"}, {"field": "status", "value": ["open"]}],
+    },
+    "blocked": {
+        "builtin": "blocked",
+        "conditions": [{"field": "assigned_to", "value": "this_bot"}, {"field": "waiting_on", "value": "not_me"}],
+    },
+    "others": {
+        "conditions": [
+            {"field": "asked_by", "value": "this_bot"},
+            {"field": "assigned_to", "value": "others"},
+            {"field": "status", "value": ["open"]},
+        ]
+    },
+}
 # In the order the agent page draws them when nothing is saved; an old saved "routines" is dropped: they are automations.
 # A built-in added later goes last, so a saved layout keeps its order and gains it at the bottom (widgets_of).
 WIDGETS = ("updates", "tasks", "files", "tools")
@@ -45,7 +65,7 @@ ITEM = re.compile(r"(page|card):[A-Za-z0-9_.-]{1,100}")
 
 
 def tabs():
-    return [{"key": k, "name": n} for k, n in TABS.items()]
+    return [{"key": k, "name": n, "show_count": True, **SHOWN[k]} for k, n in TABS.items()]
 
 
 def personal(settings, bot):

@@ -11,6 +11,7 @@ import { Link } from '@/kit/Link';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
+import { toast } from '@/kit/Toast';
 import { fmtMoney } from '@/lib';
 import { FiguresStrip, PageMore, Record as RecordPage, Section } from '@/pagekinds';
 import { questionLine } from '@/features/task/exports';
@@ -46,6 +47,8 @@ import {
   learnedQuery,
   modelsQuery,
   openTasksQuery,
+  othersPage,
+  othersQuery,
   pauseQuery,
   rulesQuery,
   runsQuery,
@@ -56,6 +59,7 @@ import {
   sidebarPinsQuery,
   taskTabsQuery,
   type AgentRow,
+  type OwnTask,
   type RuleLine,
 } from './queries';
 
@@ -206,6 +210,49 @@ function AgentHead({
   return children(head);
 }
 
+/* ---------------------------------------------------------------- assigned to others */
+
+/** What it asked others to do (the fixed Assigned to others tab), 200 at a time: "N more" reads the next page. */
+function OthersSection({ slug, needs }: { slug: string; needs: ReadonlySet<string> | undefined }) {
+  const q = useQuery(othersQuery(slug));
+  const [later, setLater] = useState<{ rows: OwnTask[]; next: string | null } | null>(null);
+  const [reading, setReading] = useState(false);
+  const first = q.data?.tasks ?? [];
+  const seen = new Set(first.map((t) => t.id));
+  const rows = [...first, ...(later?.rows ?? []).filter((t) => !seen.has(t.id))];
+  const next = later ? later.next : (q.data?.next ?? null);
+  const more = (q.data?.count ?? 0) - rows.length;
+  const readMore = async () => {
+    if (!next) return;
+    setReading(true);
+    try {
+      const page = await othersPage(slug, next);
+      setLater((cur) => ({ rows: [...(cur?.rows ?? []), ...page.tasks], next: page.next }));
+    } catch {
+      toast({ text: "Couldn't read more", kind: 'failed' });
+    } finally {
+      setReading(false);
+    }
+  };
+  return (
+    <Section name="Assigned to others" count={q.data?.count}>
+      <OwnRows tasks={rows} needs={needs} label="Assigned to others" list={`rows:${slug}:others`} onEnd={next && !reading ? () => void readMore() : undefined} />
+      {more > 0 && (
+        <div className="stage-fold">
+          <span className="fold-label">Earlier</span>
+          {next ? (
+            <button type="button" disabled={reading} onClick={() => void readMore()}>
+              {more} more
+            </button>
+          ) : (
+            <span>{more} more</span>
+          )}
+        </div>
+      )}
+    </Section>
+  );
+}
+
 /* ---------------------------------------------------------------- widgets */
 
 function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head }) {
@@ -253,6 +300,9 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
     .map((l) => l.replace(/^\s*[-*•]\s+/, '').trim())
     .filter(Boolean);
   const doneN = done.data?.tasks.length ?? 0;
+  // Assigned to others shows only when it has some; the page says Nothing yet only once that read has come.
+  const others = useQuery(othersQuery(slug));
+  const othersN = others.data?.count ?? 0;
 
   // What each built-in draws, or null when it has nothing: Dream rides with Updates (not a widget of its own yet).
   const slot = (id: string): ReactNode => {
@@ -273,14 +323,17 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
       ) : null;
     if (id === 'tasks')
       return (
-        <Section name="Tasks" actions={<AllTasks owner={actor.id} />}>
-          <OwnRows tasks={rest} needs={needs} label="Open tasks" />
-          {doneN > 0 && (
-            <Fold label="Done" text={`${doneN} this week`}>
-              <OwnRows tasks={done.data?.tasks ?? []} needs={needs} label="Done tasks" list={`rows:${actor.id}:done`} />
-            </Fold>
-          )}
-        </Section>
+        <>
+          <Section name="Tasks" actions={<AllTasks owner={actor.id} />}>
+            <OwnRows tasks={rest} needs={needs} label="Open tasks" />
+            {doneN > 0 && (
+              <Fold label="Done" text={`${doneN} this week`}>
+                <OwnRows tasks={done.data?.tasks ?? []} needs={needs} label="Done tasks" list={`rows:${actor.id}:done`} />
+              </Fold>
+            )}
+          </Section>
+          {othersN > 0 && <OthersSection slug={slug} needs={needs} />}
+        </>
       );
     if (id === 'files') return fileN > 0 ? <FilesSection slug={slug} list={actor.id} /> : null;
     if (id === 'tools') return toolN > 0 ? <ToolsSection slug={slug} name={actor.name} manage={manage} /> : null;
@@ -295,7 +348,7 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
     !waits.length &&
     !waiting.length &&
     !(on('updates') && (lines.length || dream.data)) &&
-    !(on('tasks') && (rest.length || doneN)) &&
+    !(on('tasks') && (rest.length || doneN || othersN || others.isPending)) &&
     !(on('files') && fileN) &&
     !(on('tools') && toolN) &&
     !shownPins.length &&

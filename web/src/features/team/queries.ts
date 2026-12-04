@@ -616,6 +616,32 @@ export const doneTasksQuery = (actor: string, since: string) => {
   });
 };
 
+/** One page of what the bot asked others to do (GET /api/v2/bots/{bot}/task-tabs/tasks?tab=others): open tasks it
+    asked someone other than itself and the viewer, with the exact count and the next page's cursor (`before`). */
+export interface OthersPage {
+  tasks: OwnTask[];
+  count: number;
+  next: string | null;
+}
+
+export async function othersPage(slug: string, before = '', signal?: AbortSignal): Promise<OthersPage> {
+  const out = await api.get<{ tabs?: { key: string; count: number; ids: string[]; next?: string | null }[]; tasks?: OwnTask[] }>(
+    `/api/v2/bots/${at(slug)}/task-tabs/tasks?${q({ tab: 'others', ...(before ? { before } : {}) })}`,
+    { signal },
+  );
+  const tab = out.tabs?.find((t) => t.key === 'others');
+  const byId = new Map((out.tasks ?? []).map((t) => [t.id, t]));
+  return { tasks: (tab?.ids ?? []).flatMap((id) => byId.get(id) ?? []), count: tab?.count ?? 0, next: tab?.next ?? null };
+}
+
+/** Its Assigned to others: the newest 200 and the count. Under the tasks root so the stream patches its rows; the
+    filter is the server's, so a task event reads it again. */
+export const othersQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.tasks.list({ bot_tab: slug, tab: 'others' }),
+    queryFn: ({ signal }) => othersPage(slug, '', signal),
+  });
+
 /* ---------------------------------------------------------------- its sidebar */
 
 /** One thing on its sidebar, in its order: a built-in (`updates`, `tasks`, `files`), `page:<file id>` or `card:<id>`. */

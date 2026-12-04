@@ -588,8 +588,22 @@ SCHEMAS["BotSidebar"] = obj(
         ),
         "tabs": items(
             obj(
-                {"key": {"enum": ["needs", "active", "blocked", "others"]}, "name": "s"},
-                required=["key", "name"],
+                {
+                    "key": {"enum": ["needs", "active", "blocked", "others"]},
+                    "builtin": {"enum": ["needs", "active", "blocked", "done", None]},
+                    "name": "s",
+                    "show_count": "b",
+                    "conditions": items(
+                        obj(
+                            {
+                                "field": "s",
+                                "value": {"type": ["integer", "string", "array"], "items": {"type": "string"}},
+                            },
+                            required=["field", "value"],
+                        )
+                    ),
+                },
+                required=["key", "name", "show_count"],
             )
         ),
         "saved": "b",

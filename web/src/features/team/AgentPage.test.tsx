@@ -282,6 +282,33 @@ describe('Last run @s639', () => {
   });
 });
 
+describe('Assigned to others', () => {
+  const task = (id: string, title: string) => ({ id, number: null, title, status: 'open', pipeline_id: null, owner_id: 'human:p2', updated_at: '2026-11-18T10:00:00Z' });
+  const page = (count: number, tasks: ReturnType<typeof task>[], next: string | null) =>
+    ok({ bot: '0190-ana', tabs: [{ key: 'others', name: 'Assigned to others', count, ids: tasks.map((t) => t.id), next }], tasks });
+
+  it('shows what it asked others to do, not Nothing yet, when that is all it has', async () => {
+    serve((url) => (url.includes('/bots/ana/task-tabs/tasks?tab=others') ? page(1, [task('t1', 'Book the venue')], null) : undefined));
+    show(<TeamWho who="ana" />, '/team/ana');
+    const section = await screen.findByRole('region', { name: 'Assigned to others' });
+    expect(within(section).getByText('Book the venue')).toBeTruthy();
+    expect(screen.queryByText('Nothing yet')).toBeNull();
+  });
+
+  it('reads the next page from its cursor on N more', async () => {
+    serve((url) => {
+      if (!url.includes('/bots/ana/task-tabs/tasks?tab=others')) return undefined;
+      return url.includes('before=') ? page(3, [task('t3', 'Order the chairs')], null) : page(3, [task('t1', 'Book the venue'), task('t2', 'Print the menus')], '2026-11-18|t2');
+    });
+    show(<TeamWho who="ana" />, '/team/ana');
+    const section = await screen.findByRole('region', { name: 'Assigned to others' });
+    fireEvent.click(await within(section).findByRole('button', { name: '1 more' }));
+    expect(await within(section).findByText('Order the chairs')).toBeTruthy();
+    expect(reads.some((u) => u.includes('tab=others') && u.includes('before=2026-11-18%7Ct2'))).toBe(true);
+    expect(within(section).queryByRole('button', { name: /more/ })).toBeNull();
+  });
+});
+
 describe('Phone heads', () => {
   it('keeps an agent’s Settings on a phone', async () => {
     serve(() => undefined);

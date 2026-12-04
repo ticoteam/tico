@@ -64,6 +64,13 @@ def test_a_layout_saved_with_custom_lists_reads_as_the_fixed_tabs(api):
     keys = [k for k in T.TABS]
     sidebar = get(api, "bots/ops/task-tabs")
     assert ([t["key"] for t in sidebar["tabs"]], sidebar["saved"]) == (keys, False)
+    # The stable v2 answer keeps the fields a tab had when tabs were editable.
+    assert [(t.get("builtin"), t["show_count"], bool(t["conditions"])) for t in sidebar["tabs"]] == [
+        ("needs", True, True),
+        ("active", True, True),
+        ("blocked", True, True),
+        (None, True, True),
+    ]
     assert [t["key"] for t in get(api, "bots/ops/task-tabs/tasks")["tabs"]] == keys
     assert get(api, "bots/ops/task-tabs/tasks?tab=c0")["tabs"] == []
     r = api.put("/api/v2/bots/ops/task-tabs", json={"widgets": [{"id": "files"}]}, headers=headers())
