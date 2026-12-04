@@ -344,10 +344,15 @@ def _registry(tmp_path):
 
 
 def _librarian_routines(store) -> set[str]:
-    """The market routines the Librarian was given: the start's move to Automations (backend/redesign_migration.py)
-    retires each row it carries over, so a given routine is a row, retired or not."""
+    """The market routines the Librarian was given: each an automation, its routine's key in its source."""
     with store.read() as c:
-        return {r[0] for r in c.execute("SELECT routine_key FROM schedules WHERE bot='librarian'")}
+        return {
+            r[0].split(":", 1)[1]
+            for r in c.execute(
+                "SELECT json_extract(flow, '$.source.id') FROM automations WHERE owner_id='bot:librarian' "
+                "AND json_extract(flow, '$.source.kind')='routine'"
+            )
+        }
 
 
 @pytest.mark.parametrize("seed_market", [True, False])

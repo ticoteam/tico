@@ -2147,9 +2147,7 @@ def ensure_curator(conn):
     librarian = H.bot(conn, CURATOR.split(":", 1)[1])
     if librarian and librarian.get("state") != "archived":
         for key, fields in CURATOR_ROUTINES:
-            if not conn.execute(
-                "SELECT 1 FROM schedules WHERE bot=? AND routine_key=?", (librarian["id"], key)
-            ).fetchone():
+            if not routines.had(conn, librarian["id"], key):
                 routines.create(conn, H.TICO_ACTOR, librarian["id"], dict(fields), key=key)
     old = H.bot(conn, RETIRED_CURATOR)
     if (

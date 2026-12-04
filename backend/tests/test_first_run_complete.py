@@ -19,7 +19,11 @@ def whole(api):
     """What a start completes: each pipeline's manager, the routines and automations, and the bots."""
     return {
         "managers": rows(api, "SELECT id, manager_id FROM pipelines ORDER BY id"),
-        "routines": rows(api, "SELECT bot, routine_key FROM schedules ORDER BY bot, routine_key"),
+        "routines": rows(
+            api,
+            "SELECT json_extract(flow, '$.source.id') AS id FROM automations "
+            "WHERE json_extract(flow, '$.source.kind')='routine' ORDER BY id",
+        ),
         "automations": rows(api, "SELECT name, owner_id FROM automations WHERE deleted_at IS NULL ORDER BY id"),
         "bots": rows(api, "SELECT slug, state FROM bots ORDER BY slug"),
     }

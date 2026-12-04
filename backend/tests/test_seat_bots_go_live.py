@@ -414,8 +414,6 @@ def test_going_live_turns_on_every_routine_its_template_seeded_and_says_which(en
     release, _ = _seat(seats, "release-owner")
     assert len(by_bot[release]) == 3  # its weekly report, release notes and merge queue watch
     assert not any(_on(api, seeded).values())
-    # The cause: a seat's routines are automations only, with no schedules row for the old lookup to find.
-    assert not rows(api, f"SELECT 1 FROM schedules WHERE bot IN ({','.join('?' * len(seats))})", tuple(seats))
     # The owner tries one of the Release Owner's and turns it off again before it goes live: that one stays off.
     kept = by_bot[release][1]
     for enabled in (True, False):

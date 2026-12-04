@@ -1,11 +1,10 @@
-"""Routines are automations now (backend/automations.py). What is left here:
+"""Routines are automations (backend/automations.py). What is left here:
 
-- `create`, `row`, `update` and `remove` for what Tico still seeds the old way (a template's first routines, the
-  Librarian's market routines, the Strategy Owner's passes): `create` writes the `schedules` row
-  and, once the install's cutover ran, moves it to a schedule or event automation in the same write
-  (backend/redesign_migration.py `adopt`). `row`, `update` and `remove` of a moved routine read and change its
-  automation (on/off; removing deletes it). Nothing fires a `schedules` row any more.
-- `no_input`: why a built-in routine's occurrence has nothing to work on; a converted routine's automation skips it.
+- `create`, `row`, `update` and `remove` for the routines Tico seeds (a template's first routines, the Librarian's
+  market routines, the Strategy Owner's passes): each is an automation whose flow names the routine as its source
+  (`{"kind": "routine", "id": "<bot>:<key>"}`), made, read, switched and deleted as that automation. `had` says whether
+  a bot ever had a keyed routine, so a seed never brings back one a person deleted.
+- `no_input`: why a built-in routine's occurrence has nothing to work on; the routine's automation skips it.
 - The message bots' mailboxes (`message_bot_mailboxes` and friends), which mail and the converter read."""
 
 import json
@@ -15,7 +14,6 @@ from clients.manifest import tools_of
 from clients.routines import DEFAULT_ZONE, validate_schedules
 from . import area_hooks
 from . import people as P
-from .scheduler import next_due, stamp
 from .store import H, Problem
 from . import bot_settings as BS
 
@@ -26,11 +24,6 @@ OPEN_TASKS_TEXT = (
     "`tico task update <id> --note` what it is waiting on. If a person asked for something that "
     "is not a task yet, file it now. Nothing open: finish this task with one line."
 )
-FIELDS = ("title", "cron", "on", "timezone", "text")
-
-
-def _clock(at):
-    return at or H.parse_ts(H.now())  # the hub clock: a demo build's routines are due by its own now
 
 
 def validate(fields):
@@ -53,203 +46,186 @@ def require_trigger(c, event):
         raise ValueError(f"No trigger {event[len(triggers.EVENT) :]}; add it in Automations › Incoming webhooks first")
 
 
-def _moved(c, sid):
-    """The automation a routine moved to: (True, its row or None), or (False, None) for a routine not moved yet."""
-    from . import redesign_migration
+ROUTINE = "json_extract(flow, '$.source.kind')='routine' AND json_extract(flow, '$.source.id')=?"
 
-    if not redesign_migration.holds(c, "routine", sid):
-        return False, None
+
+def automation_of(c, sid):
+    """The automation routine `sid` is, deleted or not, or None: the one whose flow names the routine as its source
+    (made by `create`, or moved there by the cutover), else the one the cutover's record names."""
     found = c.execute(
-        "SELECT m.automation, a.* FROM redesign_migrated m LEFT JOIN automations a ON a.id=m.automation "
-        "WHERE m.kind='routine' AND m.id=?",
-        (sid,),
+        f"SELECT * FROM automations WHERE {ROUTINE} ORDER BY deleted_at IS NOT NULL, created_at DESC LIMIT 1", (sid,)
     ).fetchone()
-    return True, (found if found and found["automation"] and found["id"] else None)
+    return (
+        found
+        or c.execute(
+            "SELECT a.* FROM redesign_migrated m JOIN automations a ON a.id=m.automation WHERE m.kind='routine' AND m.id=?",
+            (sid,),
+        ).fetchone()
+    )
 
 
-def row(c, sid):
-    """One routine. A moved one reads as its automation: on/off, deleted with it, `automation` its id. One the cutover
-    kept back (it could not move) reads as None: nothing runs it."""
-    found = c.execute(
-        "SELECT s.*,coalesce(sc.timezone,?) AS timezone,coalesce(sc.enabled,1) AS enabled "
-        "FROM schedules s LEFT JOIN schedule_config sc ON sc.schedule_id=s.id WHERE s.id=?",
-        (DEFAULT_ZONE, sid),
-    ).fetchone()
-    if not found:
-        return None
-    moved, auto = _moved(c, sid)
-    if not moved:
-        return dict(found)
-    if not auto:
-        return None
+def had(c, bot, key):
+    """Whether `bot` has ever had the routine `key`: as an automation (on, off, changed or deleted), as a routine the
+    cutover took or kept back, or as a routine row an upgraded install still has (deleted ones included)."""
+    sid = f"{bot}:{key}"
+    return bool(
+        c.execute(f"SELECT 1 FROM automations WHERE {ROUTINE} LIMIT 1", (sid,)).fetchone()
+        or c.execute("SELECT 1 FROM redesign_migrated WHERE kind='routine' AND id=?", (sid,)).fetchone()
+        or c.execute("SELECT 1 FROM schedules WHERE bot=? AND routine_key=?", (bot, key)).fetchone()
+    )
+
+
+def _view(sid, auto):
+    """A routine as its readers see it: its automation's name, trigger, words and switch, under the routine's id."""
+    flow = json.loads(auto["flow"])
+    trigger = flow.get("trigger") or {}
+    on = {"event": trigger.get("name"), "webhook": "webhook." + str(trigger.get("id") or "")}.get(trigger.get("type"))
+    turn = next((s for s in flow.get("steps") or [] if s.get("type") == "bot_turn"), {})
+    owner = auto["owner_id"] or ""
     return {
-        **dict(found),
+        "id": sid,
+        "automation": auto["id"],
+        "bot": owner[4:] if owner.startswith("bot:") else sid.split(":", 1)[0],
+        "title": auto["name"],
+        "name": auto["name"],
+        "cron": trigger.get("cron") or "",
+        "on": on or "",
+        "event_name": on or None,
+        "timezone": trigger.get("tz") or DEFAULT_ZONE,
+        "playbook": turn.get("prompt") or "",
         "enabled": int(auto["enabled"]),
         "deleted_at": auto["deleted_at"],
-        "automation": auto["id"],
         "next_due_at": auto["next_due_at"],
+        "created_at": auto["created_at"],
+        "updated_at": auto["updated_at"],
     }
 
 
-def _set_moved(c, actor, auto, enabled):
+def row(c, sid):
+    """One routine, read as its automation (deleted with it), or None when it has none (one the cutover kept back:
+    nothing runs it)."""
+    auto = automation_of(c, sid)
+    return _view(sid, auto) if auto else None
+
+
+def _trigger(entry):
+    """A routine's trigger as an automation's: its webhook, its event, or its time."""
+    on = entry["on"] or ""
+    if on.startswith("webhook."):
+        return {"type": "webhook", "id": on[len("webhook.") :]}
+    if on:
+        return {"type": "event", "name": on}
+    return {"type": "schedule", "cron": entry["cron"], "tz": entry["timezone"]}
+
+
+def _switch(c, actor, auto, enabled, via):
     from . import automations
 
     before = automations.flow_of(auto)
-    automations._save(c, actor, auto["id"], {**before, "enabled": bool(enabled)}, before, via="routine")
+    automations._save(c, actor, auto["id"], {**before, "enabled": bool(enabled)}, before, via=via)
 
 
 def create(c, actor, bot, fields, *, key=None, at=None):
-    """A new routine for `bot`. With `key`, the same key names the same routine: creating it
-    again updates it in place (a bot that sets up its own routines every turn makes one)."""
-    bot = (H.resolve_bot(c, bot) or {}).get("id", bot)  # a routine names its bot by id or slug
-    at = _clock(at)
+    """A new routine for `bot`: an automation of its own, one turn of the bot on the routine's time, event or webhook,
+    whose flow names the routine as its source. With `key`, a routine the bot has ever had under that key is never made
+    again, so one a person deleted or changed stays so: its `row` is returned. `at` (a demo build's clock) is the time
+    its first run is due after. As the cutover moved them (backend/redesign_migration.py `_routines`): a message bot's
+    routine starts off (the bot retires with its inbox), text past an automation's limit is cut to fit and starts off
+    for its owner to finish, and the Librarian's briefing becomes the hub's Market briefing built-in, so the two never
+    both run."""
     bot = (H.resolve_bot(c, bot) or {}).get("id", H.actor_id(bot))  # a routine names its bot by id
     entry = validate(fields)
-    from . import person_only
+    from . import automation_flow as F, automations, person_only
 
     # more runs cost more: the owner's
     person_only.gate(c, actor, "cost", f"add a routine for {bot}: {entry['title']}")
     require_trigger(c, entry["on"])
     H._takes_tasks(c, actor, "bot:" + bot, routine=True)  # every run of a routine is a task
-    if key is not None:
-        existing = c.execute("SELECT id FROM schedules WHERE bot=? AND routine_key=?", (bot, key)).fetchone()
-        if existing:
-            if _moved(c, existing["id"])[0]:
-                return row(c, existing["id"])  # moved to an automation: a re-seed must not bring it back
-            return update(
-                c, actor, existing["id"], {**fields, "enabled": fields.get("enabled", True)}, at=at, restore=True
-            )
     sid = bot + ":" + (key or H.new_id()[:12])
-    now = stamp(at)
-    event = entry["on"] or None
-    due = None if event else stamp(next_due(entry["cron"], at, entry["timezone"]))
-    c.execute(
-        "INSERT INTO schedules(id,bot,routine_key,cron,event_name,title,playbook,next_due_at,source,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,'hub',?)",
-        (sid, bot, key, entry["cron"], event, entry["title"], entry["instructions"] or DEFAULT_TEXT, due, now),
-    )
-    c.execute(
-        "INSERT INTO schedule_config(schedule_id,timezone,enabled) VALUES(?,?,?)",
-        (sid, entry["timezone"], 1 if fields.get("enabled", True) else 0),
-    )
-    H.event(c, actor, "routine.created", sid, {"bot": bot, "cron": entry["cron"], "on": entry["on"]})
-    from . import redesign_migration
-
-    redesign_migration.adopt(c, "routine", sid)  # after the cutover: an automation at once
-    return row(c, sid)
-
-
-def update(c, actor, sid, changes, *, at=None, restore=False):
-    """Change what a routine says or when it runs. A cadence change moves the next fire from
-    now; a text change reaches the next occurrence and never a task already opened."""
-    at = _clock(at)
-    moved, auto = _moved(c, sid)
-    if moved:
-        # Moved: only on/off reaches its automation (its words and time are edited there).
-        if not auto or (auto["deleted_at"] and not restore):
-            raise Problem("not_found", "Routine not found", 404)
-        if changes.get("enabled") is not None and bool(changes["enabled"]) != bool(auto["enabled"]):
-            if changes["enabled"]:
-                from . import person_only
-
-                person_only.gate(c, actor, "cost", f"start the automation \"{auto['name']}\"")
-            _set_moved(c, actor, auto, changes["enabled"])  # its `routine.updated` event comes with it
+    if key is not None and had(c, bot, key):
         return row(c, sid)
-    current = row(c, sid)
-    if not current or (current["deleted_at"] and not restore):
-        raise Problem("not_found", "Routine not found", 404)
-    merged = {
-        "title": current["title"],
-        "cron": current["cron"] or "",
-        "on": current["event_name"] or "",
-        "timezone": current["timezone"],
-        "text": current["playbook"] or "",
+    text = entry["instructions"] or DEFAULT_TEXT
+    inbox_bots = {
+        p["inbox_bot"] for p in (_roster(c).get("people") or []) if p.get("inbox_bot") and not p.get("hidden")
     }
-    for name in FIELDS:
-        if changes.get(name) is not None:
-            merged[name] = changes[name]
-    if changes.get("cron"):
-        merged["on"] = ""
-    elif changes.get("on"):
-        merged["cron"] = ""
-    entry = validate(merged)
-    # A new cadence or a routine started again can cost more: the owner's. Pausing it or rewording it costs nothing more.
-    if (
-        any(changes.get(k) is not None for k in ("cron", "on", "timezone"))
-        or restore
-        and current["deleted_at"]
-        or changes.get("enabled")
-        and not current["enabled"]
-    ):
-        from . import person_only
-
-        person_only.gate(c, actor, "cost", f"change when {current['bot']}'s routine \"{current['title']}\" runs")
-    if (entry["on"] or None) != current["event_name"]:
-        require_trigger(c, entry["on"])
-    now = stamp(at)
-    event = entry["on"] or None
-    cadence_changed = (
-        entry["cron"] != (current["cron"] or "")
-        or event != current["event_name"]
-        or entry["timezone"] != current["timezone"]
-        or bool(current["deleted_at"])
-    )
-    if event:
-        due = None
+    enabled = bool(fields.get("enabled", True)) and bot not in inbox_bots
+    if len(text) > F.MAX_PROMPT:
+        text, enabled = text[: F.MAX_PROMPT], False
+    trigger = _trigger(entry)
+    source = {"kind": "routine", "id": sid}
+    briefing = {"bot": bot, "title": entry["title"], "routine_key": key, "event_name": entry["on"] or None}
+    if trigger["type"] == "schedule" and automations.is_briefing_routine(briefing):
+        aid = "auto_builtin_" + automations.BRIEFING_KEY
+        found = c.execute("SELECT * FROM automations WHERE id=?", (aid,)).fetchone()
+        if found and found["deleted_at"]:
+            c.execute("UPDATE automations SET deleted_at=NULL WHERE id=?", (aid,))
+        flow = {
+            **automations.briefing_flow(trigger["cron"], trigger["tz"], text),
+            "builtin": True,
+            "enabled": enabled,
+            "source": source,
+        }
+        before = automations.flow_of(found) if found else None
     else:
-        due = stamp(next_due(entry["cron"], at, entry["timezone"])) if cadence_changed else current["next_due_at"]
-    c.execute(
-        "UPDATE schedules SET cron=?,event_name=?,title=?,playbook=?,next_due_at=?,deleted_at=NULL,updated_at=? WHERE id=?",
-        (entry["cron"], event, entry["title"], entry["instructions"] or DEFAULT_TEXT, due, now, sid),
-    )
-    enabled = current["enabled"] if changes.get("enabled") is None else (1 if changes["enabled"] else 0)
-    c.execute(
-        "INSERT INTO schedule_config(schedule_id,timezone,enabled) VALUES(?,?,?) ON CONFLICT(schedule_id) "
-        "DO UPDATE SET timezone=excluded.timezone,enabled=excluded.enabled",
-        (sid, entry["timezone"], enabled),
-    )
-    H.event(c, actor, "routine.updated", sid, {k: v for k, v in changes.items() if v is not None and k != "text"})
+        aid, before = "auto_" + H.new_id(), None
+        flow = {
+            "name": entry["title"][:120],
+            "owner": "bot:" + bot,
+            "enabled": enabled,
+            "trigger": trigger,
+            "steps": [{"id": "turn", "type": "bot_turn", "bot": "bot:" + bot, "prompt": text}],
+            "source": source,
+        }
+    automations._save(c, actor, aid, automations._checked(c, flow, wake_steps=False), before, via="routine")
+    if at is not None and trigger["type"] == "schedule":
+        due = automations._iso(automations._due(trigger, at))
+        c.execute("UPDATE automations SET next_due_at=? WHERE id=?", (due, aid))
+    H.event(c, actor, "routine.created", sid, {"bot": bot, "cron": entry["cron"], "on": entry["on"], "automation": aid})
     return row(c, sid)
 
 
-def remove(c, actor, sid, *, at=None):
-    """Delete a routine (a moved one: its automation). Its history stays."""
-    at = _clock(at)
-    now = stamp(at)
-    moved, auto = _moved(c, sid)
-    if moved:
-        if auto and not auto["deleted_at"]:
-            c.execute("UPDATE automations SET deleted_at=?, enabled=0 WHERE id=?", (now, auto["id"]))
-            H.event(c, actor, "routine.deleted", sid, {"automation": auto["id"]})
-        return row(c, sid)
-    current = row(c, sid)
-    if not current:
+def update(c, actor, sid, changes):
+    """Turn a routine on or off (`changes["enabled"]`): its automation's switch. Its words and time are edited as the
+    automation's."""
+    auto = automation_of(c, sid)
+    if not auto or auto["deleted_at"]:
+        raise Problem("not_found", "Routine not found", 404)
+    if changes.get("enabled") is not None and bool(changes["enabled"]) != bool(auto["enabled"]):
+        if changes["enabled"]:
+            from . import person_only
+
+            person_only.gate(c, actor, "cost", f"start the automation \"{auto['name']}\"")
+        _switch(c, actor, auto, changes["enabled"], via="routine")  # its `routine.updated` event comes with it
+    return row(c, sid)
+
+
+def remove(c, actor, sid):
+    """Delete a routine: its automation. Its history stays."""
+    auto = automation_of(c, sid)
+    if not auto:
         return None
-    c.execute("UPDATE schedules SET deleted_at=?,updated_at=?,next_due_at=NULL WHERE id=?", (now, now, sid))
-    H.event(c, actor, "routine.deleted", sid, {"bot": current["bot"]})
+    if not auto["deleted_at"]:
+        from . import automations
+
+        automations.remove(c, actor, dict(auto), via="routine")
+        c.execute("UPDATE automations SET next_due_at=NULL WHERE id=?", (auto["id"],))
+        H.event(c, actor, "routine.deleted", sid, {"bot": _view(sid, auto)["bot"], "automation": auto["id"]})
     return row(c, sid)
-
-
-def _trigger_of(entry):
-    """The trigger a template routine is seeded with (clients/remotecli.py `seed_automations`), as (type, value)."""
-    on = entry["on"] or ""
-    if on.startswith("webhook."):
-        return "webhook", on[len("webhook.") :]
-    return ("event", on) if on else ("schedule", entry["cron"])
 
 
 def seeded(c, bot, entry):
-    """Where one routine of the bot's template (`entry`, as clients/routines.py validates it) is now: (its schedule id or
+    """Where one routine of the bot's template (`entry`, as clients/routines.py validates it) is now: (its routine id or
     None, its row as `row` reads it), or None when the bot does not have it. A built-in's or a starter's was made here
-    (`create`, the schedule row moved to an automation); a bot `tico bot create` built got it straight as an automation
-    owned by the bot, with the routine's title and time, made by Agent Ops."""
-    sid = c.execute("SELECT id FROM schedules WHERE bot=? AND routine_key=?", (bot, entry["id"])).fetchone()
-    if sid:
-        found = row(c, sid["id"])
-        return (sid["id"], found) if found and not found["deleted_at"] else None
+    (`create`); a bot `tico bot create` built got it straight as an automation owned by the bot, with the routine's
+    title and time, made by Agent Ops."""
+    if had(c, bot, entry["id"]):
+        sid = f"{bot}:{entry['id']}"
+        found = row(c, sid)
+        return (sid, found) if found and not found["deleted_at"] else None
     from . import automations
 
-    want = _trigger_of(entry)
+    want = _trigger(entry)
+    want = (want["type"], want.get("cron") or want.get("name") or want.get("id") or "")
     for auto in c.execute(
         "SELECT * FROM automations WHERE owner_id=? AND name=? AND deleted_at IS NULL AND builtin=0 ORDER BY created_at",
         ("bot:" + bot, entry["title"][:120]),
@@ -268,13 +244,11 @@ def seeded(c, bot, entry):
 def untouched(c, sid, found):
     """Whether nobody has changed a seeded routine since it was made: never switched on or off, never edited, not a
     draft waiting for a person's OK. Every change to an automation is on its audit trail (backend/audit_log.py) and every
-    change to a routine before it moved is a `routine.updated` event, so one of either means a person (or Agent Ops or a bot
-    for one) decided about it, and that decision stands."""
+    change to a routine before the cutover moved it is a `routine.updated` event, so one of either means a person (or
+    Agent Ops or a bot for one) decided about it, and that decision stands."""
     if sid and c.execute("SELECT 1 FROM events WHERE action='routine.updated' AND target=? LIMIT 1", (sid,)).fetchone():
         return False
-    aid = found.get("automation")
-    if not aid:
-        return True
+    aid = found["automation"]
     version = c.execute(
         "SELECT v.status FROM automations a JOIN automation_versions v ON v.automation_id=a.id AND v.n=a.version "
         "WHERE a.id=?",
@@ -287,19 +261,15 @@ def untouched(c, sid, found):
     ).fetchone()
 
 
-def switch_on(c, actor, sid, found):
-    """Turn a seeded routine on, as `actor`: through its schedule row when it has one, else its automation."""
-    if sid:
-        update(c, actor, sid, {"enabled": True})
-        return
+def switch_on(c, actor, found):
+    """Turn a seeded routine (`found`, as `seeded` returns it) on, as `actor`: its automation's switch."""
     from . import automations, person_only
 
     auto = automations._row(c, found["automation"])
     if not auto:
         return
     person_only.gate(c, actor, "cost", f"start the automation \"{auto['name']}\"")
-    before = automations.flow_of(auto)
-    automations._save(c, actor, auto["id"], {**before, "enabled": True}, before, via="setup")
+    _switch(c, actor, auto, True, via="setup")
 
 
 SHOWN = 20  # a bot's routines in its answers: a template has a few; a bot with more is told to list them
