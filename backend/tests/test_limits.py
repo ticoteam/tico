@@ -426,3 +426,27 @@ def test_a_run_is_charged_to_its_engine_task_and_never_to_a_wake_keys_stray_pref
     )
     assert task_wakes.charged_task(c, stray) is None  # its key names no engine task: charged to none, as admitted
     assert task_wakes.charged_task(c, "no-such-message") is None
+
+
+def test_decide_actions_are_centralized_and_isolated_from_reserved_gates(c, monkeypatch):
+    # Dead watcher.wake ceiling is gone; every Decide action has explicit ceilings & semantics.
+    assert "watcher.wake" not in limits.CEILINGS and "watcher.wake" not in limits.SEMANTICS
+    for action in ("decide.call", "decide.rules", "decide.draft", "decide.screen", "decide.rank"):
+        assert action in limits.CEILINGS and action in limits.SEMANTICS
+    assert limits.SEMANTICS["decide.rank"] == limits.DEFER
+    assert limits.CEILINGS["decide.rank"] == {"hr": 40, "day": 4_000}
+
+    # Exhausting non-gate Decide ceilings never affects decide.gate or decide.gate_author.
+    for action in ("decide.call", "decide.rules", "decide.draft", "decide.screen", "decide.rank"):
+        monkeypatch.setitem(limits.CEILINGS, action, {"day": 1})
+    for scope, action in (
+        ("bot:ops", "decide.call"),
+        ("rules:bots", "decide.rules"),
+        ("bot:ops", "decide.draft"),
+        ("bot:ops", "decide.screen"),
+        ("system:thread_rank", "decide.rank"),
+    ):
+        assert isinstance(limits.take(c, f"first:{action}", {scope: action}, now_ms=T0), limits.Admit)
+        assert isinstance(limits.take(c, f"second:{action}", {scope: action}, now_ms=T0 + 1), limits.Limited)
+    gate = limits.take(c, "gate:1", {"company": "decide.gate", "bot:ops": "decide.gate_author"}, now_ms=T0 + 2)
+    assert isinstance(gate, limits.Admit)

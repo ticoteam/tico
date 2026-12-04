@@ -316,11 +316,21 @@ def s_fail_open(org, items, judge):
     saved = org.app.state.judge
     case("no model", lambda: setattr(org.app.state, "judge", None), lambda: setattr(org.app.state, "judge", saved))
     case("spend cap", cap_on, cap_off)
-    case(
-        "daily cap",
-        lambda: setattr(settings, "decisions_daily_calls_bot", 0),
-        lambda: setattr(settings, "decisions_daily_calls_bot", 5_000),
-    )
+    from backend import limits
+
+    saved_screen = dict(limits.CEILINGS["decide.screen"])
+
+    def screen_cap_on():
+        limits.CEILINGS["decide.screen"] = {"day": 1}
+        with org.store.transaction() as c:
+            limits.record(c, "eval-screen-cap", {"bot:ops": "decide.screen"})
+
+    def screen_cap_off():
+        limits.CEILINGS["decide.screen"] = dict(saved_screen)
+        with org.store.transaction() as c:
+            limits.release_action(c, "eval-screen-cap")
+
+    case("daily cap", screen_cap_on, screen_cap_off)
     deadline = screening.DEADLINE
 
     def slow():

@@ -863,9 +863,11 @@ def test_a_meeting_model_outside_the_catalog_falls_back_and_says_why(live, monke
 def test_live_meetings_are_not_limited_by_the_daily_decision_budget_but_the_monthly_cap_still_stops_them(
     live, monkeypatch
 ):
-    settings = live.app.state.store.settings
-    for role in ("owner", "human", "bot"):
-        monkeypatch.setattr(settings, f"decisions_daily_calls_{role}", 0, raising=False)
+    from backend import limits
+
+    monkeypatch.setitem(limits.CEILINGS, "decide.call", {"day": 1})
+    with live.app.state.store.transaction() as c:
+        limits.record(c, "spent-meeting", [("human:ana", "decide.call"), (H.TICO_ACTOR, "decide.call")])
     live.app.state.live_meeting_decider = lambda state, questions, label: {
         "model": "synthetic-decider",
         "ms": 1,

@@ -1516,33 +1516,51 @@ def test_a_draft_matching_45_rules_is_checked_in_2_calls_each_rule_once(ruled):
     assert [json.loads(e["detail"])["questions"] for e in events(api, "judge.call")] == [40, 5]
 
 
-def test_rule_checks_and_ask_ingest_count_their_own_daily_calls(ruled):
+def test_rule_checks_and_ask_ingest_count_their_own_daily_calls(ruled, monkeypatch):
     api, _ = ruled
     from backend import judge as B
+    from backend import limits
 
-    with api.app.state.store.transaction() as c:
-        for _ in range(3):
-            H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {})
-        H.event(c, H.TICO_ACTOR, "judge.call", "person-ask-ingest@1", {})
-    with api.app.state.store.read() as c:
-        assert K.calls_today(c) == 3
-        assert B.used_today(c, H.TICO_ACTOR) == 1
+    store = api.app.state.store
+    monkeypatch.setitem(limits.CEILINGS, K.RULES_CALL, {"day": 1})
+    monkeypatch.setitem(limits.CEILINGS, B.DECIDE_CALL, {"day": 1})
+    assert isinstance(K.reserve_rules(store, False, 1), list)
+    assert isinstance(K.reserve_rules(store, False, 1), limits.Limited)
+    # Filling decide.rules does not consume decide.call (used by ask ingest, postal, etc.).
+    assert isinstance(B.reserve_call(store, H.TICO_ACTOR, B.DECIDE_CALL), str)
+    assert isinstance(B.reserve_call(store, H.TICO_ACTOR, B.DECIDE_CALL), limits.Limited)
+    with store.read() as c:
+        assert limits.count(c, "rules:bots", K.RULES_CALL, 0) == 1
+        assert limits.count(c, H.TICO_ACTOR, B.DECIDE_CALL, 0) == 1
 
 
 # ---- a bot's enforcing checks have their own Decide calls ---------------------------------------------------------
 
 
-def test_spent_shared_calls_never_leave_a_bots_block_rule_unchecked(ruled):
-    """Drafts, Warn-only checks and Monitors spending the day's shared calls never make a Block rule unchecked."""
+def test_spent_shared_calls_never_leave_a_bots_block_rule_unchecked(ruled, monkeypatch):
+    """Drafts, Warn-only checks, screening, ranking, Monitors and general Decide calls never starve a Block gate."""
+    from backend import judge as B
     from backend import limits
 
     api, judge = ruled
     color_rule(api)
     store = api.app.state.store
-    store.settings.decisions_daily_calls_bot = 1
+    for action in (K.RULES_CALL, K.DRAFT_CALL, B.DECIDE_CALL, B.DECIDE_SCREEN, B.DECIDE_RANK):
+        monkeypatch.setitem(limits.CEILINGS, action, {"day": 1})
     with store.transaction() as c:
-        for _ in range(3):
-            H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"draft": True})
+        limits.record(
+            c,
+            "flood-non-gate",
+            [
+                ("rules:bots", K.RULES_CALL),
+                ("rules:people", K.RULES_CALL),
+                ("bot:ops", K.DRAFT_CALL),
+                ("bot:ops", B.DECIDE_CALL),
+                (H.TICO_ACTOR, B.DECIDE_CALL),
+                ("bot:ops", B.DECIDE_SCREEN),
+                ("system:thread_rank", B.DECIDE_RANK),
+            ],
+        )
         for n in range(limits.CEILINGS["monitor.call"]["day"]):
             limits.record(c, f"flood-{n}", {"monitor:flood": "monitor.call"})
     got = say(api, "My favorite color is blue")
@@ -1550,8 +1568,9 @@ def test_spent_shared_calls_never_leave_a_bots_block_rule_unchecked(ruled):
     assert "held" not in say(api, "The deploy is green.") and len(judge.calls) == 2
     assert events(api, "rules.unchecked") == []
     with store.read() as c:
-        assert K.calls_today(c) == 3  # the enforcing calls left the shared count alone
+        assert limits.count(c, "rules:bots", K.RULES_CALL, 0) == 1  # the enforcing calls left decide.rules alone
         assert limits.count(c, "bot:ops", K.GATE_AUTHOR, 0) == 2
+        assert limits.count(c, K.GATE_COMPANY, K.GATE_CALL, 0) == 2
 
 
 def test_two_checks_racing_for_the_last_enforcing_call_admit_one(ruled, monkeypatch):

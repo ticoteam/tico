@@ -288,12 +288,9 @@ const pipelineFacts = {
   owner_id: clearable(actor),
   factory_id: clearable(z.string().check(z.minLength(1), z.maxLength(100), z.describe('a factory id'))),
   prefix: clearable(z.string().check(z.regex(/^[A-Za-z]{1,2}$/), z.describe('one or two letters'))),
-  // A bot's snoozes on this pipeline: only a person changes them (the server refuses a bot).
-  max_snoozes: clearable(z.int().check(z.minimum(1), z.maximum(100))),
-  max_snooze_hours: clearable(z.int().check(z.minimum(1), z.maximum(24 * 366))),
 };
 
-/** Saves a pipeline: its Goal, Manager, Factory, Prefix and how often and how long a bot may snooze a task, and its stages
+/** Saves a pipeline: its Goal, Manager, Factory and Prefix, and its stages
     in order with each one's goal, owner, limit, requirements (hard gates and the decision model check), on-enter action
     and Skip this stage when, all in one save.
     `version` is the settings_version the person read: someone else's save in between is refused (task_changed). A

@@ -785,10 +785,6 @@ export interface PipelineFacts {
   factory_id?: string | null;
   /** One or two letters its tasks are numbered with (E-12); null for none. */
   prefix?: string | null;
-  /** How many times a bot may snooze a task in one stage; null for the server's default. */
-  max_snoozes?: number | null;
-  /** How many hours one snooze may last at most; null for no limit. */
-  max_snooze_hours?: number | null;
 }
 
 const defined = <T extends object>(o: T): Partial<T> => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
@@ -892,7 +888,7 @@ export async function renameStage(pipeline: string, stage: string, from: string,
     peChanged). */
 export function pipelineChanged(a: PipelineSettingsRecord, b: PipelineSettingsRecord): string[] {
   const out: string[] = [];
-  const facts: [string, string][] = [['name', 'Name'], ['goal', 'Goal'], ['manager_id', 'Manager'], ['factory_id', 'Factory'], ['prefix', 'Prefix'], ['private', 'Private'], ['owner_id', 'Owner'], ['max_snoozes', 'Max snoozes'], ['max_snooze_hours', 'Max snooze hours']];
+  const facts: [string, string][] = [['name', 'Name'], ['goal', 'Goal'], ['manager_id', 'Manager'], ['factory_id', 'Factory'], ['prefix', 'Prefix'], ['private', 'Private'], ['owner_id', 'Owner']];
   for (const [key, label] of facts) if (JSON.stringify(a[key] ?? null) !== JSON.stringify(b[key] ?? null)) out.push(label);
   const own = ({ pick_next: _next, ...s }: Record<string, unknown>) => JSON.stringify(s);
   const before = new Map(a.stages.map((s) => [s.id, s as unknown as Record<string, unknown>]));

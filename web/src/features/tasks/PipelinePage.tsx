@@ -38,9 +38,6 @@ interface Facts {
   owner: string;
   factory: string;
   prefix: string;
-  /** How many times, and for how many hours at most, a bot may snooze a task: '' for the server's default. */
-  maxSnoozes: string;
-  maxSnoozeHours: string;
 }
 
 interface Draft {
@@ -56,14 +53,8 @@ type Req = Record<string, unknown>;
 const HAS_TASKS = 'stage_has_tasks';
 const CHANGED = 'task_changed';
 const RULE_CHANGED = 'rule_changed';
-const NEW: Draft = { facts: { name: '', goal: '', manager: '', owner: '', factory: '', prefix: '', maxSnoozes: '', maxSnoozeHours: '' }, rows: [], skips: {} };
-const MOST_SNOOZES = 100;
-const LONGEST_SNOOZE_HOURS = 24 * 366;
+const NEW: Draft = { facts: { name: '', goal: '', manager: '', owner: '', factory: '', prefix: '' }, rows: [], skips: {} };
 
-/** A whole number above zero from a field, or null for none. */
-const count = (v: string): number | null => (Number(v) > 0 ? Math.round(Number(v)) : null);
-/** Whether a limit's field holds nothing or a whole number from 1 to `most` (backend/pipeline_settings.py). */
-const fits = (v: string, most: number) => !v.trim() || (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= most);
 const rubricOf = (q: Req) => String((q.settings as Req | undefined)?.rubric ?? '');
 /** A decision model check goes out with its question trimmed: one of only spaces is refused. */
 const trimmed = (q: Req) => (q.kind === 'check' ? { ...q, settings: { ...((q.settings ?? {}) as Req), rubric: rubricOf(q).trim() } } : q);
@@ -134,8 +125,6 @@ function draftOf(rec: PipelineSettingsRecord): Draft {
       owner: text(rec.owner_id),
       factory: text(rec.factory_id),
       prefix: text(rec.prefix),
-      maxSnoozes: rec.max_snoozes ? String(rec.max_snoozes) : '',
-      maxSnoozeHours: rec.max_snooze_hours ? String(rec.max_snooze_hours) : '',
     },
     rows: rec.stages.map((s) => ({ id: s.id, name: s.name, side: s.side, purpose: s.purpose ?? '', owner: s.owner ?? null, task_limit: s.task_limit ?? null, k: s.id })),
     skips: {},
@@ -221,8 +210,7 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
     Object.values(shown?.skips ?? {}).some((d) => d.text.length > RULE_TEXT_MAX) ||
     rows.some((r) => r.requirements?.some((q) => q.kind === 'check' && rubricOf(q).length > RULE_TEXT_MAX && !read?.stages.some((st) => st.requirements?.some((x) => same(x, q)))));
   const named = !!shown && (p ? true : !!shown.facts.name.trim());
-  const limitsFit = !shown || (fits(shown.facts.maxSnoozes, MOST_SNOOZES) && fits(shown.facts.maxSnoozeHours, LONGEST_SNOOZE_HOURS));
-  const ready = !!draft && named && rows.length > 0 && rows.every((r) => r.name.trim()) && !clash && limitsFit && mayEdit && !tooLong;
+  const ready = !!draft && named && rows.length > 0 && rows.every((r) => r.name.trim()) && !clash && mayEdit && !tooLong;
   // A test of a stage's rules reads the saved stages: one added, removed, moved or made a side stage is not there yet.
   const reshaped = !!read && !same(rows.map((r) => [r.id ?? null, r.side]), read.stages.map((st) => [st.id, st.side]));
   // A new task starts in the first main stage: it can never be skipped.
@@ -260,8 +248,6 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
       owner_id: mayChoose ? facts.owner || null : ((stored ?? base ?? rec.data)?.owner_id ?? null),
       factory_id: facts.factory || null,
       prefix: facts.prefix.trim() ? facts.prefix.trim().toUpperCase() : null,
-      max_snoozes: count(facts.maxSnoozes),
-      max_snooze_hours: count(facts.maxSnoozeHours),
     };
     if (!p) {
       const made = await create.run({ name: facts.name.trim(), ...fields, stages });
@@ -453,27 +439,6 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
                 disabled={locked}
                 onValueChange={(v) => fact({ prefix: v.replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase() })}
               />
-              {/* How long a bot may hold a task back by snoozing it: a person's to set (backend/pipeline_settings.py). */}
-              <div className="pe-snooze">
-                <Field
-                  label="Max snoozes"
-                  type="number"
-                  placeholder="Default"
-                  value={facts.maxSnoozes}
-                  error={fits(facts.maxSnoozes, MOST_SNOOZES) ? undefined : `From 1 to ${MOST_SNOOZES}`}
-                  disabled={locked}
-                  onValueChange={(v) => fact({ maxSnoozes: v.replace(/[^0-9]/g, '').slice(0, 3) })}
-                />
-                <Field
-                  label="Max snooze hours"
-                  type="number"
-                  placeholder="No limit"
-                  value={facts.maxSnoozeHours}
-                  error={fits(facts.maxSnoozeHours, LONGEST_SNOOZE_HOURS) ? undefined : `From 1 to ${LONGEST_SNOOZE_HOURS}`}
-                  disabled={locked}
-                  onValueChange={(v) => fact({ maxSnoozeHours: v.replace(/[^0-9]/g, '').slice(0, 4) })}
-                />
-              </div>
             </div>
           )}
         </>

@@ -10675,30 +10675,6 @@
               }
             ]
           },
-          "max_snoozes": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 100
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "max_snooze_hours": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 8784
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "stages": {
             "maxItems": 40,
             "type": "array",
@@ -11201,30 +11177,6 @@
                 "type": "string",
                 "pattern": "^[A-Za-z]{1,2}$",
                 "description": "one or two letters"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "max_snoozes": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 100
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "max_snooze_hours": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 8784
               },
               {
                 "type": "null"

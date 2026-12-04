@@ -36,7 +36,6 @@ CEILINGS: dict[str, dict[str, int]] = {
     "bot.run": {"min": 30, "hr": 300, "day": 2500},
     "bot.message": {"hr": 20},
     "task.snooze": {"day": 6, "wk": 15},
-    "watcher.wake": {"min": 6, "hr": 60, "day": 400},
     "monitor.call": {"min": 10, "hr": 120, "day": 1500},
     "monitor.action": {"min": 5, "hr": 30, "day": 200},
     "monitor.preview": {"hr": 10, "day": 40},
@@ -47,6 +46,13 @@ CEILINGS: dict[str, dict[str, int]] = {
     "health.file_sig": {"day": 1},
     "health.report": {"day": 5},
     "gate.hold": {"hr": 20, "day": 80},
+    # Non-gate Decide callers (each isolated from `decide.gate` / `decide.gate_author`, which stay reserved for
+    # bot Block/Escalate enforcement).
+    "decide.call": {"day": 5_000},
+    "decide.rules": {"day": 5_000},
+    "decide.draft": {"day": 200},
+    "decide.screen": {"day": 5_000},
+    "decide.rank": {"hr": 40, "day": 4_000},
     # A bot's Block or Escalate rule check, one hit per Decide call it makes (org_rule_check.reserve_gate): the
     # company's room and each author's own, so drafts, Warn-only checks, Monitors and other Decide callers never spend
     # it, and one flooding bot never spends every other's.
@@ -61,7 +67,6 @@ SEMANTICS: dict[str, str] = {
     "bot.run": DEFER,
     "bot.message": REFUSE,
     "task.snooze": REFUSE,
-    "watcher.wake": DEFER,
     "monitor.call": DEFER,
     "monitor.action": DEFER,
     "monitor.preview": REFUSE,
@@ -72,6 +77,11 @@ SEMANTICS: dict[str, str] = {
     "health.file_sig": DEFER,
     "health.report": DEFER,
     "gate.hold": REFUSE,
+    "decide.call": REFUSE,
+    "decide.rules": REFUSE,
+    "decide.draft": REFUSE,
+    "decide.screen": REFUSE,
+    "decide.rank": DEFER,
     "decide.gate": REFUSE,
     "decide.gate_author": REFUSE,
     "pr.requeue": DEFER,

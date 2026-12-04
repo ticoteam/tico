@@ -19,13 +19,14 @@ confidence per answer, the provider and model that answered, the token usage and
 bodies and transcripts pass through here, and the audit is not the place for them. The label
 (`questions/README.md`, a set's `id@version`) is how a month of calls is read back per decision.
 
-A budget per actor and day, so a loop cannot spend the key: the cap is on calls, counted from
-the events, and a call over it is a 429 that says when to try again. And a spend cap for the team per UTC month
+A budget per actor in `backend/limits.py` (`decide.call`, `decide.rules`, `decide.screen`, `decide.rank`, plus the
+reserved `decide.gate` / `decide.gate_author` rooms for enforcing bot rules), so a loop cannot spend the key: a call
+over its ceiling is a 429 that says when to try again. And a spend cap for the team per UTC month
 (`TICO_DECISIONS_MONTHLY_USD`, $50 by default), summed from each call's `cost_usd` in the audit: at the cap every
 server-side caller (this route, listening, learnings, live meetings, the Slack gateway) carries on as if Decide were
-off. Each of them gets its model from `server_engine`, and shares the same provider order. The caps per role are settings
-(`TICO_DECISIONS_DAILY_CALLS_OWNER`, `_HUMAN`, `_BOT`); the Slack gateway's routing counts against the
-sender's, and the market ask (`market.ask` events) has its own count under the same caps.
+off. Each of them gets its model from `server_engine`, and shares the same provider order. The Slack gateway's routing
+counts against the sender's `decide.call`, and the market ask (`market.ask` events) has its own `market:<actor>` scope
+under `decide.call`.
 
 Each answer carries `ref`, its `judge.call` event's id. The caller that then acts on the answer writes what it did with
 `POST /api/v2/decisions/outcome` ({ref, verdict, action}, `tico decision outcome`, `tico_decision_outcome`): one
@@ -48,19 +49,21 @@ from pydantic import Field
 
 from clients import gateway as G
 from clients import judge as J
-from . import api_routing, gateway_connection, providers
+from . import api_routing, gateway_connection, limits, providers
 
 # Who the Gateway's ledger counts the server's own decisions under (gateway_connection.bot_header): no bot has this slug.
 DECIDE_BOT = "tico:decide"
-from .config import Settings
 from .models import Contract
 from .deps import Injected
 from .store import H, Problem
 
 LOG = logging.getLogger("tico.judge")
-ROLES = ("owner", "human", "bot")
-# The defaults; a server's own caps are `daily_cap(settings, role)`.
-DAILY_CALLS = {role: getattr(Settings, "decisions_daily_calls_" + role) for role in ROLES}
+# `backend/limits.py` actions for non-gate Decide callers; enforcing bot checks keep `decide.gate` + `decide.gate_author`.
+DECIDE_CALL = "decide.call"
+DECIDE_RULES = "decide.rules"
+DECIDE_DRAFT = "decide.draft"
+DECIDE_SCREEN = "decide.screen"
+DECIDE_RANK = "decide.rank"
 # The Gateway and TypeSafe each get one short try from the server; when the Gateway is slow, down or refuses the
 # key, TypeSafe is asked, so a caller never waits through several long attempts only to receive a 503.
 JEV_TIMEOUT = 8
@@ -72,9 +75,21 @@ CHAIN_SECONDS = 25
 GATEWAY_USD_PER_MTOK = (0.06, 0.0)
 
 
-def daily_cap(settings, role):
-    """How many server model calls an actor of this role may make today."""
-    return int(getattr(settings, "decisions_daily_calls_" + role, DAILY_CALLS.get(role, DAILY_CALLS["bot"])))
+def reserve_call(store, scope, action=DECIDE_CALL, *, now_ms=None):
+    """Reserve one Decide call on `(scope, action)` in a short write transaction (`limits.take`). Returns the action id
+    when admitted, or the `limits.Limited` that refused."""
+    action_id = f"{action}:{H.new_id()}"
+    with store.transaction() as c:
+        taken = limits.take(c, action_id, {scope: action}, now_ms=now_ms)
+    return taken if isinstance(taken, limits.Limited) else action_id
+
+
+def release_call(store, action_id):
+    """Give back a reserved Decide call that never reached a provider."""
+    if not action_id:
+        return
+    with store.transaction() as c:
+        limits.release_action(c, action_id)
 
 
 _skipped = set()
@@ -612,28 +627,6 @@ class Ask(Contract):
     label: str | None = Field(default=None, max_length=J.MAX_LABEL)
 
 
-# Tico's rule-check calls (backend/org_rule_check.py) have their own daily cap: they count only against it, and
-# every other Tico call (ask ingest, triage, postal) only against the decisions cap, so neither starves the other.
-RULES_TARGET = "rule-check@%"
-
-
-def used_today(c, actor, at=None, action="judge.call", target=None):
-    """Today's `action` rows by `actor`. `target`: only those whose target is LIKE it. Tico's own judge calls
-    leave out the rule checks unless `target` asks for them."""
-    day = (at or H.now())[:10]
-    where, args = "", [actor, action, day + "T00:00:00"]
-    if target:
-        where, args = " AND target LIKE ?", [*args, target]
-    elif actor == H.TICO_ACTOR and action == "judge.call":
-        where, args = " AND target NOT LIKE ?", [*args, RULES_TARGET]
-    # The actor's own rows, counted in the index (events_task_origin), not every actor's today (events_action_ts).
-    return c.execute(
-        "SELECT count(*) FROM events INDEXED BY events_task_origin WHERE actor=? AND action=? AND created_at>=?"
-        + where,
-        args,
-    ).fetchone()[0]
-
-
 def wire(app: FastAPI) -> None:
     """The app's decision engine, made where the old install stood; other modules read it from `app.state.judge`."""
     store = app.state.deps.store
@@ -652,7 +645,7 @@ def config(request: Request, deps: Injected):
     who = request.state.identity
     auth.domain(who)
     with store.read() as c:
-        used = used_today(c, who.actor)
+        used = limits.count(c, who.actor, DECIDE_CALL, limits.clock_ms() - limits.WINDOWS["day"] * 1000)
         steps = [] if settings.rehearsal else live(request.app.state.judge, c, settings)
         first = steps[0] if steps else None
         spent = spent_this_month(c)
@@ -661,7 +654,7 @@ def config(request: Request, deps: Injected):
         "configured": engine is not None,
         "model": step_models([first])[0] if first else "",
         "provider": getattr(first, "provider", "") if first else "",
-        "daily_calls": daily_cap(settings, who.role),
+        "daily_calls": limits.ceilings(DECIDE_CALL).get("day", 0),
         "used_today": used,
         "monthly_usd": float(settings.decisions_monthly_usd or 0),
         "spent_this_month_usd": round(spent, 4),
@@ -717,13 +710,9 @@ def ask(request: Request, body: Ask, deps: Injected):
         J.validate(body.state, body.questions, body.label)
     except J.JudgeError as exc:
         raise Problem("invalid", exc.detail, 422)
-    cap = daily_cap(settings, who.role)
-    with store.read() as c:
-        used = used_today(c, who.actor)
-    if used >= cap:
-        raise Problem(
-            "budget", f"{who.actor} has made {used} decision calls today; the cap is {cap} until midnight UTC", 429
-        )
+    taken = reserve_call(store, who.actor, DECIDE_CALL)
+    if isinstance(taken, limits.Limited):
+        raise Problem("budget", f"{who.actor} is at the Decide limit: {taken.words()}", 429)
     label = body.label or ""
     detail = {
         "label": label,
@@ -733,6 +722,9 @@ def ask(request: Request, body: Ask, deps: Injected):
     try:
         result = engine(body.state, body.questions, body.label)
     except J.JudgeError as exc:
+        code = J.error_code(exc)
+        if code in ("spend_cap", "unconfigured") or (code == "invalid" and not exc.status):
+            release_call(store, taken)
         with store.transaction() as c:
             H.event(
                 c,
@@ -741,11 +733,10 @@ def ask(request: Request, body: Ask, deps: Injected):
                 label,
                 {
                     **detail,
-                    "error": J.error_code(exc),
+                    "error": code,
                     **({"cost_usd": exc.cost_usd} if getattr(exc, "cost_usd", None) else {}),
                 },
             )
-        code = J.error_code(exc)
         if code == "spend_cap":
             raise Problem("spend_cap", FAILED[code], 429)
         if code == "invalid" and not exc.status:

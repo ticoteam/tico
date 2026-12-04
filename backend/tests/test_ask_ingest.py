@@ -200,7 +200,9 @@ def test_it_fails_open_and_records_the_failure(gate, monkeypatch, how):
         monkeypatch.setattr(A, "CONCURRENCY", 1)
         assert A.calls_for(api.app.state.store).slots.acquire(blocking=False)  # the one slot is taken
     else:
-        monkeypatch.setattr(A, "daily_cap", lambda settings, role: 0)
+        from backend import limits
+
+        monkeypatch.setattr(A, "reserve_call", lambda *a, **k: limits.Limited("full", 0))
     try:
         out = file(api, token)
     finally:

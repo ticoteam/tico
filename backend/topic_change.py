@@ -38,7 +38,8 @@ import time
 
 from clients import judge as J
 from . import rooms, team_rules
-from .judge import audit_detail, daily_cap, over_spend_cap, server_engine, used_today
+from . import limits
+from .judge import DECIDE_CALL, audit_detail, over_spend_cap, release_call, reserve_call, server_engine
 from .store import H, encode
 from . import bot_settings as BS
 
@@ -233,30 +234,17 @@ def recent(c, who, bot, conversation_id):
 
 
 _WORKERS = set()
-# Each person's daily Decide calls asked but not yet written as `judge.call` rows (`_reserve`).
-_SLOTS, _SLOTS_LOCK = {}, threading.Lock()
 
 
 def _reserve(store, who):
-    """Take one of the person's daily Decide calls before asking: True when one was free. A call in flight counts until
-    its audit row is written (`_release`), so sends at the same moment cannot pass the cap together."""
-    with _SLOTS_LOCK:
-        with store.read() as c:
-            used = used_today(c, who.actor)
-        if used + _SLOTS.get(who.actor, 0) >= daily_cap(store.settings, who.role):
-            return False
-        _SLOTS[who.actor] = _SLOTS.get(who.actor, 0) + 1
-        return True
+    """Take one of the person's `decide.call` hits before asking: the action id when admitted, else None."""
+    taken = reserve_call(store, who.actor, DECIDE_CALL)
+    return None if isinstance(taken, limits.Limited) else taken
 
 
-def _release(who):
-    """Hand back a reserved call: its audit row now counts it, or no call was made."""
-    with _SLOTS_LOCK:
-        left = _SLOTS.get(who.actor, 0) - 1
-        if left > 0:
-            _SLOTS[who.actor] = left
-        else:
-            _SLOTS.pop(who.actor, None)
+def _release(store, action_id):
+    """Hand back a reserved call that never reached a provider."""
+    release_call(store, action_id)
 
 
 def settle(timeout=5.0):
@@ -309,8 +297,8 @@ def check(store, primary, who, bot, body, admit=None, *, uploads):
                     detail.update(clear=False, error="timeout", delay_ms=box.get("waited_ms") or int(BUDGET * 1000))
                 _audit(store, who, detail)
             finally:
-                if reserved:
-                    _release(who)
+                if reserved and detail.get("error") in ("spend_cap", "unconfigured"):
+                    _release(store, reserved)
         except Exception as exc:  # a send never breaks on the check
             LOG.warning("Topic check failed: %s", type(exc).__name__)
             ready.set()
@@ -361,7 +349,7 @@ def _decide(store, primary, who, bot, text, admit, deadline, box):
     left = deadline - _clock()
     if box.get("late") or left <= 0:
         return None  # nothing asked: no call to pay for or count
-    reserved = engine is not None and _reserve(store, who)
+    reserved = _reserve(store, who) if engine is not None else None
     try:
         if engine is None:
             error = "spend_cap" if capped else "unconfigured"
@@ -405,7 +393,7 @@ def _decide(store, primary, who, bot, text, admit, deadline, box):
             detail["error"] = error
     except BaseException:
         if reserved:
-            _release(who)
+            _release(store, reserved)
         raise
     return out, detail, reserved
 

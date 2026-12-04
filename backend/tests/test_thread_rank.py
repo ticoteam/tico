@@ -198,3 +198,20 @@ def test_ten_threads_are_ranked_in_one_call_and_audited_as_one(api, monkeypatch)
         )
         assert audited.fetchone()[0] == len(model.calls)
     assert levels == [7] * 10
+
+
+def test_thread_ranking_stops_at_decide_rank_hourly_and_daily_limits(api, monkeypatch):
+    from backend import limits
+
+    store = api.app.state.store
+    new_thread(api, title="Topic cap", members=("human:ben",), body="Note cap")
+    monkeypatch.setitem(limits.CEILINGS, "decide.rank", {"hr": 1, "day": 10})
+    with store.transaction() as c:
+        limits.record(c, "rank-hr-spent", {TR.RANK_SCOPE: "decide.rank"})
+    model = FakeDecide(level=7)
+    out = TR.run_pass(store, engine=model)
+    assert out["why"] == "hourly_cap" and model.calls == []
+
+    monkeypatch.setitem(limits.CEILINGS, "decide.rank", {"hr": 10, "day": 1})
+    out = TR.run_pass(store, engine=model)
+    assert out["why"] == "daily_cap" and model.calls == []
