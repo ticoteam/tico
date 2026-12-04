@@ -77,6 +77,7 @@ LINT_S3 = re.compile(r"\bs3://\S*", re.I)
 
 LINT_PATH = re.compile(
     r"(?<![\w:/.-])(?:~|\.{1,2})?/[\w.@-]+/[\w.@/-]*"  # /Users/x, ~/x, ./x/y
+    r"|(?<![\w\\.-])[A-Za-z]:\\[\w.@\\-]+"  # C:\Users\x
     r"|(?<![\w/.-])[\w.-]+(?:/[\w.-]+)+\.[A-Za-z][\w]{0,4}\b"  # reports/x.md
     r"|\b(?!(?-i:[A-Z][\w-]*\.(?:js|ts))\b)[\w-]+\.(?:py|js|cjs|mjs|ts|tsx|md|json|ya?ml|toml|sh|sql|log|ipynb)\b",  # not Node.js
     re.I,

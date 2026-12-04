@@ -91,9 +91,9 @@ def person_said_go(conn: "sqlite3.Connection", row: Row) -> bool:
     marks = json.dumps(tasks)
     said = conn.execute(
         "SELECT 1 FROM messages m WHERE m.sender_id LIKE 'human:%' AND m.deleted_at IS NULL AND m.created_at >= :since "
-        "AND (m.conversation_id IN (SELECT conversation_id FROM tasks WHERE id IN (SELECT value FROM json_each(:ids)) "
-        "AND conversation_id IS NOT NULL) "
-        "OR json_extract(CASE WHEN json_valid(m.refs) THEN m.refs END, '$.task') IN (SELECT value FROM json_each(:ids))) "
+        "AND (json_extract(CASE WHEN json_valid(m.refs) THEN m.refs END, '$.task') IN (SELECT value FROM json_each(:ids)) "
+        "OR (json_extract(CASE WHEN json_valid(m.refs) THEN m.refs END, '$.task') IS NULL "
+        "AND m.conversation_id IN (SELECT id FROM conversations WHERE task_id IN (SELECT value FROM json_each(:ids))))) "
         "LIMIT 1",
         {"since": since, "ids": marks},
     ).fetchone()

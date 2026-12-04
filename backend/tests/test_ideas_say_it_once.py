@@ -172,6 +172,45 @@ def test_no_bot_starts_a_filed_idea_before_a_person_spoke_on_it(product, jev):
     assert _stage(product, brief) == "product-ideas"
 
 
+def test_shared_room_human_chat_on_another_task_does_not_unlock_a_filed_idea(product, jev):
+    """A human message in a shared room that names another task (or no task) does not count as a go-ahead on a filed
+    idea that shares that conversation_id."""
+    import json
+
+    brief = _file(product, "bot:pm", "Export the board to CSV")
+    other = _file(product, "bot:pm", "Different idea")
+    with product.transaction() as c:
+        room_id = "conv-shared-room"
+        now = H.now()
+        c.execute(
+            "INSERT INTO conversations(id, kind, subject, task_id, participants, created_at, scope) "
+            "VALUES(?, 'room', 'Shared product room', NULL, ?, ?, 'room')",
+            (room_id, json.dumps(["human:ana", "bot:pm"]), now),
+        )
+        c.execute("UPDATE tasks SET conversation_id=? WHERE id=?", (room_id, brief["id"]))
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, kind, body, refs, created_at) "
+            "VALUES(?, ?, ?, 'chat', 'Looks good, ship it', ?, ?)",
+            (H.new_id(), room_id, ANA, json.dumps({"task": other["id"]}), H.now()),
+        )
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, kind, body, refs, created_at) "
+            "VALUES(?, ?, ?, 'chat', 'General chat in the room', NULL, ?)",
+            (H.new_id(), room_id, ANA, H.now()),
+        )
+        with pytest.raises(H.Refused) as refused:
+            E.unsnooze(c, brief["id"], "bot:pm", "Ana spoke in the room")
+        assert refused.value.rule == "idea_filed_snoozed"
+        assert E.task(c, brief["id"])["snooze"]["filed"] == 1
+        # A message in that same shared room that explicitly names this idea DOES unlock it.
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, kind, body, refs, created_at) "
+            "VALUES(?, ?, ?, 'chat', 'Yes, go ahead on CSV', ?, ?)",
+            (H.new_id(), room_id, ANA, json.dumps({"task": brief["id"]}), H.now()),
+        )
+        assert E.unsnooze(c, brief["id"], "bot:pm", "Ana said yes on this idea").get("snooze") is None
+
+
 def test_a_bot_may_replace_its_filed_ideas_snooze_with_a_dated_one(product, jev):
     brief = _file(product, "bot:pm", "Runner heartbeat replies are half a megabyte")
     with product.transaction() as c:
