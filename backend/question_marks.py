@@ -7,9 +7,8 @@ chased while it waits on its own open ❓ (waiting_on.of).
 - The person must be on the roster, in the bot's reach (as an ask is), and able to read the message.
 - The message carries nothing only the bot can read (hubdb_text.plain_ask_refusal), as any ask to a person does;
   whether it is clear is the team's rule "Asks to a person", judged by the rule check.
-- On a task, approvals win over questions: one card per person per task. A bot's ❓ to a person whose approval of the
-  stage's page waits on them is refused, whatever it says (`approval_of`); one naming that page is refused whoever it
-  asks (the person OKs the page there); and in Product's Validate it is refused (validate_gate.check_question).
+- A ❓ on a task beside an approval waiting on the same person is allowed: Needs you lists one row per task, with each
+  wait on it inside (views_needs.group_tasks), so a clarifying question never makes a second card.
 - `ask` runs every check before it posts the message, so a refused ❓ leaves nothing in the chat.
 - One open ❓ per bot per chat (the chat's root conversation, `room_id`): a new one clears the old ("replaced"), and
   the bot is told so (`replaced_warning`), so it puts every question to a person in one ❓.
@@ -603,107 +602,20 @@ def _addressee(
     return target
 
 
-APPROVAL_FIRST = (
-    "{name} already has \"{page}\" to approve on this task; that approval is your ask. Put what you need them to know in "
-    "the page or the task note, and wait for their OK."
-)
-
-
-def approval_of(conn: sqlite3.Connection, row: Row, person: str) -> str | None:
-    """The name of the stage's page a person signs off that waits on `person` on this task now (their approval card in
-    Needs you), or None. Approvals win over questions: one card per person per task, so a bot's ❓ to them is refused
-    while it waits, whatever its words say."""
-    from . import task_requirements as _task_requirements
-    from . import waiting_on as _waiting_on
-
-    R, W = cast(Any, _task_requirements), cast(Any, _waiting_on)
-    pages = {
-        str(r["id"]): r
-        for r in R.for_visit(conn, row["visit"])
-        if r["kind"] == "page" and r.get("stage_id") and (R.people_only(r) or R.named(r))
-    }
-    if not pages:
-        return None
-    for wait in W.of(conn, row):
-        requirement = pages.get(str(wait.requirement_id or ""))
-        if requirement and wait.state == W.PERSON and wait.ask and wait.who == person:
-            return str(R.document_of(requirement) or R.name_of(requirement))
-    return None
-
-
-UPDATE_TURN = (
-    "This run answers an update request: it cleans up and posts, and never opens a new ❓. Snooze the task "
-    "(`tico task snooze`) until the person can answer, or ask in a normal run."
-)
-
-
-def update_turn(conn: sqlite3.Connection, bot: str) -> bool:
-    """Whether the bot's run now (H.RUN, its own attempt) was woken by an update request (backend/updates.py
-    send_request stamps its message's refs.update_request), so it may not open a ❓."""
-    run = H.RUN.get()
-    if not run:
-        return False
-    return (
-        conn.execute(
-            "SELECT 1 FROM attempts a JOIN messages m ON m.id IN (a.message_id, "
-            "(SELECT j.message_id FROM jobs j WHERE j.id=a.job_id)) "
-            "WHERE a.id=? AND a.bot_id=? AND json_valid(m.refs) "
-            "AND json_extract(m.refs, '$.update_request') IS NOT NULL "
-            "UNION ALL SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id "
-            "WHERE j.attempt_id=? AND json_valid(m.refs) AND json_extract(m.refs, '$.update_request') IS NOT NULL "
-            "LIMIT 1",
-            (run, H.actor_id(bot), run),
-        ).fetchone()
-        is not None
-    )
-
-
 def _check(
     conn: sqlite3.Connection, bot: str, task_id: str, person: str, body: str, message: Row | None, *, checked: bool
 ) -> str:
-    """Everything a ❓ must pass, before or after its message is posted (`message` None: before). Returns the person.
-    A bot's own ❓ (`checked`) in a run an update request woke is refused: that turn snoozes, never asks."""
+    """Everything a ❓ must pass, before or after its message is posted (`message` None: before). Returns the person."""
     if not H.is_bot(bot) or bot == H.TICO_ACTOR:
         H.refuse(conn, bot, "identity", "Only a bot marks a message ❓")
-    if checked and not H.VIA.get() and update_turn(conn, bot):
-        from .store import Problem
-
-        raise Problem("update_turn", UPDATE_TURN, 422)
-    row = None
     if task_id:
-        from . import task_engine as _task_engine
-
-        engine = cast(Any, _task_engine)
-
         status = conn.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
         if not status or status[0] != "open":
             H.refuse(conn, bot, "identity", "The task has ended: a ❓ is for an open task's chat")
-        row = engine.task(conn, task_id)
     target = _addressee(conn, bot, person, message, task_id, checked=checked)
     plain: str = H.plain_ask_refusal(body) if checked else ""
     if plain:
         H.refuse(conn, bot, "lint", plain)
-    if checked and row:
-        from . import task_engine as _task_engine
-
-        engine = cast(Any, _task_engine)
-        from . import task_requirements as _task_requirements
-
-        R = cast(Any, _task_requirements)
-
-        held = approval_of(conn, row, target) if row.get("visit") else None
-        if held:
-            from . import pipeline_notes
-
-            why = pipeline_notes.guard_why(conn, row, "approval_first")
-            detail = APPROVAL_FIRST.format(name=H.actor_name(conn, target), page=held) + (f"\n{why}" if why else "")
-            engine._refuse(conn, bot, "task_requirement", detail, task_id)
-        page = engine.people_page(conn, row, [body], question=True) if row.get("visit") else None
-        if page:
-            engine._refuse(conn, bot, "task_requirement", f"{page} is a person's OK already. {R.PAGE_OK_HINT}", task_id)
-        from . import validate_gate as _validate_gate
-
-        cast(Any, _validate_gate).check_question(conn, row, bot, target)
     return target
 
 

@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backend import org_rule_check
 from backend.store import H
 from backend.tests.helpers.api import headers
 from backend.tests.helpers.email_sending import inbox, queue  # noqa: F401 - fixture
@@ -159,7 +158,6 @@ def test_a_comment_or_message_a_rule_holds_answers_its_declared_hold(ruled, call
     chat = task["task"]["conversation_id"]
     in_chat = call("postThreadMessage", "post", f"/api/v2/threads/{chat}/messages", json={"text": f"And {NEEDLE} teal"})
     assert "id" not in in_chat and in_chat["held"]["reason"]
-    org_rule_check.settle_parts()
 
 
 def test_an_email_preview_answers_its_declared_shape(inbox, call):

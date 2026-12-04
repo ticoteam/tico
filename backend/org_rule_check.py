@@ -17,8 +17,8 @@ code then applies the verdict inside the write (`apply`). Nothing here calls an 
   check, and a `rules.unchecked` event (reason `too_large`).
 - If broken, per rule, strictest wins: Block holds it (a 200 `held` answer, never a refusal, so no quarantine) and
   the bot is told the rule and whom to appeal to; Escalate also files one review task for the reviewer; Warn
-  delivers it with a warning line on the recipient's copy. The 3rd block of one rule by one bot in a UTC day
-  escalates for the rest of that day, with one review task.
+  delivers it with a warning line on the recipient's copy. A repeated block is recorded each time (`rules.blocked`),
+  which the refusal quarantine reads.
 - Holds: the payload lives only in `org_rule_holds`. Its author reads it (a person by any token; a bot by its own),
   and its reviewer does. For a person's hold, the editors of the rules it broke and the Admins read it too
   (`_person_reviewer`). Send anyway replays the normal write once, as the principal (`replay_identity`: the person,
@@ -101,17 +101,11 @@ CONCURRENCY = 8  # calls at once, per process, when the setting names none
 # (`tico-decide-low`), or a customer's own TypeSafe key, so a check is always a Jev call or unchecked (`RULE_LEVEL`).
 RULE_LEVEL = "low"
 STRICT = {"warn": 1, "block": 2, "escalate": 3}
-REPEAT_BLOCKS = 3  # the 3rd block of one rule by one bot in a UTC day escalates for the rest of that day
 REVIEW_LABEL = "rule-review"
-REVIEW_TITLE = "Rule review"  # an older review task's title (one hold each), before reviews were one per rule
+REVIEW_TITLE = "Rule review"  # a review task's title when its rule has no text
 # A review task's title: the rule its holds broke. Holds of one rule for one reviewer share one open review.
 REVIEW_TITLE_RULE = "Held by: {rule}"
 REVIEW_TITLE_MAX = 200
-# Which part of a held output breaks each rule it broke (`_parts`): one call, after the rule check and outside the
-# write, only for an output a Block or Escalate rule holds. Its parts are its lines, or a one-line output's sentences.
-PART_SET = "rule-part"
-PARTS_MAX = 40  # an output of more parts than this is not split: the card says the whole text breaks it
-PART_CHARS = 600  # one part as the call reads it
 CACHE_DAYS = 7
 HOLD_LIST_MAX = 50
 # One hold's text as its readers get it: past this many characters it is cut (`text_cut`); Send anyway sends it whole.
@@ -345,21 +339,15 @@ def _cached(raw):
     return list(data), []
 
 
-def _cached_parts(raw):
-    """The parts a cached verdict found ({rule id: part}), {} when it kept none."""
-    data = json.loads(raw or "[]")
-    return dict(data.get("parts") or {}) if isinstance(data, dict) else {}
-
-
 def calls_today(c, people=False):
     """Today's rule-check calls: the bots' (`people` False) or the people's, each under its own daily cap (`daily_cap`).
     A people's call's `judge.call` row says so, with `people`."""
     day = H.now()[:10] + "T00:00:00"
     flag = "IS 1" if people else "IS NOT 1"
     return c.execute(
-        "SELECT count(*) FROM events WHERE actor=? AND action='judge.call' AND (target LIKE ? OR target LIKE ?) "
+        "SELECT count(*) FROM events WHERE actor=? AND action='judge.call' AND target LIKE ? "
         f"AND created_at>=? AND json_extract(detail,'$.people') {flag}",
-        (H.TICO_ACTOR, RULES_TARGET, PART_SET + "@%", day),
+        (H.TICO_ACTOR, RULES_TARGET, day),
     ).fetchone()[0]
 
 
@@ -533,151 +521,6 @@ def _judged(store, engine, qset, level, operation, batch, questions, state, draf
     return broken, (None if broken is not None else error or "shape"), call["id"]
 
 
-# A task write's labels the check reads (backend/task_rule_gate.py `said_text`) that its reviewer reads without
-# (`task_rule_gate.said_text` with `plain`): a part split from the judged text drops them too, to match the held text.
-PLAIN_LABELS = re.compile(r"^(?:Ask|Shows): ")
-SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=\S)")
-
-
-def split_parts(text):
-    """An output's parts, in order, for `_parts`: its non-empty lines, or a one-line output's sentences. [] when it has
-    one part (nothing to point at) or more than PARTS_MAX."""
-    lines = [PLAIN_LABELS.sub("", line.strip()) for line in str(text or "").splitlines() if line.strip()]
-    if len(lines) == 1:
-        lines = [p.strip() for p in SENTENCE_END.split(lines[0]) if p.strip()]
-    return lines if 1 < len(lines) <= PARTS_MAX else []
-
-
-def needs_parts(verdict):
-    """Whether a verdict holds its write on a rule it broke, so its hold is worth a pointer to the part (not a draft,
-    not a Warn alone, not an output too long to check)."""
-    if not verdict or verdict.get("draft") or verdict.get("outcome") != "broken":
-        return False
-    return any(r["if_broken"] != "warn" for r in verdict["rules"] if r["id"] in verdict["broken"])
-
-
-def _parts(store, engine, output, rules):
-    """{rule id: the part of `output` that breaks it} for the `rules` a held output broke: one call on PART_SET, one
-    dynamic choice per rule over the output's parts. A rule left out is one no single part breaks, or one the call
-    could not answer: the card then says the whole text breaks it. Never raises: a pointer is never worth a write."""
-    parts = split_parts(output)
-    if not parts or not rules or engine is None:
-        return {}
-    try:
-        qset = J.load_set(PART_SET)
-        base = qset["questions"]["part"]
-        options = {f"p{n}": part[:PART_CHARS] for n, part in enumerate(parts, 1)}
-        questions = {}
-        for n, rule in enumerate(rules, 1):
-            asked = dict(base["instructions"])
-            asked["question"] = asked["question"].replace("{rule}", json.dumps(rule["text"]))
-            questions[f"r{n}"] = J.with_options({**base, "instructions": asked}, options)
-        state = {
-            "rules": [{"id": f"r{n}", "text": r["text"]} for n, r in enumerate(rules, 1)],
-            "parts": [{"id": k, "text": v} for k, v in options.items()],
-        }
-        result, error = _ask(calls_for(store), engine, state, questions, qset["label"], RULE_LEVEL)
-        found = {}
-        if result is not None and not error and isinstance(result, dict):
-            answers = J.check_answers(result.get("answers"), questions)
-            cut = float(qset["thresholds"]["part"])
-            for n, rule in enumerate(rules, 1):
-                picked, confidence = J.choice(answers, f"r{n}")
-                if picked in options and confidence >= cut:
-                    found[rule["id"]] = parts[int(picked[1:]) - 1]
-        detail = {"label": qset["label"], "questions": len(questions), "rules": [r["id"] for r in rules]}
-        if result is not None and isinstance(result, dict):
-            detail.update(B.audit_detail(result))
-        if error:
-            detail["error"] = error
-        if error not in ("busy", "breaker", "budget"):
-            with store.transaction() as c:
-                H.event(c, H.TICO_ACTOR, "judge.call", qset["label"], detail)
-        return found
-    except Exception:  # noqa: BLE001 - the pointer is a help to the reviewer; the hold never waits on it
-        LOG.warning("The held part could not be found", exc_info=True)
-        return {}
-
-
-def _shown_parts(parts, text):
-    """The `parts` ({rule id: part}) found in `text`, the copy of a held write its reviewer reads."""
-    return {rid: part for rid, part in (parts or {}).items() if part and part in (text or "")}
-
-
-def _held_rules(verdict):
-    """The rules a verdict holds its write on: those it broke that are not Warn."""
-    return [r for r in verdict["rules"] if r["id"] in verdict["broken"] and r["if_broken"] != "warn"]
-
-
-def _later_parts(store, engine, verdict, output):
-    """A verdict that holds its write, marked for one `_parts` call once its hold is written (`_write_hold` starts it
-    after the write commits), so the hold never waits on the pointer. Any other verdict as it is."""
-    if not needs_parts(verdict) or engine is None or not split_parts(output):
-        return verdict
-    return {**verdict, "parts_later": (store, engine, output)}
-
-
-_PART_WORK = []  # the part calls still running, for `settle_parts`
-_PART_LOCK = threading.Lock()
-
-
-def _start_parts(c, verdict, hold_id):
-    """Start the held write's part call once the write that holds it commits."""
-    store, engine, output = verdict["parts_later"]
-    rules, digest = _held_rules(verdict), verdict["digest"]
-
-    def start():
-        work = threading.Thread(
-            target=_fill_parts, args=(store, engine, output, rules, hold_id, digest), name="org-rule-part", daemon=True
-        )
-        with _PART_LOCK:
-            _PART_WORK[:] = [t for t in _PART_WORK if t.is_alive()] + [work]
-        try:
-            work.start()
-        except RuntimeError:  # pragma: no cover - no thread to be had: the card says the whole text breaks it
-            LOG.warning("No thread for the held part")
-
-    hooks = getattr(c, "after_commit", None)
-    if hooks is not None:
-        hooks.append(start)
-    else:  # pragma: no cover - every store transaction has after_commit; a bare connection starts it now
-        start()
-
-
-def _fill_parts(store, engine, output, rules, hold_id, digest):
-    """One `_parts` call for a written hold: the parts its reviewer's copy holds go on the hold's detail, and every
-    part found beside its cached verdict, so a repeat asks nothing more. Found or not, the hold stops saying a part
-    is coming (`parts_pending`), so an open card reads it once more and stops asking. Never raises."""
-    try:
-        parts = _parts(store, engine, output, rules)
-        with store.transaction() as c:
-            row = c.execute("SELECT payload, verdict FROM org_rule_holds WHERE id=?", (hold_id,)).fetchone()
-            if row:
-                detail = {k: v for k, v in json.loads(row[1] or "{}").items() if k != "parts_pending"}
-                shown = _shown_parts(parts, (json.loads(row[0] or "{}") or {}).get("text")) if parts else {}
-                if shown:
-                    detail["parts"] = shown
-                c.execute("UPDATE org_rule_holds SET verdict=? WHERE id=?", (json.dumps(detail), hold_id))
-            hit = (
-                c.execute("SELECT broken FROM org_rule_verdicts WHERE digest=?", (digest,)).fetchone()
-                if parts
-                else None
-            )
-            if hit and not _cached(hit[0])[1]:
-                kept = {"broken": _cached(hit[0])[0], "parts": parts}
-                c.execute("UPDATE org_rule_verdicts SET broken=? WHERE digest=?", (json.dumps(kept), digest))
-    except Exception:  # noqa: BLE001 - the pointer is a help to the reviewer; the hold is already written
-        LOG.warning("The held part could not be kept", exc_info=True)
-
-
-def settle_parts(timeout=10.0):
-    """Wait for the part calls started so far (tests, and a clean shutdown)."""
-    with _PART_LOCK:
-        running = list(_PART_WORK)
-    for work in running:
-        work.join(timeout)
-
-
 @SRC.scoped("rule-check")
 def check_as(
     store,
@@ -696,9 +539,7 @@ def check_as(
     place=None,
     attempt_id="",
     origin=None,
-    late=False,
     most_calls=None,
-    parts=True,
     first_only=False,
     matched_rules: list[tuple[str, int]] | None = None,
 ):
@@ -710,12 +551,11 @@ def check_as(
     failure raises a 503 `Problem` (`CHECK_FAILED`), so the write fails. `skip`: (rule id, version) pairs already
     decided (Send anyway asks only the rules changed or added since its hold); the verdict's `matched` is every pair that
     matched, to check again inside the write. `matched_rules` also receives those pairs when every rule was skipped. `origin`:
-    where an outside message came from (`inbound`), kept on the verdict and its hold. `late`: the write may be saved
-    before its check (`deferred`): when every rule it meets only warns and the verdict is not cached, nothing is asked
-    now, and the verdict says so (`late`), for `apply` to queue the one check to run right after the write.
+    where an outside message came from (`inbound`), kept on the verdict and its hold. A write whose every rule only warns
+    is checked here too, before it is saved, within the same deadline: a judge that is busy, out or too slow lets it
+    through unchecked, with no warning line and nothing queued for later.
     `most_calls`: the calls this check may make (preflight, recheck and mail_prepare pass it on); needing more is
-    unchecked (`too_many_calls`), asking nothing. `parts` False: never mark a holding verdict for its part call (the
-    link checks of backend/rule_links.py). `first_only`: ask one provider, never a second after it fails (unchecked
+    unchecked (`too_many_calls`), asking nothing. `first_only`: ask one provider, never a second after it fails (unchecked
     instead): the Informed only link checks; email keeps its fallback."""
     author = principal
     if not author:
@@ -767,7 +607,7 @@ def check_as(
             hit = c.execute("SELECT broken, call_id FROM org_rule_verdicts WHERE digest=?", (key,)).fetchone()
             if hit:
                 broken, unchecked = _cached(hit[0])
-                found = {
+                return {
                     **verdict,
                     "broken": broken,
                     "outcome": "broken" if broken else "pass",
@@ -775,12 +615,6 @@ def check_as(
                     "call": hit[1],
                     **({"unchecked_rules": unchecked} if unchecked else {}),
                 }
-                # The parts its first check found are cached with it: a repeat asks nothing more.
-                return {**found, "parts": _cached_parts(hit[0])} if needs_parts(found) else found
-            if deferred(late, draft, skip, rules):
-                # A Warn never changes what is saved: the write goes now, and this same check runs right after it,
-                # where too long to check, no engine and the day's cap are found and recorded as they are here.
-                return {**verdict, "late": {"output": output, "run": (store, primary)}}
             # Every matching rule is judged, all in one call: more only when the rules do not fit beside the output in
             # one (`J.pack`), never silently the first ones only.
             sender_name, recipient_names = _names(c, [author])[0], _names(c, recipients)
@@ -826,7 +660,7 @@ def check_as(
         if failed:
             # Some calls answered and some did not (the judge out part-way): what was found holds or warns, and the
             # rules not judged are recorded unchecked. Not cached: the next try asks again.
-            partial = {
+            return {
                 **verdict,
                 "broken": broken,
                 "outcome": "broken" if broken else "pass",
@@ -834,18 +668,14 @@ def check_as(
                 "error": errors[0],
                 "unchecked_rules": failed,
             }
-            return _later_parts(store, engine, partial, output) if parts else partial
-        found = {**verdict, "broken": broken, "outcome": "broken" if broken else "pass"}
-        done = _later_parts(store, engine, found, output) if parts else found
-        # A complete verdict is cached as a plain list of the rules it broke; its hold's part call, after the write,
-        # adds the parts it finds beside them (`_fill_parts`).
+        # A complete verdict is cached as a plain list of the rules it broke.
         with store.transaction() as c:
             c.execute(
                 "INSERT OR REPLACE INTO org_rule_verdicts(digest, broken, call_id, created_at) VALUES(?,?,?,?)",
                 (key, json.dumps(broken), call, H.now()),
             )
             c.execute("DELETE FROM org_rule_verdicts WHERE created_at<?", (H.shift(H.now(), days=-CACHE_DAYS),))
-        return {**done, "call": call}
+        return {**verdict, "broken": broken, "outcome": "broken" if broken else "pass", "call": call}
     except Exception as exc:
         # Only the judge being out fails open (`_ask` turns its failures into error codes: a timeout, an error, a
         # malformed answer, the breaker). Anything else is a fault here: the write fails, never goes unchecked.
@@ -1055,17 +885,12 @@ def _structured_apply(c, verdict, payload, replay, tell, judged_text=None, priva
         "cached": bool(judged and judged["cached"]),
         "call": judged.get("call") if judged else None,
     }
-    # The same repeat rule as a judged block (`apply`): the 3rd block of this rule by this author in a day escalates.
-    mode, repeat = strictest["if_broken"], False
-    if mode == "block" and strictest["id"] and _repeats(c, verdict["author"], strictest["id"]) >= REPEAT_BLOCKS - 1:
-        mode, repeat = "escalate", True
     return _write_hold(
         c,
         hold_verdict,
         broken,
         strictest,
-        mode,
-        repeat,
+        strictest["if_broken"],
         False,
         payload,
         replay,
@@ -1184,18 +1009,14 @@ def preflight(
     *,
     contacts=(),
     targets=(),
-    late=False,
     most_calls=None,
-    parts=True,
 ):
     """The stable entry for a write one identity makes (core's `threads.post` calls it): `check_as` for the principal,
     sender and route `checked_as` reads from `who`. `place`: the write's place, or a function of (c, principal,
     recipients) (`place_for`). Returns the verdict `apply` reads, or None when nothing is checked. The Directory's
     structured rules run on the same write: a structured hold carries the judged verdict it was checked with (`judged`),
     so a block of either holds it; a structured Warn rides on a judged verdict (`structured_warned`). `contacts` are the
-    addresses the write goes to (a mail's), `targets` the entities it is about; a person recipient's address is one too.
-    `late`: the check may run after the write (`check_as`); never while the Directory's structured rules are in force,
-    whose hold carries the judged verdict."""
+    addresses the write goes to (a mail's), `targets` the entities it is about; a person recipient's address is one too."""
     found = checked_as(who, store.settings.assistant_bot)
     if not found:
         return None
@@ -1204,7 +1025,6 @@ def preflight(
     structured = None
     with store.read() as c:
         if DR.in_force(c):
-            late = False
             where = _place_now(c, place, found[0], people)
             if where is None and callable(place):
                 where = place(c, found[0], people)
@@ -1237,9 +1057,7 @@ def preflight(
             skip=skip,
             place=place,
             attempt_id=attempt_id,
-            late=late,
             most_calls=most_calls,
-            parts=parts,
         )
     except Problem as exc:
         from . import task_rule_gate
@@ -1370,14 +1188,6 @@ def reviewer_for(c, author, rules):
     return owner_or_admin(c)
 
 
-def _repeats(c, author, rule_id):
-    return c.execute(
-        "SELECT count(*) FROM events INDEXED BY events_task_origin WHERE actor=? AND action IN "
-        "('rules.blocked','rules.escalated') AND target=? AND created_at>=?",
-        (author, "org_rule:" + rule_id, _day()),
-    ).fetchone()[0]
-
-
 @SRC.scoped("rule-check")
 def _tell_bot(c, author, text):
     """A note on the bot's next run, as Tico (a plain row: a paused bot's note waits, nothing is refused)."""
@@ -1440,8 +1250,8 @@ def _review_task(c, hold_id, author, rule, reviewer):
     it or what was held: the held text is on each hold's card, drawn on the task and on its Needs you item for the
     people who may read the hold. Later holds of the rule for this reviewer join it (`open_review`)."""
     body = (
-        "Messages or outputs held by this rule wait for your decision. Each one is on this task's card, with the "
-        "part that broke the rule: keep them blocked, send them anyway, or edit the rule.\n\nHold: " + hold_id
+        "Messages or outputs held by this rule wait for your decision. Each one is on this task's card: keep them "
+        "blocked, send them anyway, or edit the rule.\n\nHold: " + hold_id
     )
     from . import person_asks
 
@@ -1466,52 +1276,6 @@ def _open_task(c, task_id):
         return None
     row = c.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
     return task_id if row and row[0] not in ("done", "closed") else None
-
-
-def _repeat_task(c, author, rule_id):
-    """Today's open repeat review task for the bot's escalations of `rule_id`, or None: a closed one is not reused."""
-    row = c.execute(
-        "SELECT h.task_id FROM org_rule_holds h JOIN tasks t ON t.id=h.task_id WHERE h.author=? AND h.created_at>=? "
-        "AND json_extract(h.verdict,'$.rule')=? AND json_extract(h.verdict,'$.repeat')=1 "
-        "AND t.status NOT IN ('done','closed') ORDER BY h.created_at LIMIT 1",
-        (author, _day(), rule_id),
-    ).fetchone()
-    return row[0] if row else None
-
-
-@SRC.scoped("rule-check")
-def regroup_reviews(c):
-    """Once at start (backend/start_jobs.py): open review tasks made one per hold, before reviews were one per rule,
-    become one per rule and reviewer. Each group's holds still held move to its oldest open task, which takes the rule's
-    title; a task left with none is closed, saying where they went. Running it again changes nothing."""
-    rows = c.execute(
-        "SELECT h.id, h.task_id, h.reviewer, json_extract(h.verdict,'$.rule') AS rule FROM org_rule_holds h "
-        "JOIN tasks t ON t.id=h.task_id WHERE h.state='held' AND h.task_id IS NOT NULL AND h.reviewer IS NOT NULL "
-        "AND t.status='open' ORDER BY t.created_at, t.id, h.created_at"
-    ).fetchall()
-    keepers, moved = {}, set()
-    for row in rows:
-        if not row["rule"]:
-            continue
-        keeper = keepers.setdefault((row["reviewer"], row["rule"]), row["task_id"])
-        if keeper != row["task_id"]:
-            c.execute("UPDATE org_rule_holds SET task_id=? WHERE id=?", (keeper, row["id"]))
-            moved.add((row["task_id"], keeper, row["rule"]))
-    for (_reviewer, rule_id), keeper in keepers.items():
-        rule = c.execute("SELECT text FROM org_rules WHERE id=?", (rule_id,)).fetchone()
-        title = review_title({"text": rule[0] if rule else ""})
-        task = H.task(c, keeper)
-        if task and task.get("title") == REVIEW_TITLE and title != REVIEW_TITLE:
-            H.attempt(c, H.task_update, H.TICO_ACTOR, keeper, title=title, quiet=True)
-    for old, keeper, rule_id in sorted(moved):
-        if c.execute("SELECT 1 FROM org_rule_holds WHERE task_id=? AND state='held' LIMIT 1", (old,)).fetchone():
-            continue
-        rule = c.execute("SELECT text FROM org_rules WHERE id=?", (rule_id,)).fetchone()
-        number = (H.task(c, keeper) or {}).get("number")
-        where = f"#{number}" if number else "the review"
-        note = f"Moved to the review for the rule '{rule[0]}' ({where})." if rule else f"Moved to {where}."
-        H.attempt(c, H.task_close, H.TICO_ACTOR, old, note)
-    return len({old for old, _, _ in moved})
 
 
 def appeal_line(c, hold_id, reviewer, author=""):
@@ -1601,7 +1365,6 @@ def apply(
     audience_now=None,
     judged=None,
     private_to=None,
-    late=False,
 ):
     """The verdict inside the write. Returns None to deliver as is; {"warn": line, ...} to deliver with the warning
     line on the recipient's copy; {"held": view} to write nothing and answer with the hold. `payload` is the text the
@@ -1615,10 +1378,7 @@ def apply(
     (`refused`) raises its error here, so the write fails with it. `judged`: the whole text the check judged, when the
     reviewer's `payload` leaves some of it out (a private task's words): a hold keeps it where only Send anyway's
     recheck reads it (`hold_input`), never shown. `private_to`: {private task id: the recipients the write reaches only
-    through that task}; a hold lists them only to a reader who may read one of those tasks (`_shown_to`). A verdict
-    left for after the write (`check_as`'s `late`) is queued here, in the write's own transaction, and comes back as
-    {"late": id}: the write goes as it was sent, and the route says where its words went (`late_on`). `late`: this is
-    that check's own verdict, run after the write (`run_late`); its events say so."""
+    through that task}; a hold lists them only to a reader who may read one of those tasks (`_shown_to`)."""
     if verdict and "refused" in verdict:
         raise verdict["refused"]
     if verdict and "applied" in verdict:
@@ -1632,9 +1392,6 @@ def apply(
         return {"moved": True}
     if verdict.get("check") == "structured":
         return _structured_apply(c, verdict, payload, replay, tell, judged, private_to)
-    if verdict.get("late"):
-        return _queue_late(c, verdict)
-    marked = {"late": True} if late else {}
     if verdict["outcome"] in ("broken", "too_large"):
         # The rules in force now must be the ones checked: a rule edited, retired or added since is a new check, which
         # cannot run here (no engine under the write lock), so the output goes through unchecked.
@@ -1651,7 +1408,6 @@ def apply(
                 "reason": verdict.get("error") or "unchecked",
                 "rules": verdict.get("unchecked_rules") or [r["id"] for r in verdict["rules"]],
                 **({"call": verdict["call"]} if verdict.get("call") else {}),
-                **marked,
             },
         )
     from . import task_rule_gate
@@ -1688,7 +1444,7 @@ def apply(
             author,
             "rules.unchecked",
             operation,
-            {"operation": operation, "reason": cause, "rules": [r["id"] for r in broken], **marked},
+            {"operation": operation, "reason": cause, "rules": [r["id"] for r in broken]},
         )
         could_not = "was too long to check" if cause == "too_large" else "could not be checked"
         line = f"Warning: {_author_name(c, author)}'s message {could_not} against the rule '{strictest['text']}'."
@@ -1703,9 +1459,6 @@ def apply(
             "warn": line,
             "warned": {"rules": [{"id": r["id"], "text": r["text"]} for r in broken], "text": told, "too_large": True},
         }
-    repeat = False
-    if mode == "block" and _repeats(c, author, strictest["id"]) >= REPEAT_BLOCKS - 1:
-        mode, repeat = "escalate", True
     if mode == "warn":
         line = f"Warning: {_author_name(c, author)}'s message may break the rule '{strictest['text']}'."
         H.event(
@@ -1713,7 +1466,7 @@ def apply(
             author,
             "rules.warned",
             "org_rule:" + strictest["id"],
-            {"operation": operation, "rules": [r["id"] for r in broken], "cached": verdict["cached"], **marked},
+            {"operation": operation, "rules": [r["id"] for r in broken], "cached": verdict["cached"]},
         )
         told = (
             f"Your {OPERATIONS.get(operation, operation)} was delivered with a warning: it may break the rule "
@@ -1735,7 +1488,6 @@ def apply(
         broken,
         strictest,
         mode,
-        repeat,
         too_large,
         payload,
         replay,
@@ -1751,7 +1503,6 @@ def _write_hold(
     broken,
     strictest,
     mode,
-    repeat,
     too_large,
     payload,
     replay,
@@ -1829,19 +1580,13 @@ def _write_hold(
         "rule": strictest["id"],
         "outcome": mode,
         "broken": [r["id"] for r in broken],
-        "repeat": repeat,
         "too_large": too_large,
         "cached": verdict["cached"],
         "call": verdict.get("call"),
         "digest": verdict["digest"],
         "versions": {r["id"]: r.get("version") for r in verdict["rules"] if r["id"]},
         "matched": [list(x) for x in matched],
-        # The part of the output that breaks each rule, as `_parts` found it: the reviewer's card points at it. Only a
-        # part the reviewer's copy holds is kept: one from words it leaves out (a private task's) is never shown.
-        **({"parts": shown} if (shown := _shown_parts(verdict.get("parts"), text)) else {}),
     }
-    if verdict.get("parts_later") and not detail.get("parts"):
-        detail["parts_pending"] = True  # the part call runs after this write; an open card reads the hold again
     if check == "structured":
         detail.update({"check": check, "error": error})
     c.execute(
@@ -1864,8 +1609,6 @@ def _write_hold(
             check,
         ),
     )
-    if detail.get("parts_pending"):
-        _start_parts(c, verdict, hold_id)  # the pointer to the part is found after this write, never before it
     action = "rules.escalated" if mode == "escalate" else "rules.blocked"
     H.event(
         c,
@@ -1878,7 +1621,6 @@ def _write_hold(
             "rules": [r["id"] for r in broken],
             "cached": verdict["cached"],
             "reviewer": reviewer,
-            **({"repeat": True} if repeat else {}),
             **({"too_large": True} if too_large else {}),
             **({"task": task_id} if task_id else {}),
         },
@@ -1958,262 +1700,6 @@ def answer(gate):
     if gate.get("warned"):
         return {"rule_warning": gate["warned"]}
     return {}
-
-
-# ----------------------------------------------------------------------------- after the write
-# A write whose every matching rule only warns is saved and answered first; its one check runs right after (`check_as`
-# with `late`, `apply` queues it in `org_rule_late` inside the write). A broken rule then puts today's warning line on
-# the saved words (`late_on` says where they are) and tells the author; a check that cannot run records the same
-# `rules.unchecked` as before. A rule that can hold a write is never left for later: it is checked before the write.
-# A late check with every call slot busy is not lost to a burst of other writes: it waits by age, not by passes, and is
-# tried again every LATE_RETRY_SECONDS until LATE_BUSY_SECONDS have passed since its write; only then is it recorded
-# unchecked (reason `busy`). `tries` counts the waits.
-LATE_BUSY_SECONDS = 60
-LATE_RETRY_SECONDS = 1.0
-LATE_KEYS = (
-    "author",
-    "sender",
-    "via",
-    "operation",
-    "recipients",
-    "context",
-    "obj",
-    "place",
-    "attempt_id",
-    "origin",
-    "day_cap_line",
-)
-_LATE_LANES = weakref.WeakKeyDictionary()
-_LATE_STATE = {"store": None, "app": None}  # set by `wire`: the store and app the scheduler's tick reads
-
-
-def deferred(late, draft, skip, rules):
-    """Whether a check may run after its write: asked to (`late`), a real write (no draft, no Send anyway recheck) and
-    every rule it meets only warns."""
-    return bool(late and rules) and not draft and not skip and all(r["if_broken"] == "warn" for r in rules)
-
-
-def _queue_late(c, verdict):
-    """The check left for after this write, kept in the write's own transaction, so the write and its check are saved
-    together or not at all; it starts once the write commits."""
-    late_id = H.new_id()
-    saved = json.dumps({k: verdict.get(k) for k in LATE_KEYS}, sort_keys=True, default=str)
-    c.execute(
-        "INSERT INTO org_rule_late(id, verdict, output, created_at) VALUES(?,?,?,?)",
-        (late_id, saved, verdict["late"]["output"], H.now()),
-    )
-    store, primary = verdict["late"]["run"]
-    hooks = getattr(c, "after_commit", None)
-    if hooks is not None:
-        hooks.append(lambda: kick_late(store, primary))
-    return {"late": late_id}
-
-
-def late_on(c, gate, kind, **ref):
-    """Where a write left for a late check saved its words, so a broken rule's line lands on them: `message` (a
-    comment: `message`, `task`), `answer` (a done note: `answer`) or `task_note` (an ask, whose line goes before the
-    task's note as today: `task`, and the `note` it saved, so a note changed since keeps no line). Nothing for any
-    other gate."""
-    if gate and gate.get("late"):
-        c.execute(
-            "UPDATE org_rule_late SET target=? WHERE id=?",
-            (json.dumps({"kind": kind, **ref}, sort_keys=True), gate["late"]),
-        )
-
-
-def _late_lane(store):
-    """(running, again, draining) for one store: one drain thread at a time, woken again by writes made meanwhile."""
-    with _CALLS_LOCK:
-        lane = _LATE_LANES.get(store)
-        if lane is None:
-            lane = _LATE_LANES[store] = (threading.Lock(), threading.Event(), threading.Lock())
-        return lane
-
-
-def kick_late(store, primary):
-    """Start the late checks' drain thread unless one runs; a running one sees what was just queued."""
-    running, again, _ = _late_lane(store)
-    again.set()
-    if not running.acquire(blocking=False):
-        return
-
-    def work():
-        try:
-            while again.is_set():
-                again.clear()
-                if drain_late(store, primary) and _late_waiting(store):
-                    # A check waited for a busy slot: look again shortly, sooner when a new write kicks.
-                    again.wait(LATE_RETRY_SECONDS)
-                    again.set()
-        except Exception:  # the scheduler's tick starts it again
-            LOG.exception("Late rule checks failed")
-        finally:
-            running.release()
-        if again.is_set():  # queued after the last look, before the release
-            kick_late(store, primary)
-
-    try:
-        threading.Thread(target=work, name="org-rule-late", daemon=True).start()
-    except RuntimeError:  # no thread to be had: the scheduler's tick tries again
-        running.release()
-
-
-def _late_waiting(store):
-    """Whether a late check is waiting for a busy call slot."""
-    with store.read() as c:
-        return c.execute("SELECT 1 FROM org_rule_late WHERE tries>0 LIMIT 1").fetchone() is not None
-
-
-def drain_late(store, primary):
-    """Run every late check waiting, oldest first, each once in this pass. Returns how many ran."""
-    _, _, draining = _late_lane(store)
-    ran, tried = 0, set()
-    with draining:
-        while True:
-            with store.read() as c:
-                rows = [dict(r) for r in c.execute("SELECT * FROM org_rule_late ORDER BY created_at, rowid LIMIT 200")]
-            row = next((r for r in rows if r["id"] not in tried), None)
-            if row is None:
-                return ran
-            tried.add(row["id"])
-            try:
-                run_late(store, primary, row)
-            except Exception:  # one check's fault never stops the rest; it stays for the next pass
-                LOG.exception("A late rule check failed")
-            ran += 1
-
-
-def _late_failed(store, saved):
-    """The verdict of a late check that could not run (a fault here): every rule it meets now, unchecked."""
-    with store.read() as c:
-        rules = _rule_rows(R.matching(c, saved["author"], saved["recipients"], saved.get("place")))
-    if not rules:
-        return None
-    return {
-        **saved,
-        "rules": rules,
-        "matched": sorted((r["id"], r["version"]) for r in rules),
-        "outcome": "unchecked",
-        "error": "error",
-        "broken": [],
-        "call": None,
-        "cached": False,
-        "draft": False,
-    }
-
-
-def run_late(store, primary, row):
-    """One late check: the same question, now, then its verdict on the saved write. A broken rule only ever warns here,
-    even one made a hold since: the write is already saved and is never taken back."""
-    saved = json.loads(row["verdict"])
-    try:
-        verdict = check_as(
-            store,
-            primary,
-            saved["author"],
-            saved["sender"],
-            saved["via"],
-            saved["operation"],
-            row["output"],
-            saved["recipients"],
-            context=saved.get("context") or None,
-            obj=saved.get("obj") or "",
-            place=saved.get("place"),
-            attempt_id=saved.get("attempt_id") or "",
-            origin=saved.get("origin"),
-        )
-    except Problem:
-        verdict = _late_failed(store, saved)
-    if (
-        verdict
-        and saved.get("day_cap_line")
-        and verdict.get("outcome") == "unchecked"
-        and verdict.get("error") == "day_cap"
-    ):
-        # A task write with the day's calls spent carries a line saying it could not be checked, as before the write
-        # (backend/task_rule_gate.py `held_locally`).
-        verdict = {**verdict, "outcome": "too_large", "local": "day_cap", "broken": [r["id"] for r in verdict["rules"]]}
-    busy = bool(verdict) and verdict.get("error") == "busy"
-    if busy and row["created_at"] > H.shift(H.now(), seconds=-LATE_BUSY_SECONDS):
-        with store.transaction() as c:
-            c.execute("UPDATE org_rule_late SET tries=tries+1 WHERE id=?", (row["id"],))
-        return None
-    with store.transaction() as c:
-        if not c.execute("DELETE FROM org_rule_late WHERE id=?", (row["id"],)).rowcount:
-            return None  # another pass ran it
-        if not verdict:
-            return None
-        gate = apply(
-            c, {**verdict, "rules": [{**r, "if_broken": "warn"} for r in verdict["rules"]]}, row["output"], late=True
-        )
-        if gate and gate.get("warn"):
-            target = json.loads(row["target"] or "{}")
-            _warn_saved(c, target, gate)
-            if target.get("kind") == "message" and not _current_message(c, target.get("message") or ""):
-                rule_breaks.drop(c, gate)  # words edited or deleted since: the edit is checked, and asked, on its own
-            elif target.get("kind") == "message":
-                rule_breaks.link(c, gate, message=target.get("message") or "", task=target.get("task") or "")
-            elif target.get("task"):
-                c.execute(
-                    "UPDATE org_rule_breaks SET task_id=? WHERE id IN (SELECT value FROM json_each(?))",
-                    (target["task"], json.dumps(gate.get("breaks") or [])),
-                )
-            told = (gate.get("warned") or {}).get("text") or ""
-            if H.is_bot(verdict["author"]) and not gate.get("breaks"):
-                _tell_bot(c, verdict["author"], told)
-            elif H.is_human(verdict["author"]) and told:
-                H.notice(c, H.TICO_ACTOR, verdict["author"], told, refs={"org_rule": True})
-        return gate
-
-
-def _current_message(c, message_id):
-    """The message a late check judged still holds those words: not edited or deleted since."""
-    return bool(
-        message_id
-        and c.execute(
-            "SELECT 1 FROM messages WHERE id=? AND edited_at IS NULL AND deleted_at IS NULL", (message_id,)
-        ).fetchone()
-    )
-
-
-def _warn_saved(c, target, gate):
-    """Today's warning line on the words a late-checked write saved (`late_on`). Words edited or deleted since are left
-    as they are: an edit is checked on its own. The task's version is not moved, so nobody's next write is refused as
-    stale over a warning line."""
-    kind, ts = target.get("kind"), H.now()
-    if kind == "message":
-        found = c.execute(
-            "SELECT body FROM messages WHERE id=? AND edited_at IS NULL AND deleted_at IS NULL", (target["message"],)
-        ).fetchone()
-        if found is None:
-            return
-        c.execute("UPDATE messages SET body=? WHERE id=?", (warned_text(gate, found[0]), target["message"]))
-        if target.get("task"):
-            c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, target["task"]))
-        H.event(
-            c, H.TICO_ACTOR, "message.edited", target["message"], {"task": target.get("task"), "rule_warning": True}
-        )
-    elif kind == "answer":
-        found = c.execute("SELECT notes FROM answers WHERE id=?", (target["answer"],)).fetchone()
-        if found is not None:
-            c.execute("UPDATE answers SET notes=? WHERE id=?", (warned_text(gate, found[0] or ""), target["answer"]))
-    elif kind == "task_note":
-        found = c.execute("SELECT note FROM tasks WHERE id=?", (target["task"],)).fetchone()
-        if found is not None and (found[0] or "") == target.get("note", found[0] or ""):
-            c.execute(
-                "UPDATE tasks SET note=?, updated_at=? WHERE id=?",
-                (warned_note(gate, found[0] or ""), ts, target["task"]),
-            )
-
-
-def late_tick(store):
-    """Every scheduler tick: late checks a restart left (or a busy pass put off) are run."""
-    app = _LATE_STATE["app"]
-    if store is not _LATE_STATE["store"] or app is None:
-        return
-    with store.read() as c:
-        if c.execute("SELECT 1 FROM org_rule_late LIMIT 1").fetchone():
-            kick_late(store, getattr(app.state, "judge", None))
 
 
 def held_note(c, author, rule):
@@ -2379,8 +1865,10 @@ def view_hold(c, who, hold, role=None, summary=False, auth=None):
         # A list row is bounded whatever the hold names: a few short rule previews and names, and the counts.
         rule_ids, destinations = rule_ids[:SUMMARY_RULES], destinations[:SUMMARY_NAMES]
     rules = []
-    # The part of the held text that breaks each rule (`_parts`), shown only with the text itself.
-    parts = {} if summary or not isinstance(stored, dict) else _shown_parts(verdict.get("parts"), stored.get("text"))
+    # The part of the held text that broke each rule, kept on holds written before parts were dropped: shown only with
+    # the text itself, and only a part that text holds.
+    text_now = "" if summary or not isinstance(stored, dict) else str(stored.get("text") or "")
+    parts = {rid: p for rid, p in dict(verdict.get("parts") or {}).items() if p and text_now and p in text_now}
     for rid in rule_ids:
         row = c.execute(
             "SELECT id, kind, text, version, status, if_broken, description FROM org_rules WHERE id=?", (rid,)
@@ -2413,8 +1901,6 @@ def view_hold(c, who, hold, role=None, summary=False, auth=None):
         "decided_by": hold["decided_by"],
         "can_send": reviewer and hold["state"] == "held" and hold["operation"] in REPLAY,
         "can_withdraw": (author or stands_in) and hold["state"] == "held",
-        # The part call still runs: the card reads this hold again once it stops saying so (ui/app/org-rule-holds.ts).
-        "part_pending": bool(verdict.get("parts_pending")) and hold["state"] == "held",
     }
     if summary:
         out["appealed"] = bool(hold["why"])
@@ -2816,7 +2302,7 @@ def _same_audience(c, hold, audience=None, auth=None):
         )
 
 
-def recheck(store, primary, hold, audience=None, auth=None, most_calls=None, parts=True):
+def recheck(store, primary, hold, audience=None, auth=None, most_calls=None):
     """Outside the write, before Send anyway or an approved mail: when the rules that match now differ from those at the
     hold (a rule edited or added since), the rules changed or added are a new check, on the same input the first check
     had (text, audience, context, object, place). Returns (the pairs matching now, that verdict or None). The write
@@ -2851,7 +2337,6 @@ def recheck(store, primary, hold, audience=None, auth=None, most_calls=None, par
         attempt_id=prov.get("attempt_id") or "",
         origin=prov.get("origin"),
         most_calls=most_calls,
-        parts=parts,
     )
     if fresh is None:
         return sorted(now), verdict
@@ -3143,7 +2628,7 @@ def open_mail_hold(c, author, key, operation="mail"):
 
 def held_again(c, hold, verdict=None):
     """The answer for a mail whose hold already waits: the same hold. `verdict` (this attempt's, which holds): the
-    attempt counts as a block of the hold's rule toward the repeats rule, and the third escalates that same hold."""
+    attempt is recorded as one more block of the hold's rule."""
     if verdict is not None:
         hold = _blocked_again(c, hold, verdict)
     verdict = json.loads(hold["verdict"] or "{}")
@@ -3162,55 +2647,27 @@ def held_again(c, hold, verdict=None):
 
 
 def _blocked_again(c, hold, verdict):
-    """One more blocked attempt at a held mail: recorded as a block of its rule; the bot's third block of that rule
-    today escalates the hold (a review task, the day's repeat task reused). The hold row comes back as it is now."""
+    """One more blocked attempt at a held mail: recorded as a block of its rule (the refusal quarantine reads these).
+    The hold row comes back as it is."""
     detail = json.loads(hold["verdict"] or "{}")
     rid, author = detail.get("rule"), hold["author"]
     if detail.get("outcome") != "block" or not rid:
         return hold
-    rules = json.loads(hold["rule_ids"] or "[]")
-    if _repeats(c, author, rid) < REPEAT_BLOCKS - 1:
-        H.event(
-            c,
-            author,
-            "rules.blocked",
-            "org_rule:" + rid,
-            {
-                "hold": hold["id"],
-                "operation": hold["operation"],
-                "rules": rules,
-                "cached": bool(verdict.get("cached")),
-                "reviewer": hold["reviewer"],
-                "again": True,
-            },
-        )
-        return hold
-    task_id = _open_task(c, hold["task_id"]) or _repeat_task(c, author, rid)
-    if task_id is None and hold["reviewer"]:
-        rule = c.execute("SELECT id, text FROM org_rules WHERE id=?", (rid,)).fetchone()
-        task_id = open_review(c, rid, hold["reviewer"]) or _review_task(
-            c, hold["id"], author, dict(rule) if rule else {"text": "a rule"}, hold["reviewer"]
-        )
-    c.execute(
-        "UPDATE org_rule_holds SET verdict=json_set(verdict,'$.outcome','escalate','$.repeat',1), task_id=? WHERE id=?",
-        (task_id, hold["id"]),
-    )
     H.event(
         c,
         author,
-        "rules.escalated",
+        "rules.blocked",
         "org_rule:" + rid,
         {
             "hold": hold["id"],
             "operation": hold["operation"],
-            "rules": rules,
+            "rules": json.loads(hold["rule_ids"] or "[]"),
             "cached": bool(verdict.get("cached")),
             "reviewer": hold["reviewer"],
-            "repeat": True,
-            **({"task": task_id} if task_id else {}),
+            "again": True,
         },
     )
-    return _hold(c, hold["id"])
+    return hold
 
 
 def supersede_mail(c, hold_id):
@@ -3364,7 +2821,7 @@ def health_findings(c, settings):
 
 
 # ----------------------------------------------------------------------------- HTTP
-def mail_prepare(store, primary, who, author, to, cc, subject, body, contacts=(), most_calls=None, parts=True):
+def mail_prepare(store, primary, who, author, to, cc, subject, body, contacts=(), most_calls=None):
     """The org rule check of one mail, before its write: None when no rule is in force, else what `mail_decide` needs.
     `author` is the teammate the mail is checked as (a person, when Agent Ops sends it for one): its holds and approvals
     are found under it; `who` stays the caller, for the write's permission and audit. An approved mail (Send anyway) is
@@ -3379,7 +2836,7 @@ def mail_prepare(store, primary, who, author, to, cc, subject, body, contacts=()
         all_addrs = [*to, *cc]
         recipients = mail_recipients(c, all_addrs)
         external = mail_has_external(c, all_addrs)
-    check = recheck(store, primary, approved, most_calls=most_calls, parts=parts) if approved else None
+    check = recheck(store, primary, approved, most_calls=most_calls) if approved else None
     verdict = (
         check[1]
         if approved
@@ -3393,7 +2850,6 @@ def mail_prepare(store, primary, who, author, to, cc, subject, body, contacts=()
             context={"to": [a.lower() for a in all_addrs], "recipient_external": external},
             contacts=contacts,
             most_calls=most_calls,
-            parts=parts,
         )
     )
     return {
@@ -3494,7 +2950,6 @@ def wire(app, *, store):
     # install after this one register theirs later, so `seal` fills these once the app is whole.
     table, prepare, audience = dict(REPLAY), dict(PREPARE), dict(AUDIENCE)
     app.state.rule_tables = (table, prepare, audience)
-    _LATE_STATE.update(store=store, app=app)
 
 
 class HoldSend(Contract):

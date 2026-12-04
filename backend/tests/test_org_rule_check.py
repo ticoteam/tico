@@ -48,22 +48,8 @@ class Judge:
     def __init__(self, store, needles=None):
         self.store, self.needles = store, dict(needles or {COLOR: NEEDLE})
         self.calls, self.locked, self.fail, self.hold = [], [], None, None
-        self.parts, self.part_fail = [], None  # rule-part@1's calls, kept apart: `calls` are the rule checks
-
-    def part(self, state, questions):
-        """Answers rule-part@1: the first part that holds a needle, else `whole`."""
-        self.locked.append(bool(self.store.writer.queue))
-        self.parts.append({"state": state, "questions": questions})
-        if self.part_fail:
-            raise self.part_fail
-        needles = [n.lower() for n in self.needles.values()]
-        hit = next((p["id"] for p in state["parts"] if any(n in p["text"].lower() for n in needles)), "whole")
-        answers = {qid: {"type": "choice", "choice": hit, "confidence": 0.9} for qid in questions}
-        return {"model": "jev-1.14", "usage": {"input_tokens": 120, "output_tokens": 0}, "ms": 30, "answers": answers}
 
     def __call__(self, state, questions, label=None):
-        if str(label or "").startswith("rule-part@"):
-            return self.part(state, questions)
         self.locked.append(bool(self.store.writer.queue))
         self.calls.append({"state": state, "questions": questions, "label": label})
         if len(questions) > GATEWAY_MOST:
@@ -88,10 +74,6 @@ def ruled(api):
     judge = Judge(api.app.state.store)
     api.app.state.judge = judge
     yield api, judge
-    # A write a rule holds starts its part call on its own thread once the hold commits, and that thread holds a pooled
-    # read while it asks. A test ending right after a held write left it running, on a busy runner past the connection
-    # guard's 2 s join (release validation run 45889585966). Wait for it before the guard checks.
-    K.settle_parts()
 
 
 def color_rule(api, if_broken="block", **more):
@@ -348,13 +330,15 @@ def test_escalate_goes_to_the_person_above_when_ops_reports_to_a_bot(ruled):
     assert task["owner_id"] == "human:ben" and hold["id"] in words and "gold" not in words
 
 
-def test_the_third_block_in_a_day_escalates_with_one_review_task(ruled):
-    api, _ = ruled
+def test_repeated_blocks_stay_blocks_each_recorded_with_no_review_task(ruled):
+    """A bot that keeps breaking a Block rule is blocked each time, cache hits too; each block is recorded for the
+    refusal quarantine, and none becomes an escalation."""
+    api, judge = ruled
     color_rule(api)
-    outcomes = [say(api, f"Try {n}: our favorite color is gold")["held"]["outcome"] for n in range(4)]
-    assert outcomes == ["blocked", "blocked", "escalated", "escalated"]
-    tasks = {row["task_id"] for row in sql(api, "SELECT task_id FROM org_rule_holds WHERE task_id IS NOT NULL")}
-    assert len(tasks) == 1
+    outcomes = [say(api, "Our favorite color is gold")["held"]["outcome"] for _ in range(4)]
+    assert outcomes == ["blocked"] * 4 and len(judge.calls) == 1
+    assert sql(api, "SELECT task_id FROM org_rule_holds WHERE task_id IS NOT NULL") == []
+    assert len(events(api, "rules.blocked")) == 4 and events(api, "rules.escalated") == []
 
 
 def _close(api, task_id):
@@ -373,13 +357,14 @@ def _status(api, task_id):
     return sql(api, "SELECT status FROM tasks WHERE id=?", (task_id,))[0]["status"]
 
 
-def test_a_closed_repeat_review_task_is_not_reused_for_the_next_escalation(ruled):
+def test_a_closed_review_task_is_not_reused_for_the_next_escalation(ruled):
     api, _ = ruled
-    color_rule(api)
-    held = [say(api, f"Try {n}: our favorite color is gold")["held"] for n in range(3)]
-    first = hold_row(api, held[2]["id"])["task_id"]
+    color_rule(api, if_broken="escalate")
+    held = [say(api, f"Try {n}: our favorite color is gold")["held"] for n in range(2)]
+    first = hold_row(api, held[1]["id"])["task_id"]
+    assert hold_row(api, held[0]["id"])["task_id"] == first  # one open review per rule and reviewer
     _close(api, first)  # the reviewer closes the review task: none of its holds is decided by that
-    assert hold_row(api, held[2]["id"])["state"] == "held"
+    assert hold_row(api, held[1]["id"])["state"] == "held"
     later = say(api, "Try 4: our favorite color is gold")["held"]
     assert later["outcome"] == "escalated"
     task = hold_row(api, later["id"])["task_id"]
@@ -389,10 +374,10 @@ def test_a_closed_repeat_review_task_is_not_reused_for_the_next_escalation(ruled
 
 def test_an_appeal_on_a_hold_whose_review_task_closed_opens_a_new_one(ruled):
     api, _ = ruled
-    color_rule(api)
+    color_rule(api, if_broken="escalate")
     held = [say(api, f"Try {n}: our favorite color is gold")["held"] for n in range(4)]
     first = hold_row(api, held[3]["id"])["task_id"]
-    assert hold_row(api, held[2]["id"])["task_id"] == first  # the day's repeat task, shared while open
+    assert hold_row(api, held[2]["id"])["task_id"] == first  # the rule's review, shared while open
     _close(api, first)
     appealed = post(api, f"rule-holds/{held[3]['id']}/appeal", {"why": "Gold is public."}, token="ops-test")
     task = appealed["task_id"]
@@ -402,13 +387,6 @@ def test_an_appeal_on_a_hold_whose_review_task_closed_opens_a_new_one(ruled):
     # An appeal while its review task is open keeps that task.
     again = post(api, f"rule-holds/{held[3]['id']}/appeal", {"why": "Still public."}, token="ops-test")
     assert again["task_id"] == task
-
-
-def test_cache_hits_count_toward_repeats(ruled):
-    api, judge = ruled
-    color_rule(api)
-    outcomes = [say(api, "Our favorite color is gold")["held"]["outcome"] for _ in range(3)]
-    assert outcomes[-1] == "escalated" and len(judge.calls) == 1
 
 
 def test_warn_delivers_with_a_line_and_a_named_reviewer_round_trips(ruled):
@@ -1673,16 +1651,15 @@ def test_a_warn_rule_added_since_the_hold_puts_its_line_on_the_sent_copy(ruled):
     assert "launch date" in sent[0]["body"]
 
 
-def test_retries_of_one_blocked_mail_keep_one_hold_and_the_third_escalates_it(ruled):
+def test_retries_of_one_blocked_mail_keep_one_hold_each_recorded_as_a_block(ruled):
     api, _ = ruled
     color_rule(api, reviewer="ben")
     mail = {"to": ["vendor@outside.example"], "subject": "Hi", "body": "Our favorite color is gold."}
     outcomes = [post(api, "bots/ops/mail-check", mail, token="ops-test")["held"]["outcome"] for _ in range(3)]
-    assert outcomes == ["blocked", "blocked", "escalated"]
+    assert outcomes == ["blocked"] * 3
     rows = sql(api, "SELECT id, task_id FROM org_rule_holds")
-    assert len(rows) == 1 and rows[0]["task_id"]
-    assert len(events(api, "rules.blocked")) == 2 and len(events(api, "rules.escalated")) == 1
-    assert get(api, f"rule-holds/{rows[0]['id']}", token="ben-test")["outcome"] == "escalated"
+    assert len(rows) == 1 and not rows[0]["task_id"]
+    assert len(events(api, "rules.blocked")) == 3 and events(api, "rules.escalated") == []
 
 
 def test_send_anyway_refuses_a_comment_whose_task_went_to_someone_else(ruled):

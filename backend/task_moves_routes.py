@@ -237,13 +237,11 @@ def _says(
     also: Callable[[Any, Any], Any] | None = None,
     hands_over: bool = False,
     ask: bool = False,
-    late: bool = False,
     first: Callable[..., bool] | None = None,
     unchecked: Callable[[_Moves, Any, Any], bool] | None = None,
 ) -> None:
-    """`also(c, params)`: actors the write reaches besides the task's people and `to` (an answer's asker). `late`:
-    under rules that only warn, the write goes first and its check right after; its call says where its words went
-    (org_rule_check `late_on`). `unchecked(moves, caller, params)`: a write no rule checks at all (a person's own
+    """`also(c, params)`: actors the write reaches besides the task's people and `to` (an answer's asker).
+    `unchecked(moves, caller, params)`: a write no rule checks at all (a person's own
     click on a page several people approve), so no check, nor its model, runs for it."""
     _writes[operation] = {
         "model": model,
@@ -253,7 +251,6 @@ def _says(
         "also": also,
         "hands_over": hands_over,
         "ask": ask,
-        "late": late,
         "first": first,
         "unchecked": unchecked,
     }
@@ -334,7 +331,6 @@ def _check(m: _Moves, caller: Any, tid: str, body: Any, operation: str, params: 
         to=spec["to"](body),
         also=_reached(spec, params),
         hands_over=spec["hands_over"],
-        late=spec["late"],
         ask=spec["ask"],
     )
 
@@ -407,14 +403,10 @@ def _done_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, 
     mover = m.services.mover
     _setup_finished(m, c, who, task_id)
     note, version = _carry(m, c, who, task_id, gate, body.note or "", body.version)
-    done: dict[str, Any] = H.task_done(c, who.actor, task_id, note, version, mover=mover(c, who) or None) or {}
-    # A done note is kept on the answer it gave (answers.answer names it): a late check's warning line goes there.
-    answered: str | None = done.get("answer_id")
-    if answered:
-        org_rule_check.late_on(c, gate, "answer", answer=answered)
+    H.task_done(c, who.actor, task_id, note, version, mover=mover(c, who) or None)
 
 
-_says("task_done", M.TaskDone, lambda body: [("Done", body.note)], _done_call, late=True)
+_says("task_done", M.TaskDone, lambda body: [("Done", body.note)], _done_call)
 
 
 @router.post(
@@ -1092,13 +1084,10 @@ def _ask_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, p
         seen_version=version,
         mover=mover(c, who) or None,
     )
-    if gate and gate.get("late"):
-        saved: dict[str, Any] = H.task(c, task_id) or {}
-        org_rule_check.late_on(c, gate, "task_note", task=task_id, note=saved.get("note") or "")
     return {"requirement_id": made.get("requirement_id")}
 
 
-_says("task_ask", M.TaskAsk, _ask_said, _ask_call, to=lambda body: body.to, ask=True, late=True)
+_says("task_ask", M.TaskAsk, _ask_said, _ask_call, to=lambda body: body.to, ask=True)
 
 
 @late_router.post(

@@ -301,8 +301,10 @@ ahead of time so it doesn't try.
   - **Warn** (optional): delivered with a warning line on the recipient's copy.
   - **On a completion reply**, the person waiting sees one line in the thread, without the text: "Marketing Bot's
     reply was held: it broke the rule 'X'." Same as the privacy withhold, so they don't re-ask.
-  - **Repeats:** the 3rd block of the same rule by the same bot in a day turns into Escalate for the rest of that day:
-    one review task, not one per block. Cache hits count as blocks.
+  - **Repeats:** each block is recorded (`rules.blocked`), cache hits included; a bot that keeps writing what a rule
+    blocks meets the refusal quarantine, not a separate escalation.
+  - **Warn only:** a write whose every rule only warns is checked inline, before it is saved, on the same deadline.
+    A judge that is busy, out or too slow lets it through unchecked, with no warning line and nothing queued.
 - **Reviewer and the held output:**
   - The reviewer is the rule's reviewer, else `report_managers.person_above` (first human up the chain), else the
     bot's operator, else the default person (screening's `person_for` order), else the team owner, else an admin;
@@ -479,8 +481,8 @@ reason), the rules in its detail, written in a savepoint so a failure never chan
   and tool name, and a JSON body's top-level key names; a webhook send on its event and endpoint names; Release now on
   its name; a report to Tico support on its kind. Never a value, path, query or header, so no credential reaches the
   judge.
-- **How.** The Informed only links ask one provider (no fallback), one call, no part call; a failure is unchecked.
-  Email keeps its own judge exactly as before this PR, fallback provider and part call included, and logs the rule ids
+- **How.** The Informed only links ask one provider (no fallback), one call; a failure is unchecked.
+  Email keeps its own judge exactly as before this PR, fallback provider included, and logs the rule ids
   its decision used with any unchecked reason.
 - **When.** A proxied write is judged after its destination is checked and pinned, before the key goes in; its event
   goes in the same transaction as the call's own row. Reads, and read-only MCP calls sent to exactly the tool's MCP

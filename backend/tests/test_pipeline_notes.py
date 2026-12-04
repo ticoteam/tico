@@ -109,8 +109,9 @@ def test_a_task_is_handed_its_pipeline_and_stage_notes_and_nothing_when_there_ar
     with api.app.state.store.transaction() as c:
         X.E.move(c, task["id"], QA, "human:ana", "Ready for QA")
     got = turn_notes(api, task["id"])
-    assert got["stage"].startswith("Notes for QA") and "A guard refuses it." in got["stage"]
+    assert got["stage"].startswith("Notes for QA")
     assert '--stage "QA"' in got["stage"]
+    post(api, "pipelines/eng/notes", {**APPROVAL, "guard": "no_such_guard"}, expected=422)
     # Another pipeline's task gets none of them; a proposed note reaches no turn.
     post(api, "pipelines/prod/notes/propose", {**HEAVY, "stage": "Spec"}, token="ops-test")
     assert turn_notes(api, other["id"]) == {}
@@ -246,18 +247,3 @@ def test_a_bot_proposes_with_why_and_evidence_and_the_manager_decides_never_its_
     declined = post(api, f"pipeline-notes/{other['id']}/decline", {"reason": "No evidence it helps."})
     assert declined["state"] == "declined"
     assert [n["id"] for n in notes(api)["notes"]] == []
-
-
-def test_a_guard_refusal_quotes_the_note_that_names_it_and_still_says_why_without_one(api):
-    engineering(api)
-    with api.app.state.store.transaction() as c:
-        task = X.new_task(c, "human:ana", "Fix the smoke test", "eng", assignee="bot:ops")
-        X.E.move(c, task["id"], QA, "human:ana", "Ready for QA")
-    with api.app.state.store.read() as c:
-        row = X.E.task(c, task["id"])
-        assert N.guard_why(c, row, "approval_first") == "Why: " + N.GUARDS["approval_first"]
-    note = post(api, "pipelines/eng/notes", APPROVAL)
-    with api.app.state.store.read() as c:
-        why = N.guard_why(c, row, "approval_first")
-    assert why == f"Why: Approvers got two cards for one decision. QA note {note['id']} (2026-11-18, #4237)."
-    post(api, "pipelines/eng/notes", {**APPROVAL, "guard": "no_such_guard"}, expected=422)

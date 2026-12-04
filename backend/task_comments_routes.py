@@ -391,7 +391,6 @@ def _comment_write(app, auth, s, c, who, tid, body, ingest=None, rc=None, reader
         )
     if named and not question_marks.cleared_by(c, named, msg["id"]):
         raise Problem("answered", question_marks.ANSWERED, 409)  # not cleared by it: write nothing
-    org_rule_check.late_on(c, rule, "message", message=msg["id"], task=task_id)
     rule_breaks.link(c, rule, message=msg["id"], task=task_id)
     if answers and asker:
         # The asker's own delivery was deferred with the rest: its run starts now and carries it.
@@ -540,7 +539,6 @@ def task_comment(request: Request, tid: str, body: M.TaskComment, deps: Injected
         sent.text,
         lambda c: _comment_audience(auth, s.rule_comment_audience, c, who, tid, sent),
         place=s.task_place(who, tid),
-        late=True,
     )
     # Keyed on the client's body, not the pinned one: a retry after its ❓ was answered pins nothing, and is still the
     # same request.

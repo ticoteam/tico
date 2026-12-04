@@ -65,8 +65,8 @@ prompt built around it. `notes_sent` is empty from a runner before this change.
 People who may change the pipeline add, edit and retire notes; an edit or a retire says in one line what changed and
 why, shown under the note. A bot proposes one with `tico pipeline note propose <pipeline> [--stage <stage>] --note ...
 --why ... --evidence ...`: it reaches no turn until the pipeline's manager or such a person accepts it, and the proposer
-receives the reason either way. Nobody decides their own proposal. A note may name a guard (`approval_first`): that
-guard's refusal then quotes the note's why.
+receives the reason either way. Nobody decides their own proposal. A note may name a guard (`approval_first`), kept with
+the note; no write refuses on it.
 
 ### Moving a task to another pipeline
 

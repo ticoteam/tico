@@ -5,7 +5,6 @@ fictional company's people and bots."""
 import threading
 
 from backend import models as M
-from backend import org_rule_check
 from backend import question_marks as Q
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post
@@ -242,7 +241,6 @@ def test_send_anyway_of_a_held_answer_checks_again_that_the_question_is_open(rul
     )
     r = tap(api, mark, f"Yes, and our {NEEDLE} teal")
     assert r.status_code == 200 and "held" in r.json(), r.text
-    org_rule_check.settle_parts()
     assert cleared(api, mark) is None  # held: nothing sent, still open
     assert tap(api, mark, "Next week").status_code == 200
     held = r.json()["held"]

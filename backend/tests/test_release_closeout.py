@@ -341,7 +341,6 @@ def test_release_slack_rechecks_rules_changed_during_the_jira_read(company, rele
     monkeypatch.setattr(JS, "call", live)
     gateway.clock = lambda: row["next_attempt_at"]
     gateway.deliver()
-    OR.settle_parts()
     with company.read() as c:
         assert actions(c, task_id)["post"]["state"] == "blocked"
     assert not gateway.slack.posts
@@ -417,7 +416,6 @@ def test_send_anyway_resumes_the_held_release_reply_through_live_jira(company, r
             {"kind": "internal", "text": COLOR, "who": {"everyone": True}, "with": {}, "if_broken": "block"},
         )
     gateway.deliver()
-    OR.settle_parts()
     with company.read() as c:
         held = actions(c, task_id)["post"]
         hold = dict(c.execute("SELECT * FROM org_rule_holds WHERE operation='slack_post'").fetchone())

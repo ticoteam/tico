@@ -6,10 +6,7 @@ Validate ends on a Checked in production page a bot makes and Jev checks, with n
 to Done. On Nov 12 every item in Validate waited on a person anyway, 8 of 9 as a bot's bare question ("go and check it
 on your phone"). So a bot's ask of a person on a task in Validate:
 
-- A ❓ (`check_question`, from question_marks) is a check or a decision: refused with ASK_OK once the page passed,
-  else with FIRST and OWN_TASK (a decision, such as which host or who pays, is its own task). The person is never
-  asked to test.
-- An OK (`check_ask`, from task_engine.add_requirement) is refused too (NOBODY_ASKED): the decision model passing the
+- An OK (`check_ask`, from task_engine.add_requirement) is refused (NOBODY_ASKED): the decision model passing the
   page ends the stage, and no bot asks a person for an OK. An OK a bot asked before that rule waits on Jev until Jev
   passes the page (`held`, from task_requirements._ok), so it reaches the person only with a passed page beside it.
 - An OK bound to an action (task_asks.ask_ok: send, spend, publish) is that action's own and is never held here.
@@ -42,8 +39,6 @@ STAGES = re.compile(r"product-validate(?:-[0-9]+)?")
 BACK_TO = "product-in-development"  # the pair's Product: entering it files new Engineering work
 PAGE = "Checked in production page"
 FIRST = "Make the Checked in production page first."
-OWN_TASK = "Ask it as its own task, or as an OK for that action."
-ASK_OK = "The page passed: Validate ends on it, and nobody is asked."
 NOBODY_ASKED = "Validate ends when the decision model passes the Checked in production page: nobody is asked for an OK."
 HELD = "Waits for the Decision model to pass the Checked in production page"
 NOT_VALIDATED = "Not validated"
@@ -84,14 +79,6 @@ def _refuse(conn: "sqlite3.Connection", by: str, detail: str, task_id: str) -> N
     from . import task_engine as E
 
     E._refuse(conn, by, "task_requirement", detail, task_id)  # pyright: ignore[reportPrivateUsage]
-
-
-def check_question(conn: "sqlite3.Connection", row: Row, bot: str, person: object) -> None:
-    """Refuses a bot's ❓ to a person on a task in Validate (see the module)."""
-    if not applies(row, bot, person):
-        return
-    _, standing = page_of(conn, row)
-    _refuse(conn, bot, ASK_OK if standing and standing.met else f"{FIRST} {OWN_TASK}", str(row["id"]))
 
 
 def check_ask(conn: "sqlite3.Connection", row: Row, by: str, person: object, shows: object) -> object:

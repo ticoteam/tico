@@ -88,15 +88,6 @@ def run(store, onboarding, telemetry, vault=None):
             old_questions.carry_over(c)
     except Exception as exc:  # noqa: BLE001 - one failed job must not prevent the remaining jobs
         telemetry.capture("old_questions", exc)
-    # Rule reviews made one per hold become one per rule and reviewer, the extra tasks closed saying where their holds
-    # went (backend/org_rule_check.py regroup_reviews). Idempotent: a later start finds one task per rule.
-    try:
-        from . import org_rule_check
-
-        with _transaction(store) as c:
-            org_rule_check.regroup_reviews(c)
-    except Exception as exc:  # noqa: BLE001 - one failed job must not prevent the remaining jobs
-        telemetry.capture("rule_reviews", exc)
     # Tico's library skills are approved skills in the directory, installable by anyone (backend/skill_library.py):
     # one sha compare when this release changed none. TICO_SKILL_LIBRARY=off (the tests, conftest.py) skips it.
     if os.environ.get("TICO_SKILL_LIBRARY", "").strip().lower() != "off":

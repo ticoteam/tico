@@ -37,8 +37,6 @@ def ruled(api):
     org(api)
     judge = api.app.state.judge = Judge()
     yield api, judge
-    # A committed mail hold starts a part check that can still own a pooled read at teardown.
-    K.settle_parts()
 
 
 def link_events(api, link):
@@ -130,16 +128,12 @@ def test_release_now_checks_again_when_the_open_task_went_between_its_read_and_i
     assert len(judge.read) == 1 and [a for _, a, _ in link_events(api, "release")] == ["rules.refused"]
 
 
-def test_a_link_check_makes_one_call_at_most_and_no_part_call(ruled, monkeypatch):
+def test_a_link_check_makes_one_call_at_most(ruled, monkeypatch):
     api, judge = ruled
     made = rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block"})
     store = api.app.state.store
     found = L.check_as(store, judge, "bot:ops", "bot:ops", "", "tool:x", "tool_call", "Our favorite color is gold")
     assert (found["outcome"], found["broken"], len(judge.read)) == ("refused", [made["id"]], 1)
-    # The same check through org_rule_check with no budget marks the held verdict for its part call; a link's never.
-    marked = K.check_as(store, judge, "bot:ops", "bot:ops", "", "tool_call", "Hello there. Our favorite color is blue.")
-    plain = K.check_as(store, judge, "bot:ops", "bot:ops", "", "tool_call", "Our favorite color is red", parts=False)
-    assert "parts_later" in marked and "parts_later" not in plain
     # Rules that need two calls: unchecked, nothing asked.
     real = K.J.pack
     monkeypatch.setattr(K.J, "pack", lambda rules, build: (real(rules, build) or []) * 2)
@@ -341,10 +335,6 @@ def test_email_keeps_its_own_judge_and_falls_back_to_a_second_provider(ruled):
 
     def up(state, questions, label=None):
         asked.append("second")
-        if str(label or "").startswith("rule-part@"):  # the held mail's part call: point at the part with the needle
-            hit = next(p["id"] for p in state["parts"] if "favorite color is" in p["text"].lower())
-            answers = {qid: {"type": "choice", "choice": hit, "confidence": 0.9} for qid in questions}
-            return {"model": "jev-1.14", "usage": {"input_tokens": 10, "output_tokens": 0}, "ms": 1, "answers": answers}
         return Judge()(state, questions, label)
 
     api.app.state.judge = type("Two", (), {"steps": [down, up]})()
@@ -356,19 +346,14 @@ def test_email_keeps_its_own_judge_and_falls_back_to_a_second_provider(ruled):
     gate = S.rule_gate(api.app, api.app.state.store, Identity("bot:ops", "bot", agent="test"), snap)
     with api.app.state.store.transaction() as c:
         assert gate(c)["outcome"] == "held"
-    # The held mail's part call (org_rule_check._start_parts) asks the same chain on its own thread after the write:
-    # wait for it, so both calls are counted, each falling back from the first provider to the second.
-    K.settle_parts()
-    assert asked == ["first", "second", "first", "second"]
+    assert asked == ["first", "second"]
     assert link_events(api, "email")[0][2]["rules"] == [blocked["id"]]
-    # Both calls answered from the second provider, none failed: the part call's answer is the held part on the hold.
+    # The call answered from the second provider, not failed.
     with api.app.state.store.read() as c:
         calls = [
             json.loads(r[0]) for r in c.execute("SELECT detail FROM events WHERE action='judge.call' ORDER BY rowid")
         ]
-        [verdict] = [json.loads(r[0]) for r in c.execute("SELECT verdict FROM org_rule_holds WHERE operation='mail'")]
-    assert len(calls) == 2 and all(call.get("fallback") and "error" not in call for call in calls)
-    assert verdict["parts"] == {blocked["id"]: "Our favorite color is gold."} and "parts_pending" not in verdict
+    assert len(calls) == 1 and all(call.get("fallback") and "error" not in call for call in calls)
 
 
 def test_a_mail_decision_keeps_its_unchecked_reason_beside_a_directory_warning(ruled):
