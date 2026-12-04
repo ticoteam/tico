@@ -112,8 +112,8 @@ def test_warning_requires_evidence_of_a_computer_api_login_and_a_capable_harness
 def test_health_preserves_folder_failure_reason_without_exposing_it_to_members(api):
     machine = runner(api, label='Acme workstation')
     assign(api, machine, 'ops')
-    set_runtime(api, 'musecode')
-    reason = "Muse Code can't save sessions: the bot user can't write /srv/acme/muse/sessions (read-only)"
+    set_runtime(api, 'codex')
+    reason = "Codex can't save sessions: the bot user can't write /srv/acme/codex/sessions (read-only)"
     row = {'installed': True, 'authenticated': 'failed', 'detail': reason}
     # Older runners report the folder in detail; newer ones also send data_problem.
     for explicit_problem in (False, True):
@@ -127,7 +127,7 @@ def test_health_preserves_folder_failure_reason_without_exposing_it_to_members(a
                 'version': 'test',
                 'platform': 'test',
                 'capabilities': ['computer_logins_v1'],
-                'readiness': {'schema_version': 1, 'runtimes': {'musecode': row}},
+                'readiness': {'schema_version': 1, 'runtimes': {'codex': row}},
             },
             machine['token'],
         )
@@ -148,7 +148,7 @@ def test_health_preserves_folder_failure_reason_without_exposing_it_to_members(a
             'readiness': {
                 'schema_version': 1,
                 'runtimes': {
-                    'musecode': {'installed': True, 'authenticated': 'missing', 'detail': 'Muse Code login required'}
+                    'codex': {'installed': True, 'authenticated': 'missing', 'detail': 'Codex login required'}
                 },
             },
         },

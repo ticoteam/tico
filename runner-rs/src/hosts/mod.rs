@@ -19,7 +19,6 @@ pub mod grok;
 mod hub_paths;
 #[cfg(test)]
 mod isolationtests;
-pub mod musecode;
 mod native;
 mod oneshot;
 pub mod pi;
@@ -1174,7 +1173,6 @@ pub enum Host {
     Claude(claude::ClaudeHost),
     Codex(codex::CodexHost),
     Antigravity(antigravity::AntigravityHost),
-    MuseCode(musecode::MuseCodeHost),
     Pi(pi::PiHost),
     /// A CLI whose manifest says `protocol = "acp"` (Grok Build, the Gemini CLI, Cursor's agent), on the generic ACP
     /// host.
@@ -1211,7 +1209,6 @@ impl Host {
             Host::Claude(h) => h.track_allocation(turn),
             Host::Codex(h) => h.track_allocation(turn),
             Host::Antigravity(h) => h.track_allocation(turn),
-            Host::MuseCode(h) => h.track_allocation(turn),
             Host::Pi(h) => h.track_allocation(turn),
             Host::Acp(h) => h.track_allocation(turn),
         }
@@ -1247,10 +1244,6 @@ impl Host {
             Host::Claude(h) => h.start().await,
             Host::Codex(h) => h.start().await,
             Host::Antigravity(h) => h.start(),
-            Host::MuseCode(h) => {
-                h.start();
-                Ok(())
-            }
             Host::Pi(h) => {
                 h.start();
                 Ok(())
@@ -1267,7 +1260,6 @@ impl Host {
             Host::Claude(h) => h.stop().await,
             Host::Codex(h) => h.stop().await,
             Host::Antigravity(h) => h.stop().await,
-            Host::MuseCode(h) => h.stop().await,
             Host::Pi(h) => h.stop().await,
             Host::Acp(h) => h.stop().await,
         }
@@ -1278,7 +1270,6 @@ impl Host {
             Host::Claude(h) => h.alive(),
             Host::Codex(h) => h.alive(),
             Host::Antigravity(h) => h.alive(),
-            Host::MuseCode(h) => h.alive(),
             Host::Pi(h) => h.alive(),
             Host::Acp(h) => h.alive(),
         }
@@ -1290,7 +1281,6 @@ impl Host {
             Host::Claude(_) => "claude",
             Host::Codex(_) => "codex",
             Host::Antigravity(_) => "antigravity",
-            Host::MuseCode(_) => "musecode",
             Host::Pi(_) => "pi",
             Host::Acp(h) => h.runtime(),
         }
@@ -1312,7 +1302,6 @@ impl Host {
             Host::Claude(h) => Ok(h.start_thread(settings)),
             Host::Codex(h) => h.start_thread(bot, settings).await,
             Host::Antigravity(h) => Ok(h.start_thread(settings)),
-            Host::MuseCode(h) => Ok(h.start_thread(settings)),
             Host::Pi(h) => Ok(h.start_thread(settings)),
             Host::Acp(h) => h.start_thread(bot, settings).await,
         }
@@ -1341,7 +1330,6 @@ impl Host {
             Host::Claude(h) => Ok(h.resume_thread(thread_id, settings)),
             Host::Codex(h) => h.resume_thread(thread_id, settings).await,
             Host::Antigravity(h) => h.resume_thread(thread_id, settings),
-            Host::MuseCode(h) => Ok(h.resume_thread(thread_id, settings)),
             Host::Pi(h) => Ok(h.resume_thread(thread_id, settings)),
             Host::Acp(h) => h.resume_thread(thread_id, settings).await,
         }
@@ -1360,7 +1348,6 @@ impl Host {
             }
             Host::Codex(h) => h.start_turn(thread_id, text, effort).await,
             Host::Antigravity(h) => h.start_turn(thread_id, text, effort).await,
-            Host::MuseCode(h) => h.start_turn(thread_id, text, effort),
             Host::Pi(h) => h.start_turn(thread_id, text, effort).await,
             Host::Acp(h) => h.start_turn(thread_id, text).await,
         }
@@ -1371,9 +1358,6 @@ impl Host {
             Host::Claude(h) => h.steer(thread_id, turn_id, text),
             Host::Codex(h) => h.steer(thread_id, turn_id, text).await,
             Host::Antigravity(h) => h.steer(thread_id, turn_id, text).await,
-            Host::MuseCode(_) => Err(HostError::SteerRefused(
-                "Muse Code cannot steer a running turn".into(),
-            )),
             Host::Pi(h) => h.steer(thread_id, turn_id, text).await,
             Host::Acp(h) => h.steer(thread_id, turn_id, text).await,
         }
@@ -1389,7 +1373,6 @@ impl Host {
             Host::Claude(h) => h.interrupt(thread_id, turn_id),
             Host::Codex(h) => return h.interrupt(thread_id, turn_id).await.map(|()| vec![]),
             Host::Antigravity(h) => h.interrupt().await,
-            Host::MuseCode(h) => h.interrupt(thread_id, turn_id),
             Host::Pi(h) => return Ok(h.interrupt(turn_id).await),
             Host::Acp(h) => return h.interrupt(thread_id).await.map(|()| vec![]),
         }
@@ -2417,32 +2400,8 @@ pub fn prepare_login_home(runtime: &str, env: &Env) {
     }
 }
 
-/// Points `env` at the host's own config folder (`own_config_home`), so a login or status check sees the login its
-/// turns use rather than the operator's. False for a host without one.
-pub fn use_own_config_home(
-    runtime: &str,
-    profile: Option<&crate::profiles::Profile>,
-    env: &mut Env,
-) -> bool {
-    match runtime {
-        "musecode" => {
-            env.remove("MUSE_AUTH_PATH");
-            env.insert(
-                "XDG_CONFIG_HOME".into(),
-                musecode::config_home(profile).display().to_string(),
-            );
-            env.insert(
-                "XDG_DATA_HOME".into(),
-                musecode::data_home(profile).display().to_string(),
-            );
-            true
-        }
-        _ => false,
-    }
-}
-
-/// A runtime's version the probe just read, for a host that keeps per-version facts (Claude Code's features, whether
-/// Muse Code takes an optional MCP server): read here, when the version is new, so a turn starts no process for them.
+/// A runtime's version the probe just read, for a host that keeps per-version facts (Claude Code's features): read
+/// here, when the version is new, so a turn starts no process for them.
 pub async fn note_version(runtime: &str, version: &str, stamp: Option<String>) {
     if runtime == "claude" {
         claude::note_version_of(
@@ -2450,9 +2409,6 @@ pub async fn note_version(runtime: &str, version: &str, stamp: Option<String>) {
             version,
             stamp,
         );
-    }
-    if runtime == "musecode" {
-        musecode::note_version(&[crate::harness_tools::executable_for(runtime)], version);
     }
 }
 
@@ -2464,18 +2420,9 @@ pub fn version_stamp(runtime: &str) -> Option<String> {
         .flatten()
 }
 
-/// A folder the host's turns write that the bot user cannot (Muse Code's data home), as a readiness problem.
-pub fn data_problem(runtime: &str, profile: Option<&crate::profiles::Profile>) -> Option<String> {
-    match runtime {
-        "musecode" => musecode::data_problem(&musecode::data_home(profile)),
-        _ => None,
-    }
-}
-
 /// `sign_in_status.check = "file"`: whether the host's login file is there in `env` (None: not readable).
 pub fn file_signed_in(runtime: &str, env: &Env) -> Option<bool> {
     match runtime {
-        "musecode" => musecode::signed_in(&musecode::auth_file(env)),
         "grok" => grok::signed_in(env),
         _ => None,
     }
@@ -2485,14 +2432,6 @@ pub fn file_signed_in(runtime: &str, env: &Env) -> Option<bool> {
 pub fn file_sign_in_detail(runtime: &str, env: &Env) -> Option<&'static str> {
     match runtime {
         "grok" => grok::sign_in_detail(env),
-        _ => None,
-    }
-}
-
-/// Why the host's login file cannot be used, when `file_signed_in` gives no answer for a reason the person can fix.
-pub fn file_problem(runtime: &str, env: &Env) -> Option<String> {
-    match runtime {
-        "musecode" => musecode::store_problem(&musecode::auth_file(env)),
         _ => None,
     }
 }
@@ -2507,7 +2446,6 @@ pub fn models(
     match runtime {
         "codex" => crate::readiness::codex_models(profile.and_then(|p| p.home("codex"))),
         "claude" => claude::models(version),
-        "musecode" => musecode::MODELS.iter().map(|s| s.to_string()).collect(),
         "pi" => pi::model_names(),
         // An ACP CLI's own list, from its manifest's `[acp.models]` (the Gemini CLI's, Cursor's).
         other => crate::harness_tools::acp_spec(other)

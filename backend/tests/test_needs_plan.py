@@ -71,6 +71,23 @@ def test_an_agent_waits_for_a_plan_while_setup_is_owed_and_runs_once_one_is_conn
     assert claim(api, machine, "ops")["config"]["model"] == GATEWAY_CHECK["model"]
 
 
+def test_a_meta_key_saved_for_retired_muse_code_is_no_plan(api, monkeypatch):
+    """A lone Meta key from Muse Code, and an older computer's Muse sign-in, run nothing: the agent still waits."""
+    machine = company(api, monkeypatch, ["ops"], owed=True)
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO model_subscriptions(id,name,kind,sealed,status,added_by,created_at,updated_at) "
+            "VALUES('meta-1','Meta','meta_key','','working','human:ana',?,?)",
+            (H.now(), H.now()),
+        )
+        readiness = {"schema_version": 1, "runtimes": {"musecode": {"installed": True, "authenticated": "ready"}}}
+        c.execute(
+            "UPDATE runner_states SET readiness=? WHERE runner_id=?", (json.dumps(readiness), machine["runner_id"])
+        )
+        assert not setup_drafts.plan_connected(c)
+        assert setup_drafts.plan_owed(c)
+
+
 def test_the_assistant_runs_though_agents_waiting_for_a_plan_are_ahead_of_it(api, monkeypatch):
     """The recommended path: agents on Claude, nobody signed in yet, so every turn would move to the Gateway."""
     credentials.setup(api)

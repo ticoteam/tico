@@ -1,5 +1,5 @@
 """The runner's contract: the Rust `tico-runner run` (runner-rs/), run as a real process against a real listening API,
-with fake `claude`, `codex`, `gemini`, `agy`, `muse`, `pi`, `cursor-agent`, `grok` and `copilot` executables first on PATH
+with fake `claude`, `codex`, `gemini`, `agy`, `pi`, `cursor-agent`, `grok` and `copilot` executables first on PATH
 (runner_support/tests/conformance/). Every scenario runs on every harness, and checks the result through the server: the claim, the streamed events, the completion and its Idempotency-Keys, granted
 credentials and their redaction, session resume, and recovery after the runner is killed mid-turn.
 
@@ -290,15 +290,6 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
             assert env["COPILOT_HOME"].endswith("/copilot/ops") and "/.copilot" not in env["COPILOT_HOME"]
         else:
             assert calls[0]["argv"][calls[0]["argv"].index("--model") + 1] == "auto"
-    elif computer.harness == "musecode":
-        # Each thread's turns name the one Muse session Tico made for it; the launcher never updates itself.
-        named = [call["argv"][call["argv"].index("--session-id") + 1] for call in calls]
-        assert len(calls) == 3 and named[0] == named[1] != named[2]
-        assert all(call["env"]["MUSE_NO_AUTO_UPDATE"] == "1" for call in calls)
-        # Sessions and their locks go to Tico's own data folder, never ~/.local/share (Dev 329).
-        data = computer.config.parent / f"state-{computer.registration['runner_id']}" / "musecode" / "data"
-        assert all(call["env"]["XDG_DATA_HOME"] == str(data) for call in calls)
-        assert (data / "muse" / "sessions").is_dir()
     else:
         # The follow-up is the next turn in the app-server kept for the thread (no resume); another thread starts its own.
         starts = [c["method"] for c in calls if c.get("method") in ("thread/start", "thread/resume")]
@@ -828,7 +819,7 @@ def test_a_fallback_out_of_quota_too_moves_the_turn_on_and_is_skipped_next_time(
     saved = api.put(
         "/api/v2/providers",
         json={
-            "enabled": ["anthropic", "openai", "meta"],
+            "enabled": ["anthropic", "openai", "google"],
             "model": view["default"]["model"] or "",
             "expected_revision": view["revision"],
             "auto_fallback": True,
@@ -840,19 +831,19 @@ def test_a_fallback_out_of_quota_too_moves_the_turn_on_and_is_skipped_next_time(
     msg = post(api, "chat/ops", {"text": "Please LIMIT yourself"})  # Codex fails this on its usage limit
     assert until(lambda: reply_to(api, msg["conversation_id"]), "the second fallback's reply")["body"] == "Acme reply."
     first = until(lambda: (computer.attempts() or [{}])[-1].get("result"), "the completion")
-    assert first["outcome"] == "completed" and first["fallback"] == "musecode" and first["primary_limited"] is True
+    assert first["outcome"] == "completed" and first["fallback"] == "antigravity" and first["primary_limited"] is True
     assert not first.get("limited")
-    assert [p["harness"] for p in computer.prompts()] == ["claude", "codex", "musecode"]
+    assert [p["harness"] for p in computer.prompts()] == ["claude", "codex", "antigravity"]
     diagnostics = [
         e["payload"].get("text", "")
         for e in computer.events(computer.attempts()[-1]["id"])
         if e["kind"] == "diagnostic"
     ]
     assert any(d.startswith("claude hit its usage limit; running this turn on codex") for d in diagnostics), diagnostics
-    assert any(d.startswith("codex hit its usage limit; running this turn on musecode") for d in diagnostics), (
+    assert any(d.startswith("codex hit its usage limit; running this turn on antigravity") for d in diagnostics), (
         diagnostics
     )
-    # The next turn: Claude is still out of quota, and so is this computer's Codex login, so Muse Code takes it at once.
+    # The next turn: Claude is still out of quota, and so is this computer's Codex login, so Antigravity takes it at once.
     # Both logins are held (backend/login_holds.py, Dev 241): the turn never prompts either of them again.
     post(api, "chat/ops", {"text": "Please LIMIT yourself again"})
     second = until(
@@ -861,15 +852,15 @@ def test_a_fallback_out_of_quota_too_moves_the_turn_on_and_is_skipped_next_time(
         ),
         "the second completion",
     )
-    assert second["outcome"] == "completed" and second["fallback"] == "musecode"
-    assert [p["harness"] for p in computer.prompts()] == ["claude", "codex", "musecode", "musecode"]
+    assert second["outcome"] == "completed" and second["fallback"] == "antigravity"
+    assert [p["harness"] for p in computer.prompts()] == ["claude", "codex", "antigravity", "antigravity"]
     diagnostics = [
         e["payload"].get("text", "")
         for e in computer.events(computer.attempts()[-1]["id"])
         if e["kind"] == "diagnostic"
     ]
     assert any(
-        d.startswith("claude login held (usage limit)") and d.endswith("; running this turn on musecode")
+        d.startswith("claude login held (usage limit)") and d.endswith("; running this turn on antigravity")
         for d in diagnostics
     ), diagnostics
 
@@ -888,7 +879,7 @@ def test_a_fallback_chain_stops_before_a_third_usage_segment(api, computer):
     saved = api.put(
         "/api/v2/providers",
         json={
-            "enabled": ["anthropic", "openai", "meta"],
+            "enabled": ["anthropic", "openai", "google"],
             "model": view["default"]["model"] or "",
             "expected_revision": view["revision"],
             "auto_fallback": True,
@@ -908,10 +899,10 @@ def test_a_fallback_chain_stops_before_a_third_usage_segment(api, computer):
         if e["kind"] == "diagnostic" and e["payload"].get("fallback")
     ]
     segments = [s["runtime"] for s in result["usage"]["segments"]]
-    if spends == "claude":  # Codex refused with nothing spent: Muse Code still takes the turn
-        assert result["outcome"] == "completed" and result["fallback"] == "musecode" and not result.get("limited")
-        assert hops == ["codex", "musecode"]
-        assert segments == ["claude", "musecode"]
+    if spends == "claude":  # Codex refused with nothing spent: Antigravity still takes the turn
+        assert result["outcome"] == "completed" and result["fallback"] == "antigravity" and not result.get("limited")
+        assert hops == ["codex", "antigravity"]
+        assert segments == ["claude", "antigravity"]
     else:  # No third hop in this attempt; the server takes its two segments.
         assert result.get("limited") and result["fallback"] == "codex"
         assert hops == ["codex"]
@@ -1642,50 +1633,3 @@ def test_behind_a_proxy_that_refuses_default_user_agents_the_runner_and_hub_get_
     finally:
         machine.stop()
         proxy.close()
-
-
-def test_a_muse_data_folder_the_bot_cannot_write_is_a_readiness_problem_naming_it(api, live, tmp_path, rust_binary):
-    """A Muse Code data folder already there that the turn's user cannot write (as ~/.local/share/muse was on the
-    Team box, left by turns before isolation) shows on the Computer as not ready, naming it, not as failed turns."""
-    computer = Computer(api, live, tmp_path, "musecode", rust_binary)
-    sessions = (
-        computer.config.parent
-        / f"state-{computer.registration['runner_id']}"
-        / "musecode"
-        / "data"
-        / "muse"
-        / "sessions"
-    )
-    sessions.mkdir(parents=True)
-    sessions.chmod(0o555)
-    if os.access(sessions, os.W_OK):
-        sessions.chmod(0o755)
-        pytest.skip("root writes a read-only folder anyway")
-    try:
-        with computer.output.open("a") as out:
-            computer.process = subprocess.Popen(
-                [str(computer.binary), "--config", str(computer.config), "run"],
-                cwd=ROOT,
-                env=computer.env,
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        # The folder is named apart from the sign-in once the runner has read the server's config (it takes the field).
-        row = until(
-            lambda: (
-                (computer.readiness().get("ops") or {}).get("data_problem")
-                and computer.readiness()["ops"]
-                or computer.died()
-            ),
-            "a heartbeat naming the data folder",
-        )
-        assert not computer.died(), computer.output.read_text()[-3000:]
-        assert row["ready"] is False and row["sign_in"] == "failed", row
-        assert any(str(sessions) in p and "can't write" in p for p in row["problems"]), row["problems"]
-        # Named apart from a sign-in, so the Computers page shows the folder instead of "Signed out" (QA, Dev 329).
-        assert str(sessions) in row.get("data_problem", ""), row
-        assert not any("sign" in p.lower() for p in row["problems"]), row["problems"]
-    finally:
-        sessions.chmod(0o755)
-        computer.stop()

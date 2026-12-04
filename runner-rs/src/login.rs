@@ -1224,10 +1224,6 @@ fn login_env(
             env.remove(&key);
         }
     }
-    if crate::harness_tools::caps(runtime).own_config_home {
-        // Bot turns read this host's login from Tico's own config folder, never the operator's.
-        crate::hosts::use_own_config_home(runtime, profile.as_ref(), &mut env);
-    }
     // The person opens a sign-in link on their own screen, not on this machine.
     env.insert("BROWSER".into(), "true".into());
     env.insert("NO_COLOR".into(), "1".into());
@@ -2989,10 +2985,7 @@ impl Logins {
                 runner,
                 &default,
             );
-        } else if named.as_ref().is_some_and(|p| p.share_operator)
-            && !crate::harness_tools::caps(&s.runtime).own_config_home
-        {
-            // A host with its own config folder never uses the operator's login, so a shared profile still signs in to Tico's own.
+        } else if named.as_ref().is_some_and(|p| p.share_operator) {
             s.finish(
                 "failed",
                 &format!(

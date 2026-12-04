@@ -120,17 +120,6 @@ impl Runner {
                 tx,
                 self.keeper.clone(),
             )),
-            "musecode" => Host::MuseCode(crate::hosts::musecode::MuseCodeHost::on_config(
-                bot,
-                vec![crate::harness_tools::executable_for("musecode")],
-                None,
-                crate::isolation::bot_state(&self.state.directory).join("musecode"),
-                (
-                    crate::hosts::musecode::config_home(profile),
-                    crate::hosts::musecode::data_home(profile),
-                ),
-                tx,
-            )),
             "pi" => Host::Pi(crate::hosts::pi::PiHost::new(
                 bot,
                 vec![crate::harness_tools::executable_for("pi")],

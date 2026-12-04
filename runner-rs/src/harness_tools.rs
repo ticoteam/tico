@@ -33,7 +33,7 @@ const POLICIES: &[&str] = &["latest", "pinned"];
 const AUTH_METHODS: &[&str] = &["device-code", "subscription", "api-key"];
 const ACTIONS: &[&str] = &["update", "pin", "unpin"];
 /// The adapters hosts/mod.rs has (a manifest's `host` must name one, unless it runs on the generic ACP host).
-const HOSTS: &[&str] = &["antigravity", "claude", "codex", "musecode", "pi", "fake"];
+const HOSTS: &[&str] = &["antigravity", "claude", "codex", "pi", "fake"];
 const VERSION_TIMEOUT_S: u64 = 60;
 pub const CHECK_EVERY_S: f64 = 24.0 * 3600.0;
 const RETRY_AFTER_S: f64 = 30.0 * 60.0;
@@ -61,10 +61,6 @@ const BUILT_IN: &[(&str, &str)] = &[
         include_str!("../harnesses/gemini-cli.toml"),
     ),
     ("grok.toml", include_str!("../harnesses/grok.toml")),
-    (
-        "muse-code.toml",
-        include_str!("../harnesses/muse-code.toml"),
-    ),
     ("pi.toml", include_str!("../harnesses/pi.toml")),
     (
         "antigravity.toml",
@@ -132,7 +128,6 @@ pub struct Capabilities {
     pub profile_dirs: Vec<String>,
     /// Variables the CLI reads ahead of `profile_home` (Claude Code: CLAUDE_CONFIG_DIR); a profile's environment drops them.
     pub profile_home_overrides: Vec<String>,
-    pub own_config_home: bool,
     /// "" | refresh | turns | manual
     pub weekly_usage: String,
     /// "" | status-json | app-server: where the signed-in account is read (crate::accounts)
@@ -182,7 +177,6 @@ impl Default for Capabilities {
             profile_home: String::new(),
             profile_dirs: vec![],
             profile_home_overrides: vec![],
-            own_config_home: false,
             weekly_usage: String::new(),
             account: String::new(),
             tool_events: false,
@@ -782,7 +776,6 @@ fn parse_capabilities(raw: Option<&toml::Value>, at: &str) -> Result<Capabilitie
             "profile_home" => c.profile_home = text(k, v)?,
             "profile_dirs" => c.profile_dirs = list(k, v)?,
             "profile_home_overrides" => c.profile_home_overrides = list(k, v)?,
-            "own_config_home" => c.own_config_home = flag(k, v)?,
             "weekly_usage" => c.weekly_usage = choice(k, v, &["refresh", "turns", "manual"])?,
             "account" => c.account = choice(k, v, &["status-json", "app-server"])?,
             "tool_events" => c.tool_events = flag(k, v)?,
@@ -971,7 +964,7 @@ pub fn turn_executables() -> Vec<String> {
 }
 
 /// The login command (argv after the executable) and whether it needs a terminal, per host (login.py COMMANDS).
-/// The manifest's `[env]` for a host: set on its logins and version probes (e.g. MUSE_NO_AUTO_UPDATE).
+/// The manifest's `[env]` for a host: set on its logins and version probes (e.g. Cursor's AGENT_CLI_CREDENTIAL_STORE).
 pub fn env_for(runtime: &str) -> Vec<(String, String)> {
     manifests()
         .values()
@@ -2791,7 +2784,7 @@ default_model = "acme-1"
     #[test]
     fn shipped_manifests_parse_and_claim_once() {
         let all = built_in();
-        assert_eq!(all.len(), 9);
+        assert_eq!(all.len(), 8);
         let claude = &all["claude-code"];
         assert_eq!(
             (
@@ -2899,10 +2892,10 @@ default_model = "acme-1"
             ".local/bin/cursor-agent"
         );
         assert_eq!(
-            all["muse-code"].env,
+            all["cursor-agent"].env,
             [
-                ("MUSE_NO_AUTO_UPDATE", "1"),
-                ("TBH_CREDENTIAL_BACKEND", "file")
+                ("AGENT_CLI_CREDENTIAL_STORE", "file"),
+                ("NO_OPEN_BROWSER", "1")
             ]
             .map(|(k, v)| (k.to_string(), v.to_string()))
         );

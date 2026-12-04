@@ -2,6 +2,7 @@
 and the only thing that decides a bot's runtime and model when the bot names none."""
 
 import re
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -595,3 +596,17 @@ def test_github_copilot_from_the_acp_registry_is_a_harness_a_bot_can_pick_and_cl
     post(api, "chat/ops", {"text": "Say hello."})
     config = claim(api, r)["config"]
     assert (config["runtime"], config["harness"], config["model"]) == ("copilot", "copilot", "copilot-auto")
+
+
+def test_a_company_default_saved_on_retired_muse_code_reads_as_no_default():
+    """An install that chose Muse Code before it was retired keeps its record; its bots follow the first enabled
+    provider (Meta's models now run on pi) instead of a runtime no computer starts."""
+    record = P._record({"enabled": ["meta"], "runtime": "musecode", "model": "muse-spark-1.3", "revision": 3})
+    assert (record["enabled"], record["runtime"], record["model"]) == (["meta"], "", "")
+    assert P.resolve(record) == ("pi", "llama-4-maverick")
+    # The same choice still in an install's environment seeds the company on first boot instead of failing it.
+    for runtime, model in (("musecode", "muse-spark-1.3"), ("", "muse-wonder-1.0")):
+        seed = SimpleNamespace(
+            enabled_providers=["meta"], default_runtime=runtime, default_model=model, models_preset=""
+        )
+        assert P.env_seed(seed) == {"enabled": ["meta"], "runtime": "pi", "model": "llama-4-maverick"}

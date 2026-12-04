@@ -17,7 +17,6 @@ HARNESS_CATALOG = (
     {"id": "pi", "label": "pi (openrouter)", "runtime": "pi"},
     {"id": "cursor", "label": "Cursor Agent", "runtime": "cursor", "offered": False},
     {"id": "copilot", "label": "GitHub Copilot", "runtime": "copilot"},
-    {"id": "musecode", "label": "Muse Code (Meta)", "runtime": "musecode"},
     # An external agent: it runs somewhere Tico does not manage, holds its own model and
     # provider, and reaches the hub with a bot credential over MCP or the `tico` CLI. No
     # runner claims work for it; it reads its inbox on its own schedule (docs/hermes-agents.md).
@@ -33,6 +32,17 @@ HARNESS_CATALOG = (
     {"id": "muse", "label": "muse", "runtime": "muse", "external": True},
 )
 HARNESS_BY_ID = {row["id"]: row for row in HARNESS_CATALOG}
+# Muse Code, retired: its runtime and manifest names, which older rows may still hold. A fallback saved on it reads as
+# none (normalize_fallback), so the company's own fallbacks stay in reach.
+RETIRED_RUNTIMES = frozenset({"musecode"})
+RETIRED_HARNESSES = RETIRED_RUNTIMES | {"muse-code"}
+
+
+def retired(harness):
+    """Whether `harness` (or the runtime of the same name) is one Tico no longer runs."""
+    return str(harness or "").strip() in RETIRED_HARNESSES
+
+
 # Each CLI's short name and capabilities come from its manifest (runner-rs/harnesses/*.toml); an external agent has
 # none, so every capability reads as unknown for it.
 HARNESS_CATALOG = tuple(
@@ -131,7 +141,7 @@ def normalize_fallback(value):
 
     harness = str(value.get("harness") or "").strip()
     model = new_id(str(value.get("model") or "").strip())  # a retired id (`mercury-3`) as the id it is now
-    if not harness or not model:
+    if not harness or not model or retired(harness):
         return None
     effort = str(value.get("reasoning_effort") or value.get("effort") or "").strip()
     out = {"harness": harness, "model": model, "reasoning_effort": effort, "runtime": runtime_of(harness)}

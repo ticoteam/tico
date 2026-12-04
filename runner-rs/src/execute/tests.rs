@@ -443,14 +443,6 @@ fn replies_lose_local_links_and_billing_reads_the_sign_in() {
         "subscription"
     );
     assert_eq!(billing_for("codex", "Signed in with an API key"), "api");
-    assert_eq!(
-        billing_for("musecode", "Signed in with a Meta account"),
-        "subscription"
-    );
-    assert_eq!(
-        billing_for("musecode", "Signed in with META_API_KEY"),
-        "api"
-    );
 }
 
 #[tokio::test]
@@ -5510,7 +5502,6 @@ fn relationship_turn_identity_preserves_harness_sign_in() {
         ("codex", "codex"),
         ("gemini", "gemini"),
         ("antigravity", "antigravity"),
-        ("musecode", "musecode"),
         ("grok", "grok"),
         ("cursor", "cursor"),
     ] {

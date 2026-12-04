@@ -46,7 +46,6 @@ def test_migration_copies_pools_exact_choices_and_effective_grants_for_placed_ag
     exact = add(api, "codex_login", codex_file(), name="Exact plan")["id"]
     orphan = add(api, "cursor_key", "csr-acme-fake-test-key-123456")["id"]
     lost = add(api, name="Former member's plan")["id"]
-    local = add(api, "meta_key", "meta-acme-fake-test-key-123456")["id"]
     with api.app.state.store.transaction() as c:
         c.execute("DROP TABLE agent_subscriptions")
         c.execute("DROP INDEX model_subscriptions_pool")
@@ -63,11 +62,6 @@ def test_migration_copies_pools_exact_choices_and_effective_grants_for_placed_ag
         MS._set(c, signed_out["runner_id"], "claude", plan, "human:ana")
         MS._set(c, signed_out["runner_id"], "codex", exact, "human:ana")
         MS._set(c, box["runner_id"], "cursor", orphan, "human:ana")
-        MS._set(c, box["runner_id"], "musecode", local, "human:ana")
-        c.execute(
-            "UPDATE credentials SET source=? WHERE id=?",
-            ("computer:" + box["runner_id"], MS.row(c, local)["credential_id"]),
-        )
         c.execute("UPDATE model_subscriptions SET owner_id='human:gone' WHERE id=?", (lost,))
         MS._set(c, signed_out["runner_id"], "claude", lost, "human:ana")
         # This local logout must not clear a different saved plan.
@@ -114,7 +108,6 @@ def test_migration_copies_pools_exact_choices_and_effective_grants_for_placed_ag
         selected = paid_by.picks(c, out)
         assert "claude" not in selected and MS.row(c, lost)
         assert MS.row(c, plan)["owner_id"] == "human:ana"
-        assert "musecode" not in chosen
         assert c.execute(
             "SELECT 1 FROM events WHERE target=? AND action='agent_subscription.owner_left'", (out,)
         ).fetchone()
@@ -776,6 +769,30 @@ def test_legacy_pool_keeps_its_usable_binding_and_rotates_with_scoped_reads(api)
         config = bot_settings.read(c, "ops")
         assert fallback_choice(c, store.settings, box["runner_id"], "ops", config) == ("", "codex")
         assert limit_lifted(c, store.settings, "ops", turn["id"], now) is None
+
+
+def test_a_fallback_saved_on_retired_muse_code_leaves_the_company_fallbacks(api):
+    """A bot whose named fallback is Muse Code, which no computer runs, falls back as one that names none: on the
+    company's next provider signed in here (Codex), never waiting on Muse."""
+    from backend import bot_settings, harnesses, login_holds
+    from backend.execution import fallback_choice
+
+    setup(api)
+    company(api)
+    plan = add(api)["id"]
+    box = machine(api, signed_in=True)
+    report(api, box, ["ops"], codex=True)
+    on(api, "ops", "claude", "claude-sonnet-5-5")
+    choose(api, "ops", {"kind": "plan", "subscription_id": plan})
+    saved = {"harness": "musecode", "model": "muse-spark-1.3"}
+    assert harnesses.normalize_fallback(saved) is None
+    store = api.app.state.store
+    with store.transaction() as c:
+        bot_settings.update(c, "ops", {"fallback": saved})
+        now = H.now()
+        login_holds.record(c, "", login_holds.subscription_login(plan), "claude", now, reset=H.shift(now, hours=2))
+        config = bot_settings.read(c, "ops")
+        assert fallback_choice(c, store.settings, box["runner_id"], "ops", config) == ("", "codex")
 
 
 def test_pool_uses_next_readable_plan_and_health_reports_only_an_exhausted_pool(api):

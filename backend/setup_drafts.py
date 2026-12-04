@@ -146,7 +146,10 @@ def _choices_here(c: sqlite3.Connection, mark_id: str, task_id: str, bot: str) -
 def plan_connected(c: sqlite3.Connection) -> bool:
     """Whether the company can run work on its own plan or key: a connected plan or API key (model_subscriptions, one
     not waiting to be reconnected), or a computer signed in to a runtime itself. Not the Gateway's own runtime: pi
-    reads signed in whenever none of its bots needs an OpenRouter key, which is no plan."""
+    reads signed in whenever none of its bots needs an OpenRouter key, which is no plan. Nor a retired tool's (Muse
+    Code's): its saved key (SUBS leaves the kind out) or an older computer's sign-in to it runs nothing."""
+    from . import harnesses as _harnesses
+    from . import model_subscriptions as _model_subscriptions
     from . import models_preset as _models_preset
     from . import store as _store
 
@@ -155,13 +158,14 @@ def plan_connected(c: sqlite3.Connection) -> bool:
 
     if (
         H._has_table(c, "model_subscriptions")
-        and c.execute("SELECT 1 FROM model_subscriptions WHERE status<>'needs_reconnect' LIMIT 1").fetchone()
+        and c.execute(f"SELECT 1 FROM {_model_subscriptions.SUBS} WHERE status<>'needs_reconnect' LIMIT 1").fetchone()
     ):
         return True
     for found in c.execute("SELECT readiness FROM runners_with_state WHERE revoked_at IS NULL"):
         ready: Any = store.readiness_document(found[0])
         runtimes: Any = ready.get("runtimes") or {}
-        if any(preset.signed_in(ready, runtime) for runtime in runtimes if runtime != preset.GATEWAY_RUNTIME):
+        skip = {preset.GATEWAY_RUNTIME, *_harnesses.RETIRED_RUNTIMES}
+        if any(preset.signed_in(ready, runtime) for runtime in runtimes if runtime not in skip):
             return True
     return False
 

@@ -510,7 +510,7 @@ Choose **API key** when you pay the provider for each use:
   limit is too small for your bots.
 - Bots on one OpenAI API key run side by side, as do bots on one ChatGPT sign-in
   ([sharing a sign-in](#bots-sharing-one-chatgpt-sign-in-run-side-by-side)).
-- Save portable keys for Codex, Claude Code, Cursor Agent and Muse Code in **Settings → Providers** and select them
+- Save portable keys for Codex, Claude Code and Cursor Agent in **Settings → Providers** and select them
   under **Paid by**. Use **Credentials** for a tool such as Gemini CLI that takes a per-agent credential grant.
 
 ### Add one
@@ -540,8 +540,7 @@ Use a dedicated team login on that Computer. The runner repairs ownership in pla
 and before starting or resuming a Grok thread; it does not copy login files between bot homes or change
 file modes. A very large CLI folder is handed over shallowest first: if one pass (20,000 entries or 2 seconds)
 cannot finish it, the runner log says so and the rest continues in the background; if that still cannot finish,
-the next handover of the folder retries it. The same applies to the other harness login folders, Muse Code and
-Gemini homes, and subscription profile homes. Grok's sign-in status check follows no link a bot could have made
+the next handover of the folder retries it. The same applies to the other harness login folders: Gemini homes and subscription profile homes. Grok's sign-in status check follows no link a bot could have made
 anywhere in the auth file's path. A named profile uses its own runtime home; a shared-operator profile uses the
 computer home.
 Custom auth-folder overrides never select a folder for this ownership repair.
@@ -590,7 +589,7 @@ the change, redrawing **Settings → Computers**, for about a minute.
 
 ### API keys on a Computer
 
-Codex, Claude Code, Cursor Agent and Muse Code can use a key configured on their computer. To use a portable key,
+Codex, Claude Code and Cursor Agent can use a key configured on their computer. To use a portable key,
 add or replace it in **Settings → Providers**, then choose it under **Paid by** on the agent. Tico sends the selected
 credential for the turn. Removing a saved key clears any selections that named it and restarts affected turns.
 

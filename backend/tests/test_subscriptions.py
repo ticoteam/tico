@@ -160,13 +160,13 @@ def test_a_refused_bot_key_marks_only_that_bot_and_a_computer_refusal_marks_ever
 
 
 def test_a_login_whose_turns_cannot_save_a_session_names_the_folder_not_a_sign_in(api):
-    """Muse Code signed in, but the bot user can't write its data folder (Dev 329): the runner says so apart from the
+    """Signed in, but the bot user can't write the CLI's data folder (Dev 329): the runner says so apart from the
     sign-in, and the bot's line names the folder instead of "Signed out"."""
-    set_runtime(api, 'musecode')
+    set_runtime(api, 'codex')
     r = runner(api)
     assign(api, r, 'ops')
     assert get(api, 'config', r['token'])['readiness_data_problem'] is True
-    problem = "Muse Code can't save sessions: the bot user can't write /home/x/musecode/data/muse/sessions (read-only)"
+    problem = "Codex can't save sessions: the bot user can't write /home/x/codex/sessions (read-only)"
     post(
         api,
         'runners/heartbeat',
@@ -176,7 +176,7 @@ def test_a_login_whose_turns_cannot_save_a_session_names_the_folder_not_a_sign_i
             'readiness': {
                 'schema_version': 1,
                 'runtimes': {
-                    'musecode': {
+                    'codex': {
                         'installed': True,
                         'authenticated': 'failed',
                         'detail': problem,
@@ -187,7 +187,7 @@ def test_a_login_whose_turns_cannot_save_a_session_names_the_folder_not_a_sign_i
                 'bots': {
                     'ops': {
                         'ready': False,
-                        'runtime': 'musecode',
+                        'runtime': 'codex',
                         'sign_in': 'failed',
                         'data_problem': problem,
                         'problems': [problem],
@@ -200,7 +200,7 @@ def test_a_login_whose_turns_cannot_save_a_session_names_the_folder_not_a_sign_i
     line = get(api, 'bots/ops/subscription')
     assert (line['signed_in'], line['problem'], line['source']) == (None, problem, 'computer')
     machine = next(m for m in get(api, 'operations')['machines'] if m['id'] == r['runner_id'])
-    assert machine['readiness']['runtimes']['musecode']['data_problem'] == problem
+    assert machine['readiness']['runtimes']['codex']['data_problem'] == problem
     assert [(row['bot'], row['signed_in'], row['problem']) for row in machine['bot_connections']] == [
         ('ops', None, problem)
     ]
