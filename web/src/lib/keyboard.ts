@@ -54,3 +54,20 @@ export function stuckToBottom(el: Element | null): HTMLElement[] {
     (s) => s.scrollHeight - s.scrollTop - s.clientHeight < AT_BOTTOM,
   );
 }
+
+/** The iPhone app has no Done bar over the keyboard (ios/TicoCore KeyboardBar): a drag down the page calls this to close
+    the keyboard. The field loses focus, but the page is not told, so a field that saves when it loses focus (a goal, a
+    title) keeps its draft unsaved, open for the next tap; its own Enter or Save still saves. */
+export function closeKeyboard(): void {
+  const field = document.activeElement;
+  if (!(field instanceof HTMLElement) || field === document.body) return;
+  const hush = (e: Event) => e.stopImmediatePropagation();
+  window.addEventListener('focusout', hush, true);
+  window.addEventListener('blur', hush, true);
+  try {
+    field.blur();
+  } finally {
+    window.removeEventListener('focusout', hush, true);
+    window.removeEventListener('blur', hush, true);
+  }
+}
