@@ -2,6 +2,7 @@ import { hashKey } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import type { CallRinging, NeedsYou, NeedsYouItem } from '@/api/schema';
 import { onConnectionStatus } from '@/data/held';
+import { needsWaits } from '@/data/needs';
 import { keys } from '@/data/keys';
 import { queryClient } from '@/data/query-client';
 import type { Directory } from '@/data/directory';
@@ -120,10 +121,13 @@ async function seed(who: string, changed: readonly string[], g: number): Promise
     if (seedFresh(who)) return null;
     const all = await api.get<NeedsYou>('/api/v2/needs-you?limit=200');
     if (g !== noticeGen) return null;
-    const list = 'items' in all ? all.items : [];
-    remember(who, list.filter((it) => !changed.includes(it.id)).map((it) => it.id));
+    const rows = 'items' in all ? all.items : [];
+    // a task's row stands for each wait on it (needsWaits): a changed row's waits are what may be new
+    const fresh = rows.filter((it) => changed.includes(it.id));
+    const list = rows.filter((it) => !changed.includes(it.id)).flatMap(needsWaits);
+    remember(who, list.map((it) => it.id));
     markSeed(who);
-    return list.filter((it) => changed.includes(it.id));
+    return fresh.flatMap(needsWaits);
   });
 }
 
@@ -148,10 +152,10 @@ async function onNeeds(batch: { changed?: string[] | null }[], g: number): Promi
   if (!items) {
     const got = await api.get<NeedsYou>(`/api/v2/needs-you?ids=${changed.map(encodeURIComponent).join(',')}`);
     if (g !== noticeGen) return;
-    items = 'items' in got ? got.items : [];
+    items = ('items' in got ? got.items : []).flatMap(needsWaits);
   }
   const known = new Set(recall(who));
-  remember(who, changed);
+  remember(who, [...changed, ...items.map((it) => it.id)]);
   for (const it of items) {
     if (g !== noticeGen) return;
     if (!ASKS.has(it.kind) || known.has(it.id) || ownAsk(it, who)) continue;

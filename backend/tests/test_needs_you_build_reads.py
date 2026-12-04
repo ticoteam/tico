@@ -187,7 +187,8 @@ def test_more_pages_questions_and_idle_bots_read_no_more_statements(api):
     assert len(titled) >= 18, len(titled)  # each spec's title shown, through its page's audience
     assert len(many_items) >= len(few_items) + 20
     assert many <= few + 3, (few, many)
-    assert many <= 150, many
+    # a ❓ in a direct chat waits on its own task: those tasks' stages are one more batch of each, not one per ❓
+    assert many <= 154, many
 
 
 def test_the_next_pages_come_from_the_build_that_gave_the_first(api, monkeypatch):

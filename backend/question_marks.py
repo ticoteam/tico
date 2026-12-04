@@ -1,7 +1,9 @@
 # pyright: strict
-"""A ❓: a mark a bot puts on its own chat message, for one named person. It means "needs your reply", nothing more: no
-task is filed behind it and nothing is sent for it (no notice, no push, no mail). Needs you lists it, and the bot is not
-chased while it waits on its own open ❓ (waiting_on.of).
+"""A ❓: a mark a bot puts on its own chat message, for one named person. It means "needs your reply", nothing more:
+nothing is sent for it (no notice, no push, no mail). Needs you lists it, and the bot is not chased while it waits on
+its own open ❓ (waiting_on.of). A ❓ asked in the bot's direct chat with the person waits on a private task of the two
+of them that its message names (`dm_task`), so Needs you lists every ❓ with a task; one from before that has none is
+still listed, answered and cleared as it was.
 
 - Only a bot marks, and only its own message. Tico itself never authors one.
 - The person must be on the roster, in the bot's reach (as an ask is), and able to read the message.
@@ -765,9 +767,87 @@ def ask(
 
 
 def ask_in_chat(conn: sqlite3.Connection, bot: str, person: str, text: str, *, checked: bool = True) -> Row:
-    """`bot` asks `person` in its direct chat with them (no task): the message, then the ❓ on it. Returns the mark."""
+    """`bot` asks `person` in its direct chat with them: the message, its task (`dm_task`), then the ❓ on it. Returns
+    the mark."""
     said: Row = H.say(conn, bot, person, text)
-    return mark(conn, bot, str(said["id"]), person, checked=checked)
+    return mark_dm(conn, bot, said, person, checked=checked)[0]
+
+
+def mark_dm(
+    conn: sqlite3.Connection,
+    bot: str,
+    message: Row,
+    person: str,
+    *,
+    auth: Any = None,
+    checked: bool = True,
+    choices: Iterable[object] | None = None,
+) -> tuple[Row, Row | None]:
+    """Mark the bot's message ❓ for `person`, on its task when it is in their direct chat (`dm_task`). Returns the mark
+    and that task, or None. The task waits on the person from here, so the wake its filing queued for the bot goes."""
+    task = dm_task(conn, bot, person, message, auth=auth)
+    marked = mark(conn, bot, str(message["id"]), person, checked=checked, choices=choices)
+    if task:
+        from . import task_engine
+
+        cast(Any, task_engine)._drop_stale(conn, str(task["id"]))
+    return marked, task
+
+
+def _reads_bot(conn: sqlite3.Connection, person: str, bot: str, auth: Any = None) -> bool:
+    """Whether `person` may read `bot`'s activity, so a task the bot holds is one they can open (task_actions_routes
+    reads_bot). Without the request's Auth, the roster's own levels decide (threads._OwnerOnly)."""
+    from . import threads as _threads
+    from .store import Problem
+
+    reader: Any = auth if auth is not None else cast(Any, _threads)._OwnerOnly(conn)
+    try:
+        them = reader.identity_for_actor(conn, person)
+    except Problem:
+        return False
+    slug = str(H.actor_id(bot))
+    level: Any = reader.bot_accesses(conn, them, [slug]).get(slug)
+    return not level or bool(level["read"])
+
+
+def dm_task(conn: sqlite3.Connection, bot: str, person: str, message: Row, *, auth: Any = None) -> Row | None:
+    """The task a bot's ❓ in its direct chat with `person` waits on, so Needs you lists it with its task as any other
+    wait: private to the two of them, held by the bot when the person may read its work, else by the person (as
+    POST /api/v2/tasks files a bot's task for a person). The message names it (`refs.task`), so the ❓ marked on the
+    message is on the task while the person's reply in the chat still answers it, and a second call for the same
+    message (a retry, Send anyway) finds that task again. None for a message in any other chat or already on a task:
+    its ❓ is marked where it is."""
+    conv: Row | None = H.conversation(conn, message.get("conversation_id"))
+    if not conv or conv.get("task_id") or conv.get("scope") != "direct":
+        return None
+    named = H.task(conn, H.refs_task_id(H._json(message.get("refs"), {}) or {}))
+    if named:
+        return cast(Row, named)
+    target = str(H.resolve_actor(conn, person) or person)
+    if not H.is_human(target):
+        return None
+    holder = bot if _reads_bot(conn, target, bot, auth) else target
+    from . import org_rule_check as _org_rule_check
+
+    title = first_line(cast(Any, _org_rule_check).unwarned(str(message.get("body") or "")))
+    with H.private_write(True):
+        made: Row = H.task_create(
+            conn,
+            bot,
+            title,
+            "",
+            holder,
+            private=True,
+            lint=False,
+            readers=(target,) if holder != target else (),
+            asks=target if holder != target else None,
+            same=lambda *_: False,  # its message is its key: the same words asked again are a new question
+        )
+    conn.execute(
+        "UPDATE messages SET refs=json_set(CASE WHEN json_valid(refs) THEN refs ELSE '{}' END, '$.task', ?) WHERE id=?",
+        (made["id"], message["id"]),
+    )
+    return made
 
 
 def take_back(conn: sqlite3.Connection, mid: str, by: str) -> Row | None:

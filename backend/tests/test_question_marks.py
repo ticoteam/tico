@@ -439,13 +439,13 @@ def test_a_snooze_of_a_question_mark_is_keyed_on_the_mark(ruled):
     assert [i["mark_id"] for i in questions(api)] == [again["id"]]  # a new ❓ is a new mark: it is back
 
 
-def test_a_question_mark_in_a_direct_chat_is_listed_and_the_reply_there_clears_it(ruled):
+def test_a_question_mark_in_a_direct_chat_is_listed_on_its_task_and_the_reply_there_clears_it(ruled):
     api, _ = ruled
     r = api.post("/api/v2/questions", json={"to": "ana", "text": ASKED}, headers=headers("ops-test"))
     assert r.status_code == 200, r.text
     mark = r.json()["question"]
     [item] = questions(api)
-    assert item["task_id"] is None and item["conversation_id"] == mark["conversation_id"]
+    assert item["task_id"] == r.json()["task_id"] and item["conversation_id"] == mark["conversation_id"]
     r = api.post(
         "/api/v2/messages",
         json={"to": "ops", "text": "Friday is fine.", "conversation_id": mark["conversation_id"]},

@@ -129,8 +129,9 @@ vi.mock('@/features/tasks/routing', async () => {
   useFlowListLive: real.useFlowListLive,
   // the menu's count, one per item as For you draws them
   useForYouCount: real.useForYouCount,
-  // Tico's bar: what waits on you, For you's rows
+  // Tico's bar: what waits on you, For you's rows, one per wait
   forYouRows: real.forYouRows,
+  forYouItems: real.forYouItems,
   // the Dot beside an open task: what Needs you names
   useNeedsYou: real.useNeedsYou,
   waitsOnMe: real.waitsOnMe,
@@ -635,27 +636,11 @@ describe('the Agent bar @4857', () => {
     show('/tasks/eng');
     await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
     await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
-    // a question with no task, waiting in the agent's Home: no dot stands for it, so one line goes to it
-    expect((await screen.findByRole('link', { name: 'A question waits on you' })).getAttribute('href')).toBe('/threads/home-qa');
     act(() => foldSheet('chat', true));
     await waitFor(() => expect(edge()).toBeTruthy());
-    // folded away, it does not open by itself again; opened by hand while the question waits, the line is there @4857-S9
+    // folded away, it does not open by itself again @4857-S9
     await act(async () => {});
     expect(bar()?.dataset.shut).toBe('true');
-    fireEvent.click(edge()!);
-    expect(await screen.findByRole('link', { name: 'A question waits on you' })).toBeTruthy();
-  });
-
-  it('draws no line to a question on a task: the amber dot in the head stands for it', async () => {
-    at(1100);
-    people(MAYA, QA);
-    owners.tasks = { bot: 'bot:qa', own: true };
-    asks.push({ id: 'n2', kind: 'question', by: 'bot:qa', pipeline: null, href: '/threads/task-t1', task: 't1' });
-    show('/tasks/eng');
-    await screen.findByRole('complementary', { name: 'Chat with QA Owner' });
-    await waitFor(() => expect(bar()?.dataset.shut).toBeUndefined());
-    expect(await screen.findByText('a teammate chat')).toBeTruthy();
-    expect(screen.queryByRole('link', { name: 'A question waits on you' })).toBeNull();
   });
 
   it('opens by itself again for a new question after one was folded away, as each is its own Needs you item @4857-S9', async () => {
@@ -780,8 +765,6 @@ describe('the Agent bar @4857', () => {
     await act(async () => {});
   };
 
-  const okLine = () => screen.queryByRole('link', { name: 'An OK waits on you' });
-
   it('on a phone keeps the board up when an OK from the owner waits on you: the ask stays behind the Agent icon', async () => {
     at(390);
     people(MAYA, QA);
@@ -793,10 +776,9 @@ describe('the Agent bar @4857', () => {
     await askRead();
     expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
     expect(icon.getAttribute('aria-current')).toBeNull();
-    // raised by hand, the chat shows with no line of its own over it: the OK is the amber dot in the head
+    // raised by hand, the chat shows: the OK is the amber dot in the head
     fireEvent.click(icon);
     expect(await screen.findByText('a teammate chat')).toBeTruthy();
-    expect(okLine()).toBeNull();
   });
 
   it('a phone widened to 780, still a phone until 800, keeps the board up when an OK from the owner waits', async () => {

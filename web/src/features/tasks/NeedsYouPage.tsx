@@ -26,7 +26,8 @@ const LIVE = 5;
     they pick another, click or focus anything outside the rows (a row's own popover is inside it, as React passes its
     events up), or it leaves the list; the task open from it, beside it (the shell). The order is useNeedsYouDrawn's,
     the same the list beside a task draws and an answer goes on down; each place in it (a request, a task) draws as
-    For you's rows (forYouRows: one per item that waits), `pipeline`'s alone when named. `on(id)` goes on each row. */
+    For you's rows (forYouRows: one per task, with each item that waits there), `pipeline`'s alone when named. `on(id)`
+    goes on each row. */
 function useTicoOrder(flow: Flow, pipeline?: string) {
   const held = useSyncExternalStore(hearPlaces, heldRow);
   const inside = useRef<Event | null>(null);
@@ -74,7 +75,7 @@ function OriginDetails({ it, reason }: { it: FlowItem; reason: string | undefine
 /** Whether a row is answered in place, by a card under it: a ❓'s. A request is answered in its sheet (AskSheet), and
     an approval on its task: what it approves (a page, a file, an email, a payment) is shown there, where Approve opens
     the next one. */
-const answersHere = (row: ForYouRow): boolean => !!row.entry?.question;
+const answersHere = (row: ForYouRow): boolean => !!row.entries?.some((e) => e.question);
 
 /** The card under a ❓'s row: the row's title is its question, so the card (slim) holds the rest: its numbered
     lines, the answers the agent offers and a reply box. Answered, its row leaves For you; the
@@ -205,7 +206,8 @@ function SnoozedAsks({ bare = false }: { bare?: boolean }) {
 }
 
 /** What waits on you, as one list in Tico's order: a row for each request, which opens its sheet (AskSheet), and one
-    for each item that waits on a task (forYouRows), each with its relationship's name, and under a ❓'s row its card.
+    card for each task (forYouRows), with a line for each item that waits on the person there, each snoozed on its own,
+    with its relationship's name, and under a ❓'s line its card.
     The first card has the filled button. While Tico sorts it, rows past the top LIVE wait, dimmed. `pipeline`: that
     pipeline's rows alone (its For you pill), with `none` drawn when it has none. */
 interface MineProps {
@@ -239,10 +241,12 @@ function MineRows({ flow, sorting, bare = false, pipeline, none }: MineProps & {
       <FillContext value={row.key === firstCard}>
         {row.request
           ? <AskRow it={row.request} snooze={swipes ? snoozeSide(row) : undefined} />
-          : <>
-            <FlowRow it={row.task} entry={row.entry} contact={row.task.entity_id ? names.get(row.task.entity_id) : undefined} snooze={swipes ? snoozeSide(row) : undefined} />
-            {row.entry.question && <div className="flow-card"><RowCard it={row.task} q={row.entry.question} /></div>}
-          </>}
+          : row.entries.map((entry) => (
+            <div key={entry.id} className={row.entries.length > 1 ? 'flow-wait-line' : undefined}>
+              <FlowRow it={row.task} entry={entry} contact={row.task.entity_id ? names.get(row.task.entity_id) : undefined} snooze={swipes ? snoozeSide({ ...row, entry }) : undefined} />
+              {entry.question && <div className="flow-card"><RowCard it={row.task} q={entry.question} /></div>}
+            </div>
+          ))}
       </FillContext>
     </div>
   );

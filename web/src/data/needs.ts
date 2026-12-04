@@ -6,8 +6,14 @@ import { queryClient } from './query-client';
 const PAGE = 200;
 const PAGES = 50;
 
+/** Each wait a Needs-you row stands for: a task's row lists every wait on it in `children` (backend/views_needs.py
+    group_tasks), each without the task, which is the row's; any other row is its one wait. Every id, OK binding and
+    ❓ in them is the server's own, so each wait is answered, snoozed and gone by its own id. */
+export const needsWaits = (it: NeedsYouItem): NeedsYouItem[] =>
+  it.children?.length ? it.children.map((w) => (w.task === undefined && it.task !== undefined ? { ...w, task: it.task } : w)) : [it];
+
 /**
- * Every item of the Needs you list (GET /api/v2/needs-you), page after page: a page names the next with `next`. A
+ * Every item of the Needs you list (GET /api/v2/needs-you), page after page, each task's waits one by one (needsWaits): a page names the next with `next`. A
  * cursor from a list that moved meanwhile starts again from the top (`restart`), so what was read before it is dropped.
  */
 export async function needsYouItems(signal?: AbortSignal): Promise<NeedsYouItem[]> {
@@ -36,7 +42,7 @@ export async function needsYouRead(
       break;
     }
     if (r.restart) items.length = 0;
-    for (const it of r.items) items.push(it);
+    for (const it of r.items) for (const w of needsWaits(it)) items.push(w);
     if (!cursor || r.restart) {
       sorting = !!r.sorting;
       sortingUntil = r.sorting_until ?? null;

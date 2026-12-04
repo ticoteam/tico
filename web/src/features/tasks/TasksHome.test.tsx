@@ -152,7 +152,7 @@ describe('Tasks', () => {
     expect(router.state.location.pathname).toBe('/tasks');
   });
 
-  it('a task with two open asks is two For you rows, each saying what it asks, and the pill counts exactly those rows', async () => {
+  it('a task with two open asks is one For you card with a line saying what each asks, and the pill counts the cards', async () => {
     const task = brief('t7', 7, 'Ship the export', 'eng');
     const ok = (id: string, line: string) => ({
       ...ask(task),
@@ -166,8 +166,8 @@ describe('Tasks', () => {
     await waitFor(() => expect(forYou()).toEqual(['Approve the release copy', 'OK the new price']));
     // both open the one task
     expect([...document.querySelectorAll('.ny-list .flow-item .task')].map((r) => r.getAttribute('href'))).toEqual(['/task/7', '/task/7']);
-    expect((await pills())[0]).toEqual(['For you', String(forYou().length), '/tasks']);
-    expect(forYou()).toHaveLength(2);
+    expect(document.querySelectorAll('.ny-list .flow-item')).toHaveLength(1);
+    expect((await pills())[0]).toEqual(['For you', '1', '/tasks']);
   });
 
   it('an approval stays a row that opens its task: no decision box, and no read of its preview or its task', async () => {

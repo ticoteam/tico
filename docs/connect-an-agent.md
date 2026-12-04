@@ -365,8 +365,9 @@ A Reply to the ❓'s own message (`in_reply_to`) answers that ❓ the same way; 
 422, and `no_answer: true` sends a Reply that answers nothing (to send words again after their ❓ was answered). Any
 other comment answers none: several ❓s can wait on one task. A message in an agent's session (`to`) answers that
 agent's, and a reply from Slack or through your Assistant answers each of yours there. Only the person asked answers,
-by their own hand; a personal token counts, Agent Ops or an automation writing as them does not. A ❓ in a direct chat (`task_id` null) is answered by replying in that
-chat (`POST /api/v2/threads/{conversation_id}/messages`, `tico_thread_post`, `tico thread post`).
+by their own hand; a personal token counts, Agent Ops or an automation writing as them does not. A ❓ in a direct chat waits on a private task of the
+two of you (its `task_id`), and is answered by replying in that chat (`POST /api/v2/threads/{conversation_id}/messages`,
+`tico_thread_post`, `tico thread post`); one from before with no task (`task_id` null) is answered the same way.
 
 - MCP: `tico_needs_you_show` lists it; `tico_task_comment` with
   `{"id": "<task_id>", "text": "Use the main bank feed.", "ask": "qmark:<id>"}` answers it (leave out `ask` to answer

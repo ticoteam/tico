@@ -176,6 +176,16 @@ NEEDS_ITEM = obj(
 )
 
 
+# A task's row: every wait on it (an ask, a ❓, a task to share) this caller may read, in order (views_needs.group_tasks).
+NEEDS_ITEM["properties"]["children"] = {
+    "type": "array",
+    "items": ref("NeedsYouItem"),
+    "description": "Every wait on this row's task, in order, each with its own id, kind and fields and without `task` "
+    "(the row's): present only when the task has more than one. The row's own fields are its first wait's; counts, "
+    "pages and marks count the row once",
+}
+
+
 SCHEMAS.update(
     {
         # POST /api/v2/needs-you/snooze (backend/ask_snoozes.py snooze).

@@ -1,0 +1,91 @@
+"""A bot's ❓ in its direct chat with a person waits on a private task of the two of them (question_marks.dm_task), so
+Needs you lists every new ❓ with a task; a ❓ from before that has none is still listed and cleared by a reply.
+Synthetic rows only: the fictional company's people and bots."""
+
+from backend import hubdb as H
+from backend import question_marks as Q
+from backend.tests.helpers.api import get, headers, restrict
+from backend.tests.helpers.org_rule_check import ruled, sql  # noqa: F401 - fixtures
+
+ASKED = "Should the launch note go out on Friday?"
+
+
+def ask(api, key=None, text=ASKED):
+    r = api.post("/api/v2/questions", json={"to": "ana", "text": text}, headers=headers("ops-test", key=key))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def needs(api, token):
+    return get(api, "needs-you", token=token)["items"]
+
+
+def test_a_question_in_a_direct_chat_waits_on_a_private_task_only_the_two_of_them_read(ruled):
+    api, _ = ruled
+    queued = "SELECT id FROM jobs WHERE bot_id='ops' AND state='queued'"
+    before = sql(api, queued)
+    said = ask(api)
+    task_id, mark = said["task_id"], said["question"]
+    assert sql(api, queued) == before  # the task waits on Ana: its filing wakes no run of the bot
+    [row] = sql(api, "SELECT task_id, conversation_id FROM question_marks WHERE id=?", (mark["id"],))
+    assert row == {"task_id": task_id, "conversation_id": said["conversation_id"]}  # asked in the chat, on the task
+    assert not sql(api, "SELECT id FROM question_marks WHERE coalesce(task_id,'')=''")  # no taskless row
+    [task] = sql(api, "SELECT private, owner_id FROM tasks WHERE id=?", (task_id,))
+    assert task["private"] and task["owner_id"] == "bot:ops"  # Ana reads the bot's work: the bot holds it
+    with api.app.state.store.read() as c:
+        assert H.refs_task_id(H._json(H.message(c, said["id"])["refs"], {})) == task_id
+
+    [item] = [it for it in needs(api, "ana-test") if it["kind"] == "question"]
+    assert item["task_id"] == task_id and item["id"] == "qmark:" + mark["id"]
+    assert api.get(f"/api/v2/tasks/{task_id}", headers=headers()).status_code == 200
+    # Ben reads neither the task nor the question
+    assert api.get(f"/api/v2/tasks/{task_id}", headers=headers("ben-test")).status_code == 404
+    assert task_id not in str(needs(api, "ben-test")) and ASKED not in str(needs(api, "ben-test"))
+
+    r = api.post(f"/api/v2/threads/{said['conversation_id']}/messages", json={"text": "Yes"}, headers=headers())
+    assert r.status_code == 200, r.text
+    assert sql(api, "SELECT cleared_reason FROM question_marks WHERE id=?", (mark["id"],))[0]["cleared_reason"] == (
+        "replied"
+    )
+
+
+def test_a_retry_files_no_second_task(ruled):
+    api, _ = ruled
+    first = ask(api, key="ask-once")
+    again = ask(api, key="ask-once")
+    assert again["task_id"] == first["task_id"] and again["id"] == first["id"]
+    with api.app.state.store.transaction() as c:
+        message = H.message(c, first["id"])
+        assert Q.dm_task(c, "bot:ops", "human:ana", message)["id"] == first["task_id"]
+    assert len(sql(api, "SELECT id FROM tasks WHERE title=?", (ASKED,))) == 1
+    # the same words asked again later are a new question, on a task of its own
+    assert ask(api)["task_id"] != first["task_id"]
+
+
+def test_a_question_from_before_with_no_task_is_still_listed_and_a_reply_clears_it(ruled):
+    api, _ = ruled
+    with api.app.state.store.transaction() as c:
+        said = H.say(c, "bot:ops", "human:ana", "Which venue should the dinner use?")
+        mark = Q.mark(c, "bot:ops", said["id"], "human:ana")
+    assert not mark["task_id"]
+    [item] = [it for it in needs(api, "ana-test") if it["kind"] == "question"]
+    assert item["id"] == "qmark:" + mark["id"] and not item.get("task_id")
+    r = api.post(f"/api/v2/threads/{mark['conversation_id']}/messages", json={"text": "The harbor"}, headers=headers())
+    assert r.status_code == 200, r.text
+    assert sql(api, "SELECT cleared_reason FROM question_marks WHERE id=?", (mark["id"],))[0]["cleared_reason"] == (
+        "replied"
+    )
+    assert not [it for it in needs(api, "ana-test") if it["kind"] == "question"]
+
+
+def test_a_person_who_may_not_read_the_bot_holds_the_task_themselves(ruled):
+    api, _ = ruled
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"people": ["cara"]}, read={"people": ["ana"]}, write={"people": ["ana"]})
+    r = api.post("/api/v2/questions", json={"to": "cara", "text": ASKED}, headers=headers("ops-test"))
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    [task] = sql(api, "SELECT private, owner_id FROM tasks WHERE id=?", (task_id,))
+    assert task == {"private": 1, "owner_id": "human:cara"}
+    [item] = [it for it in needs(api, "cara-test") if it["kind"] == "question"]
+    assert item["task_id"] == task_id

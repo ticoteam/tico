@@ -1935,14 +1935,16 @@ def say(request: Request, deps: Injected, body: M.MessageCreate):
         "Conversations",
         "askInChat",
         "A bot's ❓ in a direct chat: send `text` to `to` (in `conversation_id`, or the bot's chat with them) and "
-        "mark it as needing their reply, until they reply there. Bots only",
+        "mark it as needing their reply, until they reply there. In their direct chat the ❓ waits on a private task "
+        "of the two of them (`task_id`), which the message names. Bots only",
         responses={"409": QUESTION_REFUSED},
     ),
 )
 def chat_question(request: Request, deps: Injected, body: M.ChatQuestion):
     """A bot's ❓ in a direct chat (backend/question_marks.py): its message to `to`, marked as needing their reply,
-    in one step. Checked as any message is, and as a question to a person (the org rules' `kind:ask`). No task is
-    filed and nothing is sent for it beyond the message."""
+    in one step. Checked as any message is, and as a question to a person (the org rules' `kind:ask`). In their direct
+    chat it waits on a private task of the two of them (question_marks.dm_task); nothing is sent for it beyond the
+    message."""
     s = message_services(request)
     who = request.state.identity
     if who.role != "bot":
@@ -2245,8 +2247,10 @@ def messages(
         message = message_write(c, who, sent, rc, ingest)
         if not message.get("id"):
             return message
-        mark = question_marks.mark(c, who.actor, str(message["id"]), sent.to, choices=choices)
-        return question_marks.with_warning({**message, "question": question_marks.public(mark)}, mark)
+        # in the bot's direct chat with them, the ❓ waits on a private task of the two of them that the message names
+        mark, task = question_marks.mark_dm(c, who.actor, message, sent.to, auth=auth, choices=choices)
+        said = {**message, **({"task_id": task["id"]} if task else {}), "question": question_marks.public(mark)}
+        return question_marks.with_warning(said, mark)
 
     def rule_prepare_message(store_, bot, replay):
         return message_ingest(bot, M.MessageCreate.model_validate(replay["body"]))

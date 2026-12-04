@@ -148,9 +148,11 @@ Work a person has to go and do is a sub-task for them, not an ask. An @ in the c
 
 ### ❓ on a bot's message
 
-A bot that needs one person's reply marks its own chat message ❓ for them. Nothing is filed and nothing is sent: the
-message shows a small, muted "?" at its top right and is in that person's Needs you, under its task's title (or the
-bot's name in a direct chat). In the task's chat, or the person's own 1:1 chat with the bot, it is a Question card: the
+A bot that needs one person's reply marks its own chat message ❓ for them. Nothing is sent: the message shows a small,
+muted "?" at its top right and is in that person's Needs you, under its task's title. A ❓ in a direct chat waits on a
+private task of the two of them that the message names, held by the bot when the person may read its work, else by the
+person; asking again on a retry finds the same task. A ❓ from before with no task is still listed under the bot's
+name and cleared by a reply. In the task's chat, or the person's own 1:1 chat with the bot, it is a Question card: the
 question, up to three answers the bot offers as buttons, and a reply box. A tap sends that answer as their reply; a reply
 in that chat clears it too (in a shared chat, a plain reply is the only way).
 
@@ -298,16 +300,17 @@ notices to a person (an automation on hold, legal mail, a held webhook, a rule t
 are the person's task with Agent Ops' question on it; the Strategy Owner's asks are its own tasks with its question, which
 Agent Ops asks for it while it cannot run. The question goes when the task moves on.
 
-`GET /api/v2/needs-you` returns the list. With `?count=true`, `count` is the number of Needs you items and `flow_count`
-counts each task row once, plus each request. The menu's **Tasks** row counts one per item, as For you draws them: For
+`GET /api/v2/needs-you` returns the list, one row per task: a task with more than one wait on the person (an OK and a
+❓, say) is one row with each wait in `children`, each keeping its own id. With `?count=true`, `count` is the number of
+rows and `flow_count` counts each task row once, plus each request. The menu's **Tasks** row counts one per item, as For you draws them: For
 you's own rows once the list is read, else `count`.
 The count response gives `snooze_refresh_in_ms` for the next snoozed ask in server time, or null. The shell refreshes
 the count and any open Needs you lists at that deadline and at least every five minutes.
 
 **Tasks** (`/tasks`) is a row of pills over one list: **For you** (Needs you), **Snoozed** while you have snoozed asks,
 then one pill per pipeline, each opening it. There are no section heads: each pill counts the rows of its own list. For
-you is one list in Tico's order, requests' cards and one row for each item that waits on you, so a task with two open
-asks is two rows. A row says what it asks (what it is about, else its line), else the task's title; a ❓'s row says
+you is one list in Tico's order, requests' cards and one card for each task that waits on you, with each of its waits
+on it, each answered on its own. A row says what it asks (what it is about, else its line), else the task's title; a ❓'s row says
 its question, and the card under it holds the rest: its numbered lines, its answers and a reply box. Each row carries
 its task's relationship's name. The ⓘ at a row's end (**Why here**) opens its origin. Needs you on Tasks asks Tico to sort the list
 (`POST /api/v2/needs-you/sort`); the list beside a task never does. A row opens the task at its own address, with Needs
@@ -759,7 +762,7 @@ refusal never counts toward a bot's quarantine.
 | `POST /api/v2/task-bulk` | `filter, action, ...` | people only |
 | `POST /api/v2/tasks/{id}/questions` | `to, text, choices?` | a bot's ❓ on the task's chat |
 | `DELETE /api/v2/tasks/{id}/questions` | | the bot takes back its open ❓ there |
-| `POST /api/v2/questions` | `to, text, choices?, conversation_id?` | a bot's ❓ in a direct chat |
+| `POST /api/v2/questions` | `to, text, choices?, conversation_id?` | a bot's ❓ in a direct chat, on a private task of the two of them (`task_id`) |
 | `DELETE /api/v2/questions/{id}` | | the bot that asked takes a ❓ back |
 | `POST /api/v2/questions/{id}/give` | `to` | give a ❓ to another person |
 | `POST /api/v2/tasks/{id}/comments` | `text, ask` | the person a ❓ waits on answers it by name (`qmark:<id>`): that ❓ alone, its bot woken; 409 `answered` once it is |

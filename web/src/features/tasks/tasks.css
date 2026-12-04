@@ -173,6 +173,8 @@ html[data-layout="cards"] .stage-fold a{min-height:var(--ctl);display:inline-fle
 /* Mine: one list in Tico's order (NeedsYouPage.tsx); while Tico sorts it, the rows past the top few wait, dimmed */
 .flow-contact{align-self:center;max-width:16ch;overflow:hidden;text-overflow:ellipsis}
 .flow-wait{opacity:.45}
+/* one task, several items that wait on the person: one card, a line for each, those after the first set in under it */
+.flow-wait-line+.flow-wait-line{margin-inline-start:var(--s-4);border-top:1px solid var(--line)}
 .flow-sorting{min-height:1lh;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
 /* An ask with no task: its sheet over For you (AskSheet.tsx). Who asks and when on one line over the title; the
    sheet's grid spaces the body, so the card's own margins go */
