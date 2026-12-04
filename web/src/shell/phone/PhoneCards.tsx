@@ -30,7 +30,7 @@ export interface PhoneCardsProps {
   tico: ReactNode;
   /** The menu's card. */
   menu: ReactNode;
-  /** An open chat: the task's agent, a teammate's DM, a side thread or the page owner's. The Agent icon shows with it. */
+  /** An open chat: the task's agent, a teammate's DM, a side thread or the page owner's. It turns the Agent icon on only with `chatKey` (the page's own chat). */
   chat?: ReactNode;
   /** What the Menu and Agent icons show: the company's mark (with what waits on you), the chat's face. */
   faces?: { company?: ReactNode; chat?: ReactNode };

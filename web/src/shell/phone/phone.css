@@ -61,7 +61,8 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 /* what waits on you, on the company's mark */
 .phone .tab-menu .lip-end{position:absolute;right:8px;top:6px;display:flex}
 /* no chat on this page: the Agent icon keeps its place, dimmed */
-.phone .tab[aria-disabled="true"]{opacity:.38;cursor:default}
+.phone .tab[aria-disabled="true"]{cursor:default}
+.phone .tab[aria-disabled="true"]>*{opacity:.38}
 .phone .tab-face{display:grid;place-items:center}
 /* the agent comes out as Tico hands work on */
 @media (prefers-reduced-motion:no-preference){:root:not([data-motion="off"]) .phone .tab-agent>.tab-face{animation:tab-in 420ms cubic-bezier(.3,1.6,.5,1) both}}
