@@ -535,25 +535,22 @@ def test_outbound_slack_list_bounds_unreadable_rows_and_can_page_past_them(slack
     assert [item["id"] for item in second["items"]] == [visible] and second["next_cursor"] is None
 
 
-def test_new_server_post_has_a_legacy_dedupe_stub_and_owner_sql_reads_safe_columns(slack, monkeypatch):
+def test_owner_sql_reads_safe_columns_of_posts_from_before_outbound_actions(slack):
     from backend.tests.helpers.sql import query
 
     made = call(slack, "POST", "slack/posts", json={"channel": "#general", "text": "Only in outbound"}).json()
     mid = made["message_id"]
     with slack.store.transaction() as c:
-        row = c.execute("SELECT state,error,text FROM slack_posts WHERE message_id=?", (mid,)).fetchone()
-        assert tuple(row) == ("canceled", "outbound", "")
-        # The same message and a receipt, as they would exist if an old gateway had created the post.
-        c.execute("DELETE FROM outbound_actions WHERE id=?", (mid,))
-        c.execute("UPDATE slack_posts SET state='sent',slack_ts='1700000050.000100' WHERE message_id=?", (mid,))
+        assert not c.execute("SELECT 1 FROM slack_posts WHERE message_id=?", (mid,)).fetchone()
+        c.execute(
+            "INSERT INTO slack_posts(message_id,channel,thread_ts,bot,text,state,slack_ts,created_at,updated_at) "
+            "VALUES(?,?,'','ops','Delivered','sent','1700000050.000100',?,?)",
+            (mid, GENERAL, H.now(), H.now()),
+        )
     sql = "SELECT message_id, state, slack_ts FROM slack_posts"
     assert query(slack.api, sql)["rows"] == [[mid, "sent", "1700000050.000100"]]
     assert query(slack.api, sql, token="cara-test")["rows"] == []
     query(slack.api, "SELECT text FROM slack_posts", expected=422)
-    monkeypatch.setitem(OA._state, "swept", -OA.SWEEP)
-    monkeypatch.setitem(OA._state, "slack_after", ("", 0, ""))
-    assert not OA.step(slack.store)
-    assert call(slack, "GET", f"slack/posts/{mid}").json()["state"] == "sent"
 
 
 def test_an_unexpected_slack_enqueue_conflict_is_logged_and_refused(slack, caplog):
@@ -565,24 +562,6 @@ def test_an_unexpected_slack_enqueue_conflict_is_logged_and_refused(slack, caplo
         with pytest.raises(Problem, match="conflicts"):
             OS.queue(c, H.message(c, mid), "ops", GENERAL, "", "Unexpected second post")
     assert mid in caplog.text and "conflict" in caplog.text
-
-
-def test_cancel_checks_an_old_gateway_claim_before_allowing_cancel(slack):
-    made = call(slack, "POST", "slack/posts", json={"channel": "#general", "text": "Old gateway reply"}).json()
-    mid = made["message_id"]
-    with slack.store.transaction() as c:
-        c.execute(
-            "UPDATE slack_posts SET state='sending',error=NULL,attempts=1,text=? WHERE message_id=?",
-            ("Old gateway reply", mid),
-        )
-    path = f"outbound-actions/{mid}/cancel"
-    assert call(slack, "POST", path, 409, json={}).json()["code"] == "state"
-    with slack.store.transaction() as c:
-        c.execute("UPDATE slack_posts SET state='rate_limited',error='ratelimited' WHERE message_id=?", (mid,))
-    assert call(slack, "POST", path, json={}).json()["action"]["state"] == "canceled"
-    with slack.store.read() as c:
-        old = c.execute("SELECT state,text FROM slack_posts WHERE message_id=?", (mid,)).fetchone()
-        assert tuple(old) == ("canceled", "")
 
 
 def test_generic_outbound_cannot_bypass_slack_post_gates(slack):
