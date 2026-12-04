@@ -376,3 +376,15 @@ def test_checks_left_on_ended_visits_add_no_work_to_the_writers_walk(store):
             c.execute("UPDATE visits SET left_at=?, how='met' WHERE id=?", (H.now(), visit_id))
         after = _scan_work(c)
     assert after < before * 2, (before, after)
+
+
+def test_a_long_queue_of_tasks_waiting_on_checks_adds_no_work_to_one_page(store):
+    # Each page is its own statement: its work must follow the page, not every open visit a check could apply to.
+    with store.transaction() as c:
+        for n in range(TV.PAGE + 10):
+            X.new_task(c, OWNER, f"Importer {n}", pipeline_id="flow")
+        before = _scan_work(c)
+        for n in range(300):
+            X.new_task(c, OWNER, f"Later importer {n}", pipeline_id="flow")
+        after = _scan_work(c)
+    assert after < before * 2, (before, after)
