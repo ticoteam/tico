@@ -197,7 +197,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p(
         "POST",
-        r"access/(?:people|humans)",
+        r"access/humans",
         who_may="caller",
         default_tier="confirm",
         agent_ops="do",
@@ -214,7 +214,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p(
         "POST",
-        rf"access/(?:people|humans)/{_S}/password",
+        rf"access/humans/{_S}/password",
         who_may="admin",
         default_tier="human_only",
         agent_ops="person_only",
@@ -223,7 +223,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p(
         None,
-        rf"access/(?:humans|people)/{_S}/invite",
+        rf"access/humans/{_S}/invite",
         who_may="admin",
         default_tier="human_only",
         assistant="person",
@@ -244,7 +244,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p(
         "POST",
-        rf"(?:people|humans)/{_S}",
+        rf"humans/{_S}",
         who_may="owner",
         default_tier="confirm",
         agent_ops="confirm",
@@ -252,7 +252,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p(
         "DELETE",
-        rf"(?:people|humans)/{_S}",
+        rf"humans/{_S}",
         who_may="owner",
         default_tier="human_only",
         assistant="person",
@@ -268,14 +268,14 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p(
         "POST",
-        rf"(?:people|humans|groups)/{_S}/access",
+        rf"(?:humans|groups)/{_S}/access",
         who_may="admin",
         default_tier="direct",
         agent_ops="do",
     ),
     _p(
         "PUT",
-        rf"(?:people|humans|groups)/{_S}/access",
+        rf"(?:humans|groups)/{_S}/access",
         who_may="admin",
         default_tier="direct",
         agent_ops="do",
@@ -1049,7 +1049,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"kpis", who_may="caller", default_tier="direct", agent_ops="do", carried=True),
     _p("POST", rf"kpis/{_S}", who_may="caller", default_tier="direct", agent_ops="do", carried=True),
     _p("POST", rf"kpis/{_S}/readings", who_may="caller", default_tier="direct", agent_ops="do", carried=True),
-    _p("POST", r"(?:goal-proposals|proposals)", who_may="caller", default_tier="direct", agent_ops="do"),
+    _p("POST", r"proposals", who_may="caller", default_tier="direct", agent_ops="do"),
     _p(
         "POST",
         rf"(?:goal-proposals|proposals)/{_S}/decide",
@@ -1224,10 +1224,10 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"meetings/review", who_may="caller", default_tier="direct", agent_ops="do"),
     _p("POST", r"meetings/settings", who_may="admin", default_tier="direct", agent_ops="do"),
     _p(None, rf"meeting-importers/{_S}", who_may="admin", default_tier="direct", stores_secret=True),
-    _p("POST", rf"(?:integrations|tools)/{_S}/learnings", who_may="caller", default_tier="direct", agent_ops="do"),
+    _p("POST", rf"tools/{_S}/learnings", who_may="caller", default_tier="direct", agent_ops="do"),
     _p(
         "POST",
-        rf"(?:integrations|tools)/{_S}/learnings/{_S}/delete",
+        rf"tools/{_S}/learnings/{_S}/delete",
         who_may="caller",
         default_tier="direct",
         agent_ops="do",

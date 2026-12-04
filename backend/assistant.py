@@ -901,7 +901,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
         (r"/api/v2/automations/([^/]+)/versions/(\d+)", lambda g: f"Delete version {g[1]} of " + automation(c, g[0])),
         (
-            r"/api/v2/(?:people|humans)/([^/]+)",
+            r"/api/v2/humans/([^/]+)",
             lambda g: (
                 f"Delete {who('human:' + g[0])} from the team for good"
                 if method == "DELETE"
@@ -909,7 +909,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
             ),
         ),
         (
-            r"/api/v2/access/(?:people|humans)",
+            r"/api/v2/access/humans",
             lambda g: (
                 f"Add {body.get('name') or body.get('email', '')} ({body.get('email', '')}) "
                 "to the roster, and let them sign in"

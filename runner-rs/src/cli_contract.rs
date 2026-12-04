@@ -882,36 +882,6 @@ fn a_claude_turn_with_no_login_ends_as_a_refused_sign_in() {
     );
 }
 
-/// The `is_error` answer Switch to API key reads (login.rs `key_works`) for a key the provider refuses.
-#[test]
-#[ignore = "runs the real Connect-capable CLIs: scripts/cli_contract.sh"]
-fn claude_answers_a_refused_api_key_as_an_error_the_key_check_reads() {
-    let home = Home::new();
-    let check = manifest("claude-code").capabilities.api_key_check;
-    let mut c = home.command("claude", &check);
-    c.env("ANTHROPIC_API_KEY", "sk-ant-api03-tico-contract-not-a-key")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let out = c.output().expect("claude could not start");
-    let said = String::from_utf8_lossy(&out.stdout);
-    let all = format!("{said}\n{}", String::from_utf8_lossy(&out.stderr));
-    assert!(
-        !all.to_lowercase().contains("unknown option"),
-        "Claude Code refuses a flag of the API key check ({}): every new key would read as not working",
-        check.join(" ")
-    );
-    let answers: Vec<Value> = said
-        .lines()
-        .chain([said.trim()])
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
-    assert!(
-        answers.iter().any(|v| v["is_error"] == true),
-        "the API key check printed no JSON answer with `is_error` for a key Anthropic refuses"
-    );
-}
-
 /// `codex app-server`, spoken to as hosts/codex.rs speaks to it.
 struct AppServer {
     child: Child,

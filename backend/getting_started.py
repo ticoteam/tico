@@ -418,7 +418,7 @@ router = api_routing.router()
 
 
 @router.get("/api/v2/setup/getting-started")
-@router.get("/api/v2/getting-started", deprecated=True)  # rc.1 CLI (`tico` setup status)
+@router.get("/api/v2/getting-started", deprecated=True)  # a kept old spelling (backend/legacy_spellings.py)
 def read(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth

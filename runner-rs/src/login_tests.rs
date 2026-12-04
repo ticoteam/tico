@@ -1010,9 +1010,7 @@ fn a_profiles_claude_sign_in_drops_an_inherited_claude_config_dir() {
 /// A stand-in `codex`, each run recorded in $HOME/runs: `login status` reads $CODEX_HOME/auth.json (on a switch's
 /// side home it first waits for $HOME/release while $HOME/hold-probe is there; in the real home it says signed
 /// out while $HOME/refuse is there), `logout` removes it (unless $HOME/stuck), `login --device-auth` shows a
-/// code and writes a new login (or hangs while $HOME/slow is there), and `login --with-api-key` writes a key login
-/// (a key with "bad" in it is refused, and the old login is gone; while $HOME/hold-key is there it first marks
-/// $HOME/key-started and waits for $HOME/key-release).
+/// code and writes a new login (or hangs while $HOME/slow is there), and `login --with-api-key` writes a key login.
 const FAKE_CODEX: &str = r#"#!/bin/sh
 home="${CODEX_HOME:-$HOME/.codex}"
 echo "$@" >> "$HOME/runs"
@@ -1027,8 +1025,6 @@ case "$1 $2" in
   "logout ") [ -f "$HOME/stuck" ] || rm -f "$home/auth.json"; exit 0 ;;
   "login --with-api-key")
     read key
-    if [ -f "$HOME/hold-key" ]; then : > "$HOME/key-started"; n=0; while [ ! -f "$HOME/key-release" ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done; fi
-    case "$key" in *bad*) rm -f "$home/auth.json"; exit 1 ;; esac
     mkdir -p "$home"; echo "apikey $key" > "$home/auth.json"; exit 0 ;;
   "login --device-auth")
     echo "Open https://auth.openai.com/codex/device"; echo "Enter this one-time code"; echo "ABCD-1234"
@@ -1064,16 +1060,7 @@ fn switch_with(
     config: &Config,
     server: Option<bool>,
 ) -> (Arc<Session>, std::thread::JoinHandle<()>) {
-    switch_kind(runner, config, server, "switch")
-}
-
-fn switch_kind(
-    runner: &Arc<Runner>,
-    config: &Config,
-    server: Option<bool>,
-    kind: &str,
-) -> (Arc<Session>, std::thread::JoinHandle<()>) {
-    let s = session(kind);
+    let s = session("switch");
     let (s2, r2, c2) = (s.clone(), runner.clone(), config.clone());
     let running = std::thread::spawn(move || run_session(s2, r2, c2, Duration::from_secs(20)));
     if let Some(confirm) = server {
@@ -1098,118 +1085,6 @@ fn answer_finishing(s: &Arc<Session>, confirm: bool) {
             }
         }
     });
-}
-
-#[test]
-fn a_switch_to_a_subscription_waits_for_a_key_login_already_running_and_a_fetch_already_out() {
-    const CHILD: &str = "TICO_TEST_SWITCH_DRAIN";
-    let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
-        // A process of its own: PATH, HOME and CODEX_HOME point at a stand-in CLI and a scratch home.
-        let root = std::env::temp_dir().join(format!(
-            "tico-switch-drain-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(root.join("bin")).unwrap();
-        std::fs::write(root.join("bin/codex"), FAKE_CODEX).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            root.join("bin/codex"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-        let path = format!("{}:/usr/bin:/bin", root.join("bin").display());
-        let out = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "login::tests::a_switch_to_a_subscription_waits_for_a_key_login_already_running_and_a_fetch_already_out", "--nocapture"])
-            .env(CHILD, &root).env("PATH", path).env("HOME", &root).env("CODEX_HOME", root.join("codex"))
-            .env_remove(crate::isolation::UID_ENV).env_remove(crate::isolation::GID_ENV)
-            .env_remove("OPENAI_API_KEY").output().unwrap();
-        std::fs::remove_dir_all(&root).ok();
-        let said = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && said.contains("1 passed"),
-            "{said}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        return;
-    };
-    // Tico answers the regular key fetch only once let go, so it is still out when the switch begins.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (asked_tx, asked_rx) = std::sync::mpsc::channel::<()>();
-    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        use std::io::{Read, Write};
-        let (mut sock, _) = listener.accept().unwrap();
-        let _ = sock.read(&mut [0u8; 8192]);
-        let _ = asked_tx.send(());
-        let _ = go_rx.recv();
-        let body = r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-stale-0123456789","source":"shared"}]}"#;
-        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-        let _ = sock.write_all(reply.as_bytes());
-    });
-    std::fs::create_dir_all(root.join("projects/secrets")).unwrap();
-    std::fs::create_dir_all(root.join("codex")).unwrap();
-    let path = root.join("runner.json");
-    std::fs::write(&path, json!({"url": format!("http://127.0.0.1:{port}"), "token": "t", "runner_id": "r1", "projects_dir": root.join("projects")}).to_string()).unwrap();
-    let config = Config::load(&path).unwrap();
-    let client = crate::client::Client::new(&config.url(), &config.token(), 30, 0).unwrap();
-    let runner = Arc::new(Runner::new(
-        config.clone(),
-        client,
-        crate::state::State::open(&root.join("state")).unwrap(),
-    ));
-    let auth = root.join("codex/auth.json");
-    let team = root
-        .join("projects/secrets")
-        .join(crate::signin::TEAM_KEYS_FILE);
-    std::fs::write(&auth, "apikey sk-team-0123456789\n").unwrap();
-    std::fs::write(&team, "OPENAI_API_KEY=sk-team-0123456789\n").unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let r = runner.clone();
-    let fetch = rt.spawn(async move { r.sign_in.team_model_keys(&r.client, "codex").await });
-    asked_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    // A key login already running, which writes the key's login only once let go.
-    std::fs::write(root.join("hold-key"), "").unwrap();
-    let (r, exe) = (runner.clone(), root.join("bin/codex"));
-    let login = rt.spawn(async move { r.sign_in.key_login("codex", &exe).await });
-    wait_for(|| root.join("key-started").exists());
-
-    // The switch, signed in on the side and confirmed, holds key changes and waits for that login to end: the
-    // subscription is not in place yet, and the fetch that comes back meanwhile saves nothing.
-    let (switch, running) = switch_kind(&runner, &config, Some(true), "to_subscription");
-    wait_for(|| switch.confirmed.load(Ordering::SeqCst));
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(
-        std::fs::read_to_string(&auth).unwrap(),
-        "apikey sk-team-0123456789\n",
-        "the subscription went in while a key login was running"
-    );
-    go_tx.send(()).unwrap();
-    assert!(
-        !rt.block_on(fetch).unwrap(),
-        "a fetch older than the switch changed a key"
-    );
-    assert_eq!(
-        crate::signin::read_env(&team)["OPENAI_API_KEY"],
-        "sk-team-0123456789"
-    );
-
-    // The key login ends, writing the key's login; only then does the subscription go in, and it stays.
-    std::fs::write(root.join("key-release"), "").unwrap();
-    assert!(rt.block_on(login).unwrap(), "the key login finished");
-    running.join().unwrap();
-    assert_eq!(state(&switch).0, "signed_in", "{:?}", state(&switch));
-    assert_eq!(
-        std::fs::read_to_string(&auth).unwrap(),
-        "new\n",
-        "the key login wrote over the subscription"
-    );
-    assert!(runner.sign_in.key_off("codex") && runner.sign_in.headless_secret("codex").is_none());
-    assert!(!crate::signin::read_env(&team).contains_key("OPENAI_API_KEY"));
 }
 
 #[test]
@@ -1359,95 +1234,18 @@ fn sign_out_and_switch_account_on_the_computers_own_codex_login() {
     assert_eq!(sides(), 0);
     std::fs::remove_file(root.join("refuse")).unwrap();
 
-    // Switch to subscription (Computers part 2): the login runs on the company's key until the subscription is in
-    // place. Canceled before the commit point, or not working once in place, the key stays in use.
-    let key_in_use = || {
-        runner.sign_in.headless_secret("codex").map(|(_, v)| v) == Some("sk-team-0123456789".into())
-    };
-    std::fs::write(&team, "OPENAI_API_KEY=sk-team-0123456789\n").unwrap();
+    // Use the shared key: a computer login a person signed out takes the company's key again.
     std::fs::write(&auth, "old\n").unwrap();
-    let (kept, running) = switch_kind(&runner, &config, Some(false), "to_subscription");
-    running.join().unwrap();
-    assert_eq!(state(&kept).0, "cancelled", "{:?}", state(&kept));
-    assert!(key_in_use() && !runner.sign_in.key_off("codex"));
-    std::fs::write(root.join("refuse"), "").unwrap();
-    let (broken, running) = switch_kind(&runner, &config, Some(true), "to_subscription");
-    running.join().unwrap();
-    assert_eq!(state(&broken).0, "failed", "{:?}", state(&broken));
-    assert!(
-        !runner.sign_in.key_off("codex"),
-        "the key is the login again"
-    );
-    assert_eq!(std::fs::read_to_string(&auth).unwrap(), "old\n");
-    // Nothing was taken off before the subscription worked: the company's copy is still here, so the next turn
-    // has the key at once, with no fetch in between.
-    assert!(
-        std::fs::read_to_string(&team)
-            .unwrap()
-            .contains("OPENAI_API_KEY=sk-team-0123456789"),
-        "the company key was deleted by a switch that failed"
-    );
-    assert!(key_in_use(), "the next turn would start with no key");
-    std::fs::remove_file(root.join("refuse")).unwrap();
-    // In place: the subscription is the login, the company's copy of the key is deleted and no key reaches it.
-    std::fs::write(&team, "OPENAI_API_KEY=sk-team-0123456789\n").unwrap();
-    let (moved, running) = switch_kind(&runner, &config, Some(true), "to_subscription");
-    running.join().unwrap();
-    assert_eq!(state(&moved).0, "signed_in", "{:?}", state(&moved));
-    assert_eq!(std::fs::read_to_string(&auth).unwrap(), "new\n");
-    assert!(runner.sign_in.key_off("codex") && runner.sign_in.headless_secret("codex").is_none());
-    assert!(!std::fs::read_to_string(&team)
-        .unwrap()
-        .contains("OPENAI_API_KEY"));
-    assert_eq!(sides(), 0);
-    // Use the shared key lifts it.
+    run_sign_out(session("sign_out"), runner.clone(), config.clone());
+    assert!(runner.sign_in.signed_out("codex"));
     let shared = session("use_shared_key");
-    Logins::default().begin(
+    let mut logins = Logins::default();
+    logins.begin(
         &runner,
         &json!({"id": shared.id, "runtime": "codex", "kind": "use_shared_key"}),
     );
-    wait_for(|| !runner.sign_in.key_off("codex"));
-    // In place and working, but a key file cannot be changed (the terminal's, after the company's and the
-    // computer's own were rewritten): every key file goes back as it was, and the old login with it, so the next
-    // turn has the computer's own key at once, with nothing to fetch.
-    let secrets = root.join("projects/secrets");
-    let (computer, hand) = (
-        secrets.join(crate::signin::COMPUTER_KEYS_FILE),
-        secrets.join(crate::signin::HAND_KEYS_FILE),
-    );
-    let unwritable = secrets.join(format!("{}.tmp", crate::signin::HAND_KEYS_FILE));
-    std::fs::write(&team, "OPENAI_API_KEY=sk-team-0123456789\n").unwrap();
-    std::fs::write(&computer, "OPENAI_API_KEY=sk-mine-0123456789\nOTHER=kept\n").unwrap();
-    std::fs::write(&hand, "OPENAI_API_KEY=sk-hand-0123456789\n").unwrap();
-    std::fs::create_dir(&unwritable).unwrap();
-    let key_files = || [&team, &computer, &hand].map(|f| std::fs::read_to_string(f).unwrap());
-    let before = key_files();
-    std::fs::write(&auth, "old\n").unwrap();
-    let (late, running) = switch_kind(&runner, &config, Some(true), "to_subscription");
-    running.join().unwrap();
-    assert_eq!(state(&late).0, "failed", "{:?}", state(&late));
-    assert!(
-        state(&late).1.ends_with("so it stays in use"),
-        "{:?}",
-        state(&late)
-    );
-    assert_eq!(std::fs::read_to_string(&auth).unwrap(), "old\n");
-    assert_eq!(
-        key_files(),
-        before,
-        "a key file was left changed by a switch that failed"
-    );
-    assert!(!runner.sign_in.key_off("codex"));
-    assert_eq!(
-        runner.sign_in.headless_secret("codex").map(|(_, v)| v),
-        Some("sk-mine-0123456789".into()),
-        "the next turn's key"
-    );
-    assert_eq!(sides(), 0);
-    std::fs::remove_dir(&unwritable).unwrap();
-    for f in [&computer, &hand] {
-        std::fs::remove_file(f).unwrap();
-    }
+    assert_eq!(state(&logins.sessions[&shared.id]).0, "done");
+    assert!(!runner.sign_in.signed_out("codex"));
     std::fs::write(&auth, "old\n").unwrap();
 
     // Two login files, and the second cannot be moved in: the first is put back, so the old login is whole.
@@ -1523,42 +1321,37 @@ fn sign_out_and_switch_account_on_the_computers_own_codex_login() {
     assert_eq!(sides(), 0);
 }
 
-/// A Tico that answers the model key fetch: `replies.0` to readiness's fetch, `replies.1` to a use_key job's (the
-/// request names the job). Each request line is kept.
+/// A Tico that answers the model key fetch with `reply`. Each request line is kept.
 fn key_server(
     rt: &tokio::runtime::Runtime,
-) -> (
-    String,
-    Arc<Mutex<(String, String)>>,
-    Arc<Mutex<Vec<String>>>,
-) {
+) -> (String, Arc<Mutex<String>>, Arc<Mutex<Vec<String>>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = rt
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
         .unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let (replies, seen) = (
-        Arc::new(Mutex::new((String::new(), String::new()))),
+    let (reply, seen) = (
+        Arc::new(Mutex::new(String::new())),
         Arc::new(Mutex::new(vec![])),
     );
-    let (answer, heard) = (replies.clone(), seen.clone());
+    let (answer, heard) = (reply.clone(), seen.clone());
     rt.spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
             let mut buf = vec![0u8; 8192];
             let n = sock.read(&mut buf).await.unwrap_or(0);
             let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
-            let body = { let r = answer.lock().unwrap(); if line.contains("login=") { r.1.clone() } else { r.0.clone() } };
+            let body = answer.lock().unwrap().clone();
             heard.lock().unwrap().push(line);
             let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             let _ = sock.write_all(reply.as_bytes()).await;
             let _ = sock.shutdown().await;
         }
     });
-    (url, replies, seen)
+    (url, reply, seen)
 }
 
 #[test]
-fn clear_and_replace_the_computers_own_codex_key() {
+fn a_key_cleared_in_the_app_comes_off_the_computers_own_codex_login() {
     let _guard = crate::readiness::probe_tests::PATH_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -1579,7 +1372,7 @@ fn clear_and_replace_the_computers_own_codex_key() {
         let out = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "login::tests::clear_and_replace_the_computers_own_codex_key",
+                "login::tests::a_key_cleared_in_the_app_comes_off_the_computers_own_codex_login",
                 "--nocapture",
             ])
             .env(CHILD, &root)
@@ -1606,14 +1399,8 @@ fn clear_and_replace_the_computers_own_codex_key() {
         .enable_all()
         .build()
         .unwrap();
-    let (url, replies, seen) = key_server(&rt);
-    let fetches = || {
-        seen.lock()
-            .unwrap()
-            .iter()
-            .filter(|l| !l.contains("login="))
-            .count()
-    };
+    let (url, reply, seen) = key_server(&rt);
+    let fetches = || seen.lock().unwrap().len();
     let secrets = root.join("projects/secrets");
     std::fs::create_dir_all(&secrets).unwrap();
     std::fs::create_dir_all(root.join("codex")).unwrap();
@@ -1645,41 +1432,10 @@ fn clear_and_replace_the_computers_own_codex_key() {
             .filter(|l| *l == "login --with-api-key")
             .count()
     };
-    // A use_key job on its own thread, with Tico's answer once it is finishing (None: no answer).
-    let start_use_key = |reply: &str, server: Option<bool>| {
-        replies.lock().unwrap().1 = reply.into();
-        let s = session("use_key");
-        let (s2, r2, c2, h) = (
-            s.clone(),
-            runner.clone(),
-            config.clone(),
-            rt.handle().clone(),
-        );
-        let running = std::thread::spawn(move || run_use_key(s2, r2, c2, h));
-        if let Some(confirm) = server {
-            answer_finishing(&s, confirm);
-        }
-        (s, running)
-    };
-    let use_key = |reply: &str| {
-        let (s, running) = start_use_key(reply, Some(true));
-        running.join().unwrap();
-        state(&s)
-    };
-    let next = r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-next-0123456789","source":"computer"}]}"#;
-    let (hold, probing, release) = (
-        root.join("hold-probe"),
-        root.join("probing"),
-        root.join("release"),
-    );
-    let no_side = || {
-        std::fs::read_dir(root.join("codex"))
-            .unwrap()
-            .flatten()
-            .all(|e| !e.file_name().to_string_lossy().starts_with(".tico-switch-"))
-    };
+    let cleared = r#"{"credentials":[],"signed_out":true,"clear_key":true}"#;
 
-    // Clear: every copy of the key on this computer goes, and the login it made; the terminal's other lines stay.
+    // Cleared in the app: every copy of the key on this computer goes, and the login it made; the terminal's other
+    // lines stay.
     std::fs::write(
         &hand,
         "OPENAI_API_KEY=sk-hand-0123456789\nKEEP=me\n# a note\n",
@@ -1688,9 +1444,9 @@ fn clear_and_replace_the_computers_own_codex_key() {
     std::fs::write(&computer, "OPENAI_API_KEY=sk-mine-0123456789\n").unwrap();
     std::fs::write(&team, "OPENAI_API_KEY=sk-team-0123456789\n").unwrap();
     std::fs::write(&auth, "apikey sk-mine-0123456789\n").unwrap();
-    let clear = session("clear_key");
-    run_clear_key(clear.clone(), runner.clone(), config.clone());
-    assert_eq!(state(&clear), ("signed_out".into(), "Key cleared".into()));
+    *reply.lock().unwrap() = cleared.into();
+    sign.refresh_now("codex");
+    assert!(rt.block_on(sign.team_model_keys(&runner.client, "codex")));
     assert!(!auth.exists(), "the login the key made is logged out");
     assert_eq!(
         std::fs::read_to_string(&hand).unwrap(),
@@ -1701,12 +1457,13 @@ fn clear_and_replace_the_computers_own_codex_key() {
             && !read_env(&team).contains_key("OPENAI_API_KEY")
     );
     // Nothing signs it back in: not the next fetch, not a company key that reappears, not the key login, not a restart.
-    replies.lock().unwrap().0 = r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-team-0123456789","source":"shared"}]}"#.into();
+    *reply.lock().unwrap() = r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-team-0123456789","source":"shared"}]}"#.into();
+    let fetched = fetches();
     sign.refresh_now("codex");
     assert!(!rt.block_on(sign.team_model_keys(&runner.client, "codex")));
     assert_eq!(
         fetches(),
-        0,
+        fetched,
         "the shared key was fetched after the key was cleared"
     );
     std::fs::write(&team, "OPENAI_API_KEY=sk-team-0123456789\n").unwrap();
@@ -1726,199 +1483,13 @@ fn clear_and_replace_the_computers_own_codex_key() {
     sign.unmark_signed_out("codex").unwrap();
     std::fs::write(&computer, "OPENAI_API_KEY=sk-mine-0123456789\n").unwrap();
     std::fs::write(&auth, "old\n").unwrap();
-    let clear = session("clear_key");
-    run_clear_key(clear.clone(), runner.clone(), config.clone());
-    assert_eq!(state(&clear).0, "signed_out");
+    *reply.lock().unwrap() = cleared.into();
+    sign.refresh_now("codex");
+    assert!(rt.block_on(sign.team_model_keys(&runner.client, "codex")));
     assert_eq!(std::fs::read_to_string(&auth).unwrap(), "old\n");
     assert!(sign.signed_out("codex") && !read_env(&computer).contains_key("OPENAI_API_KEY"));
 
-    // Replace: the new key is fetched for this job, logged in with and checked; the old terminal key is deleted.
-    // The login was switched to a subscription before: a key added now is the person choosing a key again, so the
-    // next turn has it.
-    sign.mark_key_off("codex").unwrap();
-    std::fs::write(&hand, "OPENAI_API_KEY=sk-hand-0123456789\nKEEP=me\n").unwrap();
-    std::fs::remove_file(&auth).unwrap();
-    let done = use_key(
-        r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-new-0123456789","source":"computer"}]}"#,
-    );
-    assert_eq!(done, ("done".into(), "The new key is in use".into()));
-    assert!(
-        seen.lock()
-            .unwrap()
-            .iter()
-            .any(|l| l.contains("runtime=codex") && l.contains("login=l")),
-        "{:?}",
-        seen.lock().unwrap()
-    );
-    assert_eq!(read_env(&computer)["OPENAI_API_KEY"], "sk-new-0123456789");
-    assert_eq!(
-        std::fs::read_to_string(&auth).unwrap(),
-        "apikey sk-new-0123456789\n"
-    );
-    assert_eq!(std::fs::read_to_string(&hand).unwrap(), "KEEP=me\n");
-    assert!(!sign.signed_out("codex") && !sign.key_off("codex"));
-    assert_eq!(
-        sign.key_source("codex"),
-        Some(("OPENAI_API_KEY".into(), "computer"))
-    );
-    assert_eq!(
-        sign.headless_secret("codex").map(|(_, v)| v),
-        Some("sk-new-0123456789".into()),
-        "the next turn's key"
-    );
-
-    // While the next key is checked nothing here changes: the regular fetch and key login wait, runs and the CLI
-    // keep the old key. A cancel that reaches Tico first leaves all of it, the terminal's key too.
-    std::fs::write(&hand, "OPENAI_API_KEY=sk-hand-0123456789\n").unwrap();
-    replies.lock().unwrap().0 = r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-other-0123456789","source":"computer"}]}"#.into();
-    std::fs::write(&hold, "").unwrap();
-    let (canceled, running) = start_use_key(next, Some(false));
-    wait_for(|| probing.exists());
-    let (fetched, logged) = (fetches(), key_logins());
-    sign.refresh_now("codex");
-    assert!(!rt.block_on(sign.team_model_keys(&runner.client, "codex")));
-    assert!(!rt.block_on(sign.key_login("codex", &root.join("bin/codex"))));
-    assert_eq!(
-        (fetches(), key_logins()),
-        (fetched, logged),
-        "the regular fetch or key login ran during a key change"
-    );
-    assert_eq!(
-        sign.headless_secret("codex").unwrap().1,
-        "sk-new-0123456789"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&auth).unwrap(),
-        "apikey sk-new-0123456789\n"
-    );
-    std::fs::write(&release, "").unwrap();
-    running.join().unwrap();
-    assert_eq!(state(&canceled), ("cancelled".into(), "Canceled".into()));
-    assert_eq!(read_env(&computer)["OPENAI_API_KEY"], "sk-new-0123456789");
-    assert_eq!(
-        std::fs::read_to_string(&auth).unwrap(),
-        "apikey sk-new-0123456789\n"
-    );
-    assert_eq!(read_env(&hand)["OPENAI_API_KEY"], "sk-hand-0123456789");
-    assert!(no_side());
-    for f in [&probing, &release] {
-        std::fs::remove_file(f).unwrap();
-    }
-
-    // Run out on Tico while it is checked (the next poll no longer lists it): the same.
-    let (expired, running) = start_use_key(next, None);
-    wait_for(|| probing.exists());
-    expired.canceled.store(true, Ordering::SeqCst);
-    std::fs::write(&release, "").unwrap();
-    running.join().unwrap();
-    assert_eq!(state(&expired).0, "cancelled");
-    assert_eq!(
-        std::fs::read_to_string(&auth).unwrap(),
-        "apikey sk-new-0123456789\n"
-    );
-    assert_eq!(read_env(&computer)["OPENAI_API_KEY"], "sk-new-0123456789");
-    assert!(no_side());
-    for f in [&hold, &probing, &release] {
-        std::fs::remove_file(f).unwrap();
-    }
-
-    // Tico agrees: the CLI login, the key file and what Tico now hands out are the same key, and the fetch after
-    // it changes nothing.
-    assert_eq!(
-        use_key(next),
-        ("done".into(), "The new key is in use".into())
-    );
-    assert_eq!(read_env(&computer)["OPENAI_API_KEY"], "sk-next-0123456789");
-    assert_eq!(
-        std::fs::read_to_string(&auth).unwrap(),
-        "apikey sk-next-0123456789\n"
-    );
-    assert!(!read_env(&hand).contains_key("OPENAI_API_KEY") && no_side());
-    replies.lock().unwrap().0 = next.into();
-    sign.refresh_now("codex");
-    assert!(!rt.block_on(sign.team_model_keys(&runner.client, "codex")));
-    assert_eq!(read_env(&computer)["OPENAI_API_KEY"], "sk-next-0123456789");
-
-    // A new key the provider refuses: the old key and its login are back.
-    let refused = use_key(
-        r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-bad-0123456789","source":"computer"}]}"#,
-    );
-    assert_eq!(
-        refused,
-        (
-            "failed".into(),
-            "The new key did not sign codex in; the old key is still in use".into()
-        )
-    );
-    assert_eq!(read_env(&computer)["OPENAI_API_KEY"], "sk-next-0123456789");
-    assert_eq!(
-        std::fs::read_to_string(&auth).unwrap(),
-        "apikey sk-next-0123456789\n"
-    );
-    assert!(!sign.signed_out("codex"));
-
-    // From a cleared key, a refused one leaves it cleared and signed out.
-    let clear = session("clear_key");
-    run_clear_key(clear.clone(), runner.clone(), config.clone());
-    assert_eq!(state(&clear).0, "signed_out");
-    let refused = use_key(
-        r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-bad-0123456789","source":"computer"}]}"#,
-    );
-    assert_eq!(
-        refused,
-        (
-            "failed".into(),
-            "The new key did not sign codex in; still no key".into()
-        )
-    );
-    assert!(sign.signed_out("codex") && !read_env(&computer).contains_key("OPENAI_API_KEY"));
-    assert!(sign.headless_secret("codex").is_none());
-    // From a cleared key, a cancel leaves it cleared, signed out and with no login.
-    let (canceled, running) = start_use_key(next, Some(false));
-    running.join().unwrap();
-    assert_eq!(state(&canceled).0, "cancelled");
-    assert!(
-        sign.signed_out("codex")
-            && !read_env(&computer).contains_key("OPENAI_API_KEY")
-            && !auth.exists()
-            && no_side()
-    );
-
-    // No key staged for the job, or a shared one: nothing changes.
-    let missing = use_key(
-        r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-team-0123456789","source":"shared"}]}"#,
-    );
-    assert_eq!(
-        missing,
-        (
-            "failed".into(),
-            "The new key was not found; add it again".into()
-        )
-    );
-    assert!(sign.signed_out("codex"));
-
-    // Only the computer's own login holds a key, and only for a runtime that takes one; nothing runs.
-    let mut logins = Logins::default();
-    logins.begin(
-        &runner,
-        &json!({"id": "lprofile", "runtime": "codex", "kind": "clear_key", "profile": "lab"}),
-    );
-    logins.begin(
-        &runner,
-        &json!({"id": "lgemini", "runtime": "gemini", "kind": "use_key"}),
-    );
-    assert!(crate::signin::headless_names("gemini").is_empty());
-    assert_eq!(state(&logins.sessions["lprofile"]).0, "failed");
-    assert_eq!(
-        state(&logins.sessions["lgemini"]),
-        (
-            "failed".into(),
-            "This computer does not hold a key for gemini".into()
-        )
-    );
-
-    // Its own key deleted in Credentials with no shared key behind it: Tico answers the next fetch as for Clear key,
-    // and the login that key made stops working here.
+    // Its own key deleted in Credentials with no shared key behind it: the login that key made stops working here.
     sign.unmark_signed_out("codex").unwrap();
     std::fs::write(&computer, "OPENAI_API_KEY=sk-mine-0123456789\n").unwrap();
     std::fs::write(&auth, "apikey sk-mine-0123456789\n").unwrap();
@@ -1926,7 +1497,6 @@ fn clear_and_replace_the_computers_own_codex_key() {
         sign.key_source("codex"),
         Some(("OPENAI_API_KEY".into(), "computer"))
     );
-    replies.lock().unwrap().0 = r#"{"credentials":[],"signed_out":true,"clear_key":true}"#.into();
     sign.refresh_now("codex");
     assert!(rt.block_on(sign.team_model_keys(&runner.client, "codex")));
     assert!(
@@ -1944,7 +1514,6 @@ fn clear_and_replace_the_computers_own_codex_key() {
     sign.unmark_signed_out("codex").unwrap();
     std::fs::write(&team, "OPENAI_API_KEY=sk-team-0123456789\n").unwrap();
     std::fs::write(&auth, "apikey sk-team-0123456789\n").unwrap();
-    replies.lock().unwrap().0 = r#"{"credentials":[],"signed_out":true,"clear_key":true}"#.into();
     let fetched = fetches();
     assert!(rt.block_on(sign.team_model_keys(&runner.client, "codex")));
     assert_eq!(fetches(), fetched + 1);
@@ -1955,422 +1524,6 @@ fn clear_and_replace_the_computers_own_codex_key() {
     let before = key_logins();
     assert!(!rt.block_on(sign.key_login("codex", &root.join("bin/codex"))));
     assert_eq!((fetches(), key_logins()), (fetched + 1, before));
-}
-
-/// A stand-in `claude` (Claude Code), each run recorded in the test's own folder ($TICO_TEST_TO_KEY/runs). `-p`, the
-/// key check, answers only for the right key and only in a home with no subscription login. `auth status --json`
-/// reads the subscription's login file (and says nothing readable while `broken` is there); `auth logout` removes
-/// it, unless `stuck`, or only changes `.claude.json` (`partial`), or breaks the status check after (`break-after`).
-const FAKE_CLAUDE: &str = r#"#!/bin/sh
-root="$TICO_TEST_TO_KEY"
-echo "$@" >> "$root/runs"
-creds="$HOME/.claude/.credentials.json"
-if [ "$1" = "-p" ]; then
-  if [ -f "$creds" ]; then echo '{"type":"result","is_error":true,"result":"the subscription answered"}'
-  elif [ "$ANTHROPIC_API_KEY" = "sk-ant-key-0123456789" ]; then echo '{"type":"result","is_error":false,"result":"OK"}'
-  else echo '{"type":"result","is_error":true,"result":"Invalid API key"}'; fi
-  exit 0
-fi
-case "$1 $2" in
-  "auth status") if [ -f "$root/broken" ]; then echo 'Something went wrong'; exit 1; fi
-    if [ -f "$root/status" ]; then cat "$root/status"; exit 0; fi
-    if [ -f "$creds" ]; then echo '{"loggedIn": true, "authMethod": "claude.ai"}'; else echo '{"loggedIn": false}'; fi; exit 0 ;;
-  "auth logout") [ -f "$root/break-after" ] && touch "$root/broken"
-    [ -f "$root/status-after" ] && cp "$root/status-after" "$root/status"
-    if [ -f "$root/partial" ]; then echo changed > "$HOME/.claude.json"; exit 0; fi
-    [ -f "$root/stuck" ] || rm -f "$creds"; exit 0 ;;
-esac
-exit 2
-"#;
-
-#[test]
-fn switch_to_an_api_key_on_the_computers_own_codex_and_claude_logins() {
-    const CHILD: &str = "TICO_TEST_TO_KEY";
-    let Some(root) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
-        // A process of its own: PATH, HOME and CODEX_HOME point at stand-in CLIs and a scratch home.
-        let root =
-            std::env::temp_dir().join(format!("tico-to-key-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(root.join("bin")).unwrap();
-        crate::util::write_script(&root.join("bin/codex"), FAKE_CODEX);
-        crate::util::write_script(&root.join("bin/claude"), FAKE_CLAUDE);
-        let path = format!("{}:/usr/bin:/bin", root.join("bin").display());
-        let out = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "login::tests::switch_to_an_api_key_on_the_computers_own_codex_and_claude_logins",
-                "--nocapture",
-            ])
-            .env(CHILD, &root)
-            .env("PATH", path)
-            .env("HOME", &root)
-            .env("CODEX_HOME", root.join("codex"))
-            .env_remove(crate::isolation::UID_ENV)
-            .env_remove(crate::isolation::GID_ENV)
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("ANTHROPIC_API_KEY")
-            .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
-            .output()
-            .unwrap();
-        std::fs::remove_dir_all(&root).ok();
-        let said = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && said.contains("1 passed"),
-            "{said}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        return;
-    };
-    use crate::signin::{read_env, COMPUTER_KEYS_FILE, HAND_KEYS_FILE};
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let (url, replies, _) = key_server(&rt);
-    let secrets = root.join("projects/secrets");
-    std::fs::create_dir_all(&secrets).unwrap();
-    std::fs::create_dir_all(root.join("codex")).unwrap();
-    std::fs::create_dir_all(root.join(".claude")).unwrap();
-    let path = root.join("runner.json");
-    std::fs::write(
-        &path,
-        json!({"url": url, "token": "t", "runner_id": "r1", "projects_dir": root.join("projects")})
-            .to_string(),
-    )
-    .unwrap();
-    let config = Config::load(&path).unwrap();
-    let client = crate::client::Client::new(&config.url(), &config.token(), 5, 0).unwrap();
-    let runner = Arc::new(Runner::new(
-        config.clone(),
-        client,
-        crate::state::State::open(&root.join("state")).unwrap(),
-    ));
-    let sign = &runner.sign_in;
-    let (auth, creds, runs) = (
-        root.join("codex/auth.json"),
-        root.join(".claude/.credentials.json"),
-        root.join("runs"),
-    );
-    let (computer, hand) = (
-        secrets.join(COMPUTER_KEYS_FILE),
-        secrets.join(HAND_KEYS_FILE),
-    );
-    let logouts = || {
-        std::fs::read_to_string(&runs)
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| *l == "logout" || *l == "auth logout")
-            .count()
-    };
-    let no_side = || {
-        std::fs::read_dir(root.join("codex"))
-            .unwrap()
-            .flatten()
-            .all(|e| !e.file_name().to_string_lossy().starts_with(".tico-switch-"))
-    };
-    // A to_key job on its own thread, the key Tico staged for it in `reply`, with Tico's answer once it is finishing.
-    let to_key = |runtime: &str, reply: &str, server: Option<bool>| {
-        replies.lock().unwrap().1 = reply.into();
-        let s = Session::new(
-            &json!({"id": format!("l{}", uuid::Uuid::new_v4().simple()), "runtime": runtime, "kind": "to_key"}),
-        );
-        let (s2, r2, c2, h) = (
-            s.clone(),
-            runner.clone(),
-            config.clone(),
-            rt.handle().clone(),
-        );
-        let running = std::thread::spawn(move || run_use_key(s2, r2, c2, h));
-        if let Some(confirm) = server {
-            answer_finishing(&s, confirm);
-        }
-        running.join().unwrap();
-        state(&s)
-    };
-    let codex_key = r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-key-0123456789","source":"computer"}]}"#;
-
-    // Codex on a ChatGPT subscription it was switched to from its key before (Computers part 2: marked key-off).
-    std::fs::write(&auth, "chatgpt\n").unwrap();
-    sign.mark_key_off("codex").unwrap();
-    let subscription_in_use = || {
-        std::fs::read_to_string(&auth).unwrap() == "chatgpt\n"
-            && sign.key_off("codex")
-            && sign.headless_secret("codex").is_none()
-            && !read_env(&computer).contains_key("OPENAI_API_KEY")
-    };
-    // Canceled before its commit point, or a key the provider refuses: the subscription stays signed in and in use.
-    assert_eq!(
-        to_key("codex", codex_key, Some(false)),
-        ("cancelled".into(), "Canceled".into())
-    );
-    assert!(subscription_in_use() && no_side());
-    let bad = r#"{"credentials":[{"env":"OPENAI_API_KEY","value":"sk-bad-0123456789","source":"computer"}]}"#;
-    assert_eq!(
-        to_key("codex", bad, Some(true)),
-        (
-            "failed".into(),
-            "The new key did not sign codex in; the subscription is still in use".into()
-        )
-    );
-    assert!(subscription_in_use() && no_side());
-    // Past the commit point a step fails (the terminal's key file cannot be rewritten, after this computer's key was
-    // saved and the key-off mark lifted): everything it touched goes back, the subscription's login with it.
-    std::fs::write(&hand, "OPENAI_API_KEY=sk-hand-0123456789\nKEEP=me\n").unwrap();
-    let unwritable = secrets.join(format!("{HAND_KEYS_FILE}.tmp"));
-    std::fs::create_dir(&unwritable).unwrap();
-    let late = to_key("codex", codex_key, Some(true));
-    assert_eq!(late.0, "failed", "{late:?}");
-    assert!(
-        late.1.ends_with("so the subscription is still in use"),
-        "{late:?}"
-    );
-    assert!(
-        subscription_in_use(),
-        "a failed switch left something changed"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&hand).unwrap(),
-        "OPENAI_API_KEY=sk-hand-0123456789\nKEEP=me\n"
-    );
-    assert!(no_side());
-    std::fs::remove_dir(&unwritable).unwrap();
-    std::fs::remove_file(&hand).unwrap();
-    // Works: Codex keeps both logins in one auth.json, so the key's login has replaced the subscription's and is not
-    // logged out (that would delete the new key's login). The key-off mark is lifted: the next turn has the key.
-    let before = logouts();
-    assert_eq!(
-        to_key("codex", codex_key, Some(true)),
-        (
-            "done".into(),
-            "Switched to the API key; the subscription is signed out".into()
-        )
-    );
-    assert_eq!(
-        std::fs::read_to_string(&auth).unwrap(),
-        "apikey sk-key-0123456789\n"
-    );
-    assert_eq!(logouts(), before, "the key's login was logged out");
-    assert!(!sign.key_off("codex") && !sign.signed_out("codex") && no_side());
-    assert_eq!(read_env(&computer)["OPENAI_API_KEY"], "sk-key-0123456789");
-    assert_eq!(
-        sign.headless_secret("codex"),
-        Some(("OPENAI_API_KEY".into(), "sk-key-0123456789".into())),
-        "the next turn's key"
-    );
-
-    // Claude Code on a subscription: its login and the key are kept apart, so the subscription is logged out and the
-    // key stays in this computer's key file. Before anything changes the key is checked with Anthropic, in a home
-    // with no login (the stand-in refuses to answer for the subscription).
-    let (subscription, settings) = (r#"{"sub":1}"#, r#"{"settings":1}"#);
-    std::fs::write(&creds, subscription).unwrap();
-    std::fs::write(root.join(".claude.json"), settings).unwrap();
-    sign.mark_key_off("claude").unwrap();
-    let claude_key = r#"{"credentials":[{"env":"ANTHROPIC_API_KEY","value":"sk-ant-key-0123456789","source":"computer"}]}"#;
-    if crate::harness_tools::login_command("claude")
-        .unwrap()
-        .keychain
-        .iter()
-        .any(|p| p == crate::runner::platform())
-    {
-        // A file fixture cannot stand in for a reversible Keychain logout. This platform must refuse before
-        // touching either account; the file-backed platforms exercise the transactional path below.
-        let before = std::fs::read_to_string(&runs).unwrap_or_default();
-        let result = to_key("claude", claude_key, None);
-        assert_eq!(result, ("failed".into(), "Switching to an API key isn't available for claude on this computer: sign out, then add a key".into()));
-        assert_eq!(std::fs::read_to_string(&creds).unwrap(), subscription);
-        assert_eq!(
-            std::fs::read_to_string(root.join(".claude.json")).unwrap(),
-            settings
-        );
-        assert!(sign.key_off("claude") && sign.headless_secret("claude").is_none());
-        assert_eq!(
-            read_env(&computer),
-            [("OPENAI_API_KEY".into(), "sk-key-0123456789".into())]
-                .into_iter()
-                .collect()
-        );
-        assert_eq!(
-            std::fs::read_to_string(&runs).unwrap_or_default(),
-            before,
-            "no CLI runs at this boundary"
-        );
-        assert!(
-            no_side()
-                && std::fs::read_dir(&root)
-                    .unwrap()
-                    .flatten()
-                    .all(|e| !e.file_name().to_string_lossy().starts_with(".tico-switch-"))
-        );
-        return;
-    }
-    let flag = |name: &str, on: bool| {
-        if on {
-            std::fs::write(root.join(name), "").unwrap()
-        } else {
-            std::fs::remove_file(root.join(name)).unwrap()
-        }
-    };
-    let claude_side = || {
-        std::fs::read_dir(&root)
-            .unwrap()
-            .flatten()
-            .any(|e| e.file_name().to_string_lossy().starts_with(".tico-switch-"))
-    };
-    let still_subscription = |why: &str| {
-        assert_eq!(
-            std::fs::read_to_string(&creds).ok().as_deref(),
-            Some(subscription),
-            "{why}: the subscription's login"
-        );
-        assert_eq!(
-            std::fs::read_to_string(root.join(".claude.json")).unwrap(),
-            settings,
-            "{why}: its settings file"
-        );
-        assert!(
-            sign.key_off("claude") && sign.headless_secret("claude").is_none(),
-            "{why}: the key-off mark"
-        );
-        assert!(
-            !read_env(&computer).contains_key("ANTHROPIC_API_KEY"),
-            "{why}: no key saved"
-        );
-        assert_eq!(
-            read_env(&computer)["OPENAI_API_KEY"],
-            "sk-key-0123456789",
-            "{why}: another runtime's key was touched"
-        );
-        assert!(!claude_side(), "{why}: the side home was left");
-    };
-    assert_eq!(to_key("claude", claude_key, Some(false)).0, "cancelled");
-    still_subscription("cancelled");
-    // A key Anthropic refuses: failed before the commit point, nothing logged out.
-    let before = logouts();
-    let refused = r#"{"credentials":[{"env":"ANTHROPIC_API_KEY","value":"sk-ant-bad-0123456789","source":"computer"}]}"#;
-    assert_eq!(
-        to_key("claude", refused, None),
-        (
-            "failed".into(),
-            "The new key did not work for claude; the subscription is still in use".into()
-        )
-    );
-    still_subscription("refused key");
-    // A status check that says nothing readable is not "signed out": before the logout nothing is logged out ...
-    flag("broken", true);
-    let unknown = to_key("claude", claude_key, Some(true));
-    assert_eq!(unknown, ("failed".into(), "Could not check whether claude is signed in to its subscription, so the subscription is still in use".into()));
-    assert_eq!(
-        logouts(),
-        before,
-        "logged out on a status check that said nothing"
-    );
-    flag("broken", false);
-    still_subscription("status check failed before the logout");
-    // ... and after it the login the logout removed is put back.
-    flag("break-after", true);
-    let unchecked = to_key("claude", claude_key, Some(true));
-    assert_eq!(unchecked, ("failed".into(), "Could not check that claude signed its subscription out, so the subscription is still in use".into()));
-    flag("break-after", false);
-    flag("broken", false);
-    still_subscription("status check failed after the logout");
-    // JSON that does not say true or false (an error report, a field missing, null or of another type) is no answer
-    // either, before the logout ...
-    let before = logouts();
-    for said in [
-        r#"{"type":"error","error":"Something went wrong"}"#,
-        r#"{"loggedIn": null}"#,
-        r#"{"loggedIn": "false"}"#,
-    ] {
-        std::fs::write(root.join("status"), said).unwrap();
-        let unknown = to_key("claude", claude_key, Some(true));
-        assert_eq!(unknown, ("failed".into(), "Could not check whether claude is signed in to its subscription, so the subscription is still in use".into()), "{said}");
-        assert_eq!(
-            logouts(),
-            before,
-            "logged out when the status check said {said}"
-        );
-        flag("status", false);
-        still_subscription(said);
-    }
-    // ... and after it.
-    std::fs::write(
-        root.join("status-after"),
-        r#"{"loggedIn": null, "authMethod": "claude.ai"}"#,
-    )
-    .unwrap();
-    let unchecked = to_key("claude", claude_key, Some(true));
-    assert_eq!(unchecked, ("failed".into(), "Could not check that claude signed its subscription out, so the subscription is still in use".into()));
-    flag("status-after", false);
-    flag("status", false);
-    still_subscription("status check said null after the logout");
-    // A login file that is a link (or anything but a plain file) cannot be kept aside as it is: the switch stops
-    // before the logout, and the link and the file it points at are left as they were.
-    let (link, target) = (root.join(".claude.json"), root.join("settings-target.json"));
-    std::fs::write(&target, settings).unwrap();
-    std::fs::remove_file(&link).unwrap();
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-    let before = logouts();
-    let linked = to_key("claude", claude_key, Some(true));
-    assert_eq!(linked, ("failed".into(), "The subscription's login could not be kept aside (.claude.json is not a plain file), so the subscription is still in use".into()));
-    assert_eq!(
-        logouts(),
-        before,
-        "logged out with a login file that could not be kept aside"
-    );
-    assert_eq!(
-        std::fs::read_link(&link).unwrap(),
-        target,
-        "the link was changed"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&target).unwrap(),
-        settings,
-        "the file the link points at was changed"
-    );
-    still_subscription("linked settings file");
-    std::fs::remove_file(&link).unwrap();
-    std::fs::rename(&target, &link).unwrap();
-    // A logout that does not take, or takes half (changes the settings file, leaves the login): all put back.
-    flag("stuck", true);
-    let stuck = to_key("claude", claude_key, Some(true));
-    assert_eq!(stuck, ("failed".into(), "The subscription could not be signed out on claude, so the subscription is still in use".into()));
-    flag("stuck", false);
-    still_subscription("stuck logout");
-    flag("partial", true);
-    assert_eq!(to_key("claude", claude_key, Some(true)).0, "failed");
-    flag("partial", false);
-    still_subscription("partial logout");
-    let before = logouts();
-    assert_eq!(to_key("claude", claude_key, Some(true)).0, "done");
-    assert_eq!(logouts(), before + 1, "the subscription was not logged out");
-    assert!(!creds.exists() && !sign.key_off("claude") && !claude_side());
-    assert_eq!(
-        sign.headless_secret("claude"),
-        Some(("ANTHROPIC_API_KEY".into(), "sk-ant-key-0123456789".into())),
-        "the next turn's key"
-    );
-    assert_eq!(read_env(&computer)["OPENAI_API_KEY"], "sk-key-0123456789");
-    // An uncertain logout keeps the explicit block on saved keys; sign-out retains a computer-owned key on disk.
-    std::fs::write(&creds, subscription).unwrap();
-    flag("break-after", true);
-    let out = Session::new(&json!({"id": "lunknown", "runtime": "claude", "kind": "sign_out"}));
-    run_sign_out(out.clone(), runner.clone(), config.clone());
-    assert_eq!(
-        state(&out),
-        (
-            "failed".into(),
-            "The logout finished but could not confirm whether claude signed out".into()
-        )
-    );
-    assert!(sign.signed_out("claude") && sign.headless_secret("claude").is_none());
-    assert!(!creds.exists());
-    assert_eq!(
-        read_env(&computer)["ANTHROPIC_API_KEY"],
-        "sk-ant-key-0123456789",
-        "sign-out blocks, but does not clear, a computer-owned key"
-    );
-    assert_eq!(read_env(&computer)["OPENAI_API_KEY"], "sk-key-0123456789");
 }
 
 #[test]

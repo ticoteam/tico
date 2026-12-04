@@ -137,7 +137,7 @@ def wanted(conn, owner_id, at=None, reads=None):
             }
             used = K.kpi(conn, (p.get("payload") or {}).get("kpi_id")) if p["kind"] == "goal_kpi" else None
             if used and not _may_read(reads, who, used["owner_id"]):
-                continue  # they may not add a measure they may not read (goal-proposals decide)
+                continue  # they may not add a measure they may not read (proposals decide)
             if used:
                 item["measure_name"] = used["name"]  # an Add a KPI that reuses a measure names it
             # A bot's goal or measure named in the ask is its activity: the ask is the person's and the Strategy Owner's.

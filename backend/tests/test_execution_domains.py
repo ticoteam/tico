@@ -82,8 +82,6 @@ MOVED = {
         "reported_planned_drain",
         "computer_missed",
         "wait_unstarted",
-        "PRIVATE_COPY_FAILURE",
-        "private_copy_failed",
         "quiet_recheck",
         "turn_wrote",
         "check_unanswered",

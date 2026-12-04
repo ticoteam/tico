@@ -41,7 +41,7 @@ _SAVING = [
         r"/api/v2/goals",
         r"/api/v2/goals/(?!refresh$|read-back$)[^/]+",
         r"/api/v2/goals/[^/]+/why",
-        r"/api/v2/(?:goal-)?proposals/[^/]+/decide",  # rc.1 bots' saved steps say goal-proposals
+        r"/api/v2/(?:goal-)?proposals/[^/]+/decide",  # a kept old spelling (backend/legacy_spellings.py)
     )
 ]
 
