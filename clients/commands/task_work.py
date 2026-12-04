@@ -1,4 +1,4 @@
-"""Work on a task beside its lifecycle (comments, links, readers, runs, worktrees, caps), tags, feedback, replays, the roadmap and the General Manager.
+"""Work on a task beside its lifecycle (comments, links, readers, runs, worktrees, caps), tags, feedback, the roadmap and the General Manager.
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
@@ -820,41 +820,6 @@ def general_manager_set(api, args):
 )
 def general_manager_run(api, args):
     return _as_person(api).call("POST", "system-routines/task_manager_report/run", {}, _key(args))
-
-
-REPLAY_WINDOW = {
-    "from": _s("Start, ISO 8601 with a zone (2026-10-10T00:00:00Z); default 24 hours before `to`"),
-    "to": _s("End, ISO 8601 with a zone; default now. At most 31 days after `from`"),
-    "bot": _s("Only what involves this bot (a slug you may Read)"),
-    "person": _s("Only what involves this person (a person id)"),
-    "team": _s("Only what involves this team and the teams under it (a team id)"),
-}
-
-
-def _replay(api, args):
-    from datetime import datetime, timedelta, timezone
-
-    end = args.get("to") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    start = args.get("from")
-    if not start:
-        at = datetime.fromisoformat(end.replace("Z", "+00:00"))
-        start = (at - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return api.get(
-        "replay",
-        **{"from": start, "to": end, "bot": args.get("bot"), "person": args.get("person"), "team": args.get("team")},
-    )
-
-
-@tool(
-    "tico_replay_show",
-    "What happened in a window, in time order, as you may see it: tasks made and moved, chat "
-    "messages and task comments, runs and what they said, bot status changes, goal colours. The "
-    "input for a recap. Returns {from, to, items: [{at, kind, who, task, text, ...}], truncated, "
-    "next, start: {tasks, bots}, names}, where `names` maps each actor to a display name.",
-    REPLAY_WINDOW,
-)
-def replay_show(api, args):
-    return _replay(api, args)
 
 
 @tool(
