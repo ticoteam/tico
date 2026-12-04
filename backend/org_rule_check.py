@@ -1531,7 +1531,7 @@ def apply(
         ):
             return {"moved": True}
         return (
-            {"moved": True} if in_force(c, bool(verdict.get("place"))) and _enforcing_now(c, verdict, set()) else None
+            {"moved": True} if in_force(c, asking(verdict.get("place"))) and _enforcing_now(c, verdict, set()) else None
         )
     if obj_now is not None and verdict.get("obj") and obj_now != verdict["obj"] and not holds(verdict):
         return {"moved": True}

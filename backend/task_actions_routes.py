@@ -1527,14 +1527,22 @@ def create_task(request: Request, body: M.TaskFile):
         if saved:
             return None
         s.cap_before_preflight(request, who, owner, body.parent, body.primary_link, body.request_id)
+
+        def target_audience(c):
+            from .shared_bots import route
+
+            resolved = s.rule_target(c, who, owner)
+            routed_target = route(c, who.actor, resolved) if resolved else resolved
+            return [
+                routed_target,
+                *(org_rule_check.company(c) if s.rule_public(body) else []),
+            ]
+
         result = s.rule_check(
             who,
             "task_create",
             s.rule_create_text(body),
-            lambda c: [
-                s.rule_target(c, who, owner),
-                *(org_rule_check.company(c) if s.rule_public(body) else []),
-            ],
+            target_audience,
             track_route=bool(org_rule_check.author_of(who, deps.settings.assistant_bot) and s.rule_create_text(body)),
         )
         if body.route and org_rule_check.holds(result):
