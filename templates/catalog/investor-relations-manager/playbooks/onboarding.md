@@ -8,7 +8,7 @@ draft update on the task with any missing figure marked, and the first routine c
 ## 1. Read before you ask
 
     tico goal list --all
-    tico update list --kind weekly --limit 6
+    tico update list --limit 6
     tico meeting search --since <first of last month>
 
 Do not ask what these already say. If last month's update is in Docs or the mailbox, read it and copy its metrics and order.

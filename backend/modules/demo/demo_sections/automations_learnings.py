@@ -1077,12 +1077,12 @@ def _night(b, spec, night, run_at):
         _, routed = learnings.dispatch(c, run_id, night, items, chosen, team, detail)
         learnings.advance(c, items, learnings.utc(run_at))
         deliveries = []
-        if chosen:
-            updates.build_queue(c, night, updates.kind_for(night))
-            for recipient in chosen:
-                row = c.execute("SELECT * FROM update_queue WHERE bot=? AND day=?", (recipient, night)).fetchone()
-                updates.send_request(c, row, delivery=True)
-                deliveries.append((recipient, row["id"]))
+        # The learnings ride each recipient's update request that night.
+        for rank, recipient in enumerate(chosen):
+            updates.requeue(c, recipient, night, rank, None)
+            row = c.execute("SELECT * FROM update_queue WHERE bot=? AND day=?", (recipient, night)).fetchone()
+            updates.send_request(c, row)
+            deliveries.append((recipient, row["id"]))
         box.update(run=run_id, read=len(items), routed=routed, detail=detail, deliveries=deliveries)
 
     b.write(work)
@@ -1096,11 +1096,17 @@ def _night(b, spec, night, run_at):
 
 
 def _run(b, slug, batch_id, summary, learned):
-    """A bot takes its Update delivery, reports a memory commit and completes its turn."""
+    """A bot takes its Update request, reports a memory commit and completes its turn."""
     box = {}
 
     def request(c):
         box["message"] = c.execute("SELECT message_id FROM update_queue WHERE id=?", (batch_id,)).fetchone()[0]
+        # The request waits for a warm session (backend/wake_presets.py); the demo's computer is warm, so it goes.
+        c.execute(
+            "UPDATE jobs SET held=0, released=json_object('warm',1,'waited',0,'at',?) "
+            "WHERE message_id=? AND held=1 AND state='queued'",
+            (H.now(), box["message"]),
+        )
 
     b.write(request)
     for _ in range(MAX_AHEAD_JOBS):

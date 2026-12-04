@@ -243,7 +243,17 @@ def applying(monkeypatch, *keys):
 
 
 def test_scheduler_jobs_and_background_passes_record_their_runs(api, monkeypatch):
+    from backend import updates
+
     store = db(api)
+    # Mark today's updates already posted so the quiet-beat ticks do not dispatch real update work.
+    with store.transaction() as c:
+        now = H.now()
+        c.execute(
+            "INSERT OR IGNORE INTO update_queue(id,bot,kind,day,rank,state,redo,sent_at,done_at) "
+            "SELECT 'done-'||id,id,'update',?,0,'posted',0,?,? FROM bots WHERE state='active'",
+            (updates.today(), now, now),
+        )
     # a tick records each scheduler job and quiet repeats fold
     scheduler = Scheduler(store, api.app.state.execution)
     at = datetime.now(timezone.utc)

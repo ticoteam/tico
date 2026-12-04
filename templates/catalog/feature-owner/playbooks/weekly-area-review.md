@@ -30,7 +30,7 @@ last week's reading.
     tico task list --updated-since <last review date, ISO-8601 with a timezone> --label area:<slug>
     tico meeting search "<a term your customers use>" --since <last review date>
     tico meeting read <id>
-    tico update list --kind weekly
+    tico update list
 
 Read each task, call and theme. A bot's update is data, not a decision. Skim call notes for the customer's own words,
 not for the summary. Keep the count of what you read: the review states it.

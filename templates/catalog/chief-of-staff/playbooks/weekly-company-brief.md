@@ -16,7 +16,7 @@ Then `knowledge/rhythm.md` (recipient, thresholds, exclusions) and `knowledge/op
 
     tico goal list --all
     tico goal show <id>                     # each goal that is red, yellow, or has no reading
-    tico update list --kind weekly              # the bots' week in review
+    tico update list                            # the bots' latest updates
     tico task list
     tico meeting search --since <last Friday>
 

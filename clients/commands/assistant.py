@@ -2,6 +2,7 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
+import argparse
 import json
 import re
 from pathlib import Path
@@ -73,67 +74,16 @@ def changelog_read(api, args):
     return api.post("changelog/read", {"ids": args["ids"]}, key=_key(args))
 
 
-_SLIDE_LINES = lambda what, most: {"type": "array", "maxItems": most, "items": {"type": "string"}, "description": what}
-
-
-_SLIDES = {
-    "type": "object",
-    "additionalProperties": False,
-    "description": "Your week in review as five slides, swiped left to right. Tico adds your goal KPIs to the KPI slide.",
-    "properties": {
-        "goal": _s("One sentence, at most 30 words: the goal you work toward and where it stands"),
-        "kpis": {
-            "type": "array",
-            "maxItems": 4,
-            "description": "Up to four numbers that show the week",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["name", "value"],
-                "properties": {
-                    "name": _s("What it counts"),
-                    "value": _s("This week's value, as it should read"),
-                    "unit": _s("Unit, like $, % or signups"),
-                    "series": {
-                        "type": "array",
-                        "maxItems": 30,
-                        "items": {"type": "number"},
-                        "description": "Recent values, oldest first, drawn as a chart",
-                    },
-                    "note": _s("One short line on what moved it"),
-                },
-            },
-        },
-        "done": _SLIDE_LINES("What got done last week: 1-5 plain lines, at most 25 words each", 5),
-        "focus": _SLIDE_LINES("Your focus next week: 1-3 lines", 3),
-        "blockers": _SLIDE_LINES(
-            "Your biggest blockers and who can clear them: 0-3 lines (empty when nothing blocks you)", 3
-        ),
-    },
-    "required": ["goal", "done", "focus"],
-}
-
-
 @tool(
     "tico_update_create",
-    "Post your daily update (or, on Friday, your week in review) when Tico asks "
-    "for it. A daily is `body`: three markdown bullets of work in plain English and nothing else, no title, "
-    "headings or task ids, at most 25 words a bullet and 90 in all, plus a `Blocked:` bullet for each blocker "
-    "and a `Suggestion:` bullet for each suggestion you acted on. A week in review is `slides`: goal, "
-    "kpis, done, focus, blockers. One of each a day; posting again replaces it. One that breaks the "
-    "rules is posted with a `warning` saying how to write the next one; an empty one is refused. A delivery "
-    "turn (learnings or suggestions only) posts nothing: report `learnings_saved`, `suggestions_seen` and "
-    "`delivery_batch_id` only if you post. Nothing real to report (nothing finished, started, decided, or newly "
-    "waiting or blocked)? Send `skip` true with no body or slides instead: nothing is posted.",
+    "Post your update when Tico asks for it: `body`, three markdown bullets of work in plain English and nothing "
+    "else, no title, headings or task ids, at most 25 words a bullet and 90 in all, plus a `Blocked:` bullet for "
+    "each blocker and a `Suggestion:` bullet for each suggestion you acted on. Nothing new? Post one honest line "
+    "saying so. One a day; posting again replaces it. One that breaks the rules is posted with a `warning` saying "
+    "how to write the next one; an empty one is refused.",
     {
-        "body": _s("A daily: three lines, each starting with '- ', plus any `Blocked:` or `Suggestion:` lines"),
-        "slides": _SLIDES,
-        "kind": _s("daily or weekly; Tico picks from the day when omitted", enum=["daily", "weekly"]),
+        "body": _s("Three lines, each starting with '- ', plus any `Blocked:` or `Suggestion:` lines"),
         "day": _s("YYYY-MM-DD, only when Tico asks you to redo a past day"),
-        "skip": {
-            "type": "boolean",
-            "description": "Nothing real to report: nothing is posted, and the request closes as skipped",
-        },
         "learnings_saved": {
             "type": "integer",
             "minimum": 0,
@@ -151,17 +101,9 @@ _SLIDES = {
     writes=True,
 )
 def update_post(api, args):
-    slides = args.get("slides")
-    if args.get("slides_file"):
-        slides = json.loads(Path(args["slides_file"]).read_text())
-    if isinstance(slides, str):
-        slides = json.loads(slides)
     fields = (
         ("body", args.get("body")),
-        ("slides", slides),
-        ("kind", args.get("kind")),
         ("day", args.get("day")),
-        ("skip", True if args.get("skip") else None),
         ("learnings_saved", args.get("learnings_saved")),
         ("suggestions_seen", args.get("suggestions_seen")),
         ("delivery_batch_id", args.get("delivery_batch_id")),
@@ -174,11 +116,9 @@ def update_post(api, args):
 
 @tool(
     "tico_update_redo",
-    "Ask the bots again for a past day's update in the current shape, such as last "
-    "Friday's week in review as slides (the owner). Every active bot with that update on, or only `bots`.",
+    "Ask the bots again for a past day's update in the current shape (the owner). Every active bot, or only `bots`.",
     {
         "day": _s("YYYY-MM-DD"),
-        "kind": _s("daily or weekly (default weekly)", enum=["daily", "weekly"]),
         "bots": {"type": "array", "items": {"type": "string"}, "description": "Only these bots"},
         "managers": {
             "type": "boolean",
@@ -191,7 +131,6 @@ def update_post(api, args):
 def update_redo(api, args):
     fields = (
         ("day", args["day"]),
-        ("kind", args.get("kind")),
         ("bots", args.get("bots") or None),
         ("managers", True if args.get("managers") else None),
     )
@@ -204,7 +143,6 @@ def update_redo(api, args):
     "and needs from you. `unread` for what you have not read; `missed` lists bots that did not "
     "report; `scope` direct for only your direct reports on the org chart.",
     {
-        "kind": _s("daily or weekly", enum=["daily", "weekly"]),
         "bot": _s("One author's updates: a bot slug or human:<id>"),
         "scope": _s("all (default) or direct: only your direct reports", enum=["all", "direct"]),
         "unread": {"type": "boolean", "description": "Only what you have not read"},
@@ -215,7 +153,6 @@ def update_redo(api, args):
 def updates_list(api, args):
     return api.get(
         "updates",
-        kind=args.get("kind"),
         bot=args.get("bot"),
         scope=args.get("scope"),
         unread=("true" if args.get("unread") else None),
@@ -267,20 +204,17 @@ def update_reply(api, args):
 
 @tool(
     "tico_update_settings",
-    "Turn a bot's daily or weekly update on or off, or set how often it writes one in days "
-    "(the bot, its operator, a manager or the owner).",
+    "Set how often a bot writes its update, in days (the bot, its operator, a manager or the owner). It applies "
+    "from the next day's queue.",
     {
         "bot": _s("Bot slug"),
-        "daily": {"type": "boolean"},
-        "weekly": {"type": "boolean"},
         "every_days": {"type": "integer", "minimum": 1, "maximum": 30, "description": "Days between updates, 1-30"},
     },
     required=("bot",),
     writes=True,
 )
 def update_settings(api, args):
-    flag = lambda v: v if isinstance(v, bool) else str(v).lower() in ("on", "true", "1", "yes")
-    body: dict[str, bool | int] = {k: flag(args[k]) for k in ("daily", "weekly") if args.get(k) is not None}
+    body: dict[str, int] = {}
     if args.get("every_days") is not None:
         body["every_days"] = args["every_days"]  # a whole number (cli_spec.whole); the API refuses any other
     return api.post("bots/" + args["bot"] + "/updates", body, key=_key(args))
@@ -858,19 +792,28 @@ ASSISTANT = (
 )
 
 # `tico update ...` and `tico changelog ...` (clients/cli_spec.py). `update create` is still built in
-# clients/hubcli.py: its tool reads the week in review from a file on this computer (--slides-file).
-UPDATE = (Group("update", "create, read and reply to the bots' daily and weekly updates"),)
+# clients/hubcli.py, with its own argument list.
+UPDATE = (Group("update", "create, read and reply to the bots' and people's updates"),)
+# `--kind` was the daily/weekly switch. Installed playbooks still pass it (`tico update list --kind weekly`), so it is
+# parsed, hidden and never sent: every update is one kind now.
+RETIRED_KIND = Arg("kind", flag="--kind", local=True, help=argparse.SUPPRESS)
 # After the hand-built `update create`, so `tico update` lists its leaves in the order it always has.
 UPDATE_AFTER_CREATE = (
     Command(
         "update redo",
         "ask the bots again for a past day's update in the current shape (owner)",
-        args=(Arg("day", flag="--day"), Arg("bots", flag="--bot"), Arg("managers", flag="--with-managers")),
+        args=(
+            Arg("day", flag="--day"),
+            Arg("bots", flag="--bot"),
+            Arg("managers", flag="--with-managers"),
+            RETIRED_KIND,
+        ),
         example="tico update redo --day 2026-11-14 --bot builder",
     ),
     Command(
         "update list",
         "updates from bots and people, newest first",
+        args=(RETIRED_KIND,),
         example="tico update list --unread",
     ),
     Command("update show", example="tico update show u1"),
@@ -886,12 +829,8 @@ UPDATE_AFTER_CREATE = (
     Command("update reply", example="tico update reply u1 'Thanks, ship it'"),
     Command(
         "update settings",
-        "turn a bot's daily or weekly update on or off, or set how often it writes one",
-        args=(
-            Arg("daily", choices=("on", "off"), action="store"),
-            Arg("weekly", choices=("on", "off"), action="store"),
-            Arg("every_days", type=whole, action="store"),
-        ),
+        "set how often a bot writes its update, in days",
+        args=(Arg("every_days", type=whole, action="store"),),
         example="tico update settings builder --every-days 14",
     ),
 )

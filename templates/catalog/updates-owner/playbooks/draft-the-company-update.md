@@ -3,7 +3,7 @@
 Schedule: the first of each month at 09:00 team time (routine `draft-the-company-update`), and when a person asks for a
 draft. Budget 30 minutes.
 
-Inputs: teammates' weekly updates for the period (`tico update list --kind weekly`), any teammate the list does not show
+Inputs: teammates' weekly updates for the period (`tico update list`), any teammate the list does not show
 (`tico update list --bot <slug>`), and the period's first and last day.
 
 Outcome: `reports/company-update-YYYY-MM.md`, a draft the owner reviews. It is a file for review, not a published update.

@@ -1,6 +1,5 @@
-"""Updates: every bot reports in once a day, one bot asked at a time; Friday is
-the week in review; read state is per person; a reply is both a comment on the update and a
-message in the bot's chat."""
+"""Updates: every bot reports in on its cadence, one bot asked at a time; read state is per person; a reply is both a
+comment on the update and a message in the bot's chat."""
 
 import json
 from datetime import datetime, timezone
@@ -35,18 +34,19 @@ def bid(api, slug):
 
 @pytest.mark.parametrize("kind", ["daily", "weekly"])
 def test_update_requests_never_wake_counsel_which_cannot_publish(api, kind):
+    """Older installs may have either legacy switch on; neither lets the Rules Owner publish."""
     from backend.tests.helpers.counsel import counsel_on
 
     counsel_on(api)
     with api.app.state.store.transaction() as c:
         # Older installs may have both switches on. The posting boundary still applies.
         c.execute("INSERT OR REPLACE INTO update_settings(bot,daily,weekly) VALUES(?,1,1)", (H.RULES_OWNER,))
-        updates.build_queue(c, "2026-09-29", kind)
+        updates.build_queue(c, "2026-09-29")
         assert not c.execute("SELECT 1 FROM update_queue WHERE bot=?", (H.RULES_OWNER,)).fetchone()
         assert c.execute("SELECT 1 FROM update_queue WHERE bot='ops'").fetchone()
-        assert H.RULES_OWNER not in updates.redo(c, kind, "2026-09-29")
+        assert H.RULES_OWNER not in updates.redo(c, "2026-09-29")
         with pytest.raises(Problem):
-            updates.redo(c, kind, "2026-09-29", [H.RULES_OWNER])
+            updates.redo(c, "2026-09-29", [H.RULES_OWNER])
         assert updates.settings(c, H.RULES_OWNER) == {"daily": False, "weekly": False, "every_days": 7}
         with pytest.raises(Problem):
             updates.set_settings(c, H.RULES_OWNER, **{kind: True})
@@ -84,7 +84,7 @@ def test_the_queue_asks_one_bot_at_a_time_and_moves_on_when_it_posts(api):
         job = c.execute(
             "SELECT id,held,release FROM jobs WHERE bot_id=? ORDER BY rowid DESC LIMIT 1", (first,)
         ).fetchone()
-        assert job["held"] == 1 and json.loads(job["release"])["wait"] == updates.SHIPPED_WAIT["daily"]
+        assert job["held"] == 1 and json.loads(job["release"])["wait"] == updates.SHIPPED_WAIT
         c.execute(
             "UPDATE jobs SET held=0,released=? WHERE id=?",
             (json.dumps({"warm": True, "waited": 0, "at": H.now()}), job["id"]),
@@ -104,14 +104,13 @@ def test_the_queue_asks_one_bot_at_a_time_and_moves_on_when_it_posts(api):
         )
 
 
-@pytest.mark.parametrize("delivery", [False, True])
-def test_update_requests_are_read_only_by_their_parties(api, delivery):
+def test_update_requests_are_read_only_by_their_parties(api):
     store, auth = api.app.state.store, api.app.state.auth
     with store.transaction() as c:
         recipient = bot_id(c, "ops")
-        updates.build_queue(c, "2026-09-29", "daily")
+        updates.build_queue(c, "2026-09-29")
         row = c.execute("SELECT * FROM update_queue WHERE bot=?", (recipient,)).fetchone()
-        message = updates.send_request(c, row, delivery=delivery)
+        message = updates.send_request(c, row)
         owner = auth.owner_identity(c)
         people = [
             owner,
@@ -174,32 +173,16 @@ def test_a_bot_posts_once_a_day_and_each_person_has_their_own_read_state(api, mo
     assert get(api, "updates")["unread"] == 0
 
 
-SLIDES = {
-    "goal": "Grow organic signups to 400 a month; at 310 and on pace.",
-    "kpis": [{"name": "Signups", "value": "310", "series": [240, 262, 281, 310], "note": "Two new pages ranked."}],
-    "done": ["Shipped four landing pages", "- Linked them from six older posts"],
-    "focus": ["Pitch the checklist to three newsletters"],
-    "blockers": [],
-}
-
-
-def test_a_week_in_review_is_five_slides_and_an_owner_can_have_last_week_redone(api):
-    """Owner, 2026-10-05: the weekly is a few swipeable slides: Goal, KPIs, done last week, focus next
-    week, biggest blockers; and last week's can be run again in the new shape."""
+def test_an_owner_can_have_a_past_day_redone_and_a_bot_never_back_dates_its_own(api):
     r, msg, attempt = setup_attempt(api, "ops")
     bot = {"Authorization": "Bearer " + attempt["token"]}
     send = lambda body, n: api.post("/api/v2/updates", json=body, headers={**bot, "Idempotency-Key": f"w-{n}"})
-    ok = send({"kind": "weekly", "slides": SLIDES}, 3)
-    assert ok.status_code == 200, ok.text
-    week = ok.json()["update"]
-    assert week["slides"]["done"] == ["Shipped four landing pages", "Linked them from six older posts"]
-
     friday = "2026-10-02"
-    back = send({"kind": "weekly", "slides": SLIDES, "day": friday}, 4)
+    back = send({"body": "- Shipped four landing pages", "day": friday}, 4)
     assert back.status_code == 422, "a bot never back-dates a post on its own"
     post(api, "updates/redo", {"day": friday}, token="ben-test", expected=403)
     asked = post(api, "updates/redo", {"day": friday, "bots": ["ops"]})
-    assert asked["bots"] == ["ops"]
+    assert asked == {"day": friday, "bots": ["ops"]}
     store = api.app.state.store
     with store.transaction() as c:
         c.execute("UPDATE jobs SET state='completed' WHERE bot_id='ops'")  # its run is over, so it is free
@@ -207,14 +190,17 @@ def test_a_week_in_review_is_five_slides_and_an_owner_can_have_last_week_redone(
         request = c.execute(
             "SELECT m.body FROM update_queue q JOIN messages m ON m.id=q.message_id WHERE q.state='sent' AND q.redo=1"
         ).fetchone()["body"]
-    assert "with day 2026-10-02" in request
-    redone = send({"kind": "weekly", "slides": SLIDES, "day": friday}, 5)
+    assert "with day 2026-10-02" in request and "This redoes your update for 2026-10-02" in request
+    redone = send({"body": "- Shipped four landing pages", "day": friday}, 5)
     assert redone.status_code == 200 and redone.json()["update"]["day"] == friday, redone.text
     with store.transaction() as c:
         updates.dispatch(c, BEFORE_FIVE)
         assert (
             c.execute("SELECT state FROM update_queue WHERE bot='ops' AND day=?", (friday,)).fetchone()[0] == "posted"
         )
+        # Asked again, it is shown what it posted then.
+        updates.redo(c, friday, ["ops"])
+        assert "What you posted then:\n- Shipped four landing pages" in updates.request_text(c, "ops", friday, True)
 
 
 def test_people_post_their_own_update_and_alerts_come_only_from_direct_reports(api, monkeypatch):
@@ -293,14 +279,14 @@ def test_updates_roll_up_the_org_chart_with_reports_updates_in_the_managers_requ
         assert first in (analyst, writer) and ranks[boss] > max(ranks[analyst], ranks[writer])
         updates.post(c, first, "- Sized the market", day="2026-09-29")
         other_name = "Writer" if first == analyst else "Analyst"
-        text = updates.request_text(c, boss, "daily", "2026-09-29")
+        text = updates.request_text(c, boss, "2026-09-29")
         assert "Sized the market" in text and "No update from: " + other_name in text
         posted = updates.post(c, boss, "- The team sized the market", day="2026-09-29")
         mine = c.execute("SELECT id FROM updates WHERE bot=?", (first,)).fetchone()["id"]
         assert posted["inputs"] == [{"id": mine, "author": first}], (
             "the manager's update links the reports' updates it was written from"
         )
-        assert updates.redo(c, "daily", "2026-09-29", ["analyst"], managers=True) == [analyst, boss], (
+        assert updates.redo(c, "2026-09-29", ["analyst"], managers=True) == [analyst, boss], (
             "a redo with managers rewrites the roll-up above, deepest first"
         )
 
@@ -322,7 +308,7 @@ def test_a_report_on_retry_and_a_stacked_manager_keep_the_90_minute_wait(api, mo
             c.execute("UPDATE bot_config SET reports_to=? WHERE bot=?", (boss, slug))
         for (slug,) in c.execute("SELECT slug FROM bots").fetchall():
             if slug not in chain:
-                c.execute("INSERT OR REPLACE INTO update_settings(bot,daily,weekly) VALUES(?,0,0)", (slug,))
+                c.execute("UPDATE bots SET state='paused' WHERE slug=?", (slug,))
     clock = [H.now()]
     monkeypatch.setattr(H, "now", lambda: clock[0])
 
@@ -382,7 +368,7 @@ def test_a_persons_draft_is_written_from_only_what_everyone_can_see_and_never_ov
     someone, decided or commented on), a restricted bot's task (as owner or requester) or update, a
     private, pending or deleted meeting, an approval and their private Assistant chat never reach it.
     The draft posts labelled, is tried once more on any failure, and never lands over or beside their
-    own words; on Friday it is the week in review, which they edit or replace."""
+    own words; they edit or replace it."""
     from backend.tests.helpers.api import restrict
     from backend.tests.helpers.assistant import say
 
@@ -427,7 +413,7 @@ def test_a_persons_draft_is_written_from_only_what_everyone_can_see_and_never_ov
         c.execute("UPDATE bot_config SET reports_to='human:ana' WHERE bot IN ('finance','ops')")
         updates.post(c, "ops", "- Ops shipped the runbook", day="2026-09-29")
         updates.post(c, "finance", "- Restricted numbers moved", day="2026-09-29")
-        updates.build_queue(c, "2026-09-29", "daily", "assistant")
+        updates.build_queue(c, "2026-09-29", "assistant")
         people = [r["bot"] for r in c.execute("SELECT bot FROM update_queue WHERE bot LIKE 'human:%' ORDER BY rank")]
         assert "human:cara" not in people, "drafting turns off per person"
         assert people.index("human:ben") < people.index("human:ana"), "a person's reports are drafted first"
@@ -486,11 +472,11 @@ def test_a_persons_draft_is_written_from_only_what_everyone_can_see_and_never_ov
     with store.read() as c:
         assert c.execute("SELECT body FROM updates WHERE bot='human:ana'").fetchone()[0] == "- Signed the lease"
 
-    # Friday: a person's row is the week in review. Their own words, in either kind, close it.
+    # Friday, their next slot: their own words close their row.
     friday = "2026-10-02"
     monkeypatch.setattr(updates, "today", lambda at=None: friday)
     with store.transaction() as c:
-        updates.build_queue(c, friday, "weekly", "assistant")
+        updates.build_queue(c, friday, "assistant")
         c.execute("UPDATE update_queue SET state='posted' WHERE day=? AND bot NOT LIKE 'human:%'", (friday,))
     post(api, "updates", {"body": "- Met the auditors", "kind": "daily"}, token="ben-test")
     with store.transaction() as c:
@@ -503,11 +489,11 @@ def test_a_persons_draft_is_written_from_only_what_everyone_can_see_and_never_ov
         assert c.execute(
             "SELECT state, reason FROM update_queue WHERE bot='human:ben' AND day=?", (friday,)
         ).fetchone()[:] == ("posted", updates.OWN)
-        assert not c.execute("SELECT 1 FROM updates WHERE bot='human:ben' AND kind='weekly'").fetchone(), (
-            "no week in review is drafted beside his own daily"
-        )
+        assert (
+            c.execute("SELECT count(*) FROM updates WHERE bot='human:ben' AND day=?", (friday,)).fetchone()[0] == 1
+        ), "no draft beside his own words"
         try:
-            updates.post(c, "human:ben", None, kind="weekly", day=friday, slides=SLIDES, drafted_by="assistant")
+            updates.post(c, "human:ben", "- Redrafted", day=friday, drafted_by="assistant")
             raise AssertionError("a draft landed beside his own words")
         except Problem as e:
             assert e.status == 409
@@ -517,51 +503,23 @@ def test_a_persons_draft_is_written_from_only_what_everyone_can_see_and_never_ov
             c.execute("SELECT reason FROM update_queue WHERE bot='human:ben' AND day=?", (friday,)).fetchone()[0]
             == updates.OWN
         )
-    # With no words of her own, a model answer of any shape (slides as a string) is asked again...
-    assert updates.write_draft(store, "human:ana", lambda system, user: {"slides": "Shipped it"}, "assistant") is None
+    # With no words of her own, a model answer of any shape (a bare string) is asked again...
+    assert updates.write_draft(store, "human:ana", lambda system, user: "Shipped it", "assistant") is None
     with store.transaction() as c:
         assert c.execute("SELECT state, tries FROM update_queue WHERE bot='human:ana' AND day=?", (friday,)).fetchone()[
             :
         ] == ("queued", 1)
         c.execute("UPDATE update_queue SET state='sent', sent_at=? WHERE bot='human:ana' AND day=?", (H.now(), friday))
-    # ...and her draft is a week in review she edits, then replaces with her own words.
-    week = updates.write_draft(store, "human:ana", lambda system, user: {"slides": SLIDES}, "assistant")
-    assert week["kind"] == "weekly" and week["drafted_by"] == "assistant" and week["slides"]["goal"] == SLIDES["goal"]
-    edited = post(api, "updates", {"kind": "weekly", "slides": {**SLIDES, "goal": "Grow signups; at 320."}})["update"]
+    # ...and her draft is one update she edits, then replaces with her own words.
+    week = updates.write_draft(store, "human:ana", write, "assistant")
+    assert week["kind"] == updates.KIND and week["drafted_by"] == "assistant"
+    edited = post(api, "updates", {"body": "- Shipped the pricing page and the FAQ"})["update"]
     assert edited["id"] == week["id"] and edited["drafted_by"] == "assistant" and edited["edited_by"] == "human:ana"
-    own = post(api, "updates", {"kind": "weekly", "slides": SLIDES, "replace_draft": True})["update"]
+    own = post(api, "updates", {"body": "- Signed the lease", "replace_draft": True})["update"]
     assert own["id"] == week["id"] and own["drafted_by"] is None and own["edited_by"] is None
 
 
-def test_the_tree_leaves_out_the_helpers_behind_the_assistant(api, monkeypatch):
-    """Agent Ops, the Strategy Owner, the Librarian and the General Manager get no node (so no empty "No update yet" row) in
-    either kind or scope; a bot below one hangs from the next node up, and an update one posted stays in the feed."""
-    from backend.tests.helpers.bot_contact import bot
-
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")
-    for slug, name in (
-        ("botops", "Agent Ops"),
-        ("strategy-owner", "Strategy Owner"),
-        ("librarian", "Librarian"),
-        ("general-manager", "General Manager"),
-    ):
-        bot(api, slug, name, reports_to="human:ana")
-    bot(api, "scout", "Scout", reports_to="librarian")
-    with api.app.state.store.transaction() as c:
-        posted = updates.post(c, bot_id(c, "librarian"), "- Mapped the market", day="2026-09-29")
-    keys = lambda nodes: [k for n in nodes for k in (n["key"], *keys(n["children"]))]
-    node = lambda slug: "b:" + bid(api, slug)
-    for path in ("updates/tree", "updates/tree?scope=all", "updates/tree?kind=weekly&scope=all"):
-        tree = get(api, path)
-        assert not {node("botops"), node("strategy-owner"), node("librarian"), node("general-manager")} & set(
-            keys(tree["roots"])
-        ), path
-        assert node("scout") in [n["key"] for r in tree["roots"] for n in r["children"]], path + ": under the owner"
-        assert "Mapped the market" not in json.dumps(tree), path
-    assert posted["id"] in [u["id"] for u in get(api, "updates")["updates"]], "its own update stays in the feed"
-
-
-def test_the_tree_nests_a_days_updates_by_the_org_chart_and_only_direct_reports_alert(api, monkeypatch):
+def test_a_managers_card_links_only_the_report_updates_its_reader_may_read(api, monkeypatch):
     from backend.tests.helpers.bot_contact import bot
 
     monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")
@@ -572,28 +530,21 @@ def test_the_tree_nests_a_days_updates_by_the_org_chart_and_only_direct_reports_
         updates.post(c, bot_id(c, "analyst"), "- Sized the market", day="2026-09-29")
         updates.post(c, bot_id(c, "writer"), "- Wrote the launch post", day="2026-09-29")
         updates.post(c, bot_id(c, "boss"), "- Planned the launch", day="2026-09-29")
-    t = get(api, "updates/tree")
-    assert t["scope"] == "below" and [r["key"] for r in t["roots"]] == ["p:ana"], "below you, by default"
-    find = lambda nodes, key: (
-        next((n for n in nodes if n["key"] == key), None)
-        or next((hit for n in nodes if (hit := find(n["children"], key))), None)
-    )
-    boss, analyst = find(t["roots"], "b:" + bid(api, "boss")), find(t["roots"], "b:" + bid(api, "analyst"))
-    assert boss["direct"] and boss["update"]["body"] == "- Planned the launch"
-    assert analyst in boss["children"] and not analyst["direct"], "a report's report nests under it and never alerts"
-    assert t["unread"] == 1
-    assert get(api, "updates/tree?scope=all")["scope"] == "all"
-    get(api, "updates/tree?scope=mine", expected=422)
+    feed = {u["bot"]: u for u in get(api, "updates")["updates"]}
+    boss, analyst_id, writer_id = feed[bid(api, "boss")], bid(api, "analyst"), bid(api, "writer")
+    assert boss["body"] == "- Planned the launch"
+    direct = {u["bot"] for u in get(api, "updates?scope=direct")["updates"]}
+    assert boss["bot"] in direct and analyst_id not in direct, "a report's report never alerts"
+    assert get(api, "updates/unread?scope=direct")["unread"] == 1
     # The manager's card links the reports' updates it was written from, only those the reader may read.
-    analyst_id, writer_id = bid(api, "analyst"), bid(api, "writer")
-    links = {i["author"]: i["id"] for i in boss["update"]["inputs"]}
-    assert set(links) == {analyst_id, writer_id} and links[analyst_id] == analyst["update"]["id"]
+    links = {i["author"]: i["id"] for i in boss["inputs"]}
+    assert set(links) == {analyst_id, writer_id} and links[analyst_id] == feed[analyst_id]["id"]
     from backend.tests.helpers.api import restrict
 
     with api.app.state.store.transaction() as c:
         restrict(c, "writer", people=["ana"])
-    uid = boss["update"]["id"]
-    for path in ("updates/tree?scope=all", "updates", f"updates/{uid}"):
+    uid = boss["id"]
+    for path in ("updates", f"updates/{uid}"):
         seen = get(api, path, token="cara-test")
         assert links[analyst_id] in json.dumps(seen) and links[writer_id] not in json.dumps(seen), path
         assert f'"{writer_id}"' not in json.dumps(seen), path + ": no hidden author either"
@@ -603,12 +554,11 @@ def test_the_tree_nests_a_days_updates_by_the_org_chart_and_only_direct_reports_
     assert len(get(api, f"updates/{uid}")["update"]["inputs"]) == 2, "the owner still sees both"
     direct = next(u for u in get(api, "updates?scope=direct")["updates"] if u["id"] == uid)
     assert len(direct["inputs"]) == 2, "showing only direct reports narrows the cards, not a card's links"
-    # A bot Cara may not read is not in her tree at all; its report moves up under the next one she can see.
+    # A bot Cara may not read is not in her feed at all; its report's update still is.
     with api.app.state.store.transaction() as c:
         restrict(c, "boss", people=["ana"])
-    hers = get(api, "updates/tree?scope=all", token="cara-test")
-    assert find(hers["roots"], "b:" + bid(api, "boss")) is None and "Planned the launch" not in str(hers)
-    assert find(hers["roots"], "b:" + bid(api, "analyst"))["update"]["body"] == "- Sized the market"
+    hers = get(api, "updates", token="cara-test")
+    assert "Planned the launch" not in str(hers) and analyst_id in {u["bot"] for u in hers["updates"]}
 
 
 def test_the_feed_counts_replies_in_one_read_and_homes_card_shows_the_same_updates(api, monkeypatch):
@@ -619,10 +569,7 @@ def test_the_feed_counts_replies_in_one_read_and_homes_card_shows_the_same_updat
     store = api.app.state.store
     with store.transaction() as c:
         bots = [bot_id(c, slug) for slug in ("ops", "finance", "product-design")]
-        made = [
-            updates.post(c, b, f"- Shipped part {n}", kind="daily", day=f"2026-10-0{n + 1}")["id"]
-            for n, b in enumerate(bots)
-        ]
+        made = [updates.post(c, b, f"- Shipped part {n}", day=f"2026-10-0{n + 1}")["id"] for n, b in enumerate(bots)]
     assert len(made) == 3
     for uid, n in zip(made, (2, 1, 0)):
         for k in range(n):
@@ -680,7 +627,7 @@ def test_an_updates_replies_are_found_by_index_not_by_scanning_every_message(api
 
     store = api.app.state.store
     with store.transaction() as c:
-        uid = updates.post(c, bot_id(c, "ops"), "- Shipped the index", kind="daily", day="2026-10-01")["id"]
+        uid = updates.post(c, bot_id(c, "ops"), "- Shipped the index", day="2026-10-01")["id"]
     for k in range(2):
         post(api, f"updates/{uid}/reply", {"text": f"Thanks {k}"})
     from backend.tests.helpers.statement_scope import measuring, recorder
@@ -717,57 +664,17 @@ def test_an_updates_replies_are_found_by_index_not_by_scanning_every_message(api
             assert not any(step.startswith("SCAN messages") for step in plan), (sql, plan)
 
 
-def test_a_bot_with_nothing_new_skips_and_its_request_is_neither_asked_again_nor_missed(api, monkeypatch):
-    """`skip` posts nothing and finishes the day's request skipped with its reason; a run that then ends without a
-    post does not send the request again."""
+def test_a_bot_cannot_skip_its_update_it_posts_one_honest_line(api, monkeypatch):
+    """Every asked bot posts: a skip is refused with how to answer instead, and one honest line is a whole update."""
     monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")
     _, _, attempt = setup_attempt(api, "ops")
     bot = {"Authorization": "Bearer " + attempt["token"]}
-    store = api.app.state.store
-    with store.transaction() as c:
-        updates.build_queue(c, "2026-09-29", "daily")
-        ops = bot_id(c, "ops")
-        updates.send_request(c, c.execute("SELECT * FROM update_queue WHERE bot=?", (ops,)).fetchone())
     skipped = api.post("/api/v2/updates", json={"skip": True}, headers={**bot, "Idempotency-Key": "skip-1"})
-    assert skipped.status_code == 200 and skipped.json()["reason"] == updates.NOTHING_NEW, skipped.text
-    with store.transaction() as c:
-        c.execute("UPDATE jobs SET state='completed' WHERE bot_id=?", (ops,))  # its run ends without a post
-        updates.dispatch(c, MORNING, build=False)
-        assert tuple(
-            c.execute("SELECT state, reason FROM update_queue WHERE bot=? AND day='2026-09-29'", (ops,)).fetchone()
-        ) == ("skipped", updates.NOTHING_NEW)
-        assert not c.execute("SELECT 1 FROM updates WHERE bot=?", (ops,)).fetchone(), "nothing was posted"
-
-
-def test_a_report_with_nothing_new_is_nothing_new_to_its_manager_not_missing(api, monkeypatch):
-    from backend.tests.helpers.bot_contact import bot
-
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")
-    bot(api, "boss", "Manager", reports_to="human:ana")
-    bot(api, "analyst", "Analyst", reports_to="boss")
-    with api.app.state.store.transaction() as c:
-        boss, analyst = bot_id(c, "boss"), bot_id(c, "analyst")
-        updates.build_queue(c, "2026-09-29", "daily")
-        updates.skip(c, analyst, "daily", "2026-09-29")
-        text = updates.request_text(c, boss, "daily", "2026-09-29")
-    assert "Nothing new from: Analyst" in text and "No update from" not in text
-
-
-def test_a_persons_draft_with_nothing_real_to_say_posts_nothing(api):
-    store = api.app.state.store
-    with store.transaction() as c:
-        c.execute(
-            "INSERT INTO update_queue(id,bot,kind,day,rank,state,sent_at) "
-            "VALUES('draft-skip','human:ana','daily','2026-09-29',0,'sent',?)",
-            (H.now(),),
-        )
-    assert updates.write_draft(store, "human:ana", lambda system, user: {"skip": True}, "assistant") is None
-    with store.read() as c:
-        assert tuple(c.execute("SELECT state, reason FROM update_queue WHERE id='draft-skip'").fetchone()) == (
-            "skipped",
-            updates.NOTHING_NEW,
-        )
-        assert not c.execute("SELECT 1 FROM updates WHERE bot='human:ana'").fetchone(), "no draft was posted"
+    assert skipped.status_code == 422 and "one honest line" in skipped.text, skipped.text
+    line = api.post(
+        "/api/v2/updates", json={"body": "- Nothing new since Friday"}, headers={**bot, "Idempotency-Key": "skip-2"}
+    )
+    assert line.status_code == 200 and not line.json()["update"].get("warning"), line.text
 
 
 def test_an_update_waiting_for_a_warm_session_does_not_hold_the_queue_or_count_as_missed(api):

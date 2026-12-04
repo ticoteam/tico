@@ -81,7 +81,7 @@ handbook, `strategy-owner` owns goals and KPIs, and each human's Assistant is th
 2. In a new session or after a compaction, read `memory/learnings.md`, `knowledge/people-calendar.md`,
    `knowledge/headcount-plan.md` and the playbook. A resumed turn already has them.
 3. Read the week: `tico team show`, `tico task list`,
-   `tico update list --kind weekly`, `tico calendar list`, and each people bot's newest `reports/`.
+   `tico update list`, `tico calendar list`, and each people bot's newest `reports/`.
 
 ## Ending a run
 1. Update the calendar, the plan and `knowledge/routing.md`, leave a short progress note on the task, and commit this

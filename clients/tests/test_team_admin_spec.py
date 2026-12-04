@@ -12,12 +12,6 @@ def test_update_mark_read_sends_ids_all_and_read_as_before(monkeypatch):
     assert unread["http"][-1] == ["POST", "updates/read", {"ids": ["u1"], "all": False, "read": False}]
 
 
-def test_update_settings_sends_on_and_off_as_typed(monkeypatch):
-    result = run_line(["update", "settings", "builder", "--weekly", "off"], monkeypatch)
-    assert result["tools"] == [["tico_update_settings", {"bot": "builder", "operation_id": None, "weekly": "off"}]]
-    assert result["http"][-1] == ["POST", "bots/builder/updates", {"weekly": False}]
-
-
 def test_update_settings_sends_every_days_as_a_number(monkeypatch):
     result = run_line(["update", "settings", "builder", "--every-days", "14"], monkeypatch)
     assert result["http"][-1] == ["POST", "bots/builder/updates", {"every_days": 14}]

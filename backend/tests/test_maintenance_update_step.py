@@ -1,8 +1,8 @@
-"""The Update step (backend/maintenance_steps/update.py) and the update shape it asks for: the zero-work skip, close call D
-(a delivery turn that writes no update is never asked again), the taskless main-lane request, private tasks kept out of
-the request, bottom-up order with a manager waiting on its reports, the wake limiter (a refused bot stays queued), the
-linter for version 2 only, purge_rejected keeping old updates, the Friday weekly kind, the draft's spend under
-`update-draft`, and what a turn reports back."""
+"""The Update step (backend/maintenance_steps/update.py) and the update shape it asks for: every due author is asked,
+work or not, and the bot with learnings waiting gets them in its one update request; the taskless main-lane request,
+private tasks kept out of the request, bottom-up order with a manager waiting on its reports, the wake limiter (a
+refused bot stays queued), the linter for version 2 only, purge_rejected keeping old and legacy-kind updates, one kind
+every day, the draft's spend under `update-draft`, and what a turn reports back."""
 
 import importlib.util
 import io
@@ -124,8 +124,9 @@ def test_the_scheduler_only_pumps_maintenances_cycle_and_completes_its_original_
         assert not c.execute("SELECT 1 FROM update_queue").fetchone(), "05:00 no longer starts a cycle on its own"
     run, started = maintenance.run_now(store, api.app.state.auth, "human:ana", step="update", wait=True)
     assert started and run["steps"][0]["status"] == "pending", run
-    with store.read() as c:
+    with store.transaction() as c:
         assert states(c)[ops] == "queued", "the step builds; the scheduler sends"
+        c.execute("UPDATE update_queue SET state='skipped' WHERE day=? AND bot<>?", (DAY, ops))  # only ops goes out
         assert c.execute("SELECT cursor_at FROM maintenance_steps WHERE key='update'").fetchone()[0] is None
         queued = c.execute("SELECT count(*) FROM update_queue").fetchone()[0]
     assert not scheduler.tick(TUESDAY)["failures"]
@@ -139,7 +140,7 @@ def test_the_scheduler_only_pumps_maintenances_cycle_and_completes_its_original_
     assert not scheduler.tick(TUESDAY)["failures"]
     done = maintenance.get_run(store, run["id"])
     assert done["steps"][0]["status"] == "ran" and done["steps"][0]["finished_at"], done
-    assert done["steps"][0]["details"]["open"] == 0 and done["steps"][0]["found"] == 1
+    assert done["steps"][0]["details"]["open"] == 0 and done["steps"][0]["found"] >= 1
     assert not scheduler.tick(TUESDAY)["failures"]
     with store.read() as c:
         assert c.execute("SELECT cursor_at FROM maintenance_steps WHERE key='update'").fetchone()[0] == now
@@ -176,88 +177,19 @@ def test_the_end_of_run_completes_a_cycle_that_drained_after_the_step_returned(a
         assert c.execute("SELECT cursor_at FROM maintenance_steps WHERE key='update'").fetchone()[0] == now
 
 
-def test_a_bot_that_did_no_work_since_its_last_update_gets_no_request(api):
+def test_a_bot_that_did_no_work_since_its_last_update_is_still_asked(api):
+    """No skip: a due bot with no work is asked all the same, and answers with one honest line."""
     store = api.app.state.store
     bot(api, "idle", "Idle")
-    with store.transaction() as c:
-        idle, ops = bid(c, "idle"), bid(c, "ops")
-        assert not step.did_work(c, idle, "")
-        turn(c, ops)
-        assert step.did_work(c, ops, "")
-        # A Tico-room reply is an answer to a wake: a wake answered with "nothing new" is no work.
-        c.execute(
-            "INSERT INTO messages(id,sender_id,recipient_id,kind,body,created_at) VALUES('wake-reply',?,?,'say',"
-            "'Nothing new.',?)",
-            (H.bot_actor(idle), H.TICO_ACTOR, H.now()),
-        )
-        assert not step.did_work(c, idle, ""), "a reply to the keeper is not work"
     result = run_step(api)
     with store.read() as c:
-        assert states(c)[idle] == "skipped", "the idle bot is skipped, not asked"
-        assert (
-            c.execute("SELECT reason FROM update_queue WHERE bot=? AND day=?", (idle, DAY)).fetchone()["reason"]
-            == updates.NO_WORK
-        )
-        assert states(c)[ops] == "queued" and result["status"] == "pending" and result["details"]["asked"] >= 1
-        assert step.plan_request(c, idle, DAY) == "skip"
+        idle = bid(c, "idle")
+        assert states(c)[idle] == "queued" and result["status"] == "pending" and result["details"]["built"] >= 1
+        text = updates.request_text(c, idle, DAY)
+    assert "one honest line" in text
 
 
-def test_a_wake_answered_with_nothing_new_is_no_update_request_even_with_a_memory_commit(api):
-    bot(api, "waker", "Waker")
-    store = api.app.state.store
-    with store.transaction() as c:
-        waker = bid(c, "waker")
-        turn(c, waker, writes=0)  # the wake's turn: did_nothing = 1
-        c.execute(
-            "INSERT INTO bot_memory_updates(bot,sha,subject,author,committed_at,files,runner_id,reported_at) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (
-                waker,
-                "5e1f0c2",
-                "Remember the release check",
-                "waker",
-                H.now(),
-                "memory/learnings.md",
-                "runner-test",
-                H.now(),
-            ),
-        )  # the memory commit that turn made
-        c.execute(
-            "INSERT INTO messages(id,sender_id,recipient_id,kind,body,created_at) VALUES('waker-reply',?,?,'say',"
-            "'Nothing new since yesterday.',?)",
-            (H.bot_actor(waker), H.TICO_ACTOR, H.now()),
-        )
-        assert not step.did_work(c, waker, ""), "a memory commit and a reply are not work"
-        assert step.plan_request(c, waker, DAY) == "skip"
-    run_step(api)
-    with store.read() as c:
-        assert states(c)[waker] == "skipped", "no update request for a wake answered with nothing new"
-
-
-def test_only_a_settled_turn_that_wrote_after_the_last_update_is_work(api):
-    bot(api, "tally", "Tally")
-    bot(api, "crashed", "Crashed")
-    store = api.app.state.store
-    with store.transaction() as c:
-        tally, crashed = bid(c, "tally"), bid(c, "crashed")
-        turn(c, tally, writes=0)
-        assert not step.did_work(c, tally, ""), "a turn that did nothing is not work"
-        turn(c, tally, writes=2, at=H.shift(H.now(), hours=-5))
-        assert not step.did_work(c, tally, H.shift(H.now(), hours=-2)), (
-            "work before the bot's last update does not count"
-        )
-        assert step.did_work(c, tally, H.shift(H.now(), hours=-6)), "a settled write after `since` is work"
-        c.execute(
-            "INSERT INTO attempts(id,bot_id,created_at,state,writes,settled_at,exit,did_nothing) "
-            "VALUES(?,?,?,'failed',1,?,'error',0)",
-            (H.new_id(), crashed, H.now(), H.now()),
-        )
-        assert not step.did_work(c, crashed, ""), "a failed turn is not work"
-
-
-def test_a_bot_with_only_learnings_waiting_gets_one_delivery_turn_that_writes_no_update_and_is_never_asked_again(
-    api, monkeypatch
-):
+def test_a_bot_with_only_learnings_waiting_gets_them_in_its_update_request(api, monkeypatch):
     store = api.app.state.store
     bot(api, "reader", "Reader")
     with store.transaction() as c:
@@ -281,7 +213,7 @@ def test_a_bot_with_only_learnings_waiting_gets_one_delivery_turn_that_writes_no
     with store.transaction() as c:
         reader = bid(c, "reader")
         row = c.execute("SELECT * FROM update_queue WHERE bot=? AND day=?", (reader, DAY)).fetchone()
-        assert row["state"] == "queued" and row["delivery_only"] == 1, "no work, but learnings waiting: a delivery turn"
+        assert row["state"] == "queued" and row["kind"] == updates.KIND, "no work, but asked for its update"
         c.execute(
             "UPDATE update_queue SET state='skipped' WHERE day=? AND bot<>?", (DAY, reader)
         )  # only this one goes out
@@ -290,20 +222,8 @@ def test_a_bot_with_only_learnings_waiting_gets_one_delivery_turn_that_writes_no
             "SELECT q.*, m.refs, m.body FROM update_queue q JOIN messages m ON m.id=q.message_id WHERE q.id=?",
             (row["id"],),
         ).fetchone()
-        assert json.loads(sent["refs"])["delivery_only"] is True and "Keep the Friday cut-off" in sent["body"]
-        assert "do not post one now" in sent["body"]
-        # Its run completes and it posts nothing: the turn ends delivered_without_update, never retried.
-        c.execute(
-            "INSERT OR REPLACE INTO jobs(id,message_id,bot_id,state,created_at) VALUES(?,?,?,'completed',?)",
-            (H.new_id(), sent["message_id"], reader, H.now()),
-        )
-        assert updates.settle_sent(c, dict(sent)) is False
-        assert (
-            c.execute("SELECT state FROM update_queue WHERE id=?", (row["id"],)).fetchone()["state"]
-            == "delivered_without_update"
-        )
-        assert updates.dispatch(c, TUESDAY, build=False) is None
-        assert c.execute("SELECT count(*) FROM update_queue WHERE bot=? AND day=?", (reader, DAY)).fetchone()[0] == 1
+        assert "delivery_only" not in json.loads(sent["refs"]) and "Keep the Friday cut-off" in sent["body"]
+        assert "Post your update" in sent["body"]
 
 
 def test_an_ask_that_completes_without_an_update_is_asked_again(api):
@@ -352,7 +272,7 @@ def test_private_tasks_stay_out_of_the_request_and_shared_ones_go_in(api):
     post(api, "tasks", {"owner": "bot:ops", "title": "Secret raise plan", "body": "x", "private": True})
     store = api.app.state.store
     with store.transaction() as c:
-        text = updates.request_text(c, bid(c, "ops"), "daily", DAY)
+        text = updates.request_text(c, bid(c, "ops"), DAY)
     assert "Ship the pricing page" in text
     assert "Secret raise plan" not in text
 
@@ -374,14 +294,14 @@ def test_bottom_up_order_defers_a_manager_until_its_report_has_posted(api):
         assert updates.dispatch(c, TUESDAY, build=False) == boss, "the manager is asked once its report has posted"
 
 
-def test_a_manager_whose_reports_have_nothing_to_do_gets_no_request(api):
+def test_a_manager_whose_reports_have_nothing_to_do_is_still_asked(api):
     bot(api, "boss2", "Manager", reports_to="human:ana")
     bot(api, "quiet-report", "Quiet", reports_to="boss2")
     store = api.app.state.store
     run_step(api)
     with store.read() as c:
         boss, report = bid(c, "boss2"), bid(c, "quiet-report")
-        assert states(c)[report] == "skipped" and states(c)[boss] == "skipped", "neither has work: no roll-up is asked"
+        assert states(c)[report] == "queued" and states(c)[boss] == "queued", "both are due: both are asked"
 
 
 def test_a_bot_the_limiter_refuses_stays_queued_for_the_next_pass_and_each_request_is_recorded_once(api, monkeypatch):
@@ -417,6 +337,7 @@ def test_update_honors_the_shared_wake_ledger_and_records_the_request(api, monke
         turn(c, ops)
     run_step(api)
     with store.transaction() as c:
+        c.execute("UPDATE update_queue SET state='skipped' WHERE day=? AND bot<>?", (DAY, ops))  # only ops goes out
         for bot_id in [ops] if limit == "bot" else [f"fleet-{n}" for n in range(maintenance_limits.WAKES_PER_HOUR)]:
             maintenance_limits.record(c, bot_id)
         assert updates.dispatch(c, TUESDAY, build=False) is None
@@ -436,13 +357,13 @@ def test_update_honors_the_shared_wake_ledger_and_records_the_request(api, monke
 
 def test_the_linter_checks_version_two_only(api):
     four = "- a one\n- b two\n- c three\n- d four"
-    assert updates.lint(four, "daily", 1) is None, "an update of the old shape is not linted by these rules"
-    assert "4 bullets" in updates.lint(four, "daily", 2) and "4 bullets" in updates.lint(four, "daily")
+    assert updates.lint(four, 1) is None, "an update of the old shape is not linted by these rules"
+    assert "4 bullets" in updates.lint(four, 2) and "4 bullets" in updates.lint(four)
     flags = "- one\n- two\n- three\n- Blocked: the vendor is late\n- Suggestion: cut the weekly report"
-    assert updates.lint(flags, "daily", 2) is None, "three bullets of work and one blocker and one suggestion pass"
-    assert "section label" in updates.lint("- Done: shipped\n- b\n- c", "daily", 2)
+    assert updates.lint(flags, 2) is None, "three bullets of work and one blocker and one suggestion pass"
+    assert "section label" in updates.lint("- Done: shipped\n- b\n- c", 2)
     many = "- a\n- b\n- c\n- Blocked: x\n- Blocked: y\n- Blocked: z\n- Blocked: w"
-    assert "4 blocked bullets" in updates.lint(many, "daily", 2)
+    assert "4 blocked bullets" in updates.lint(many, 2)
 
 
 def test_purge_rejected_keeps_old_updates_and_deletes_new_ones_that_break_the_shape(api, monkeypatch):
@@ -458,7 +379,12 @@ def test_purge_rejected_keeps_old_updates_and_deletes_new_ones_that_break_the_sh
         )
         c.execute(
             "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at,format_version) "
-            "VALUES('new-shape',?,'daily','2026-09-27','one',?,?,?,2)",
+            "VALUES('new-shape',?,'update','2026-09-27','one',?,?,?,2)",
+            (finance, five, H.now(), H.now()),
+        )
+        c.execute(
+            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at,format_version) "
+            "VALUES('legacy-kind',?,'daily','2026-09-26','one',?,?,?,2)",
             (finance, five, H.now(), H.now()),
         )
         removed = updates.purge_rejected(c)
@@ -466,17 +392,15 @@ def test_purge_rejected_keeps_old_updates_and_deletes_new_ones_that_break_the_sh
             "a version 1 update survives the purge"
         )
         assert c.execute("SELECT 1 FROM updates WHERE id='new-shape'").fetchone() is None
+        assert c.execute("SELECT 1 FROM updates WHERE id='legacy-kind'").fetchone(), "a legacy daily is history"
         assert finance in removed
 
 
-def test_a_friday_is_the_weekly_kind(api):
-    store = api.app.state.store
-    with store.transaction() as c:
-        turn(c, bid(c, "ops"))
+def test_a_friday_asks_for_the_one_update_kind(api):
     result = run_step(api, FRIDAY)
-    with store.read() as c:
+    with api.app.state.store.read() as c:
         kinds = {r["kind"] for r in c.execute("SELECT kind FROM update_queue WHERE day='2026-10-02'")}
-        assert kinds == {"weekly"} and result["status"] == "pending"
+        assert kinds == {updates.KIND} and result["status"] == "pending"
 
 
 def test_the_draft_is_metered_into_the_decision_spend_as_update_draft(api):
@@ -633,16 +557,13 @@ def test_the_gateway_writer_caps_the_answer_at_the_output_limit():
     assert json.loads(seen[0].data)["max_completion_tokens"] == 4096
 
 
-def test_a_friday_request_carries_the_quiet_tasks_learnings_and_suggestions_too(api, monkeypatch):
+def test_a_request_carries_the_quiet_tasks_learnings_and_suggestions(api, monkeypatch):
     slots = {
         "quiet_tasks": ["Quiet: Acme refund"],
         "learnings": ["Keep the refund rule"],
         "suggestions": ["Trim the weekly report"],
     }
-    monkeypatch.setattr(updates, "request_slots", lambda c, bot: slots)
+    monkeypatch.setattr(updates, "request_slots", lambda c, bot, suggestion_items=None, since=None: slots)
     with api.app.state.store.read() as c:
-        ops = bid(c, "ops")
-        weekly = updates.request_text(c, ops, "weekly", "2026-10-02")
-        daily = updates.request_text(c, ops, "daily", "2026-10-02")
-    for text in (weekly, daily):
-        assert "Quiet: Acme refund" in text and "Keep the refund rule" in text and "Trim the weekly report" in text
+        text = updates.request_text(c, bid(c, "ops"), "2026-10-02")
+    assert "Quiet: Acme refund" in text and "Keep the refund rule" in text and "Trim the weekly report" in text

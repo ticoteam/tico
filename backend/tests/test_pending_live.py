@@ -531,7 +531,7 @@ def _historical_participants_flag_and_edit_route_share_the_effective_audience(ap
         collected, _ = learnings.collect(c, api.app.state.store.settings, events.H.now(), {})
         assert rid not in {item['ref'].get('meeting') for item in collected}
         assert not learnings.shared_item(c, {'source': 'meeting', 'ref': {'meeting': rid}}, 'ops')
-        facts, _ = updates.draft_facts(c, 'human:ana', 'daily', events.H.now()[:10])
+        facts, _ = updates.draft_facts(c, 'human:ana', events.H.now()[:10])
         assert 'Confidential summary' not in facts
     assert (
         api.get('/api/v2/meetings/transcript', params={'id': rid}, headers=headers(attempt['token'])).status_code == 404
@@ -547,7 +547,7 @@ def _historical_participants_flag_and_edit_route_share_the_effective_audience(ap
         collected, _ = learnings.collect(c, api.app.state.store.settings, events.H.now(), {})
         assert rid in {item['ref'].get('meeting') for item in collected}
         assert learnings.shared_item(c, {'source': 'meeting', 'ref': {'meeting': rid}}, 'ops')
-        facts, _ = updates.draft_facts(c, 'human:ana', 'daily', events.H.now()[:10])
+        facts, _ = updates.draft_facts(c, 'human:ana', events.H.now()[:10])
         assert 'Confidential summary' in facts
     edited = post(api, f'meetings/{rid}/edit', {'private': True, 'version': edited['version']})
     assert edited['private'] is True and 'audience' not in edited

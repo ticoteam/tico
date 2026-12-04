@@ -631,12 +631,44 @@ def approval_of(conn: sqlite3.Connection, row: Row, person: str) -> str | None:
     return None
 
 
+UPDATE_TURN = (
+    "This run answers an update request: it cleans up and posts, and never opens a new ❓. Snooze the task "
+    "(`tico task snooze`) until the person can answer, or ask in a normal run."
+)
+
+
+def update_turn(conn: sqlite3.Connection, bot: str) -> bool:
+    """Whether the bot's run now (H.RUN, its own attempt) was woken by an update request (backend/updates.py
+    send_request stamps its message's refs.update_request), so it may not open a ❓."""
+    run = H.RUN.get()
+    if not run:
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM attempts a JOIN messages m ON m.id IN (a.message_id, "
+            "(SELECT j.message_id FROM jobs j WHERE j.id=a.job_id)) "
+            "WHERE a.id=? AND a.bot_id=? AND json_valid(m.refs) "
+            "AND json_extract(m.refs, '$.update_request') IS NOT NULL "
+            "UNION ALL SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id "
+            "WHERE j.attempt_id=? AND json_valid(m.refs) AND json_extract(m.refs, '$.update_request') IS NOT NULL "
+            "LIMIT 1",
+            (run, H.actor_id(bot), run),
+        ).fetchone()
+        is not None
+    )
+
+
 def _check(
     conn: sqlite3.Connection, bot: str, task_id: str, person: str, body: str, message: Row | None, *, checked: bool
 ) -> str:
-    """Everything a ❓ must pass, before or after its message is posted (`message` None: before). Returns the person."""
+    """Everything a ❓ must pass, before or after its message is posted (`message` None: before). Returns the person.
+    A bot's own ❓ (`checked`) in a run an update request woke is refused: that turn snoozes, never asks."""
     if not H.is_bot(bot) or bot == H.TICO_ACTOR:
         H.refuse(conn, bot, "identity", "Only a bot marks a message ❓")
+    if checked and not H.VIA.get() and update_turn(conn, bot):
+        from .store import Problem
+
+        raise Problem("update_turn", UPDATE_TURN, 422)
     row = None
     if task_id:
         from . import task_engine as _task_engine

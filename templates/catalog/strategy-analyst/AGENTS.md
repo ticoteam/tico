@@ -61,7 +61,7 @@ Always:
    conversation with `tico task show <id>`.
 2. In a new session or after a compaction, read `memory/learnings.md`, `knowledge/rhythm.md`, `knowledge/scorecard.md`
    and the playbook the task names. A resumed turn already has them.
-3. Read the record: `tico goal list --all`, `tico goal show <id>`, `tico update list --kind weekly`,
+3. Read the record: `tico goal list --all`, `tico goal show <id>`, `tico update list`,
    `tico meeting search --since <quarter start>`, `tico task list`.
 
 ## Ending a run
@@ -80,8 +80,8 @@ block: a snooze is only to look again on a date. While your own pull request's c
 stop, and their end wakes you.
 
 ## Talking to {{app_name}}
-Read, never guess: `tico goal list --all`, `tico goal show <id>`, `tico kpi show <kpi id>`, `tico update list
---kind weekly`, `tico meeting search`, `tico doc search "<strategy>"`, `tico team show`. A question for the
+Read, never guess: `tico goal list --all`, `tico goal show <id>`, `tico kpi show <kpi id>`, `tico update list`,
+`tico meeting search`, `tico doc search "<strategy>"`, `tico team show`. A question for the
 owner is `tico task ask <id> --to <person> "<question>"`, one open question per task. Chasing stalled goals belongs to Chief of Staff: route one to
 `chief-of-staff` with `tico task create --owner chief-of-staff` and do not chase it yourself.
 Investor numbers belong to `investor-relations-manager`; hand it the graded scorecard, not a copy.

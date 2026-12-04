@@ -1,6 +1,6 @@
 """How often a bot writes its update (update_settings.every_days): the migration keeps a bot with both switches off at
-the slowest cadence and refuses a value outside 1-30, and the API, the CLI and `set_settings` read and write it beside
-the daily and weekly switches."""
+the slowest cadence and refuses a value outside 1-30, and the API, the CLI and `set_settings` read and write it; the API
+refuses a write to the retired daily and weekly switches."""
 
 import sqlite3
 from pathlib import Path
@@ -31,12 +31,14 @@ def test_the_migration_keeps_a_silent_bot_at_thirty_days_and_refuses_values_outs
             c.execute("UPDATE update_settings SET every_days=? WHERE bot='on'", (bad,))
 
 
-def test_every_days_is_read_and_written_beside_the_switches(api):
+def test_every_days_is_read_and_written_and_the_retired_switches_are_refused(api):
     assert get(api, "bots/ops/updates") == {"bot": "ops", "daily": True, "weekly": True, "every_days": 7}
     saved = post(api, "bots/ops/updates", {"every_days": 14})
     assert saved == {"bot": "ops", "daily": True, "weekly": True, "every_days": 14}
-    post(api, "bots/ops/updates", {"weekly": False})
-    assert get(api, "bots/ops/updates")["every_days"] == 14, "a switch alone keeps the cadence"
+    for retired in ({"weekly": False}, {"daily": False, "weekly": False}, {"daily": True, "every_days": 3}):
+        refused = post(api, "bots/ops/updates", retired, expected=422)
+        assert refused["error"]["code"] == "retired_field" and "every_days" in refused["error"]["detail"]
+    assert get(api, "bots/ops/updates") == saved, "a retired switch changes nothing, and nothing is echoed as off"
     for bad in (0, 31, True, "7", 7.5):
         post(api, "bots/ops/updates", {"every_days": bad}, expected=422)
     with api.app.state.store.transaction() as c:

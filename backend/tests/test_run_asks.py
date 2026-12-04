@@ -120,3 +120,40 @@ def test_the_cap_holds_one_run_only_and_never_a_person_or_a_bot_acting_for_one(c
         assert _file(c, MANAGER, "Approve the lamp budget")["requester_id"] == MANAGER
     finally:
         H.RUN.reset(other)
+
+
+def test_a_run_an_update_request_woke_opens_no_new_question_and_is_told_to_snooze(c):
+    task = _file(c, MANAGER, "Synthetic launch note")
+    request = H.say(
+        c,
+        H.TICO_ACTOR,
+        BUILDER,
+        "Synthetic update request",
+        kind="notice",
+        refs={"update_request": "q1", "wake": "update"},
+    )
+    c.execute(
+        "INSERT INTO attempts(id, bot_id, state, created_at, message_id) VALUES('run-u', 'builder', 'running', ?, ?)",
+        (H.now(), request["id"]),
+    )
+    reset = H.RUN.set("run-u")
+    try:
+        for ask in (
+            lambda: Q.ask(c, BUILDER, task["id"], ANA, "Should the launch note go out on Friday?"),
+            lambda: Q.ask_in_chat(c, BUILDER, ANA, "Should the launch note go out on Friday?"),
+        ):
+            with pytest.raises(Problem) as refused:
+                ask()
+            assert refused.value.code == "update_turn" and "Snooze the task" in str(refused.value.detail)
+        assert c.execute("SELECT count(*) FROM question_marks WHERE bot_id=?", (BUILDER,)).fetchone()[0] == 0
+    finally:
+        H.RUN.reset(reset)
+    c.execute("UPDATE attempts SET state='completed' WHERE id='run-u'")
+    c.execute(
+        "INSERT INTO attempts(id, bot_id, state, created_at) VALUES('run-n', 'builder', 'running', ?)", (H.now(),)
+    )
+    reset = H.RUN.set("run-n")
+    try:
+        assert Q.ask(c, BUILDER, task["id"], ANA, "Should the launch note go out on Friday?")["person_id"] == ANA
+    finally:
+        H.RUN.reset(reset)

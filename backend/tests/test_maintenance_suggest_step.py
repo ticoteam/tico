@@ -14,7 +14,6 @@ from backend import bot_settings as BS, agent_ops_act, credentials, gateway_conn
 from backend import maintenance as M
 from backend import usage_facts, usage_limits
 from backend.maintenance_steps import suggest as step
-from backend.maintenance_steps import update as update_step
 from backend.store import H, Problem
 from backend.tests.helpers.api import get, put  # noqa: F401
 from backend.tests.helpers.maintenance_learn_step import complete, queue, start
@@ -23,7 +22,7 @@ from backend.tests.helpers.statement_scope import belongs, measuring
 
 @pytest.fixture(autouse=True)
 def _not_a_friday(monkeypatch):
-    """A Friday's update must be a week in review (updates.kind_for); these tests post daily ones, so pin a Tuesday."""
+    """Pin the update day, so every test reads the same day's queue whatever today is."""
     from backend import updates as _updates
 
     monkeypatch.setattr(_updates, "today", lambda at=None: "2026-09-29")
@@ -334,7 +333,6 @@ def test_fresh_recheck_drops_a_stale_condition_without_delivery(install, http):
     with install.transaction() as c:
         H.task_create(c, "human:ana", "New private work", "Never leaves the install", "bot:ops", lint=False)
         assert suggestions.pending(c, "ops") == []
-        assert update_step.plan_request(c, "ops", updates.today()) == "skip"
     row = receipt(install)
     assert row["status"] == row["outcome"] == "condition_false"
     assert row["delivered_at"] is None and row["update_batch_id"] is None
@@ -343,7 +341,7 @@ def test_fresh_recheck_drops_a_stale_condition_without_delivery(install, http):
 def test_fingerprint_cooldown_and_reported_receipt_allow_later_refetch(install, http):
     run_step(install)
     with install.transaction() as c:
-        updates.send_request(c, queue(c), delivery=True)
+        updates.send_request(c, queue(c))
         assert suggestions.store_new(c, [item(2, fingerprint=item()["fingerprint"])]) == 0
         assert c.execute("SELECT count(*) FROM suggestions").fetchone()[0] == 1
         future = H.shift(H.now(), days=8)
@@ -355,28 +353,25 @@ def test_fingerprint_cooldown_and_reported_receipt_allow_later_refetch(install, 
         assert row["status"] == "new" and row["update_batch_id"] is None and row["outcome"] is None
 
 
-def test_missing_role_waits_then_template_holder_gets_delivery_only_turn(install, http, api):
+def test_missing_role_waits_then_template_holder_gets_it_in_its_update_request(install, http, api):
     http[1]["items"] = [item(owner_role="goal_manager")]
     run_step(install)
     with install.transaction() as c:
         assert suggestions.pending(c, "ops") == []
         assert receipt(install)["status"] == "new"
         BS.update(c, "ops", {"template": "strategy-owner"})
-        assert update_step.plan_request(c, "ops", updates.today()) == "deliver"
         row = queue(c)
-        message = updates.send_request(c, row, delivery=True)
+        message = updates.send_request(c, row)
         assert "Suggestions:" in message["body"] and item()["id"] in message["body"]
-        assert row["id"] in message["body"] and "do not post" in message["body"]
+        assert row["id"] in message["body"] and "Post your update" in message["body"]
         assert suggestions.pending(c, "ops") == []
         assert len(suggestions.pending(c, "ops", row["id"])) == 1
         sent = c.execute("SELECT * FROM update_queue WHERE id=?", (row["id"],)).fetchone()
     complete(api, start(api, sent), "Done")
     with install.transaction() as c:
         assert updates.settle_sent(c, sent) is False
-        assert (
-            c.execute("SELECT state FROM update_queue WHERE id=?", (row["id"],)).fetchone()[0]
-            == "delivered_without_update"
-        )
+        # A run that posted no update is asked again; the suggestion it was handed still counts as delivered.
+        assert c.execute("SELECT state FROM update_queue WHERE id=?", (row["id"],)).fetchone()[0] == "queued"
     assert receipt(install)["outcome"] == "delivered"
 
 
@@ -387,15 +382,11 @@ def test_post_feedback_is_bound_to_receiving_bot_and_request(install, http, monk
     with install.transaction() as c:
         row = queue(c)
         updates.send_request(c, row)
-        updates.post(
-            c, "ops", "- Finished the work", kind="daily", suggestions_seen=[item()["id"]], delivery_batch_id="other"
-        )
+        updates.post(c, "ops", "- Finished the work", suggestions_seen=[item()["id"]], delivery_batch_id="other")
         assert c.execute("SELECT count(*) FROM suggestions WHERE outcome IS NOT NULL").fetchone()[0] == 0
         suggestions.feedback(c, "finance", row["id"], [item()["id"]], settled=True)
         assert c.execute("SELECT count(*) FROM suggestions WHERE outcome IS NOT NULL").fetchone()[0] == 0
-        updates.post(
-            c, "ops", "- Finished the work", kind="daily", suggestions_seen=[item()["id"]], delivery_batch_id=row["id"]
-        )
+        updates.post(c, "ops", "- Finished the work", suggestions_seen=[item()["id"]], delivery_batch_id=row["id"])
         assert c.execute("SELECT outcome FROM suggestions WHERE id=?", (item()["id"],)).fetchone()[0] == "acted"
         assert c.execute("SELECT outcome FROM suggestions WHERE id=?", (item(2)["id"],)).fetchone()[0] == "delivered"
 
@@ -426,7 +417,7 @@ def test_redo_does_not_consume_suggestions_and_failed_send_leaves_them_pending(i
     monkeypatch.setattr(updates.H, "say", refuse)
     with pytest.raises(RuntimeError, match="request refused"):
         with install.transaction() as c:
-            updates.send_request(c, queue(c), delivery=True)
+            updates.send_request(c, queue(c))
     assert receipt(install)["update_batch_id"] is None
 
 
@@ -484,7 +475,7 @@ def test_redo_completion_cannot_settle_the_original_delivery(install, http, api,
     assert receipt(install)["message_id"] == original["id"]
     assert receipt(install)["outcome"] is None
     with install.transaction() as c:
-        updates.post(c, "ops", "- Finished the redo", kind="daily")
+        updates.post(c, "ops", "- Finished the redo")
         assert updates.settle_sent(c, sent) is False
     assert receipt(install)["outcome"] is None
     with install.transaction() as c:
@@ -509,7 +500,6 @@ def test_update_delivers_at_most_ten_suggestions_and_preserves_the_original_mess
             c,
             "ops",
             "- Finished the work",
-            kind="daily",
             suggestions_seen=[item(n)["id"] for n in range(1, 11)],
             delivery_batch_id=batch["id"],
         )

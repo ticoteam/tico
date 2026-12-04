@@ -21,7 +21,7 @@ Otherwise write the check-in (step 6). If the task names one, do that.
     tico goal list --all
     tico goal show <id>
     tico kpi show <kpi id>
-    tico update list --kind weekly --limit 12
+    tico update list --limit 12
     tico meeting search --since <quarter start>
 
 The strategy first: the live version's active bets are what the quarter serves, and each goal's `bet_id`

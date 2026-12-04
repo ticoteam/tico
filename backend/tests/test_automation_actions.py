@@ -73,13 +73,13 @@ def test_post_update_posts_as_the_owner(api):
     assert act(api, "post_update", {}) == {"ok": False, "detail": "post_update needs text"}
 
 
-def test_post_update_posts_a_daily_on_a_friday(api, monkeypatch):
-    """A Friday's week in review needs slides, which an automation never has: its text is still a daily."""
+def test_post_update_posts_the_one_update_kind_on_a_friday(api, monkeypatch):
+    """Every day, Friday too, an automation's text is the day's one update."""
     from backend import updates
 
     monkeypatch.setattr(updates, "today", lambda at=None: "2026-10-30")
     assert act(api, "post_update", {"text": "Shipped the fix"}, owner="bot:ops")["ok"]
-    assert sql(api, "SELECT kind FROM updates WHERE bot='ops'") == [{"kind": "daily"}]
+    assert sql(api, "SELECT kind FROM updates WHERE bot='ops'") == [{"kind": "update"}]
 
 
 BRIEF = {
@@ -93,12 +93,12 @@ BRIEF = {
 
 def test_post_update_to_market_and_updates_posts_the_turns_briefing(api):
     """With no text it posts what the turn before wrote: the week's briefing on Market, one line on the Librarian's
-    daily update pointing at it. Both name the run; a second run the same day keeps one line."""
+    update pointing at it. Both name the run; a second run the same day keeps one line."""
     _librarian(api)
     with api.app.state.store.transaction() as c:
         from backend import updates
 
-        updates.post(c, "librarian", "- Mapped three new competitors.", kind="daily")
+        updates.post(c, "librarian", "- Mapped three new competitors.")
     for _ in range(2):
         done = act(api, "post_update", {"to": ["market", "updates"]}, BRIEF, owner="bot:librarian")
         assert done["ok"] and done["briefing"] and done["update"], done
@@ -109,7 +109,7 @@ def test_post_update_to_market_and_updates_posts_the_turns_briefing(api):
         "- Northwind cut its price.\n- No bet is touched.",
         source,
     )
-    row = sql(api, "SELECT body, source FROM updates WHERE bot='librarian' AND kind='daily'")
+    row = sql(api, "SELECT body, source FROM updates WHERE bot='librarian' AND kind='update'")
     assert len(row) == 1 and json.loads(row[0]["source"]) == source
     assert row[0]["body"] == (
         "- Mapped three new competitors.\n- Market briefing: Acme market, Tuesday ([read](#/strategy/market/briefing))"
@@ -135,7 +135,7 @@ def test_post_update_to_market_is_the_librarians_or_the_top_of_the_orgs(api):
     with api.app.state.store.transaction() as c:
         from backend import updates
 
-        updates.post(c, "librarian", "- Hand-written.", kind="daily")
+        updates.post(c, "librarian", "- Hand-written.")
     assert sql(api, "SELECT source FROM updates WHERE bot='librarian'") == [{"source": None}]
 
 

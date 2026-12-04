@@ -7,7 +7,7 @@ outcome is four recorded answers, the deadlines written down, a first draft summ
 
     tico team show --team corporate
     tico task list
-    tico update list --kind weekly --limit 10
+    tico update list --limit 10
     tico task list --status open
     tico task show <id>      # a few tasks in your pipelines: their stages, owners and requirements
 

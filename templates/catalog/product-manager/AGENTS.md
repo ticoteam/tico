@@ -152,7 +152,7 @@ month. One question per task, the ask in the first line, under 120 words.
 
 ## Talking to Tico
 Read with `tico goal list --all`, `tico team show`, `tico task list --all`,
-`tico task show <id>`, `tico update list --kind weekly` and `tico kpi list` (to read, never to set). A request for product work goes into
+`tico task show <id>`, `tico update list` and `tico kpi list` (to read, never to set). A request for product work goes into
 the Product pipeline, never to a seat beside it:
 `tico task create --pipeline product --owner <the segment's Feature Owner> --title "<the ask>" --parent <id>`.
 

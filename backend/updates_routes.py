@@ -10,9 +10,7 @@ from .store import Problem
 from fastapi import Request
 from . import api_routing
 from . import ask_ingest
-import json
 from . import org_rule_check
-import re
 from . import updates
 from . import views
 from .api_contract import ASK_REFUSED, api_v2
@@ -107,7 +105,7 @@ def _require_update(c, auth, who, row):
         raise Problem("not_found", "Update not found", 404)
 
 
-@router.get("/api/v2/updates", **api_v2("Updates", "listUpdates", "Daily and weekly updates", "UpdateList"))
+@router.get("/api/v2/updates", **api_v2("Updates", "listUpdates", "Updates, newest first", "UpdateList"))
 def updates_list(
     request: Request,
     deps: Injected,
@@ -125,15 +123,13 @@ def updates_list(
     auth = deps.auth
     who = request.state.identity
     auth.domain(who)
-    if kind and kind not in updates.KINDS:
-        raise Problem("kind", "kind is daily or weekly", 422)
+    # `kind` is accepted and not read: every update is one kind now, and older clients still send their tab's.
     with store.read() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         return updates.listing(
             c,
             who.actor,
             _update_visible(c, auth, who, mine, _update_scope(scope)),
-            kind=kind,
             bot=bot,
             unread=unread,
             before=before,
@@ -165,33 +161,6 @@ def updates_unread(request: Request, deps: Injected, mine: bool = False, scope: 
             ),
             "meetings_pending": calls().pending_count(c, who),
         }
-
-
-@router.get("/api/v2/updates/tree")
-def updates_tree(
-    request: Request, deps: Injected, kind: str = "daily", day: str | None = None, scope: str | None = None
-):
-    """One day's updates nested by the org chart: below you by default, or the whole chart."""
-    store = deps.store
-    auth = deps.auth
-    who = request.state.identity
-    auth.domain(who)
-    if kind not in updates.KINDS:
-        raise Problem("kind", "kind is daily or weekly", 422)
-    if scope not in (None, "", "below", "all"):
-        raise Problem("scope", "scope is below or all", 422)
-    if day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
-        raise Problem("day", "day is YYYY-MM-DD", 422)
-    with store.read() as c:
-        return updates.tree(
-            c,
-            who.actor,
-            _update_visible(c, auth, who),
-            kind,
-            day or None,
-            scope or None,
-            meetings=updates.meeting_reader(who),
-        )
 
 
 @router.get(
@@ -229,28 +198,25 @@ def update_show(request: Request, uid: str, deps: Injected):
         }
 
 
-def _update_kind(body):
-    """The kind of update a post stores (updates.effective_kind): a daily drops any slides, a week in review its
-    bullets."""
-    return updates.effective_kind(body.kind, body.slides, body.day)
-
-
 def _update_text(body):
-    """What an update says, as the rule check reads it: what the post stores, a daily's bullets or every word of a
-    week in review's slides."""
-    if _update_kind(body) == "weekly":
-        slides = body.slides.model_dump(exclude_none=True) if body.slides else None
-        return json.dumps(slides, sort_keys=True) if slides else ""
+    """What an update says, as the rule check reads it: its bullets, as the post stores them."""
     return body.body.strip()
+
+
+def _unified(body):
+    """A post in the one shape: a legacy week in review held with only `slides` (an empty body) becomes their bullets,
+    so its rule check and Send anyway read and post words instead of failing as empty."""
+    if body.body.strip() or not body.slides:
+        return body
+    return body.model_copy(update={"body": updates.legacy_slides_body(body.slides)})
 
 
 def _update_write(c, who, body, rc=None, replayed=False, named_day=True):
     """One update, as `POST /api/v2/updates` posts it and Send anyway replays it (`replayed`): a bot's is checked
     against the org rules for the whole company, which reads it. Held, nothing is posted; warned, the line leads
-    the update (a week in review's goal, its headline). `body` names its day and kind (update_fixed), so a replay
-    posts the update that was held, or nothing: a day that can no longer be posted is a 409, the hold kept. A live
-    post that named no day (`named_day` False) is for the day it is written, since the rule check may have run past
-    midnight; its kind stays as it arrived."""
+    the update (its headline). `body` names its day (update_fixed), so a replay posts the update that was held, or
+    nothing: a day that can no longer be posted is a 409, the hold kept. A live post that named no day (`named_day`
+    False) is for the day it is written, since the rule check may have run past midnight."""
     # A bot posts its own; a person posts their own, for today, as `human:<id>`. A person's
     # draft is written by the server (updates.write_draft), never posted through here.
     if who.role == "bot":
@@ -259,9 +225,9 @@ def _update_write(c, who, body, rc=None, replayed=False, named_day=True):
         author = who.actor
     else:
         raise Problem("identity", "A bot or a person posts their own update", 403)
+    body = _unified(body)
     if not replayed and not named_day:
         body = body.model_copy(update={"day": updates.today()})
-    slides = body.slides.model_dump(exclude_none=True) if body.slides else None
     try:
         updates.check_day(c, author, body.day)
     except Problem:
@@ -269,7 +235,7 @@ def _update_write(c, who, body, rc=None, replayed=False, named_day=True):
             raise
         raise Problem(
             "changed",
-            f"The {body.kind or 'held'} update for {body.day} can no longer be posted; "
+            f"The held update for {body.day} can no longer be posted; "
             "it stays held. Post it again for today to check it.",
             409,
         ) from None
@@ -282,9 +248,7 @@ def _update_write(c, who, body, rc=None, replayed=False, named_day=True):
             c,
             author,
             body.body,
-            kind=body.kind,
             day=body.day,
-            slides=slides,
             replace_draft=body.replace_draft,
             reader=updates.meeting_reader(who),
             warning=org_rule_check.warn_line(rule),
@@ -296,22 +260,9 @@ def _update_write(c, who, body, rc=None, replayed=False, named_day=True):
     }
 
 
-def _update_skip(c, who, body):
-    """A bot's nothing-new answer for its request (`updates.skip`): nothing is posted and the request finishes skipped,
-    never retried. A person's draft is skipped by the server (`updates.write_draft`), not here."""
-    if who.role != "bot":
-        raise Problem("identity", "A bot skips its own update", 403)
-    bot = H.actor_id(who.actor)
-    day = body.day or updates.today()
-    updates.check_day(c, bot, day)
-    kind = updates.effective_kind(body.kind, None, day)
-    updates.skip(c, bot, kind, day)
-    return {"skipped": True, "kind": kind, "day": day, "reason": updates.NOTHING_NEW}
-
-
 def _update_fixed(body):
-    """The update a post means, its day and kind named, before anything is checked: a hold keeps them, so Send
-    anyway posts that day's update of that kind, never today's or a week in review a Friday would make it."""
+    """The update a post means, its day named, before anything is checked: a hold keeps it, so Send anyway posts that
+    day's update, never today's."""
     from datetime import date
 
     day = body.day or updates.today()
@@ -319,7 +270,7 @@ def _update_fixed(body):
         date.fromisoformat(day)
     except ValueError:
         raise Problem("day", "An update is for today, or for the day Tico asked you to redo", 422) from None
-    return body.model_copy(update={"day": day, "kind": updates.effective_kind(body.kind, body.slides, day)})
+    return _unified(body).model_copy(update={"day": day})
 
 
 @router.post("/api/v2/updates")
@@ -327,8 +278,8 @@ def update_post(request: Request, body: M.UpdatePost, deps: Injected):
     mutate = deps.mutate
     rule_check = _services(request).rule_check
     who = request.state.identity
-    if body.skip:  # nothing is posted, so there is nothing for the org rules to check
-        return mutate(request, body, lambda c: _update_skip(c, who, body))
+    if body.skip:
+        raise Problem("skip", "An update is never skipped: with nothing new, post one honest line saying so", 422)
     fixed = _update_fixed(body)
     rc = rule_check(who, "update", _update_text(fixed), lambda c: org_rule_check.company(c))
     return mutate(request, body, lambda c: _update_write(c, who, fixed, rc, named_day=body.day is not None))
@@ -339,7 +290,7 @@ def update_post(request: Request, body: M.UpdatePost, deps: Injected):
     **api_v2("Updates", "redoUpdates", "Ask the bots again for a past day's update in the current shape: the owner"),
 )
 def update_redo(request: Request, body: M.UpdateRedo, deps: Injected):
-    """Ask the bots again for a past day's update in the current shape (a week in review as slides)."""
+    """Ask the bots again for a past day's update in the current shape."""
     mutate = deps.mutate
     owner_only = _services(request).owner_only
     who = request.state.identity
@@ -347,11 +298,7 @@ def update_redo(request: Request, body: M.UpdateRedo, deps: Injected):
 
     def work(c):
         chosen = None if body.bots is None else [(H.resolve_bot(c, b) or {}).get("id", b) for b in body.bots]
-        return {
-            "kind": body.kind,
-            "day": body.day,
-            "bots": updates.redo(c, body.kind, body.day, chosen, body.managers),
-        }
+        return {"day": body.day, "bots": updates.redo(c, body.day, chosen, body.managers)}
 
     return mutate(request, body, work)
 
@@ -460,7 +407,15 @@ def update_settings(request: Request, bot: str, body: M.UpdateSettings, deps: In
         nonlocal bot
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         may_edit_routines(c, who, bot)
-        return {"bot": bot, **updates.set_settings(c, bot, body.daily, body.weekly, body.every_days)}
+        if body.daily is not None or body.weekly is not None:
+            # Retired: an author's cadence is every_days alone. Echoing daily=false back would look like a bot was
+            # turned off when it is still asked; the stored columns stay for a rollback.
+            raise Problem(
+                "retired_field",
+                "daily and weekly no longer change anything: set every_days (1 to 30) for how often it writes",
+                422,
+            )
+        return {"bot": bot, **updates.set_settings(c, bot, every_days=body.every_days)}
 
     return mutate(request, body, work)
 

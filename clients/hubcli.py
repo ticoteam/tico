@@ -1101,19 +1101,17 @@ def parser(off=frozenset()):
     cli_spec.add(sub, computers.HEALTH)  # tico health: clients/commands/computers.py
     cli_spec.add(sub, assistant_commands.CHANGELOG)  # tico changelog: clients/commands/assistant.py
 
-    # `tico update` (clients/commands/assistant.py): every leaf but create, whose tool reads --slides-file here.
+    # `tico update` (clients/commands/assistant.py): every leaf but create, whose arguments are built here.
     cli_spec.add(sub, assistant_commands.UPDATE)
     upd = _group_subparsers(sub, "update")
     s = upd.add_parser(
         "create",
         help="post your update when Tico asks for it: three plain-English bullets "
-        "(plus any Blocked: or Suggestion: lines), or a week in review's slides",
+        "(plus any Blocked: or Suggestion: lines)",
     )
     s.add_argument(
-        "body", nargs="?", help="a daily: three lines, each starting with '- ', plus any Blocked: or Suggestion: lines"
+        "body", nargs="?", help="three lines, each starting with '- ', plus any Blocked: or Suggestion: lines"
     )
-    s.add_argument("--slides-file", help="a week in review: JSON {goal, kpis, done, focus, blockers}")
-    s.add_argument("--kind", choices=("daily", "weekly"))
     s.add_argument("--day", help="YYYY-MM-DD, only when Tico asks you to redo a past day")
     s.add_argument(
         "--learnings-saved", type=int, dest="learnings_saved", help="how many of Tico's learnings you kept (0-15)"
@@ -1124,7 +1122,7 @@ def parser(off=frozenset()):
     s.add_argument(
         "--delivery-batch", dest="delivery_batch_id", help="the delivery this post answers, when Tico named one"
     )
-    s.add_argument("--skip", action="store_true", help="nothing real to report since your last update: post nothing")
+    s.add_argument("--kind", help=argparse.SUPPRESS)  # retired daily/weekly: parsed so old playbooks run, never sent
     s.set_defaults(fn="update create")
     cli_spec.add(sub, assistant_commands.UPDATE_AFTER_CREATE, parents={("update",): upd})
     grok = sub.add_parser("grokbot", help="your Grok Bots in Tico (docs/external-agent-sync.md)").add_subparsers(

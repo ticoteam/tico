@@ -9,7 +9,7 @@ Runs once, on the first message or task you receive, while setup has not finishe
     tico strategy show
     tico goal list --all
     tico team show
-    tico update list --kind weekly --limit 8
+    tico update list --limit 8
     tico meeting search --since <90 days ago>
 
 Do not ask what these already say. A strategy answers question 1: say so and skip it. If there are no goals at all, say so and draft from tasks and updates instead of asking the human to invent goals.

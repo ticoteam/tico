@@ -13,7 +13,7 @@ Done when: the five answers are in `knowledge/`, the register and the first dige
 
     tico team show
     tico task list
-    tico update list --kind weekly --limit 4
+    tico update list --limit 4
 
 Look for tasks that are escalations in all but name: a customer who has written three times, a ticket
 older than a week from a large account, a bug waiting on engineering. Do not ask what these show.

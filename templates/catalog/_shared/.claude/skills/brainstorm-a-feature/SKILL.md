@@ -50,7 +50,7 @@ Read first. Ask a teammate only for what the record does not hold. For each sour
 
 | Source | Where to read | What to take |
 |---|---|---|
-| **Area-owner bots** | Each Feature Owner's `knowledge/problems.md`; `tico update list --kind weekly`; the Support Owner's digest | The ranked problems near this frame, and each owner's own idea |
+| **Area-owner bots** | Each Feature Owner's `knowledge/problems.md`; `tico update list`; the Support Owner's digest | The ranked problems near this frame, and each owner's own idea |
 | **The owner** | The chat this came from; `tico strategy show` (bets, "What we won't do"); `memory/decisions.md`; `tico meeting search "<term>" --since <date>` | What they asked for in their own words, and the decisions already made |
 | **Customers** | `knowledge/customers/findings.md` and its evidence log (from `learn-from-customers`); `knowledge/requests.md`; the requesters on related tasks (`tico task requesters`; run it with `--help` for its options); calls with `tico meeting search` and `tico meeting read <id>` | Findings with their account counts and quotes, by evidence id |
 | **Data** | `tico kpi show <id>`; the team's database through `tico db list` and its named queries (`tico tool query-search <database> <words>`) | Where people drop off, how many hit the problem, how often |

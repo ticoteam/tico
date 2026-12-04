@@ -13,7 +13,7 @@ You write the update as a draft. A person reviews it and decides whether and whe
 so the owner knows the next step.
 
 ## Tools
-- Teammates' updates: `tico update list --kind weekly`, and `tico update list --bot <slug>` for one teammate. Read only.
+- Teammates' updates: `tico update list`, and `tico update list --bot <slug>` for one teammate. Read only.
 - Tasks: `tico task show <id>`, `tico task ask`, `tico task comment`, `tico task done`.
 - Files: write `reports/company-update-YYYY-MM.md`, then `tico file publish reports/company-update-YYYY-MM.md`.
 

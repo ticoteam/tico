@@ -1,7 +1,7 @@
 """A person's drafted update whose facts held a meeting summary, or a report's update that did, is flagged
 `meetings` and read only by meeting readers (the owner and people with an email on file, as backend/sql.py
 reads meetings): any bot, restricted or not, and a member with no email get it as not found, and the feed,
-tree, counts, links and batch actions leave it out. Fixtures are made-up strings only."""
+counts, links and batch actions leave it out. Fixtures are made-up strings only."""
 
 import json
 
@@ -18,7 +18,7 @@ def draft(store, author, body):
     """Run one person's draft the way the queue does, returning (the posted update, the facts the model saw)."""
     with store.transaction() as c:
         c.execute(
-            "INSERT INTO update_queue(id,bot,kind,day,rank,state,sent_at) VALUES(?,?,'daily',?,0,'sent',?) "
+            "INSERT INTO update_queue(id,bot,kind,day,rank,state,sent_at) VALUES(?,?,'update',?,0,'sent',?) "
             "ON CONFLICT(bot,kind,day) DO UPDATE SET state='sent', sent_at=excluded.sent_at",
             (H.new_id(), author, DAY, H.now()),
         )
@@ -72,8 +72,7 @@ def test_a_draft_that_drew_on_meetings_is_read_only_by_meeting_readers(api, monk
         assert ben["id"] not in ids and cara["id"] in ids and ana["id"] in ids, who
         assert feed["unread"] == sum(not u["read"] for u in feed["updates"]), who + ": the badge counts the feed"
         assert get(api, "updates/unread", token=token)["unread"] == feed["unread"], who
-        tree = json.dumps(get(api, "updates/tree?scope=all", token=token))
-        assert ben["id"] not in tree and "Synthetic draft bullet one" not in tree and cara["id"] in tree, who
+        assert "Synthetic draft bullet one" not in json.dumps(feed), who
         assert get(api, "updates/" + ana["id"], token=token)["update"]["inputs"] == [], who + ": no link to it"
         assert ben["id"] not in json.dumps(feed), who
     post(api, "updates/read", {"ids": [ben["id"]]}, token="dan-test", expected=404)
@@ -110,7 +109,7 @@ def test_a_bot_managers_request_names_a_flagged_report_without_its_text(api, mon
     with api.app.state.store.transaction() as c:
         updates.post(c, "human:ben", "- Synthetic flagged report", day=DAY, drafted_by="assistant", meetings=True)
         updates.post(c, "human:cara", "- Synthetic plain report", day=DAY, drafted_by="assistant")
-        text = updates.request_text(c, "ops", "daily", DAY)
+        text = updates.request_text(c, "ops", DAY)
         posted = updates.post(c, "ops", "- Synthetic manager bullet", day=DAY)
         ben = updates._label(c, "human:ben")
     assert "Synthetic plain report" in text and "Synthetic flagged report" not in text
@@ -120,7 +119,7 @@ def test_a_bot_managers_request_names_a_flagged_report_without_its_text(api, mon
 
 def test_a_member_with_no_email_posts_over_a_flagged_draft_in_their_own_words(api, monkeypatch):
     """They were never shown the flagged draft, so what they post is theirs: unflagged, readable by them, and the
-    reply links no flagged input. The chart opens on the latest day they may read, not a later flagged one."""
+    reply links no flagged input, and a later flagged update stays out of their feed."""
     monkeypatch.setattr(updates, "today", lambda at=None: DAY)
     monkeypatch.setitem(api.app.state.auth.settings.test_identities, "cara-test", Identity("human:cara", "human", ""))
     monkeypatch.setattr(
@@ -141,8 +140,8 @@ def test_a_member_with_no_email_posts_over_a_flagged_draft_in_their_own_words(ap
     assert flag(store, ben["id"]) == 1, "a meeting reader's edit keeps the flag"
 
     with store.transaction() as c:
-        updates.post(
+        later = updates.post(
             c, "human:ben", "- Synthetic later flagged", day="2026-09-30", drafted_by="assistant", meetings=True
         )
-    assert get(api, "updates/tree?scope=all", token="cara-test")["day"] == DAY
-    assert get(api, "updates/tree?scope=all", token="ana-test")["day"] == "2026-09-30"
+    assert later["id"] not in [u["id"] for u in get(api, "updates", token="cara-test")["updates"]]
+    assert later["id"] in [u["id"] for u in get(api, "updates", token="ana-test")["updates"]]

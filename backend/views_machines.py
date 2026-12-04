@@ -994,7 +994,7 @@ def queued_label(
     elif kind := holds.why(c, bot, kinds=(holds.USAGE_LIMIT,)):
         # Its login waits out a usage limit (the claim's cooling_off), which holds.SAVED leaves out.
         label = "Saved — waiting: " + holds.words(c, bot, kind, job)
-    elif (seen := cast("dict[str, Any]", queue_refusals.state(c, bot))).get("reason") == "payer_wait":  # pyright: ignore[reportUnknownMemberType] - untyped queue_refusals.state
+    elif (seen := queue_refusals.state(c, bot)).get("reason") == "payer_wait":
         # The claim's last look found its Paid by plan unable to take the turn now. The refused job can be other,
         # private work of this bot: its plan, reset and turns are said only on that job's own label.
         own = job is not None and seen.get("job") == job["id"]

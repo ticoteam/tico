@@ -108,7 +108,7 @@ def chat(api, text, to="finance", token="ops-test"):
 
 @pytest.fixture(autouse=True)
 def not_a_friday(monkeypatch):
-    """Autouse wherever it is imported. A Friday's update must be a week in review (updates.kind_for); these tests post daily ones, so pin a Tuesday."""
+    """Autouse wherever it is imported. Pin the update day, so every test posts for the same day whatever today is."""
     from backend import updates as _updates
 
     monkeypatch.setattr(_updates, "today", lambda at=None: "2026-09-29")

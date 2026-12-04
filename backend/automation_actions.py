@@ -784,15 +784,13 @@ def _post_update(c, auto, run_id, args, values):
         from .org_rule_check import unwarned
 
         bare = unwarned(text)
-        posted = updates.post(
-            c, poster, bare, kind="daily", source=source, warning=text[: len(text) - len(bare)].rstrip("\n")
-        )
+        posted = updates.post(c, poster, bare, source=source, warning=text[: len(text) - len(bare)].rstrip("\n"))
         out["update"] = (posted or {}).get("id")
     return out
 
 
 def _pointer(c, poster, title):
-    """The owner's daily update with one more line for the briefing (the same line is not added twice)."""
+    """The owner's update for today with one more line for the briefing (the same line is not added twice)."""
     from . import updates
 
     words = str(title).split()
@@ -800,9 +798,7 @@ def _pointer(c, poster, title):
         f"- Market briefing: {' '.join(words[:POINTER_WORDS])}{'…' if len(words) > POINTER_WORDS else ''} "
         f"([read]({BRIEFING_LINK}))"
     )
-    row = c.execute(
-        "SELECT body FROM updates WHERE bot=? AND kind='daily' AND day=?", (poster, updates.today())
-    ).fetchone()
+    row = updates.day_update(c, poster, updates.today(), "body")
     # A warned daily's warn line stays its own paragraph on top (unwarned), out of the bullets kept.
     from .org_rule_check import unwarned
 

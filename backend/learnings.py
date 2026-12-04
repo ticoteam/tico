@@ -608,10 +608,17 @@ def shared_item(c, item, bot):
     return False
 
 
+def _pending_since(c, bot, now):
+    """An item waits for the bot's next update request: a week, or the bot's cadence when that is longer."""
+    every = c.execute("SELECT every_days FROM update_settings WHERE bot=?", (bot,)).fetchone()
+    return H.shift(now, days=-max(7, every[0] if every and every[0] else 7))
+
+
 def pending(c, bot, batch_id=None):
-    """The top fifteen items across pending runs, or the items already sent in this batch."""
+    """The top fifteen items across pending runs, or the items already sent in this batch. The window is
+    _pending_since, shared with mark_sent so every item a prompt shows is bound to its batch."""
     now = H.now()
-    since = H.shift(now, days=-7)
+    since = _pending_since(c, bot, now)
     # Read-only previews exclude old items too; only the store's write transactions record expiry.
     if getattr(c, "write_transaction", False):
         for row in c.execute(
@@ -716,7 +723,7 @@ def mark_sent(c, bot, batch_id, message_id, items):
     for row in c.execute(
         "SELECT run_id FROM learning_deliveries WHERE recipient=? AND task_id IS NULL "
         "AND update_batch_id IS NULL AND expired_at IS NULL AND created_at>=?",
-        (bot, H.shift(H.now(), days=-7)),
+        (bot, _pending_since(c, bot, H.now())),
     ).fetchall():
         keys = by_run.get(row["run_id"], [])
         c.execute(

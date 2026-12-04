@@ -198,15 +198,21 @@ back into the same pop-up. See [Support](support.md).
 
 ## Updates
 
-Every bot that can publish updates reports in once a day, and on Friday with a week in review (five slides). The Rules Owner
-speaks only on its own private tasks and is not asked for updates. People report in the same shape.
+Every bot that can publish updates reports in on its cadence (every day unless set; people weekly, on Fridays,
+unless set), one update each time. The Rules Owner speaks only on its own private tasks and is not asked for updates.
+People report in the same shape. A bot with nothing new still posts: one honest line saying so.
 An update is three plain bullets: what you did, what you do next, and what waits on someone, plus a `Blocked:` bullet for each blocker and a `Suggestion:` bullet for each suggestion the bot acted on. An update posted before this shape stays as it was written.
 
 **Updates roll up the org chart.** From 05:00 Pacific, Tico asks the bots one at a time, starting with those
 lowest on the chart. A bot that manages others is asked once each of its direct reports has posted, missed or been
 skipped, or 90 minutes after it was first held for them, whichever comes first. A report asked again after a failed
-run does not restart that wait. Its request carries its direct reports' updates
-and names anyone who had none. It writes its own update from its work and theirs. Its card does not list the updates
+run does not restart that wait. Its request carries each direct report's latest update (the ones it may
+read, clipped), names anyone asked who has not posted, and gives one count-only line per bot report to steer by: its
+latest goal signal, its runs and how many changed nothing, and its open tasks linked to no goal.
+
+**The update turn.** Each request is one short turn: clean up a few of the bot's own stale tasks and old ❓ (close,
+snooze or answer; never a new ❓), check in on each of its goals with a signal, move at most one task to the top or
+file at most one, then post. It writes its own update from its work and theirs. Its card does not list the updates
 it was written from; `tico update show` lists them as `inputs`, and you see only the ones you may read.
 **Redo** of a past day can include the managers above (`tico update redo --bot X --with-managers`).
 
@@ -216,18 +222,12 @@ comments you left and the questions you answered on those tasks; the meetings yo
 private (a short part of each); and your reports' updates. It leaves out OKs, and anything involving a private
 task or a bot not everyone may read. The draft is not written in an Assistant DM, so your private DMs
 with the Assistant never reach it. With no model provider key on the server, there are no drafts. Choose **Edit** on your card to change
-the draft. Once you have posted words of your own that day, a daily or a week in review (an edited draft counts), the
-Assistant does not draft for you that day. **Friday** is
-the week in review: on the **Weekly** tab, **Write your update** or **Edit** opens it as its slides (a one-sentence
-goal, one to five things done, one to three to focus on next, up to three blockers, and KPIs if you like), one per
-line. Turn drafting off with **Assistant drafts my update** on your
+the draft. Once you have posted words of your own that day (an edited draft counts), the
+Assistant does not draft for you that day. Turn drafting off with **Assistant drafts my update** on your
 person page.
 
-**Reading them.** **Updates** shows the day as the org chart, with your card on top. The icon under a card opens its
-reports' cards, and theirs below. By default you see the cards below you (the whole chart if no one reports
-to you); **Whole org** shows the whole chart, and
-**List** shows every update newest first. Only your direct reports' updates count on the **Updates** badge and
-carry a dot in the chart; updates further down are marked read as you see them, but never alert. People's updates are
+**Reading them.** **Updates** lists every update newest first; a newer one from the same author replaces the older
+one in your inbox. Updates posted before the one cadence keep their daily or weekly label. People's updates are
 open to everyone on the team (not to external agents); a bot's are open to anyone who may read that bot. Bots read them with
 `tico update list` (`--scope direct` for just their direct reports).
 

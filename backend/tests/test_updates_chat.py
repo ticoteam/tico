@@ -61,7 +61,7 @@ def test_a_question_from_updates_is_handed_only_the_updates_the_person_may_read_
     handed = attempt["updates"]
     assert handed["today"] == "2026-09-29"
     assert [u["text"] for u in handed["updates"]] == ["- Closed the Acme renewal"]
-    assert handed["updates"][0]["link"] == f"#/updates?kind=daily&day=2026-09-29&update={handed['updates'][0]['id']}"
+    assert handed["updates"][0]["link"] == f"#/updates?day=2026-09-29&update={handed['updates'][0]['id']}"
     text = json.dumps(attempt)
     for secret in ("Runway", "agency", hidden["id"], "Finance"):
         assert secret not in text, secret + " reached the bot"

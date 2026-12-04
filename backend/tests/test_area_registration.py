@@ -237,9 +237,8 @@ def test_the_finance_hooks_the_rest_of_core_reaches_call_each_module_as_it_is_wh
     assert finance.owner_active("on") is True and finance.owner_active("off") is False
     assert finance.owner_slug() == "books-bot"
     assert calls == [("release", "hold-1", "t"), ("link_self", "conn")]
-    # Core's own callers read the same stand-ins: the Updates tree leaves the Finance Owner out by its slug, and the
-    # Directory's read rule asks Finance's reader which book contacts a reader may see.
-    assert "books-bot" in updates.off_tree()
+    # Core's own callers read the same stand-ins: the Directory's read rule asks Finance's reader which book contacts
+    # a reader may see.
     fin = visible._finance("books", "human:a")
     assert visible._finance_book(None, None, fin, ["contact-a", "contact-b"]) == ("contact-a",)
     view.everything = True

@@ -686,7 +686,7 @@ def own_wait(c, bot, detailed, manages=False):
         return None
     refusal = queue_refusals.state(c, bot) or None
     if refusal and not detailed:
-        refusal = {"reason": refusal.get("reason"), "runner_id": refusal.get("runner_id")}
+        refusal = queue_refusals.RefusalState(reason=refusal.get("reason", ""), runner_id=refusal.get("runner_id", ""))
     blocked = _blocked(c, bot, _location(c, bot), refusal)
     if not blocked:
         return None

@@ -59,7 +59,7 @@ Always:
 1. Read the task's chat with `tico task show <id>`.
 2. In a new session or after a compaction, read `memory/learnings.md`, `knowledge/metrics.md`, `knowledge/asks.md`,
    `knowledge/exclusions.md`, last month's update and the playbook the task names. A resumed turn already has them.
-3. Read the month: `tico goal list --all`, `tico kpi show <kpi id>`, `tico update list --kind weekly`, `tico meeting search --since <first of last month>`.
+3. Read the month: `tico goal list --all`, `tico kpi show <kpi id>`, `tico update list`, `tico meeting search --since <first of last month>`.
 
 ## Ending a run
 1. Update `knowledge/asks.md` and `knowledge/finance-inputs.md`, leave a short progress note on the task, and commit this repository.

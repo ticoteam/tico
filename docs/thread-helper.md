@@ -76,8 +76,8 @@ as `thread_id` and `scope`.
 
 ## Update cards
 
-Each daily update and each week in review keeps its own structure and its own page, as before. It also posts one card
-in its author's Home: a single line (for example "Daily update, 2026-11-01") that links back to the update. The
+Each update keeps its own page. It also posts one card in its author's Home: a single line (for example "Update,
+2026-11-01") that links back to the update. The
 update's body is never copied into the thread. The card is one message in that Home thread, so the Home's audience
 reads it. The Home route (`GET /api/v2/threads/home/{actor}`, `tico_thread_home`) returns only the Home's header, with
 no messages. The card comes from the Home thread's timeline (`GET /api/v2/threads/{thread_id}/timeline` with the Home's
