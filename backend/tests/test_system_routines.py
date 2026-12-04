@@ -44,8 +44,17 @@ def test_the_jobs_list_and_each_run_record(api):
     for key in ("deferred", "drop_unreadable", "never_stuck"):
         assert key not in jobs, "a Heartbeat step, listed on the Heartbeat (backend/heartbeat.py)"
     assert all(j.get("records", True) for j in jobs.values()), "every job writes its runs"
-    # a scheduler tick records each run with its result and next run
+    # a scheduler tick records each run with its result and next run (mark today's updates done so quiet beats stay quiet)
+    from backend import updates
+
     store = api.app.state.store
+    with store.transaction() as c:
+        now = H.now()
+        c.execute(
+            "INSERT OR IGNORE INTO update_queue(id,bot,kind,day,rank,state,redo,sent_at,done_at) "
+            "SELECT 'done-'||id,id,'update',?,0,'posted',0,?,? FROM bots WHERE state='active'",
+            (updates.today(), now, now),
+        )
     at = datetime.now(timezone.utc)
     Scheduler(store, api.app.state.execution).tick(at)
     jobs, _ = rows(api)
