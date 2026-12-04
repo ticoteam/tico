@@ -766,8 +766,10 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
 
 def shared_tasks_sql(hidden, prefix=""):
     """The rule every task fact of a request is held to: a task that is not private and has no restricted bot
-    (`hidden`, as actors) as owner or requester, so every member may read it."""
-    rule = f"coalesce({prefix}private,1)=0"
+    (`hidden`, as actors) as owner or requester, so every member may read it. `private` is NOT NULL, and the plain
+    `private=0` lets the open shared task indexes (tasks_open_shared_owner and _requester) serve the request's reads,
+    which run inside the update pump's write transaction."""
+    rule = f"{prefix}private=0"
     if hidden:
         from . import bot_access as A
 
