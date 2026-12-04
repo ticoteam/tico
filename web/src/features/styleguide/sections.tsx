@@ -43,10 +43,10 @@ const SWATCHES: readonly (readonly [string, readonly (readonly [string, string])
   ['On a sheet', [['--well', 'A well'], ['--hover', 'Under the pointer'], ['--selected', 'Chosen'], ['--bubble', 'Your message'], ['--line', 'A rule'], ['--line-strong', 'A firm rule']]],
   ['Ink', [['--ink', 'Titles, names'], ['--ink-2', 'Text'], ['--muted', 'Second lines'], ['--faint', 'Marks']]],
   ['The one button', [['--fill', 'Filled'], ['--on-fill', 'Its label']]],
-  ['Color', [['--dot', 'The Dot, the Flow mark'], ['--warn-ink', 'Late']]],
+  ['Color', [['--dot', 'The Dot, the Flow mark'], ['--warn-ink', 'Late'], ['--st-ask', 'Waits on you: a status dot'], ['--st-done', 'Done: a ✓ line, a followed task']]],
 ];
 
-/** The two colors that are not gray are shown as the only things that wear them: the Dot and Late. */
+/** The Dot and Late are shown as the only things that wear them; the status colours show as plain swatches. */
 function SwatchMark({ name }: { name: string }) {
   if (name === '--dot') return <Dot size={20} still />;
   if (name === '--warn-ink') return <LatePill />;
@@ -82,7 +82,7 @@ function ThemeColumn({ theme }: { theme: 'dark' | 'light' }) {
 
 export function ColorArea() {
   return (
-    <Area id="color" title="Color" rule="Grays only. Jade is the Dot and the Flow mark. Amber is Late.">
+    <Area id="color" title="Color" rule="Grays only. Jade is the Dot and the Flow mark. Amber is Late, or a task that waits on you. Green is done.">
       <div className="sg-themes">
         <ThemeColumn theme="dark" />
         <ThemeColumn theme="light" />
