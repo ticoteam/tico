@@ -461,8 +461,9 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True):
         if row["key"] in seen or _unread_key(row["key"], unread):
             continue
         members = set(named.get(row["key"], []))
-        # Held while one computer it named is silent for its own outage (not a stuck update's, which has its own finding).
-        if row["key"] in OFFLINE_KEYS and members & (silent - stuck):
+        # Held while a computer it named is silent for its own outage, and none of the computers it named is stuck
+        # updating (a stuck update has its own finding, so an aggregate naming it must clear).
+        if row["key"] in OFFLINE_KEYS and members & silent and not members & stuck:
             held[row["key"]] = named[row["key"]]
             held_sigs.add(row["signature"])
             continue

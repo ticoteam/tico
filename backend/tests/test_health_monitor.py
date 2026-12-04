@@ -510,8 +510,8 @@ def test_an_offline_finding_held_for_a_silent_computer_keeps_its_task_deferral_a
     with install.app.state.store.transaction() as c:
         HM._set(c, HM.DEFERRED_KEY, {sig: {"retry_after": H.shift(H.now(), days=1), "since": H.now()}})
         HM._set(c, HM.VERDICTS_KEY, {sig: {"action": HM.FILE, "mark": "m", "at": H.now()}})
-    # comp-x is silent (its own outage), comp-y's update is stuck (its own finding): the aggregate is held for comp-x.
-    monkeypatch.setattr(check_health.runner_versions, "stuck", lambda c: {"comp-y": {}})
+    # comp-x is silent (its own outage) and neither named computer is stuck updating: the aggregate is held for comp-x.
+    monkeypatch.setattr(check_health.runner_versions, "stuck", lambda c: {"comp-z": {}})
     _page(monkeypatch, offline={"silent": ["comp-x"], "computers": [], "waiting": []})
     result = step(install, monkeypatch)
     assert result["details"]["held"] == ["page:computers"] and result["details"]["cleared"] == []
