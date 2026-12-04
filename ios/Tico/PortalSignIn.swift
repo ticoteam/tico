@@ -162,12 +162,9 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     /// The code goes to the server from inside the company's own web view, so the cookie lands in that view's store.
     private func postSession(companyId: String, code: String, verifier: String, next: String?, gen: Int) {
         let app = AppModel.shared
-        guard let company = app.store.company(companyId), let url = URL(string: company.origin + NativeSignIn.sessionPath) else { return }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue("1", forHTTPHeaderField: NativeSignIn.header)
-        request.httpBody = NativeSignIn.sessionBody(code: code, verifier: verifier, next: next)
+        guard let company = app.store.company(companyId),
+              let request = NativeSignIn.sessionRequest(origin: company.origin, code: code, verifier: verifier, next: next)
+        else { return }
         app.show(companyId, url: nil)
         app.pool.session(companyId)?.load(request) { [weak self] in self?.sessionLoaded(authGen: gen) }
     }
