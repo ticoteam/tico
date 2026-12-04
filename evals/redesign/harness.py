@@ -225,11 +225,13 @@ class Org(World):
             c.execute(
                 "UPDATE runners SET owner_id=? WHERE owner_id<>?", (DANA_ID, DANA_ID)
             )  # the runner the mail publish checks
-        # Startup made the built-in automations before Dana was the owner: what a live server's first automations
-        # tick does once she owns the install makes hers (redesign_migration.catch_up).
-        from backend import redesign_migration
+        # Startup made no built-ins while nobody owned the install: what a live server's automations tick does once
+        # Dana does makes them hers.
+        from backend import automations
 
-        redesign_migration.catch_up(self.store)
+        with self.store.transaction() as c:
+            automations.ensure_builtins(c, settings=self.store.settings)
+            automations.sync_system_mirrors(c)
         return self
 
     def configure(self):

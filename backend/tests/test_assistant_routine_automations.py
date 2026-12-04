@@ -1,5 +1,5 @@
 """The Assistant's daily sweep on the Automations page: a routine the Assistant gets on an install is an automation at once
-(redesign_migration.adopt), so the owner lists it with its controls, a person who is not above the Assistant does not
+(routines.create), so the owner lists it with its controls, a person who is not above the Assistant does not
 see it, and Run now creates a run. Same rules as every bot's routine (backend/automations.py may_change)."""
 
 from backend.tests.helpers.builtin_routines import COO, _ensure, _row, _write_assistant_routines  # noqa: F401  (helpers)

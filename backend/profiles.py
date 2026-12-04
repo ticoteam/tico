@@ -403,41 +403,39 @@ def materialised(c, bot):
 
 
 def materialise(c, bot, source):
-    """Copy a profile's rows into the rules table for this bot, to be edited as any bot rule. Returns how many."""
-    from . import rules
+    """Copy a profile's rows into this bot's "What wakes" automation, to be edited as any of its rules. Returns how
+    many."""
+    from . import redesign_migration, rules
     from .store import Problem
 
     found = rules.PROFILE_RULES.get(source, ())
     if not found:
         return 0
-    if c.execute("SELECT count(*) FROM rules").fetchone()[0] + len(found) > rules.MAX_ROWS:
+    held = redesign_migration.wake_rows(c)
+    if c.execute("SELECT count(*) FROM rules").fetchone()[0] + len(held) + len(found) > rules.MAX_ROWS:
         raise Problem("conflict", "The rule list is full; delete a rule before this bot can have its own", 409)
-    start = (
-        c.execute("SELECT max(position) FROM rules WHERE scope_kind='bot' AND scope_id=?", (bot,)).fetchone()[0] or 0
-    ) + 1
+    start = max((r["position"] for r in held if (r["scope_kind"], r["scope_id"]) == ("bot", bot)), default=0) + 1
     at = H.now()
-    for n, row in enumerate(found):
-        c.execute(
-            "INSERT INTO rules(id,scope_kind,scope_id,event,condition,then_outcome,params,enabled,position,"
-            "note,created_by,created_at,updated_at,revision) VALUES(?,?,?,?,?,?,?,1,?,?,?,?,?,1)",
-            (
-                "rule-" + H.new_id(),
-                "bot",
-                bot,
-                row["event"],
-                row["condition"],
-                row["then_outcome"],
-                row["params"],
-                start + n,
-                f"From the {SPEC[source]['label']} profile: {row['words']}"[:500],
-                MATERIALISED,
-                at,
-                at,
-            ),
-        )
-    from . import redesign_migration
-
-    redesign_migration.adopt(c, "wake_rules", ("bot", bot))  # after the cutover: in its What wakes automation
+    rows = [
+        {
+            "id": "rule-" + H.new_id(),
+            "scope_kind": "bot",
+            "scope_id": bot,
+            "event": row["event"],
+            "condition": row["condition"],
+            "then_outcome": row["then_outcome"],
+            "params": row["params"],
+            "enabled": 1,
+            "position": start + n,
+            "note": f"From the {SPEC[source]['label']} profile: {row['words']}"[:500],
+            "created_by": MATERIALISED,
+            "created_at": at,
+            "updated_at": at,
+            "revision": 1,
+        }
+        for n, row in enumerate(found)
+    ]
+    redesign_migration.add_wake_rules(c, "bot", bot, rows, via="profile")
     return len(found)
 
 
