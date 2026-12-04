@@ -1360,7 +1360,7 @@ MCP `tico_task_create`). Use a Jira issue (`jira:issue:PROJ-12@<tool id>`), a Cl
 The item must use a record integration. A hidden or missing tool answers the same. The org rule check runs
 as for any create. Then, in the same write, a task the caller may read that already holds that
 item's primary link comes back (`found: true`) as it is, with nothing filed, reopened or moved, and the steps only
-filing needs (ask ingest's judgment, the owner's cap, reach) are skipped. A task the caller may not read is never named:
+filing needs (the Task Creation Rule check, the owner's cap, reach) are skipped. A task the caller may not read is never named:
 the create runs every check a filing makes and is refused with 409 "This item is already filed". Otherwise the task is
 filed in its pipeline's first stage and linked to the item as its primary link (the item, not the title, makes it one
 task). The partial unique index `task_links_primary_item` makes a second primary task impossible, so two creates at once

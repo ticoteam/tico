@@ -540,6 +540,7 @@ def core(
                 rule,
                 rule_create_text(body),
                 {"body": body.model_dump(mode="json", by_alias=True)},
+                audience_now=[owner, *(org_rule_check.company(c) if rule_public(body) else [])],
             )
             if rule
             else None
@@ -941,11 +942,18 @@ def core(
         handoff = who_in.role == "bot" and who_in.actor != "bot:" + AGENT_OPS and not who_in.via
         if not request_id or handoff or who_in.via == "assistant":
             return who_in
+        probe = H.CLOSE_PROBE.set(True)
+        lent = H.DELEGATION.get()
+        via = H.VIA.get()
         try:
             with store.read() as c:
                 return delegated_identity(c, who_in, request_id, new_task=True)
         except Problem:
             return who_in
+        finally:
+            H.DELEGATION.set(lent)
+            H.VIA.set(via)
+            H.CLOSE_PROBE.reset(probe)
 
     def rule_prepare_task(store_, bot, replay):
         body = replay.get("body") or {}

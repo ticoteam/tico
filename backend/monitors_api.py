@@ -201,7 +201,12 @@ def _flat_inventory(
             if_broken = str(r.get("if_broken") or "block")
             where_terms = r.get("where") or []
             if org_rules.TASK_FOR_PERSON in where_terms:
-                where = "All agents → People"
+                who_obj = r.get("who") or {}
+                if who_obj.get("all_bots") or who_obj.get("everyone"):
+                    where = "All agents → People"
+                else:
+                    named = [*(who_obj.get("bots") or ()), *(who_obj.get("groups") or ())]
+                    where = f"{', '.join(named)} → People" if named else "Agents → People"
                 when = "Before a bot files a task for a person"
             elif org_rules.ASK in where_terms:
                 where = "Company"

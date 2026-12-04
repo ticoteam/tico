@@ -697,15 +697,17 @@ def _names(rule, key):
 
 
 def applies_to(c, bot, rules, ctx=None):
-    """The rules a bot reads as its own: those whose Who names it, and those whose With names it."""
+    """The rules a bot reads as its own: those whose Who names it, and those whose With names it.
+    Excludes `kind:task_for_person` (phrased as a server-side refusal condition, not a norm to follow)."""
     key = who_key(c, "bot:" + bot, ctx)
-    return [r for r in rules if any(_names(r, key))]
+    return [r for r in rules if TASK_FOR_PERSON not in (r.get("where") or ()) and any(_names(r, key))]
 
 
 def followed_by(c, bot, rules, ctx=None):
-    """Active rules this bot itself must follow (Who only — excludes rules where another actor targets this bot via With)."""
+    """Active rules this bot itself must follow (Who only — excludes rules where another actor targets this bot via With,
+    and excludes `kind:task_for_person` server-side refusal conditions)."""
     key = who_key(c, "bot:" + bot, ctx)
-    return [r for r in rules if _names(r, key)[0]]
+    return [r for r in rules if TASK_FOR_PERSON not in (r.get("where") or ()) and _names(r, key)[0]]
 
 
 # ----------------------------------------------------------------------------- permissions
@@ -1075,9 +1077,9 @@ def _exact_fits(toward, check):
         raise Problem("validation", NO_EXACT_WITH_TOWARD, 422)
 
 
-def _task_for_person_fits(where, text, if_broken, exact_check):
+def _task_for_person_fits(where, text, if_broken, exact_check, toward_scope=None):
     """Enforce the dedicated Task Creation Rule contract on add and edit: plain-English text <= 500 chars,
-    if_broken='block', no exact_check, and kind:task_for_person alone."""
+    if_broken='block', no exact_check, no toward_scope, and kind:task_for_person alone."""
     if TASK_FOR_PERSON not in (where or ()):
         return
     from . import monitor_core
@@ -1094,6 +1096,8 @@ def _task_for_person_fits(where, text, if_broken, exact_check):
         raise Problem("validation", "A task creation rule uses if_broken=block", 422)
     if exact_check:
         raise Problem("validation", "A task creation rule does not take an exact_check", 422)
+    if toward_scope:
+        raise Problem("validation", "A task creation rule does not take a toward_scope", 422)
 
 
 def _exact_json(value):
@@ -1159,7 +1163,7 @@ def add_rule(c, auth, who, body):
     exact_parsed = exact_check_in(body.get("exact_check"))
     _exact_fits(toward, exact_parsed)
     if_broken_val = _if_broken(body.get("if_broken") or "block")
-    _task_for_person_fits(where, text, if_broken_val, exact_parsed)
+    _task_for_person_fits(where, text, if_broken_val, exact_parsed, toward)
     # A bot's add is a suggestion, and so is a person's add they may not manage (the rule is theirs to suggest). Whoever may
     # manage the rule, Everyone included, makes it active at once.
     status = "active" if who.role != "bot" and may_manage(c, auth, who, scope, ctx) else "suggested"
@@ -1253,7 +1257,7 @@ def edit_rule(c, auth, who, rule_id, body):
     final_where = json.loads(changes["where_terms"]) if "where_terms" in changes else (row.get("where") or [])
     final_text = changes.get("text", row["text"])
     final_broken = changes.get("if_broken", row["if_broken"])
-    _task_for_person_fits(final_where, final_text, final_broken, final_check)
+    _task_for_person_fits(final_where, final_text, final_broken, final_check, row["toward_scope"])
     if not changes:
         return view(c, auth, who, row, ctx, quote=False)
     before = _core(row)

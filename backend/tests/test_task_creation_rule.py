@@ -142,15 +142,17 @@ def test_legitimate_bot_task_commits_question_and_charges_task_for_person_limit(
     assert r4.status_code == 422 and r4.json()["error"]["code"] == "ask_refused", r4.text
     assert _snapshot(api) == before
 
-    # Once the 1-hour window rolls past, room opens again!
+    # Once the 1-hour window rolls past, room opens again AND Decide runs again (expired hits never bypass!).
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE limit_hits SET at = at - 3660000 WHERE action=?", (TCR.ACTION,))
+    calls_before_rollover = len(model.calls)
     r5 = api.post(
         "/api/v2/tasks",
         json={"owner": "ben", "title": "Approve contract 4", "body": "After window."},
         headers=headers(token),
     )
     assert r5.status_code == 200, r5.text
+    assert len(model.calls) == calls_before_rollover + 1
 
 
 @pytest.mark.parametrize("how", ["unconfigured", "spend_cap", "busy", "error", "unsure"])
@@ -390,6 +392,14 @@ def test_task_creation_rule_validation_and_zero_decide_cost_when_quota_full(api)
         ).status_code
         == 422
     )
+    assert (
+        api.post(
+            "/api/v2/rules",
+            json={**base, "text": "No FYIs", "toward_scope": ["kind:company"]},
+            headers=headers("ana-test"),
+        ).status_code
+        == 422
+    )
 
     # When Ben's task.for_person hourly quota is already full, preflight spends ZERO Decide calls!
     model = PlainDecide(noul=0.05)
@@ -459,3 +469,24 @@ def test_company_block_activated_during_preflight_is_not_skipped(api):
     )
     assert r.status_code == 200, r.text
     assert r.json().get("held") and r.json()["held"]["outcome"] == "blocked"
+
+
+def test_task_creation_rule_never_hides_live_replies_or_appears_as_standing_norm(api):
+    """The built-in Task Creation Rule must never mark bots watched (hiding live replies) or appear in
+    `followed_by` / `applies_to` under 'Rules you always follow:'."""
+    warn = api.post(
+        "/api/v2/rules",
+        json={
+            "kind": "internal",
+            "text": "Keep status updates brief.",
+            "who": {"bots": ["ops"]},
+            "if_broken": "warn",
+        },
+        headers=headers("ana-test"),
+    )
+    assert warn.status_code == 200, warn.text
+    with api.app.state.store.read() as c:
+        assert ORC.watched(c, "bot:ops") is False
+        active = OR._active(c)
+        assert not any(r["text"] == OR.TASK_FOR_PERSON_TEXT for r in OR.followed_by(c, "ops", active))
+        assert not any(r["text"] == OR.TASK_FOR_PERSON_TEXT for r in OR.applies_to(c, "ops", active))

@@ -235,8 +235,9 @@ def asking(place):
 
 def _can_hold_reply(rule):
     """Whether a rule can hold a live reply back: a Block or Escalate rule not met only by a bot's question to a person
-    (`kind:ask`). A Warn rule never holds one (holds), so its bots' replies still stream as they are written."""
-    return rule["if_broken"] != "warn" and not R.asks_only(rule["where"])
+    (`kind:ask`) or the server-owned Task Creation Rule (`kind:task_for_person`). A Warn rule never holds one (holds),
+    so its bots' replies still stream as they are written."""
+    return rule["if_broken"] != "warn" and not R.asks_only(rule["where"]) and not R.task_for_person_only(rule["where"])
 
 
 def watched(c, bot):
@@ -1529,7 +1530,9 @@ def apply(
             and _people(audience_now, verdict.get("author")) != list(verdict["recipients"])
         ):
             return {"moved": True}
-        return {"moved": True} if _enforcing_now(c, verdict, set()) else None
+        return (
+            {"moved": True} if in_force(c, bool(verdict.get("place"))) and _enforcing_now(c, verdict, set()) else None
+        )
     if obj_now is not None and verdict.get("obj") and obj_now != verdict["obj"] and not holds(verdict):
         return {"moved": True}
     author, operation = verdict["author"], verdict["operation"]

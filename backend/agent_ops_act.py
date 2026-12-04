@@ -1339,10 +1339,11 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                 ).fetchone()
                 if made and origin and origin["sender_id"] == task["requester_id"]:
                     message_id = task["request_id"]
-                    c.execute(
-                        "INSERT OR IGNORE INTO attempt_conversations VALUES(?,?)",
-                        (who.attempt_id, origin["conversation_id"]),
-                    )
+                    if not H.CLOSE_PROBE.get():
+                        c.execute(
+                            "INSERT OR IGNORE INTO attempt_conversations VALUES(?,?)",
+                            (who.attempt_id, origin["conversation_id"]),
+                        )
         msg = H.message(c, message_id)
         started = (H.message(c, turn["message_id"]) or {}).get("sender_id", "") if turn else ""
         if explicit and started and msg and msg["sender_id"] != started:

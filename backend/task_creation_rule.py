@@ -137,11 +137,7 @@ def _excerpt(title: Any, body: Any) -> str:
 
 def _quota_full(c: Any, person: str) -> bool:
     """Whether `person`'s deterministic `task.for_person` limit is already full (avoid spending Decide calls)."""
-    scope = f"person:{H.actor_id(person)}"
-    for win, cap in (limits.CEILINGS.get(ACTION) or {}).items():
-        if cap > 0 and limits.count(c, scope, ACTION, limits.WINDOWS[win]) >= cap:
-            return True
-    return False
+    return bool(limits.over(c, f"person:{H.actor_id(person)}", ACTION, at=limits.clock_ms()))
 
 
 def preflight(
@@ -265,7 +261,13 @@ def enforce(
         return
     rules = org_rules.task_creation_rules(c, who.actor, owner)
     versions = tuple((str(r["id"]), int(r.get("version") or 1)) for r in rules)
-    if verdict is None or verdict.actor != who.actor or verdict.person != owner or verdict.rules != versions:
+    if (
+        verdict is None
+        or verdict.actor != who.actor
+        or verdict.person != owner
+        or verdict.rules != versions
+        or (verdict.status == "quota_full" and not _quota_full(c, owner))
+    ):
         raise StaleVerdict(who, owner)
     if verdict.refused:
         raise Problem("ask_refused", _refusal_message(verdict), 422)
@@ -280,6 +282,6 @@ def charge(c: Any, owner: str, task_id: str) -> None:
         person_name = H.person_name(c, H.actor_id(owner)) or H.actor_id(owner)
         raise Problem(
             "ask_refused",
-            f"Too many bot tasks for {person_name}: {taken.words()}. Room again at {taken.until}.",
+            f"Too many bot tasks for {person_name}: {taken.words()}.",
             422,
         )
