@@ -71,11 +71,12 @@ On the first start after the update, Confirm cards still waiting there move to t
 For your own goals, measures and targets, and for the Strategy Owner's goal suggestions, the Assistant saves nothing on
 the first ask. It writes the change back to you in your chat as one numbered read-back of the whole plan, however many
 changes it has, with the exact steps, and a **Confirm** card under it. Your tap on **Confirm** saves every change in it,
-exactly as read back, once; nothing your Assistant writes in chat saves a goal change.
+exactly as read back, once; nothing your Assistant writes in chat saves a goal change. Only that card's tap saves it:
+not a personal token, not a call to the save route, and not any other card.
 
 A question or a "thanks" keeps the plan: the Assistant answers, and the card stays. Asking for a change makes a new
-read-back, which replaces the old one and its card; the old card then saves nothing. If a goal changed after the
-read-back, the tap saves nothing and says so, and the Assistant reads back what is left. A card nobody taps for
+read-back, which replaces the old one and withdraws its card. If a goal, or a measure's definition it shows, changed
+after the read-back, the tap saves nothing and says so, and the Assistant reads back what is left. A card nobody taps for
 a day expires; ask again for a new read-back.
 
 Colour, done or dropped and archive are not read back. They stay your click on the Goals page. If a read-back would

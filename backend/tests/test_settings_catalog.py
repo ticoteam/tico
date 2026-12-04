@@ -39,6 +39,15 @@ def _owner(via="botops"):
     return SimpleNamespace(role="owner", via=via, actor="human:ana-test")
 
 
+def test_the_strategy_owners_deleted_checks_and_level_are_no_setting_and_no_card():
+    """S9: the regular checks and the level are gone (their routes answer 404): no entry offers them, and neither
+    Agent Ops nor the Assistant may put them on a card."""
+    assert not [e.key for e in ENTRIES if e.route.startswith("strategy-bot/") or e.key.startswith("strategy.")]
+    for path in ("/api/v2/strategy-bot/checks", "/api/v2/strategy-bot/level"):
+        for proposer in ("botops", "assistant"):
+            assert not valid_operation("POST", path, None, proposer), (path, proposer)
+
+
 def test_agent_ops_never_runs_a_confirm_setting_when_no_card_can_be_made():
     e = ENTRY("team.rules.admin_sql")
     with pytest.raises(Problem) as refused:

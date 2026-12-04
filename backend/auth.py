@@ -124,6 +124,9 @@ class Identity:
     # may do and propose the rest, or (confirmed) the person's own click on a proposal it made.
     via: str = ""
     confirmed: bool = False
+    # The Confirm card that click runs (assistant_actions.id), verified with its secret: a route bound to one card
+    # (a goal read-back, backend/goal_read_back.py) runs only for that card.
+    action_id: str = ""
     # Acting for a human does not grant a bot membership in that human's private tasks.
     task_actor: str = ""
     # A service key's scope (backend/service_keys.py ROUTES): "tasks" or "update"; "skills-device" for a person's skills
@@ -967,6 +970,7 @@ class Auth:
                         else "assistant"
                     ),
                     confirmed=True,
+                    action_id=aid,
                 )
             return who
 

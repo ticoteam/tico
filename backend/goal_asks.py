@@ -436,11 +436,36 @@ def manager_ready(conn):
     return bool(row) and row.get("state") not in ("archived", "quarantined")
 
 
+# Kinds nothing files any more (the Strategy Owner's levels are gone): a recovery, and an off-track measure.
+RETIRED = ("recovery", "kpi_red")
+RETIRED_NOTE = "Resolved: nothing is waiting on you here any more."
+
+
+def close_retired(conn):
+    """Close every ask of a retired kind (`RETIRED`), its task and its question, as Tico: whether or not the Strategy
+    Owner can file asks now (archived, quarantined), so none stays open. Returns the closed task ids."""
+    closed = []
+    for row in conn.execute(
+        f"SELECT * FROM goal_asks WHERE kind IN ({','.join('?' * len(RETIRED))})", RETIRED
+    ).fetchall():
+        task = H.task(conn, row["task_id"])
+        with isolated(conn, "goal_ask_retire", row["task_id"], private=True):
+            if task and task["status"] in LIVE:
+                with question_marks.settled():  # its question is moot now
+                    H.attempt(conn, H.task_close, H.TICO_ACTOR, task["id"], RETIRED_NOTE, task.get("version"))
+                closed.append(task["id"])
+            conn.execute(
+                "DELETE FROM goal_asks WHERE kind=? AND ref=? AND owner=?", (row["kind"], row["ref"], row["owner"])
+            )
+    return closed
+
+
 def sync(conn, owner_id, at=None, reads=None):
     """File the asks that are new and close the ones that are resolved. Returns {created, closed}. Never raises
     for one row: a failure is recorded and the rest go on (backend/batch_work.py)."""
+    retired = close_retired(conn)
     if not manager_ready(conn):
-        return {"created": [], "closed": []}
+        return {"created": [], "closed": retired}
     # Only someone on the roster: a refused ask counts against the Strategy Owner (rule 8), every hour.
     want = {
         (i["kind"], i["ref"], i["owner"]): i
@@ -448,7 +473,7 @@ def sync(conn, owner_id, at=None, reads=None):
         if H.is_human(i["owner"]) and H.human(conn, H.actor_id(i["owner"]))
     }
     have = {(r["kind"], r["ref"], r["owner"]): dict(r) for r in conn.execute("SELECT * FROM goal_asks")}
-    created, closed = [], []
+    created, closed = [], list(retired)
     # A bundled ask is one person's: another person's ask of the same kind is not where this one went.
     moved = {(kind, ref): owner for kind, ref, owner in want if kind not in BUNDLED}
     for key, row in list(have.items()):

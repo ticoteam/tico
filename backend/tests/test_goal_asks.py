@@ -3,6 +3,8 @@ and person, in Tasks and Decide, closed by itself once resolved."""
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from backend import goal_asks as GA
 from backend.store import H
 from backend.tests.helpers.api import get, post  # noqa: F401
@@ -149,6 +151,28 @@ def test_a_retired_ask_filed_earlier_closes_at_the_next_pass(api):
     assert task["id"] in {t["id"] for t in manager_tasks(api, "closed")}
     with api.app.state.store.read() as c:
         assert "nothing is waiting on you here any more" in close_note(c, task["id"])
+
+
+@pytest.mark.parametrize("state", ["archived", "quarantined"])
+def test_a_retired_ask_closes_as_tico_even_when_the_strategy_owner_cannot_file_asks(api, state):
+    """S8: a recovery or off-track ask closes, with its question, though the Strategy Owner is archived or quarantined
+    (sync files nothing new then, but still closes what nothing files any more)."""
+    goal_manager(api)
+    kpi = post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})["kpi"]
+    [task] = stale_asks(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE goal_asks SET kind='recovery', ref=? WHERE task_id=?", (kpi["id"], task["id"]))
+        c.execute("UPDATE bots SET state=? WHERE id=?", (state, MANAGER.removeprefix("bot:")))
+    out = sync(api)
+    assert out["created"] == [] and task["id"] in out["closed"]
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["status"] == "closed"
+        assert not c.execute("SELECT 1 FROM goal_asks WHERE kind IN ('recovery', 'kpi_red')").fetchone()
+        assert not c.execute(
+            "SELECT 1 FROM question_marks WHERE task_id=? AND cleared_at IS NULL", (task["id"],)
+        ).fetchone()
+        assert "nothing is waiting on you here any more" in close_note(c, task["id"])
+    assert task["id"] not in needs_tasks(api, "ana-test")
 
 
 def test_a_proposal_asks_whoever_decides_it_and_closes_when_decided(api):

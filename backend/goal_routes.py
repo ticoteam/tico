@@ -807,7 +807,7 @@ def _read_back_plan(c, auth, settings, who, n, raw):
     kind = raw.get("kind")
     if kind not in GR.KINDS:
         raise Problem("stays_a_click", GR.NOT_READ_BACK, 403)
-    steps, watch = [], []
+    steps, watch, kpis = [], [], []
     step = lambda path, body: steps.append({"method": "POST", "path": path, "body": body})
     if kind == "goal_create":
         _fields_of(n, raw, GR.GOAL_FIELDS)
@@ -894,6 +894,9 @@ def _read_back_plan(c, auth, settings, who, n, raw):
         row = G.goal(c, p["goal_id"]) if p["goal_id"] else None
         if row:
             watch.append(row["id"])
+        if p["kind"] == "kpi_definition" and (measure := K.kpi(c, p["kpi_id"]) if p.get("kpi_id") else None):
+            # The definition the card shows, linked to a goal or not: the save refuses if it changed since.
+            kpis.append(GR.kpi_snapshot(measure))
         # rc.1 clients reject any other spelling in a read-back step (their goal save whitelist accepts only
         # goal-proposals/.../decide, kept below as an alias): keep this one until the floor moves past rc.1.
         step(f"/api/v2/goal-proposals/{p['id']}/decide", {"decision": raw["decision"]})
@@ -903,7 +906,15 @@ def _read_back_plan(c, auth, settings, who, n, raw):
             + f" the suggestion on {about}: "
             + _suggestion_words(c, p)
         )
-    return {"n": n, "kind": kind, "text": text, "steps": steps, "watch": watch, "read_owners": read_owners}
+    return {
+        "n": n,
+        "kind": kind,
+        "text": text,
+        "steps": steps,
+        "watch": watch,
+        "kpis": kpis,
+        "read_owners": read_owners,
+    }
 
 
 def _run_step(c, auth, who, path, body):
@@ -997,7 +1008,9 @@ def goal_read_back(request: Request, body: M.GoalReadBack, deps: Injected):
             None,
             delivered_at=H.now(),
         )
-        H.event(c, who.actor, GR.EVENT, msg["id"], {"changes": changes})
+        # The older read-backs' cards could only refuse now (`replaced`): withdrawn in this write, before the new card
+        # is counted against the pending cap.
+        GR.retire_replaced(c, who.actor, room["id"])
         card = assistant.create_proposal(
             c,
             settings,
@@ -1010,7 +1023,10 @@ def goal_read_back(request: Request, body: M.GoalReadBack, deps: Injected):
             {},
             what=text,
             shown=[{"field": f"{ch['n']}.", "new": ch["text"]} for ch in changes],
+            read_back=True,
         )
+        # Bound to its own card: only that card's verified tap saves it (GR.tapped).
+        H.event(c, who.actor, GR.EVENT, msg["id"], {"changes": changes, "action_id": card["action"]["id"]})
         return {
             "message_id": msg["id"],
             "action": card["action"]["id"],
@@ -1087,7 +1103,7 @@ def _own_read_back(c, who, mid):
     **api_v2(
         "Goals",
         "saveGoalReadBack",
-        "The owner's tap on a read-back's Confirm card (or their own click): saves exactly the steps Tico stored with it, in order, once, as the owner. 403 not_agreed for anyone else, the Assistant's own turn included; 403 not_agreed when a newer read-back replaced it; 409 when it was saved already or a goal it changes was changed by someone since",
+        "The owner's tap on the read-back's own Confirm card, and nothing else: saves exactly the steps Tico stored with it, in order, once, as the owner. 403 not_agreed for any other caller (the Assistant's own turn, a personal token, the owner's own call, another card); 403 not_agreed when a newer read-back replaced it; 409 when it was saved already or a goal or measure it changes was changed by someone since",
     ),
 )
 def goal_read_back_save(request: Request, mid: str, body: M.Empty, deps: Injected):
@@ -1102,6 +1118,10 @@ def goal_read_back_save(request: Request, mid: str, body: M.Empty, deps: Injecte
         if not company_editor(who, tap=True):
             raise GR.not_agreed("A goal read-back is saved only by the owner's tap on its Confirm card")
         back = _own_read_back(c, who, mid)
+        # Its own card's verified tap, before anything is looked up or saved: a card canceled or expired, a personal
+        # token, the owner's own call or another card naming this save never saves it.
+        if not GR.tapped(who, back):
+            raise GR.not_agreed("A goal read-back is saved only by the owner's tap on its own Confirm card")
         if GR.replaced(c, back):
             raise GR.not_agreed("A newer read-back replaced this one")
         done = GR.saves(c, mid)

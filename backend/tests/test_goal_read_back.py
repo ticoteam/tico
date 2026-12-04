@@ -61,6 +61,13 @@ def tap(api, back, token="ana-test"):
     return post(api, f"assistant/actions/{back['action']}/confirm", {}, token=token)["action"]
 
 
+def refused_tap(api, back, status):
+    """The owner's tap on a read-back that cannot be saved: the card fails with the save's own refusal."""
+    card = tap(api, back)
+    assert (card["status"], card["result"]["status_code"]) == ("failed", status), card
+    return card["result"]["error"]
+
+
 def saved(api, back):
     with api.app.state.store.read() as c:
         return c.execute(
@@ -119,8 +126,9 @@ def test_a_new_goal_is_read_back_with_a_confirm_card_and_only_the_tap_saves_exac
     assert saved(api, back) == 2
     # Once: the card is spent, and the save itself refuses a second run.
     post(api, f"assistant/actions/{back['action']}/confirm", {}, expected=409)
-    again = post(api, GR.save_path(back["message_id"]).removeprefix("/api/v2/"), {}, expected=409)["error"]
-    assert again["code"] == "conflict"
+    # The owner's own call names no card: refused before it is even looked up as saved.
+    again = post(api, GR.save_path(back["message_id"]).removeprefix("/api/v2/"), {}, expected=403)["error"]
+    assert again["code"] == "not_agreed"
     status = get(api, "goals/read-back/" + back["message_id"], attempt["token"])["changes"][0]
     assert status["saved"] is True and status["link"].endswith(f"/#/goals/{gid}")
 
@@ -171,8 +179,9 @@ def test_a_new_read_back_replaces_the_old_one_and_only_its_card_saves(api):
     first = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Ship the docs"})
     attempt = reply(api, r, attempt, "No, make it Publish the docs")
     second = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Publish the docs"})
-    stale = tap(api, first)
-    assert stale["status"] == "failed" and "newer read-back" in json.dumps(stale)
+    # The replaced read-back's card was withdrawn when the new one was posted: it no longer waits, nor runs.
+    assert get(api, "assistant/actions/" + first["action"])["action"]["status"] == "withdrawn"
+    post(api, f"assistant/actions/{first['action']}/confirm", {}, expected=409)
     assert get(api, "goals/" + row["id"])["goal"]["title"] == "Launch the docs"
     assert tap(api, second)["status"] == "done"
     assert get(api, "goals/" + row["id"])["goal"]["title"] == "Publish the docs"
@@ -253,8 +262,8 @@ def test_a_suggestion_someone_settled_after_the_read_back_saves_nothing_and_says
     back = read_back(api, attempt, changes[0], changes[3])
     with api.app.state.store.transaction() as c:
         G.decide(c, "human:ana", wording["id"], "reject")
-    refused = post(api, GR.save_path(back["message_id"]).removeprefix("/api/v2/"), {}, expected=409)["error"]
-    assert refused["code"] == "goal_changed" and "ana turned down the suggestion" in refused["detail"]
+    refused = refused_tap(api, back, 409)
+    assert "ana turned down the suggestion" in refused
     # All or nothing: change 1 was not saved either.
     assert get(api, "goals/" + a["id"])["goal"]["title"] == "Launch the docs"
     assert get(api, "goals/" + c3["id"])["goal"]["title"] == "Win ten customers"
@@ -587,8 +596,8 @@ def test_conflicts_do_not_name_a_bot_editor_in_stored_read_or_save(api, change_k
         else:
             G.decide(c, "bot:inbox", suggestion["id"], "reject")
     stored = get(api, "goals/read-back/" + back["message_id"], attempt["token"])
-    refused = post(api, GR.save_path(back["message_id"]).removeprefix("/api/v2/"), {}, expected=409)
-    assert "someone" in stored["changes"][0]["reason"] and "someone" in refused["error"]["detail"]
+    refused = refused_tap(api, back, 409)
+    assert "someone" in stored["changes"][0]["reason"] and "someone" in refused
     assert "inbox" not in str(stored) and "inbox" not in str(refused)
     assert get(api, "goals/" + row["id"])["goal"]["title"] != "Publish guide today"
 
@@ -614,16 +623,104 @@ def test_revoked_read_back_access_is_checked_before_conflict_details(api, edited
             else:
                 G.update(c, "human:ana", row["id"], title="Private revised words")
         before = dict(G.goal(c, row["id"]))
-    for denied in (
-        get(api, "goals/read-back/" + back["message_id"], attempt["token"], expected=403),
-        post(api, GR.save_path(back["message_id"]).removeprefix("/api/v2/"), {}, expected=403),
-    ):
-        assert denied["error"] == {
-            "code": "forbidden",
-            "detail": "The Strategy Owner can't see that bot's goals.",
-            "retryable": False,
-        }
+    shown = get(api, "goals/read-back/" + back["message_id"], attempt["token"], expected=403)
+    assert shown["error"] == {
+        "code": "forbidden",
+        "detail": "The Strategy Owner can't see that bot's goals.",
+        "retryable": False,
+    }
+    card = tap(api, back)
+    assert card["result"] == {"status_code": 403, "error": "The Strategy Owner can't see that bot's goals."}
+    for denied in (shown, card):
         assert "Private revised words" not in str(denied) and "inbox" not in str(denied)
     with api.app.state.store.read() as c:
         assert dict(G.goal(c, row["id"])) == before
     assert saved(api, back) == 0
+
+
+def test_only_the_read_backs_own_card_tap_saves_it_never_a_token_a_cancel_or_another_card(api):
+    """S1: a read-back is bound to its own Confirm card. The owner's personal token, the owner's own call after the
+    card was canceled, a generic proposal naming the save, and another card that names it all save nothing."""
+    from backend.tests.helpers.strategy_bot_chat import personal
+
+    strategy_bot(api)
+    row = goal(api, "Launch the docs")
+    _, attempt = turn(api, "assistant", "ana-test", "Rename the docs goal")
+    back = read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": "Ship the docs"})
+    path = GR.save_path(back["message_id"])
+    token = personal(api, "ana")
+    assert post(api, path.removeprefix("/api/v2/"), {}, token=token, expected=403)["error"]["code"] == "not_agreed"
+    # A generic proposal cannot make a second card for the save, from the turn or the owner.
+    for who in (attempt["token"], "ana-test"):
+        made = post(api, "assistant/actions", {"summary": "Save it", "path": path, "body": {}}, token=who, expected=422)
+        assert made["error"]["code"] in ("operation", "person_only", "confirm_required"), made
+    # A card that names the save but is not the read-back's own runs nothing.
+    with api.app.state.store.transaction() as c:
+        other = dict(c.execute("SELECT * FROM assistant_actions WHERE id=?", (back["action"],)).fetchone())
+        other["id"] = "other-card"
+        c.execute(
+            f"INSERT INTO assistant_actions({','.join(other)}) VALUES({','.join('?' * len(other))})",
+            tuple(other.values()),
+        )
+        c.execute("UPDATE assistant_actions SET status='canceled' WHERE id=?", (back["action"],))
+    refused = post(api, "assistant/actions/other-card/confirm", {})["action"]
+    assert refused["status"] == "failed" and "own Confirm card" in refused["result"]["error"]
+    # The canceled card's read-back: the owner's own call saves nothing either.
+    assert post(api, path.removeprefix("/api/v2/"), {}, expected=403)["error"]["code"] == "not_agreed"
+    assert saved(api, back) == 0
+    assert get(api, "goals/" + row["id"])["goal"]["title"] == "Launch the docs"
+
+
+def test_no_unconfirmed_owner_assistant_turn_writes_or_ends_a_goal(api):
+    """S2: with direct actions on, the owner's Assistant turn neither colours, drops nor reopens a goal, and a Make Page
+    turn (which clears `task_actor`) is held to the same gate as a cited chat turn."""
+    from backend.auth import Identity
+
+    strategy_bot(api)
+    row = goal(api, "Launch the docs")
+    _, attempt = turn(api, "assistant", "ana-test", "Drop the docs goal")
+    for path, body in (
+        (f"goals/{row['id']}/status", {"status": "dropped", "note": "Not needed"}),
+        (f"goals/{row['id']}/status", {"status": "red", "note": "Behind"}),
+        (f"goals/{row['id']}/reopen", {"status": "green", "note": "Back"}),
+    ):
+        assert asked(api, path, body, attempt["token"], "turn", 403)["error"]["code"] == "stays_a_click"
+    assert get(api, "goals/" + row["id"])["goal"]["status"] != "dropped"
+    page = Identity("human:ana", "owner", via="assistant", attempt_id="a1", task_actor="")
+    assert GR.assistant_turn(page) and not GR.strategy_turn(page)
+    assert not GR.assistant_turn(Identity("human:ana", "owner", via="assistant", confirmed=True))
+
+
+def test_a_measure_definition_someone_changed_after_the_read_back_saves_nothing(api):
+    """S6: a suggestion on a measure no goal links: the definition the card showed is checked before any step."""
+    strategy_bot(api)
+    kpi = post(api, "kpis", {"name": "Trial signups", "owner": "me", "cadence": "weekly"})["kpi"]
+    with api.app.state.store.transaction() as c:
+        p = G.propose(c, G.AUTO_ACTOR, "kpi_definition", kpi_id=kpi["id"], payload={"definition": "New trials a week"})
+    _, attempt = turn(api, "assistant", "ana-test", "Accept the measure suggestion")
+    back = read_back(api, attempt, {"kind": "suggestion", "proposal_id": p["id"], "decision": "confirm"})
+    post(api, f"kpis/{kpi['id']}", {"definition": "Paid trials a week, by the owner"})
+    refused = refused_tap(api, back, 409)
+    assert "someone changed the measure “Trial signups”" in refused
+    assert get(api, "kpis/" + kpi["id"])["kpi"]["definition"] == "Paid trials a week, by the owner"
+    with api.app.state.store.read() as c:
+        assert G.proposal(c, p["id"])["status"] == "pending"
+    assert saved(api, back) == 0
+
+
+def test_a_replaced_read_backs_card_stops_waiting_and_frees_its_pending_slot(api):
+    """S10: each new read-back withdraws the older one's card in the same write, so read-backs never fill the cap."""
+    from backend import assistant
+
+    strategy_bot(api)
+    row = goal(api, "Launch the docs")
+    r, attempt = turn(api, "assistant", "ana-test", "Rename the docs goal")
+    backs = []
+    for n in range(assistant.MAX_PENDING + 2):
+        backs.append(read_back(api, attempt, {"kind": "goal_update", "goal_id": row["id"], "title": f"Docs {n}"}))
+    with api.app.state.store.read() as c:
+        pending = [
+            r[0] for r in c.execute("SELECT id FROM assistant_actions WHERE owner='human:ana' AND status='pending'")
+        ]
+    assert pending == [backs[-1]["action"]]
+    assert tap(api, backs[-1])["status"] == "done"

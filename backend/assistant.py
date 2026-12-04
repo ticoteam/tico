@@ -319,7 +319,6 @@ PERSON = [
         ("DELETE", r"/api/v2/company/server-connection"),
         ("DELETE", r"/api/v2/system/storage"),
         ("POST", r"/api/v2/system/storage/move"),
-        ("POST", r"/api/v2/strategy-bot/(checks|level)"),
         # An owner's or admin's own: Letters out's settings and grants, Inbox linked to the company, the files' storage.
         (None, r"/api/v2/letters/(settings|outboxes/[^/]+/grants/[^/]+/[^/]+|bots/[^/]+/settings)"),
         ("POST", r"/api/v2/inbound/company-connection"),
@@ -815,7 +814,6 @@ _PROPOSABLE_AGENT_OPS = [
         ("POST", r"/api/v2/settings/turn-levels"),
         ("POST", r"/api/v2/me/tokens/[^/]+/revoke"),
         ("POST", r"/api/v2/bots/[^/]+/budget"),
-        ("POST", r"/api/v2/strategy-bot/(checks|level)"),
         ("POST", r"/api/v2/bots/[^/]+/cloud-machine(?:/replace)?"),
         ("POST", r"/api/v2/cloud-machines/shared"),
         ("DELETE", r"/api/v2/cloud-machines/shared"),
@@ -1299,21 +1297,6 @@ def describe(c, method, path, body, viewer=None, admins=()):
         (r"/api/v2/postal/orders", lambda g: "Order a postal address for the mailbox: " + values(body)),
         (r"/api/v2/bots/([^/]+)/budget", lambda g: f"Change bot {bot(g[0])}'s run budget: " + values(body)),
         (
-            r"/api/v2/strategy-bot/checks",
-            lambda g: (
-                "Turn the Strategy Owner's regular checks on"
-                if body.get("on")
-                else "Turn the Strategy Owner's regular checks off"
-            ),
-        ),
-        (
-            r"/api/v2/strategy-bot/level",
-            lambda g: (
-                "Set how much the Strategy Owner does: "
-                + {1: "passive", 2: "suggests actions", 3: "acts on its own"}.get(body.get("level"), "a level")
-            ),
-        ),
-        (
             r"/api/v2/github/product-repos",
             lambda g: f"Create the private, empty GitHub repository {body.get('org', '')}/{body.get('name', '')}",
         ),
@@ -1684,14 +1667,24 @@ def create_proposal(
     routes=None,
     shown=None,
     why="",
+    read_back=False,
 ):
     """One pending action for `who` to confirm, and its card in `room`, written by the bot that proposed it.
 
     The Assistant proposes what its turn may not do on its own; Agent Ops proposes what a person asked it for
     that always needs their own click (adding people, roles, shared credentials, a computer that does not
     take members' bots). Either way only the person's own confirm runs it, as them. `shown`: the card's lines, when the
-    route that asks says what changes in safer words than the body (a destination by scheme, host and port only)."""
+    route that asks says what changes in safer words than the body (a destination by scheme, host and port only).
+    `read_back`: the goal read-back's own card (backend/goal_routes.py), the only card that may name its save."""
     path = normalize_path(path)
+    from . import goal_read_back
+
+    if not read_back and goal_read_back.SAVE_ROUTE.fullmatch(path or ""):
+        raise Problem(
+            "operation",
+            "A goal read-back's save is put on a card only by the read-back itself (`tico goal read-back`)",
+            422,
+        )
     if not valid_operation(method, path, settings, proposer):
         raise Problem(
             "operation",

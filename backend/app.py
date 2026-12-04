@@ -1420,14 +1420,17 @@ def _install_request_guard(
                     setting = request.state.identity.via == "assistant" and assistant_mod.catalogue_setting(
                         request.method, request.url.path, raw
                     )
-                    # A goal change in the owner's own Assistant chat is saved only by their tap on its read-back's
-                    # Confirm card (backend/goal_read_back.py): the turn itself never writes a goal or settles a suggestion.
-                    if goal_read_back.strategy_turn(request.state.identity) and goal_read_back.saving(
-                        request.method, request.url.path
-                    ):
-                        raise goal_read_back.not_agreed(
-                            "A goal change is saved only by the owner's tap on its read-back's Confirm card"
-                        )
+                    # A goal change the owner's Assistant makes is saved only by their tap on its read-back's Confirm
+                    # card (backend/goal_read_back.py): no unconfirmed turn of it (a cited chat turn, a Make Page turn,
+                    # direct actions on or off) writes a goal or settles a suggestion, and a colour, done, dropped or
+                    # reopened stays the owner's own click.
+                    if goal_read_back.assistant_turn(request.state.identity):
+                        if goal_read_back.saving(request.method, request.url.path):
+                            raise goal_read_back.not_agreed(
+                                "A goal change is saved only by the owner's tap on its read-back's Confirm card"
+                            )
+                        if goal_read_back.click_only(request.method, request.url.path):
+                            raise Problem("stays_a_click", goal_read_back.NOT_READ_BACK, 403)
                     # The owner's "no" to a suggestion in their chat (backend/goal_read_back.py `turns_down`): admitted on
                     # their cited turn, and not on the autonomous-action setting, which only gates the other writes.
                     goal_no = (

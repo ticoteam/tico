@@ -8,10 +8,12 @@ could not make by their own click is refused before anything is posted.
 
 The owner's tap on that card is their agreement (`POST /api/v2/goals/read-back/{mid}/save`, backend/goal_routes.py):
 it saves exactly the stored steps, in order, through the checks each step's own route makes, as the owner, in one
-write. Nothing the Assistant sends is saved: a goal route its own turn calls in the owner's chat is `403 not_agreed`
-(backend/app.py, `saving`). The save is refused when a newer read-back replaced this one (`replaced`), when a goal it
-changes was changed by anyone since (`changed_since`, 409), or when it was saved already (409): each step is saved
-once (`record`)."""
+write. The read-back is bound to its own card (`action_id`): only that card's verified tap saves it, never a personal
+token, the owner's own call, or another card naming the same route. Nothing the Assistant sends is saved: a goal route
+any unconfirmed turn of the owner's Assistant calls is `403 not_agreed` (backend/app.py, `saving`), and a colour, done,
+dropped or reopened stays the owner's click (`click_only`). The save is refused when a newer read-back replaced this one
+(`replaced`), when a goal or measure it changes was changed by anyone since (`changed_since`, 409), or when it was saved
+already (409): each step is saved once (`record`)."""
 
 import json
 import re
@@ -30,6 +32,7 @@ CLOSING = "Tap Confirm below to save it; nothing is saved until you do."
 CARD_SUMMARY = "Save this goal change"
 CARD_SUMMARY_MANY = "Save these goal changes"
 SAVE_PATH = "/api/v2/goals/read-back/{mid}/save"
+SAVE_ROUTE = re.compile(r"/api/v2/goals/read-back/[^/]+/save")
 
 # The routes a read-back's steps save through. The Assistant's own turn never writes them in the owner's chat.
 _SAVING = [
@@ -53,11 +56,30 @@ NOT_READ_BACK = (
 # Goals take no KPIs (Growth owns measures), so a read-back adds, retargets or removes none.
 KINDS = ("goal_create", "goal_update", "suggestion")
 GOAL_FIELDS = ("title", "owner", "parent_id", "bet_id", "why")
+# A measure's definition as a suggestion's card shows it: stored with the read-back, so a save never writes over a
+# definition someone changed since (`changed_since`).
+KPI_FIELDS = ("name", "definition", "unit", "direction", "cadence", "source_note", "archived_at")
 SUGGESTIONS = ("goal_wording", "kpi_definition", "flag", "goal_why")
 
 
 def save_path(mid):
     return SAVE_PATH.format(mid=mid)
+
+
+# A colour, done, dropped or reopened: the owner's own click, never a turn of their Assistant (NOT_READ_BACK).
+_CLICK_ONLY = re.compile(r"/api/v2/goals/[^/]+/(?:status|status/auto|reopen)")
+
+
+def click_only(method, path):
+    """Whether this write is one only the owner's own click makes: no turn of their Assistant makes it."""
+    return method == "POST" and bool(_CLICK_ONLY.fullmatch(str(path or "")))
+
+
+def assistant_turn(who):
+    """Any unconfirmed turn of a person's Assistant acting as the owner (backend/auth.py assistant_principal): their
+    cited chat turn, a Make Page turn (which clears `task_actor`), with or without the team's direct actions. Only the
+    owner's tap on a card (`confirmed`) is their own click."""
+    return who.via == "assistant" and not who.confirmed and who.role == "owner"
 
 
 def saving(method, path):
@@ -111,11 +133,14 @@ def stored(c, message_id):
     # Require a fresh draft rather than show or save an unverifiable read-back.
     if any("read_owners" not in change for change in changes):
         raise not_agreed("This read-back predates its access checks")
+    detail = H._json(row["detail"], {}) or {}
     return {
         "id": row["id"],
         "created_at": row["created_at"],
         "conversation_id": row["conversation_id"],
         "changes": changes,
+        # The Confirm card Tico put under it: only that card's tap saves it.
+        "action_id": detail.get("action_id") or "",
     }
 
 
@@ -141,6 +166,44 @@ def replaced(c, back):
     """Whether a newer read-back in the same chat replaced this one."""
     msg = H.message(c, back["id"]) or {}
     return bool(_newest_read_back(c, back["conversation_id"], msg.get("sender_id"), back["created_at"], after=True))
+
+
+def tapped(who, back):
+    """Whether this request is the verified tap on the read-back's own Confirm card (backend/auth.py checks the card's
+    secret and route before it sets `confirmed` and `action_id`): not a personal token, not the owner's own call, not
+    another card that names the same save."""
+    return bool(who.role == "owner" and who.confirmed and back.get("action_id") and who.action_id == back["action_id"])
+
+
+def retire_replaced(c, owner, room_id):
+    """A new read-back in this chat replaces the older ones: their Confirm cards still waiting are withdrawn in the same
+    write, so a card that can only refuse (`replaced`) neither waits in Needs you nor counts toward the pending cap."""
+    from . import assistant
+
+    gone = []
+    for r in c.execute(
+        "SELECT a.id, a.summary FROM assistant_actions a JOIN messages m ON m.id=substr(a.path, ?, length(a.path)-?) "
+        "WHERE a.owner=? AND a.status='pending' AND a.method='POST' AND a.path LIKE ? AND m.conversation_id=?",
+        (
+            len("/api/v2/goals/read-back/") + 1,
+            len("/api/v2/goals/read-back/") + len("/save"),
+            owner,
+            "/api/v2/goals/read-back/%/save",
+            room_id,
+        ),
+    ).fetchall():
+        c.execute("UPDATE assistant_actions SET status='withdrawn', decided_at=? WHERE id=?", (H.now(), r["id"]))
+        H.event(
+            c,
+            owner,
+            "assistant.action.withdrawn",
+            r["id"],
+            {"summary": r["summary"][:200], "reason": "A newer read-back replaced it", "owner": owner},
+        )
+        gone.append(r["id"])
+    if gone:
+        assistant._needs_moved(c, owner)
+    return gone
 
 
 # The owner's "no" to a suggestion in their chat (`POST /api/v2/proposals/turned-down`): no read-back and no Confirm
@@ -180,6 +243,16 @@ def editor_words(actor):
     return "someone" if H.is_bot(actor or "") else H.actor_id(actor or "") or "someone"
 
 
+def kpi_snapshot(record):
+    """The measure as the read-back's card shows it (`KPI_FIELDS`), and its version."""
+    return {
+        "id": record["id"],
+        "fields": {k: record.get(k) for k in KPI_FIELDS},
+        "version": record.get("definition_version"),
+        "updated_at": record.get("updated_at"),
+    }
+
+
 def changed_since(c, back, change, done):
     """What someone changed on this change's goals since the read-back, other than its own saves, in words."""
     mine = {m for d in done.values() for m in d.get("marks") or []}
@@ -196,6 +269,13 @@ def changed_since(c, back, change, done):
             said.append(
                 f"{editor_words(p['decided_by'])} {did} the suggestion" if did else f"the suggestion was {p['status']}"
             )
+    # A measure whose definition the card showed, changed by anyone since (linked to a goal or not).
+    for seen in change.get("kpis") or []:
+        now = K.kpi(c, seen["id"])
+        if not now:
+            said.append(f"the measure “{seen['fields'].get('name') or 'none'}” was removed")
+        elif kpi_snapshot(now) != seen:
+            said.append(f"someone changed the measure “{seen['fields'].get('name') or 'none'}”")
     for gid in dict.fromkeys(goals):
         for r in c.execute(
             "SELECT id, actor_id AS actor, kind AS field, old, new, json_extract(data, '$.status_source') AS "

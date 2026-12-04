@@ -403,6 +403,58 @@ def _sweep_find(flow):
     return (step.get("source"), step.get("query") or "") if step else None
 
 
+# A week of a schedule's fires, counted from a fixed Monday: two crons compare by how often they wake.
+_WEEK_FROM = datetime(2026, 1, 5, tzinfo=timezone.utc)
+_WEEK_FIRES_CAP = 7 * 24 * 60 + 1
+
+
+def _week_fires(cron):
+    from croniter import croniter
+
+    it, end, n = croniter(cron, _WEEK_FROM), _WEEK_FROM + timedelta(days=7), 0
+    while n < _WEEK_FIRES_CAP and it.get_next(datetime) <= end:
+        n += 1
+    return n
+
+
+def _cost_rise(before, flow):
+    """What about this save schedules more paid work, in words, or "": a new automation that is on, turning one on, a
+    trigger that wakes it more often (any change but a schedule's that fires no more), more batch times, or a higher
+    or no spend cap. Anything that only pauses, renames or slows it raises nothing."""
+    if not flow.get("enabled"):
+        return ""
+    name = f'"{flow.get("name") or "an automation"}"'
+    if not before:
+        return f"schedule new work: make the automation {name}, turned on"
+    if not before.get("enabled"):
+        return f"schedule work: turn on the automation {name}"
+    old, new = before.get("trigger") or {}, flow.get("trigger") or {}
+    if new != old:
+        same_schedule = old.get("type") == new.get("type") == "schedule"
+        if not same_schedule or _week_fires(new["cron"]) > _week_fires(old["cron"]):
+            return f"run the automation {name} more often"
+    times = lambda f: len((f.get("batch") or {}).get("times") or [])
+    if before.get("batch") and (not flow.get("batch") or times(flow) > times(before)):
+        return f"run the automation {name} more often"
+    cap = lambda f: float((f.get("spend_cap") or {}).get("per_30m") or 0)
+    if before.get("spend_cap") and (not flow.get("spend_cap") or cap(flow) > cap(before)):
+        return f"raise the automation {name}'s spend cap"
+    return ""
+
+
+def _gate_cost(c, who, before, flow, restore=False):
+    """The Strategy Owner never schedules paid work through an automation (backend/person_only.py `cost`): making one
+    that is on, turning one on, waking it more often, or restoring a version of one that stays on. Anyone else
+    passes."""
+    from . import person_only
+
+    rise = _cost_rise(before, flow)
+    if restore and flow.get("enabled") and not rise:
+        rise = f'restore a version of the automation "{flow.get("name") or "an automation"}", which stays on'
+    if rise:
+        person_only.gate(c, who.actor, "cost", rise)
+
+
 def _save(c, actor, aid, flow, before, *, current=None, summary=None, new_version=False, via=None, audit=True):
     """Write the automation, with its audit row (`audit`: a bot's new draft has none). A change to what it does
     (trigger, steps, batch) is a new version; a rename, pause or cap is not. `current` makes that pending version the
@@ -2564,6 +2616,7 @@ def automations_create(request: Request, deps: Injected, body: AutomationIn):
             return _bot_draft(c, who, flow)
         _require(c, who, flow, "make an automation for " + flow["owner"])
         assistant_routines.check_confirmed(c, request, None, flow)
+        _gate_cost(c, who, None, flow)
         row = _save(c, who.actor, "auto_" + H.new_id(), flow, None, via=_via(who))
         result = {**view(c, row, who, detail=True), **_push_addresses(store, c, row["id"])}
         if chat_draft:
@@ -2707,6 +2760,7 @@ def automations_update(request: Request, deps: Injected, aid: str, body: Automat
             if who.role != "owner":
                 raise Problem("forbidden", "Only the top of the org pauses a built-in automation", 403)
             warning = "This is a built-in automation: the work it does stops until it is turned back on."
+        _gate_cost(c, who, before, flow)
         if flow != before:
             # Turning a draft on is its approval, as restoring its version is: that version is active from now on.
             approve = turns_on and not approved and _versioned(flow) == _versioned(before)
@@ -3001,6 +3055,7 @@ def automations_restore(request: Request, deps: Injected, aid: str, n: int, body
                 f"Only whoever may change {blocked}'s model may restore a version that sets the model its tasks run on",
                 403,
             )
+        _gate_cost(c, who, before, flow, restore=True)
         saved = _save(
             c, who.actor, aid, flow, before, current=n if pending else None, new_version=not pending, via=_via(who)
         )
