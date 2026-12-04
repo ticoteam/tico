@@ -37,6 +37,7 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'library.skills.tsx': ['/library/skills', 'skills', 'page'],
   'library.tools.tsx': ['/library/tools', 'tools', 'page'],
   'needs-you.tsx': ['/needs-you', 'needs-you', 'tico'],
+  'permissions.tsx': ['/permissions', 'settings', 'page'],
   'roadmap.tsx': ['/roadmap', 'roadmap', 'page'],
   'settings.$section.tsx': ['/settings/agents', 'settings', 'page'],
   'settings.index.tsx': ['/settings', 'settings', 'page'],

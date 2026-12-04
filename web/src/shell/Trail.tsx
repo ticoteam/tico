@@ -97,6 +97,9 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
     case 'alignment':
       add('Alignment', '/alignment');
       break;
+    case 'permissions':
+      add('Permissions', '/permissions');
+      break;
     case 'settings':
       add('Settings', '/settings');
       if (a) add(words(a), at('settings', a));
