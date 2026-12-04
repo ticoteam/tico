@@ -49,6 +49,7 @@ from .api_answers.limits import (
     LimitTeamChoice,
 )
 from .api_contract import api_v2, error
+from .auth import not_in_person
 from .deps import Injected
 from .models import Contract
 from .store import H as _H, Problem
@@ -1504,7 +1505,7 @@ def patch_limits(request: Request, body: LimitPatch, deps: Injected) -> LimitsCa
     # Limit changes through /api/v2/limits are always person-initiated (or a confirmed Confirm card).
     if who.role not in ("owner", "human"):
         raise Problem("forbidden", "Only people may change limits via /api/v2/limits", 403)
-    if who.via and not who.confirmed:
+    if not_in_person(who, tap=True):
         raise Problem("confirm_required", "Confirm this limit change first", 403)
 
     if body.target == "alerts_company":
