@@ -1783,6 +1783,13 @@ class AssistantWithdraw(Contract):
     reason: str = Field(default="", max_length=1000)
 
 
+class AssistantReconcile(Contract):
+    """Reconcile a Confirm card left in `outcome_unknown`: `check` inspects idempotency receipts without guessing;
+    `acknowledge_failed` marks it failed only after the person verifies the target did not change."""
+
+    resolution: Literal["check", "acknowledge_failed"] = "check"
+
+
 class AssistantAction(Contract):
     """What the Assistant proposes: one operation on this API, run as the person only when they
     confirm it (backend/assistant.py)."""

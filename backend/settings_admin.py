@@ -119,7 +119,12 @@ class SettingsAdmin:
         if who.role == "owner" or self.auth.bot_admin(who):
             return
         pid = H.actor_id(who.actor)
-        if who.role != "human" or not Access.can_create_bots(P.person(pid, self._roster(c)), "member"):
+        from . import team_rules
+
+        members_allowed = team_rules.load(c)["members_add_bots_and_keys"]
+        if who.role != "human" or not Access.can_create_bots(
+            P.person(pid, self._roster(c)), "member", members_allowed=members_allowed
+        ):
             raise Problem("forbidden", "You may not add bots. Ask an owner or an admin to let you", 403)
         limit = Access.load_access(c, self.settings)["member_bot_limit"]
         have = self.counted_bots(c, who.actor)

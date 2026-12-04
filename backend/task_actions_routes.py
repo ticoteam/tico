@@ -765,6 +765,19 @@ def core(
             request_id = (H.DELEGATION.get() or {}).get("cited") or None
         if H.is_human(who.actor) and (request_id or inherited_request):
             c.execute("UPDATE tasks SET request_id=? WHERE id=?", (inherited_request or request_id, row["id"]))
+        origin = H.DELEGATION_ORIGIN.get()
+        if not origin and asked_agent_ops:
+            origin = H.make_delegation_origin(
+                principal=who.actor,
+                delegate=who.task_actor or ("bot:" + settings.assistant_bot),
+                via="assistant",
+                kind="assistant",
+                cited=str(asked_agent_ops.get("cited") or ""),
+                attempt_id=who.attempt_id or "",
+                confirmed=False,
+            )
+        if origin:
+            c.execute("UPDATE tasks SET delegation_origin=? WHERE id=?", (json.dumps(origin), row["id"]))
         for url in body.links:
             H.task_link(c, who.actor, row["id"], url, mover=True, plain_when_unsure=True)
         if primary:

@@ -349,7 +349,7 @@ def _store(c: Any, who: Who, resource: Resource, subject: str, is_admin: bool, a
         )
     member = (
         getattr(who, "role", "") in ("human", "owner")
-        and team_rules.load(c)["members_store_credentials"]
+        and team_rules.load(c)["members_add_bots_and_keys"]
         and manages(c, who, subject, auth)
         and (not resource.id or _creator(c, who, resource.id))
     )

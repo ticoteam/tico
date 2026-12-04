@@ -205,6 +205,8 @@ from .hubdb_schedules import (
 from .hubdb_audit import (
     VIA as VIA,
     DELEGATION as DELEGATION,
+    DELEGATION_ORIGIN as DELEGATION_ORIGIN,
+    make_delegation_origin as make_delegation_origin,
     BY_TOKEN as BY_TOKEN,
     PRIVATE_WRITE as PRIVATE_WRITE,
     CLOSE_PROBE as CLOSE_PROBE,

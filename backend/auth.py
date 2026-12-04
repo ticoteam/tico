@@ -954,6 +954,8 @@ class Auth:
                     or str(row["running_since"] or "") < H.shift(H.now(), seconds=-120)
                 ):
                     raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
+                # Live-recheck caller authority right before running the confirmed action (never trust stale session state).
+                who = self.fresh_identity(c, who)
                 # Recorded via whoever proposed it (the Assistant, Agent Ops for what a person asked it for, or a page's
                 # owner bot for a page chat's card: backend/page_chat_cards.py).
                 who = replace(

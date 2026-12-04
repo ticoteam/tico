@@ -675,7 +675,7 @@ def settings_plan(request: Request, deps: Injected, key: str, body: M.SettingsPl
                 cited = bool(assistant_mod.instruction(c, who, asked or "turn"))
             except Problem:
                 cited = False
-            direct_ok = cited and bool(team_rules.load(c)["assistant_direct"])
+            direct_ok = cited and bool(team_rules.load(c)["delegated_bots_direct"])
             card_direct = not direct_ok
 
         return plan(

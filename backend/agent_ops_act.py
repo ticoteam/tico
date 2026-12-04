@@ -10,7 +10,7 @@ Secrets go through Credentials, never arbitrary API request bodies.
 
 from dataclasses import replace
 from fastapi.responses import JSONResponse
-from . import team_rules, usage_limits
+from . import route_policy, team_rules, usage_limits
 from .auth import Identity, delegated_unconfirmed
 from .onboarding import AGENT_OPS
 from . import rooms
@@ -48,7 +48,17 @@ def request_task(c, auth, who, title, body="", instructions=None):
         conversation_id=None if planned else rooms.task_conversation_id(c, auth, agent_ops, who.actor),
     )
     if who.role in ("owner", "human") and who.via != "assistant":
-        H.event(c, who.actor, "botops.task_requested", task["id"], {})
+        origin = H.make_delegation_origin(
+            principal=who.actor,
+            delegate=agent_ops,
+            via="botops",
+            kind="task_requested",
+            cited=task["id"],
+            attempt_id=who.attempt_id or "",
+            confirmed=False,
+        )
+        c.execute("UPDATE tasks SET delegation_origin=? WHERE id=?", (json.dumps(origin), task["id"]))
+        H.event(c, who.actor, "botops.task_requested", task["id"], {"delegation_origin": origin})
     return task
 
 
@@ -270,291 +280,21 @@ def _routes(*rows):
     return [(method, re.compile(API + path)) for method, path in rows]
 
 
-# Thread writes (docs/threads.md): posting, replying, editing, following, reading and managing members, as the person
-# who asked. The route checks that person's rights on the thread (backend/threads.py). `messages/` is in OWN for
-# Agent Ops' own messages, so `default_delegable` matches these routes before OWN.
-THREADS = _routes(
-    ("POST", r"threads"),
-    ("PATCH", rf"threads/{_S}"),
-    ("POST", rf"threads/{_S}/(messages|read|read-all|members)"),
-    ("DELETE", rf"threads/{_S}/members/{_S}"),
-    ("PUT", rf"threads/{_S}/follow"),
-    ("DELETE", rf"threads/{_S}/follow"),
-    ("PUT", rf"threads/{_S}/pin"),
-    ("DELETE", rf"threads/{_S}/pin"),
-    ("PATCH", rf"messages/{_S}"),
-    ("DELETE", rf"messages/{_S}"),
-    ("POST", rf"threads/messages/{_S}/task"),
-    ("PUT", rf"messages/{_S}/reactions/{_S}"),
-    ("DELETE", rf"messages/{_S}/reactions/{_S}"),
-    ("POST", r"threads/dm"),
-    ("POST", rf"threads/{_S}/open-earlier"),
-    ("POST", rf"uploads/threads/{_S}/messages"),
-)
-
-
-# Runs at once, as the person. Some of these keep their own "always a click" rule inside the route (adding someone
-# a role, a Computer that does not take members' bots): the route answers with the card.
-# A credential grant to a bot runs at once when the person is a credential administrator (or stored it, for a bot they
-# manage) and is refused, with who to ask, when they are not; only a grant to a person or to every computer is a card (backend/credentials.py).
-DO = _routes(
-    ("POST", r"bots"),
-    ("POST", r"bots/register"),
-    (
-        "POST",
-        rf"bots/{_S}/(definition|assignment|placement|place|go-live|model|fallback|transitions|control|"
-        rf"onboarded|goals|updates|tools|quarantine/clear|limit/retry)",
-    ),
-    ("POST", rf"bots/{_S}/tools/{_S}/(delete|update)"),
-    ("DELETE", rf"bots/{_S}/tools/{_S}"),
-    # Copying a bot or a skill: each is checked with the requester's own rights on the bots it names (backend/bot_copy.py).
-    ("POST", rf"bots/{_S}/(copy|copies|branches|skills/copy|repository-read-token)"),
-    # A Hermes bot (docs/hermes-agents.md): restoring an archived bot, pairing its profile with the code the connector
-    # prints, and rotating or revoking its agent credential. The token itself never comes back to Agent Ops (the route).
-    ("POST", rf"bots/{_S}/restore"),
-    ("POST", rf"bots/{_S}/agent-credential"),
-    ("POST", rf"bots/{_S}/agent-credential/revoke"),
-    ("POST", r"agents/pairings/(approve|decline)"),
-    # A person's or a group's access (backend/teammate_access.py): the route checks the person manages them.
-    ("POST", rf"(people|humans|groups)/{_S}/access"),
-    ("PUT", rf"(people|humans|groups)/{_S}/access"),
-    ("PUT", rf"bots/{_S}/repositories"),
-    ("PUT", rf"repositories/{_S}/{_S}"),
-    ("PUT", "repositories/settings"),
-    ("POST", "repositories/refresh"),
-    ("PUT", rf"bots/{_S}/github-repos"),
-    ("POST", r"github/repos"),
-    ("DELETE", rf"github/repos/{_S}/{_S}"),
-    # Automations (backend/automations.py): the route checks the person's place on the org chart.
-    # Deleting one is CONFIRM below.
-    ("POST", r"automations"),
-    ("PATCH", rf"automations/{_S}"),
-    ("POST", rf"automations/{_S}/run"),
-    ("POST", rf"automations/{_S}/versions/{_S}/restore"),
-    ("DELETE", rf"automations/{_S}/versions/{_S}"),
-    ("PATCH", rf"inboxes/{_S}"),
-    ("POST", rf"settings/history/{_S}/undo"),
-    # Goals and KPIs: a goal's or KPI's own rules decide who may change what.
-    ("POST", r"goals"),
-    ("POST", rf"goals/{_S}"),
-    ("POST", rf"goals/{_S}/(status|status/auto|checkins|kpis)"),
-    ("POST", rf"goals/{_S}/kpis/{_S}"),
-    ("POST", rf"goals/{_S}/kpis/{_S}/unlink"),
-    ("POST", r"goals/refresh"),
-    ("POST", r"kpis"),
-    ("POST", rf"kpis/{_S}"),
-    ("POST", rf"kpis/{_S}/readings"),
-    ("POST", r"(goal-proposals|proposals)"),
-    # Tasks, docs and what the people asked of Agent Ops.
-    ("POST", r"tasks"),
-    ("POST", r"tasks/dry-run"),
-    ("POST", rf"tasks/{_S}"),
-    # A task's moves and owner (task_moves_routes.py): what `POST tasks/{id}` with a status or owner did before.
-    ("POST", rf"tasks/{_S}/(comments|links|ask|questions|run-now|move|owner|done|snooze)"),
-    # Another bot's task worktrees: a person who moves tasks may add one or ask for one to be cleaned up (the route
-    # checks); the computer removes it once the bot is idle.
-    ("POST", rf"tasks/{_S}/worktrees(/attach)?"),
-    ("DELETE", rf"tasks/{_S}/links/{_S}"),
-    ("POST", r"docs"),
-    ("PATCH", rf"docs/{_S}"),
-    ("POST", rf"docs/{_S}/restore"),
-    # A page's cadence, data date, replacement, archive or restore: the route checks the person may manage its bot.
-    ("PATCH", rf"pages/{_S}"),
-    ("POST", r"linked-docs"),
-    ("PATCH", rf"linked-docs/{_S}"),
-    ("POST", rf"meetings/{_S}/delete"),
-    ("POST", "meetings/granola/sync"),
-    ("POST", rf"meetings/{_S}/review"),
-    ("POST", "meetings/review"),
-    ("POST", "meetings/settings"),
-    ("POST", rf"(integrations|tools)/{_S}/learnings"),
-    ("POST", rf"(integrations|tools)/{_S}/learnings/{_S}/delete"),
-    ("POST", r"health/bot-access/dismiss"),
-    # People and access. The route asks for the click on what needs it.
-    ("POST", r"access/(people|humans)"),
-    ("POST", rf"access/(people|humans)/{_S}"),
-    ("PUT", r"access/rules"),
-    # Groups: an owner or an admin changes them (the route says so), and a delete moves what is in the group up.
-    ("POST", r"groups"),
-    ("PATCH", rf"groups/{_S}"),
-    ("DELETE", rf"groups/{_S}"),
-    # The order of a manager's reports on the chart: whoever may put reports under that manager (the route checks).
-    ("PUT", rf"org/order/{_S}"),
-    # Which Slack channels bots read and post in: an owner or an admin's call, which the route checks.
-    ("POST", r"slack/channels"),
-    ("POST", r"slack/channels/remove"),
-    # Linking a thread to a Slack channel, taking the link away and checking a suspended one again: an owner's or an
-    # admin's call, which the route checks (backend/modules/channels/slack/slack_threads.py).
-    ("POST", r"slack/links"),
-    ("DELETE", rf"slack/links/{_S}"),
-    ("POST", rf"slack/links/{_S}/resume"),
-    # Calls: starting one, ending it, adding or removing its bots, asking again for action items and leaving. A join
-    # or a token is left out: it hands the person's media token to Agent Ops, so it stays with the person.
-    ("POST", rf"threads/{_S}/calls"),
-    ("POST", rf"calls/{_S}/(end|leave|bots|action-items/retry)"),
-    ("DELETE", rf"calls/{_S}/bots/{_S}"),
-    # Withdrawing a held write to edit and resend it: its author's own call (backend/org_rule_check.py).
-    ("POST", rf"rule-holds/{_S}/withdraw"),
-    # Who reads an inbox: the route checks the person may change it.
-    ("PUT", rf"inbound/inboxes/{_S}/audience"),
-    ("POST", rf"credentials/{_S}/grants"),
-    ("POST", rf"credentials/{_S}/grants/{_S}/revoke"),
-    ("DELETE", rf"credentials/{_S}"),
-    # Computers: a restart, a model sign-in (its code is pasted in the app, never here), who may open its screen (opening
-    # one is the person's own, in the app), inbox sharing where one owner runs
-    # everything (the route says where), its name and how many turns it runs at once (owners and admins, which the routes check). Limits are spending: lowering one is always direct; raising one, and the providers,
-    # are direct unless the owner's rule says otherwise (TIGHTENED).
-    # The rc.1 spelling runners/{rid}/inbox-only is kept (deprecated, same handler); the rest are computers/ only.
-    ("POST", rf"(runners|computers)/{_S}/inbox-only"),
-    ("POST", rf"computers/{_S}/(restart|logins|screen|label|turns-at-once)"),
-    ("POST", rf"computers/{_S}/logins/{_S}/cancel"),
-    ("PUT", r"providers"),
-    ("PUT", r"usage/limits"),
-    ("PUT", rf"usage/limits/{_S}"),
-    ("PUT", rf"usage/pools/(company|groups/{_S})"),
-    ("POST", r"limits/release"),
-    # The Tico AI Gateway address, off or back to automatic is a provider change too (the owner's, which the route
-    # checks). Saving its key is a secret, refused in the request; checking it changes nothing.
-    ("PUT", r"providers/gateway"),
-    ("DELETE", r"providers/gateway"),
-    ("POST", r"providers/gateway/automatic"),
-    # Paid by uses the requesting person's rights and takes effect on the next turn.
-    ("PUT", rf"bots/{_S}/subscriptions"),
-    ("DELETE", rf"model-subscriptions/{_S}"),
-    # A message or chat to a bot stays in the team; a message to a person is a card (`classify`).
-    ("POST", rf"chat/{_S}"),
-    ("POST", r"system/update(/check)?"),
-    # Sleep when idle: an owner's or an admin's call, which the route checks.
-    ("POST", r"sleep"),
-    # Incoming triggers and their Tico Gateway addresses: whoever manages the trigger (backend/triggers.py), never
-    # Agent Ops' own right to manage every trigger while it works for someone.
-    ("POST", r"triggers"),
-    ("POST", rf"triggers/{_S}"),
-    ("POST", rf"triggers/{_S}/(rotate|signing|recover|delete)"),
-    ("POST", rf"triggers/{_S}/deliveries/.+/replay"),
-    ("POST", rf"triggers/{_S}/relay(/(rotate|wake|delete))?"),
-    # Tags (a tag's owner), the release schedule and Release now, screening's modes and Test, the team's run budget
-    # and Tico's own jobs (an owner or an admin): each route checks the person.
-    ("POST", r"tags"),
-    ("POST", rf"tags/{_S}(/instances)?"),
-    ("PATCH", r"release-schedule"),
-    ("POST", r"release/now"),
-    ("PUT", r"screening"),
-    ("POST", r"screening/test"),
-    ("POST", r"settings/turn-budgets"),
-    ("PUT", rf"system-routines/{_S}"),
-    ("POST", rf"system-routines/{_S}/run"),
-    ("POST", r"general-manager/turn-(on|off)"),
-)
-
-# Cards again when the owner turned "Agent Ops changes providers and limits without asking" off. A limit lowered is
-# still direct: app.py checks it against what is set.
-GATEWAY = _routes(
-    ("PUT", r"providers/gateway"), ("DELETE", r"providers/gateway"), ("POST", r"providers/gateway/automatic")
-)
-TIGHTENED = (
-    _routes(
-        ("PUT", r"providers"),
-        ("PUT", r"usage/limits"),
-        ("PUT", rf"usage/limits/{_S}"),
-        ("PUT", rf"usage/pools/(company|groups/{_S})"),
-    )
-    + GATEWAY
-)
-LIMITS = re.compile(API + rf"usage/limits(/{_S})?")
-
-# Comes back as a Confirm card; it runs only on the person's own click, as them.
-CONFIRM = _routes(
-    ("PATCH", r"limits"),
-    ("PUT", r"letters/settings"),
-    ("PUT", rf"letters/outboxes/company/grants/(bot|person)/{_S}"),
-    ("DELETE", rf"letters/outboxes/company/grants/(bot|person)/{_S}"),
-    ("PUT", rf"letters/bots/{_S}/settings"),
-    ("PUT", rf"postal/addresses/{_S}/grants/(bot|person)/{_S}"),
-    ("DELETE", rf"postal/addresses/{_S}/grants/(bot|person)/{_S}"),
-    ("PUT", r"postal/settings"),
-    ("POST", rf"(people|humans)/{_S}"),
-    ("PUT", r"access/limits"),
-    ("PUT", r"access/allow"),
-    ("DELETE", rf"automations/{_S}"),
-    ("POST", rf"automations/{_S}/delete"),
-    ("POST", rf"computers/{_S}/(member-bots|revoke|browser-host)"),
-    ("POST", rf"(goal-proposals|proposals)/{_S}/decide"),
-    ("POST", r"support/tickets"),
-    ("PATCH", rf"files/{_S}"),
-    # Deleting a file for good removes its bytes: always the owner's own tap.
-    ("DELETE", rf"files/{_S}"),
-    ("PUT", r"directory"),
-    ("POST", r"directory/sync"),
-    ("POST", r"directory/preview"),
-    ("POST", r"slack/disconnect"),
-    ("POST", r"github/app/disconnect"),
-    # Picking a seat's candidate makes a bot (recruiting._may_hire: only on the person's own confirmation).
-    ("POST", rf"seats/{_S}/hire"),
-    # Aligned with settings_entries.py (`confirm` tier): changing bot access, owners, or archiving asks for a tap.
-    ("POST", rf"bots/{_S}/(owners|co-owners|archive)"),
-    ("POST", rf"bots/{_S}/access"),
-    ("PUT", rf"bots/{_S}/access"),
-)
-
-# The messages route is a card unless it names a bot (`classify`).
-MESSAGES = re.compile(API + r"messages")
-
-# Confirm-card routes only an owner or an admin may ask for: a member is told so at once, not handed a card that fails.
-ADMIN_ONLY = _routes(
-    ("PUT", r"letters/settings"),
-    ("PUT", rf"letters/outboxes/company/grants/(bot|person)/{_S}"),
-    ("DELETE", rf"letters/outboxes/company/grants/(bot|person)/{_S}"),
-    ("PUT", r"providers"),
-    ("PUT", r"access/(limits|allow)"),
-    ("PUT", r"usage/limits"),
-    ("PUT", rf"usage/pools/(company|groups/{_S})"),
-    ("POST", rf"computers/{_S}/(member-bots|browser-host)"),
-    ("POST", r"system/update"),
-    ("PUT", r"directory"),
-    ("POST", r"directory/(sync|preview)"),
-    ("POST", r"(slack|github/app)/disconnect"),
-    ("POST", rf"credentials/{_S}/grants/{_S}/revoke"),
-)
-
-# Always the person's own tap when Agent Ops acts for them, whatever they said in chat: handing over the company, updating
-# Tico, and a computer's one-time code (shown on the card once they tap, never in Agent Ops' answer).
-ALWAYS = _routes(("POST", r"access/owner"), ("POST", r"system/update"), ("POST", r"enrollments"))
-# Owner-only: a member or an admin is told so at once, not handed a card that fails (the Gateway connection included).
-OWNER_ONLY = _routes(("POST", r"access/owner"), ("DELETE", rf"files/{_S}")) + GATEWAY
-# Team rules that set Agent Ops' own powers: a change to one of them is always the person's own tap.
-OWN_POWER_RULES = ("agent_ops_direct", "agent_ops_manages_bots", "managers_manage_reports")
+# Route classifications live in the single declarative table `backend/route_policy.py`.
+# Derived views below keep backward compatibility for callers/tests inspecting module attributes.
+THREADS = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.agent_ops == "threads") if m is not None]
+DO = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.agent_ops in ("do", "tightened")) if m is not None]
+TIGHTENED = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.agent_ops == "tightened") if m is not None]
+CONFIRM = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.agent_ops == "confirm") if m is not None]
+ALWAYS = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.always_card) if m is not None]
+ADMIN_ONLY = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.admin_only) if m is not None]
+OWNER_ONLY = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.owner_only) if m is not None]
+OWN_POWER_RULES = team_rules.OWN_POWER_RULES
 RULES = re.compile(API + r"access/rules")
-
-# Hand a secret's value back to whoever calls: Agent Ops acting for a person is refused, with where the person does it.
-PERSON_ONLY = [
-    (
-        "POST",
-        re.compile(API + rf"credentials/{_S}/reveal"),
-        "A stored credential's value is shown only to a person, in Credentials",
-    ),
-    (
-        "POST",
-        re.compile(API + rf"access/(people|humans)/{_S}/password"),
-        "A person makes someone a password in Settings > Humans",
-    ),
-    ("POST", re.compile(API + r"me/tokens"), "A person makes their own personal API token in Settings"),
-    ("POST", re.compile(API + r"directory/scim-token"), "The owner makes a SCIM token in Settings > Humans"),
-    (
-        "GET",
-        re.compile(API + rf"website-tools/{_S}/accounts/{_S}/code"),
-        "A website account's 2FA code is shown only to a person, in Tools",
-    ),
-]
-DETAIL_PERSON_ONLY = ": its value never goes to a bot, so Agent Ops does not do this for you."
-
-# Read as the person, except what hands back a secret or is a computer's own channel.
-NO_READ = re.compile(
-    API
-    + r"(credential-runtime|runner-credential-(migration|grants)|me/tokens.*|mcp|agents/setup-script|jobs.*|attempts.*"
-    r"|runner-logins.*|runner-(model|gateway)-credentials|runners/desired|runners/assignments|runners/eligible|runners/me/events|directory/scim-token"
-    r"|runner-browser-commands.*|website-tools/[^/]+/accounts/[^/]+/(browser/frame|code))"
-)
+LIMITS = re.compile(API + rf"usage/limits(/{_S})?")
+MESSAGES = re.compile(API + r"messages")
+NO_READ = route_policy.NO_READ
+DETAIL_PERSON_ONLY = route_policy.DETAIL_PERSON_ONLY
 
 # Named like a secret: refused whatever route it is on.
 SECRET_KEYS = re.compile(
@@ -578,67 +318,22 @@ DETAIL_ROUTE = "Agent Ops does not do this for a person. If the app can do it an
 
 def normalize(path):
     """The route as `/api/v2/...` with plain characters only, or None."""
-    from .assistant import normalize_path
-
-    path = str(path or "")
-    if not path.startswith(API):
-        path = API + path.lstrip("/")
-    return normalize_path(path)
+    return route_policy.normalize_path(path)
 
 
 def classify(method, path, body=None, rules=None, to_bot=None):
-    """`do`, `confirm` or None (not delegable) for this request. `rules` are the team's (backend/team_rules.py);
-    `to_bot(name)` says a message's recipient is a bot."""
-    path = normalize(path)
-    method = str(method or "").upper()
-    if not path:
-        return None
-    if method == "GET":
-        return None if NO_READ.fullmatch(path) else "do"
-    if method == "PUT" and path == API + "system/suggestions":
-        # Outcome reporting follows the owner's words; sharing counts needs the owner's own consent in Settings.
-        return "do" if isinstance(body, dict) and set(body) == {"report_suggestion_outcomes"} else None
-    if (
-        method == "PATCH"
-        and path == API + "limits"
-        and isinstance(body, dict)
-        and body.get("target") in ("alerts_company", "alerts_me")
-    ):
-        # Alert spending caps are person-only (personal_alerts.person rejects every non-empty via).
-        return None
-    if any(m == method and p.fullmatch(path) for m, p in CONFIRM):
-        return "confirm"
-    if method == "PUT" and RULES.fullmatch(path) and confirm_rules(body):
-        return "confirm"
-    if method == "POST" and MESSAGES.fullmatch(path):
-        return "do" if to_bot and isinstance(body, dict) and to_bot(body.get("to")) else "confirm"
-    if (
-        rules
-        and not rules.get("agent_ops_direct", True)
-        and any(m == method and p.fullmatch(path) for m, p in TIGHTENED)
-    ):
-        return "confirm"
-    if any(m == method and p.fullmatch(path) for m, p in DO + THREADS):
-        return "do"
-    return None
+    """`do`, `confirm` or None (not delegable) for this request (backend/route_policy.py)."""
+    return route_policy.agent_ops_classify(method, path, body=body, rules=rules, to_bot=to_bot)
 
 
 def person_only(method, path):
     """Why Agent Ops acting for a person may not make this call (the route hands a secret's value back), or ""."""
-    path, method = normalize(path), str(method or "").upper()
-    return next(
-        (why + DETAIL_PERSON_ONLY for m, p, why in PERSON_ONLY if path and m == method and p.fullmatch(path)), ""
-    )
+    return route_policy.agent_ops_person_only(method, path)
 
 
 def owner_only(method, path, body=None):
     """A card only the owner may ask for: handing over the company, and the team rules that set Agent Ops' own powers."""
-    path, method = normalize(path), str(method or "").upper()
-    if not path:
-        return False
-    return any(m == method and p.fullmatch(path) for m, p in OWNER_ONLY) or (
-        method == "PUT" and bool(RULES.fullmatch(path)) and own_powers(body)
-    )
+    return route_policy.agent_ops_owner_only(method, path, body=body)
 
 
 AUTOMATION_DELETE = (re.compile(API + rf"automations/({_S})"), re.compile(API + rf"automations/({_S})/delete"))
@@ -652,40 +347,19 @@ def automation_deleted(method, path):
 
 
 def own_powers(body):
-    names = (*OWN_POWER_RULES, *team_rules.OLD_NAMES)  # a card saved before the rename sends the old names
-    return isinstance(body, dict) and any(body.get(name) is not None for name in names)
+    return route_policy.own_powers(body)
 
 
 def confirm_rules(body):
     """Whether a `PUT access/rules` body changes any team rule that settings_entries.py marks `confirm`."""
-    if not isinstance(body, dict):
-        return False
-    from . import settings_entries
-
-    direct = {k for k, (_, kind, _) in settings_entries._RULE_NAMES.items() if kind == "direct"}
-    return own_powers(body) or any(k not in direct and v is not None for k, v in body.items())
+    return route_policy.confirm_rules(body)
 
 
 def card_for_person(method, path, body=None, rules=None, lowers=None, *, force_confirm=False):
-    """Whether Agent Ops acting for a person answers with a Confirm card in their chat instead of making the change: the
-    routes that always need their own tap (ALWAYS, confirm-tier team rules), the CONFIRM routes and, when
-    the team turned `agent_ops_direct` off, providers and limits (TIGHTENED) unless `lowers()` says the change only lowers
-    a limit. Taking a credential grant back stays direct, as giving one to a bot is. A run never confirms for anyone."""
-    path, method = normalize(path), str(method or "").upper()
-    if not path or method in ("GET", "HEAD", "OPTIONS"):
-        return False
-    if force_confirm:
-        return True
-    match = lambda routes: any(m == method and p.fullmatch(path) for m, p in routes)
-    if match(ALWAYS) or match(CONFIRM):
-        return True
-    if method == "PUT" and RULES.fullmatch(path) and confirm_rules(body):
-        return True
-    if match(TIGHTENED):
-        if rules is None or rules.get("agent_ops_direct", True):
-            return False
-        return not (LIMITS.fullmatch(path) or path.startswith(API + "usage/pools/")) or not (lowers and lowers())
-    return False
+    """Whether Agent Ops acting for a person answers with a Confirm card in their chat instead of making the change."""
+    return route_policy.agent_ops_card_for_person(
+        method, path, body=body, rules=rules, lowers=lowers, force_confirm=force_confirm
+    )
 
 
 # The card's line for what Agent Ops asked to do, in plain words; the card lists every field it sends.
@@ -793,26 +467,8 @@ def card_summary(method, path, body=None):
     return "Make this change in " + where.replace("its ", "the bot's ") + " for you"
 
 
-# What a request a bot carried for a person (app.py carried_request) does with the person's rights: their own work
-# items, never who may do what or what it costs. Everything else runs with the asking bot's rights, and a refusal
-# becomes the person's Confirm card. An allow-list, so a new route lends nothing until it is added here.
-CARRIED = _routes(
-    ("POST", r"tasks"),
-    ("POST", r"tasks/dry-run"),
-    ("POST", rf"tasks/{_S}"),
-    ("POST", rf"tasks/{_S}/(comments|links|ask)"),
-    ("POST", r"docs"),
-    ("PATCH", rf"docs/{_S}"),
-    ("POST", r"linked-docs"),
-    ("PATCH", rf"linked-docs/{_S}"),
-    ("POST", r"goals"),
-    ("POST", rf"goals/{_S}"),
-    ("POST", rf"goals/{_S}/(status|checkins|kpis)"),
-    ("POST", rf"goals/{_S}/kpis/{_S}"),
-    ("POST", r"kpis"),
-    ("POST", rf"kpis/{_S}"),
-    ("POST", rf"kpis/{_S}/readings"),
-)
+# Derived from backend/route_policy.py (kept mutable as a list so tests monkeypatching CARRIED keep working).
+CARRIED = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.carried) if m is not None]
 
 
 def carried_lends(method, path):
@@ -826,18 +482,16 @@ OWN_TASK_END = re.compile(API + rf"tasks/({_S})/(done|move|snooze)")
 
 
 # A manager bot's report, made, archived or restored by Agent Ops on the manager's ask (backend/report_managers.py).
-LIFECYCLE = _routes(("POST", r"bots"), ("POST", rf"bots/{_S}/archive"), ("POST", rf"bots/{_S}/restore"))
+LIFECYCLE = [(m, p) for m, p in route_policy.patterns_where(lambda r: r.lifecycle) if m is not None]
 
 
 def lifecycle_call(method, path):
     """Whether this call creates, archives or restores a bot: the routes a manager bot's ask may reach through Agent Ops."""
-    path, method = normalize(path), str(method).upper()
-    return bool(path) and any(m == method and p.fullmatch(path) for m, p in LIFECYCLE)
+    return route_policy.agent_ops_lifecycle(method, path)
 
 
 def admin_only(method, path):
-    path = normalize(path)
-    return bool(path) and any(m == str(method).upper() and p.fullmatch(path) for m, p in ADMIN_ONLY)
+    return route_policy.agent_ops_admin_only(method, path)
 
 
 def secret_in(value, _depth=0):
@@ -951,7 +605,7 @@ def default_delegable(method, path, body=None, query=None, resolve=None):
         and re.fullmatch(API + rf"computers/{_S}/logins(?:/{_S}(?:/cancel)?)?", path)
     ):
         return classify(method, path, body) == "do"
-    if path and any(m == str(method).upper() and p.fullmatch(path) for m, p in THREADS):
+    if path and route_policy.agent_ops_threads(method, path):
         return classify(method, path, body) == "do"
     if not path or OWN.fullmatch(by_id(path, resolve)):  # its own routes by the bot's id; the rest as sent
         return False
@@ -962,7 +616,7 @@ def default_delegable(method, path, body=None, query=None, resolve=None):
         )
     # The person's own card or plain refusal (`card_for_person`, `person_only`) reaches a client that sends no
     # header too, not Agent Ops' own 403.
-    if any(m == str(method).upper() and p.fullmatch(path) for m, p in ALWAYS) or person_only(method, path):
+    if route_policy.agent_ops_always(method, path) or person_only(method, path):
         return True
     return classify(method, path, body) in ("do", "confirm")
 
@@ -1135,11 +789,24 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             # and private reads intersect the requester with the bot doing the work.
             # Never confirmed: only the person's own tap on a Confirm card is (auth.py, x-tico-assistant-action), so
             # every route's "always a click" rule (`risky`) asks them.
+            # Live-recheck authority on every delegated action (never trust stamped provenance as a grant).
             if H.is_human(principal.actor):
+                principal = auth.fresh_identity(c, principal)
                 lent = {"for": principal.actor, "cited": cited, "run": run}
                 if via != "botops":
                     lent["by"] = agent  # the Tools Owner names itself on what it does for the person
                 H.DELEGATION.set(lent)  # pyright: ignore[reportArgumentType] - typed by its None default
+                H.DELEGATION_ORIGIN.set(
+                    H.make_delegation_origin(
+                        principal=principal.actor,
+                        delegate=agent,
+                        via=via,
+                        kind=run,
+                        cited=str(cited or ""),
+                        attempt_id=str(who.attempt_id or ""),
+                        confirmed=False,
+                    )
+                )
             return replace(
                 principal,
                 via=via,
@@ -1500,6 +1167,11 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
         """The bot a task was filed for, when Agent Ops filed it with rights that bot's hand-off lent (carried_request):
         it lends what that bot's rights do, never the person's, or a carried call could file itself a task that lends
         everything. None for any other task."""
+        task = H.task(c, task_id)
+        stamped = H._json((task or {}).get("delegation_origin"), {})
+        if isinstance(stamped, dict) and stamped.get("kind") == "carried":
+            cited = H.message(c, stamped.get("cited") or "")
+            return cited["recipient_id"] if cited and H.is_bot(cited["recipient_id"]) else who.actor
         made = c.execute(
             "SELECT detail FROM events WHERE action='task.create' AND target=? ORDER BY created_at,id LIMIT 1",
             (task_id,),
@@ -1782,6 +1454,7 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                 return None, asker
         # Runs on an executor thread: the delegation record is read back here and set again for the route.
         token = H.DELEGATION.set(None)
+        origin_token = H.DELEGATION_ORIGIN.set(None)
         try:
             with store.read() as c:
                 try:
@@ -1793,8 +1466,10 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                     request.state.own_rights = True
                     return None, None
             request.state.delegation = H.DELEGATION.get()
+            request.state.delegation_origin = H.DELEGATION_ORIGIN.get()
         finally:
             H.DELEGATION.reset(token)
+            H.DELEGATION_ORIGIN.reset(origin_token)
         with store.read() as c:
             if acting.actor == who.actor:
                 return None, None

@@ -96,7 +96,7 @@ def access_limits(request: Request, body: M.AccessLimits, deps: Injected):
 
 @router.put("/api/v2/access/rules")
 def access_rules(request: Request, body: M.AccessRules, deps: Injected):
-    """Turn the team's fast defaults off, or back on (backend/team_rules.py). The owner; an admin may change only
+    """Turn the company's rules off, or back on (backend/team_rules.py). The owner; an admin may change only
     the rules in `team_rules.ADMIN_RULES` (Stale ticket review, Start fresh when the topic changes)."""
     store = deps.store
     auth = deps.auth
@@ -104,7 +104,8 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     admin_only = _services(request).admin_only
     owner_only = _services(request).owner_only
     who = request.state.identity
-    sent = {name for name, value in body.model_dump().items() if value is not None}
+    dumped = body.model_dump()
+    sent = {name for name, value in dumped.items() if value is not None}
     if sent and sent <= set(team_rules.ADMIN_RULES):
         gate, what = admin_only, "changes " + ", ".join(sorted(sent))
     else:
@@ -112,15 +113,54 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     gate(who, what)
     # A retry of a request made before the rename hashed the rules' old names (team_rules.OLD_NAMES).
     legacy = {new: old for old, new in team_rules.OLD_NAMES.items()}
+
+    def work(c):
+        saved = team_rules.save(c, who.actor, dumped)
+        return {
+            **saved,
+            "company_rules": team_rules.company_rules(c),
+            "retired_overrides": team_rules.retired_overrides(c),
+        }
+
     result = mutate(
         request,
         body,
-        lambda c: team_rules.save(c, who.actor, body.model_dump()),
+        work,
         check=_again(auth, gate, who, what),
-        retry_body=lambda _c, _result: {legacy.get(k, k): v for k, v in body.model_dump().items()},
+        retry_body=lambda _c, _result: {legacy.get(k, k): v for k, v in dumped.items()},
     )
     with store.read() as c:
         auth.sync_access(c)  # who is a credential administrator follows the rule
+    return result
+
+
+@router.delete("/api/v2/access/rules/retired/{key}")
+def access_rules_clear_retired(request: Request, key: str, deps: Injected):
+    """Explicitly clear one retired restrictive rule override (`admin_credentials`, `admin_sql`, `member_tokens`).
+    Owner only."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    owner_only = _services(request).owner_only
+    who = request.state.identity
+    owner_only(who, "clears a retired rule override")
+
+    def work(c):
+        saved = team_rules.clear_retired_override(c, who.actor, key)
+        return {
+            "rules": saved,
+            "company_rules": team_rules.company_rules(c),
+            "retired_overrides": team_rules.retired_overrides(c),
+        }
+
+    result = mutate(
+        request,
+        M.Empty(),
+        work,
+        check=_again(auth, owner_only, who, "clears a retired rule override"),
+    )
+    with store.read() as c:
+        auth.sync_access(c)
     return result
 
 

@@ -470,8 +470,8 @@ def role_of(access, owner_email, email):
     return "admin" if email in access["admins"] else "member"
 
 
-def can_create_bots(person, role):
-    return role in ("owner", "admin") or (person or {}).get("create_bots") is not False
+def can_create_bots(person, role, *, members_allowed=True):
+    return role in ("owner", "admin") or (members_allowed and (person or {}).get("create_bots") is not False)
 
 
 def can_add_people(person, role, domains_):
@@ -969,6 +969,9 @@ def view(c, settings, roster, proxy_kind, owner_id):
     owner, access = load_owner(c, settings), load_access(c, settings)
     domains_ = company_domains(c, settings, owner["email"])
     home = home_domain(owner["email"], access["allowed_domains"])
+    from . import team_rules
+
+    members_allowed = team_rules.load(c)["members_add_bots_and_keys"]
     people = []
     for p in roster["people"]:
         left = bool(p.get("hidden"))
@@ -984,7 +987,7 @@ def view(c, settings, roster, proxy_kind, owner_id):
                 "owner": role == "owner",
                 "role": role,
                 "bot_admin": role == "admin",
-                "create_bots": can_create_bots(p, role),
+                "create_bots": can_create_bots(p, role, members_allowed=members_allowed),
                 "add_people": can_add_people(p, role, domains_),
                 "add_people_default": p.get("add_people") is None,
                 "sign_in": bool(p.get("sign_in", True)),
