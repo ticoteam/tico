@@ -607,6 +607,8 @@ def _bot_denial(c, v, row, root, audience):
 def _bot_standing(c, v, root, audience):
     if audience == "shared":
         return (not v.runner_turn) and (_participates(v.actor, root) or home_owner(root) == v.actor)
+    if audience == "personal" and root.get("room_key"):
+        return (not v.runner_turn) and (_participates(v.actor, root) or _room_bot_is(root, v.actor))
     if audience == "company":
         return v.runner_turn or _participates(v.actor, root)
     if audience == "team":
@@ -929,7 +931,7 @@ def prime_owners(c, v, roots):
     root the viewer started are decided before that check, so they are not read."""
     if read_cache.cache(c) is None:
         return
-    ids = [r["id"] for r in roots if audience_of(r) != "home" and r.get("owner_id") != v.actor]
+    ids = [r["id"] for r in roots if audience_of(r) not in HOME_AUDIENCES and r.get("owner_id") != v.actor]
     found = set()
     for part in H.chunks(list(dict.fromkeys(ids))):
         found.update(
@@ -1087,20 +1089,29 @@ def readable_sql(
         )
         participant = _participant_sql("r", me)
         if internal:
-            # An internal bot reads company threads and its own group's team threads; shared rooms stay turn-grant only.
+            # An internal bot reads company threads and its own group's team threads; shared rooms and keyed personal
+            # rooms stay turn-grant only.
             standing = (
-                f"COALESCE(r.audience,'participants')<>'shared' AND ({participant} OR r.audience='company' OR "
-                f"(r.audience='team' AND r.audience_group_id IN {_qlist(v.chain(c))}))"
+                f"(COALESCE(r.audience,'participants')<>'shared' "
+                f"AND NOT (r.audience='personal' AND COALESCE(r.room_key,'')<>'') AND {participant}) "
+                f"OR r.audience='company' "
+                f"OR (r.audience='team' AND r.audience_group_id IN {_qlist(v.chain(c))})"
+            )
+            personal_term = (
+                f"(r.audience='personal' AND COALESCE(r.room_key,'')='' AND {_member_sql_term(t, 'r', names)})"
             )
         else:
             standing = f"{participant} OR (r.audience='shared' AND r.owner_id={me})"
+            personal_term = (
+                f"(r.audience='personal' AND ((COALESCE(r.room_key,'')='' AND {_member_sql_term(t, 'r', names)}) "
+                f"OR (COALESCE(r.room_key,'')<>'' AND {room_bot}={slug})))"
+            )
         terms = (
             f"({grant} OR {own_ask} OR {root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE "
             f"(r.task_id IS NULL OR r.task_id IN ({tasks})) AND (r.audience<>'task' OR r.task_id IS NOT NULL) AND ("
             f"r.audience='task' OR {standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
             f"OR (r.audience='members' AND {_member_sql_term(t, 'r', names)}) "
-            f"OR (r.audience='personal' AND ((COALESCE(r.room_key,'')='' AND {_member_sql_term(t, 'r', names)}) "
-            f"OR (COALESCE(r.room_key,'')<>'' AND {room_bot}={slug}))))))"
+            f"OR {personal_term})))"
         )
         return scoped(f"({terms}) AND {fence}")
     owner = v.role == "owner"

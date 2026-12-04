@@ -45,7 +45,7 @@ export function Settings({ thread: t, onClose }: { thread: Thread; onClose: () =
   const teams = Array.isArray(groups.data) ? groups.data : [];
   // A team reads it as `team:<id>` (ui threads-page "A team" and its pick).
   const reader = audience === 'team' ? `team:${t.audience_group_id ?? ''}` : audience;
-  const deletable = root && manage && t.audience !== 'home' && t.deletable !== false;
+  const deletable = root && manage && t.audience !== 'home' && t.audience !== 'shared' && t.deletable !== false;
 
   const del = async () => {
     if (await press('threads.delete', { thread: t.id })) onClose();

@@ -1296,7 +1296,7 @@ def check_post(c, who, thread, mentioned, target, in_reply_to=None, ctx=None):
     receivers += [a for a in mentioned if T.audience_has(c, thread, a)]
     if audience in ("personal", "participants") and not thread.get("parent_id"):
         receivers += T._dm_members(c, root)
-    if audience == "home":
+    if audience in T.HOME_AUDIENCES:
         receivers.append(T.home_owner(root))
     task_id = root.get("task_id") if audience == "task" else None
     # A sub-thread's post answers the message it hangs from, and whoever wrote to the bot in the thread above it.

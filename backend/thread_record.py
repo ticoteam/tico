@@ -668,7 +668,7 @@ def plan(
     if audience in ("personal", "participants") and not thread.get("parent_id"):
         for actor in T._dm_members(c, root):  # pyright: ignore[reportPrivateUsage]
             wanted.setdefault(actor, "dm")
-    if audience == "home":
+    if audience in T.HOME_AUDIENCES:
         owner = T.home_owner(root)
         if owner and owner.startswith(("bot:", "human:")):
             wanted.setdefault(owner, "home")
@@ -1090,7 +1090,7 @@ def solicited(
     root = T.root_of(c, row)
     audience = T.audience_of(root)
     direct = audience in ("personal", "participants")
-    if direct or (addressed and audience != "home"):
+    if direct or (addressed and audience not in T.HOME_AUDIENCES):
         stored = c.execute("SELECT owner_id FROM conversations WHERE id=?", (got(root)["id"],)).fetchone()
         if (stored and stored[0] == person) or H._opener(c, got(root)["id"]) == person:  # pyright: ignore[reportPrivateUsage]
             return True

@@ -562,7 +562,7 @@ def shared_item(c, item, bot):
         if not room:
             return False
         audience = threads.audience_of(room)
-        if audience == "home":
+        if audience in threads.HOME_AUDIENCES:
             owner = threads.home_owner(room) or ""
             if (
                 not owner.startswith("bot:")

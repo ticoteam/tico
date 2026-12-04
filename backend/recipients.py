@@ -247,7 +247,7 @@ def require_recipient(
         conv = H.conversation(c, conversation_id)
         if not conv:
             raise Problem("not_found", "Conversation not found", 404)
-        if conv.get("audience") == "home":
+        if conv.get("audience") in threads.HOME_AUDIENCES:
             allowed = threads.readable(c, threads.actor_viewer(c, to), conv["id"])
         else:
             allowed = to in threads.legacy_participants(c, conv) or (

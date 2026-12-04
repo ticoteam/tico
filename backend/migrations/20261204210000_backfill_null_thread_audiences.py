@@ -68,7 +68,7 @@ def up(conn):
         rkey = str(room_key or "")
         if rkey.startswith(MEETING_PREFIX):
             audience, new_owner = "meeting", owner_id
-        elif kind == "task" and task_id:
+        elif kind == "task" and (task_id or scope == "task"):
             audience, new_owner = "task", owner_id
         elif scope == "personal":
             audience = "personal"
@@ -87,19 +87,19 @@ def up(conn):
             )
             new_owner = None if collides else candidate
             if has_members and not rkey and candidate:
-                has_any = conn.execute("SELECT 1 FROM thread_members WHERE thread_id=? LIMIT 1", (cid,)).fetchone()
-                if not has_any:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO thread_members"
-                        "(id, thread_id, actor, role, added_by, created_at, updated_at) "
-                        "VALUES (?, ?, ?, 'owner', ?, ?, ?)",
-                        (str(uuid.uuid4()), cid, candidate, candidate, now, now),
-                    )
+                # Preserve legacy owner-only visibility: remove any stray non-owner member rows and ensure the owner row.
+                conn.execute("DELETE FROM thread_members WHERE thread_id=? AND actor<>?", (cid, candidate))
+                conn.execute(
+                    "INSERT OR IGNORE INTO thread_members"
+                    "(id, thread_id, actor, role, added_by, created_at, updated_at) "
+                    "VALUES (?, ?, ?, 'owner', ?, ?, ?)",
+                    (str(uuid.uuid4()), cid, candidate, candidate, now, now),
+                )
         elif scope == "shared":
             bot = _shared_bot(rkey, parts)
-            # No identifiable bot: keep audience='shared' with NULL owner_id (fail-closed, never widen to participants).
+            # Preserve an explicit stored owner_id; otherwise infer from bot, or fail-closed with NULL.
             audience = "shared"
-            new_owner = owner_id or ("bot:" + bot) if bot else None
+            new_owner = owner_id or (("bot:" + bot) if bot else None)
         else:
             audience, new_owner = "participants", owner_id
         conn.execute(
@@ -143,7 +143,7 @@ def up(conn):
             f"SELECT 'tm-'||NEW.id, NEW.id, COALESCE(NEW.owner_id,{first_human_sql}), 'owner', "
             f"COALESCE(NEW.owner_id,{first_human_sql}), COALESCE(NEW.created_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')), "
             "COALESCE(NEW.created_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) "
-            "WHERE NEW.parent_id IS NULL AND NOT (NEW.kind='task' AND NEW.task_id IS NOT NULL) "
+            "WHERE NEW.parent_id IS NULL AND NOT (NEW.kind='task' AND (NEW.task_id IS NOT NULL OR NEW.scope='task')) "
             f"AND NEW.scope='personal' AND COALESCE(NEW.room_key,'')='' "
             f"AND COALESCE(NEW.owner_id,{first_human_sql}) IS NOT NULL;"
         )
@@ -168,7 +168,7 @@ def up(conn):
         f"    (SELECT NULLIF(r.audience,'') FROM conversations r WHERE r.id={parent_root_sql}),"
         "    'participants') "
         f"  WHEN substr(COALESCE(NEW.room_key,''),1,{len(MEETING_PREFIX)})='{MEETING_PREFIX}' THEN 'meeting' "
-        "  WHEN NEW.kind='task' AND NEW.task_id IS NOT NULL THEN 'task' "
+        "  WHEN NEW.kind='task' AND (NEW.task_id IS NOT NULL OR NEW.scope='task') THEN 'task' "
         "  WHEN NEW.scope='personal' THEN 'personal' "
         "  WHEN NEW.scope='shared' THEN 'shared' "
         "  ELSE 'participants' END, "
@@ -178,7 +178,7 @@ def up(conn):
         "  ELSE NEW.audience_group_id END, "
         "owner_id = CASE "
         "  WHEN NEW.parent_id IS NOT NULL THEN NEW.owner_id "
-        "  WHEN NEW.scope='personal' AND NOT (NEW.kind='task' AND NEW.task_id IS NOT NULL) THEN "
+        "  WHEN NEW.scope='personal' AND NOT (NEW.kind='task' AND (NEW.task_id IS NOT NULL OR NEW.scope='task')) THEN "
         "    CASE WHEN NEW.owner_id IS NOT NULL THEN NEW.owner_id "
         "    WHEN NEW.closed_at IS NULL AND NEW.room_key IS NOT NULL AND EXISTS ("
         "      SELECT 1 FROM conversations o WHERE o.id<>NEW.id AND o.scope='personal' AND o.closed_at IS NULL "
