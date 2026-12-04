@@ -1,10 +1,8 @@
 """An unfinished task's title is taken whatever its case and spacing (hubdb.title_key): creating or renaming another
-task between the same requester and owner, under the same parent, to that title is refused; the General Manager and the
-stale review find the same pairs. Synthetic fixtures."""
+task between the same requester and owner, under the same parent, to that title is refused. Synthetic fixtures."""
 
 import pytest
 
-from backend import general_manager as TM
 from backend.store import H
 
 ANA, OPS = "human:ana", "bot:ops"
@@ -50,14 +48,3 @@ def test_unfinished_titles_are_taken_whatever_their_case_and_spacing(conn):
     parent = H.task_create(conn, ANA, "Plan the release", "x", OPS)
     child = H.task_create(conn, ANA, "PATCH LOGIN", "x", OPS, parent_id=parent["id"])
     assert again["id"] != child["id"]
-
-    # The General Manager pairs twins by the same rule.
-    first = H.task_create(conn, ANA, "Renew the domain", "x", OPS, private=False)
-    # Made before this rule, or by a path that skips it: a twin that differs by inner spacing and case.
-    twin = H.task_create(conn, ANA, "Renew the domain later", "x", OPS, private=False)
-    conn.execute(
-        "UPDATE tasks SET title='renew  THE domain', created_at=? WHERE id=?", (H.shift(H.now(), minutes=1), twin["id"])
-    )
-    H.task_create(conn, ANA, "Renew the lease", "x", OPS, private=False)
-    found = [i for i in TM._duplicates(conn) if "login" not in i["title"].lower()]
-    assert len(found) == 1 and first["id"] in found[0]["why"] and found[0]["task"] == twin["id"]

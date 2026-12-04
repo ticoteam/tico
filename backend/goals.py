@@ -623,21 +623,8 @@ def kpi_log(conn, actor, kpi_id, value, note="", source="", at=None, **fields):
     except ValueError as exc:
         _lint(conn, actor, exc)
     H.event(conn, actor, "kpi.log", kpi_id, {"value": reading["value"], "quality": reading["quality"]})
-    # KPIs never colour a goal (`score`): a reading rescores none, so it never expires a check-in's colour. The
-    # strategy's fit check still reads it.
-    _watch(conn, kpi_id=kpi_id)
+    # KPIs never colour a goal (`score`): a reading rescores none, so it never expires a check-in's colour.
     return reading
-
-
-def _watch(conn, **scope):
-    """The strategy's fit check (backend/strategy.py `watch`) after a reading or a status pass. A failure there is
-    logged and never undoes the reading or the colours."""
-    from . import strategy
-
-    if scope.get("kpi_id") and not strategy.watched(conn, scope["kpi_id"]):
-        return
-    with isolated(conn, "strategy_watch", scope.get("kpi_id") or "all"):
-        strategy.watch(conn, **scope)
 
 
 def kpi_link(conn, actor, goal_id, kpi_id, target):
@@ -857,7 +844,6 @@ def refresh(conn, goal_ids=None, at=None):
                 suggested.append(out)
             elif out and out.get("changed"):
                 changed.append(out)
-    _watch(conn)
     return {"changed": changed, "suggested": suggested, "checked": len([r for r in rows if r])}
 
 

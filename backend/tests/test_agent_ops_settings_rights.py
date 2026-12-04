@@ -16,7 +16,7 @@ def test_an_owner_changes_team_settings_through_agent_ops_and_a_member_is_refuse
         ("tico_release_schedule", {"on": False}),
         ("tico_team_budget", {"hour": 5}),
         ("tico_maintenance_set", {"paused": True}),
-        ("tico_general_manager_set", {"on": True}),
+        ("tico_general_manager_set", {"bot": "off"}),
     ):
         err, result = mcp(api, name, args, ana["token"])
         assert not err, (name, result)

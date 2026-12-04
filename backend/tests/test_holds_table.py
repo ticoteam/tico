@@ -6,7 +6,7 @@ bot)."""
 
 import json
 
-from backend import claim_loads, company_pause, general_manager, holds, invariants, login_holds, maintenance_health
+from backend import claim_loads, company_pause, holds, invariants, login_holds, maintenance_health
 from backend import run_failures, turn_budgets
 from backend.migrations import DIRECTORY, statements
 from backend.store import H
@@ -97,8 +97,6 @@ def test_every_bot_budget_row_moves_open_and_released_and_running_it_again_chang
         assert turn_budgets.words(c, "ops").startswith("Tico stopped ops: 300 runs in the last hour.")
         assert [hold["bot"] for hold in turn_budgets.held(c)] == ["finance", "ops"]
         assert {f["key"] for f in maintenance_health._stop_checks(c)} >= {"turn_budget:ops", "turn_budget:finance"}
-        said = [item["why"] for item in general_manager._held(c)]
-        assert any("ops is held by its turn budget" in why and "300 runs in the last hour" in why for why in said)
 
 
 def test_a_bot_named_like_another_bots_released_row_keeps_every_row(api):
@@ -480,8 +478,6 @@ def test_every_run_backoff_row_moves_open_and_released_and_running_it_again_chan
         assert holds.why(c, "finance") is None and run_failures.get(c, "assistant") == {}
         assert [hold["holdable_id"] for hold in run_failures.held(c)] == ["inbox", "ops"]
         assert {f["key"] for f in maintenance_health._stop_checks(c)} >= {"run_hold:ops", "run_hold:inbox"}
-        said = [item["why"] for item in general_manager._held(c)]
-        assert any("ops is held after five fast failures in a row (sign_in)" in why for why in said)
         assert invariants.sign_in_held(c, None) == ["ops"]
         assert turn_budgets.view(c, "ops", {"config": "{}", "revision": 1})["run_hold"] == {
             "fails": 5,

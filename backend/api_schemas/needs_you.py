@@ -114,19 +114,17 @@ NEEDS_ITEM = obj(
     goal={
         **obj(
             {
-                "kind": {"type": "string", "enum": ["proposal", "recovery", "why"]},
-                "ref": {"type": "string", "description": "The proposal's id; `goals` for the Why lines asked together"},
+                "kind": {"type": "string", "enum": ["proposal"]},
+                "ref": {"type": "string", "description": "The proposal's id"},
                 "mark_id": {
                     "type": ["string", "null"],
                     "description": "The ❓ on its task it was filed with, which this row stands in place of",
                 },
-                "proposals": items("s"),
             },
             required=["kind", "ref", "mark_id"],
         ),
-        "description": "A Goals decision (backend/goal_asks.py asked_of): a proposal or recovery is decided with POST "
-        "/api/v2/proposals/{ref}/decide; the Why lines (`proposals`, the pending Why proposals of theirs it bundles) "
-        "on the Goals page",
+        "description": "A Goals decision (backend/goal_asks.py asked_of): a proposal, decided with POST "
+        "/api/v2/proposals/{ref}/decide",
     },
     tico_ok=described(
         {

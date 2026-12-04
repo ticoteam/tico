@@ -1,7 +1,5 @@
-"""What the Goals page needs from a person is a Strategy Owner task (backend/goal_asks.py): one per KPI or proposal, kind
-and person, in Tasks and Decide, closed by itself once resolved."""
-
-from datetime import datetime, timedelta, timezone
+"""A decision the Goals page needs from a person is a Strategy Owner task (backend/goal_asks.py): one per proposal, kind
+and person, in Tasks and Decide, closed by itself once resolved. An out-of-date measure is listed, never asked."""
 
 import pytest
 
@@ -32,150 +30,90 @@ def stale_asks(api, owner="human:ana"):
     return [a for a in asks(api, owner) if a["kind"] == "kpi_stale"]
 
 
-def test_a_stale_kpi_is_one_task_for_its_owner_closed_by_a_fresh_reading(api):
+def test_a_stale_kpi_is_listed_on_the_goals_page_and_files_no_task(api):
     goal_manager(api)
     kpi = post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})["kpi"]
-    [task] = stale_asks(api)
-    assert (task["kind"], task["ref"], task["status"]) == ("kpi_stale", GA.KPIS_REF, "open")
-    assert task["title"] == "Add a number for Unreported measure"
-    assert task["body"].startswith(task["title"]) and "- Unreported measure: has no reading yet" in task["body"]
-    # The Strategy Owner's task with its question to her: in her Needs you, and on the Goals page with the task named.
-    assert task["id"] in needs_tasks(api, "ana-test")
-    [item] = [i for i in get(api, "goals/needs-you")["items"] if i["kind"] == "kpi_stale"]
-    assert item["task"]["id"] == task["id"] and [k["kpi_id"] for k in item["kpis"]] == [kpi["id"]]
-    assert (item["id"], item["subject"], item["actions"]) == ("kpi_stale:kpis", None, ["open"])
-    assert item["title"] and "ref" not in item and item["created_at"]
-    # Another pass asks nothing twice.
     sync(api)
-    assert [a["id"] for a in stale_asks(api)] == [task["id"]]
-    # A fresh reading closes it at once, as the Strategy Owner.
-    log(api, kpi["id"], 12, period_end=H.now())
-    with api.app.state.store.read() as c:
-        row = H.task(c, task["id"])
-    assert (row["status"], row["closed_by_id"]) == ("closed", MANAGER)
-    assert not [i for i in get(api, "goals/needs-you")["items"] if i["kind"] == "kpi_stale"]
-    # Time passing makes it stale again: the hourly pass asks again, in a new task.
-    later = datetime.now(timezone.utc) + timedelta(days=20)
-    made = sync(api, later)["created"]
-    [again] = stale_asks(api)
-    assert again["status"] == "open" and again["id"] != task["id"] and again["id"] in made
-
-
-def test_several_stale_measures_for_one_person_are_one_task_listing_them_all(api):
-    goal_manager(api)
-    names = ["Calls made", "Demos booked", "Trials started"]
-    kpis = [post(api, "kpis", {"name": name, "owner": "me", "cadence": "weekly"})["kpi"] for name in names]
-    [task] = stale_asks(api)
-    assert task["title"] == "Add numbers for 3 measures"
-    assert all(f"- {name}: has no reading yet" in task["body"] for name in names)
-    [item] = [i for i in get(api, "goals/needs-you")["items"] if i["kind"] == "kpi_stale"]
-    assert {k["kpi_id"] for k in item["kpis"]} == {k["id"] for k in kpis}
-    # Another pass, or another write, files no second task: the one task lists them.
-    post(api, "kpis", {"name": "Refunds issued", "owner": "me", "cadence": "weekly"})
-    sync(api)
-    [same] = stale_asks(api)
-    assert same["id"] == task["id"] and same["title"] == "Add numbers for 4 measures"
-
-
-def test_a_measure_that_gets_a_number_leaves_the_list_and_the_last_one_closes_the_ask(api):
-    goal_manager(api)
-    kpis = [
-        post(api, "kpis", {"name": name, "owner": "me", "cadence": "weekly"})["kpi"]
-        for name in ("Calls made", "Demos booked")
-    ]
-    [task] = stale_asks(api)
-    log(api, kpis[0]["id"], 12, period_end=H.now())
-    # Still open, now for the one measure still waiting.
-    [still] = stale_asks(api)
-    assert (still["id"], still["status"], still["title"]) == (task["id"], "open", "Add a number for Demos booked")
-    assert "Calls made" not in still["body"]
-    log(api, kpis[1]["id"], 7, period_end=H.now())
-    with api.app.state.store.read() as c:
-        row = H.task(c, task["id"])
-    assert (row["status"], row["closed_by_id"]) == ("closed", MANAGER)
     assert stale_asks(api) == []
+    [item] = [i for i in get(api, "goals/needs-you")["items"] if i["kind"] == "kpi_stale"]
+    assert [k["kpi_id"] for k in item["kpis"]] == [kpi["id"]] and "task" not in item
 
 
-def test_a_measure_ask_from_before_the_bundle_is_folded_into_the_one_ask(api):
-    """An install from before the bundle has one ask per measure. Those close as folded into the one ask, which
-    lists the measures still waiting, and their close note never says a reading was logged."""
-    goal_manager(api)
-    kpis = [
-        post(api, "kpis", {"name": name, "owner": "me", "cadence": "weekly"})["kpi"]
-        for name in ("Calls made", "Demos booked")
-    ]
-    [bundle] = stale_asks(api)
-    old = []
+def filed_by_an_older_release(api, kind, ref):
+    """An ask of `kind` as an older release filed it: the Strategy Owner's task with its question to Ana."""
+    from backend import person_asks
+
     with api.app.state.store.transaction() as c:
-        H.task_update(c, "human:ana", bundle["id"], status="closed", note="Replaced by the old asks")
-        c.execute("DELETE FROM goal_asks WHERE kind='kpi_stale'")
-        for kpi in kpis:
-            made = H.task_create(
-                c, MANAGER, f"Log the first {kpi['name']} reading", "Log it.", "human:ana", lint=False, lane="company"
-            )
-            c.execute(
-                "INSERT INTO goal_asks (kind, ref, owner, task_id, created_at) VALUES ('kpi_stale', ?, 'human:ana', ?, ?)",
-                (kpi["id"], made["id"], H.now()),
-            )
-            old.append(made["id"])
-    sync(api)
-    with api.app.state.store.read() as c:
-        rows = [(H.task(c, t)["status"], close_note(c, t)) for t in old]
-    assert rows == [("closed", "Folded into one ask for all measures.")] * 2
-    [folded] = stale_asks(api)
-    assert folded["ref"] == GA.KPIS_REF and folded["status"] == "open"
-    assert all(f"- {name}: has no reading yet" in folded["body"] for name in ("Calls made", "Demos booked"))
+        made = person_asks.ask(
+            c,
+            MANAGER,
+            "human:ana",
+            "Add a number for Unreported measure",
+            "Add it.",
+            "Add a number",
+            "Why",
+            bot=MANAGER,
+            lane="company",
+        )
+        c.execute(
+            "INSERT INTO goal_asks (kind, ref, owner, task_id, created_at) VALUES (?, ?, 'human:ana', ?, ?)",
+            (kind, ref, made["id"], H.now()),
+        )
+    return made["id"]
 
 
-def test_a_bundled_ask_that_closes_does_not_say_it_went_to_another_person(api):
+@pytest.mark.parametrize(
+    ("kind", "ref", "state"),
+    [
+        ("kpi_stale", GA.KPIS_REF, "active"),
+        ("why", GA.WHY_REF, "active"),
+        ("kpi_red", "k1", "active"),
+        ("recovery", "k1", "archived"),
+        ("kpi_stale", GA.KPIS_REF, "quarantined"),
+    ],
+)
+def test_a_retired_ask_closes_as_tico_with_its_question_even_when_the_strategy_owner_cannot_file_asks(
+    api, kind, ref, state
+):
+    """An ask of a kind nothing files any more (an out-of-date measure, a Why line, an off-track KPI, a recovery) is
+    closed by the next pass, with its question, though the Strategy Owner is archived or quarantined."""
     goal_manager(api)
-    mine = post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})["kpi"]
-    goal_with_kpi(api, token="ben-test", owner="ben")  # Ben's own out-of-date measure: his ask, not Ana's
-    [ana_task] = stale_asks(api, "human:ana")
-    assert stale_asks(api, "human:ben")
-    log(api, mine["id"], 12, period_end=H.now())
-    with api.app.state.store.read() as c:
-        row = H.task(c, ana_task["id"])
-        assert row["status"] == "closed" and "Now asked of" not in close_note(c, ana_task["id"])
-
-
-def test_a_retired_ask_filed_earlier_closes_at_the_next_pass(api):
-    """An ask of a kind nothing files any more (an off-track KPI, a recovery) is closed by the next pass, saying so."""
-    goal_manager(api)
-    kpi = post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})["kpi"]
-    [task] = stale_asks(api)
+    post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})
+    task = filed_by_an_older_release(api, kind, ref)
+    assert task in needs_tasks(api, "ana-test")
     with api.app.state.store.transaction() as c:
-        c.execute("UPDATE goal_asks SET kind='kpi_red', ref=? WHERE task_id=?", (kpi["id"], task["id"]))
-    log(api, kpi["id"], 12, period_end=H.now())
-    sync(api)
-    assert task["id"] in {t["id"] for t in manager_tasks(api, "closed")}
-    with api.app.state.store.read() as c:
-        assert "nothing is waiting on you here any more" in close_note(c, task["id"])
-
-
-@pytest.mark.parametrize("state", ["archived", "quarantined"])
-def test_a_retired_ask_closes_as_tico_even_when_the_strategy_owner_cannot_file_asks(api, state):
-    """S8: a recovery or off-track ask closes, with its question, though the Strategy Owner is archived or quarantined
-    (sync files nothing new then, but still closes what nothing files any more)."""
-    goal_manager(api)
-    kpi = post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})["kpi"]
-    [task] = stale_asks(api)
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE goal_asks SET kind='recovery', ref=? WHERE task_id=?", (kpi["id"], task["id"]))
         c.execute("UPDATE bots SET state=? WHERE id=?", (state, MANAGER.removeprefix("bot:")))
     out = sync(api)
-    assert out["created"] == [] and task["id"] in out["closed"]
+    assert out["created"] == [] and task in out["closed"]
     with api.app.state.store.read() as c:
-        assert H.task(c, task["id"])["status"] == "closed"
-        assert not c.execute("SELECT 1 FROM goal_asks WHERE kind IN ('recovery', 'kpi_red')").fetchone()
-        assert not c.execute(
-            "SELECT 1 FROM question_marks WHERE task_id=? AND cleared_at IS NULL", (task["id"],)
-        ).fetchone()
-        assert "nothing is waiting on you here any more" in close_note(c, task["id"])
-    assert task["id"] not in needs_tasks(api, "ana-test")
+        assert H.task(c, task)["status"] == "closed"
+        assert not c.execute("SELECT 1 FROM goal_asks WHERE task_id=?", (task,)).fetchone()
+        assert not c.execute("SELECT 1 FROM question_marks WHERE task_id=? AND cleared_at IS NULL", (task,)).fetchone()
+        assert "nothing is waiting on you here any more" in close_note(c, task)
+    assert task not in needs_tasks(api, "ana-test")
 
 
-def test_a_proposal_asks_whoever_decides_it_and_closes_when_decided(api):
+@pytest.mark.parametrize(("kind", "ref"), [("kpi_stale", GA.KPIS_REF), ("why", GA.WHY_REF)])
+def test_a_retired_asks_question_leaves_needs_you_at_upgrade_with_the_goal_asks_job_off(api, kind, ref):
+    """Migration 20261204183113_retire_goal_nag_questions: an older release's stale-KPI or Why ask is not listed as an
+    ordinary question in its person's Needs you, though no pass has closed its task yet."""
+    import importlib
+
+    migration = importlib.import_module("backend.migrations.20261204183113_retire_goal_nag_questions")
+    goal_manager(api)
+    task = filed_by_an_older_release(api, kind, ref)
+    assert task in needs_tasks(api, "ana-test")
+    with api.app.state.store.transaction() as c:
+        migration.up(c)
+        migration.up(c)
+        assert H.task(c, task)["status"] == "open"
+        reasons = c.execute("SELECT cleared_reason FROM question_marks WHERE task_id=?", (task,)).fetchall()
+        assert [r[0] for r in reasons] == ["retired"]
+    assert task not in needs_tasks(api, "ana-test")
+
+
+def bens_proposal(api):
+    """A target proposal on Ben's goal, which Ben decides, and its ask."""
     goal_manager(api)
     goal, kpi = goal_with_kpi(api, token="ben-test", owner="ben")
     log(api, kpi["id"], 45, token="ben-test", period_end=H.now())
@@ -192,7 +130,15 @@ def test_a_proposal_asks_whoever_decides_it_and_closes_when_decided(api):
             },
             token="ben-test",
         )["proposal"]
-    [task] = [a for a in asks(api) if a["kind"] == "proposal"]
+    return proposal, proposal_asks(api)
+
+
+def proposal_asks(api):
+    return [a for a in asks(api) if a["kind"] == "proposal"]
+
+
+def test_a_proposal_asks_whoever_decides_it_and_closes_when_decided(api):
+    proposal, [task] = bens_proposal(api)
     assert (task["ref"], task["owner_id"], task["asked"]) == (proposal["id"], MANAGER, "human:ben")
     assert task["id"] in needs_tasks(api, "ben-test")  # its question to him
     assert task["title"] == "Use a new Activation target on Raise activation?"
@@ -209,27 +155,23 @@ def test_a_proposal_asks_whoever_decides_it_and_closes_when_decided(api):
 
 
 def test_a_task_the_person_closed_is_not_asked_again_while_the_cause_stands(api):
-    goal_manager(api)
-    post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})
-    [task] = stale_asks(api)
+    _, [task] = bens_proposal(api)
     with api.app.state.store.transaction() as c:
-        H.task_update(c, "human:ana", task["id"], status="closed", note="Not tracking this one")
+        H.task_update(c, "human:ana", task["id"], status="closed", note="Not deciding this one")
     sync(api)
-    assert [a["id"] for a in stale_asks(api)] == [task["id"]]
-    assert not [i for i in get(api, "goals/needs-you")["items"] if i["kind"] == "kpi_stale"]
+    assert [a["id"] for a in proposal_asks(api)] == [task["id"]]
+    assert not [i for i in get(api, "goals/needs-you", "ben-test")["items"] if i["kind"] == "proposal"]
 
 
 def test_a_task_marked_done_while_the_cause_stands_is_asked_again(api):
-    goal_manager(api)
-    post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})
-    [task] = stale_asks(api)
+    _, [task] = bens_proposal(api)
     with api.app.state.store.transaction() as c:
-        # The Strategy Owner's task with its question to her: she moves it to Done herself.
+        # The Strategy Owner's task with its question to him: he moves it to Done himself.
         from backend import task_engine as E
 
-        E.move(c, task["id"], E.DONE, "human:ana", "Done", H.task(c, task["id"])["version"])
+        E.move(c, task["id"], E.DONE, "human:ben", "Done", H.task(c, task["id"])["version"])
     sync(api)
-    [again] = stale_asks(api)
+    [again] = proposal_asks(api)
     assert again["id"] != task["id"] and again["status"] == "open"
     with api.app.state.store.read() as c:
         assert H.task(c, task["id"])["status"] == "done"  # a Done stands: nothing closes it after it

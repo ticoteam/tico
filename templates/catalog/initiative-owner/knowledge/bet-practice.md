@@ -34,8 +34,8 @@ This file is the method for reading it, so each run does not re-derive it.
 - **On track.** The milestones and readings move the way the plan says, and the wrong-if has not tripped.
 - **Watch.** A milestone or a reading is behind. Name the cause, and the date to look again.
 - **Looks wrong.** The wrong-if has tripped, or the evidence points against what the bet rules out or claims. Quote the
-  evidence with its date and source. If the wrong-if has tripped, the server has already filed the trip task to the Strategy
-  Bot; otherwise tell the Strategy Owner. The owner decides whether to keep the bet, rewrite it or retire it.
+  evidence with its date and source, and tell the Strategy Owner, a tripped wrong-if included: nothing else watches it.
+  The owner decides whether to keep the bet, rewrite it or retire it.
 
 A call is made from the evidence in the check-in, never from the mood of the week.
 

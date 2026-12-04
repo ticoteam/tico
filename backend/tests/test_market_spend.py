@@ -7,10 +7,8 @@ from backend.modules.market import market_spend as MS
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, post, put, setup_attempt  # noqa: F401
-from backend.tests.helpers.company import with_strategy_bot
 from backend.tests.helpers.market import _librarian, _seed
 from backend.tests.helpers.sql import query
-from backend.tests.helpers.strategy import publish, ready
 from backend.tests.helpers.market_spend import B, defined, evidence, size
 
 
@@ -298,52 +296,6 @@ def test_the_tree_is_capped_and_a_segment_needs_a_defined_root(api):
         parent = post(api, "market/segments", {"name": f"Level {n}", "parent_id": parent})["segment"]["id"]
     post(api, "market/segments", {"name": "Too deep", "parent_id": parent}, expected=422)
     post(api, "market/segments", {"name": "Screening"}, expected=409)
-
-
-def test_an_accepted_size_change_on_a_cited_segment_trips_the_bet_once_and_a_proposed_one_does_not(api):
-    with_strategy_bot(api)
-    first, _, _ = defined(api)
-    ready(api, cites=[first], wrong_if={"kind": "thesis", "market_id": first})
-    publish(api)
-    one = size(api, first, B)
-    two = size(api, first, 2 * B)
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT count(*) FROM tasks WHERE title LIKE 'Bet %'").fetchone()[0] == 0
-    post(api, f"market/sizes/{one['id']}/accept", {})
-    post(api, f"market/sizes/{two['id']}/accept", {})
-    with api.app.state.store.read() as c:
-        tasks = [
-            {**row, "body": H.task_words(c, row["id"])}
-            for row in H._rows(c.execute("SELECT id, title, owner_id FROM tasks WHERE title LIKE 'Bet %'"))
-        ]
-    assert [(t["title"], t["owner_id"]) for t in tasks] == [("Bet 1: may be wrong", "bot:strategy-owner")]
-    assert first in tasks[0]["body"]
-
-
-def test_a_shared_parameter_change_trips_a_bet_on_a_segment_that_uses_it(api):
-    with_strategy_bot(api)
-    first, _, _ = defined(api)
-    proof = evidence(api)
-    post(
-        api,
-        "market/sizes",
-        {
-            "segment_id": first,
-            "method": "bottom_up",
-            "spend_usd": 0,
-            "low_usd": 1,
-            "high_usd": B,
-            "evidence_ids": [proof],
-            "formula": "units * $adoption",
-            "params": {"units": {"value": B}},
-            "accept": True,
-        },
-    )
-    ready(api, cites=[first], wrong_if={"kind": "thesis", "market_id": first})
-    publish(api)
-    put(api, "market/definition", {"params": {"adoption": {"value": 0.3}}})
-    with api.app.state.store.read() as c:
-        assert c.execute("SELECT count(*) FROM tasks WHERE title LIKE 'Bet %'").fetchone()[0] == 1
 
 
 def test_asking_for_the_market_to_be_sized_files_one_task_and_asking_again_returns_it(api):

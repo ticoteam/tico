@@ -405,20 +405,17 @@ def test_a_company_goal_is_coloured_by_the_company_owners_check_in_only(company)
         assert G.goal(c, goal["id"])["status"] == "green"
 
 
-def test_a_kpi_reading_never_rescores_a_linked_goal_and_the_fit_check_still_runs(api, monkeypatch):
+def test_a_kpi_reading_never_rescores_a_linked_goal(api):
     goal, kpi = goal_with_kpi(api)
     post(api, f"goals/{goal['id']}/checkins", {"body": "On plan.", "signal": "on_track"})
     assert get(api, f"goals/{goal['id']}")["goal"]["status"] == "green"
     with api.app.state.store.transaction() as c:  # the check-in is older than any it still colours by
         c.execute("UPDATE goal_checkins SET created_at=? WHERE goal_id=?", (H.shift(H.now(), days=-40), goal["id"]))
-    watched = []
-    monkeypatch.setattr(G, "_watch", lambda conn, **scope: watched.append(scope))
     log(api, kpi["id"], 52, period_end=H.now())
     post(api, f"kpis/{kpi['id']}", {"name": "Activation rate"})
     post(api, f"kpis/{kpi['id']}/archive", {})
     row = get(api, f"goals/{goal['id']}")["goal"]
     assert (row["status"], row["status_source"]) == ("green", "auto")
-    assert watched == [{"kpi_id": kpi["id"]}]
 
 
 def test_the_assistant_never_links_retargets_or_unlinks_a_kpi_and_growth_still_does(api):

@@ -249,35 +249,6 @@ def test_a_goal_decision_stands_in_place_of_its_filing_question_only(api):
     assert sorted(i["kind"] for i in listed(api, "ben-test") if i.get("task_id") == task["id"]) == ["ask", "goal"]
 
 
-def test_a_why_bundle_is_the_callers_own_pending_whys_and_a_new_one_wakes_its_snooze(api):
-    goal, _kpi = goal_with_kpi(api, token="ben-test", owner="ben")
-    theirs, _ = goal_with_kpi(api, token="ana-test", owner="ana")
-
-    def why(goal_id):
-        pid = H.new_id()
-        with api.app.state.store.transaction() as c:
-            c.execute(
-                "INSERT INTO goal_proposals(id, kind, goal_id, payload, proposed_by, proposed_at) "
-                "VALUES(?, 'goal_why', ?, '{}', 'bot:strategy-owner', ?)",
-                (pid, goal_id, H.now()),
-            )
-        return pid
-
-    with api.app.state.store.transaction() as c:
-        made = H.task_create(c, ANA, "These goals need a Why line", "", BEN, lint=False)
-        c.execute("INSERT INTO goal_asks VALUES('why','goals',?,?,?)", (BEN, made["id"], H.now()))
-    why(theirs["id"])  # Ana's Why: it keeps no bundle of Ben's alive
-    assert listed(api, "ben-test", "goal") == []
-    first = why(goal["id"])
-    [row] = listed(api, "ben-test", "goal")
-    assert row["id"] == "goal:why:goals" and row["goal"]["proposals"] == [first]
-    post(api, "needs-you/snooze", {"id": row["id"], "until": at(hours=3)}, "ben-test")
-    assert listed(api, "ben-test", "goal") == []
-    second = why(goal["id"])  # the bundle asks more now: back
-    [again] = listed(api, "ben-test", "goal")
-    assert again["goal"]["proposals"] == sorted([first, second])
-
-
 def test_a_card_is_dropped_only_beside_an_ask_that_waits_on_the_caller_now(api):
     """A stored snooze of the same requirement on an ask that does not wait on them hides no card."""
     task = post(api, "tasks", {"owner": "ana", "title": "Review the invoice", "body": "Please."})

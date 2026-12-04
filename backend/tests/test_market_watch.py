@@ -9,9 +9,7 @@ from backend.modules.market import market_watch as W
 from backend.store import H
 from clients import gateway as GW
 from backend.tests.helpers.api import get, post, setup_attempt  # noqa: F401
-from backend.tests.helpers.company import with_strategy_bot
 from backend.tests.helpers.market import _librarian, _seed
-from backend.tests.helpers.strategy import add_bet, publish, write
 
 PAGE = "https://northwind.example/pricing"
 BASE = "Plans\n" + "\n".join(f"Plan {n} includes feature number {n} for every team" for n in range(8))
@@ -196,43 +194,6 @@ def test_the_same_page_twice_and_the_cap_on_active_watches_are_409(seeded):
                 (f"w{n}", "company/northwind", f"https://northwind.example/p{n}", "other", H.now()),
             )
     assert watch(seeded, url="https://northwind.example/over", expected=409)["error"]["code"] == "limit"
-
-
-def test_a_page_change_trips_a_cited_bet_only_once_the_insight_is_applied(seeded, monkeypatch):
-    with_strategy_bot(seeded)
-    write(seeded, summary="Acme runs rentals with bots.", sections={"not": "No enterprise deals."})
-    add_bet(seeded, cites=["company/northwind"], wrong_if={"kind": "thesis", "market_id": "company/northwind"})
-    publish(seeded)
-    watch(seeded)
-    pages(monkeypatch, BASE, CHANGED)
-    check(seeded)
-    check(seeded)
-
-    def bet_tasks():
-        with seeded.app.state.store.read() as c:
-            return [
-                (t["title"], t["owner_id"])
-                for t in H._rows(c.execute("SELECT title, owner_id FROM tasks WHERE title LIKE 'Bet %'"))
-            ]
-
-    assert bet_tasks() == []  # a raw diff may be layout or wording: no fit check yet
-    with seeded.app.state.store.read() as c:
-        insight_id = c.execute("SELECT id FROM market_insights WHERE source_ref LIKE 'watch:%'").fetchone()[0]
-    post(
-        seeded,
-        f"market/insights/{insight_id}/apply",
-        {
-            "evidence": {
-                "source_kind": "page-change",
-                "source_url": PAGE,
-                "quote": "Pro plan now $12",
-                "our_read": "A price rise.",
-            },
-            "entity_id": "company/northwind",
-            "summary": "Raised the Pro plan to $12.",
-        },
-    )
-    assert bet_tasks() == [("Bet 1: may be wrong", "bot:strategy-owner")]
 
 
 COPYRIGHT = "© 2025 Northwind Analytics, Inc. All rights reserved. Terms and privacy apply to every visitor."
