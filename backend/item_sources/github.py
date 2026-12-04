@@ -256,7 +256,7 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
         if state == "pending"
         else None,
         "merged_sha": merged.get("merged_sha"),
-        "merged_at": merged.get("merged_at"),
+        "merged_at": merged.get("merged_at") or (old or {}).get("merged_at"),
         "queue_state": queue,
         "queued_at": (old or {}).get("queued_at") if was_queued else (now if queue in QUEUED else None),
         "removed_at": ((old or {}).get("removed_at") if was_removed else now) if queue == "removed" else None,
@@ -270,7 +270,9 @@ def save_pr(conn: "sqlite3.Connection", repo: str, number: int, metadata: Row, v
     values.update({name: merged[name] for name in ("base_ref", "base_sha") if merged.get(name)})
     key = str(old["repo"]) if old else repo
     # Only a merge is for good: a closed PR can be reopened, so it stays read again while a task waits on it.
-    return IM.save(conn, SOURCE, PR, pr_key(key, number), values, version, final=values["state"] == "merged")
+    # A merge without its time needs a follow-up read before it can settle questions.
+    final = values["state"] == "merged" and bool(values["merged_at"])
+    return IM.save(conn, SOURCE, PR, pr_key(key, number), values, version, final=final)
 
 
 def _checks_state(checks: list[Row]) -> str:
@@ -649,16 +651,25 @@ def save_and_settle(conn: "sqlite3.Connection", repo: str, number: int, metadata
     if after["queue_state"] == "removed" and (not before or before.get("removed_at") != after["removed_at"]):
         removed(conn, after)
     tasks = linked_tasks(conn, repo, number)
+    newly_merged = after["state"] == "merged" and (not before or before.get("state") != "merged")
+    merged_at = after.get("merged_at")
+    if after["state"] == "merged" and not merged_at:
+        IM.mark_due(conn, SOURCE, PR, pr_key(repo, number))
+    if after["state"] == "merged" and merged_at and (newly_merged or (before or {}).get("merged_at") != merged_at):
+        from .. import question_marks
+
+        for task_id in tasks:
+            question_marks.pr_merged(conn, task_id, str(merged_at))
     metadata_changed(conn, tasks, after, before)
     checks_news(conn, tasks, after, before)
-    if after["state"] == "merged" and (not before or before.get("state") != "merged"):
+    if newly_merged:
         for row in _on_queueing_stage(conn, tasks):
             # A snoozed task does not move on: the merge ends a bot's snooze, so the nudge moves it.
             _end_bot_snooze(conn, row, f"{pr_ref(repo, number)} merged")
     if after["state"] in ("merged", "closed") and (not before or before.get("state") != after["state"]):
         named_pr_done(conn, repo, number, str(after["state"]))
     _nudge(conn, tasks)
-    if after["state"] == "merged" and (not before or before.get("state") != "merged"):
+    if newly_merged:
         # A task that goes after one of these is queued now, or its owner told (merge_order.release).
         MO.released_on_merge(conn, tasks, _engine().SYSTEM)
     if before and before.get("head_sha") and after.get("head_sha") != before["head_sha"] and after["state"] == "open":
@@ -947,9 +958,8 @@ def _open_at_head(conn: "sqlite3.Connection", repo: str, sha: str) -> list[int]:
 def due_reads(conn: "sqlite3.Connection", now: str, limit: int = REREAD_BATCH) -> list[tuple[str, int]]:
     """The PRs an open task waits on whose metadata is missing or older than REREAD_S, oldest read first, at most
     `limit`.
-    A merged PR is final, so it is not read again; a closed one can be reopened, so it is read like an open one.
-    A PR marked for a full read (`read_at` '') is read once more whatever links it: a task closed while GitHub
-    merged its PR anyway (Tico's dequeue said merged) so leaves no metadata saying "open, queued" for ever.
+    A PR with a recorded merge time is final. A closed PR can be reopened, so it is read like an open one.
+    An explicit refresh request reads the PR regardless of which task links it. A merge without its timestamp stays due.
     """
     return [split_key(key) for key in IM.due_reads(conn, SOURCE, PR, now, limit)]
 

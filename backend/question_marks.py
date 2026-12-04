@@ -11,7 +11,8 @@ chased while it waits on its own open ❓ (waiting_on.of).
   asks (the person OKs the page there); and in Product's Validate it is refused (validate_gate.check_question).
 - `ask` runs every check before it posts the message, so a refused ❓ leaves nothing in the chat.
 - One open ❓ per bot per chat (the chat's root conversation, `room_id`): a new one clears the old ("replaced"), and
-  the bot is told so (`replaced_warning`), so it puts every question to a person in one ❓.
+  the bot is told so (`replaced_warning`), so it puts every question to a person in one ❓. On a task, a new ❓
+  also replaces any open one for the same person, regardless of which bot asked it.
 - A bot does not finish, move on or close a task while its own ❓ there is open (`refuse_ending`): ending the task would
   clear it unanswered. It waits for the reply, or takes the question back (`take_back`, `TAKE_BACK`). A bot closing a
   task it filed itself is withdrawing it, and its question goes with it.
@@ -19,10 +20,10 @@ chased while it waits on its own open ❓ (waiting_on.of).
   their own. A free-text ❓ (none offered, or from before) is the same card without them.
 
 It clears when the person replies in that chat, in their own hand or by their Assistant on their word (`replied`, from
-hubdb._write_message: `cleared_via` keeps which); when the person answers the stage's page approval on its task
-(`approval_answered`, from answers.answer); when its task ends (done or closed: the migration's trigger; merged:
-task_merge; deleted: task_engine.on_delete); when the bot takes it back (`take_back`) or deletes its message; or when
-the bot marks a newer message in the chat. Give to moves an open one to another person (`give`). An answer from its
+hubdb._write_message: `cleared_via` keeps which); when the person gives an OK or answers a stage's page approval
+(`approval_answered`, from answers.answer); when its task ends or its linked PR merges; when the bot takes it back
+(`take_back`) or deletes its message; or when the bot marks a newer message in the chat. Give to moves an open one
+to another person (`give`). An answer from its
 card names the ❓ it answers (task_comments_routes `replying_to`): the check and the reply are one write, so a second
 tap is refused, and it clears that ❓ alone.
 
@@ -714,6 +715,20 @@ def check_asking(conn: sqlite3.Connection, bot: str, task_id: str, person: str, 
     return _check(conn, bot, task_id, person, body, None, checked=True)
 
 
+def _replace_for_person(conn: sqlite3.Connection, task_id: str, person: str, by: str, at: str) -> set[str]:
+    """Clear the task's previous ❓ for this person before marking or giving one to them."""
+    if not task_id:
+        return set()
+    return {
+        str(r[0])
+        for r in conn.execute(
+            "UPDATE question_marks SET cleared_at=?, cleared_reason='replaced', cleared_by_id=? "
+            "WHERE task_id=? AND person_id=? AND cleared_at IS NULL RETURNING bot_id",
+            (at, by, task_id, person),
+        )
+    }
+
+
 def mark(
     conn: sqlite3.Connection,
     bot: str,
@@ -724,8 +739,9 @@ def mark(
     choices: Iterable[object] | None = None,
     recount: bool = True,
 ) -> Row:
-    """Mark the bot's own message ❓ for `person`, replacing the bot's open ❓ in that chat. Returns the mark, with
-    `replaced` the open ❓ it cleared ({id, line, created_at}) or None. `choices`: up to three suggested answers.
+    """Mark the bot's own message ❓ for `person`, replacing the bot's open ❓ in that chat and any open ❓ for the person
+    on the task. Returns the mark, with `replaced` the bot's own prior ❓ ({id, line, created_at}) or None.
+    `choices`: up to three suggested answers.
     `recount` False: the caller marks many for one bot and recounts its status once after them (H._recount).
     `checked` False: a question Tico's own feature words and addresses for the bot (`ask`), so neither the bot's reach
     nor the words' shape is the bot's to answer for; the person must still be able to read the chat."""
@@ -763,6 +779,7 @@ def mark(
         "WHERE room_id=? AND bot_id=? AND cleared_at IS NULL",
         (at, bot, room, bot),
     )
+    displaced = _replace_for_person(conn, task_id, target, bot, at)
     row = {
         "id": H.new_id(),
         "message_id": message["id"],
@@ -786,7 +803,11 @@ def mark(
         conn, bot, "question.marked", row["id"], {"message": message["id"], "to": target, "task": task_id, "room": room}
     )
     if recount:
-        H._recount(conn, bot)  # its status's "waits on a person" (hubdb.status_counts)
+        displaced.add(bot)
+    else:
+        displaced.discard(bot)  # the caller recounts this bot after its batch
+    for asker in sorted(displaced):
+        H._recount(conn, asker)
     return {**row, "cleared_at": None, "replaced": replaced}
 
 
@@ -923,10 +944,13 @@ def give(conn: sqlite3.Connection, mid: str, to: str, by: str) -> Row:
     if target == found["person_id"]:
         return found
     at = H.now()
+    displaced = _replace_for_person(conn, found["task_id"], target, by, at)
     conn.execute(
         "UPDATE question_marks SET person_id=?, given_by_id=?, given_at=? WHERE id=?", (target, by, at, found["id"])
     )
     _mirror_choices(conn, found)
+    for asker in sorted(displaced):
+        H._recount(conn, asker)
     H.event(conn, by, "question.given", found["id"], {"from": found["person_id"], "to": target})
     return {**found, "person_id": target, "given_by_id": by, "given_at": at}
 
@@ -1047,7 +1071,7 @@ def replied(conn: sqlite3.Connection, message: Mapping[str, Any], conv: Mapping[
 
 
 def approval_answered(conn: sqlite3.Connection, task_id: object, person: str, answer_id: str) -> list[str]:
-    """A person OK'd or sent back a stage's page on a task: that approval was the ask, so each open ❓ to them on the
+    """A person gave an OK or answered a stage's page on a task: that approval was the ask, so each open ❓ to them on the
     task clears with it (`cleared_reason` 'approval'), as a reply clears one. Not a reply: no `cleared_message_id`, so it
     is not counted as one (task_engine.progress_mark); the answer itself is the task's progress. Returns the marks'
     ids."""
@@ -1070,6 +1094,21 @@ def approval_answered(conn: sqlite3.Connection, task_id: object, person: str, an
     for mid in ids:
         H.event(conn, person, "question.cleared", mid, {"reason": "approval", "answer": answer_id})
     return ids
+
+
+def pr_merged(conn: sqlite3.Connection, task_id: str, merged_at: str) -> None:
+    """Clear the task's ❓ already outstanding at the merge. A delayed or repeated webhook leaves newer asks alone."""
+    bots = {
+        str(r[0])
+        for r in conn.execute(
+            "UPDATE question_marks SET cleared_at=?, cleared_reason='pr_merged', cleared_by_id=? "
+            "WHERE task_id=? AND cleared_at IS NULL AND julianday(coalesce(given_at,created_at)) <= julianday(?) "
+            "RETURNING bot_id",
+            (H.now(), H.TICO_ACTOR, task_id, merged_at),
+        )
+    }
+    for bot in sorted(bots):
+        H._recount(conn, bot)
 
 
 def after_reply(conn: sqlite3.Connection, task_id: object, by: str, why: str = "Replied") -> None:
@@ -1132,7 +1171,7 @@ def item(mark: Mapping[str, Any], until: str | None = None) -> Row:
         "line": mark["line"],
         "choices": choices_of(mark),
         "missing": [mark["line"]],
-        "since": mark["created_at"],
+        "since": mark.get("given_at") or mark["created_at"],
         **({"snoozed_until": until} if until else {}),
     }
 

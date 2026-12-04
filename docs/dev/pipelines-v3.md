@@ -776,8 +776,11 @@ snoozed by itself: snoozing it snoozes the task. Talk about it is the task's con
 
 A bot's question is none of these. It is a ❓ on the bot's chat message: the person's reply in that chat answers it, and nothing is added to the task.
 
-Approvals win over questions: one card per person per task. While a stage's page waits on your approval, a bot's ❓ to
-you on that task is refused (the approval is its ask), and your OK or send back clears any ❓ to you there.
+Needs you shows one question per person per task. A newer ❓ for the same person replaces the earlier one.
+An active approval card takes precedence. Snoozing it reveals any open ❓ on that task, which you can snooze separately.
+While a stage's page waits on your approval, a bot's ❓ to you on that task is
+refused. Giving an OK or sending back the stage's page clears your open ❓ there. A linked PR merge clears questions
+that were already waiting when the PR merged.
 
 ### What lands in your list
 
@@ -2475,7 +2478,8 @@ Numbered in order so they can be cited (scenario 1 to 49).
 44. Someone puts a person's name on Checks pass: refused, offered a sub-task.
 45. A person adds "OK from Steven" to one task: it is in Steven's list, the task stays in its stage, and it ends when the
     task leaves.
-46. A bot marks a second ❓ in the same chat: the first is replaced. Never two from one bot in one chat.
+46. A bot marks a second ❓ in the same chat: the first is replaced. A new ❓ on a task also replaces any open one for
+    the same person on that task.
 47. A closed task's PR merges anyway: the task shows it and the manager bot is told once.
 48. A commit lands after the person's OK: a rebase with the same lines keeps the OK; other changes are read by
     the last reviewer, whose OK keeps it and whose send back asks the person again after the next read. The task shows
