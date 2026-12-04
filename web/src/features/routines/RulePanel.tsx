@@ -3,7 +3,8 @@ import { useNavigate } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { ApiError } from '@/api/client';
 import { answerLine, jumpTo, RuleCheck } from '@/conversation';
-import { queryClient, useActors } from '@/data';
+import { queryClient } from '@/data';
+import { useIdentities } from '@/data/directory';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
@@ -263,7 +264,7 @@ function NewRulePanel({ initialScope, onDone, onClose }: { initialScope?: RuleSc
     initialScope === 'external' || initialScope === 'pipelines' || initialScope === 'agents' || initialScope === 'system' ? initialScope : 'internal';
   const [scope, setScope] = useState<NewRuleScope>(defaultScope);
   const navigate = useNavigate();
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const agents = actors.filter((a) => a.kind === 'agent');
   const [agentSlug, setAgentSlug] = useState<string>(agents[0]?.slug ?? agents[0]?.id.replace(/^bot:/, '') ?? '');
   const health = useQuery({ ...placeMonitorsQuery('system:health'), enabled: scope === 'system' });
@@ -403,7 +404,7 @@ function NewRulePanel({ initialScope, onDone, onClose }: { initialScope?: RuleSc
 }
 
 function OrgEditor({ rule, outside, top, onDone, onClose }: { rule?: OrgRule; outside: boolean; top?: ReactNode; onDone: () => void; onClose: () => void }) {
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const sources = useQuery({ ...ruleSourcesQuery, enabled: outside }).data ?? [];
   const existingWhere = rule?.where ?? [];
   const initialWhere = existingWhere.find((t) => KNOWN_INTERNAL_WHENS.has(t)) ?? '';
