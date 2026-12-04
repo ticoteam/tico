@@ -253,6 +253,37 @@ class Mail:
     ) -> str:
         return str(_compose.with_invitation(raw, event, organizer, attendees, start, end, summary))
 
+    def letters_cap(self, c: Any) -> dict[str, Any]:
+        from backend.store import H
+
+        info = _letters.settings(c)
+        cap_micros = info.get("monthly_cap_micros")
+        month = H.now()[:7]
+        spent_micros = int(
+            c.execute(
+                "SELECT COALESCE(SUM(CASE WHEN billing='reversed' AND charged_micros IS NOT NULL "
+                "THEN charged_micros ELSE total_micros END), 0) "
+                "FROM letters WHERE substr(submitted_at, 1, 7)=? AND spend_released=0",
+                (month,),
+            ).fetchone()[0]
+            or 0
+        )
+        return {
+            "monthly_cap_usd": cap_micros / 1_000_000 if cap_micros is not None else None,
+            "month_spend_usd": round(spent_micros / 1_000_000, 2),
+        }
+
+    def set_letters_cap(self, c: Any, auth: Any, who: Any, monthly_cap_micros: int | None) -> dict[str, Any]:
+        from backend.store import H
+
+        _letters.require_admin(auth, who)
+        c.execute(
+            "UPDATE letter_outboxes SET monthly_cap_micros=?,updated_at=? WHERE id='company'",
+            (monthly_cap_micros, H.now()),
+        )
+        H.event(c, who.actor, "letter.settings", "company", {"fields": ["monthly_cap_micros"]})
+        return self.letters_cap(c)
+
     def classify(self, app: Any, store: Any, raw: str, mailbox: str) -> dict[str, Any]:
         return _email_sending.classify(app, store, _email_sending.snapshot(raw, mailbox))
 
@@ -392,9 +423,6 @@ class Calls:
 
     def announce(self, c: Any, auth: Any, rid: str, meta: dict[str, Any]) -> None:
         _meetings.announce(c, auth, rid, meta)
-
-    def pending_count(self, c: Any, who: Any) -> int:
-        return int(_meetings.pending_count(c, who))
 
     def revoke_saved(self, c: Any, rid: str) -> None:
         _meeting_audience.revoke_saved(c, rid)

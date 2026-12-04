@@ -534,7 +534,7 @@ export function Providers({ open }: { open?: string }) {
       <Section name="Tico Gateway" target="setting:fallback">
         <Facts label="Tico Gateway">
           <GatewayLines />
-          <Line label="Gateway limit"><Link className="verb" to="/company/usage" search={{ view: 'limits' }}>Limits</Link></Line>
+          <Line label="Gateway limit"><Link className="verb" to="/limits">Limits</Link></Line>
         </Facts>
       </Section>
       {adding && 'sign' in adding && <ConnectPlan kind={adding.sign} owner={adding.owner} onClose={() => setAdding(null)} />}

@@ -828,7 +828,7 @@ describe('the page it sits beside', () => {
     const hold = document.querySelector<HTMLElement>('.feed-blocker')!;
     expect(hold.textContent).toContain('Ops reached its daily limit');
     // Fix opens the limit that holds it: Usage › Limits, the bot's daily limit
-    expect(within(hold).getByRole('link', { name: 'Fix' }).getAttribute('href')).toBe('/company/usage?view=limits&open=ops&limit=daily');
+    expect(within(hold).getByRole('link', { name: 'Fix' }).getAttribute('href')).toBe('/limits?scope=bot%3Aops&period=daily');
     // the lines among the messages are no one's: no Reply on them
     expect(within(hold).queryByRole('button', { name: /Reply/ })).toBeNull();
   });

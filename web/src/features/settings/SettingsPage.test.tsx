@@ -792,7 +792,7 @@ describe('Settings › Providers @s710', () => {
     queryClient.setQueryData(computersQuery.queryKey, [{ id: 'r1', label: 'Studio', online: true, gateway_fallback: false }]);
     show(<SettingsPage section="providers" />, '/settings/providers', () => loadSection(queryClient, 'providers'));
     const gateway = await screen.findByRole('region', { name: 'Tico Gateway' });
-    expect(within(gateway).getByRole('link', { name: 'Limits' }).getAttribute('href')).toBe('/company/usage?view=limits');
+    expect(within(gateway).getByRole('link', { name: 'Limits' }).getAttribute('href')).toBe('/limits');
     expect(within(gateway).queryByRole('switch')).toBeNull();
     // the pools are one flush section before it, so the sections' hairline (.stage+.stage) divides them, not a card
     expect(gateway.previousElementSibling?.matches('.stage.provider-pools')).toBe(true);

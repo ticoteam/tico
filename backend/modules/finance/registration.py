@@ -212,6 +212,15 @@ class Finance:
         ctx = _finance_context.load(c)
         return FinanceReader(ctx, ctx.view(actor))
 
+    def can_read_budget(self, c: Any, actor: str, budget_id: str) -> bool:
+        if not _finance_context.is_set_up(c):
+            return False
+        ctx = _finance_context.load(c)
+        budget = ctx.budgets().get(budget_id)
+        if budget is None:
+            return False
+        return bool(_finance_reads.reads_budget(ctx, actor, budget))
+
     def link_self(self, c: Any) -> None:
         _finance_directory.link_self(c)
 

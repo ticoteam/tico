@@ -221,16 +221,6 @@ def test_each_department_lead_reports_to_the_person_who_runs_it(ana):
     assert {slug: bots[slug]["reports_to"] for slug in LEADS} == LEADS
 
 
-def test_each_person_has_a_draft_update_for_every_day(ana):
-    days = {f"2026-{d}" for d in ("10-30", "10-31", "11-01", "11-02", "11-03", "11-04", "11-05", "11-06")}
-    for person in PEOPLE:
-        rows = ana.get("/api/v2/updates", params={"bot": person, "limit": 100, "include_archive": True}).json()[
-            "updates"
-        ]
-        assert {row["day"] for row in rows if row["kind"] == "update"} == days, person
-        assert {row["drafted_by"] for row in rows} == {"assistant"}, person
-
-
 def test_ana_sidebar_leaves_unread_only_the_decisions_she_still_owes(ana):
     # Task news is not a chat (hubdb.task_news): the decisions she owes wait in Needs you, not as unread task threads.
     listing = ana.get("/api/v2/threads?limit=200").json()

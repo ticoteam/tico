@@ -45,7 +45,6 @@ DEFAULT_PERSON = {
     "about": "",
     "goals": "",
     "notes": "",
-    "update_draft": True,
     # Browser notifications for Needs you (off by default; the page asks the browser's permission).
     "notify_browser": False,
     # Email digests of the threads they follow on digest (backend/thread_digest.py): on unless turned off.
@@ -96,8 +95,6 @@ def _person(row):
         # Their GitHub login, which a review request on a linked pull request names (backend/github.py).
         "github": _clean(row.get("github")).lstrip("@").lower(),
         "notify_slack_bot_messages": row.get("notify_slack_bot_messages") is not False,
-        # The Assistant drafts their daily update unless they turn it off.
-        "update_draft": row.get("update_draft") is not False,
         "notify_browser": row.get("notify_browser") is True,
         "email_digest": row.get("email_digest") is not False,
         "slack_muted_bots": _list(row.get("slack_muted_bots")),
@@ -506,7 +503,6 @@ def profile(person_row):
         "slack_id": p.get("slack_id") or "",
         "github": p.get("github") or "",
         "notify_slack_bot_messages": p.get("notify_slack_bot_messages") is not False,
-        "update_draft": p.get("update_draft") is not False,
         "notify_browser": p.get("notify_browser") is True,
         "email_digest": p.get("email_digest") is not False,
         "slack_muted_bots": list(p.get("slack_muted_bots") or []),

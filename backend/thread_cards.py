@@ -9,7 +9,7 @@ Home's audience decides who reads it (threads.post checks it on every read).
 
 
 def post_card(c, uid, author, day):
-    """The card for a new update `uid` by `author` (a bot slug or `human:<id>`), in the author's Home."""
+    """The card for a new update `uid` by the bot `author`, in its Home."""
     from . import threads, updates
 
     actor = updates.author_actor(author)

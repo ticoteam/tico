@@ -1,4 +1,4 @@
-"""One update kind on one cadence: the migration that folds open daily/weekly requests into it, the slot rule that
+"""One update kind on one cadence: the migration that folds open daily/weekly requests into it, the time to live that
 decides who is due, the (bot, day) key a legacy row shares, the update turn's cleanup list, and what a request asks a
 bot and a manager. Fixtures are made-up strings only."""
 
@@ -52,12 +52,6 @@ def test_the_migration_keeps_one_open_request_per_author_and_day_and_leaves_hist
         raise AssertionError(f"{table}: a second update row for one author and day")
 
 
-def test_a_slot_is_the_cadences_latest_day_counted_from_a_friday():
-    assert updates.slot(DAY, 1) == DAY
-    assert updates.slot(DAY, 7) == "2026-09-25", "the Friday before"
-    assert updates.slot("2026-10-02", 7) == "2026-10-02", "a Friday is its own slot"
-
-
 def asked(c, author, day, **row):
     fields = {"state": "skipped", "rank": 0, "tries": 0, "redo": 0, **row}
     c.execute(
@@ -77,19 +71,39 @@ def asked(c, author, day, **row):
     )
 
 
-def test_who_is_due_counts_what_was_asked_not_what_was_queued(api):
+def test_who_is_due_counts_from_the_last_post_or_request_sent_not_what_was_queued(api):
+    hour_ago, two_hours_ago = H.shift(H.now(), hours=-1), H.shift(H.now(), hours=-2)
     with api.app.state.store.transaction() as c:
-        updates.set_settings(c, "ops", every_days=7)
-        assert updates.is_due(c, "ops", DAY), "never asked: due"
-        asked(c, "ops", "2026-09-25", state="missed")  # queued on the slot, never sent (paused or busy)
-        assert updates.last_asked(c, "ops") is None and updates.is_due(c, "ops", DAY), "the next day catches up"
-        asked(c, "ops", "2026-09-26", state="missed", tries=1)
-        assert updates.last_asked(c, "ops") == "2026-09-26" and not updates.is_due(c, "ops", DAY)
-        assert updates.is_due(c, "ops", "2026-10-02"), "the next slot asks again"
-        asked(c, "finance", "2026-09-28", kind="daily", reason=updates.LEGACY_ASKED_REASONS[0])
-        assert updates.last_asked(c, "finance") == "2026-09-28", "the old zero-work skip was an ask"
-        asked(c, "finance", DAY, redo=1, sent_at=H.now(), state="posted")
-        assert updates.last_asked(c, "finance") == "2026-09-28", "a redo is not the cadence's ask"
+        updates.set_settings(c, "ops", 2)
+        assert updates.is_due(c, "ops"), "never asked: due"
+        asked(c, "ops", "2026-09-25", state="missed")  # queued, never sent (paused or busy)
+        assert updates.is_due(c, "ops"), "a request never sent is no ask"
+        asked(c, "ops", "2026-09-26", state="missed", sent_at=hour_ago)
+        assert not updates.is_due(c, "ops"), "asked an hour ago and never answered: not asked again yet"
+        c.execute("UPDATE update_queue SET sent_at=? WHERE bot='ops'", (two_hours_ago,))
+        assert updates.is_due(c, "ops")
+        updates.post(c, "ops", "- Synthetic words")
+        assert not updates.is_due(c, "ops") and updates.is_due(c, "ops", H.shift(H.now(), hours=2, seconds=1))
+
+
+def test_a_retry_or_a_redo_keeps_when_the_bot_was_asked(api):
+    """A weekly bot asked late in the evening is not asked again the next morning: a retry or a redo clears the
+    request's send, never when it was asked; an `asked_at` an older install wrote counts the same."""
+    hour_ago = H.shift(H.now(), hours=-1)
+    with api.app.state.store.transaction() as c:
+        updates.set_settings(c, "ops", 168)
+        asked(c, "ops", DAY, state="sent", sent_at=hour_ago)
+        row = c.execute("SELECT * FROM update_queue WHERE bot='ops'").fetchone()
+        updates._retry_or_miss(c, row, "its run ended without posting an update")
+        assert c.execute("SELECT sent_at FROM update_queue WHERE bot='ops'").fetchone()[0] is None
+        assert not updates.is_due(c, "ops"), "the retry keeps the ask"
+        c.execute("UPDATE update_queue SET state='sent', sent_at=?, asked_at=NULL, tries=0", (hour_ago,))
+        updates.redo(c, DAY, ["ops"])
+        assert not updates.is_due(c, "ops"), "the redo keeps the ask"
+        c.execute("UPDATE update_queue SET sent_at=NULL, asked_at=?", (hour_ago,))
+        assert not updates.is_due(c, "ops"), "an older install's asked_at counts"
+        c.execute("UPDATE update_queue SET asked_at=?", (H.shift(H.now(), hours=-169),))
+        assert updates.is_due(c, "ops")
 
 
 def test_a_redo_asked_before_the_build_neither_stops_it_nor_gets_a_second_row(api):
@@ -102,14 +116,14 @@ def test_a_redo_asked_before_the_build_neither_stops_it_nor_gets_a_second_row(ap
         assert updates.build_queue(c, DAY) == 0, "once a day"
 
 
-def test_people_are_drafted_weekly_unless_set_and_keyed_by_their_person(api):
+def test_the_queue_asks_bots_only_and_settles_a_persons_old_request(api):
     with api.app.state.store.transaction() as c:
-        assert updates.settings(c, "human:ana")["every_days"] == 7
-        assert "human:ana" in updates.drafted_people(c)
-        assert updates.build_queue(c, DAY, "assistant") >= 1
-        assert c.execute("SELECT kind FROM update_queue WHERE bot='human:ana' AND day=?", (DAY,)).fetchone()[0] == (
-            updates.KIND
-        )
+        asked(c, "human:ana", updates.today(), state="queued")
+        assert updates.build_queue(c, updates.today()) >= 1
+        updates.dispatch(c, build=False)
+        row = c.execute("SELECT state, reason FROM update_queue WHERE bot='human:ana'").fetchone()
+        assert tuple(row) == ("skipped", "people write no updates")
+        assert c.execute("SELECT count(*) FROM update_queue WHERE bot LIKE 'human:%'").fetchone()[0] == 1
 
 
 def test_a_post_on_a_legacy_day_updates_that_row_in_place(api):
@@ -210,7 +224,7 @@ def test_a_manager_steers_from_counts_and_clipped_latest_updates_of_reports_it_m
         text = updates.request_text(c, "ops", DAY)
     assert "Synthetic older report" not in text, "the latest update per report only"
     assert "Synthetic restricted report" not in text
-    body = text.split("Your team's latest updates:")[1].split("\n", 2)[1]
+    body = text.split("Your team's latest updates (each as of when it was posted):")[1].split("\n", 2)[1]
     assert len(body) <= updates.TEAM_BODY_CHARS + 1
     steer = [x for x in text.splitlines() if x.startswith("- Research —")]
     assert steer == ["- Research — no check-in — 1 runs / 1 no-change — 0 unlinked open tasks"]
@@ -309,18 +323,16 @@ def test_a_historical_redo_reads_nothing_posted_or_run_after_its_day(api, monkey
     assert posted["inputs"] == [{"id": then_id, "author": research}], "its links stop at the day's end too"
 
 
-def test_a_redone_scheduled_ask_still_counts_for_its_slot(api):
-    friday, monday = "2026-09-25", "2026-09-28"
+def test_a_redo_of_a_past_day_is_asked_like_any_request_and_leaves_a_fresh_bot_fresh(api):
+    friday = "2026-09-25"
     with api.app.state.store.transaction() as c:
-        updates.set_settings(c, "ops", every_days=7)
+        updates.set_settings(c, "ops", 168)
         asked(c, "ops", friday, state="posted", sent_at=H.now())
-        assert updates.last_asked(c, "ops") == friday
+        updates.post(c, "ops", "- Synthetic words")
         updates.redo(c, friday, ["ops"])
         row = c.execute("SELECT redo, sent_at, state FROM update_queue WHERE bot='ops' AND day=?", (friday,)).fetchone()
         assert tuple(row) == (1, None, "queued"), "the redo is asked like any request"
-        assert updates.last_asked(c, "ops") == friday, "the Friday ask is not forgotten"
-        assert not updates.is_due(c, "ops", monday), "no second ask in the same slot"
-        assert updates.is_due(c, "ops", "2026-10-02")
+        assert not updates.is_due(c, "ops"), "its latest update is still fresh"
 
 
 def test_a_snoozed_tasks_old_ask_stays_out_of_the_cleanup_list(api):
@@ -373,19 +385,15 @@ def test_a_legacy_double_post_day_reads_the_row_written_last_everywhere(api):
     assert rows == {"daily": ("skipped", 0), "weekly": ("queued", 9)}, "the open request is the one asked again"
 
 
-def test_window_starts_from_the_latest_logical_day_not_a_later_backfill(api):
-    today = updates.today()
-    older_day = H.shift(today + "T12:00:00.000000Z", days=-5)[:10]
-    recent_day = H.shift(today + "T12:00:00.000000Z", days=-2)[:10]
-    recent_at = H.shift(H.now(), days=-2)
-    backfill_at = H.shift(H.now(), hours=-1)
+def test_a_requests_window_starts_at_the_latest_post_but_never_past_the_cadence(api):
+    recent_at, old_at = H.shift(H.now(), hours=-3), H.shift(H.now(), days=-30)
     with api.app.state.store.transaction() as c:
         c.execute(
-            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at) VALUES('u-old','ops','update',?,'x','- Old',?,?)",
-            (older_day, backfill_at, backfill_at),
+            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at) "
+            "VALUES('u-new','ops','update','2026-09-28','x','- New',?,?)",
+            (recent_at, recent_at),
         )
-        c.execute(
-            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at) VALUES('u-new','ops','update',?,'x','- New',?,?)",
-            (recent_day, recent_at, recent_at),
-        )
-        assert updates.window(c, "ops", every_days=7, day=today) == recent_at
+        assert updates.window(c, "ops", every_hours=24) == recent_at
+        c.execute("UPDATE updates SET created_at=?, updated_at=? WHERE id='u-new'", (old_at, old_at))
+        floor = updates.window(c, "ops", every_hours=24)
+        assert old_at < floor <= H.now() and floor >= H.shift(H.now(), hours=-24, seconds=-5)

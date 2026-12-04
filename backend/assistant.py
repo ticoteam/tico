@@ -105,7 +105,6 @@ def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, di
         return True
     # Saving what the person taught it (backend/learned.py checks the layer: theirs, or the company's for the owner).
     if path in (
-        "/api/v2/updates/read",
         "/api/v2/changelog/read",
         "/api/notes",
         "/api/v2/assistant/actions",
@@ -349,6 +348,7 @@ CARD = [
         ("POST", r"/api/v2/bots/[^/]+/budget"),
         ("PUT", r"/api/v2/usage/limits(/[^/]+)?"),
         ("PUT", r"/api/v2/usage/pools/(company|groups/[^/]+)"),
+        ("PATCH", r"/api/v2/limits"),
         ("POST", r"/api/v2/bots/[^/]+/cloud-machine(/replace)?"),
         # A hire spends on each seat it fills.
         ("POST", r"/api/v2/seats/[^/]+/hire"),
@@ -478,6 +478,8 @@ def allowed(method, path, body=None, store=None):
     if any(m in (None, method) and p.fullmatch(path) for m, p in PERSON):
         return PERSON_VERDICT
     if _PERSON_EDIT.fullmatch(path) and any(fields.get(k) is not None for k in ROLE_FIELDS):
+        return PERSON_VERDICT
+    if path == "/api/v2/limits" and fields.get("target") in ("alerts_company", "alerts_me"):
         return PERSON_VERDICT
     # The team's rules: a turn changes the ordinary ones (`{"stale_review": false}`) itself, the ones that grant access
     # to credentials, tokens, the SQL page or support on a card, and never the Assistant's own (backend/team_rules.py).
@@ -758,7 +760,6 @@ _PROPOSABLE = [
         ("POST", r"/api/v2/messages"),
         ("POST", r"/api/v2/chat/[^/]+"),
         ("POST", r"/api/v2/notes"),
-        ("POST", r"/api/v2/updates/[^/]+/reply"),
         ("POST", r"/api/v2/assistant/batch"),
         ("POST", r"/api/v2/seats/batch"),
         # A hire spends on each seat it fills: the Assistant's run answers it with a card (CARD), confirmed here.
@@ -772,6 +773,7 @@ _PROPOSABLE = [
         ("POST", r"/api/v2/access/(?:people|humans)(/[^/]+)?"),
         ("PUT", r"/api/v2/providers"),
         ("PATCH", r"/api/v2/files/[^/]+"),
+        ("PATCH", r"/api/v2/limits"),
         # A goal read-back's own card (backend/goal_read_back.py): the tap saves exactly what Tico stored with it.
         ("POST", r"/api/v2/goals/read-back/[^/]+/save"),
     )
@@ -1067,7 +1069,6 @@ def describe(c, method, path, body, viewer=None, admins=()):
         (r"/api/v2/messages", lambda g: f"Send a message to {who(body.get('to'))}"),
         (r"/api/v2/chat/([^/]+)", lambda g: f"Send a message to {bot(g[0])}"),
         (r"/api/v2/notes", lambda g: f"Leave a note for {who(body.get('to'))}"),
-        (r"/api/v2/updates/[^/]+/reply", lambda g: "Reply to a bot's update"),
         (r"/api/v2/assistant/batch", lambda g: batch_line(body.get("actions") or [])),
         (r"/api/v2/bots", lambda g: f"Add bot “{body.get('display_name', '')}”"),
         (r"/api/v2/bots/([^/]+)/archive", lambda g: f"Archive bot {bot(g[0])}"),
@@ -1298,6 +1299,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
         (r"/api/v2/postal/orders", lambda g: "Order a postal address for the mailbox: " + values(body)),
         (r"/api/v2/bots/([^/]+)/budget", lambda g: f"Change bot {bot(g[0])}'s run budget: " + values(body)),
+        (r"/api/v2/limits", lambda g: f"Change limit ({body.get('target', 'limit')}): " + values(body)),
         (
             r"/api/v2/github/product-repos",
             lambda g: f"Create the private, empty GitHub repository {body.get('org', '')}/{body.get('name', '')}",
@@ -1670,6 +1672,15 @@ def create_proposal(
     if any(field in (body or {}) for field in PERSON_ONLY_FIELDS):
         raise Problem(
             "operation", "Replacing a lost key is confirmed by a person directly, never through a proposal", 422
+        )
+    if (
+        method == "PATCH"
+        and path == "/api/v2/limits"
+        and isinstance(body, dict)
+        and body.get("target") in ("alerts_company", "alerts_me")
+    ):
+        raise Problem(
+            "operation", "Phone alert caps are changed by the person directly in Limits, never through a proposal", 422
         )
     from . import assistant_routines
 

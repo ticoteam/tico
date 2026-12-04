@@ -294,6 +294,8 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   'library.index.tsx': ['/library', 'docs'],
   'library.skills.tsx': ['/library/skills', 'skills'],
   'library.tools.tsx': ['/library/tools', 'tools'],
+  // operational caps, blockers, and safety net are self-explanatory in place
+  'limits.tsx': ['/limits', null],
   'needs-you.tsx': ['/needs-you', 'needs-you'],
   'roadmap.tsx': ['/roadmap', 'roadmap'],
   'settings.$section.tsx': ['/settings/agents', 'settings'],

@@ -9,7 +9,6 @@ import {
   catchUpQuery,
   chatQuery,
   followThread,
-  markUpdatesRead,
   membersQuery,
   openEarlier,
   readAll,
@@ -115,20 +114,14 @@ describe('texts by operation', () => {
 
 describe('updates by operation', () => {
   it('reads each tab with its own query', async () => {
-    answer = () => ({ updates: [], unread: 0, next_before: null });
+    answer = () => ({ updates: [], next_before: null });
     for (const tab of ['all', 'archive'] as const) await queryClient.fetchInfiniteQuery(updateListQuery(tab));
     expect(urls()).toEqual(['GET /api/v2/updates?limit=50', 'GET /api/v2/updates?archive=true&limit=50']);
   });
 
-  it('marks read and archives with their bodies and a fresh Idempotency-Key', async () => {
-    await markUpdatesRead(['u1'], false);
-    await markUpdatesRead('all');
+  it('archives with its body and a fresh Idempotency-Key', async () => {
     await archiveUpdates(['u1']);
-    expect(noKeys()).toEqual([
-      { method: 'POST', url: '/api/v2/updates/read', body: { ids: ['u1'], read: false } },
-      { method: 'POST', url: '/api/v2/updates/read', body: { all: true } },
-      { method: 'POST', url: '/api/v2/updates/archive', body: { ids: ['u1'], archived: true } },
-    ]);
+    expect(noKeys()).toEqual([{ method: 'POST', url: '/api/v2/updates/archive', body: { ids: ['u1'], archived: true } }]);
     expect(sent.every((s) => !!s.key)).toBe(true);
   });
 });

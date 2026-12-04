@@ -2516,6 +2516,9 @@ def _install_features(
     api_routing.include(app, wake_rules_api.router)  # the event catalog; wake rules are automations now
     turn_budgets.wire(app, settings_admin=settings_admin)
     api_routing.include(app, turn_budgets.router)
+    from . import limits_catalog
+
+    api_routing.include(app, limits_catalog.router)
     from . import automation_overview, automations
 
     automations.wire(app, store)
