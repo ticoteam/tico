@@ -1350,25 +1350,6 @@ def visible_ids(c: sqlite3.Connection, who: str | V.Reader, ids: Iterable[str]) 
     return {str(row["id"]) for row in _visible_rows(c, r, list(ids))}
 
 
-def remove_source(c: sqlite3.Connection, actor: str, entity_id: str, source_type: str, source_id: str) -> bool:
-    """Forgets one source an entity is known from. True when a row was removed. The last source is refused: an entity
-    with no sources shows to everyone, so removing it would publish what the source hid. Ending the last one is the
-    deletion path's job, not this."""
-    _writer(c, actor)
-    _live(c, actor, entity_id)
-    row = _one(
-        c,
-        "SELECT id FROM entity_sources WHERE entity_id = ? AND source_type = ? AND source_id = ?",
-        (entity_id, source_type, source_id),
-    )
-    if row is None:
-        return False
-    if _count(c, "SELECT count(*) FROM entity_sources WHERE entity_id = ?", (entity_id,)) <= 1:
-        _refuse(c, actor, "last_source", "that is the only source this entity is known from; it would show to everyone")
-    c.execute("DELETE FROM entity_sources WHERE id = ?", (row["id"],))
-    return True
-
-
 def _check_hq_ref_move(c: sqlite3.Connection, actor: str, entity_id: str, ids: Sequence[str]) -> None:
     if (
         actor != H.TICO_ACTOR

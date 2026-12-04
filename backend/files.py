@@ -1482,45 +1482,6 @@ def edit_file_version(c, auth, who, task_id, fid, number, body):
     return version_review(c, fid, number, actor=privacy.actor(who))
 
 
-# The newest visual per task. `bot_files_task` (backend/files.py) finds a task's files without scanning every file.
-COVERS_SQL = (
-    "WITH visuals AS ("
-    "SELECT f.task_id,f.id,v.version,v.mime,v.created_at,v.rowid AS position,"
-    "coalesce(v.width,m.width) AS width,coalesce(v.height,m.height) AS height,"
-    "coalesce(v.thumb_blob_id,m.thumb_blob_id) AS thumb_blob_id,"
-    "coalesce(v.poster_blob_id,m.poster_blob_id) AS poster_blob_id "
-    "FROM bot_files f JOIN bot_file_versions v ON v.file_id=f.id "
-    "LEFT JOIN blob_media m ON m.blob_id=v.blob_id "
-    "WHERE f.task_id IN ({marks}) AND f.archived=0 AND f.locator='tico_blob' "
-    "UNION ALL SELECT a.task_id,b.id,1,b.content_type,b.created_at,b.rowid,"
-    "m.width,m.height,m.thumb_blob_id,m.poster_blob_id "
-    "FROM task_assets a JOIN blobs b ON b.id=a.blob_id LEFT JOIN blob_media m ON m.blob_id=b.id "
-    "WHERE a.task_id IN ({marks}) AND NOT EXISTS "
-    "(SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id)), "
-    "ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY task_id "
-    "ORDER BY created_at DESC,version DESC,position DESC) AS rank FROM visuals "
-    "WHERE mime LIKE 'image/%' OR (mime LIKE 'video/%' AND poster_blob_id IS NOT NULL)) "
-    "SELECT * FROM ranked WHERE rank=1"
-)
-
-
-def task_covers(c, task_ids):
-    """Newest visual version per task, with one query for a bounded task page."""
-    if not task_ids:
-        return {}
-    marks = ",".join("?" * len(task_ids))
-    rows = c.execute(COVERS_SQL.format(marks=marks), (*task_ids, *task_ids))
-    out = {}
-    for row in rows:
-        suffix = "/poster" if row["mime"].startswith("video/") else "/thumb" if row["thumb_blob_id"] else ""
-        out[row["task_id"]] = {
-            "url": f"/api/v2/files/{row['id']}{suffix}?v={row['version']}",
-            "width": row["width"],
-            "height": row["height"],
-        }
-    return out
-
-
 class Files:
     def __init__(self, app, store, auth, blobs, mutate):
         self.app, self.store, self.auth, self.blobs, self.mutate = app, store, auth, blobs, mutate

@@ -108,7 +108,10 @@ def test_raw_task_attachments_and_blob_history_are_scrubbed_after_narrowing(api)
             ).fetchone()
         )
         assert not files.page_event_readable(c, api.app.state.auth, who, tid, record["detail"])
-        assert not task_privacy.event_readable(c, who.actor, record)
+    query = f"SELECT detail FROM events WHERE target='{tid}' AND action='task.file'"
+    shown = api.post("/api/v2/sql", json={"sql": query}, headers=headers("cara-test"))
+    assert shown.status_code == 200 and shown.json()["rows"] == [], shown.text
+    with api.app.state.store.read() as c:
         for identity in (
             blob["id"],
             blob["id"] + "@1",
@@ -424,9 +427,6 @@ def test_restricted_page_leak_matrix_across_stored_shapes_transports_and_deletio
                     c, api.app.state.auth, who, before, topics=("messages", "bots", "runs")
                 )
                 clean(state + ":events.read:" + token, delivered)
-                for record in c.execute("SELECT * FROM events WHERE target IN (?,?)", (fid, tid)):
-                    if task_privacy.event_readable(c, who.actor, record):
-                        clean(state + ":event guard:" + token, dict(record))
             assert ordinary in json.dumps(get(api, "pages/" + ordinary, token=token))
         response(state + ":signed visual", api.get(signed))
         claimed = api.post(

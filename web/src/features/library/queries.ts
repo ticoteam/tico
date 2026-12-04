@@ -1598,13 +1598,6 @@ export const factHistoryQuery = (ref: string, attribute: string) =>
     queryFn: () => api.get<{ rows: FactPast[]; next: string | null }>(`/api/v2/entities/history${q({ ref, attribute })}`).then((r) => r.rows),
   });
 
-export interface ContactThread {
-  thread_id: string;
-  title?: string;
-  excerpt: string;
-  created_at?: string;
-}
-
 /* No address lists a contact's threads, so these are the threads whose messages name them (their email when known),
    one line a thread, from the threads search the viewer may read. */
 export const contactThreadsQuery = (words: string) =>

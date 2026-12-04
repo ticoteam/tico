@@ -165,19 +165,11 @@ from <original> at <commit>`), without the history. The original's memory, notes
 When a Credential administrator (the Owner or an Admin) copies a bot, the copy automatically receives
 the grants for every Credential the original holds. Secret files and Routines are never copied.
 For anyone else, missing grants come back as "needs credential X" for Agent Ops to ask for with a card. Nothing else is shared:
-after the copy the two bots change on their own, and the server keeps only `copied_from: {bot, sha}`, for two requests you make
-explicitly:
-
-- **Update my copy from the original** (`tico bot update-from-original <copy>`): the original's `AGENTS.md`, `skills/` and `playbooks/`
-  since the copy was made are merged file by file with git into one commit on the copy; if a file changed on both sides nothing is
-  changed and Agent Ops settles each conflict with you.
-- **Suggest this to the original** (`tico bot suggest-to-original <copy> [--paths ...]`): the copy's changed instructions become a pull
-  request on the original's repository when you may write to it and GitHub is connected, else a task for the original's owner
-  with the diff.
+after the copy the two bots change on their own, and the server keeps only `copied_from: {bot, sha}`, which says where the copy
+came from.
 
 The server holds no bot repositories, so it decides and records (your rights, the limit, the credentials, `POST
-/api/v2/bots/<bot>/copy`, `update-from-original` and `suggest-to-original`) and Agent Ops's computer makes the commits in its
-workspace. The original's files come from that workspace or, when the bot runs on another computer, from a read-only clone of its GitHub
+/api/v2/bots/<bot>/copy`) and Agent Ops's computer makes the commit in its workspace. The original's files come from that workspace or, when the bot runs on another computer, from a read-only clone of its GitHub
 repository (Agent Ops gets a short-lived token for it only as a person who may read the bot); with neither, its owner has to publish it. The steps Agent Ops follows are in `playbooks/copy-a-bot.md`.
 
 ## Copy a skill
@@ -272,12 +264,8 @@ manifest, the instructions, the routines and stale references, reported as `{"re
 "problems": [...]}`. It is what Agent Ops runs before it hands a new bot over, and it needs no registry
 entry, so it works on a repository the server has never seen. `clients/preflight.py` is still the
 full check, including credentials, runtime and mail, and is what to run before flipping a bot to
-`active`. `tico bot check-names <slug>` lists the old column, field and command names a checkout still
-uses (SQL in `tico sql` and SQL-looking strings, keys read from the API, old `hub` commands). A column
-renamed on some tables only is reported with those tables: `SELECT owner FROM tasks` is flagged,
-`SELECT owner FROM meetings` is not. `--fix` rewrites a name only when it has one new spelling
-everywhere and no table keeps it, and leaves the rest for you. It runs on the computer, without the
-server.
+`active`. `clients/renames.json` lists the old column, field and command names and their new spellings,
+for a checkout that still uses the old ones.
 
 ### The `.data/` sibling
 

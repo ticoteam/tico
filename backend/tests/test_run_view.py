@@ -524,13 +524,8 @@ def test_a_held_runs_decision_shows_beside_its_state_with_who_when_and_the_note(
         "at": "2026-10-26T09:50:45.103088Z",
         "note": DEV_563_NOTE,
     }
-    from backend.run_view import decision_label
 
-    assert decision_label(run["decision"], lambda a: "Agent Ops") == (
-        "Canceled: dismissed by Agent Ops at 09:50Z, " + DEV_563_NOTE
-    )
-
-    # The label is read from the decision record each time, never copied onto the job: a later decision shows.
+    # The decision is read from the decision record each time, never copied onto the job: a later decision shows.
     with api.app.state.store.transaction() as c:
         c.execute(
             "UPDATE job_recovery SET decision='resume', actor='human:ana', note=?, created_at=? WHERE job_id=?",
@@ -580,24 +575,10 @@ def test_a_persons_resume_with_a_note_names_them_and_a_run_without_one_has_no_la
     later, earlier = get(api, f"tasks/{tid}/run-view")["runs"]
     assert later["job_state"] == "uncertain" and later["decision"] is None
     assert (earlier["decision"]["current"], earlier["decision"]["state"]) == (False, None)
-    from backend.run_view import decided_by, decision_label
+    from backend.run_view import decided_by
 
-    assert decision_label(earlier["decision"], lambda a: "Ana") == (
-        "Resumed by Ana at " + earlier["decision"]["at"][11:16] + "Z, Nothing was renamed yet; run it again."
-    )
     # Tico's own auto-reconcile is named as such.
     assert decided_by(H.TICO_ACTOR) == "tico"
-    assert decision_label(
-        {
-            "decision": "resume",
-            "by": H.TICO_ACTOR,
-            "by_kind": "tico",
-            "state": "completed",
-            "at": "2026-10-26T07:05:00Z",
-            "note": "",
-        },
-        str,
-    ) == ("Done: resumed by Tico's auto-reconcile at 07:05Z")
 
 
 def test_a_deferred_choice_keeps_the_time_it_was_made(api):

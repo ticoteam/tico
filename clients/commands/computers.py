@@ -494,7 +494,7 @@ def health_report(api, args):
     return api.post("health/findings/" + quote(key, safe="") + "/report", {}, key=_key(args))
 
 
-MAINTENANCE_STEPS = ["collect", "clean_up", "check_health", "learn", "suggest", "update", "dream"]
+MAINTENANCE_STEPS = ["clean_up", "check_health", "learn", "suggest", "update", "dream"]
 
 
 @tool(

@@ -123,11 +123,6 @@ def test_reversed_months_post_the_file_again_once_all_are_reversed(books):
             assert act(c, OWNER, "journal", {"reverses": entries[month]}).status == "committed"
         again = act(c, OWNER, "import_raw_totals", _body())
         assert again.status == "committed" and again.result["batch_id"] != first.result["batch_id"]
-        imports = FR.raw_imports(c, OWNER, at=AT)["imports"]
-        assert {i["batch_id"]: i["live"] for i in imports} == {
-            first.result["batch_id"]: False,
-            again.result["batch_id"]: True,
-        }
 
 
 def test_a_month_with_transactions_takes_no_raw_totals(books):

@@ -59,7 +59,7 @@ Use `tico_assistant_read` and `tico_assistant_send` for your private Assistant D
 for `tico_message_send`. These always use your own DM; another human's Assistant DM stays private.
 
 Tools that need a local repository or make a local network call are available only on a Computer: `tico_bot_copy`,
-`tico_bot_update_from_original`, `tico_bot_suggest_to_original`, `tico_skill_copy`, `tico_skill_submit` (docs/skills.md) and `tico_doc_fetch`. Run them on the Computer
+`tico_skill_copy`, `tico_skill_submit` (docs/skills.md) and `tico_doc_fetch`. Run them on the Computer
 holding the repository, or ask Agent Ops. The server explains this when one is called.
 
 For a complete Needs you walkthrough, see [Needs you batches](needs-you-batches.md).

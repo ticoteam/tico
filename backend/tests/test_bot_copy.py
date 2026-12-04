@@ -245,7 +245,7 @@ def git(path, *argv):
 
 
 @pytest.mark.slow
-def test_the_tools_copy_update_and_share_a_skill_in_the_workspace_as_the_requester(
+def test_the_tools_copy_and_share_a_skill_in_the_workspace_as_the_requester(
     api, agent_ops, scribe, monkeypatch, tmp_path
 ):
     workspace = tmp_path / "workspace"
@@ -265,7 +265,7 @@ def test_the_tools_copy_update_and_share_a_skill_in_the_workspace_as_the_request
     git(original, "add", "-A")
     git(original, "commit", "-q", "-m", "Start")
     monkeypatch.setenv("HUB_WORKSPACE", str(workspace))
-    attempt = turn(api, agent_ops, text="Copy the scribe for me, and bring it up to date later")
+    attempt = turn(api, agent_ops, text="Copy the scribe for me")
     hub = Hub(api, attempt["token"])
 
     def tool(tool_name, **args):
@@ -291,26 +291,6 @@ def test_the_tools_copy_update_and_share_a_skill_in_the_workspace_as_the_request
     assert git(copy_dir, "log", "--format=%s") == f"Copied from scribe at {made['from_sha'][:12]}"
     assert not (copy_dir / ".env").exists() and not (copy_dir / "state.md").exists()
     assert config_of(api, "cara-scribe")[0]["created_by"] == "human:cara"
-
-    # The original moves on; bringing the copy up to date is its own request, and the server remembers where it is now.
-    (original / "AGENTS.md").write_text(files["AGENTS.md"].replace("Two.", "Two, better."))
-    git(original, "commit", "-qam", "Better")
-    (copy_dir / "AGENTS.md").write_text(files["AGENTS.md"].replace("Five.", "Five, mine."))
-    git(copy_dir, "commit", "-qam", "Mine")
-    updated = tool("tico_bot_update_from_original", bot="cara-scribe")
-    assert updated["status"] == "updated" and updated["updated"] == ["AGENTS.md"]
-    merged = (copy_dir / "AGENTS.md").read_text()
-    assert "Two, better." in merged and "Five, mine." in merged
-    assert config_of(api, "cara-scribe")[1]["copied_from"]["sha"] == git(original, "rev-parse", "HEAD")
-    assert tool("tico_bot_update_from_original", bot="cara-scribe")["status"] == "current"
-
-    # No GitHub and no write on the original: the suggestion is a task for its owner.
-    scribe_id = bot_id(api, "scribe")
-    with api.app.state.store.transaction() as c:
-        restrict(c, scribe_id, see={"everyone": True}, read={"everyone": True}, write={"people": ["ana"]})
-    suggested = tool("tico_bot_suggest_to_original", bot="cara-scribe")
-    assert suggested["how"] == "task" and suggested["files"] == ["AGENTS.md"]
-    assert tool("tico_bot_suggest_to_original", bot="cara-scribe", paths=["skills"])["suggested"] is False
 
     # A skill goes to a bot she manages; one she does not is refused before any file moves.
     second = tool("tico_bot_copy", bot="cara-scribe", slug="cara-helper")
@@ -343,7 +323,7 @@ def rename(api, slug, new_slug, token="ana-test"):
 @pytest.mark.slow
 def test_renamed_bots_are_found_in_the_folders_they_were_made_with(api, agent_ops, scribe, monkeypatch, tmp_path):
     # A rename keeps a bot's folder (bot-<slug it was made with>). The tools found a bot's checkout from the slug it has
-    # now, so after a rename a skill copy answered no_repository, and copying or updating a renamed original failed.
+    # now, so after a rename a skill copy answered no_repository, and copying a renamed original failed.
     workspace = tmp_path / "workspace"
     original = workspace / "bot-scribe"
     original.mkdir(parents=True)
@@ -371,10 +351,6 @@ def test_renamed_bots_are_found_in_the_folders_they_were_made_with(api, agent_op
     assert [(r["bot"], r["status"]) for r in shared["to"]] == [("cara-assistant", "copied")], shared
     assert (workspace / "bot-cara-helper" / "skills" / "minutes" / "SKILL.md").read_text() == "Minutes.\n"
     assert not (workspace / "bot-cara-assistant").exists()
-    (original / "AGENTS.md").write_text("# Scribe\n\nOne.\nTwo, better.\n")
-    git(original, "commit", "-qam", "Better")
-    assert tool("tico_bot_update_from_original", bot="cara-assistant")["status"] == "updated"
-    assert "Two, better." in (workspace / "bot-cara-helper" / "AGENTS.md").read_text()
     # A new bot given the renamed copy's first slug is built in a folder of its own, not into that checkout.
     again = tool("tico_bot_copy", bot="note-taker", slug="cara-helper")
     assert again["folder"].startswith("bot-cara-helper-") and (workspace / again["folder"] / "AGENTS.md").is_file()

@@ -26,11 +26,9 @@ from clients.commands.mail import EMAIL_ORGANIZE
 # has neither the credential nor any business connecting to a team database. A person makes and
 # revokes service keys in their own shell: a new key is shown to them, never to an agent's context.
 # `tico_team_icon` streams a local image file; the JSON tool transport cannot open that path.
-# `tico_bot_check_names` scans a bot's checkout on this computer (`clients/bot_names.py`): no hub, no credential.
 SHELL_ONLY = {
     "tico_task_worktree_setup",
     "tico_bot_check",
-    "tico_bot_check_names",
     "tico_db",
     "tico_service_key_create",
     "tico_service_key_list",
@@ -207,8 +205,6 @@ AUDIENCE = {
             "tico_bot_owners",
             "tico_human_add",
             "tico_bot_copy",
-            "tico_bot_update_from_original",
-            "tico_bot_suggest_to_original",
             "tico_skill_copy",
         )
     },
