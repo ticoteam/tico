@@ -347,7 +347,7 @@ def brief(c, rows, visible_sql="1", viewer=None):
     named by neither its title nor its id in a turn's line, as in the task's own read (waiting_on.unnamed). A snoozed
     turn's line is the snooze's why, which may be any length: a row clips it to SNOOZE_LINE_BYTES, and the task's own read
     keeps it whole."""
-    from . import cloud_machines, stage_rule_timers
+    from . import cloud_machines
     from . import waiting_on as W
     from .store import H
 
@@ -368,7 +368,7 @@ def brief(c, rows, visible_sql="1", viewer=None):
             stuck.add(r[0])
         if r[1] == "pushed_past":
             pushed.add(r[0])
-    late = stage_rule_timers.caught(c, ids)  # a stall rule caught it on this visit, and nothing changed since
+    late: dict[str, Any] = {}  # Late retired with stage_rule_marks; field removed with Late UI in Step 6.1
     snoozed = {
         r[0]
         for r in c.execute(

@@ -1287,10 +1287,7 @@ def task_view(
     # The repositories the work is in (a filed Engineering task's from the start), for `tico task show`.
     repos = stage_inputs.repositories(conn, task_id, shown) if inputs else []
     snooze: Row | None = row.get("snooze")
-    from . import stage_rule_timers
-
-    # A stall rule caught it on this visit, and nothing changed since (stage_rule_timers.caught).
-    late = stage_rule_timers.caught(conn, [task_id]).get(task_id) if live else None
+    late = None  # Late retired with stage_rule_marks; field removed with Late UI in Step 6.1
     # A page several people approve is each approver's turn: `viewer` sees it as theirs (waiting_on.head_for).
     # `turn_for`: the person the read is for (waiting_on.turn_viewer), apart from `viewer`, who decides access.
     head = W.head_for(raw_waits, turn_for or viewer)  # the workflow's turn: the run header's, never a shot's

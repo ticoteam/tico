@@ -2041,7 +2041,7 @@ def _rule_logged(
     from . import pipeline_changes
 
     rule = after or before
-    if by == SYSTEM or not rule or not pid:
+    if by == SYSTEM or not rule or not pid or rule.get("target_id"):
         return
     live = [r if r and r.get("status") == "active" and not r.get("retired_at") else None for r in (before, after)]
     if live[0] is None and live[1] is None:

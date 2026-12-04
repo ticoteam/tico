@@ -630,7 +630,7 @@ describe('Rules: pipelines and stages', () => {
   });
 
   it('a timer rule with an old question keeps its hours valid while Save waits for the question to go', async () => {
-    const timed = { ...stage, id: 'sr4', event: 'timer', timer: { kind: 'in_stage', hours: 24 }, then: 'tell_owner' } as StageRule;
+    const timed = { ...stage, id: 'sr4', event: 'timer', timer: { kind: 'in_stage', hours: 24 }, then: 'tell_manager' } as StageRule;
     record((url) => (url.includes('/stage-rules') ? ok({ items: [timed], built_in: [], may_add: true }) : nothing()));
     stageRules([timed]);
     show('/company/rules?tab=stages&panel=stage:sr4');
@@ -668,7 +668,7 @@ describe('Rules: pipelines and stages', () => {
 
 describe('A stage’s rules', () => {
   const base = { name: '', pipeline_id: 'p1', pipeline_name: 'Engineering', stage_names: ['Review'], timer: null, cond: {}, then: 'block', status: 'active', revision: 1, can_edit: true };
-  const wide = { ...base, id: 'sr2', stages: [], stage_names: [], scope: 'pipeline', event: 'timer', timer: { kind: 'in_stage', hours: 24 }, jev: '', then: 'tell_owner' } as StageRule;
+  const wide = { ...base, id: 'sr2', stages: [], stage_names: [], scope: 'pipeline', event: 'timer', timer: { kind: 'in_stage', hours: 24 }, jev: '', then: 'monitor' } as StageRule;
   const elsewhere = { ...base, id: 'sr3', pipeline_id: 'p2', stages: ['s9'], scope: 'stage', event: 'enters', jev: '' } as StageRule;
   const rules: StageRules = { items: [stage, wide, elsewhere], built_in: [], may_add: true };
   const leave = { requirements: [{ kind: 'page', settings: { document: 'Spec' } }, { kind: 'pr_merged' }], by_hand: true };

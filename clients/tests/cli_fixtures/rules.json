@@ -2338,7 +2338,7 @@
    "--timer",
    "{\"kind\": \"quiet\", \"hours\": 12}",
    "--then",
-   "move_back"
+   "tell_manager"
   ],
   "tools": [
    [
@@ -2346,7 +2346,7 @@
     {
      "id": "sr_owner_on_team",
      "operation_id": null,
-     "then": "move_back",
+     "then": "tell_manager",
      "timer": {
       "hours": 12,
       "kind": "quiet"
@@ -2365,7 +2365,7 @@
       "kind": "quiet",
       "hours": 12
      },
-     "then": "move_back"
+     "then": "tell_manager"
     }
    ]
   ],

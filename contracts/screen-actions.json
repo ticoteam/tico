@@ -7119,8 +7119,7 @@
                 "enum": [
                   "block",
                   "tell_manager",
-                  "tell_owner",
-                  "move_back",
+                  "monitor",
                   "skip"
                 ]
               },
@@ -7720,8 +7719,7 @@
                 "enum": [
                   "block",
                   "tell_manager",
-                  "tell_owner",
-                  "move_back",
+                  "monitor",
                   "skip"
                 ]
               },

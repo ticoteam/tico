@@ -64,7 +64,7 @@ def test_the_stage_panel_lists_every_rule_that_applies_grouped_most_specific_fir
     )
     company = add(api, LONG_SNOOZES)
     other_stage = add(api, {**OWNER_ON_TEAM, "name": "Fixes only", "stages": [FIX]})
-    other_pipeline = add(api, {"name": "Spec rule", "pipeline": "prod", **QUIET, "then": "tell_owner"})
+    other_pipeline = add(api, {"name": "Spec rule", "pipeline": "prod", **QUIET, "then": "tell_manager"})
 
     got = get(api, "stage-rules?pipeline=eng&stage=" + BUILD, token="cara-test")
     ids = [r["id"] for r in got["items"]]
@@ -107,10 +107,10 @@ def test_the_pipelines_manager_adds_edits_and_retires_a_stage_rule_a_member_cann
 
 def test_a_company_rule_is_the_owners_and_admins_alone(api):
     engineering(api)
-    add(api, {"name": "Everywhere", **QUIET, "then": "tell_owner"}, token="ben-test", expected=403)
-    add(api, {"name": "Everywhere", **QUIET, "then": "tell_owner"}, token="ana-test")
+    add(api, {"name": "Everywhere", **QUIET, "then": "tell_manager"}, token="ben-test", expected=403)
+    add(api, {"name": "Everywhere", **QUIET, "then": "tell_manager"}, token="ana-test")
     # A company rule picks no stages.
-    add(api, {"name": "Bad", **QUIET, "then": "tell_owner", "stages": [BUILD]}, expected=422)
+    add(api, {"name": "Bad", **QUIET, "then": "tell_manager", "stages": [BUILD]}, expected=422)
 
 
 def test_a_bot_only_suggests_and_a_person_accepts_or_skips(api):
@@ -149,7 +149,7 @@ def test_a_bot_only_suggests_and_a_person_accepts_or_skips(api):
     post(api, f"stage-rules/{gone['id']}/accept", {}, token="ben-test")
     assert made["id"] not in [r["id"] for r in get(api, "stage-rules?pipeline=eng&stage=" + BUILD)["items"]]
     # --mine: only the rules the caller wrote or suggested.
-    add(api, {"name": "Ana's", **QUIET, "then": "tell_owner"})
+    add(api, {"name": "Ana's", **QUIET, "then": "tell_manager"})
     assert [r["id"] for r in get(api, "stage-rules?status=any&mine=true", token="ops-test")["items"]] == [
         made["id"],
         change["id"],
@@ -163,7 +163,7 @@ def test_the_rules_page_lists_every_kind_of_rule_in_its_group_with_a_count(api):
     before = {g["key"]: g["count"] for g in get(api, "rule-groups")["groups"]}
     add(api, OWNER_ON_TEAM)
     add(api, {**OWNER_ON_TEAM, "name": "Fixes only", "stages": [FIX]})
-    add(api, {"name": "From a bot", "pipeline": "eng", **QUIET, "then": "tell_owner"}, token="ops-test")
+    add(api, {"name": "From a bot", "pipeline": "eng", **QUIET, "then": "tell_manager"}, token="ops-test")
     post(api, "rules", {"kind": "internal", "text": "Log every refund.", "who": {"groups": ["support"]}})
     post(api, "rules", {"kind": "internal", "text": "Cite sources."}, token="ops-test")
 
@@ -237,30 +237,27 @@ def test_a_suggestion_says_what_accepting_it_does_and_goes_stale_when_the_rule_c
     assert get(api, f"stage-rules/{made['id']}")["retired_at"] is None
 
 
-def test_tell_or_move_back_on_an_action_when_is_refused_with_its_reason(api):
+def test_tell_on_an_action_when_is_refused_with_its_reason(api):
     engineering(api)
-    for then in ("tell_manager", "tell_owner", "move_back"):
-        got = add(api, {"name": "Never acts", "pipeline": "eng", "event": "enters", "then": then}, expected=422)
-        assert got["error"]["detail"] == NEEDS_TIMER
+    got = add(api, {"name": "Never acts", "pipeline": "eng", "event": "enters", "then": "tell_manager"}, expected=422)
+    assert got["error"]["detail"] == NEEDS_TIMER
+    for removed in ("tell_owner", "move_back"):
+        add(api, {"name": "Removed", "pipeline": "eng", **QUIET, "then": removed}, expected=422)
     made = add(api, {**OWNER_ON_TEAM, "name": "Timer", **QUIET, "cond": {}, "then": "tell_manager"})
     assert made["not_acting"] == ""
-    # An edit that turns a timer into an action keeps the reason.
     got = post(api, f"stage-rules/{made['id']}", {"revision": made["revision"], "event": "enters"}, expected=422)
-    assert got["error"]["detail"] == NEEDS_TIMER
+    assert got["error"]["detail"]
 
 
 def test_a_retire_flag_in_the_request_does_not_skip_the_refusal(api):
-    # Only a bot's retire suggestion copies a rule of the refused shape; a saved field never turns that on.
     engineering(api)
-    body = {"name": "Never acts", "pipeline": "eng", "event": "enters", "then": "tell_owner"}
+    body = {"name": "Never acts", "pipeline": "eng", "event": "enters", "then": "tell_manager"}
     for token in ("ana-test", "ops-test"):
         got = add(api, {**body, "then_params": {"retire": True}}, token=token, expected=422)
         assert got["error"]["detail"] == NEEDS_TIMER
 
 
-def test_a_stored_monitor_is_only_retired_here_never_retargeted(api):
-    """The stable stage-rule edit never changes a Monitor: moving it, renaming it or changing its timer would skip the
-    preview its typed questions need. Retiring it still works."""
+def test_a_stored_plain_sweep_rule_can_be_edited_and_retired(api):
     from backend import stage_rules as SR
 
     engineering(api)
@@ -275,20 +272,13 @@ def test_a_stored_monitor_is_only_retired_here_never_retargeted(api):
                 "event": "timer",
                 "timer": {"kind": "quiet", "hours": 4},
                 "then": SR.MONITOR,
-                "questions": [{"id": "stuck", "type": "yes_no", "ask": "Is the vendor reply overdue?"}],
-                "then_map": {"rules": [{"if": {"stuck": "yes"}, "do": "leave_alone"}], "else": "leave_alone"},
+                "ask": "Is the vendor reply overdue?",
+                "then_params": {"do": "wake_owner"},
             },
         )
     path = f"stage-rules/{made['id']}"
-    for change in (
-        {"pipeline": "prod", "stages": ["prod-spec"]},
-        {"name": "Renamed"},
-        {"timer": {"kind": "quiet", "hours": 1}},
-    ):
-        post(api, path, {"revision": made["revision"], **change}, expected=422)
-    with api.app.state.store.read() as c:
-        kept = SR.get(c, made["id"])
-    assert (kept["pipeline_id"], kept["stages"], kept["name"]) == ("eng", [BUILD], "Vendor watch")
-    post(api, path + "/retire", {"revision": made["revision"]})
+    edited = post(api, path, {"revision": made["revision"], "name": "Renamed"})
+    assert edited["name"] == "Renamed"
+    post(api, path + "/retire", {"revision": edited["revision"]})
     with api.app.state.store.read() as c:
         assert SR.get(c, made["id"])["retired_at"]

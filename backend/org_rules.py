@@ -2195,33 +2195,15 @@ QUESTIONS_FIELD = "Only [], which takes off the typed Decide questions a rule al
 
 
 def _questions_json(value):
-    """A gate's typed questions as stored, refused with a plain reason when they cannot be asked."""
-    from . import monitor_core
-    from .org_rule_check import GATE_ACTIONS
-
+    """Typed questions are removed; only empty values are accepted."""
     if value in (None, [], {}):
         return "[]"
-    try:
-        monitor_core.from_stored("rule", "rule", value, GATE_ACTIONS, "hold", "pass")
-    except ValueError as exc:
-        raise Problem("validation", str(exc), 422) from None
-    return json.dumps(value, sort_keys=True)
+    raise Problem("validation", "Typed questions are removed: write the plain-English rule text instead.", 422)
 
 
 def needs_decide(c, settings, primary, questions, if_broken):
-    """Refuse turning on an enforcing gate (Block or Escalate) with typed questions while Decide is not configured: it
-    could never be checked, so it would hold every write it covers."""
-    from . import judge as B
-
-    if questions in (None, "[]") or (if_broken or "block") == "warn":
-        return
-    if not B.live(primary, c, settings):
-        raise Problem(
-            "decide_unconfigured",
-            "Decide is not configured, so a Block or Escalate rule with questions could never be checked. Set up Decide "
-            "first, or make the rule Warn.",
-            409,
-        )
+    """No-op: typed questions on org_rules are removed."""
+    return None
 
 
 class RuleCreate(Contract):

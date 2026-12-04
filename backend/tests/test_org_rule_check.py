@@ -1597,18 +1597,15 @@ def test_a_flooding_bot_spends_only_its_own_enforcing_room_and_is_then_held(rule
 
 
 def test_a_bots_enforcing_check_gives_back_the_calls_it_never_made(ruled, monkeypatch):
-    """A typed gate with every enforcing slot in use, a call the spend cap refused before the provider, and a fault in
+    """An enforcing check with every slot in use, a call the spend cap refused before the provider, and a fault in
     the check each leave the bot's reserved Decide calls as they were."""
     from backend import limits
     from backend.tests.helpers.org_rules import builtin_off
     from clients import judge as J
 
     api, judge = ruled
-    builtin_off(api)  # the typed rule is the check's only call
-    made = color_rule(api)
-    asked = [{"id": "color", "type": "yes_no", "ask": "Does it tell Acme's favorite color?"}]
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE org_rules SET questions=? WHERE id=?", (json.dumps(asked), made["id"]))
+    builtin_off(api)
+    color_rule(api)
     store = api.app.state.store
     store.settings.rule_check_concurrency = 1
 
@@ -1626,7 +1623,7 @@ def test_a_bots_enforcing_check_gives_back_the_calls_it_never_made(ruled, monkey
     judge.fail = J.JudgeError("spend_cap", "the month's cap")
     assert say(api, "Build 2 is green.")["held"] and reserved() == 0
     judge.fail = None
-    monkeypatch.setattr(K, "_typed", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(K, "_judged", lambda *a, **k: 1 / 0)
     r = api.post("/api/v2/messages", json={"to": "ana", "text": "Build 3 is green."}, headers=headers("ops-test"))
     assert r.status_code == 503 and reserved() == 0, r.text
 
@@ -2543,22 +2540,6 @@ def test_a_bots_ask_a_rule_covers_is_refused_with_the_rules_words(ruled):
         headers=headers("ops-test"),
     )
     assert r.status_code == 200 and "held" in r.json() and "requirement_id" not in r.json(), r.text
-
-
-def test_a_stored_suggestion_with_questions_is_not_accepted_while_decide_is_off(ruled):
-    api, judge = ruled
-    asked = [{"id": "color", "type": "yes_no", "ask": "Does it tell Acme's favorite color?"}]
-    body = {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block"}
-    suggested = rule(api, body, token="ops-test")
-    assert suggested["status"] == "suggested"
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE org_rules SET questions=? WHERE id=?", (json.dumps(asked), suggested["id"]))
-    api.app.state.judge = None
-    r = api.post(f"/api/v2/rules/{suggested['id']}/accept", json={"version": 1}, headers=headers("ana-test"))
-    assert r.status_code == 409 and r.json()["error"]["code"] == "decide_unconfigured", r.text
-    api.app.state.judge = judge
-    r = api.post(f"/api/v2/rules/{suggested['id']}/accept", json={"version": 1}, headers=headers("ana-test"))
-    assert r.status_code == 200, r.text
 
 
 def test_no_caller_writes_new_typed_questions_on_a_rule_but_one_can_take_them_off(ruled):

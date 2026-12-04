@@ -125,9 +125,12 @@ def preview(
     skip_question: str | None,
     check_rubric: str | None,
     limit: int = LIMIT,
-) -> tuple[Row, list[Job]]:
-    """Read what a preview needs in one read: (the answer without the model's results, the jobs to ask). Each job is
-    (field, item index, which, requirement, attachment) where which is `draft` or `saved`."""
+    *,
+    watch_rules: list[Row] | None = None,
+) -> tuple[Row, list[Job], list[Row]]:
+    """Read what a preview needs in one read: (the answer without the model's results, the Skip/Leave jobs to ask,
+    and the Decide-backed watch Rule jobs on the exact same readable sample). Facts-only ($0) watch Rules evaluate
+    inline here so they work even when Decide is down."""
     from . import stage_rules as SR
     from . import stage_skips as SS
     from . import task_engine as E
@@ -149,10 +152,13 @@ def preview(
     if rubric is not None and not rubric:
         raise _problem("validation", "A decision model check needs its question", 422)
     reader = Reader(conn, who, auth)
-    saved_rule = SS.rule_on(conn, pipeline_id, stage_id)
+    want_stage = skip_question is not None or rubric is not None
+    saved_rule = SS.rule_on(conn, pipeline_id, stage_id) if want_stage else None
     draft = _draft(saved_rule, pipeline_id, stage_id, question) if question else None
     problem = SR.skip_problem(conn, pipeline_id, stage_id, (saved_rule or {}).get("id")) if draft else ""
-    saved_checks = [r for r in R.on_stage(conn, stage_id) if r["kind"] == "check" and TV.rubric_of(r)]
+    saved_checks = (
+        [r for r in R.on_stage(conn, stage_id) if r["kind"] == "check" and TV.rubric_of(r)] if want_stage else []
+    )
     limit = max(1, min(LIMIT, int(limit)))
     stage_ids = [stage_id] + ([str(before["id"])] if before else [])
     rows: list[Row] = []
@@ -185,6 +191,7 @@ def preview(
             "exit_reason": None,
             "failed_parts": [],
             "previous_exit_result": None,
+            "watch_results": [],
         }
         for which, rule in (("draft", draft), ("saved", saved_rule)):
             if rule is None:
@@ -222,6 +229,130 @@ def preview(
                 asked = TV.ask(task, str(check["id"]), R.name_of(check), TV.rubric_of(check), snapshot, digest)
                 jobs.append(("previous_exit_result", n, "saved", *asked))
         items.append(item)
+    watch_jobs: list[Row] = []
+    if watch_rules:
+        from . import stage_rule_timers as timers
+        from . import stage_rules as SR
+        from . import waiting_on
+
+        # Load live timer/visit/blocker/snooze state for sample tasks so watch previews match live sweeps.
+        live_by_id: dict[str, Row] = {}
+        if rows:
+            tids = [str(t["id"]) for t in rows]
+            marks = ",".join("?" * len(tids))
+            for live_row in conn.execute(f"{timers._OPEN_WORK} AND t.id IN ({marks})", tids).fetchall():
+                live_by_id[str(live_row["id"])] = dict(live_row)
+            waiting_on.prime(conn, tids)
+            in_stage_keys = [
+                (str(v["visit_id"]), str(v["id"]), str(v["entered_at"]))
+                for v in live_by_id.values()
+                if v.get("visit_id")
+            ]
+            answered = timers.last_answers(conn, in_stage_keys) if in_stage_keys else {}
+            for v in live_by_id.values():
+                v["answered_at"] = answered.get(str(v.get("visit_id") or ""))
+        at = _h().now()
+        for rule_raw in watch_rules:
+            saved: Row | None = None
+            raw_id = str(rule_raw.get("id") or "").strip()
+            if raw_id:
+                cand = SR.get(conn, raw_id)
+                cand_stages = cand.get("stages") or [] if cand else []
+                if (
+                    cand
+                    and not cand.get("retired_at")
+                    and not cand.get("target_id")
+                    and cand.get("then") == SR.MONITOR
+                    and (not cand.get("pipeline_id") or cand.get("pipeline_id") == pipeline_id)
+                    and (not cand_stages or stage_id in cand_stages)
+                ):
+                    saved = cand
+            has_ask = rule_raw.get("ask") is not None
+            ask_text = str(rule_raw["ask"] if has_ask else (saved.get("ask") if saved else "") or "").strip()
+            raw_cond = rule_raw.get("cond")
+            cond = raw_cond if isinstance(raw_cond, dict) else (dict(saved.get("cond") or {}) if saved else {})
+            raw_timer = rule_raw.get("timer")
+            tmap = (
+                raw_timer
+                if isinstance(raw_timer, dict)
+                else (dict(saved.get("timer") or {}) if saved else {"kind": "quiet", "hours": 2})
+            )
+            tkind = str(tmap.get("kind") or "quiet")
+            hours = float(tmap.get("hours") or 0)
+            rule_obj: Row = {
+                "id": str(saved["id"] if saved else (raw_id or "draft")),
+                "name": str(rule_raw.get("name") or (saved.get("name") if saved else "") or "Rule"),
+                "ask": ask_text,
+                "do": str(rule_raw.get("do") or (saved.get("do") if saved else "") or "wake_owner"),
+                "event": "timer",
+                "timer": tmap,
+                "timer_kind": tkind,
+                "hours": hours,
+                "cond": cond,
+                "pipeline_id": pipeline_id,
+                "stages": [stage_id],
+            }
+            matched_indices: list[int] = []
+            matched_items: list[Any] = []
+            for n, task in enumerate(rows):
+                live = live_by_id.get(str(task["id"]))
+                in_stage_open = (
+                    live is not None
+                    and task.get("stage_id") == stage_id
+                    and task.get("status") == "open"
+                    and not live.get("snoozed")
+                )
+                cond_ok = in_stage_open and live is not None and (not cond or timers._matches(conn, rule_obj, live))
+                if not cond_ok or live is None:
+                    items[n]["watch_results"].append(
+                        {
+                            "rule_id": rule_obj["id"],
+                            "name": rule_obj["name"],
+                            "do": rule_obj["do"],
+                            "result": "quiet",
+                            "reason": "Condition does not match",
+                            "free": not ask_text,
+                        }
+                    )
+                    continue
+                started = timers._started(conn, rule_obj, live) if hours > 0 else None
+                timer_due = (
+                    bool(started and timers._due(conn, rule_obj, live, started, at))
+                    and (not live.get("blocked") or timers._quiet_blockers(conn, live, hours, at))
+                    if hours > 0
+                    else True
+                )
+                if not timer_due:
+                    items[n]["watch_results"].append(
+                        {
+                            "rule_id": rule_obj["id"],
+                            "name": rule_obj["name"],
+                            "do": rule_obj["do"],
+                            "result": "quiet",
+                            "reason": "Timer not due yet",
+                            "free": not ask_text,
+                        }
+                    )
+                    continue
+                if not ask_text:
+                    # $0 facts-only rule evaluates immediately without Decide!
+                    items[n]["watch_results"].append(
+                        {
+                            "rule_id": rule_obj["id"],
+                            "name": rule_obj["name"],
+                            "do": rule_obj["do"],
+                            "result": "fires",
+                            "reason": "Always runs (free)",
+                            "free": True,
+                        }
+                    )
+                else:
+                    mark_row = timers.evidence_mark(conn, str(task["id"]))
+                    check = {"task": live, "mark": mark_row[0] if mark_row else ""}
+                    matched_indices.append(n)
+                    matched_items.append(timers._item(conn, check))
+            if matched_indices:
+                watch_jobs.append({"rule": rule_obj, "indices": matched_indices, "items": matched_items})
     impact, counts_capped = open_impact(conn, reader, stage, before, draft, rubric)
     answer: Row = {
         "pipeline_id": pipeline_id,
@@ -231,7 +362,60 @@ def preview(
         "truncated_or_capped": capped or counts_capped,
         "notices": [NOTICE],
     }
-    return answer, jobs
+    return answer, jobs, watch_jobs
+
+
+def evaluate_watches(store: Any, who: Any, answer: Row, watch_jobs: list[Row]) -> None:
+    """Evaluate Decide-backed watch Rules on the same preview sample without blocking facts-only results if Decide
+    is down."""
+    from . import monitor_core
+    from . import stage_rule_timers as timers
+
+    engine = timers._engine(store)
+    scope = f"person:{_h().actor_id(who.actor)}"
+    for job in watch_jobs:
+        rule: Row = job["rule"]
+        indices: list[int] = job["indices"]
+        if engine is None:
+            for n in indices:
+                answer["items"][n]["watch_results"].append(
+                    {
+                        "rule_id": rule["id"],
+                        "name": rule["name"],
+                        "do": rule["do"],
+                        "result": "unavailable",
+                        "reason": COULD_NOT,
+                        "free": False,
+                    }
+                )
+            continue
+        asked = monitor_core.ask(store, engine, rule, job["items"], preview=True, scope=scope)
+        for n, ans in zip(indices, asked.answers, strict=True):
+            if isinstance(ans, monitor_core.Limited):
+                raise _problem("limited", f"Too many previews: room again at {ans.until}", 429)
+            if isinstance(ans, BaseException):
+                answer["items"][n]["watch_results"].append(
+                    {
+                        "rule_id": rule["id"],
+                        "name": rule["name"],
+                        "do": rule["do"],
+                        "result": "unavailable",
+                        "reason": COULD_NOT,
+                        "free": False,
+                    }
+                )
+                continue
+            v = monitor_core.verdict(ans)
+            answer["items"][n]["watch_results"].append(
+                {
+                    "rule_id": rule["id"],
+                    "name": rule["name"],
+                    "do": rule["do"],
+                    "result": "fires" if v["word"] == "yes" else ("unsure" if v["word"] == "unsure" else "quiet"),
+                    "reason": v["reason"],
+                    "free": False,
+                }
+            )
 
 
 def _readable_open(conn: "sqlite3.Connection", reader: Reader, stage_id: str) -> tuple[list[Row], bool]:

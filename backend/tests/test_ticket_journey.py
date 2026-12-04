@@ -323,7 +323,7 @@ class Stalled:
     """Decide as a double for the Stuck check (stage_rules.STUCK_CHECK): every task it is asked about waits on nothing
     outside and has stalled."""
 
-    WORDS = {"waiting_external": "no", "progress": "stalled"}
+    WORDS = {"holds": "yes"}
 
     def __call__(self, state, questions, label=None):
         parts = DG.split(state, questions)

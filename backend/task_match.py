@@ -250,10 +250,8 @@ def parse(
         elif due == "week":
             m.sql.append(("julianday(due_at) <= julianday(?) + 7", [now]))
     if late:
-        # A stall rule caught it on this visit, and nothing changed since (stage_rule_timers.caught).
-        from . import stage_rule_timers
-
-        m.sql.append((f"status='open' AND {stage_rule_timers.CAUGHT_SQL % 'tasks'}", []))
+        # Late retired with stage_rule_marks; filter removed with Late UI in Step 6.1.
+        m.sql.append(("1 = 0", []))
     return m
 
 
