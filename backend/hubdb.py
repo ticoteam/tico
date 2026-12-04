@@ -162,7 +162,6 @@ from .hubdb_task_updates import (
     bump_task as bump_task,
 )
 from .hubdb_task_wakes import (
-    tasks_only as tasks_only,
     parked_bots as parked_bots,
     setup_hold as setup_hold,
     _session_lanes as _session_lanes,
@@ -620,11 +619,7 @@ TASK_ENDED = {"done": "marked done", "closed": "closed"}
 # The product lane is retired. Old rows may still say 'product' (so it is
 # still a lane to read and filter), but every new or moved task is company work.
 TASK_LANES = ("company", "product")
-# People who may move any task: change its state, rank, lane, owner, labels, parent, blockers or
-# parent. Keyed on the roster team in
-# registry/people.yaml, so adding a mover is a roster edit. The environment owner always may.
-MOVER_TEAMS = ("leadership", "product", "engineering")
-# Labels are a mover's too, except that a bot may change a classification label on a task it manages
+# Labels are a mover's (Owner or Admin) too, except that a bot may change a classification label on a task it manages
 # (_label_writer). Labels Tico acts on stay a mover's: a task goal (execution.task_goal).
 WORKFLOW_LABELS = ("goal:on", "goal:off")
 # A label refusal counts toward a quarantine once per task in this window (_escalate), so a bot
@@ -1018,10 +1013,16 @@ def _one(conn, sql, args=()):
 
 # ----------------------------------------------------------------------------- tasks
 def can_move(conn, actor):
-    """Whether this person may move any task: on a mover team in the roster (MOVER_TEAMS).
-    The environment owner is decided by the caller."""
+    """Whether this person may move any task: the company Owner or an Admin."""
     row = human(conn, actor) if is_human(actor) else None
-    return bool(row and set(row.get("teams") or []) & set(MOVER_TEAMS))
+    if not row:
+        return False
+    email = str(row.get("email") or "").strip().lower()
+    if not email:
+        return False
+    from . import access
+
+    return email in set(access.owner_and_admin_emails(conn))
 
 
 # Bots the product names in code and refers to by slug (the built-in helpers and the assistant). Their id is their

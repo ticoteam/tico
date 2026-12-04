@@ -62,6 +62,46 @@ def is_open(doc):
     return all(doc[level]["everyone"] for level in LEVELS)
 
 
+def is_private(doc):
+    """Whether this bot is Private (hidden from people outside its audience): none of see/read/write is everyone."""
+    return not (doc["see"]["everyone"] or doc["read"]["everyone"] or doc["write"]["everyone"])
+
+
+def is_private_raw(raw):
+    """Whether a stored `bot_config.access` value marks a Private bot."""
+    return bool(raw) and is_private(document(raw))
+
+
+def has_reports(c, bot):
+    """Whether `bot` has any direct reports (non-archived bots, open seats, or visible people/groups)."""
+    bot_actor = "bot:" + bot
+    if c.execute(
+        "SELECT 1 FROM bot_config bc JOIN bots b ON b.id=bc.bot WHERE b.state<>'archived' "
+        "AND (bc.reports_to=? OR bc.reports_to=?) LIMIT 1",
+        (bot, bot_actor),
+    ).fetchone():
+        return True
+    if c.execute(
+        "SELECT 1 FROM seats WHERE closed_at IS NULL AND (reports_to=? OR reports_to=?) LIMIT 1",
+        (bot, bot_actor),
+    ).fetchone():
+        return True
+    row = c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()
+    if row and row[0]:
+        try:
+            roster = json.loads(row[0])
+        except ValueError:
+            roster = {}
+        if isinstance(roster, dict):
+            for person in roster.get("people") or []:
+                if not person.get("hidden") and str(person.get("reports_to") or "").strip() in (bot, bot_actor):
+                    return True
+            for group in (roster.get("org_groups") or {}).values():
+                if isinstance(group, dict) and str(group.get("reports_to") or "").strip() in (bot, bot_actor):
+                    return True
+    return False
+
+
 def stored(doc):
     """What `access` holds: NULL for Open, so a bot nobody restricted has no row to keep."""
     return None if is_open(doc) else json.dumps(doc, sort_keys=True, separators=(",", ":"))

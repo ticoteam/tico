@@ -228,8 +228,35 @@ def _cap(sender, receiver, per_day):
 
 def apply(c, actor_, sender, receiver, per_day, via=None):
     """Save a cap (or remove it, with None) and audit the change: the whole cap before and after, null where there was none
-    or it is removed. `via` names the approval a bot's change came through."""
+    or it is removed. `per_day == 0` synchronously becomes a blocked reach line (`reach_lines.blocked = 1`).
+    `via` names the approval a bot's change came through."""
     before = current(c, sender, receiver)
+    if per_day == 0:
+        now = H.now()
+        c.execute("DELETE FROM task_caps WHERE sender=? AND receiver=?", (sender, receiver))
+        existing = c.execute(
+            "SELECT id, per_day, blocked FROM reach_lines WHERE sender_id=? AND receiver_id=?", (sender, receiver)
+        ).fetchone()
+        if existing:
+            c.execute(
+                "UPDATE reach_lines SET blocked=1, per_day=NULL, updated_at=?, updated_by_id=? WHERE id=?",
+                (now, actor_, existing["id"]),
+            )
+        else:
+            c.execute(
+                "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, org_rule_id, created_at, "
+                "updated_at, created_by_id, updated_by_id) VALUES(?,?,?,NULL,1,NULL,?,?,?,?)",
+                (H.new_id(), sender, receiver, now, now, actor_, actor_),
+            )
+        audit_log.write(
+            c,
+            actor_,
+            f"task_cap:{ref(sender)}>{ref(receiver)}",
+            None if before is None else _cap(sender, receiver, before),
+            _cap(sender, receiver, 0),
+            via,
+        )
+        return
     if before == per_day:
         return
     if per_day is None:

@@ -220,6 +220,9 @@ def group_access_changed(c):
     if any(H._json(row["audience"], {}).get("teams") for row in files.restricted_pages(c).values()):
         counsel.revoke_page_copies(c, None)
         access_reset(c)
+        from . import access_requests
+
+        access_requests.settled(c, resource_type="page")
 
 
 def forget_audience_member(c, actor, field, ident):
@@ -753,6 +756,10 @@ class Pages:
             H.event(
                 c, who.actor, "page.unlink" if remove else "page.link", fid, {"target": selected, "role": chosen_role}
             )
+            if not remove and chosen_role == "writer" and kind == "bot":
+                from . import access_requests
+
+                access_requests.settled(c, who, subject=selected, resource_type="page", resource_id=fid)
             return {"page": self.view(c, who, row, self.page_of(row), {}, include_audience=True)}
 
         result = self.files.write(request, who, {"id": fid, "target": target, "role": role}, work)
@@ -848,6 +855,9 @@ class Pages:
         if row["task_id"]:
             c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now, row["task_id"]))
         access_reset(c)
+        from . import access_requests
+
+        access_requests.settled(c, who, resource_type="page", resource_id=row["id"])
 
     def edit(self, request, fid, body):
         who = request.state.identity
@@ -900,6 +910,10 @@ class Pages:
 
                     task_pages.submit_linked(c, fid, None, who.actor)
                     list_again(c, fid, own=True)
+                    if fields["archived"] == 1:
+                        from . import access_requests
+
+                        access_requests.settled(c, who, resource_type="page", resource_id=fid)
             r = self.rows(c, [fid])[fid]
             return {"page": self.view(c, who, r, self.page_of(r), {}, include_audience=True)}
 

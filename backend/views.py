@@ -901,8 +901,6 @@ def _employee_rows(c, store, auth, who):
             # Seen, not read: the name, role, who runs it, who it reports to. Its
             # configuration, routines, machine and goals are its activity.
             reports = (configs.get(slug, {}) or {}).get("reports_to") or ""
-            if reports and not str(reports).startswith("human:") and not access.get(reports, auth.FULL)["see"]:
-                reports = ""
             rows.append(
                 {
                     "id": bot["id"],

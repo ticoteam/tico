@@ -349,7 +349,6 @@ def task_merge(request: Request, tid: str, body: M.TaskMerge, deps: Injected):
             # The checks POST /tasks/{id}/owner makes: someone the person may give work to and reach, within
             # their task cap.
             target = auth.target(c, who, owner, need="write")
-            auth.require_bot_contact(c, who, target, task_id=kept_id, kind="task")
             reach.check(c, who, target, "task", task_id=kept_id)
             task_caps.check(c, who.actor, target)
             H.task_reassign(c, who.actor, kept_id, target, "Kept the merged task", mover=mover(c, who) or None)

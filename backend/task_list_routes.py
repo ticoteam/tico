@@ -984,7 +984,6 @@ def _note_visible(c, auth, who, row, levels=None):
 
 def _note_write(c, auth, who, body, rc=None):
     to = auth.target(c, who, body.to, need="write")
-    auth.require_bot_contact(c, who, to, kind="note")
     reach.check(c, who, to, "chat")
     lifecycle.refuse_send(c, who, to, what="a note")
     rule = org_rule_check.apply(c, rc, body.text, {"body": body.model_dump(mode="json", by_alias=True)})
@@ -1400,7 +1399,7 @@ def readers(auth):
         return teammate_access.Known(c, who, auth).tasks(result)  # people the reader may not see
 
     def mover(c, who):
-        """Whether this person may move any task: the owner, or a person on a mover team."""
+        """Whether this person may move any task: the Owner or an Admin."""
         return who.role == "owner" or who.role == "human" and H.can_move(c, who.actor)
 
     def visible_tasks(

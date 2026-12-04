@@ -16,6 +16,7 @@ def api(tmp_path, monkeypatch):
     app = create_app(
         Settings(
             db_path=tmp_path / "hub.db",
+            owner_email="ana@acme.example",
             test_identities={
                 "ana-test": Identity("human:ana", "owner", "ana@acme.example"),
                 "ben-test": Identity("human:ben", "human", "ben@acme.example"),
@@ -38,6 +39,10 @@ def api(tmp_path, monkeypatch):
                         {"id": "priya", "email": "priya@acme.example", "team": "sales"},
                     ]
                 },
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO registry_metadata VALUES('access',?)",
+                (encode({"admins": ["ben@acme.example"]}),),
             )
             c.execute(
                 "INSERT INTO registry_metadata VALUES('people',?)",

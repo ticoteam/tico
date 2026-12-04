@@ -111,7 +111,6 @@ def per_bot_view(c, settings, auth, bot, level, access, registry_roster, registr
                 "repo": repo,
                 "repo_url": repo_url(repo, settings.github_owner),
                 "folder": H.bot_folder(bot["slug"], declared),
-                "bot_contact": declared.get("bot_contact") or "open",
                 "private_tasks_default": H.private_tasks_default(c, "bot:" + bot["slug"]),
                 "template": declared.get("template") or "",
                 "template_version": declared.get("template_version") or "",
@@ -139,12 +138,6 @@ def per_bot_view(c, settings, auth, bot, level, access, registry_roster, registr
     )
     row["owners"] = [P.brief(owner) for owner in owner_rows if owner]
     row["bot_owners"] = SettingsAdmin.owner_rows(SettingsAdmin, c, bot["slug"]) if config else []
-    if (
-        row.get("reports_to")
-        and not str(row["reports_to"]).startswith("human:")
-        and not access.get(row["reports_to"], auth.FULL)["see"]
-    ):
-        row["reports_to"] = ""
     if not level["read"]:
         return {k: v for k, v in row.items() if k in SEE_ONLY}
     tasks = H._rows(c.execute("SELECT * FROM tasks WHERE owner_id=? AND status='open'", ("bot:" + bot["slug"],)))
@@ -195,7 +188,7 @@ def test_bot_list_answers_as_read_one_bot_at_a_time(api):
     store = api.app.state.store
     with store.transaction() as c:
         T.restrict(c, "cpo", see={"people": ["ana", "cara"]}, read={"people": ["ana"]}, write={"people": ["ana"]})
-        c.execute("UPDATE bot_config SET reports_to='inbox' WHERE bot='doc-updater'")
+        c.execute("UPDATE bot_config SET reports_to='assistant' WHERE bot='doc-updater'")
         c.execute("UPDATE bot_config SET owner_ids=? WHERE bot='finance'", (encode(["ben", "nobody"]),))
         BS.write(c, 'ops', {'name': 'ops', 'runtime': 'fake', 'private_tasks_default': True, 'model': 'm2'})
         c.execute("INSERT INTO bot_control(bot,draining) VALUES('finance',1)")
@@ -257,7 +250,7 @@ def test_bot_list_answers_as_read_one_bot_at_a_time(api):
                 k: v for k, v in row.items() if k != "goal_active"
             }
     cara = {row["slug"]: row for row in T.get(api, "bots", token="cara-test")}
-    assert "inbox" not in cara and cara["doc-updater"]["reports_to"] == ""
+    assert "inbox" not in cara and cara["doc-updater"]["reports_to"] == "assistant"
     assert set(cara["cpo"]) - {"goal_active"} <= set(SEE_ONLY)
     # Ops's one open task is private to Ana: it is not counted for Cara.
     assert cara["ops"]["status"]["focus"] == "" and cara["ops"]["task_flow"] == {"going": 0, "waiting": 0}

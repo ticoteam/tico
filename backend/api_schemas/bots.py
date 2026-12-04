@@ -151,7 +151,6 @@ SCHEMAS.update(
                 "harness": "s",
                 "repo": "s",
                 "repo_url": "s",
-                "bot_contact": "s",
                 "private_tasks_default": "b",
                 "template": "s",
                 "template_version": "s",

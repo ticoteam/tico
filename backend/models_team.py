@@ -309,7 +309,6 @@ class BotDefinitionUpdate(Contract):
     display_name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=2000)
     reports_to: ID | None = None
-    bot_contact: Literal["open", "replies", "tasks"] | None = None
     status: Literal["active", "paused", "planned"] | None = None
     repo: Annotated[str, Field(min_length=1, max_length=200), AfterValidator(repo_reference)] | None = None
     thread_mode: Literal["personal", "shared"] | None = None

@@ -76,8 +76,16 @@ def _mod(name: str) -> Any:
         from . import default_read as found
     elif name == "events":
         from . import events as found
+    elif name == "groups":
+        from . import groups as found
+    elif name == "page_links":
+        from . import page_links as found
     elif name == "page_owners":
         from . import page_owners as found
+    elif name == "pages":
+        from . import pages as found
+    elif name == "people":
+        from . import people as found
     elif name == "reconnects":
         from . import reconnects as found
     elif name == "repositories":
@@ -86,13 +94,15 @@ def _mod(name: str) -> Any:
         from . import threads as found
     elif name == "tool_access":
         from . import tool_access as found
+    elif name == "views":
+        from . import views as found
     else:
         raise ValueError(name)
     return found
 
 
 CARD = "access_request"
-TOOL, REPOSITORY = "tool", "repository"
+TOOL, REPOSITORY, PAGE = "tool", "repository", "page"
 LEVELS = key_grants.LEVELS  # read: Read, read_write: Read and write
 RANK = {"read": 1, "read_write": 2}
 MAX_APPROVERS = 10
@@ -175,14 +185,85 @@ def _repository(c: Any, ref: Any) -> Any:
     return rows[0] if len(rows) == 1 else None
 
 
+def _page_row(c: Any, fid: Any) -> Any:
+    """Active (non-deleted, non-archived) page joined with bot_files, or None."""
+    return c.execute(
+        "SELECT f.id, f.bot_id, f.title, f.state, f.archived, p.audience, p.archived AS page_archived "
+        "FROM pages p JOIN bot_files f ON f.id=p.file_id "
+        "WHERE p.file_id=? AND f.state<>'deleted' AND p.archived=0 AND f.archived=0",
+        (str(fid or ""),),
+    ).fetchone()
+
+
+def _pages(c: Any, who: Any, ref: Any, by_id: bool, auth: Any) -> list[Any]:
+    """Pages matching `ref` (by id or title). Exact `page:<id>` allows requesting a listed page by its id;
+    bare title lookup matches only pages whose audience is Everyone or that `who` already manages/sees."""
+    pages_mod = _mod("pages")
+    wanted = str(ref or "").strip()
+    if not wanted:
+        return []
+    rows = c.execute(
+        "SELECT f.id, f.bot_id, f.title, f.state, f.archived, p.audience, p.archived AS page_archived "
+        "FROM pages p JOIN bot_files f ON f.id=p.file_id "
+        "WHERE f.state<>'deleted' AND p.archived=0 AND f.archived=0 AND (f.id=? OR lower(f.title)=lower(?)) "
+        "ORDER BY f.id",
+        (wanted, wanted),
+    ).fetchall()
+    if by_id:
+        exact = [r for r in rows if str(r["id"]) == wanted]
+        if exact:
+            return exact
+    out: list[Any] = []
+    for r in rows:
+        if r["audience"] is None or pages_mod.may_manage(c, auth, who, r) or _page_subject_reads(c, r, who.actor):
+            out.append(r)
+    return out
+
+
+def _page_subject_reads(c: Any, page: Any, subject: str) -> bool:
+    """Whether `subject` (bot:<id> or human:<id>) is in `page`'s audience (or its maintainer bot)."""
+    kind, _, ident = str(subject or "").partition(":")
+    if kind == "bot" and ident == str(page["bot_id"]):
+        return True
+    if page["audience"] is None:
+        return True
+    aud: Row = H._json(page["audience"], {}) or {}
+    if aud.get("everyone"):
+        return True
+    if kind == "bot" and ident in (aud.get("bots") or ()):
+        return True
+    if kind == "human" and ident in (aud.get("people") or ()):
+        return True
+    teams = set(aud.get("teams") or ())
+    if not teams:
+        return False
+    V = _mod("views")
+    P = _mod("people")
+    roster = V.roster(c, shared=True)
+    if kind == "bot":
+        cfg = c.execute("SELECT team FROM bot_config WHERE bot=?", (ident,)).fetchone()
+        team = (cfg["team"] if cfg else None) or P.team_of(ident, V.entries(c, ""), roster) or ""
+    elif kind == "human":
+        team = (P.person(ident, roster) or {}).get("team") or ""
+    else:
+        return False
+    chain = P.group_chain(team, roster) or ([team] if team else [])
+    return bool(set(chain) & teams)
+
+
 def resource(c: Any, who: Any, ref: Any, admins: Any = (), auth: Any = None) -> Any:
-    """(resource_type, id, name, row) for `tool:<id or name>`, `repo:<owner/name>` or a bare name (a tool first, then a
-    repository). An Only listed tool the asker may not see is answered as if it did not exist."""
+    """(resource_type, id, name, row) for `tool:<id or name>`, `repo:<owner/name>`, `page:<id or title>`,
+    or a bare name (a tool first, then a repository, then a page). An Only listed tool the asker may not see is
+    answered as if it did not exist."""
     api_tools = _mod("api_tools")
 
     text = str(ref or "").strip()
     prefix, colon, rest = text.partition(":")
-    kind = prefix.lower() if colon and prefix.lower() in ("tool", "api", "repo", "repository", "github") else ""
+    kind = (
+        prefix.lower()
+        if colon and prefix.lower() in ("tool", "api", "repo", "repository", "github", "page", "pages")
+        else ""
+    )
     name = rest.strip() if kind else text
     if kind in ("", "tool", "api"):
 
@@ -211,8 +292,22 @@ def resource(c: Any, who: Any, ref: Any, admins: Any = (), auth: Any = None) -> 
         row = _repository(c, name)
         if row is not None:
             return REPOSITORY, str(row["full_name"]), str(row["full_name"]), row
+    if kind in ("", "page", "pages"):
+        found_pages = _pages(c, who, name, kind != "", auth)
+        if len(found_pages) > 1:
+            choices = [{"resource": "page:" + str(r["id"]), "name": str(r["title"] or r["id"])} for r in found_pages]
+            raise Problem(
+                "ambiguous",
+                f"Several pages are named {name}: ask again for one of "
+                + ", ".join(choice["resource"] for choice in choices),
+                409,
+                extra={"choices": choices},
+            )
+        if found_pages:
+            row = found_pages[0]
+            return PAGE, str(row["id"]), str(row["title"] or row["id"]), row
     raise Problem(
-        "not_found", f"No tool or repository named {name or '(none)'}: `tico tool index` lists the tools", 404
+        "not_found", f"No tool, repository or page named {name or '(none)'}: `tico tool index` lists the tools", 404
     )
 
 
@@ -241,6 +336,18 @@ def _level_of(c: Any, row: Any) -> Any:
         if not envs or envs - set(by_env):
             return None
         return min(by_env.values(), key=lambda lv: RANK[lv])
+    if row["resource_type"] == PAGE:
+        page = _page_row(c, row["resource_id"])
+        if page is None or not _page_subject_reads(c, page, subject):
+            return None
+        bot_id = H.actor_id(subject)
+        can_write = str(page["bot_id"]) == str(bot_id) or bool(
+            c.execute(
+                "SELECT 1 FROM page_links WHERE page_id=? AND target=? AND role='writer'",
+                (page["id"], subject),
+            ).fetchone()
+        )
+        return "read_write" if can_write else "read"
     R = _mod("repositories")
 
     try:
@@ -270,9 +377,14 @@ def _people(c: Any, auth: Any) -> Any:
 
 
 def _connector(c: Any, row: Any) -> Any:
-    """Whoever connected the resource: the person who added the tool, or the repository."""
+    """Whoever connected the resource: the person who added the tool/repository, or the page maintainer's owner."""
     if row["resource_type"] == TOOL:
         found = c.execute("SELECT created_by FROM tools WHERE id=?", (row["resource_id"],)).fetchone()
+    elif row["resource_type"] == PAGE:
+        found = c.execute(
+            "SELECT bc.owner_id FROM bot_files f JOIN bot_config bc ON bc.bot=f.bot_id WHERE f.id=?",
+            (row["resource_id"],),
+        ).fetchone()
     else:
         found = c.execute("SELECT added_by FROM repositories WHERE full_name=?", (row["resource_id"],)).fetchone()
     actor = str((found[0] if found else "") or "")
@@ -281,9 +393,24 @@ def _connector(c: Any, row: Any) -> Any:
     return actor if actor.startswith("human:") else ""
 
 
+def _bot_live(c: Any, subject: Any) -> bool:
+    if not str(subject or "").startswith("bot:"):
+        return True
+    bot = H.bot(c, H.actor_id(subject))
+    return bool(bot and bot.get("state") != "archived")
+
+
+def _resource_exists(c: Any, row: Any) -> bool:
+    if row["resource_type"] == TOOL:
+        return c.execute("SELECT 1 FROM tools WHERE id=?", (row["resource_id"],)).fetchone() is not None
+    if row["resource_type"] == PAGE:
+        return _page_row(c, row["resource_id"]) is not None
+    return c.execute("SELECT 1 FROM repositories WHERE full_name=?", (row["resource_id"],)).fetchone() is not None
+
+
 def may_unblock(c: Any, who: Any, row: Any, vault: Any, auth: Any) -> Any:
-    """Whether `who` can give this access: the one Tools rule for a tool; the Owner or an admin for a repository (the
-    Owner alone for a built-in bot), as Settings > General › Repositories decides."""
+    """Whether `who` can give this access: the one Tools rule for a tool; the page's managers for a page;
+    the Owner or an admin for a repository (the Owner alone for a built-in bot)."""
     if getattr(who, "support", None) or getattr(who, "role", "") not in ("owner", "human"):
         return False
     if row["resource_type"] == TOOL:
@@ -293,6 +420,10 @@ def may_unblock(c: Any, who: Any, row: Any, vault: Any, auth: Any) -> Any:
         return tool is not None and TA.may_change_access(
             c, who, TA.tool(tool), row["subject"], TA.GRANT, admins=vault.admins, auth=auth
         )
+    if row["resource_type"] == PAGE:
+        pages_mod = _mod("pages")
+        page = _page_row(c, row["resource_id"])
+        return page is not None and bool(pages_mod.may_manage(c, auth, who, page))
     if auth.system_bot(H.actor_id(row["subject"])):
         return who.role == "owner"
     return bool(auth.bot_admin(who))
@@ -516,6 +647,35 @@ def _auto_repository(c: Any, auth: Any, row: Any) -> Any:
         return False
 
 
+def _give_page(c: Any, actor: Any, row: Any, level: Any) -> Any:
+    """Grant a bot read or write access on a page."""
+    pages_mod = _mod("pages")
+    page_links = _mod("page_links")
+
+    page = _page_row(c, row["resource_id"])
+    if page is None:
+        raise Problem("not_found", "Page not found", 404)
+    bot_id = str(H.actor_id(row["subject"]))
+    if page["audience"] is not None:
+        aud: Row = H._json(page["audience"], {"everyone": False, "people": [], "teams": [], "bots": []}) or {}
+        if not aud.get("everyone") and bot_id not in (aud.get("bots") or ()):
+            after = {
+                "everyone": False,
+                "people": list(aud.get("people") or []),
+                "teams": list(aud.get("teams") or []),
+                "bots": [*list(aud.get("bots") or []), bot_id],
+            }
+            c.execute(
+                "UPDATE pages SET audience=?, updated_at=? WHERE file_id=?",
+                (json.dumps(after, sort_keys=True, separators=(",", ":")), H.now(), page["id"]),
+            )
+            pages_mod.access_reset(c)
+            H.event(c, actor, "page.access_changed", page["id"], {"before": aud, "after": after})
+    if level == "read_write" and str(page["bot_id"]) != bot_id:
+        page_links.link(c, page["id"], row["subject"], "writer", actor)
+        H.event(c, actor, "page.link", page["id"], {"target": row["subject"], "role": "writer"})
+
+
 def _give_repository(c: Any, row: Any, actor: Any, person: Any = False, only: Any = False) -> Any:
     """The bot reaches the repository at the request's level: ticked for the team if a person grants it, then chosen for
     the bot (its other chosen repositories kept). A bot on All ticked repos already reaches every ticked one at its
@@ -664,7 +824,7 @@ def ask(c: Any, who: Any, body: Any, vault: Any, auth: Any) -> Any:
         c.execute("UPDATE access_requests SET repeats=repeats+1 WHERE id=?", (row["id"],))
         row = _reach_reader(c, auth, row, task, vault)
         _wait(c, row, task, json.loads(row["cards"] or "{}"))
-        return view(c, _row(c, row["id"])) | {
+        return view(c, _row(c, row["id"]), vault=vault, auth=auth) | {
             "repeat": True,
             "detail": "Already asked: the card is still open. You are woken when it is granted.",
         }
@@ -697,7 +857,9 @@ def ask(c: Any, who: Any, body: Any, vault: Any, auth: Any) -> Any:
         {"subject": subject, "kind": row["kind"], "resource": rid_, "level": level},
     )
     if _approve_at_once(c, auth, row, vault):
-        return view(c, _row(c, row["id"])) | {"detail": f"Granted: {_bot_name(c, subject)} has {_label(row)} now."}
+        return view(c, _row(c, row["id"]), vault=vault, auth=auth) | {
+            "detail": f"Granted: {_bot_name(c, subject)} has {_label(row)} now."
+        }
     people = approvers(c, row, vault, auth)
     cards = {}
     for person in people:
@@ -712,7 +874,7 @@ def ask(c: Any, who: Any, body: Any, vault: Any, auth: Any) -> Any:
     row = _row(c, row["id"])
     _wait(c, row, task, cards)
     names = ", ".join(H.actor_name(c, p.actor) for p in people[:3])
-    return view(c, row) | {
+    return view(c, row, vault=vault, auth=auth) | {
         "detail": (f"Asked {names}" if names else "Nobody can grant it yet: a credential admin adds it in Tools")
         + ". You are woken when it is granted: work on something else or end your turn."
     }
@@ -720,7 +882,9 @@ def ask(c: Any, who: Any, body: Any, vault: Any, auth: Any) -> Any:
 
 def _approve_at_once(c: Any, auth: Any, row: Any, vault: Any) -> Any:
     """Read on an enforceable resource: granted now by Tico itself, with a notice card to its connector (else the
-    first person who could have granted it), who can take it back."""
+    first person who could have granted it), who can take it back. Pages always ask a manager."""
+    if row["resource_type"] == PAGE:
+        return False
     if row["resource_type"] == TOOL:
         keys = _auto_tool(c, row)
         if not keys:
@@ -757,7 +921,11 @@ def _approve_at_once(c: Any, auth: Any, row: Any, vault: Any) -> Any:
     return True
 
 
-def view(c: Any, row: Any) -> Any:
+def view(c: Any, row: Any, *, vault: Any = None, auth: Any = None) -> Any:
+    if row["state"] == "open" and vault is not None and auth is not None:
+        live = [p.actor for p in approvers(c, row, vault, auth)]
+    else:
+        live = json.loads(row["approvers"] or "[]")
     return card_of(c, row) | {
         "kind": row["kind"],
         "repeats": row["repeats"],
@@ -765,7 +933,7 @@ def view(c: Any, row: Any) -> Any:
         "created_at": row["created_at"],
         "resolved_at": row["resolved_at"],
         "resolved_via": row["resolved_via"],
-        "asked": [H.actor_name(c, a) for a in json.loads(row["approvers"] or "[]")],
+        "asked": [H.actor_name(c, a) for a in live],
     }
 
 
@@ -849,6 +1017,20 @@ def _via(who: Any = None, actor: Any = "") -> Any:
     return "bot" if actor.startswith("bot:") else "tools"
 
 
+def withdraw_for_bot(c: Any, bot_id: Any, *, actor: Any = None, via: str = "bot-archived") -> list[str]:
+    """Withdraw every open access request for `bot_id` (called when the bot is archived)."""
+    if not _present(c):
+        return []
+    subject = str(bot_id) if str(bot_id).startswith("bot:") else "bot:" + str(bot_id)
+    by = str(actor or H.TICO_ACTOR)
+    closed: list[str] = []
+    for found in c.execute("SELECT * FROM access_requests WHERE state='open' AND subject=?", (subject,)).fetchall():
+        row = dict(found)
+        if _close(c, row, "withdrawn", by, via):
+            closed.append(row["id"])
+    return closed
+
+
 def settled(
     c: Any,
     who: Any = None,
@@ -859,8 +1041,9 @@ def settled(
     via: Any = "",
     actor: Any = "",
 ) -> Any:
-    """Close every open request (narrowed to a subject or resource) whose access now exists. The writes that can give
-    access call this; the hourly sweep calls it with nothing narrowed. Returns the closed ids."""
+    """Close every open request (narrowed to a subject or resource) whose access now exists, or withdraw any whose
+    target bot was archived or whose resource was deleted. The writes that can give access call this; the hourly sweep
+    calls it with nothing narrowed. Returns the closed ids."""
     if DEFERRED.get() or not _present(c):
         return []
     where: list[str] = ["state='open'"]
@@ -873,11 +1056,12 @@ def settled(
     by = str(getattr(who, "actor", "") or actor or "") or None
     for found in c.execute(f"SELECT * FROM access_requests WHERE {' AND '.join(where)}", args).fetchall():
         row = dict(found)
-        if (
-            row["resource_type"] == TOOL
-            and not c.execute("SELECT 1 FROM tools WHERE id=?", (row["resource_id"],)).fetchone()
-        ):
-            if _close(c, row, "withdrawn", by, "tool-deleted"):
+        if not _bot_live(c, row["subject"]):
+            if _close(c, row, "withdrawn", by or H.TICO_ACTOR, "bot-archived"):
+                closed.append(row["id"])
+            continue
+        if not _resource_exists(c, row):
+            if _close(c, row, "withdrawn", by, f"{row['resource_type']}-deleted"):
                 closed.append(row["id"])
             continue
         if has(c, row) and _close(c, row, "granted", by, via or _via(who, actor)):
@@ -902,17 +1086,22 @@ def grant(c: Any, who: Any, rid: Any, vault: Any, auth: Any, level: Any = None) 
 
     row = _open_row(c, who, rid, vault, auth)
     if row["state"] != "open":
-        return view(c, row)
+        return view(c, row, vault=vault, auth=auth)
+    if not _bot_live(c, row["subject"]):
+        _close(c, row, "withdrawn", who.actor, "bot-archived")
+        return view(c, _row(c, rid), vault=vault, auth=auth)
     only = bool(level) and level != row["level"]
     given = row | {"level": level} if only else row
     narrow = {"subject": row["subject"], "resource_type": row["resource_type"], "resource_id": row["resource_id"]}
     token = VIA.set("card")
     try:
-        if row["resource_type"] != TOOL and only:
+        if row["resource_type"] == REPOSITORY and only:
             _give_repository(c, given, who.actor, person=True, only=True)  # exactly Read there, even over Write
         elif not has(c, given):
             if row["resource_type"] == TOOL:
                 api_tools.set_level(c, who, vault, row["resource_id"], row["subject"], given["level"])
+            elif row["resource_type"] == PAGE:
+                _give_page(c, who.actor, given, given["level"])
             else:
                 _give_repository(c, given, who.actor, person=True)
         if only:
@@ -922,31 +1111,33 @@ def grant(c: Any, who: Any, rid: Any, vault: Any, auth: Any, level: Any = None) 
         settled(c, who, **narrow)
     finally:
         VIA.reset(token)
-    return view(c, _row(c, rid))
+    return view(c, _row(c, rid), vault=vault, auth=auth)
 
 
 def decline(c: Any, who: Any, rid: Any, vault: Any, auth: Any) -> Any:
     row = _open_row(c, who, rid, vault, auth)
     if row["state"] == "open":
         _close(c, row, "declined", who.actor, "card")
-    return view(c, _row(c, rid))
+    return view(c, _row(c, rid), vault=vault, auth=auth)
 
 
 def open_for(c: Any, who: Any, vault: Any, auth: Any) -> Any:
-    """The open requests whose card reached `who` and that they may still grant (`may_unblock`, as Grant checks it),
-    oldest first, each as its card shows it: their access cards in Needs you (views.needs_items)."""
+    """The open requests `who` may currently approve (computed live, never from a stale snapshot): live approvers
+    plus anyone who received a card and still holds `may_unblock`. Excludes archived bots and deleted resources."""
     if not _present(c):
         return []
-    rows = c.execute(
-        "SELECT * FROM access_requests WHERE state='open' AND EXISTS(SELECT 1 FROM json_each(cards) WHERE key=?) "
-        "ORDER BY created_at, id",
-        (who.actor,),
-    ).fetchall()
-    return [
-        card_of(c, row) | {"created_at": row["created_at"]}
-        for row in map(dict, rows)
-        if may_unblock(c, who, row, vault, auth)
-    ]
+    rows = c.execute("SELECT * FROM access_requests WHERE state='open' ORDER BY created_at, id").fetchall()
+    out: list[Row] = []
+    for found in rows:
+        row = dict(found)
+        if not _bot_live(c, row["subject"]) or not _resource_exists(c, row):
+            continue
+        if not may_unblock(c, who, row, vault, auth):
+            continue
+        live = {p.actor for p in approvers(c, row, vault, auth)}
+        if who.actor in live or who.actor in json.loads(row["cards"] or "{}"):
+            out.append(card_of(c, row) | {"created_at": row["created_at"]})
+    return out
 
 
 def take_back(c: Any, who: Any, rid: Any, vault: Any, auth: Any) -> Any:
@@ -957,9 +1148,29 @@ def take_back(c: Any, who: Any, rid: Any, vault: Any, auth: Any) -> Any:
 
     row = _open_row(c, who, rid, vault, auth)
     if row["state"] != "granted":
-        return view(c, row)
+        return view(c, row, vault=vault, auth=auth)
     if row["resource_type"] == TOOL:
         api_tools.set_level(c, who, vault, row["resource_id"], row["subject"], "none")
+    elif row["resource_type"] == PAGE:
+        pages_mod = _mod("pages")
+        page_links = _mod("page_links")
+        page = _page_row(c, row["resource_id"])
+        if page is not None:
+            if row["level"] == "read_write":
+                try:
+                    page_links.unlink(c, page["id"], row["subject"], "writer", who.actor)
+                except Problem:
+                    pass
+            if page["audience"] is not None:
+                aud: Row = H._json(page["audience"], {}) or {}
+                bot_id = str(H.actor_id(row["subject"]))
+                if bot_id in (aud.get("bots") or ()):
+                    after = {**aud, "bots": [b for b in aud.get("bots") or [] if b != bot_id]}
+                    c.execute(
+                        "UPDATE pages SET audience=?, updated_at=? WHERE file_id=?",
+                        (json.dumps(after, sort_keys=True, separators=(",", ":")), H.now(), page["id"]),
+                    )
+                    pages_mod.access_reset(c)
     else:
         bot, org = H.actor_id(row["subject"]), _org(c)
         current = R.access(c, bot, org)
@@ -976,7 +1187,7 @@ def take_back(c: Any, who: Any, rid: Any, vault: Any, auth: Any) -> Any:
     row = _row(c, rid)
     _refresh_cards(c, row)
     H.event(c, who.actor, "access.revoked", rid, {"kind": row["kind"]})
-    return view(c, row)
+    return view(c, row, vault=vault, auth=auth)
 
 
 # ---------------------------------------------------------------------------------------------------- counts

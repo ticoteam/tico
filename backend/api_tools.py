@@ -804,6 +804,7 @@ def _key_view(c, who, key, admin, admins):
         "username": key["username"] if shown else "",
         "stored": key["ciphertext"] is not None,
         "created_by": key["created_by"] or key["updated_by"],
+        "added_by": key["created_by"],
         "created_at": key["created_at"],
         "can_remove": may_remove(who, key["created_by"], manages=admin),
         **last_used(c, key["id"]),

@@ -346,7 +346,7 @@ def _group_grants(c: Any, account: Any) -> list[str]:
     out: list[str] = []
     for grant in c.execute(
         "SELECT subject FROM credential_grants WHERE credential_id=? AND subject LIKE 'group:%' AND revoked_at IS NULL "
-        "AND parent_id IS NULL ORDER BY created_at, id",
+        "ORDER BY created_at, id",
         (account["id"],),
     ).fetchall():
         gid = str(grant["subject"])[len(GROUP) :]

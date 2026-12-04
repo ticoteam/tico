@@ -37,7 +37,6 @@ FOLLOWED = (
     "fallback",
     "task_model",
     "max_run_minutes",
-    "bot_contact",
     "private_tasks_default",
     "stateless",
 )
@@ -327,9 +326,10 @@ def cascade_archive(c, actor, source):
         config["branch_previous_status"] = state
         config["status"] = "archived"
         c.execute("UPDATE bots SET state='archived' WHERE id=?", (slug,))
-        from . import issue_sync, pages
+        from . import access_requests, issue_sync, pages
 
         pages.forget_audience_member(c, actor, "bots", slug)
+        access_requests.withdraw_for_bot(c, slug, actor=actor)
         issue_sync.owner_gone(c, "bot:" + slug)
         BS.write(c, slug, config)
         c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (slug,))
@@ -438,9 +438,10 @@ def retire_assignments(c):
         if row["state"] != "archived" or config.get("status") != "archived":
             config["status"] = "archived"
             c.execute("UPDATE bots SET state='archived' WHERE id=?", (bot,))
-            from . import issue_sync, pages
+            from . import access_requests, issue_sync, pages
 
             pages.forget_audience_member(c, H.TICO_ACTOR, "bots", bot)
+            access_requests.withdraw_for_bot(c, bot, actor=H.TICO_ACTOR)
             issue_sync.owner_gone(c, "bot:" + bot)
             BS.write(c, bot, config)
             c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (bot,))

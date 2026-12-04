@@ -291,6 +291,9 @@ class SettingsAdmin:
             return
         if not H.bot(c, parent):
             raise Problem("not_found", "Reports-to bot was not found", 404)
+        parent_access = c.execute("SELECT access FROM bot_config WHERE bot=?", (parent,)).fetchone()
+        if parent_access and BA.is_private_raw(parent_access["access"]):
+            raise Problem("private_manager", "A private bot cannot have direct reports", 422)
         seen, current = {bot}, parent
         while current:
             if current in seen:
@@ -314,7 +317,6 @@ class SettingsAdmin:
             "template": (_json(config["config"], {}) or {}).get("template") or "",
             "description": config["description"] or "",
             "reports_to": config["reports_to"],
-            "bot_contact": (_json(config["config"], {}) or {}).get("bot_contact") or "open",
             "private_tasks_default": H.private_tasks_default(c, "bot:" + bot),
             "status": row["state"],
             "repo": repo,
@@ -1086,10 +1088,8 @@ class SettingsAdmin:
         if not branch and not repository_present(c, bot) and not self.computer_builds_repository(c, bot):
             raise Problem("repository_missing", "Its repository is not built yet. Ask Agent Ops to build it", 409)
 
-    # What Agent Ops' own run changes in another bot's definition (docs/permissions.md): its contact. Who it reports to,
-    # its repository, its status and its template stay with the people who manage it: `reports_to` makes a person its
-    # manager, and `repo` decides what the bot's token writes.
-    AGENT_OPS_OWN_DEFINITION = {"bot_contact"}
+    # Agent Ops' own run cannot edit another bot's definition fields directly; the people who manage it do.
+    AGENT_OPS_OWN_DEFINITION: frozenset[str] = frozenset()
 
     def update_bot(self, c, who, bot, body):
         asked = body.model_dump(exclude_unset=True, exclude={"expected_revision", "on_behalf_of"})
@@ -1209,7 +1209,6 @@ class SettingsAdmin:
                 "display_name": values["display_name"],
                 "description": values["description"],
                 "reports_to": values.get("reports_to"),
-                "bot_contact": values.get("bot_contact") or "open",
                 "private_tasks_default": values.get("private_tasks_default") is True,
                 "status": values["status"],
                 "repo": values["repo"],
@@ -1765,9 +1764,14 @@ class SettingsAdmin:
             H.event(c, who.actor, "settings.undo", bot, {"change": change_id, "field": change["field"]})
             return {"undone": True, "bot": bot, "field": change["field"], "revision": config["revision"] + 1}
         if change["field"] == "access":
-            c.execute(
-                "UPDATE bot_config SET access=?,revision=revision+1 WHERE bot=?", (BA.stored(BA.document(before)), bot)
-            )
+            restored_doc = BA.document(before)
+            if BA.is_private(restored_doc) and BA.has_reports(c, bot):
+                raise Problem(
+                    "private_has_reports",
+                    "A private bot cannot have direct reports; reparent its reports first",
+                    422,
+                )
+            c.execute("UPDATE bot_config SET access=?,revision=revision+1 WHERE bot=?", (BA.stored(restored_doc), bot))
             restored = self.snapshot(c, bot, "access")
             self.record(c, who.actor, bot, "access", after, restored)
             c.execute("UPDATE settings_changes SET undone_by=?,undone_at=? WHERE id=?", (who.actor, H.now(), change_id))
@@ -1959,6 +1963,12 @@ class SettingsAdmin:
                     (H.resolve_bot(c, ref) or {}).get("id", ref) for ref in asked[level].get("bots") or []
                 ]
         doc = BA.parse(asked, people, set(self.team_names(c)), {row["id"] for row in H.bot_roster(c)})
+        if BA.is_private(doc) and BA.has_reports(c, bot):
+            raise Problem(
+                "private_has_reports",
+                "A private bot cannot have direct reports; reparent its reports first",
+                422,
+            )
         before = self.snapshot(c, bot, "access")
         if before == doc:
             raise Problem("unchanged", "That is already who has access", 409)
@@ -2324,9 +2334,10 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     declared.pop("branch_previous_status", None)
     declared["status"] = "archived"
     c.execute("UPDATE bots SET state='archived' WHERE id=?", (bot,))
-    from . import issue_sync, pages
+    from . import access_requests, issue_sync, pages
 
     pages.forget_audience_member(c, actor, "bots", bot)
+    access_requests.withdraw_for_bot(c, bot, actor=actor)
     BS.write(c, bot, declared, ts)
     c.execute(
         "UPDATE bot_config SET revision=revision+1,definition_updated_at=?,definition_updated_by=? WHERE bot=?",

@@ -311,7 +311,7 @@ def test_a_bot_creates_a_task_with_a_classification_label_but_not_one_tico_acts_
     )
     assert r.status_code == 403 and r.json()["error"]["code"] == "label", r.text
     detail = r.json()["error"]["detail"]
-    assert "goal:on changes how Tico runs the task, so a person on the leadership, product, engineering teams" in detail
+    assert "goal:on changes how Tico runs the task, so the Owner or an Admin" in detail
     assert "area-exports you may set on its own" in detail
     assert created(api, "cpo", "Run the exports in goal mode") == 0, "nothing is written"
     r = api.post(
