@@ -464,7 +464,7 @@ class ProfileReadiness(GoalReadiness):
     # Its turns on this runtime use the computer's own login (a profile that shares the operator's): one login, held
     # once (backend/login_holds.py canonical).
     shared_login: bool | None = None
-    # Signed in, but its turns can't save a session (Muse Code's data folder): the folder and why, not a sign-in.
+    # Signed in, but its turns can't save a session (a CLI's data folder): the folder and why, not a sign-in.
     data_problem: Annotated[str, _cut(500)] = ""
 
 

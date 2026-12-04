@@ -673,7 +673,7 @@ def probe_problems(table, done, logs):
 
 def test_every_harness_takes_task_turns_as_the_bot_user_and_the_session_stays_the_bots(stack):
     # v0.2.8 crash-looped after its first turn, v0.2.12 re-locked a token it no longer owned, v0.3.43 and v0.3.45 left
-    # worktrees with the wrong owner, and Muse Code, Gemini and Antigravity turns ran as the supervisor until 0.3.48.
+    # worktrees with the wrong owner, and Gemini and Antigravity turns ran as the supervisor until 0.3.48.
     # So: a task turn for every harness through the real runner (which adds the worktree as the bot user), a restart,
     # a second turn in the same worktrees, and then who owns the sessions and the runner's private files.
     table = harnesses()

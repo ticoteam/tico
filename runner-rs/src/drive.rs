@@ -460,11 +460,6 @@ impl Runner {
                     continue;
                 }
                 let kind = text_of(&event["kind"]);
-                if kind == "model_calls" {
-                    // A harness's own request count (Muse Code): the run's timings only, never kept or sent on.
-                    crate::flight::add(aid, "model_calls", event["count"].as_u64().unwrap_or(0));
-                    continue;
-                }
                 if kind == "turn_failed" || (kind == "error" && truthy(event.get("host_restart"))) {
                     // A harness killed at its memory limit fails with whatever its own exit looks like; the
                     // turn's scope knows why (crate::turn_limits).
@@ -1016,8 +1011,7 @@ fn reply_words(kind: &str, event: &Value) -> bool {
         && !text_of(&event["text"]).trim().is_empty()
 }
 
-/// How many model requests a `tokens` event lists in its per-request usage (Claude, pi), when it lists them. Muse Code
-/// sends its count as a `model_calls` event instead.
+/// How many model requests a `tokens` event lists in its per-request usage (Claude, pi), when it lists them.
 pub(crate) fn model_requests(event: &Value) -> Option<usize> {
     event["usage"]["requests"].as_array().map(Vec::len)
 }

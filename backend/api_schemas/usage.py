@@ -29,7 +29,7 @@ FIGURES = obj(
         "cache_write_tokens": {
             "type": "integer",
             "description": "Input tokens written to the provider's prompt cache (Claude, Cursor, pi); 0 for runtimes "
-            "that report none (Codex, Gemini, Antigravity, Muse Code) and for runs from before they were counted apart",
+            "that report none (Codex, Gemini, Antigravity) and for runs from before they were counted apart",
         },
         "output_tokens": "i",
         "est_cost_usd": {

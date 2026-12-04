@@ -200,7 +200,7 @@ def test_the_model_list_says_which_harnesses_the_picker_offers(api):
     assert all(
         row.get("offered", True)
         for h, row in harnesses.items()
-        if h in ("claude", "codex", "pi", "grok", "antigravity", "musecode")
+        if h in ("claude", "codex", "pi", "grok", "antigravity")
     )
 
 

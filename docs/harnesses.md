@@ -1,6 +1,6 @@
 # Harnesses: the model CLIs a runner uses
 
-A **harness** is the program a runner starts for a bot's run: Codex, Claude Code, Gemini CLI, Grok Build, Cursor Agent, GitHub Copilot, Muse Code, pi, or Antigravity (`agy`).
+A **harness** is the program a runner starts for a bot's run: Codex, Claude Code, Gemini CLI, Grok Build, Cursor Agent, GitHub Copilot, pi, or Antigravity (`agy`).
 Tico does not ship them. Model CLIs release every few days and Tico has to work with many providers, so each runner
 installs the harnesses its own bots need, keeps them current, and lets the owner pin one when a release misbehaves.
 
@@ -18,8 +18,7 @@ and holds no harness.
 | Grok Build | `grok.toml` | xAI | npm `@xai-official/grok` (xAI's own package) | Grok subscription (device code, from Settings) or `XAI_API_KEY` |
 | Cursor Agent | `cursor-agent.toml` | Cursor | Cursor's install script, run with `HOME` inside the tools directory | Cursor subscription (browser link, from Settings) or `CURSOR_API_KEY` |
 | GitHub Copilot | `copilot.toml` | GitHub | npm `@github/copilot` (GitHub's own package) | Each bot's own GitHub token in `COPILOT_GITHUB_TOKEN` |
-| Muse Code | `muse-code.toml` | Meta | Meta's install script (`dev.meta.ai/install.sh`), run with `HOME` inside the tools directory | Meta account (device code, from Settings) or `META_API_KEY` |
-| pi (catch-all) | `pi.toml` | DeepSeek, Kimi (Moonshot), Mistral, OpenRouter | npm `@earendil-works/pi-coding-agent` | `OPENROUTER_API_KEY` |
+| pi (catch-all) | `pi.toml` | DeepSeek, Kimi (Moonshot), Meta, Mistral, OpenRouter | npm `@earendil-works/pi-coding-agent` | `OPENROUTER_API_KEY` |
 
 xAI has an official CLI (Grok Build, `docs.x.ai/build`; also an install script at `x.ai/cli/install.sh`), so xAI does
 not go through the catch-all. Tico uses the npm package because it installs into a directory of our choosing and npm
@@ -65,39 +64,9 @@ A configured `default_profile` uses its own `HOME` and drops inherited config-pa
 auth folder can still sign in and out; Switch account refuses that layout before starting, so it cannot overwrite
 an account outside the switch's private folder. Sign out and sign in instead, or configure a separate computer login home.
 
-Muse Code is Meta's coding CLI (`muse`). Its runtime is `musecode`, because `muse` already names the Muse app synced
-in as an external agent. `runner-rs/src/hosts/musecode.rs` runs `muse exec --json --yolo` once per run with the prompt in a
-file (the CLI takes no prompt on stdin) and `--session-id <uuid>`: Tico makes the id, the first run creates the
-session and every later run with the same id continues it, so a restart resumes it. The hub and a bot's remote MCP
-servers are set for that run only (`-c mcp_servers.<name>=...`), with secrets left as `${VAR}` in the run's
-environment. Muse's default for such a server is required: one that cannot start ends the run. So on Muse Code 1.4.25
-or later (the version the readiness check last read; a check that reads nothing turns it off again) the hub is `"mode": "optional"`, as T3 Code marks its own server,
-and a hub server that cannot start leaves the run without Tico's tools instead of failing it; an older release refuses
-the key, so it keeps the default. Every run sets `MUSE_NO_AUTO_UPDATE=1` so the launcher does not update itself; the runner updates it.
-Muse also loads every MCP server in its own `settings.json` and refuses to switch those off per run, so bot runs
-never use the operator's `~/.config/muse`: they run with `XDG_CONFIG_HOME` set to a Muse folder of Tico's own (a
-subscription profile's `musecode/`, else the runner's host state), and any servers in it are removed before each
-run. A bot run gets only the hub, its bot.yaml servers and the repository's own MCP config. Its sessions (and each session's
-lock and log) go to a data folder of Tico's own as well, `XDG_DATA_HOME` beside that config folder (`musecode/data`
-in the runner's host state, or `musecode/profiles/<profile>/data` there for a subscription profile, outside every
-folder handed to the bot user), never `~/.local/share/muse`: on a computer that runs
-bots as their own user, that folder may belong to another user. If the data folder is there but the bot user can't
-write it, readiness shows Muse Code as not ready and names the folder: Settings > Computers marks the Muse Code line
-and says which folder, without asking for a sign-in, since signing in again does not fix it.
-The download is about 340 MB. The sign-in is `muse/auth.json` in that folder (sign in from Settings; a
-profile signs in to its own); `META_API_KEY` wins over it, and a computer-wide key reaches the run. The CLI has no
-sign-in status command, so readiness checks for its saved Meta credential: an API key or Meta-account token in
-that file. Every Muse process Tico starts sets `TBH_CREDENTIAL_BACKEND=file`, so the login stays in that file on a Mac
-too; Muse's default there keeps the token in the login Keychain, outside the config files that Switch account moves
-into place and Cancel keeps. A saved login that points at the Keychain (from before this setting) shows as not
-ready, asking for a sign-in from Tico; Tico never reads or changes that Keychain item. Sign out runs `muse logout`;
-Switch account signs in to a temporary config folder and replaces the saved login only after success,
-for the computer's login. Canceling keeps the old login. The runner retains the same protection for
-legacy named profiles, which Settings no longer lists.
-Version checks and sign-ins also set
-`MUSE_NO_AUTO_UPDATE=1` and `TBH_CREDENTIAL_BACKEND=file` (the manifest's `[env]`).
-Meta's install script only installs the newest release, so this harness follows `latest` like Cursor's.
-Meta's Llama models stay on pi through OpenRouter (`llama-4-maverick`, no longer recommended).
+Meta's Llama models run on pi through OpenRouter (`llama-4-maverick`). Muse Code, Meta's own CLI, is retired: a company
+default saved on its `musecode` runtime reads as no default, a bot still set to it needs another model, and a Meta API key
+saved for it is no longer listed or handed out.
 
 ### Why pi is the catch-all
 
@@ -362,10 +331,6 @@ providers are enabled.
 Cursor currently offers Auto; its effort field says **Managed by harness** because the CLI has no
 separate effort switch. Before adding named Cursor models, confirm their exact identifiers with
 [`cursor-agent --list-models`](https://cursor.com/docs/cli/reference/parameters) on the relevant account.
-Muse Code offers Muse Spark 1.3 (`muse-spark-1.3`, effort low to max, medium by default), Muse Wonder
-(`muse-wonder-1.0`) and Muse Wonder Full (`muse-wonder-full-1.0`), both high by default. These are the ids Meta's
-service accepts (checked with Muse Code 1.4.8 on 2026-10-14); `muse-wonder` and `muse-wonder-full` without the version
-are refused.
 Grok Build retains its catalog model and supported efforts through the
 [existing CLI integration](https://docs.x.ai/build/overview). Selecting a harness does not enable
 its provider, grant credentials or guarantee model access on a computer.
@@ -440,8 +405,8 @@ volume, so harnesses survive a restart or a new image. The directory is put last
   two failures in a row show in Health as "<computer>: browser does not start".
 - **Current Docker runner**: the supervisor `ticorun` (UID 10002) owns the tools directory, registration
   and runner state; bot code runs as `bot` (UID 10003) and cannot replace those files. Bots still share
-  their bot user, workspace and model logins. Every model host, including Muse Code, Gemini and Antigravity,
-  starts its CLI through the same UID/GID and capability-dropping helper. Muse prompts and Gemini's own
+  their bot user, workspace and model logins. Every model host, including Gemini and Antigravity,
+  starts its CLI through the same UID/GID and capability-dropping helper. Gemini's own
   CLI state belong to the bot user. Antigravity's conversation records stay private to the supervisor;
   its bot-readable token file has mode 0600 and is blanked between turns. Start with the release's
   [runner Compose file](../docker/runner.compose.yaml), which supplies the required user and capabilities.
@@ -549,8 +514,8 @@ names what the CLI changed.
 A harness is a manifest plus a host adapter. A CLI that speaks ACP (Agent Client Protocol: JSON-RPC over its stdin and
 stdout) needs no adapter: its manifest says `protocol = "acp"` and how to run it (see **A CLI that speaks ACP** below).
 Claude Code, Codex and Antigravity keep hosts of their own; the other harnesses move to ACP as their CLIs gain it. Grok
-Build, Gemini CLI (`gemini --acp`), Cursor Agent (`cursor-agent acp`) and GitHub Copilot (`copilot --acp`) run on it; pi and Muse Code still run on their
-own hosts until their ACP adapters are turned on.
+Build, Gemini CLI (`gemini --acp`), Cursor Agent (`cursor-agent acp`) and GitHub Copilot (`copilot --acp`) run on it; pi still runs on its
+own host until its ACP adapter is turned on.
 
 1. **Host adapter**: `runner-rs/src/hosts/<host>.rs` (`start_thread`, `start_turn`, `interrupt`, and events on the
    host's channel). Add it to the `Host` enum in `runner-rs/src/hosts/mod.rs` and to `make_host` in
@@ -727,7 +692,6 @@ another bot's home; all turns use the original login in its own home.
 | `subscription_marker` | Text in the sign-in detail that means a plan, so turns bill as `subscription` | Every turn bills as `api` |
 | `subscription_profiles` | Can run on a computer whose login is a profile folder (`default_profile`; `profile_home` is the variable pointed at the profile's folder; `profile_dirs` are made inside it) | Not covered by subscriptions |
 | `profile_home_overrides` | Variables the CLI reads ahead of `profile_home`; a profile's sign-in, sign-in check and runs never inherit them | Nothing dropped |
-| `own_config_home` | Bot runs use a config folder of Tico's own, never the operator's | The operator's (or the profile's) home |
 | `weekly_usage` | `refresh` (turns report it, and it can be refreshed on demand), `turns`, or `manual` (only a person's reading) | No weekly usage |
 | `account` | Where the signed-in account (email, plan, organization) is read: `status-json` (the `sign_in_status` JSON's `email`, `subscriptionType`, `orgName`) or `app-server` (Codex app-server `account/read`, never with a token refresh; a sign-in the status check reads as its `ready_detail` is then signed out when `account/read` has no account and needs OpenAI's sign-in, as a ChatGPT login whose refresh token died does). Credential files are never read | Account shown as unavailable |
 | `tool_events` | The host emits one `tool` event per tool call, so a run with none provably did nothing | No evidence either way |
@@ -740,7 +704,7 @@ another bot's home; all turns use the original login in its own home.
 | `persistent_session` | One process per conversation is kept between turns: pi's own pool (15 minutes), Antigravity, Codex and Claude Code in the runner's session keeper (`keeper.rs`, T3 Code's: 2 minutes unused, checked every 15 seconds, up to 4 hours while background work runs, which a Claude turn never leaves) | One process per turn |
 | `goal_runs_across_turns` | A native goal keeps the thread going after a turn completes, and a clear is reconciled | A goal ends with its turn |
 | `serial_cold_start` | An expired stored token is refreshed by the first turn; the others wait for it | Turns start together |
-| `isolated_user` | The CLI keeps no owner-only sign-in state in the bot's home, so on a Docker runner with a turn-user pool each turn runs as its own leased OS user that cannot enter another bot's checkout. Only pi sets it: Claude Code, Codex, Gemini CLI, Cursor, Grok, Muse Code and Antigravity keep 0600 sign-in files shared across turns | The turn runs as `bot`; readiness reports it as not isolated |
+| `isolated_user` | The CLI keeps no owner-only sign-in state in the bot's home, so on a Docker runner with a turn-user pool each turn runs as its own leased OS user that cannot enter another bot's checkout. Only pi sets it: Claude Code, Codex, Gemini CLI, Cursor, Grok and Antigravity keep 0600 sign-in files shared across turns | The turn runs as `bot`; readiness reports it as not isolated |
 | `compaction` | The bot's Compact at setting applies | Setting hidden |
 | `compaction_events` | The harness says in its stream when it compacts a session (Claude Code's `compact_boundary`, pi's `compaction_end` with a result), so a resumed turn whose standing instructions and task are unchanged and still in the session gets one line for each instead; after a compaction the next turn gets them in full | Every turn gets the whole prompt |
 | `resume_command` | The local command that resumes a session (the id follows) | `<executable> --resume` |

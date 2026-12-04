@@ -91,7 +91,7 @@ def seed_owner_pool(c: Connection, bot: str, owner: str | None, actor: str, now:
             "WHERE s.owner_id=? AND s.status<>'needs_reconnect' AND (v.source IS NULL OR v.source NOT LIKE 'computer:%')",
             (person,),
         )
-        if MS.KINDS[kind]["billing"] == "subscription"
+        if MS.owned(kind)
     }
     c.executemany(
         "INSERT INTO agent_subscriptions(bot,runtime,kind,person,set_by,updated_at) VALUES(?,?,'pool',?,?,?)",

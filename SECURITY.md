@@ -120,7 +120,7 @@ work of any bot assigned to that computer, so code a bot runs must not be able t
   computer's tool chip says so.
 - **Not separated on the Docker runner, by design for now:**
   - Harnesses that keep owner-only sign-in state shared across turns: Claude Code (`~/.claude/.credentials.json`,
-    `~/.claude.json`), Codex (`~/.codex/auth.json`), Gemini CLI, Cursor, Grok, Muse Code and Antigravity. Their
+    `~/.claude.json`), Codex (`~/.codex/auth.json`), Gemini CLI, Cursor, Grok and Antigravity. Their
     sign-in files are 0600 and rewritten by the CLI, so another user could not sign in. Their turns run as `bot`,
     which owns every checkout and can enter any of them. So during a person's own Assistant chat, which works in a
     copy of its own, such a harness can still write the shared Assistant checkout by absolute path, and a later

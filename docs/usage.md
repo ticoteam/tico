@@ -16,7 +16,7 @@ and shows a dash for the cost.
 Cache writes are counted apart: the cache writes a run's harness reports (Claude's `cache_creation_input_tokens`, Cursor's
 `cacheWriteTokens`, pi's `cacheWrite`) go to `cache_write_tokens` (on `attempts` and `usage_facts`) and are left out of
 `input_tokens`, which is then the uncached input only. A runtime that reports no cache
-writes (Codex, Gemini, Antigravity, Muse Code) records 0. A run recorded
+writes (Codex, Gemini, Antigravity) records 0. A run recorded
 before they were counted apart, or by a runner too old to send them, has NULL there and its `input_tokens` include them.
 
 On a Claude model (`claude-*` with a list price, `providers.prices_cache_writes`) a cache write costs more than input, by how long

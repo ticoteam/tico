@@ -5,7 +5,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 
 /// What a turn spent (runner/usage.py Meter): the sum of each `tokens` event's `usage` increment. A host that learns
-/// the model from its harness (Muse Code) puts it on the event; it names the run's model when the config does not.
+/// the model from its harness puts it on the event; it names the run's model when the config does not.
 /// A host that sees each model request (Claude, pi) lists them as `requests`, so the server can price each on its own; a
 /// fourth count, when the host sends one, is 1 for the bot's own request and 0 for a subagent's.
 #[derive(Default)]
@@ -13,7 +13,7 @@ pub(crate) struct Meter {
     input: i64,
     cached: i64,
     /// The part of `input` written to the prompt cache (Claude, Cursor and pi report it); 0 from a host that reports
-    /// none (Codex, Gemini, Antigravity, Muse Code).
+    /// none (Codex, Gemini, Antigravity).
     cache_write: i64,
     /// The part of `cache_write` written with the 1-hour TTL, when a host reports the split (Claude); None from one
     /// that does not, so the server guesses it from the sign-in.

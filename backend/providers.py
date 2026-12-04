@@ -91,9 +91,9 @@ PROVIDERS = (
     {
         "id": "meta",
         "label": "Meta",
-        "runtime": "musecode",
-        "harness": "muse-code",
-        "detail": "Muse Code, Meta's CLI, signed in with a Meta account or a META_API_KEY",
+        "runtime": "pi",
+        "harness": "pi",
+        "detail": "The pi agent, with an OpenRouter API key in the shared secrets",
     },
     {
         "id": "mistral",
@@ -451,33 +451,6 @@ MODEL_CATALOG = tuple(
             "efforts": ("as-configured",),
             "default_effort": "as-configured",
         },
-        # Muse Code's catalog. Ids are what Meta's service accepts (a real `muse exec` turn per id, 1.4.8, 2026-10-14);
-        # `muse model-profile show` resolves any name, so it is no check.
-        {
-            "id": "muse-spark-1.3",
-            "label": "muse spark 1.3",
-            "runtime": "musecode",
-            "provider": "meta",
-            "recommended": True,
-            "efforts": ("low", "medium", "high", "xhigh", "max"),
-            "default_effort": "medium",
-        },
-        {
-            "id": "muse-wonder-1.0",
-            "label": "muse wonder 1.0",
-            "runtime": "musecode",
-            "provider": "meta",
-            "efforts": ("low", "medium", "high", "xhigh", "max"),
-            "default_effort": "high",
-        },
-        {
-            "id": "muse-wonder-full-1.0",
-            "label": "muse wonder full 1.0",
-            "runtime": "musecode",
-            "provider": "meta",
-            "efforts": ("low", "medium", "high", "xhigh", "max"),
-            "default_effort": "high",
-        },
         # Models with no CLI of their own run on pi through OpenRouter (runner-rs/src/hosts/pi.rs maps each
         # id here to its OpenRouter id). The `openrouter` provider serves all of them.
         {
@@ -514,7 +487,6 @@ MODEL_CATALOG = tuple(
             "efforts": ("low", "high", "max"),
             "default_effort": "low",
         },
-        # Llama stays on pi (OpenRouter) for the bots already on it; Muse Code is Meta's own CLI now.
         {
             "id": "llama-4-maverick",
             "label": "llama 4 maverick",
@@ -1032,17 +1004,23 @@ def complete_choice(enabled, runtime="", model="", kept=""):
 
 
 # ----------------------------------------------------------------------------- stored choice
+# Runtimes whose CLI Tico no longer runs (Muse Code). A company default saved on one reads as no default, so its bots
+# follow the first enabled provider's recommended model instead of a runtime no computer can start.
+RETIRED_RUNTIMES = frozenset({"musecode"})
+
+
 def _record(value):
     try:
         stored = json.loads(value) if isinstance(value, str) else value
     except ValueError:
         stored = None
     stored = stored if isinstance(stored, dict) else {}
+    retired = str(stored.get("runtime") or "") in RETIRED_RUNTIMES
     return {
         "enabled": [p for p in stored.get("enabled") or [] if p in PROVIDER_BY_ID],
-        "runtime": str(stored.get("runtime") or ""),
+        "runtime": "" if retired else str(stored.get("runtime") or ""),
         # A retired id saved before (`mercury-3`, an older Gateway id) reads as the id it is now (gateway_tiers.new_id).
-        "model": gateway_tiers.new_id(str(stored.get("model") or "")),
+        "model": "" if retired else gateway_tiers.new_id(str(stored.get("model") or "")),
         "revision": int(stored.get("revision") or 0),
         "updated_at": str(stored.get("updated") or ""),
         "updated_by": str(stored.get("updated_by") or ""),

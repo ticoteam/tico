@@ -79,7 +79,6 @@ def test_owners_and_admins_save_the_company_subscriptions_and_nobody_reads_a_val
         "anthropic_key",
         "openai_key",
         "cursor_key",
-        "meta_key",
     ]
     assert TOKEN not in json.dumps(body) and "r-1" not in json.dumps(body)
     with api.app.state.store.read() as c:

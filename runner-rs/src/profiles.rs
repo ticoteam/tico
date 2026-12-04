@@ -942,8 +942,7 @@ pub async fn report(
                         }
                         // The login file in the folder this profile's turns use.
                         "file" => {
-                            let mut env = profile.environment(runtime, &clean);
-                            crate::hosts::use_own_config_home(runtime, Some(&profile), &mut env);
+                            let env = profile.environment(runtime, &clean);
                             signed = crate::hosts::file_signed_in(runtime, &env)
                                 .map_or(Value::Null, |s| json!(s));
                         }

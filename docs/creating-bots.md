@@ -623,7 +623,7 @@ there the tool shows "Credential missing on <computer>".
 Levers set in **Settings → Bots**, not in the repository:
 
 - **Harness**: which CLI performs the run (`openai` / Codex, `claude`, `gemini`, `antigravity`,
-  `grok`, `cursor` / Cursor Agent, `musecode` / Muse Code, `pi`). A harness whose provider is off still
+  `grok`, `cursor` / Cursor Agent, `pi`). A harness whose provider is off still
   shows in the picker, greyed out, with where to turn it on. **Model**: the latest model in that family (Sol, Astra, Grok 4.6, Gemini Flash,
   Claude Opus 5.5, Claude Fable 5.2). While the [Tico AI Gateway](ai-gateway.md) is connected, the harness list
   also offers **Tico AI Gateway**: instead of a model list it shows Level, Fast and Version,

@@ -10,7 +10,7 @@ import { fmtWhen } from '@/lib';
 import { useFollow } from '@/live/follow';
 import { paidByQuery, setPaidBy, type PayerPick } from './queries';
 
-const TOOLS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', cursor: 'Cursor', musecode: 'Muse Code' };
+const TOOLS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', cursor: 'Cursor' };
 type Tool = keyof typeof TOOLS;
 const isTool = (runtime: string): runtime is Tool => Object.hasOwn(TOOLS, runtime);
 const isPlan = (provider: ListedModelSubscription) => provider.kind.endsWith('_login') || provider.kind === 'claude_token';

@@ -204,8 +204,8 @@ find by asking this way instead.
   `url` is https; `transport` is `http` or `sse`; a header may use `${VAR}` for the entry's own `env` and nothing else,
   never a value. The command Agent Ops runs: `tico tool add <bot> linear --can read --env LINEAR_API_KEY --mcp-url <url>
   --transport http --header 'Authorization: Bearer ${LINEAR_API_KEY}'` (`tico tool update <tool-id> --bot <bot>` to
-  change one; never remove and add). Claude Code, Codex, Gemini CLI, Grok Build and Muse Code take MCP servers (Codex
-  and Muse Code http only); Cursor, Antigravity and pi do not.
+  change one; never remove and add). Claude Code, Codex, Gemini CLI and Grok Build take MCP servers (Codex
+  http only); Cursor, Antigravity and pi do not.
 - `can:` describes intent only; the key's own vendor scope or a Read key enforces it.
 
 ## 6. Merge duplicates

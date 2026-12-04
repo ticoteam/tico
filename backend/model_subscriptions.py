@@ -117,23 +117,16 @@ KINDS: dict[str, dict[str, Any]] = {
         "secret_label": "API key",
         "help": "A Cursor API key.",
     },
-    "meta_key": {
-        "name": "Meta API",
-        "runtime": "musecode",
-        "label": "Meta API key",
-        "env": "META_API_KEY",
-        "billing": "api",
-        "secret_label": "API key",
-        "help": "A Meta API key.",
-    },
 }
+# A kind saved before its tool was retired (a `meta_key` row from Muse Code) reads as absent: every read of the plans
+# goes through SUBS or the grants' join below, and both keep the current kinds only.
+_KNOWN_KINDS = ",".join(f"'{kind}'" for kind in KINDS)
 RUNTIMES: tuple[str, ...] = tuple(dict.fromkeys(k["runtime"] for k in KINDS.values()))
 RUNTIME_LABELS = {
     "claude": "Claude Code",
     "codex": "Codex",
     "antigravity": "Antigravity",
     "cursor": "Cursor",
-    "musecode": "Muse Code",
 }
 # The runtimes a Connect installs on a computer when no online one has the CLI (`_install_target`).
 INSTALL_ON_CONNECT = ("antigravity", "codex")
@@ -374,7 +367,7 @@ def _present(c):
 SUBS = (
     "(SELECT s.*,coalesce(l.account,'') AS account,l.access_expires_at AS access_expires_at,"
     "l.login_expires_at AS login_expires_at,l.refreshed_at AS refreshed_at "
-    "FROM model_subscriptions s LEFT JOIN claude_logins l ON l.subscription_id=s.id)"
+    f"FROM model_subscriptions s LEFT JOIN claude_logins l ON l.subscription_id=s.id WHERE s.kind IN ({_KNOWN_KINDS}))"
 )
 
 
@@ -385,7 +378,7 @@ def row(c, sid):
 # The computers' grants as _given reads them: the FROM and WHERE, with `{runners}` an extra filter on g.runner_id.
 _GIVEN_FROM = (
     "FROM computer_subscriptions g "
-    "LEFT JOIN model_subscriptions s ON s.id=g.subscription_id "
+    f"LEFT JOIN model_subscriptions s ON s.id=g.subscription_id AND s.kind IN ({_KNOWN_KINDS}) "
     "LEFT JOIN claude_logins l ON l.subscription_id=s.id WHERE (s.id IS NOT NULL OR g.person<>'') "
     # A computer's key follows its login: not while a person cleared it or signed it out there
     # (backend/model_login.py model_login_cleared), as GET runner-model-credentials does (`keys_for`).

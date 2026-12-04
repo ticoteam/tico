@@ -6,6 +6,7 @@ included. The Settings > Computers key store and its jobs are gone; what is left
 import json
 import uuid
 
+from backend import agent_subscriptions as paid_by
 from backend import model_subscriptions as MS
 from backend.store import H
 from backend.tests.helpers.model_keys import (
@@ -23,7 +24,7 @@ from backend.tests.helpers.model_keys import (
 )
 from backend.tests.helpers.computer_signin import store
 from backend.tests.helpers.getting_started import add_bot
-from backend.tests.helpers.model_subscriptions import pick
+from backend.tests.helpers.model_subscriptions import TOKEN as CLAUDE_TOKEN, pick
 from backend.tests.helpers.onboarding import TOKEN, as_person, environment, signed_in  # noqa: F401 - pytest fixture
 
 OWN = "sk-proj-own-key-0123456789"
@@ -225,20 +226,36 @@ def test_a_moved_key_reads_from_the_vault_and_a_new_computer_gets_none_by_itself
         assert not c.execute("SELECT 1 FROM credentials WHERE id=? AND ciphertext IS NOT NULL", (team,)).fetchone()
 
 
-def test_cursor_and_meta_keys_can_be_selected_per_agent(environment):
+def test_a_meta_key_saved_for_retired_muse_code_reads_as_absent(environment):
+    """Muse Code is gone, but an older install may still hold the Meta API key saved for it (kind `meta_key`). It reads
+    as absent: never listed, picked or given to a computer, and a new agent of its owner still starts on their pool."""
     api = setup(environment)
     add_bot(api, "mailer")
-    kinds = {k["kind"]: k for k in call(api, "GET", "model-subscriptions")["kinds"]}
-    assert (kinds["cursor_key"]["runtime"], kinds["meta_key"]["runtime"]) == ("cursor", "musecode")
-    for kind, runtime, secret in (
-        ("cursor_key", "cursor", "cursor-0123456789"),
-        ("meta_key", "musecode", "meta-01234567"),
-    ):
-        sid = call(api, "POST", "model-subscriptions", {"name": kind, "kind": kind, "secret": secret})["id"]
-        assert (
-            pick(api, "mailer", runtime, sid, kind="key", token=TOKEN)["subscriptions"][runtime]["subscription_id"]
-            == sid
-        )
+    assert "meta_key" not in {k["kind"] for k in call(api, "GET", "model-subscriptions")["kinds"]}
+    cursor = call(
+        api, "POST", "model-subscriptions", {"name": "Cursor", "kind": "cursor_key", "secret": "cursor-0123456789"}
+    )
+    retired = call(
+        api, "POST", "model-subscriptions", {"name": "Meta", "kind": "cursor_key", "secret": "meta-01234567"}
+    )
+    plan = call(api, "POST", "model-subscriptions", {"name": "Max", "kind": "claude_token", "secret": CLAUDE_TOKEN})
+    machine = computer(api, "Acme box")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET kind='meta_key' WHERE id=?", (retired["id"],))
+        MS._set(c, machine["runner_id"], "musecode", retired["id"], "human:ana")
+        assert MS.row(c, retired["id"]) is None
+        assert (machine["runner_id"], "musecode") not in MS._given_rows(c)
+        owner = MS.row(c, plan["id"])["owner_id"]
+        c.execute("UPDATE model_subscriptions SET owner_id=? WHERE id=?", (owner, retired["id"]))
+        bot = H.resolve_bot(c, "mailer")["id"]
+        c.execute("DELETE FROM agent_subscriptions WHERE bot=?", (bot,))
+        paid_by.seed_owner_pool(c, bot, owner, "human:ana", H.now())
+    listed_ids = [s["id"] for s in call(api, "GET", "model-subscriptions")["subscriptions"]]
+    assert listed_ids == [cursor["id"], plan["id"]]  # by name
+    assert call(api, "GET", "bots/mailer/subscriptions")["subscriptions"]["claude"]["kind"] == "pool"
+    pick(api, "mailer", "cursor", retired["id"], kind="key", token=TOKEN, expected=404)
+    chosen = pick(api, "mailer", "cursor", cursor["id"], kind="key", token=TOKEN)["subscriptions"]["cursor"]
+    assert chosen["subscription_id"] == cursor["id"]
 
 
 def given_to(api, machine, runtime="codex"):

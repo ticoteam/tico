@@ -185,7 +185,6 @@ def test_the_lifetimes_are_the_documented_ones_and_are_read_per_harness(chat, mo
         "grok": 300,
         "pi": 300,
         "cursor": 300,
-        "musecode": 300,
         "copilot": 300,
     }
     api, _, _, _, usage = chat

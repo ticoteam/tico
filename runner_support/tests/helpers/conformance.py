@@ -25,7 +25,6 @@ MODELS = {
     "codex": "gpt-5.5",
     "gemini": "gemini-3.8-flash",
     "antigravity": "gemini-4-neon",
-    "musecode": "muse-spark-1.3",
     "pi": "kimi-k3",
     "cursor": "cursor-auto",
     "grok": "grok-4.6",
@@ -39,7 +38,6 @@ FAKE_PROGRAMS = {
     "codex": "codex",
     "gemini": "gemini",
     "agy": "agy",
-    "muse": "muse",
     "pi": "pi",
     "cursor-agent": "cursor",
     "grok": "grok",
@@ -159,17 +157,6 @@ class Computer:
             wrapper.chmod(0o755)
         self.config = tmp_path / "config" / "runner.json"
         self.config.parent.mkdir()
-        # A Meta-account login, as signing in from Tico leaves it: in the runner's own Muse folder, never ~/.config.
-        muse = self.config.parent / f"state-{self.registration['runner_id']}" / "musecode" / "config" / "muse"
-        muse.mkdir(parents=True)
-        (muse / "auth.json").write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "providers": {"meta": {"api_key": "acme-synthetic-meta-login"}},
-                }
-            )
-        )
         self.config.write_text(
             json.dumps(
                 {
@@ -280,7 +267,7 @@ class Computer:
             return {r[0] for r in c.execute("SELECT key FROM idempotency")}
 
 
-@pytest.fixture(params=["claude", "codex", "gemini", "antigravity", "musecode", "pi", "cursor", "grok", "copilot"])
+@pytest.fixture(params=["claude", "codex", "gemini", "antigravity", "pi", "cursor", "grok", "copilot"])
 def harness(request):
     return request.param
 

@@ -528,7 +528,7 @@ def test_each_kind_of_sparse_evidence_alone_holds_the_run(api, evidence):
             'runtime': 'codex',
             'segments': [
                 {'input_tokens': 9_000, 'model': 'gpt-6-sol'},
-                {'output_tokens': 40, 'model': 'muse-spark-1.3'},
+                {'output_tokens': 40, 'model': 'claude-opus-5-5'},
             ],
         }
     else:

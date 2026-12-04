@@ -1,6 +1,6 @@
 //! What the heartbeat says about this computer (`runtime_readiness`, `preflight` and `readiness` in
 //! the old Python runner). Only the checks the chat path needs: runtime install, version, sign-in and models for
-//! Claude, Codex, the Gemini CLI, Antigravity, Muse Code, Pi, Cursor and Grok Build, and per bot its repository, AGENT.md and bot.yaml. The server gates claims on these rows.
+//! Claude, Codex, the Gemini CLI, Antigravity, Pi, Cursor and Grok Build, and per bot its repository, AGENT.md and bot.yaml. The server gates claims on these rows.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -168,15 +168,6 @@ async fn runtime_readiness_from(
     if exe.is_some() {
         crate::hosts::note_version(runtime, &version, stamp).await;
     }
-    // Signed in but unable to save a session (Muse Code's data folder): no turn could run, so not ready, and no
-    // fallback hop picks it. `data_problem` tells it from a sign-in that could not be checked, so the Computers page
-    // names the folder instead of asking for a sign-in.
-    let data_problem =
-        crate::hosts::data_problem(runtime, profile).filter(|_| authenticated == "ready");
-    let (authenticated, detail) = match &data_problem {
-        Some(problem) => ("failed", problem.clone()),
-        None => (authenticated, detail),
-    };
     let models: Vec<String> = if caps.model_list == "host" {
         crate::hosts::models(runtime, profile, &version)
     } else {
@@ -219,9 +210,6 @@ async fn runtime_readiness_from(
         },
     );
     row.insert("detail".into(), json!(detail));
-    if let Some(problem) = data_problem.filter(|_| crate::fallback::server_takes_data_problem()) {
-        row.insert("data_problem".into(), json!(problem));
-    }
     // Kept from the last probe while the version is the same; read again only when it changed (or on the first probe).
     let kept =
         previous.filter(|p| !version.is_empty() && p["version"].as_str() == Some(version.as_str()));
@@ -390,15 +378,11 @@ async fn sign_in_state(
             )
         }
         "file" => {
-            // The host's login file in the config folder its turns run with (its own one, when it keeps one).
-            let mut file_env = env.cloned().unwrap_or_else(crate::env::process_environment);
-            if caps.own_config_home {
-                crate::hosts::use_own_config_home(runtime, profile, &mut file_env);
-            }
+            // The host's login file in the config folder its turns run with.
+            let file_env = env.cloned().unwrap_or_else(crate::env::process_environment);
             return match crate::hosts::file_signed_in(runtime, &file_env) {
                 Some(true) => ("ready", crate::hosts::file_sign_in_detail(runtime, &file_env).map(String::from).unwrap_or_else(|| status.ready_detail.clone())),
-                None => ("failed", crate::hosts::file_problem(runtime, &file_env)
-                    .unwrap_or_else(|| format!("{name} sign-in could not be checked (its login data is unreadable or unrecognized)"))),
+                None => ("failed", format!("{name} sign-in could not be checked (its login data is unreadable or unrecognized)")),
                 Some(false) => ("missing", missing),
             };
         }

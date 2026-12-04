@@ -488,7 +488,7 @@ def config_view(c, settings, who=None):
                 for h in login_holds.on_runner(c, who.runner_id)
                 if (h.get("until") or "") > H.now()
             ]
-        # A runner names a folder its turns can't write (Muse Code's sessions) apart from its sign-in only to a server
+        # A runner names a folder its turns can't write (a CLI's sessions) apart from its sign-in only to a server
         # that takes the field (runner-rs/src/fallback.rs server_takes_data_problem).
         value["readiness_data_problem"] = True
         value["computer_logins_v1"] = True

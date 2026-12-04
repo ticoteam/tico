@@ -224,28 +224,6 @@ def antigravity():
         say({"jsonrpc": "2.0", "id": rid, "result": result})
 
 
-def musecode():
-    session = str(uuid.uuid4())
-    text = probe(None)
-    base = {"schema_version": 1, "stream": {"kind": "session", "id": session}, "payload_schema_version": 1}
-    say(
-        {
-            **base,
-            "sequence": 1,
-            "payload_type": "run.output.delta",
-            "payload": {"kind": "run_output_delta", "text": text},
-        }
-    )
-    say(
-        {
-            **base,
-            "sequence": 2,
-            "payload_type": "run.terminal.completed",
-            "payload": {"kind": "run_terminal", "terminal": "completed", "text": text, "reason": None},
-        }
-    )
-
-
 def pi():
     # `pi --mode rpc`: one process per thread, a command per line, a response to each; a prompt's run ends at agent_settled
     for msg in lines():
@@ -301,7 +279,6 @@ TURNS = {
     "codex": codex,
     "claude": claude,
     "antigravity": antigravity,
-    "musecode": musecode,
     "pi": pi,
     "acp": acp,
 }

@@ -776,7 +776,7 @@ impl Runner {
             }
             crate::readiness_extra::fetch_grants(&self.client).await;
             // What the server takes in a readiness row (fallback.rs remember), before the first report and not only
-            // from the harness relay's minute: a Muse Code data folder is then named from the first heartbeat.
+            // from the harness relay's minute, so the first heartbeat already carries what it takes.
             if !crate::fallback::config_seen() {
                 if let Ok(c) = self.client.get("config").await {
                     crate::fallback::remember(&c);
