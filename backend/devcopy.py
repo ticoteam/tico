@@ -666,6 +666,7 @@ KEEP = frozenset(
         "usage_facts",
         "usage_meter_reads",
         "budget_nodes",
+        "limit_overrides",
         "task_caps",
         "ci_run_extensions",  # a ticket's one extension of its CI minutes (backend/ci_runs.py)
         "reach_settings",

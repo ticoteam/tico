@@ -13,8 +13,8 @@ A runner reports `harness_allocated: true` on `start_place` and `started` only a
 that turn, including a live process acquired from a pool. Host and thread preparation alone do not count. The hub
 retains an allocated turn's admission under memory pressure. The `harness_allocation_v1` heartbeat capability
 opts into memory rechecks on unallocated grants; without it, the hub preserves existing grants under memory
-pressure because the runner cannot report whether it already has a process. A 422 naming the field makes the
-runner retry the request without it for an older hub; a refused capability is dropped by `lanes::refused_field`.
+pressure because the runner cannot report whether it already has a process. A refused capability is dropped by
+`lanes::refused_field`.
 The allocation signal remains true through fallback within the same turn. Start acknowledgement is tracked
 separately: after `/started` succeeds, an unallocated fallback checks memory only locally and keeps its running
 place, without calling `/start-place` or acknowledging the same start again.
@@ -23,9 +23,8 @@ place, without calling `/start-place` or acknowledging the same start again.
 
 For a turn with **Paid by**, the server can send `attempt_credential_required` and `attempt_credential`
 when the runner advertises `attempt_credentials_v1`. The runner requires a credential matching the
-attempt's provider, revision and runtime and stops the turn if it cannot install that credential. Older runners
-with `model_subscriptions_v1` read the payer from `credential-runtime` when it matches the computer's current binding.
-A turn with a different payer waits for a runner update. A Codex shell payer is scoped to that agent
+attempt's provider, revision and runtime and stops the turn if it cannot install that credential. A runner without
+it is asked to update before it takes a paid turn. A Codex shell payer is scoped to that agent
 and sent in `attempt_credential.shell`. Both server and runner omit its value from durable receipts. When the
 credential disappears before use, the job returns to the queue without a failed start.
 Heartbeats can carry 40 capabilities. If an older hub refuses the count, the runner drops `burst_lease_v1` when sent, then `antigravity_acp_v1`

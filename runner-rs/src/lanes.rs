@@ -41,15 +41,12 @@ pub const CAPABILITIES: &[&str] = &[
     "capacity_continue_v1",
     "source_continue_v1",
     crate::login::SIGN_OUT_CAPABILITY,
-    crate::login::KEYS_CAPABILITY,
-    crate::login::SWITCH_TYPE_CAPABILITY,
     crate::login::REMOVE_CAPABILITY,
-    crate::login::SWITCH_TO_KEY_CAPABILITY,
     crate::login::CONNECT_CAPABILITY,
     // Full Claude logins: a turn's own credentials file, refreshes and usage reads (claude_login.rs).
     crate::claude_login::CAPABILITY,
     "turns_at_once_v1",
-    // A previous hub release can still send the retired meeting lane (sessions.rs).
+    // Still accepted by every supported server (backend/models.py); nothing on this runner keys on it.
     "private_lanes_v1",
     "model_subscriptions_v1",
     ATTEMPT_CREDENTIALS,
@@ -149,10 +146,7 @@ const NEWEST_FIRST: &[&str] = &[
     "capacity_continue_v1",
     "source_continue_v1",
     crate::login::CONNECT_CAPABILITY,
-    crate::login::SWITCH_TO_KEY_CAPABILITY,
     crate::login::REMOVE_CAPABILITY,
-    crate::login::SWITCH_TYPE_CAPABILITY,
-    crate::login::KEYS_CAPABILITY,
     crate::login::SIGN_OUT_CAPABILITY,
     COMPUTER_LOGINS,
     crate::screen::CAPABILITY,
@@ -637,16 +631,16 @@ mod tests {
             refused_field("body.capabilities: bad", &turns).as_deref(),
             Some("turns_at_once_v1")
         );
-        // A server from before model keys refuses only that capability; the sign-out one stays.
-        let both = json!({"capabilities": ["task_lanes_v2", crate::login::SIGN_OUT_CAPABILITY, crate::login::KEYS_CAPABILITY]});
-        assert!(CAPABILITIES.contains(&crate::login::KEYS_CAPABILITY));
+        // A server from before Remove refuses only that capability; the sign-out one stays.
+        let both = json!({"capabilities": ["task_lanes_v2", crate::login::SIGN_OUT_CAPABILITY, crate::login::REMOVE_CAPABILITY]});
+        assert!(CAPABILITIES.contains(&crate::login::REMOVE_CAPABILITY));
         assert_eq!(
             refused_field(
                 "body.capabilities.2: Input should be 'task_lanes_v2'",
                 &both
             )
             .as_deref(),
-            Some(crate::login::KEYS_CAPABILITY)
+            Some(crate::login::REMOVE_CAPABILITY)
         );
         // A server from before capacity continuation refuses that capability first, not an older one it accepts.
         let all = json!({"capabilities": CAPABILITIES});

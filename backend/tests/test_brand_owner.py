@@ -128,7 +128,7 @@ def test_a_company_that_hired_a_brand_manager_keeps_it(environment, bot_id):
                 ],
                 {k: v for k, v in BS.read(c, bot_id).items() if k in ("template", "instructions", "display_name")},
                 c.execute("SELECT count(*) FROM assignments WHERE bot=?", (bot_id,)).fetchone()[0],
-                c.execute("SELECT count(*) FROM schedules WHERE bot=?", (bot_id,)).fetchone()[0],
+                c.execute("SELECT count(*) FROM automations WHERE owner_id=?", ("bot:" + bot_id,)).fetchone()[0],
             )
 
     before = theirs()

@@ -240,7 +240,8 @@ impl Runner {
                     vault.turn_user = Some(taken.map_err(|e| self.lease_failed(&aid, e, &mut drove))?);
                 }
             }
-            // A hub that sends the retired meeting lane still scopes GitHub tokens to that turn.
+            // A disposable turn that is not a person's own chat (make page, a relationship's) asks for its GitHub tokens
+            // with its own token, so they are scoped to that turn.
             let own = if p.disposable && !personal_claim { crate::client::Client::new(&self.config.url(), &token, 10, 0).ok() } else { None };
             let own_tokens = crate::gitcred::TokenCache::new();
             let (client, tokens) = own.as_ref().map_or((&self.client, &*self.tokens), |c| (c, &own_tokens));
@@ -1166,9 +1167,7 @@ impl Runner {
                     &token,
                     "execution interrupted",
                 );
-                // On an older hub, a fallback cannot run without the same isolated checkout.
-                unavailable = !OWN_INTERRUPT.iter().any(|p| e.text.contains(p))
-                    && !e.text.starts_with(crate::sessions::PRIVATE_COPY_FAILED);
+                unavailable = !OWN_INTERRUPT.iter().any(|p| e.text.contains(p));
             }
         }
         let native_control = truthy(refs.get("command"))
@@ -2154,11 +2153,6 @@ impl Runner {
         // the same. An older server refuses the field (`run_timings`).
         if crate::follow::feature("run_timings") {
             if let Some(timings) = crate::flight::timings(&aid) {
-                let timings = if crate::follow::feature("run_timings_turn") {
-                    timings
-                } else {
-                    crate::flight::legacy(timings)
-                };
                 completion.insert("timings".into(), timings);
             }
         }

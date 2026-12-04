@@ -136,8 +136,6 @@ from .execution_retry_facts import (
     reported_planned_drain as reported_planned_drain,
     computer_missed as computer_missed,
     wait_unstarted as wait_unstarted,
-    PRIVATE_COPY_FAILURE as PRIVATE_COPY_FAILURE,
-    private_copy_failed as private_copy_failed,
     quiet_recheck as quiet_recheck,
     turn_wrote as turn_wrote,
     check_unanswered as check_unanswered,
@@ -1747,9 +1745,9 @@ class Execution:
             ).fetchone()
             if saved:
                 routine = dict(saved)
-                from .routines import _moved
+                from .routines import automation_of
 
-                moved = _moved(c, saved["id"])[1]
+                moved = automation_of(c, saved["id"])
                 if moved:  # moved to an automation: that is what a change to its text goes to
                     routine["automation"] = moved["id"]
             elif task.get("routine"):

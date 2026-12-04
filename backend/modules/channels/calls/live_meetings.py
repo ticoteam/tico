@@ -961,13 +961,10 @@ def complete_runner_turn(
     requeued=False,
     attempt_id=None,
     may_have_acted=False,
-    failure=None,
-    runner_id=None,
 ):
     """Settle a meeting turn from a completed normal bot execution, keeping PASS hidden. The follow-ups the run took in
     while it ran (Execution.inputs: later turns of this bot in this meeting) are settled with it: answered in its reply,
-    or ended as it ended. A requeued run hands them back to the queue, and each keeps its own turn. A `failure` no
-    retry can help (execution.PRIVATE_COPY_FAILURE) is said in the meeting once (`meeting.bot_turn_failed`)."""
+    or ended as it ended. A requeued run hands them back to the queue, and each keeps its own turn."""
     if attempt_id and not requeued:
         for row in c.execute(
             "SELECT m.refs FROM attempt_inputs i JOIN messages m ON m.id=i.message_id "
@@ -1017,39 +1014,8 @@ def complete_runner_turn(
         else:
             who = Identity("bot:" + bot, "bot", attempt_id=attempt_id or "")
             _reply(c, rid, who, turn_id, text)
-    elif failure:
-        if _finish_pass(c, rid, turn, "bot_execution_" + failure):
-            _say_failed(c, rid, turn, bot, failure, runner_id)
     elif not requeued:
         _finish_pass(c, rid, turn, "bot_execution_" + str(outcome))
-
-
-def _say_failed(c, rid, turn, bot, failure, runner_id):
-    """One plain notice per meeting, bot and cause that the bot's turn ended without an answer, for the meeting view
-    and its connector; later turns that fail alike end quietly."""
-    if c.execute(
-        "SELECT 1 FROM live_meeting_events WHERE meeting_id=? AND type='meeting.bot_turn_failed' "
-        "AND json_extract(payload,'$.bot')=? AND json_extract(payload,'$.reason')=?",
-        (rid, bot, failure),
-    ).fetchone():
-        return
-    name = (
-        c.execute("SELECT COALESCE(NULLIF(display_name,''),slug) FROM bots WHERE id=?", (bot,)).fetchone() or [None]
-    )[0] or bot
-    computer = (c.execute("SELECT label FROM runners WHERE id=?", (runner_id,)).fetchone() or [None])[
-        0
-    ] or "its computer"
-    _event(
-        c,
-        rid,
-        "meeting.bot_turn_failed",
-        {
-            "turn_id": turn["id"],
-            "bot": bot,
-            "reason": failure,
-            "detail": f"{name} can't answer in this private meeting: {computer} couldn't make a private copy of its repository",
-        },
-    )
 
 
 def _retry_empty(c, rid, turn, bot):

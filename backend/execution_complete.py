@@ -318,17 +318,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
     # And a turn stopped while it waited before it started, failed or interrupted: either settles the Stop.
     # A task done or closed meanwhile (`skipped`) also ends its waiting turn.
     skipped = body.outcome == "interrupted" and not row["stop_requested_at"] and E.held_before_start(c, row)
-    no_copy = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
-        (row["lane"] or "").startswith(E.sessions.LEGACY_MEETING_LANE)  # pyright: ignore[reportUnknownMemberType] - untyped attempt row from Execution.attempt
-        and body.outcome != "completed"
-        and not row["stop_requested_at"]
-        and E.private_copy_failed(c, aid)
-    )
     unstarted = (  # pyright: ignore[reportUnknownVariableType] - untyped attempt row from Execution.attempt
         row["state"] == "leased"
         and checkout
-        or row["state"] == "leased"
-        and no_copy
         or row["state"] == "leased"
         and body.outcome == "failed"
         and (
@@ -973,11 +965,6 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         requeue = False  # a yield or limit flag cannot turn unknown fallback effects into a safe retry
     if repeated_capacity:
         requeue = False
-    no_copy = (  # pyright: ignore[reportUnknownVariableType] - no_copy reads the untyped attempt row
-        no_copy and not stopped
-    )  # (above) ended, not queued again nor left for auto_reconcile to resume
-    if no_copy:
-        requeue = False
     c.execute(
         "UPDATE jobs SET state=? WHERE id=?",
         (
@@ -988,7 +975,7 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             else "queued"
             if benched
             else "canceled"
-            if stopped or no_copy
+            if stopped
             else "queued"
             if requeue
             else "uncertain",
@@ -1042,8 +1029,6 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         or any(call["tool"] not in E.READ_ONLY_TOOLS for call in E.recorded_tools(c, aid))
                     )
                 ),
-                failure=E.PRIVATE_COPY_FAILURE if no_copy else None,
-                runner_id=row["runner_id"],
             )
     turn_task = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
     for incoming in c.execute(

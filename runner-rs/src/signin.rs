@@ -25,8 +25,8 @@ pub const HAND_KEYS_FILE: &str = "_shared.env";
 /// computer signs them in again, not the company's and not the 10-minute key login, until a person signs in or
 /// chooses the shared key. A JSON list of runtimes, kept across restarts.
 pub const SIGNED_OUT_FILE: &str = "_signed_out.json";
-/// The runtimes whose computer login a person switched to a subscription: no key on this computer reaches them until
-/// a person adds a key or picks Use the shared key (backend/model_login.py `to_subscription`).
+/// The runtimes whose computer login a person switched to a subscription on a release before D11-5: no key on this
+/// computer reaches them until a person picks Use the shared key.
 pub const KEY_OFF_FILE: &str = "_key_off.json";
 const TEAM_KEY_RETRY: Duration = Duration::from_secs(300);
 /// How often a key that came from the app is asked for again, so one rotated, replaced or cleared while this computer
@@ -36,13 +36,6 @@ const KEY_LOGIN_RETRY: Duration = Duration::from_secs(600);
 /// How long a sign-out waits for a key login already running (its own limit is 30 seconds) to end.
 pub const KEY_LOGIN_DRAIN: Duration = Duration::from_secs(40);
 
-/// `mark_key_off` could not take the key off: why, and the error putting back what it had changed (None: all of it
-/// is back as it was, the key in use as before).
-#[derive(Debug)]
-pub struct KeyOffFailed {
-    pub error: std::io::Error,
-    pub undo: Option<std::io::Error>,
-}
 /// How long a refused key or sign-in is trusted before one turn tries again (service.py REJECT_RECHECK_S).
 pub const REJECT_RECHECK: Duration = Duration::from_secs(300);
 
@@ -100,7 +93,7 @@ pub struct SignIn {
     /// one starts only while the runtime is not signed out, and a sign-out waits for those already running.
     keys: Mutex<HashMap<String, usize>>,
     key_login_ended: Condvar,
-    /// Per runtime, how many key changes (a use_key job, a clear from the app) have begun, and whether one is running:
+    /// Per runtime, how many key changes (a clear from the app) have begun, and whether one is running:
     /// while it runs the regular key fetch and key login leave the runtime's key alone, and a fetch that began
     /// before it writes nothing. Locked after `keys`, never before.
     changes: Mutex<HashMap<String, (u64, bool)>>,
@@ -108,17 +101,7 @@ pub struct SignIn {
     pub(crate) process_env: Env,
 }
 
-/// What a Switch to API key may change for one runtime on this computer, as it was before it began: its marks and
-/// its names in the computer's own key file and `_shared.env` (`SignIn::keys_before`, `SignIn::put_keys_back`).
-pub struct KeysBefore {
-    runtime: String,
-    signed_out: bool,
-    key_off: bool,
-    computer: Env,
-    hand: Env,
-}
-
-/// A key change running for `runtime` (`SignIn::begin_key_change`): over however it ends.
+/// A key change running for `runtime` (`SignIn::key_change_after`): over however it ends.
 pub struct KeyChange<'a> {
     sign: &'a SignIn,
     runtime: String,
@@ -376,160 +359,7 @@ impl SignIn {
         Ok(())
     }
 
-    /// A switch to a subscription is in place and works: from now no key on this computer reaches `runtime`, and the
-    /// keys it had are deleted (the company's copy, the computer's own and one from the terminal), as Clear key does.
-    /// Marked first, then deleted. A person signing in again, or switching account, does not lift it. All or nothing:
-    /// when a file cannot be changed, every file changed before it is put back as it was, so the key stays in use with
-    /// nothing to fetch.
-    pub fn mark_key_off(&self, runtime: &str) -> Result<(), KeyOffFailed> {
-        let _keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
-        let files = [
-            KEY_OFF_FILE,
-            TEAM_KEYS_FILE,
-            COMPUTER_KEYS_FILE,
-            HAND_KEYS_FILE,
-        ];
-        let mut before = Vec::new();
-        for file in files {
-            match std::fs::read(self.secrets.join(file)) {
-                Ok(bytes) => before.push((file, Some(bytes))),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => before.push((file, None)),
-                Err(error) => return Err(KeyOffFailed { error, undo: None }),
-            }
-        }
-        let names = headless_names(runtime);
-        let changed = (|| {
-            let mut list = self.list(KEY_OFF_FILE);
-            if !list.iter().any(|r| r == runtime) {
-                list.push(runtime.into());
-                list.sort();
-                self.write_file(
-                    KEY_OFF_FILE,
-                    serde_json::to_string(&list).unwrap_or_default().as_bytes(),
-                )?;
-            }
-            for file in [TEAM_KEYS_FILE, COMPUTER_KEYS_FILE, HAND_KEYS_FILE] {
-                self.drop_names(file, &names)?;
-            }
-            Ok(())
-        })();
-        self.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
-        let Err(error) = changed else { return Ok(()) };
-        // The key files first, the mark last: nothing reads them meanwhile (the `keys` lock).
-        let mut undo = None;
-        for (file, was) in before.into_iter().rev() {
-            if let Err(e) = self.put_back(file, was) {
-                undo.get_or_insert(e);
-            }
-        }
-        Err(KeyOffFailed { error, undo })
-    }
-
-    /// Put `file` back as it `was` (None: it was not there), unless it still is.
-    fn put_back(&self, file: &str, was: Option<Vec<u8>>) -> std::io::Result<()> {
-        let path = self.secrets.join(file);
-        let now = match std::fs::read(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        match was {
-            _ if was == now => Ok(()),
-            Some(bytes) => self.write_file(file, &bytes),
-            None => std::fs::remove_file(&path),
-        }
-    }
-
-    /// `runtime`'s marks and its keys in the computer's own key file and `_shared.env`, as they are now.
-    pub fn keys_before(&self, runtime: &str) -> std::io::Result<KeysBefore> {
-        let _keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
-        let names = headless_names(runtime);
-        // A file that cannot be read is an error, not "no key": put back as empty, it would lose the key.
-        let read = |file: &str| -> std::io::Result<Env> {
-            match std::fs::metadata(self.secrets.join(file)) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Env::new()),
-                Err(e) => return Err(e),
-                Ok(_) => {}
-            }
-            std::fs::read_to_string(self.secrets.join(file))?;
-            Ok(read_env(&self.secrets.join(file))
-                .into_iter()
-                .filter(|(k, _)| names.contains(k))
-                .collect())
-        };
-        let (computer, hand) = (read(COMPUTER_KEYS_FILE)?, read(HAND_KEYS_FILE)?);
-        Ok(KeysBefore {
-            runtime: runtime.into(),
-            signed_out: self.signed_out(runtime),
-            key_off: self.key_off(runtime),
-            computer,
-            hand,
-        })
-    }
-
-    /// Put `before` back: the runtime's keys first (each file's other lines and runtimes as they are now), its marks
-    /// last, under the `keys` lock. Every step is tried; the first error is returned.
-    pub fn put_keys_back(&self, before: &KeysBefore) -> std::io::Result<()> {
-        let _keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
-        let names = headless_names(&before.runtime);
-        let mut first = None;
-        for (file, keys) in [
-            (COMPUTER_KEYS_FILE, &before.computer),
-            (HAND_KEYS_FILE, &before.hand),
-        ] {
-            if let Err(e) = self.set_names(file, &names, keys) {
-                first.get_or_insert(e);
-            }
-        }
-        for (file, marked) in [
-            (SIGNED_OUT_FILE, before.signed_out),
-            (KEY_OFF_FILE, before.key_off),
-        ] {
-            let mut list = self.list(file);
-            if list.iter().any(|r| *r == before.runtime) == marked {
-                continue;
-            }
-            list.retain(|r| *r != before.runtime);
-            if marked {
-                list.push(before.runtime.clone());
-                list.sort();
-            }
-            if let Err(e) = self.write_file(
-                file,
-                serde_json::to_string(&list).unwrap_or_default().as_bytes(),
-            ) {
-                first.get_or_insert(e);
-            }
-        }
-        self.refresh_now(&before.runtime);
-        self.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
-        first.map_or(Ok(()), Err)
-    }
-
-    /// `names` in the key file `file` set to `keys` (none: taken out), every other line kept as it was. Under the
-    /// `keys` lock.
-    fn set_names(&self, file: &str, names: &[String], keys: &Env) -> std::io::Result<()> {
-        let now = read_env(&self.secrets.join(file));
-        if names.iter().all(|n| now.get(n) == keys.get(n)) {
-            return Ok(());
-        }
-        self.drop_names(file, names)?;
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let mut kept = match std::fs::read_to_string(self.secrets.join(file)) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
-        };
-        if !kept.is_empty() && !kept.ends_with('\n') {
-            kept.push('\n');
-        }
-        kept.extend(keys.iter().map(|(k, v)| format!("{k}={v}\n")));
-        self.write_file(file, kept.as_bytes())
-    }
-
-    /// A person added a key, or chose the shared key, for a login switched to a subscription: keys reach it again.
+    /// A person chose the shared key for a login switched to a subscription: keys reach it again.
     pub fn unmark_key_off(&self, runtime: &str) -> std::io::Result<()> {
         {
             let _keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
@@ -562,20 +392,6 @@ impl SignIn {
         self.retry_key_login(runtime);
         self.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
-    }
-
-    /// Begin changing `runtime`'s key, waiting at most `limit` for a change already running to end; None if it has not.
-    pub fn begin_key_change(&self, runtime: &str, limit: Duration) -> Option<KeyChange<'_>> {
-        let until = Instant::now() + limit;
-        loop {
-            if let Some(change) = self.key_change_after(runtime, None) {
-                return Some(change);
-            }
-            if Instant::now() > until {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
     }
 
     /// Begin changing `runtime`'s key if none is running and, given `seen`, none has begun since `seen` changes.
@@ -691,7 +507,7 @@ impl SignIn {
     /// Asked when there is no key, at most every TEAM_KEY_RETRY (and so again when the provider refused one from the
     /// app, in case it was rotated), and every KEY_REFRESH while a key from the app signs it in. Never while signed out,
     /// while a key from the terminal signs it in, or while a key change runs. A key cleared from the app while this
-    /// computer was away is cleared here as a clear_key job would (login.rs clear_key). Written owner-only, never
+    /// computer was away is cleared here (login.rs clear_key). Written owner-only, never
     /// logged. True when a key for `runtime` changed.
     pub async fn team_model_keys(&self, client: &Client, runtime: &str) -> bool {
         let names = headless_names(runtime);
@@ -872,19 +688,6 @@ impl SignIn {
         let names = headless_names(runtime);
         self.drop_names(COMPUTER_KEYS_FILE, &names)?;
         self.drop_names(HAND_KEYS_FILE, &names)
-    }
-
-    /// The old key from the terminal goes once a new one from the app works: `runtime`'s names out of `_shared.env`.
-    pub fn forget_hand_keys(&self, runtime: &str) -> std::io::Result<()> {
-        let _keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
-        self.drop_names(HAND_KEYS_FILE, &headless_names(runtime))
-    }
-
-    /// Put `keys` in place of `runtime`'s keys in the computer's own key file, other runtimes' kept.
-    pub fn set_computer_keys(&self, runtime: &str, keys: &Env) -> std::io::Result<()> {
-        let _keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
-        self.replace_keys(COMPUTER_KEYS_FILE, &headless_names(runtime), keys)
-            .map(|_| ())
     }
 
     /// Turn the computer's key for `runtime` into a stored login with the manifest's `api_key_login` command (Codex:

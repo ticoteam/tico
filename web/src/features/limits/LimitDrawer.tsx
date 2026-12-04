@@ -6,10 +6,11 @@ import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
-import { saveLimit, type LimitMoneyRow, type LimitPatchBody, type LimitsCatalog } from './queries';
+import { invalidateLimits, saveLimit, type LimitMoneyRow, type LimitPaceRow, type LimitPatchBody, type LimitsCatalog } from './queries';
 
 export type DrawerEdit =
   | { kind: 'money'; row: LimitMoneyRow; initialPeriod?: string }
+  | { kind: 'pace'; row: LimitPaceRow }
   | { kind: 'runaway'; scopeKind: 'company' | 'bot'; scopeId: string; scopeLabel: string }
   | { kind: 'task_cap'; sender?: string; receiver?: string; current?: number | null };
 
@@ -63,6 +64,18 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
   const [amount, setAmount] = useState(initAmount);
   const [noLimit, setNoLimit] = useState(edit.kind === 'money' ? !isAlerts && !isAgentCap && initAmount === '' : false);
 
+  // Pace override editor state
+  const paceWindows = edit.kind === 'pace' ? (edit.row.windows ?? []) : [];
+  const initPaceWin = paceWindows[0]?.window ?? 'min';
+  const [paceWindow, setPaceWindow] = useState<string>(initPaceWin);
+  const currentPaceWin = paceWindows.find((w) => w.window === paceWindow) ?? paceWindows[0];
+  const [paceCount, setPaceCount] = useState<string>(
+    currentPaceWin && currentPaceWin.ceiling > 0 ? String(currentPaceWin.ceiling) : '',
+  );
+  const [noLimitPace, setNoLimitPace] = useState<boolean>(
+    edit.kind === 'pace' ? (currentPaceWin?.ceiling ?? 1) === 0 : false,
+  );
+
   // Runaway editor state — snapshot safety values & revision once when the drawer opens
   // so a background refetch cannot silently bypass expected_revision conflict protection.
   const [baseSafety] = useState(() => catalog.safety);
@@ -98,7 +111,18 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
     }
   };
 
+  const onPaceWindowChange = (nextWin: string) => {
+    setPaceWindow(nextWin);
+    const found = paceWindows.find((w) => w.window === nextWin);
+    if (found) {
+      setPaceCount(found.ceiling > 0 ? String(found.ceiling) : '');
+      setNoLimitPace(found.ceiling === 0);
+    }
+  };
+
   const numAmount = amount.trim() === '' ? null : Number(amount);
+  const paceNum = paceCount.trim() === '' ? null : Number(paceCount);
+  const paceZeroWarning = edit.kind === 'pace' && !noLimitPace && paceNum === 0;
   const zeroWarning = edit.kind === 'money' && !isAlerts && !isLetters && !noLimit && numAmount === 0;
   const nonIntegerAlerts =
     edit.kind === 'money' && isAlerts && numAmount !== null && Number.isFinite(numAmount) && !Number.isInteger(numAmount);
@@ -120,6 +144,10 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
       if (isLetters) return numAmount >= 0 && numAmount <= 1_000_000;
       if (isDecide) return numAmount >= 0.01 && numAmount <= 100_000;
       return numAmount > 0;
+    }
+    if (edit.kind === 'pace') {
+      if (noLimitPace) return true;
+      return paceNum !== null && Number.isInteger(paceNum) && paceNum >= 1 && paceNum <= 100_000;
     }
     if (edit.kind === 'runaway') {
       if (noLimitRunaway) return true;
@@ -147,6 +175,18 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
           amount_usd: useDefault || noLimit ? null : numAmount,
           no_limit: !useDefault && noLimit,
           use_default: useDefault,
+        };
+      } else if (edit.kind === 'pace' && edit.row.action) {
+        body = {
+          target: 'pace_override',
+          scope: currentScope ?? null,
+          scope_id: edit.row.scope_id ?? 'company',
+          action: edit.row.action,
+          window: (currentPaceWin?.window ?? paceWindow) as LimitPatchBody['window'],
+          count: useDefault || noLimitPace ? null : Number(paceCount),
+          no_limit: !useDefault && noLimitPace,
+          use_default: useDefault,
+          expected_revision: currentPaceWin?.revision ?? 0,
         };
       } else if (edit.kind === 'runaway') {
         if (edit.scopeKind === 'bot') {
@@ -191,6 +231,11 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not save limit';
       toast({ text: msg, kind: 'failed' });
+      const status = typeof err === 'object' && err !== null && 'status' in err ? (err as { status?: number }).status : undefined;
+      if (status === 409) {
+        invalidateLimits();
+        onClose();
+      }
     } finally {
       setBusy(false);
     }
@@ -199,11 +244,13 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
   const title =
     edit.kind === 'money'
       ? `Change ${edit.row.title}`
-      : edit.kind === 'runaway'
-        ? edit.scopeKind === 'company'
-          ? 'Company-wide runaway guard default'
-          : `Runaway guard for ${edit.scopeLabel}`
-        : 'Tasks sent to a manager';
+      : edit.kind === 'pace'
+        ? `Change ${edit.row.title}`
+        : edit.kind === 'runaway'
+          ? edit.scopeKind === 'company'
+            ? 'Company-wide runaway guard default'
+            : `Runaway guard for ${edit.scopeLabel}`
+          : 'Tasks sent to a manager';
 
   const previewText = (() => {
     if (edit.kind === 'money') {
@@ -212,6 +259,11 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
       if (isAlerts && numAmount === 0) return 'Paid phone alerts will be disabled.';
       if (isLetters && numAmount === 0) return 'Physical letters will be blocked ($0 monthly postage budget).';
       return `${edit.row.title} may spend up to $${numAmount ?? 0} per ${pmeta.label.toLowerCase()}. At the limit, it ${edit.row.behavior}. ${pmeta.reset}`;
+    }
+    if (edit.kind === 'pace') {
+      const wlabel = (currentPaceWin?.label ?? paceWindow).toLowerCase();
+      if (noLimitPace) return `${edit.row.title} will have no ${wlabel} limit. Any deferred runs waiting on it re-enter the queue.`;
+      return `${edit.row.title} allows up to ${paceCount || '0'} per ${wlabel} (sliding window). Over the limit, it ${edit.row.behavior_label}.`;
     }
     if (edit.kind === 'runaway') {
       const subject = edit.scopeKind === 'company' ? 'Every agent without its own runaway limit (company-wide)' : edit.scopeLabel;
@@ -226,6 +278,10 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
     (edit.kind === 'money' &&
       edit.row.target === 'ai_agent' &&
       (currentPeriodObj ? currentPeriodObj.origin === 'own' : edit.row.origin === 'own')) ||
+    (edit.kind === 'pace' &&
+      currentPaceWin != null &&
+      ((edit.row.scope_id && edit.row.scope_id !== 'company' && currentPaceWin.origin === 'own') ||
+        ((!edit.row.scope_id || edit.row.scope_id === 'company') && currentPaceWin.origin === 'company'))) ||
     (edit.kind === 'runaway' && edit.scopeKind === 'bot' && (baseSafety.origin_hour === 'own' || baseSafety.origin_day === 'own'));
 
   return (
@@ -294,6 +350,36 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
                 <Switch label="No limit" checked={noLimit} onCheckedChange={setNoLimit} />
               </div>
             )}
+          </>
+        )}
+
+        {edit.kind === 'pace' && (
+          <>
+            {paceWindows.length > 1 && (
+              <div>
+                <div className="lim-meta" style={{ marginBottom: 6 }}>
+                  Window (sliding)
+                </div>
+                <Segmented
+                  label="Window"
+                  options={paceWindows.map((w) => ({ value: w.window, label: w.label }))}
+                  value={paceWindow}
+                  onValueChange={onPaceWindowChange}
+                />
+              </div>
+            )}
+            <Field
+              label={`Maximum per ${(currentPaceWin?.label ?? paceWindow).toLowerCase()}`}
+              type="number"
+              value={noLimitPace ? '' : paceCount}
+              disabled={noLimitPace}
+              onValueChange={setPaceCount}
+              error={paceZeroWarning ? 'Use No limit instead' : undefined}
+              autoFocus
+            />
+            <div className="lim-switch-row">
+              <Switch label="No limit" checked={noLimitPace} onCheckedChange={setNoLimitPace} />
+            </div>
           </>
         )}
 

@@ -40,6 +40,7 @@ from .api_answers.limits import (
     LimitMoneyRow,
     LimitOrigin,
     LimitPaceRow,
+    LimitPaceWindow,
     LimitPairCap,
     LimitRunawaySection,
     LimitsCatalogAnswer,
@@ -124,7 +125,26 @@ PatchTarget = Literal[
     "runaway_default",
     "runaway_bot",
     "task_cap",
+    "pace_override",
 ]
+
+EDITABLE_PACE_ACTIONS: frozenset[str] = frozenset({"bot.run", "task.auto_run", "bot.message", "pr.requeue"})
+_PACE_WINDOW_LABELS: dict[str, str] = {
+    "sec": "Second",
+    "min": "Minute",
+    "hr": "Hour",
+    "day": "Day",
+    "wk": "Week",
+    "mo": "30 days",
+}
+_PACE_WINDOW_UNIT: dict[str, str] = {
+    "sec": "a sec",
+    "min": "a min",
+    "hr": "an hour",
+    "day": "a day",
+    "wk": "a week",
+    "mo": "per 30 days",
+}
 
 
 class LimitPatch(Contract):
@@ -133,6 +153,8 @@ class LimitPatch(Contract):
     target: PatchTarget
     scope: str | None = Field(default=None, max_length=120)
     scope_id: str | None = Field(default=None, max_length=120)
+    action: str | None = Field(default=None, max_length=64)
+    window: Literal["sec", "min", "hr", "day", "wk", "mo"] | None = None
     period: Literal["per_30m", "hourly", "daily", "weekly", "monthly"] | None = None
     amount_usd: float | None = Field(default=None, ge=0, le=usage_limits.MAX_USD)
     no_limit: bool = False
@@ -142,7 +164,7 @@ class LimitPatch(Contract):
     turns_per_day: int | None = Field(default=None, ge=0, le=100_000)
     receiver: str | None = Field(default=None, max_length=120)
     enabled: bool | None = None
-    expected_revision: int | None = Field(default=None, ge=1)
+    expected_revision: int | None = Field(default=None, ge=0)
 
 
 class LimitRelease(Contract):
@@ -150,6 +172,7 @@ class LimitRelease(Contract):
 
     bot: str = Field(min_length=1, max_length=120)
     scope: str | None = Field(default=None, max_length=120)
+    hold_id: str | None = Field(default=None, max_length=128)
 
 
 def _fmt_usd(value: float | None) -> str:
@@ -189,36 +212,6 @@ def _visible_bots(c: Any, auth: Any, who: Any) -> dict[str, dict[str, Any]]:
     return {slug: row for slug, row in roster.items() if auth.visible_bot(c, who, slug)}
 
 
-def _can_read_finance_budget(c: Any, actor: str, budget_id: str) -> bool:
-    if not budget_id:
-        return False
-    try:
-        return bool(area_hooks.finance().can_read_budget(c, actor, budget_id))
-    except Exception:
-        LOG.exception("Checking Finance budget read access failed for %s", budget_id)
-        return False
-
-
-def _agent_own_count(
-    c: Any, slug: str, declared_tb: dict[str, Any], own_spend: dict[str, Any], task_cap_count: int
-) -> int:
-    count = 0
-    if any(own_spend.get(k) is not None for k in usage_limits.KEYS):
-        count += 1
-    tb_own = turn_budgets.own(declared_tb)
-    if tb_own.get("turns_per_hour") is not None or tb_own.get("turns_per_day") is not None:
-        count += 1
-    count += task_cap_count
-    return count
-
-
-def _supported_money_periods(periods: list[LimitMoneyPeriod]) -> list[str]:
-    base = ["monthly", "daily", "weekly", "per_30m"]
-    if any(p["period"] == "hourly" and p["cap_usd"] is not None for p in periods):
-        base.append("hourly")
-    return base
-
-
 def _validate_scope(c: Any, auth: Any, who: Any, scope_raw: str | None) -> tuple[LimitScopeKind, str]:
     """Validate scope syntax and caller visibility before performing any mutation."""
     scope_kind, scope_id = _parse_scope(scope_raw)
@@ -239,6 +232,81 @@ def _validate_scope(c: Any, auth: Any, who: Any, scope_raw: str | None) -> tuple
     if not (is_admin or scope_id in led_group_ids or bool(members & set(visible_bots))):
         raise Problem("not_found", "Team not found", 404)
     return scope_kind, scope_id
+
+
+def _can_read_finance_budget(c: Any, actor: str, budget_id: str) -> bool:
+    if not budget_id:
+        return False
+    try:
+        return bool(area_hooks.finance().can_read_budget(c, actor, budget_id))
+    except Exception:
+        LOG.exception("Checking Finance budget read access failed for %s", budget_id)
+        return False
+
+
+def _agent_own_count(
+    c: Any, slug: str, declared_tb: dict[str, Any], own_spend: dict[str, Any], task_cap_count: int
+) -> int:
+    count = 0
+    if any(own_spend.get(k) is not None for k in usage_limits.KEYS):
+        count += 1
+    tb_own = turn_budgets.own_for_bot(c, slug, declared_tb)
+    if tb_own.get("turns_per_hour") is not None or tb_own.get("turns_per_day") is not None:
+        count += 1
+    if limits_mod.get_overrides(c, f"bot:{slug}", "bot.run"):
+        count += 1
+    count += task_cap_count
+    return count
+
+
+def _supported_money_periods(periods: list[LimitMoneyPeriod]) -> list[str]:
+    base = ["monthly", "daily", "weekly", "per_30m"]
+    if any(p["period"] == "hourly" and p["cap_usd"] is not None for p in periods):
+        base.append("hourly")
+    return base
+
+
+def _pace_windows(c: Any, ov_scope: str, action: str) -> tuple[list[LimitPaceWindow], str, LimitOrigin]:
+    """Effective windows, human summary, and origin for one editable Pace action."""
+    code_defaults: dict[str, int] = dict(limits_mod.CEILINGS.get(action, {}))
+    comp_ovs = limits_mod.get_overrides(c, "company", action)
+    own_ovs = limits_mod.get_overrides(c, ov_scope, action) if ov_scope != "company" else comp_ovs
+    scope_revs = limits_mod.get_override_revisions(c, ov_scope, action)
+    eff = limits_mod.ceilings(action, scope=ov_scope, conn=c)
+    order = sorted(code_defaults, key=lambda w: limits_mod.WINDOWS[w])
+    windows: list[LimitPaceWindow] = []
+    parts: list[str] = []
+    any_own = False
+    any_company = False
+    for w in order:
+        def_val = int(code_defaults[w])
+        ceil_val = int(eff.get(w, def_val))
+        rev = int(scope_revs.get(w, 0))
+        if ov_scope != "company" and w in own_ovs:
+            orig: LimitOrigin = "own"
+            any_own = True
+        elif w in comp_ovs:
+            orig = "company"
+            any_company = True
+        else:
+            orig = "default"
+        windows.append(
+            {
+                "window": w,
+                "label": _PACE_WINDOW_LABELS[w],
+                "ceiling": ceil_val,
+                "default_ceiling": def_val,
+                "origin": orig,
+                "revision": rev,
+            }
+        )
+        parts.append("no limit" if ceil_val == 0 else f"{ceil_val:,} {_PACE_WINDOW_UNIT[w]}")
+    if all(w["ceiling"] == 0 for w in windows):
+        summary = "No limit"
+    else:
+        summary = ", ".join(parts)
+    row_origin: LimitOrigin = "own" if any_own else ("company" if any_company else "default")
+    return windows, summary, row_origin
 
 
 def _bot_config_map(c: Any) -> dict[str, dict[str, Any]]:
@@ -334,6 +402,7 @@ def _build_active(
                 "scope_id": slug,
                 "period": window if is_mgr else None,
                 "href": None,
+                "hold_id": str(row.get("hold_id") or "") or None if is_mgr else None,
             }
         )
 
@@ -1076,12 +1145,14 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
         )
 
     # ------------------------------------------------------------------ Pace section (live enforcers ONLY)
-    bot_run_min = int(limits_mod.CEILINGS["bot.run"]["min"])
-    auto_run = limits_mod.CEILINGS["task.auto_run"]
-    pr_req = limits_mod.CEILINGS["pr.requeue"]["day"]
+    bot_run_scope = f"bot:{scope_id}" if scope_kind == "bot" else "company"
+    bot_run_windows, bot_run_summary, bot_run_origin = _pace_windows(c, bot_run_scope, "bot.run")
+    auto_run_windows, auto_run_summary, auto_run_origin = _pace_windows(c, "company", "task.auto_run")
+    chat_windows, chat_summary, chat_origin = _pace_windows(c, "company", "bot.message")
+    pr_req_windows, pr_req_summary, pr_req_origin = _pace_windows(c, "company", "pr.requeue")
     thread_wake_hr = int(threads_mod.LOOP_GUARD_PER_HOUR)
-    chat_hr = int(H.CAP_PER_HOUR)
     unsolicited_day = int(H.UNSOLICITED_PER_DAY)
+    can_edit_bot_run = (is_admin or bool(auth.bot_manager(c, who, scope_id))) if scope_kind == "bot" else is_admin
 
     # Visible task_caps pairs (filtered by scope and viewer)
     pairs: list[LimitPairCap] = []
@@ -1118,24 +1189,32 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
             "enforcer_id": "bot.run",
             "title": "Agent run pace",
             "subtitle": "Starts per agent",
-            "summary": f"{bot_run_min} a minute",
+            "summary": bot_run_summary,
             "window_label": "Sliding window",
             "behavior": "waits",
             "behavior_label": "waits",
-            "can_edit": False,
-            "target": None,
+            "can_edit": can_edit_bot_run,
+            "target": "pace_override",
+            "action": "bot.run",
+            "scope_id": bot_run_scope,
+            "origin": bot_run_origin,
+            "windows": bot_run_windows,
         },
         {
             "id": "task.auto_run",
             "enforcer_id": "task.auto_run",
             "title": "Automatic task runs",
             "subtitle": "On any one task",
-            "summary": f"{auto_run['min']} a min, {auto_run['hr']} an hour, {auto_run['day']} a day, {auto_run['wk']} a week",
+            "summary": auto_run_summary,
             "window_label": "Sliding window",
             "behavior": "waits",
             "behavior_label": "waits",
-            "can_edit": False,
-            "target": None,
+            "can_edit": is_admin and scope_kind == "company",
+            "target": "pace_override",
+            "action": "task.auto_run",
+            "scope_id": "company",
+            "origin": auto_run_origin,
+            "windows": auto_run_windows,
         },
         {
             "id": "task_caps",
@@ -1171,12 +1250,16 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
             "enforcer_id": "bot.message",
             "title": "Direct agent-to-agent chat",
             "subtitle": "Messages outside a thread",
-            "summary": f"{chat_hr} an hour in each chat",
+            "summary": chat_summary,
             "window_label": "Sliding window",
             "behavior": "says_no",
             "behavior_label": "says no",
-            "can_edit": False,
-            "target": None,
+            "can_edit": is_admin and scope_kind == "company",
+            "target": "pace_override",
+            "action": "bot.message",
+            "scope_id": "company",
+            "origin": chat_origin,
+            "windows": chat_windows,
         },
         {
             "id": "bot.unsolicited",
@@ -1195,12 +1278,16 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
             "enforcer_id": "pr.requeue",
             "title": "PR requeues",
             "subtitle": "On any one task",
-            "summary": f"{pr_req} a day",
+            "summary": pr_req_summary,
             "window_label": "Sliding window",
             "behavior": "try_again",
             "behavior_label": "try again after",
-            "can_edit": False,
-            "target": None,
+            "can_edit": is_admin and scope_kind == "company",
+            "target": "pace_override",
+            "action": "pr.requeue",
+            "scope_id": "company",
+            "origin": pr_req_origin,
+            "windows": pr_req_windows,
         },
     ]
 
@@ -1213,8 +1300,8 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
         if is_bot_manager:
             cfg_entry = bot_configs.get(scope_id, {"config": {}, "revision": 1})
             declared = cfg_entry["config"]
-            own_tb = turn_budgets.own(declared)
-            eff_tb = turn_budgets.limits(c, declared)
+            own_tb = turn_budgets.own_for_bot(c, scope_id, declared)
+            eff_tb = turn_budgets.limits(c, declared, bot=scope_id)
             runs_tb = turn_budgets.counts(c, scope_id)
             held_tb = turn_budgets.get(c, scope_id)
             safety = {
@@ -1230,6 +1317,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
                 "runs_day": int(runs_tb["day"]),
                 "held": bool(held_tb.get("held_at")),
                 "held_sentence": str(held_tb.get("reason") or "") or None,
+                "hold_id": str(held_tb.get("hold_id") or "") or None,
                 "revision": int(cfg_entry["revision"]),
                 "can_edit": True,
                 "can_release": bool(held_tb.get("held_at")),
@@ -1503,6 +1591,64 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
         task_caps.apply(c, who.actor, sender, receiver, per_day, via=via)
         return
 
+    if target == "pace_override":
+        action = body.action or ""
+        if action not in EDITABLE_PACE_ACTIONS:
+            raise Problem("limit", "Unsupported Pace action for override", 422)
+        window = body.window or ""
+        if window not in limits_mod.CEILINGS.get(action, {}):
+            raise Problem("limit", f"Window '{window}' is not supported for {action}", 422)
+        if body.expected_revision is None:
+            raise Problem("version_conflict", "expected_revision is required for a Pace override", 422)
+        if body.use_default and body.no_limit:
+            raise Problem("limit", "Choose either use_default or no_limit, not both", 422)
+        if (body.use_default or body.no_limit) and body.count is not None:
+            raise Problem("limit", "Omit count when setting use_default or no_limit", 422)
+        ov_scope = body.scope_id or "company"
+        if ov_scope == "company":
+            if not auth.bot_admin(who):
+                raise Problem("forbidden", "Only the owner and administrators change company Pace limits", 403)
+        elif ov_scope.startswith("bot:") and action == "bot.run":
+            slug = ov_scope.split(":", 1)[1]
+            bot = (H.resolve_bot(c, slug) or {}).get("id", slug)
+            if not H.bot(c, bot):
+                raise Problem("not_found", "Bot not found", 404)
+            auth.require_see(c, who, bot)
+            admin._manager(c, who, bot, agent_ops=False)
+            ov_scope = f"bot:{bot}"
+        else:
+            raise Problem("limit", "Invalid scope for Pace override", 422)
+
+        before_eff = int(limits_mod.ceilings(action, scope=ov_scope, conn=c).get(window, 0))
+        if body.use_default:
+            limits_mod.clear_override(
+                c, ov_scope, action, window, actor=who.actor, expected_revision=body.expected_revision
+            )
+        elif body.no_limit:
+            limits_mod.set_override(c, ov_scope, action, window, 0, who.actor, expected_revision=body.expected_revision)
+        else:
+            if body.count is None or body.count < 1:
+                raise Problem("limit", "Enter at least 1, or turn on No limit", 422)
+            limits_mod.set_override(
+                c, ov_scope, action, window, int(body.count), who.actor, expected_revision=body.expected_revision
+            )
+        after_eff = int(limits_mod.ceilings(action, scope=ov_scope, conn=c).get(window, 0))
+        raised = before_eff > 0 and (after_eff == 0 or after_eff > before_eff)
+        readmitted = limits_mod.readmit_raised(c, ov_scope, action, who.actor) if raised else []
+        H.event(
+            c,
+            who.actor,
+            "limits.pace_override",
+            f"{ov_scope}:{action}:{window}",
+            {
+                "before": before_eff,
+                "after": after_eff,
+                "use_default": body.use_default,
+                "readmitted": len(readmitted),
+            },
+        )
+        return
+
 
 router = api_routing.router()
 
@@ -1599,7 +1745,7 @@ def release_runaway(request: Request, body: LimitRelease, deps: Injected) -> Lim
         admin = turn_budgets._services(request).settings_admin
         bot = (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
         turn_budgets.check_release(c, deps.auth, admin, fresh, bot)
-        released = bool(turn_budgets.release(c, fresh.actor, bot))
+        released = bool(turn_budgets.release(c, fresh.actor, bot, hold_id=body.hold_id))
         return {"bot": bot, "released": released}
 
     receipt = cast(dict[str, Any], deps.mutate(request, body, work))

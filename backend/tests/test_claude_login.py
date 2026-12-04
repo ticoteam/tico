@@ -236,19 +236,15 @@ def test_a_turn_gets_only_an_access_token_in_its_own_file_and_an_older_runner_no
     assert claim(api, old) is None
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_one_computer_refreshes_the_login_and_the_others_turns_get_the_new_token(api, legacy):
+def test_one_computer_refreshes_the_login_and_the_others_turns_get_the_new_token(api):
     setup(api)
     company(api)
     on(api, "ops", "claude", "claude-sonnet-5-5")
     sid = add(api, "claude_login", full(minutes=30), name=None)["id"]
-    caps = [*OLD, "claude_login_v1"] if legacy else FULL
-    m = computer(api, caps, bot="ops")
+    m = computer(api, FULL, bot="ops")
     pick(api, "ops", "claude", sid)
-    spare = computer(api, caps, label="Spare", bot="cpo")
+    spare = computer(api, FULL, label="Spare", bot="cpo")
     pick(api, "cpo", "claude", sid)
-    if legacy:
-        give(api, m, "claude", sid)
     post(api, "chat/ops", {"text": "Summarize the Acme account."})
     turn = claim(api, m)
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-1"}, m["token"])
@@ -306,33 +302,6 @@ def test_model_exit_turn_is_excluded_from_claude_login_polls(api):
     with store.read() as c:
         assert MS.handed(c, turn["id"], "claude")["revision"] == 1
         assert not c.execute("SELECT 1 FROM claude_login_leases WHERE subscription_id=?", (sid,)).fetchone()
-
-
-def test_legacy_pool_refreshes_the_rotated_login_after_it_expires_without_a_live_turn(api):
-    setup(api)
-    company(api)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    m = computer(api, [*OLD, "claude_login_v1"], bot="ops")
-    original = add(api, "claude_token", TOKEN)["id"]
-    rotated = add(api, "claude_login", full(n=2), name=None)["id"]
-    unused = add(api, "claude_login", full("other@acme.example", n=3), name=None)["id"]
-    pick(api, "ops", "claude", person="ana")
-    store = api.app.state.store
-    with store.transaction() as c:
-        MS._set(c, m["runner_id"], "claude", original, "human:ana", "human:ana")
-        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (original,))
-        c.execute("UPDATE claude_logins SET access_expires_at=? WHERE subscription_id=?", (at(minutes=-1), unused))
-    post(api, "chat/ops", {"text": "Run after rotating to the next plan."})
-    turn = claim(api, m)
-    assert get(api, "credential-runtime", turn["token"])["subscriptions"][0]["id"] == rotated
-    post(api, f"attempts/{turn['id']}/started", {"thread_id": "rotated"}, m["token"])
-    post(api, f"attempts/{turn['id']}/complete", {"outcome": "completed", "last_seq": 0}, m["token"])
-    with store.transaction() as c:
-        c.execute("UPDATE claude_logins SET access_expires_at=? WHERE subscription_id=?", (at(minutes=-1), rotated))
-    [lease] = poll(api, m)["refreshes"]
-    assert lease["subscription"] == rotated
-    pick(api, "ops", "claude")
-    assert poll(api, m)["refreshes"] == []
 
 
 @pytest.mark.parametrize("change", ["move", "clear"])

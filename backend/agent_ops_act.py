@@ -146,8 +146,9 @@ def _owners_automation_task(c, auth, task, refs):
         return False
     source = (H._json(row["flow"], {}) or {}).get("source")
     if isinstance(source, dict) and source.get("kind") == "routine":
+        # A routine the cutover moved keeps its old row and its bot; one made as an automation is Agent Ops' (above).
         found = c.execute("SELECT bot FROM schedules WHERE id=?", (source.get("id"),)).fetchone()
-        if not found or found["bot"] != H.FLEET_MAINTAINER or not _owners_routine(c, auth, source["id"]):
+        if (found and found["bot"] != H.FLEET_MAINTAINER) or not _owners_routine(c, auth, source.get("id")):
             return False
     actors = {r[0] for r in c.execute("SELECT actor FROM automation_versions WHERE automation_id=?", (automation_id,))}
     for r in c.execute("SELECT actor, via FROM audit_log WHERE object=?", ("automation:" + automation_id,)):
@@ -315,8 +316,8 @@ DO = _routes(
     ("POST", rf"bots/{_S}/agent-credential/revoke"),
     ("POST", r"agents/pairings/(approve|decline)"),
     # A person's or a group's access (backend/teammate_access.py): the route checks the person manages them.
-    ("POST", rf"(people|humans|groups)/{_S}/access"),
-    ("PUT", rf"(people|humans|groups)/{_S}/access"),
+    ("POST", rf"(humans|groups)/{_S}/access"),
+    ("PUT", rf"(humans|groups)/{_S}/access"),
     ("PUT", rf"bots/{_S}/repositories"),
     ("PUT", rf"repositories/{_S}/{_S}"),
     ("PUT", "repositories/settings"),
@@ -343,7 +344,7 @@ DO = _routes(
     ("POST", r"kpis"),
     ("POST", rf"kpis/{_S}"),
     ("POST", rf"kpis/{_S}/readings"),
-    ("POST", r"(goal-proposals|proposals)"),
+    ("POST", r"proposals"),
     # Tasks, docs and what the people asked of Agent Ops.
     ("POST", r"tasks"),
     ("POST", r"tasks/dry-run"),
@@ -366,11 +367,11 @@ DO = _routes(
     ("POST", rf"meetings/{_S}/review"),
     ("POST", "meetings/review"),
     ("POST", "meetings/settings"),
-    ("POST", rf"(integrations|tools)/{_S}/learnings"),
-    ("POST", rf"(integrations|tools)/{_S}/learnings/{_S}/delete"),
+    ("POST", rf"tools/{_S}/learnings"),
+    ("POST", rf"tools/{_S}/learnings/{_S}/delete"),
     ("POST", r"health/bot-access/dismiss"),
     # People and access. The route asks for the click on what needs it.
-    ("POST", r"access/(people|humans)"),
+    ("POST", r"access/humans"),
     ("POST", rf"access/(people|humans)/{_S}"),
     ("PUT", r"access/rules"),
     # Groups: an owner or an admin changes them (the route says so), and a delete moves what is in the group up.
@@ -403,7 +404,7 @@ DO = _routes(
     # one is the person's own, in the app), inbox sharing where one owner runs
     # everything (the route says where), its name and how many turns it runs at once (owners and admins, which the routes check). Limits are spending: lowering one is always direct; raising one, and the providers,
     # are direct unless the owner's rule says otherwise (TIGHTENED).
-    # The rc.1 spelling runners/{rid}/inbox-only is kept (deprecated, same handler); the rest are computers/ only.
+    # runners/{rid}/inbox-only is a kept old spelling (backend/legacy_spellings.py); the rest are computers/ only.
     ("POST", rf"(runners|computers)/{_S}/inbox-only"),
     ("POST", rf"computers/{_S}/(restart|logins|screen|label|turns-at-once)"),
     ("POST", rf"computers/{_S}/logins/{_S}/cancel"),
@@ -472,7 +473,7 @@ CONFIRM = _routes(
     ("PUT", rf"postal/addresses/{_S}/grants/(bot|person)/{_S}"),
     ("DELETE", rf"postal/addresses/{_S}/grants/(bot|person)/{_S}"),
     ("PUT", r"postal/settings"),
-    ("POST", rf"(people|humans)/{_S}"),
+    ("POST", rf"humans/{_S}"),
     ("PUT", r"access/limits"),
     ("PUT", r"access/allow"),
     ("DELETE", rf"automations/{_S}"),
@@ -534,7 +535,7 @@ PERSON_ONLY = [
     ),
     (
         "POST",
-        re.compile(API + rf"access/(people|humans)/{_S}/password"),
+        re.compile(API + rf"access/humans/{_S}/password"),
         "A person makes someone a password in Settings > Humans",
     ),
     ("POST", re.compile(API + r"me/tokens"), "A person makes their own personal API token in Settings"),
@@ -736,7 +737,7 @@ WHY_CARD = [
     (re.compile(API + r"(enrollments|computers/.+)"), "Adding or changing a computer always needs your own OK."),
     (re.compile(API + r"access/rules"), "A change to Agent Ops' own powers is always your own OK."),
     (
-        re.compile(API + r"(people|humans)/.+|" + API + r"access/(limits|allow|people|humans)(/.+)?"),
+        re.compile(API + r"humans/.+|" + API + r"access/(limits|allow|people|humans)(/.+)?"),
         "Who is on the team and what members may do is yours to OK.",
     ),
     (re.compile(API + r"files/.+"), "A file's listing, or deleting it for good, is yours to OK."),
