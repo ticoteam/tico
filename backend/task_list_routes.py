@@ -9,6 +9,7 @@ import base64
 import json
 import re
 import sqlite3
+from urllib.parse import urlsplit, urlunsplit
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
@@ -74,6 +75,7 @@ LIST_FILTERS = frozenset(
         "counts",
         "exact",
         "link",
+        "link_url",
         "entity",
         "claimable",
         "rank",
@@ -219,6 +221,10 @@ router = api_routing.router()
             "link": "<source>:<type>:<key>[@<connection_id>] (jira:issue:PROJ-12@tool_1, github:pr:acme/app#7) or "
             "the item's URL: only the tasks linking that item through that connection. Use a typed reference "
             "with @<connection_id> for a Jira or Close URL served by several connections",
+            "link_url": "An http(s) URL of any page (a Trello card, a doc): only the tasks with a link to it, "
+            "compared without case and with or without one trailing slash on its path (not its query). A page "
+            "the caller may not open matches nothing. For an item a connection serves, "
+            "`link` follows the item itself",
             "entity": "A Contacts entity (an id, email or domain you can see; a merged one is the one it went "
             "into): only the tasks for it. One you cannot see is refused (422 entity)",
             "assignee": "Who the tasks are for (a person or a bot; `me` is the caller), which a stage move does not "
@@ -283,6 +289,7 @@ def tasks(
     counts: str | None = None,
     exact: bool = False,
     link: str | None = None,
+    link_url: str | None = None,
     entity: str | None = None,
     claimable: bool = False,
     rank: str | None = None,
@@ -296,7 +303,8 @@ def tasks(
     `next_after` when there is more: pass it back as `after` for the next page (a keyset page, which a task added
     or removed meanwhile does not shift); `next_offset` stays for offset paging. `counts=stage` adds how many tasks
     the filters select in each stage, all pages together, so a board shows a stage's count with one page loaded.
-    `link` keeps the tasks that link one outside item (backend/item_sources `parse_ref`), through its connection."""
+    `link` keeps the tasks that link one outside item (backend/item_sources `parse_ref`), through its connection;
+    `link_url` the tasks with a link to one URL, whatever it is."""
     store = deps.store
     auth = deps.auth
     task_filters = _services(request).task_filters
@@ -390,6 +398,8 @@ def tasks(
             filters["match"] = [*filters.get("match", ()), *match.sql]
         if link is not None:
             filters["match"] = [*filters.get("match", ()), _linked_to(c, link)]
+        if link_url is not None:
+            filters["match"] = [*filters.get("match", ()), _linked_url(c, auth, who, link_url)]
         if claimable:
             filters["match"] = [*filters.get("match", ()), claimable_match(c, auth, who)]
         if entity is not None:
@@ -734,6 +744,36 @@ def _linked_to(c, ref):
         "AND connection_id=?)",
         item,
     )
+
+
+LINK_URL_MAX = 2000
+
+
+def _linked_url(c, auth, who, url):
+    """The list's `link_url` filter: the tasks with a link to `url`, any kind, compared without case and with or
+    without one trailing slash on its path (task_links_url). A URL naming a page the reader may not open matches
+    nothing, as one no task links: the list and its counts never say which tasks link it (files.page_ref_denials, the
+    check that hides such a link's row). 422 `link_url` for anything but an http(s) URL."""
+    from . import files
+
+    url = url.strip()
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        parts = None
+    if (
+        parts is None
+        or len(url) > LINK_URL_MAX
+        or parts.scheme.lower() not in ("http", "https")
+        or not parts.netloc
+        or re.search(r"\s", url)
+    ):
+        raise Problem("link_url", f"link_url is an http:// or https:// URL of at most {LINK_URL_MAX} characters", 422)
+    if files.page_ref_denials(c, auth, auth.run_viewer(c, who), url):
+        return ("0", ())
+    bare = parts.path.removesuffix("/")
+    forms = (url, urlunsplit(parts._replace(path=bare)), urlunsplit(parts._replace(path=bare + "/")))
+    return ("tasks.id IN (SELECT task_id FROM task_links WHERE url COLLATE NOCASE IN (?, ?, ?))", forms)
 
 
 def _keyset_token(key):

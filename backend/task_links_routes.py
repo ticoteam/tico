@@ -197,6 +197,7 @@ def task_links(request: Request, tid: str, body: M.TaskLink, deps: Injected):
     mutate = deps.mutate
     settings = deps.settings
     mover = _services(request).mover
+    task_view = _services(request).task_view
     who = request.state.identity
 
     def work(c):
@@ -227,7 +228,17 @@ def task_links(request: Request, tid: str, body: M.TaskLink, deps: Injected):
             )
         else:
             raise Problem("kind", "Send a url to add or remove with a link id", 422)
-        return {"links": H.task_links(c, task_id)}
+        # The whole task as its own read shows it (task_view, as /relations answers), so a client updates it without
+        # reading it again. The write's answer is checked whole before it is sent (task_privacy.require_payload): a
+        # task whose words name one the caller can no longer read would refuse the committed change, so such a task is
+        # left out and read with GET /api/v2/tasks/{id}.
+        answer = {"links": H.task_links(c, task_id)}
+        task = task_view(H.task(c, task_id), c, visible_sql=auth.task_sql(c, who), who=who)
+        try:
+            privacy.require_payload(c, who, task)
+        except Problem:
+            return answer
+        return answer | {"task": task}
 
     # A retry of a link sent before `connection_id` existed hashed the body without it.
     legacy = body.model_dump(exclude={"connection_id"}) if body.connection_id is None else None

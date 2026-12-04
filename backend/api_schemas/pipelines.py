@@ -104,6 +104,33 @@ SCHEMAS.update(
                 "learned": items(obj({"at": "s", "text": "s"})),
             }
         ),
+        "PipelineVisits": obj(
+            {
+                "visits": items(
+                    obj(
+                        {
+                            "id": "s",
+                            "task_id": "s",
+                            "number": {"type": ["integer", "null"]},
+                            "stage_id": "s",
+                            "entered_at": "s",
+                            "entered_how": "s",
+                            "left_at": "n",
+                            "how": "n",
+                            "by_id": "n",
+                        }
+                    )
+                ),
+                "next_after": {
+                    "type": ["string", "null"],
+                    "description": "The next page's `after` while there is more; null on the last page",
+                },
+                "cursor": {
+                    "type": ["string", "null"],
+                    "description": "Where this page ended: pass it as `after` later to read only newer visits",
+                },
+            }
+        ),
         "FactoryMap": obj(
             {
                 "factories": items(obj({"id": "s", "name": "s", "goal": "s", "manager_id": "n", "done": "i"})),

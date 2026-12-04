@@ -53,7 +53,6 @@ TAGGED = frozenset(
         "/api/status",
         "/api/issues",
         "/api/v2/status",
-        "/api/v2/task-types",
         "/api/v2/health",
         "/api/v2/config",
         "/api/v2/org",
@@ -64,6 +63,11 @@ TAGGED = frozenset(
         "/api/v2/assistant/feed",
         "/api/v2/threads/catch-up/count",
         "/api/v2/automations",
+        "/api/v2/me",
+        "/api/v2/groups",
+        "/api/v2/docs",
+        "/api/v2/notes",
+        "/api/v2/updates",
     }
 )
 

@@ -401,6 +401,7 @@ def test_every_filter_the_list_takes_still_answers(api):
         "counts": "stage",
         "exact": "true",
         "link": "github:pr:acme/app%231",
+        "link_url": "https%3A%2F%2Facme.example%2Fcards%2F1",
         "entity": "acme.example",
         "claimable": "true",
         "rank": "search&search=agenda",
