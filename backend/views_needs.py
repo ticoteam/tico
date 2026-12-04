@@ -352,10 +352,11 @@ def group_tasks(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`items` (in needs_key order, already only what the caller may read) with every wait on one task as one row, at
     its first wait's place: that wait's fields, and `children`, every wait on the task in order, each without the task
     (the row's `task` is theirs). A task with one wait is that wait's row as it was."""
+    V = _V()
     waits: dict[str, list[dict[str, Any]]] = {}
     places: list[str | dict[str, Any]] = []
     for it in items:
-        tid = it.get("task_id") if it.get("kind") in GROUPED_KINDS else None
+        tid = it.get("task_id") if it.get("kind") in V.GROUPED_KINDS else None
         if not tid:
             places.append(it)
             continue
