@@ -12,6 +12,7 @@ GitHub and the model behind Jev are doubles (helpers/ticket_journey.py). One jou
 import pytest
 
 from backend import pipeline_settings as PS
+from backend.store import H
 from backend.tests.helpers import ticket_journey as J
 from backend.tests.helpers.fake_github import FakeGitHub
 from backend.tests.helpers.fresh_install import booted, environment  # noqa: F401
@@ -354,7 +355,7 @@ def test_an_owner_that_keeps_stopping_goes_to_the_manager_who_can_settle_it(co):
     settle("reassign", task, "product-manager", "-m", "The owner is stuck.")
     assert co.task(task)["owner_id"] == co.actor("product-manager"), f"the reassign did not take. {co.line(task)}"
     settle("reassign", task, co.owner, "-m", "Back to its owner.")
-    settle("snooze", task, "--until", "2099-01-01", "-m", "Waits for a grant.")
+    settle("snooze", task, "--until", H.shift(H.now(), days=7)[:10], "-m", "Waits for a grant.")
     manager.cli("task", "unsnooze", task)
     settle("move", task, "next", "-m", "Built elsewhere.")
     assert co.task(task)["stage"]["name"] == "Review 1", f"the move on did not take. {co.line(task)}"

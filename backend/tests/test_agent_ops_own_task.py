@@ -317,7 +317,7 @@ ENDS = [
     ("done", {"note": "Closed for now"}, "done"),
     ("move", {"to": "done", "why": "Finished"}, "done"),
     ("move", {"to": "closed", "why": "Chris said to close it for now"}, "closed"),
-    ("snooze", {"until": "2099-01-01", "why": "Later"}, "open"),
+    ("snooze", {"until": H.shift(H.now(), days=7)[:10], "why": "Later"}, "open"),  # a bot snoozes 30 days at most
 ]
 
 
