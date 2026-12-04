@@ -414,7 +414,7 @@ def task_dry_run(c, auth, who, body):
 
     from . import pipeline_settings
 
-    problems, warnings = [], []
+    problems = []
     if getattr(body, "primary_link", None):
         # Its form only: the create alone reads from a provider to match the entity.
         from . import item_sources as IS
@@ -497,7 +497,7 @@ def task_dry_run(c, auth, who, body):
         if refused:
             problems.append(refused)
     if routed and not routed_to:
-        return {"ok": False, "problems": problems, "warnings": warnings}
+        return {"ok": False, "problems": problems}
     target = routed_to or (who.actor if unassigned else H.resolve_actor(c, body.owner))
     if target and H.is_bot(target) and not auth.bot_access(c, who, H.actor_id(target))["see"]:
         target = None  # a bot the caller cannot see is not one they can name
@@ -533,15 +533,9 @@ def task_dry_run(c, auth, who, body):
                 )
         if not title:
             problems.append("give it a title that says what you are asking for")
-        elif H.is_human(target) and general and H.STYLE_LINT != "off":
-            # writing problems: the create is accepted with these as warnings unless TICO_STYLE_LINT=refuse
-            (problems if H.STYLE_LINT == "refuse" else warnings).extend(H.lint_human_item(text, title=title))
-        if title and H.is_bot(who.actor) and H.is_human(target) and general:
-            # the ask that opens a person's task is always refused when it is missing or unclear
-            problems += list(filter(None, [H.person_ask_refusal(target, H.person_ask_of_body(text, title), "assign")]))
-        if H.is_bot(who.actor) and H.TITLE_LINT != "off" and general:
-            # plain-English titles: recorded on the task this week, refused once TICO_TITLE_LINT=refuse
-            problems += [f"{p} (title lint, {H.TITLE_LINT})" for p in H.lint_title(title)]
+        elif H.is_bot(who.actor) and H.is_human(target) and general:
+            # the ask that opens a person's task carries nothing only the bot can read (paths, ids, hashes)
+            problems += list(filter(None, [H.plain_ask_refusal(H.person_ask_of_body(text, title))]))
         from . import task_privacy
 
         dup = (
@@ -594,7 +588,6 @@ def task_dry_run(c, auth, who, body):
         "ok": not problems,
         "owner": None if unassigned else target,
         "problems": problems,
-        **({"warnings": warnings} if warnings else {}),
         **({"private_readers": told} if told else {}),
     }
 

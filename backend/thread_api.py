@@ -9,7 +9,7 @@ operation), an edit as `threads_edit`. Every list is paged and byte-capped by th
 """
 
 from . import views
-from . import ask_shape, question_marks
+from . import question_marks
 from . import ask_ingest, strategy_bot
 from . import bot_home_merge
 from . import recipients as recipient_gate
@@ -1947,8 +1947,8 @@ def chat_question(request: Request, deps: Injected, body: M.ChatQuestion):
     who = request.state.identity
     if who.role != "bot":
         raise Problem("forbidden", "Only a bot marks a message ❓", 403)
-    if shape := ask_shape.line_refusal(body.text):  # in plain code, before the rule check's call
-        deps.mutate(request, body, lambda c: H.refuse(c, who.actor, "task_ask_shape", shape))
+    if plain := H.plain_ask_refusal(body.text):  # in plain code, before the rule check's call
+        deps.mutate(request, body, lambda c: H.refuse(c, who.actor, "lint", plain))
     sent = M.MessageCreate(
         to=body.to, text=body.text, conversation_id=body.conversation_id or ask_dm(deps.store, deps.auth, who, body.to)
     )

@@ -137,8 +137,6 @@ MOVED = {
         "_task_facts",
         "writing_refusal",
         "refuse",
-        "require_person_ask",
-        "style_problems",
         "_clip",
     ),
     hubdb_severity: (

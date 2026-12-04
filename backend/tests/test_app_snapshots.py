@@ -30,10 +30,10 @@ def test_the_same_app_in_another_test_directory_has_the_same_fingerprint_and_any
     assert fingerprint(settings(tmp_path / "d", registry="owner: ben@acme.example\n"), patched, None) != same
     import backend.hubdb
 
-    patched.setattr(backend.hubdb, "TITLE_LINT", "warn")
+    patched.setattr(backend.hubdb, "CAP_PER_HOUR", backend.hubdb.CAP_PER_HOUR)
     try:
         assert fingerprint(settings(tmp_path / "e"), patched, None) != same
-        assert fingerprint(settings(tmp_path / "e"), patched, (backend.hubdb, "TITLE_LINT")) == same
+        assert fingerprint(settings(tmp_path / "e"), patched, (backend.hubdb, "CAP_PER_HOUR")) == same
     finally:
         patched.undo()
 

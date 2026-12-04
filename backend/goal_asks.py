@@ -424,8 +424,6 @@ def _reword(conn, task, item):
     if not str(task["title"]).startswith(OLD_WORDS):
         return
     title, _ = _ask(conn, item, strategy_bot.name(conn))
-    if H.TITLE_LINT == "refuse" and H.lint_title(title):
-        return
     with isolated(conn, "goal_ask_reword", task["id"], private=True):
         H.task_update(
             conn,
@@ -461,7 +459,7 @@ def _relist(conn, task, item):
             H.task_comment(conn, G.AUTO_ACTOR, task["id"], body, wake=False)
     # The title the Strategy Owner wrote follows the list; a title a person wrote stays.
     ours = str(task["title"]).startswith(BUNDLED_TITLES)
-    if ours and task["title"] != title and not (H.TITLE_LINT == "refuse" and H.lint_title(title)):
+    if ours and task["title"] != title:
         changes["title"] = _free_title(conn, task["owner_id"], title)
     if changes:
         with isolated(conn, "goal_ask_relist", task["id"], private=True):
@@ -593,10 +591,6 @@ def sync(conn, owner_id, at=None, reads=None):
             continue  # the next day's room, most important first (ORDER)
         with isolated(conn, "goal_ask_file", ":".join(key)):
             title, body = _ask(conn, item, strategy_bot.name(conn))
-            if H.TITLE_LINT == "refuse" and H.lint_title(title):
-                # A KPI name the title lint refuses would be refused, and counted against the Strategy Owner, every hour.
-                log.warning("Not asking %s: the title lint refuses its KPI's name", item["owner"])
-                continue
             if item["kind"] == "vision":
                 made = _vision_question(conn, item, title, body)
             elif H.is_human(item["owner"]):

@@ -254,15 +254,16 @@ def test_the_route_knows_a_private_pipeline_makes_it_private_before_it_files(api
         assert c.execute("SELECT count(*) FROM tasks").fetchone()[0] == before
 
 
-def test_a_refusal_filing_a_task_private_by_its_default_keeps_none_of_its_words(api, monkeypatch):
+def test_a_refusal_filing_a_task_private_by_its_default_keeps_none_of_its_words(api):
     """The route decides a create is private (here by a General Counsel's default) before the store files it: a
     refusal while filing it is kept as "Private task write refused", never with the title it quoted."""
     from backend.tests.helpers.groups_leads import as_bot
 
     assert _template(api, "general-counsel")
-    monkeypatch.setattr(H, "TITLE_LINT", "refuse")
     as_bot(api, "ops", "ops-test")
-    post(api, "tasks", {"owner": "ops", "title": "Read the ZEPHYRCO NDA", "body": "x"}, "ops-test", expected=422)
+    # A person's task whose ask names a file path is refused while it is filed.
+    filed = {"owner": "ana", "title": "Read the ZEPHYRCO NDA", "body": "Sign /Users/ops/nda.pdf today?"}
+    post(api, "tasks", filed, "ops-test", expected=422)
     with api.app.state.store.read() as c:
         kept = [str(x[0]) for x in c.execute("SELECT detail FROM refusals").fetchall()]
     assert any("Private task write refused" in d for d in kept), kept

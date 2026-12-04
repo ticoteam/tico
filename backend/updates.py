@@ -13,7 +13,7 @@ sensitive so it can take a while."
   Every due bot is asked and posts: one with nothing new posts one honest line saying so.
 - `updates`: what a bot posted, one per author and day (a second post replaces the first). New rows are kind
   `update`; rows from before the one cadence keep `daily` or `weekly` and are read, never rewritten. Everything but
-  the two one-per-day indexes and `purge_rejected` keys on (author, day).
+  the two one-per-day indexes keys on (author, day).
 - `update_reads`: per person, so reading one is never someone else's read.
 - A reply is an ordinary chat message to the bot carrying `refs.update`; the bot's session gets it
   like any message, and the update's thread is those replies plus the bot's answers to them.
@@ -71,37 +71,16 @@ LEGACY_ASKED_REASONS = ("no work since its last update", "nothing new to report"
 LEARNINGS_MAX = 15  # learnings a bot is handed in one request (the Learn step, PR5)
 CLEANUP_MAX = 8  # stale tasks and ❓ the update turn's cleanup lists
 TEAM_BODY_CHARS = 300  # a report's update as its manager's request quotes it
-# A linter checks the shape of every update. The feed is skimmed, so a wall of text comes back with how to write it, as a
-# warning on the accepted post (refused only when TICO_STYLE_LINT=refuse): rewriting cost bots whole runs. An empty update
-# is still refused. A writing correction never counts toward quarantine.
-# Updates have no title and no sections, never task ids, only plain English. The linter checks the shape a post was
-# written under (`format_version`): only version 2 is linted, so an older update is never judged by these rules.
+# An update's shape (three bullets of work, plus any `Blocked:` and `Suggestion:` bullets) is asked for in the request
+# the writer reads (`_post_step`, `draft_instructions`), never checked at the door: rewriting for a linter cost bots
+# whole runs. A post is refused only when it is empty or past MAX_CHARS. `format_version` records the request a post
+# was written under.
 FORMAT_VERSION = 2
-# Version 2 is three bullets of work, plus any `Blocked:` and `Suggestion:` bullets (up to FLAGS_MAX each), which the
-# writer adds when there are blockers or suggestions it acted on. BULLETS_MAX also bounds a rolling window that
-# automations keep (automation_actions._pointer), so it is the work-bullet count.
+# BULLETS_MAX also bounds a rolling window that automations keep (automation_actions._pointer).
 BULLETS_MAX = 3
-FLAGS_MAX = 3
 LIMITS = {"words": 90, "bullet": 25}
-SHAPE = (
-    "An update is three bullets in plain English: what you did, what you do next, or what waits on a person. "
-    "Add a `Blocked:` bullet for each blocker and a `Suggestion:` bullet for each suggestion you acted on, if any. "
-    "No title, no headings or sections (no Done / Next), no task ids or internal codes. Link a doc or PR in the "
-    "words if it helps."
-)
-BULLET = re.compile(r"^\s*[-*•]\s+\S")
-FLAG = re.compile(r"^\s*[-*•]\s+(blocked|suggestion)\s*:", re.I)
-HEADING = re.compile(r"^\s*(#{1,6}\s|\*\*[^*]+\*\*:?\s*$|__[^_]+__:?\s*$|[A-Z][A-Za-z /]{0,30}:\s*$)")
-LABEL = re.compile(
-    r"^\s*[-*•]\s+(\*\*[^*]+\*\*|(done|next|blocked|needs you|blocked / needs you|this week|next week)\s*[:—-])", re.I
-)
+MAX_CHARS = 2000  # a sanity bound on one post, far past the shape the request asks for
 MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
-TASK_ID = re.compile(
-    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
-    r"|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,}\b"
-    r"|\b(?:task|job|attempt|msg|message)[:#\s]+[0-9a-f]{4,}\b",
-    re.I,
-)
 
 
 def local_now(at=None):
@@ -1531,62 +1510,6 @@ def with_inputs(c, item, readable=None, meetings=False):
 
 
 # ----------------------------------------------------------------------------- posting and reading
-def lint(body, version=FORMAT_VERSION):
-    """What is wrong with an update, or None. Version 2 is the three-bullet shape: up to BULLETS_MAX work bullets,
-    plus up to FLAGS_MAX `Blocked:` and as many `Suggestion:` bullets (flags are not section labels), plain English,
-    short. An update of an older version was checked by other rules, so it is not linted here (None)."""
-    if version < 2:
-        return None
-    limit = LIMITS
-    lines = [line for line in str(body or "").splitlines() if line.strip()]
-    problems = []
-    if not lines:
-        problems.append("it is empty")
-    headings = [line.strip() for line in lines if HEADING.match(line)]
-    if headings:
-        problems.append("it has a title or section heading (" + ", ".join(repr(h[:30]) for h in headings[:3]) + ")")
-    loose = [line.strip() for line in lines if not BULLET.match(line) and not HEADING.match(line)]
-    if loose:
-        problems.append(
-            f"{len(loose)} line{'s are' if len(loose) != 1 else ' is'} not a bullet (" + repr(loose[0][:40]) + ")"
-        )
-    bullets = [line for line in lines if BULLET.match(line)]
-    flags = [b for b in bullets if FLAG.match(b)]
-    work = [b for b in bullets if not FLAG.match(b)]
-    labelled = [b.strip() for b in work if LABEL.match(b)]
-    if labelled:
-        problems.append("a bullet starts with a section label (" + repr(labelled[0][:30]) + ")")
-    if len(work) > BULLETS_MAX:
-        problems.append(f"it has {len(work)} bullets (at most {BULLETS_MAX})")
-    for name in ("blocked", "suggestion"):
-        count = sum(1 for b in flags if FLAG.match(b).group(1).lower() == name)
-        if count > FLAGS_MAX:
-            problems.append(f"it has {count} {name} bullets (at most {FLAGS_MAX})")
-    long = [len(b.split()) - 1 for b in bullets if len(b.split()) - 1 > limit["bullet"]]
-    if long:
-        problems.append(
-            f"{len(long)} bullet{'s are' if len(long) != 1 else ' is'} over {limit['bullet']} words (longest {max(long)})"
-        )
-    words = sum(len(b.split()) - 1 for b in work)
-    if words > limit["words"]:
-        problems.append(f"it is {words} words (an update is at most {limit['words']})")
-    visible = MD_LINK.sub(r"\1", str(body or ""))
-    ids = TASK_ID.findall(visible)
-    if ids:
-        problems.append(
-            "it has a task id or internal code (" + ", ".join(sorted(set(ids))[:3]) + "); say it in plain English"
-        )
-    if not problems:
-        return None
-    return (
-        "Not an update yet: "
-        + "; ".join(problems)
-        + ". "
-        + SHAPE
-        + " Rewrite it and post again with tico_update_create."
-    )
-
-
 def check_day(c, bot, day):
     """A bot posts for today, or for a past day Tico asked it to redo; never a back-dated post of its own."""
     if (
@@ -1622,15 +1545,20 @@ def post(
     is a meeting reader (`meeting_reader`): one who is not was never shown a flagged draft, so what they post over it
     is their own words, and their reply links no flagged input. `source` is the automation run posting it
     ({automation, run, task}); any other post clears it. `warning` is an org rule's warn line (org_rule_check), put
-    before the update once its own words pass the writing checks, never linted itself. What the turn reports back is
+    before the update. What the turn reports back is
     stored as given: `learnings_saved` (how many learnings it kept), `suggestions_seen` (the suggestions it acted on)
-    and `delivery_batch_id` (the delivery it answers). Every post is written as the current format version, so an
-    edit of an older update is linted by the current rules."""
+    and `delivery_batch_id` (the delivery it answers). Every post is written as the current format version. An empty
+    post, or one past MAX_CHARS, is refused."""
     day = day or today()
     body = "\n".join(line.rstrip() for line in str(body or "").strip().splitlines() if line.strip())
     if not body:
-        raise H.Refused("lint", lint(body), "normal")
-    problem = _style(lint(body))
+        raise H.Refused(
+            "lint", "Not an update yet: it is empty. Post what you did, what you do next, or what waits.", "normal"
+        )
+    if len(body) > MAX_CHARS:
+        raise H.Refused(
+            "lint", f"Not an update yet: it is {len(body)} characters; keep it under {MAX_CHARS}.", "normal"
+        )
     if warning:
         body = warning + "\n\n" + body
     first = body.splitlines()[0]
@@ -1740,71 +1668,9 @@ def post(
         H.bot_actor(drafted_by) if drafted_by else author_actor(bot),
         "update.post",
         uid,
-        {"kind": kind, "day": day, **({"warning": problem} if problem else {})},
+        {"kind": kind, "day": day},
     )
-    posted = with_inputs(c, one(c, uid), meetings=is_person(bot) and reader)
-    return {**posted, "warning": problem} if problem else posted
-
-
-def _style(problem):
-    """An update's writing problem as the warning its accepted post carries; refused when TICO_STYLE_LINT=refuse."""
-    if not problem or H.STYLE_LINT == "off":
-        return None
-    if H.STYLE_LINT == "refuse":
-        raise H.Refused("lint", problem, "normal")
-    problem = re.sub(r"^Not an update yet: ", "Posted. Next time fix this: ", problem)
-    return re.sub(r" Rewrite it and post again with tico_update_create\.$", "", problem)
-
-
-def purge_rejected(c):
-    """Delete stored updates the linter would refuse now and ask their authors again (rejected updates are deleted and
-    redone). Runs when the hub starts; the linter refuses new ones at the door. Each author goes to the back of its
-    day's queue. Only `update` rows are linted and only their requests asked again: a daily or weekly row from before
-    the one cadence is history, never deleted or redone for today's rules."""
-    from . import org_rule_check
-
-    removed = []
-    # Only when the shape is refused: a post accepted with a warning stays.
-    for row in (
-        c.execute("SELECT * FROM updates WHERE kind=? AND slides IS NULL AND format_version >= 2", (KIND,)).fetchall()
-        if H.STYLE_LINT == "refuse"
-        else ()
-    ):
-        if not lint(org_rule_check.unwarned(row["body"]), row["format_version"]):
-            continue
-        if is_person(row["bot"]) and row["day"] < today():
-            continue  # dispatch drafts people only for today; keep historical human updates intact
-        c.execute("DELETE FROM update_reads WHERE update_id=?", (row["id"],))
-        c.execute("DELETE FROM update_archive_overrides WHERE update_id=?", (row["id"],))
-        c.execute("DELETE FROM updates WHERE id=?", (row["id"],))
-        last = c.execute("SELECT coalesce(max(rank), 0) FROM update_queue WHERE day=?", (row["day"],)).fetchone()[0]
-        requeue(
-            c,
-            row["bot"],
-            row["day"],
-            last + 1,
-            "asked again: the last one broke the update rules",
-            redo=1 if row["day"] < today() else None,
-        )
-        H.event(c, H.TICO_ACTOR, "update.rejected", row["id"], {"bot": row["bot"]})
-        removed.append(row["bot"])
-    # The ones #635 deleted as "not given" (too long) are asked again the same way.
-    for row in c.execute(
-        "SELECT * FROM update_queue WHERE kind=? AND state='missed' AND reason LIKE 'its update was too long%'", (KIND,)
-    ).fetchall():
-        if is_person(row["bot"]) and row["day"] < today():
-            continue
-        last = c.execute("SELECT coalesce(max(rank), 0) FROM update_queue WHERE day=?", (row["day"],)).fetchone()[0]
-        requeue(
-            c,
-            row["bot"],
-            row["day"],
-            last + 1,
-            "asked again: the last one broke the update rules",
-            redo=1 if row["day"] < today() else None,
-        )
-        removed.append(row["bot"])
-    return removed
+    return with_inputs(c, one(c, uid), meetings=is_person(bot) and reader)
 
 
 def one(c, uid):

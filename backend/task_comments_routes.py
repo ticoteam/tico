@@ -10,8 +10,6 @@ from typing import Any
 
 from fastapi import Request
 from . import api_routing
-from . import ask_known
-from . import ask_shape
 from . import bot_to_bot
 from . import counsel
 from . import delivery
@@ -571,9 +569,9 @@ def task_comment(request: Request, tid: str, body: M.TaskComment, deps: Injected
 def task_question(request: Request, tid: str, body: M.Question):
     """A bot's ❓ on the task's chat (backend/question_marks.py): its comment, marked as needing `to`'s reply, in one
     step. The comment is checked as a question to a person (the org rules' `kind:ask`); the person must be able to
-    read the chat. No task is filed and nothing is sent for it. One Tico can answer from what it holds (the task's
-    repository, the bot's access to it, its app view: backend/ask_known.py) asks nobody and the bot gets the answer;
-    a "no" only a person can change still asks, with a "Tico checked:" sentence added; `not_known` skips this."""
+    read the chat. No task is filed and nothing is sent for it. What Tico already holds (the task's repository, the
+    bot's access to it, its app view) is in the bot's run header (backend/run_header.py), so nothing here answers for a
+    person. `not_known` is accepted from older clients and ignored."""
     deps = deps_of(request)  # also called as itself, task_question(request, tid, body), by the asks route
     store = deps.store
     auth = deps.auth
@@ -582,43 +580,11 @@ def task_question(request: Request, tid: str, body: M.Question):
     who = request.state.identity
     if who.role != "bot":
         raise Problem("forbidden", "Only a bot marks a message ❓", 403)
-    known, person, number = None, "", ""
     with store.read() as c:
         to = auth.target(c, who, body.to)  # who it asks: checked by the rules for them too, as a recipient
-        if not body.not_known and H.is_human(to) and ask_known.topics(body.text):
-            try:
-                task_id = auth.resolve_task(c, who, tid)
-                auth.task(c, who, task_id)
-            except Problem:
-                task_id = None  # the ❓ itself is refused below as it always was
-            if task_id:
-                known = ask_known.read_now(c, who, auth, task_id, body.text)
-                person = H.actor_name(c, to) or "They"
-                numbered = c.execute("SELECT number FROM tasks WHERE id=?", (task_id,)).fetchone()
-                number = (numbered["number"] if numbered else None) or task_id
-    if known and known.answered:
-        answer = known.answer(person, number)
-
-        def answered(c):
-            H.history_event(
-                c,
-                "task",
-                auth.resolve_task(c, who, tid),
-                who.actor,
-                "ask_known",
-                new=",".join(known.topics),
-                data={"to": to},
-            )
-            return {"asked": False, "answered_by_tico": answer, "known": [f.text for f in known.facts]}
-
-        return mutate(request, body, answered)
-    text = f"{body.text}\n\n{known.checked_line()}" if known else body.text
-    if shape := ask_shape.line_refusal(body.text):  # in plain code, before the rule check's call
-        mutate(
-            request,
-            body,
-            lambda c: H.refuse(c, who.actor, "task_ask_shape", shape, task=auth.resolve_task(c, who, tid)),
-        )
+    text = body.text
+    if plain := H.plain_ask_refusal(text):  # in plain code, before the rule check's call
+        mutate(request, body, lambda c: H.refuse(c, who.actor, "lint", plain, task=auth.resolve_task(c, who, tid)))
     rc = s.rule_check(
         who,
         "question",
@@ -628,11 +594,7 @@ def task_question(request: Request, tid: str, body: M.Question):
     )
 
     def write(c):
-        done = _question_write(request.app, auth, s, c, who, tid, text, to, rc, choices=body.choices)
-        if body.not_known and (done.get("comment") or {}).get("id"):
-            # Counted: Tico's answer did not cover it (Tasks spec criterion 12).
-            H.history_event(c, "task", auth.resolve_task(c, who, tid), who.actor, "ask_not_known", data={"to": to})
-        return done
+        return _question_write(request.app, auth, s, c, who, tid, text, to, rc, choices=body.choices)
 
     return mutate(request, body, write)
 

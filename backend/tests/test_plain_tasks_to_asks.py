@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend import ask_shape
 from backend import person_asks as PA
 from backend import waiting_on as W
 from backend.store import H
@@ -34,7 +33,7 @@ def c(company):
 def asked(c, person, task_id, by="bot:botops"):
     """The ❓ on `task_id` in `person`'s Needs you, each marked by `by` (a bot, never Tico: only bots write
     questions) on its own message, whose words, its line and then its why, pass the checks a bot's question passes
-    (ask_shape.line_refusal)."""
+    (hubdb_text.plain_ask_refusal)."""
     found = [n for n in W.needs(c, person) if n["kind"] == "question" and n["task_id"] == task_id]
     for item in found:
         author, message_id = c.execute(
@@ -45,7 +44,7 @@ def asked(c, person, task_id, by="bot:botops"):
         assert message["sender_id"] == by
         line, _, why = message["body"].partition("\n\n")
         assert line == item["line"]
-        assert why and ask_shape.line_refusal(message["body"]) is None, message["body"]
+        assert why and not H.plain_ask_refusal(message["body"]), message["body"]
         assert H.task_view(c, task_id, person), "the person reads the task"
     return found
 

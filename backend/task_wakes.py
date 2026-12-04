@@ -165,7 +165,7 @@ def body(conn: "sqlite3.Connection", task: Row, lead: str = "", *, to: str | Non
     person assignee, while the task falls to them), and how its run may end. Said to `to`, whom it wakes, in words kept
     in the task's thread: a task this one filed is named only as `told` allows, and the pages of the task that filed
     this one only when it is not private."""
-    from . import stage_inputs
+    from . import stage_inputs, task_asks
     from . import waiting_on as W
 
     stage: Row = task.get("stage") or {}
@@ -175,7 +175,7 @@ def body(conn: "sqlite3.Connection", task: Row, lead: str = "", *, to: str | Non
     lines = [lead.strip()] if lead.strip() else []
     lines.append(f"{task.get('title') or 'A task'} is in {stage.get('name', '?')} ({pipeline.get('name', '?')}).")
     # What the person said with the sign-off that let the task in here: theirs, for whoever acts on it next.
-    lines.extend(stage_effects.notes_on_the_way_in(conn, task))
+    lines.extend(stage_effects.notes_on_the_way_in(conn, task, to=to))
     shown = told(conn, task, to)
     # The repository the work is in, so the bot never has to ask a person which one (a filed Engineering task), or
     # that there is none yet, so it never builds in its own.
@@ -198,6 +198,11 @@ def body(conn: "sqlite3.Connection", task: Row, lead: str = "", *, to: str | Non
         lines.append("Missing to leave this stage:")
         for s in (W.unnamed(each, shown) for each in missing):
             waits = f" Waiting on {s.on}." if s.state == R.WAITING and s.on else ""
+            if s.requirement.get("kind") == "ok" and task_asks.hidden_from(conn, to, str(s.requirement["id"])):
+                # A bound OK's line and notes are its parties' alone (an approval's exact payment, a reference): the
+                # bot woken here, a manager the ladder reached, reads only that it waits.
+                lines.append(f"- {task_asks.PRIVATE_LINE}.{waits}")
+                continue
             said = s.line if s.line and s.line != s.name else ""
             lines.append(f"- {R.sentences(f'{s.name}: {said}' if said else s.name)}{waits}")
             if R.asked_to_decide(s, to):

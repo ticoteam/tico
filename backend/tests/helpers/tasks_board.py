@@ -13,7 +13,6 @@ from backend import bot_settings as BS
 
 @pytest.fixture
 def api(tmp_path, monkeypatch):
-    monkeypatch.setattr(H, "TITLE_LINT", "warn")
     app = create_app(
         Settings(
             db_path=tmp_path / "hub.db",

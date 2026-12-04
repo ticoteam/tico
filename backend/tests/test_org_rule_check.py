@@ -2224,18 +2224,12 @@ def test_a_second_warned_publish_of_a_summary_at_the_cap_keeps_one_line(ruled, m
     assert shown["summary"].endswith("\n\n" + summary)
 
 
-def test_a_warned_update_passes_refusing_writing_checks_and_keeps_its_line(ruled, monkeypatch):
-    from backend import hubdb, updates
-
+def test_a_warned_update_keeps_its_line(ruled):
     api, _ = ruled
     color_rule(api, if_broken="warn")
-    monkeypatch.setattr(hubdb, "STYLE_LINT", "refuse")
     daily = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")
     assert daily["rule_warning"] and daily["update"]["body"].startswith("Warning:")
     assert daily["update"]["body"].endswith("\n\n- Our favorite color is blue.")
-    # The hub's start-up sweep lints the update's own words, so the line does not get it deleted.
-    with api.app.state.store.transaction() as c:
-        assert updates.purge_rejected(c) == []
     assert sql(api, "SELECT count(*) AS n FROM updates WHERE bot='ops'")[0]["n"] == 1
 
 
@@ -2299,12 +2293,9 @@ def test_a_held_live_update_naming_no_day_is_held_for_the_day_it_is_written(rule
     ]
 
 
-def test_a_warned_automation_update_passes_refusing_writing_checks(ruled, monkeypatch):
-    from backend import hubdb
-
+def test_a_warned_automation_update_keeps_its_line(ruled):
     api, _ = ruled
     color_rule(api, if_broken="warn")
-    monkeypatch.setattr(hubdb, "STYLE_LINT", "refuse")
     aid = post(
         api,
         "automations",
@@ -2322,13 +2313,11 @@ def test_a_warned_automation_update_passes_refusing_writing_checks(ruled, monkey
     assert body.startswith("Warning:") and body.endswith("\n\n- Our favorite color is blue."), body
 
 
-def test_the_market_pointer_keeps_a_warned_daily_line_on_top(ruled, monkeypatch):
+def test_the_market_pointer_keeps_a_warned_daily_line_on_top(ruled):
     from backend import automation_actions as AA
-    from backend import hubdb
 
     api, _ = ruled
     color_rule(api, if_broken="warn")
-    monkeypatch.setattr(hubdb, "STYLE_LINT", "refuse")
     daily = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")
     line = daily["update"]["body"].split("\n\n")[0]
     with api.app.state.store.transaction() as c:

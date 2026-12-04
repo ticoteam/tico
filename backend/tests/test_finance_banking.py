@@ -1644,7 +1644,6 @@ def test_a_bank_row_ok_names_its_amount_who_and_day_so_two_read_apart(books):
     """TIDY's walkthrough: five "Bot bookkeeping over $5,000" OKs each read "Post a feed row to 2390 Shareholder loans"
     and "OK this in Finance?". What a row's action does now says its amount, who it was with and its day, and that is
     the ask's own line (finance/store/tico.ok_line), so two rows to the same account read apart."""
-    from backend import ask_shape
     from backend.modules.finance.finance.store import tico
 
     fake = FakeMercury()
@@ -1665,16 +1664,31 @@ def test_a_bank_row_ok_names_its_amount_who_and_day_so_two_read_apart(books):
     assert said["txn-dep", True] == "Ignore the 500.00 USD bank row from Acme Customer on 2026-10-13"
     line = tico.ok_line(said["txn-dep", False] + "; Bot bookkeeping over $5,000")
     first, rest = line.split("\n", 1)
-    assert (
-        first.startswith("OK in Finance: Post the 500.00 USD bank row from Acme Customer on 2026-10-13")
-        and len(first) <= 140
-    )
-    assert rest == "It is done once you OK it." and ask_shape.line_refusal(line) is None
-    # A long one is cut at a word to an ask's first line; one an ask could not carry is the plain line.
-    long = tico.ok_line("Post " + "the very long payee name " * 10)
-    assert len(long.split("\n")[0]) <= 140 and long.split("\n")[0].endswith("\u2026")
-    assert tico.ok_line("Post to /var/data/feeds/x.csv") == tico.OK_LINE
+    assert first == "OK in Finance: " + said["txn-dep", False] + "; Bot bookkeeping over $5,000?"
+    assert rest == "It is done once you OK it."
+    # The line is a bounded, safe projection of the plan's words; the bound preview keeps the exact action.
+    long = "Post " + "the very long payee name " * 10
+    assert tico.ok_line(long).split("\n")[0] == f"OK in Finance: {long.strip()}?"
+    longer = tico.ok_line("Post " + "the very long payee name " * 40).split("\n")[0]
+    assert len(longer) <= len("OK in Finance: ?") + tico.LINE_WORDS_MAX and longer.endswith("\u2026?")
     assert tico.ok_line("") == tico.OK_LINE
+
+
+def test_a_recipient_name_with_a_path_or_a_key_never_reaches_the_ok_line_as_written():
+    """A caller names the recipient: an s3:// link, a local path or a key in that name is marked on the ask's line
+    (finance/store/tico.ok_line), which then passes the shared ask checks a bot's line does (hubdb_text.plain_ask_refusal
+    with `plan`). The exact name stays in the OK's bound content."""
+    from backend import hubdb_text
+    from backend.modules.finance.finance.store import tico
+
+    key = "sk-" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9fG1hJ"
+    line = tico.ok_line(f"Add recipient s3://books/payees.csv /Users/ana/secrets/vendor.txt {key} for 500.00 USD")
+    assert "s3://" not in line and "/Users/ana" not in line and key not in line
+    assert line.startswith("OK in Finance: Add recipient \u2026 \u2026 [key removed] for 500.00 USD?")
+    assert hubdb_text.plain_ask_refusal(line, plan=True) == ""
+    # Without the projection, the same words are refused even as a plan's line: no key, and the shared bound.
+    assert hubdb_text.plain_ask_refusal(f"OK in Finance: {key}?", plan=True) != ""
+    assert hubdb_text.plain_ask_refusal("x" * (hubdb_text.ASK_MAX_CHARS + 1), plan=True) != ""
 
 
 def test_feed_reads_of_many_rows_carry_every_column_but_the_providers_raw_record(books):

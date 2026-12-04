@@ -1,6 +1,7 @@
 """Ideas: say it once (Product task #209, Engineering #227): Product's Ideas is an ordinary stage. An idea that is not
 snoozed moves on to Spec by itself when Spec has room, after Jev's duplicate check (one call per pass, two questions
-an idea); a bot's own idea is filed snoozed, and only a person unsnoozes it.
+an idea); a bot's own idea is filed snoozed, nothing automatic ends that snooze, and a person or the bot (once a person
+said yes) does.
 
 Synthetic rows only (backend/tests/helpers/engine.py): the fictional company, where Ana owns it, and a few bots.
 """
@@ -114,7 +115,7 @@ def test_with_spec_full_ideas_wait_and_go_in_oldest_first(product, jev):
     assert _stage(product, second) == "product-spec"
 
 
-def test_a_bots_own_idea_is_filed_snoozed_and_only_a_person_unsnoozes_it(product, jev):
+def test_a_bots_own_idea_is_filed_snoozed_and_a_person_unsnoozes_it(product, jev):
     brief = _file(product, "bot:pm", "Runner heartbeat replies are half a megabyte")
     with product.read() as c:
         row = E.task(c, brief["id"])
@@ -124,21 +125,106 @@ def test_a_bots_own_idea_is_filed_snoozed_and_only_a_person_unsnoozes_it(product
     _pass(product)
     assert _stage(product, brief) == "product-ideas"  # snoozed: it does not move
     with product.transaction() as c:
-        with pytest.raises(H.Refused) as refused:
-            E.unsnooze(c, brief["id"], "bot:pm")
-        assert refused.value.rule == "idea_filed_snoozed"
-        with pytest.raises(H.Refused):
-            row = E.task(c, brief["id"])
-            E.snooze(c, brief["id"], "bot:pm", "Park it a week", "2026-11-19T07:00:00Z", row["version"])
-    with product.transaction() as c:
         E.unsnooze(c, brief["id"], ANA)  # one click on the moon
         N.check(c)
     assert _stage(product, brief) == "product-spec"
 
 
+def test_a_bot_told_yes_sends_its_filed_idea_on_without_a_refusal(product, jev):
+    """A person said yes in chat: the bot ends the filed snooze itself, once, and the idea moves on. No refusal loop
+    keeps it waiting for a click the person already gave in words."""
+    brief = _file(product, "bot:pm", "Export the board to CSV")
+    _pass(product)  # Jev's duplicate check first
+    with product.transaction() as c:
+        assert E.task(c, brief["id"])["snooze"]["filed"] == 1
+        H.task_comment(c, ANA, brief["id"], "Yes, send it on")
+        assert E.unsnooze(c, brief["id"], "bot:pm", "Ana said yes in chat").get("snooze") is None
+        N.check(c)
+        assert not c.execute("SELECT 1 FROM refusals WHERE actor='bot:pm'").fetchone()
+    assert _stage(product, brief) == "product-spec"
+
+
+def test_no_bot_starts_a_filed_idea_before_a_person_spoke_on_it(product, jev):
+    """Given a bot's idea filed snoozed and no person has said anything on it, when its owner bot ends the snooze, or
+    replaces it with a dated one that would end by itself, or another bot that only reads it ends it, then each is
+    refused and the idea stays snoozed in Ideas."""
+    brief = _file(product, "bot:pm", "Runner heartbeat replies are half a megabyte")
+    with product.transaction() as c:
+        with pytest.raises(H.Refused) as refused:
+            E.unsnooze(c, brief["id"], "bot:pm", "Looks good to me")
+        assert refused.value.rule == "idea_filed_snoozed"
+    with product.transaction() as c:
+        row = E.task(c, brief["id"])
+        with pytest.raises(H.Refused) as refused:
+            E.snooze(c, brief["id"], "bot:pm", "Park it a day", "2026-11-13T07:00:00Z", row["version"])
+        assert refused.value.rule == "idea_filed_snoozed"
+    with product.transaction() as c:
+        H.task_comment(c, "bot:builder", brief["id"], "I can build this")  # a bot's word is no go-ahead
+        with pytest.raises(H.Refused) as refused:
+            H.task_unsnooze(c, "bot:builder", brief["id"], "Starting it")
+        assert refused.value.rule == "identity"  # a reader alone does not end someone else's snooze
+    with product.transaction() as c:
+        with pytest.raises(H.Refused) as refused:
+            H.task_unsnooze(c, "bot:pm", brief["id"], "Starting it")
+        assert refused.value.rule == "idea_filed_snoozed"
+        assert E.task(c, brief["id"])["snooze"]["filed"] == 1
+    _pass(product)
+    assert _stage(product, brief) == "product-ideas"
+
+
+def test_shared_room_human_chat_on_another_task_does_not_unlock_a_filed_idea(product, jev):
+    """A human message in a shared room that names another task (or no task) does not count as a go-ahead on a filed
+    idea that shares that conversation_id."""
+    import json
+
+    brief = _file(product, "bot:pm", "Export the board to CSV")
+    other = _file(product, "bot:pm", "Different idea")
+    with product.transaction() as c:
+        room_id = "conv-shared-room"
+        now = H.now()
+        c.execute(
+            "INSERT INTO conversations(id, kind, subject, task_id, participants, created_at, scope) "
+            "VALUES(?, 'room', 'Shared product room', NULL, ?, ?, 'room')",
+            (room_id, json.dumps(["human:ana", "bot:pm"]), now),
+        )
+        c.execute("UPDATE tasks SET conversation_id=? WHERE id=?", (room_id, brief["id"]))
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, kind, body, refs, created_at) "
+            "VALUES(?, ?, ?, 'chat', 'Looks good, ship it', ?, ?)",
+            (H.new_id(), room_id, ANA, json.dumps({"task": other["id"]}), H.now()),
+        )
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, kind, body, refs, created_at) "
+            "VALUES(?, ?, ?, 'chat', 'General chat in the room', NULL, ?)",
+            (H.new_id(), room_id, ANA, H.now()),
+        )
+        with pytest.raises(H.Refused) as refused:
+            E.unsnooze(c, brief["id"], "bot:pm", "Ana spoke in the room")
+        assert refused.value.rule == "idea_filed_snoozed"
+        assert E.task(c, brief["id"])["snooze"]["filed"] == 1
+        # A message in that same shared room that explicitly names this idea DOES unlock it.
+        c.execute(
+            "INSERT INTO messages(id, conversation_id, sender_id, kind, body, refs, created_at) "
+            "VALUES(?, ?, ?, 'chat', 'Yes, go ahead on CSV', ?, ?)",
+            (H.new_id(), room_id, ANA, json.dumps({"task": brief["id"]}), H.now()),
+        )
+        assert E.unsnooze(c, brief["id"], "bot:pm", "Ana said yes on this idea").get("snooze") is None
+
+
+def test_a_bot_may_replace_its_filed_ideas_snooze_with_a_dated_one(product, jev):
+    brief = _file(product, "bot:pm", "Runner heartbeat replies are half a megabyte")
+    with product.transaction() as c:
+        H.task_comment(c, ANA, brief["id"], "Not this week, maybe next")
+        row = E.task(c, brief["id"])
+        E.snooze(c, brief["id"], "bot:pm", "Park it a week", "2026-11-19T07:00:00Z", row["version"])
+        snooze = E.task(c, brief["id"])["snooze"]
+    assert (snooze["until_at"], snooze["filed"]) == ("2026-11-19T07:00:00Z", 0)
+
+
 def test_a_bots_filed_idea_it_owns_is_not_moved_on_as_its_own_wait(product, jev):
     """Given a bot's idea filed snoozed that the same bot owns, and Spec has room, when the passes run and its checks
-    end its owner's own snoozes, then the snooze stays and the idea stays in Ideas: only a person ends a filed snooze."""
+    end its owner's own snoozes, then the snooze stays and the idea stays in Ideas: nothing automatic ends a filed
+    snooze."""
     brief = _file(product, "bot:pm", "Runner heartbeat replies are half a megabyte")
     with product.transaction() as c:
         assert E.task(c, brief["id"])["owner_id"] == "bot:pm"  # the preset gives Ideas to the Product Manager

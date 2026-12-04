@@ -23,7 +23,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from urllib.parse import quote, urlencode, urlparse
 import sqlite3
 from contextlib import AbstractContextManager
@@ -2854,6 +2854,62 @@ def disconnect(request: Request, deps: Injected):
     return {"ok": True, "note": "Forgotten here. Uninstall or delete the app on GitHub to revoke it there."}
 
 
+class TokenGrants(NamedTuple):
+    """What a bot's GitHub token may cover (`token_grants`)."""
+
+    grants: list[dict[str, Any]]  # {full_name, access ("write" | "read"), ...}
+    repo: str  # the bot's own repository, owner/name
+    own_unused: str  # why Tico does not use it on GitHub (repositories.Homes.why), "" when it does
+    missing: Any  # repositories.Reads.missing
+    homes: Any  # repositories.Homes
+
+
+def token_grants(c, bot, org, default_owner=""):
+    """The repositories `bot`'s token is issued for, as the token route (`token`) issues them: its effective grants
+    (repositories.access), less its own repository when this company may not use it on GitHub (an App installed on
+    chosen repositories that leaves it out, or another company's: repositories.Homes). The run header says push access
+    from the same read (run_header.facts), so it never claims one the token would not carry. Raises Problem 403 when
+    the bot's repository is outside the connected organization `org`."""
+    from .shared_bots import declared, source_of
+
+    source = source_of(declared(c, bot)) or bot
+    config = c.execute("SELECT repo FROM bot_config WHERE bot=?", (source,)).fetchone()
+    # A bare emp-<slug> means the connected org, whatever the default owner is.
+    repo = repo_of(config["repo"] if config else "", org or default_owner)
+    if not repo or repo.split("/")[0].lower() != str(org or "").lower():
+        raise Problem("forbidden", f"That bot's repository is not in the connected organization ({org})", 403)
+    reads = R.Reads(c, [bot])
+    grants = R.access(c, bot, org, reads=reads)['effective']
+    homes = R.Homes(c)
+    own_unused = homes.why(source, repo)
+    if own_unused:
+        grants = [g for g in grants if g['full_name'].lower() != repo.lower()]
+    return TokenGrants(grants, repo, own_unused, reads.missing, homes)
+
+
+def writes_with_token(c, settings, bot, org, attempt_id=None):
+    """{owner/name lowercased: "write" | "read"} the token route would give `bot` this turn (`token_grants`), a
+    reviewer bot's write on its own repository only (the reviewer App authors no product commits). None when the turn
+    gets no token at all: a person's own Assistant chat, or a bot whose repository is outside `org`."""
+    from . import rooms
+
+    if attempt_id and rooms.personal_attempt(c, settings.assistant_bot, attempt_id):
+        return None
+    try:
+        found = token_grants(c, bot, org, settings.github_owner)
+    except Problem:
+        return None
+    reviewer = bot in settings.github_reviewer_bots
+    return {
+        str(g["full_name"]).lower(): (
+            "read"
+            if g["access"] == "write" and reviewer and str(g["full_name"]).lower() != found.repo.lower()
+            else str(g["access"])
+        )
+        for g in found.grants
+    }
+
+
 @router.post("/api/v2/github/token")
 def token(request: Request, body: TokenRequest, deps: Injected):
     store = deps.store
@@ -2910,31 +2966,19 @@ def token(request: Request, body: TokenRequest, deps: Injected):
             )
         else:
             allowed = False
-        from .shared_bots import declared, source_of
-
-        bot_config = declared(c, body.bot) if allowed else {}
         row = service.row(c)
         if not row:
             return {"configured": False}
         if not allowed:
             raise Problem("forbidden", "This credential does not run that bot", 403)
-        source = source_of(bot_config) or body.bot
-        config = c.execute("SELECT repo FROM bot_config WHERE bot=?", (source,)).fetchone()
-        # A bare emp-<slug> means the connected org, whatever the default owner is.
-        repo = repo_of(config["repo"] if config else "", row["org"] or settings.github_owner)
-        if not repo or repo.split("/")[0].lower() != row["org"].lower():
-            raise Problem(
-                "forbidden", f"That bot's repository is not in the connected organization ({row['org']})", 403
-            )
-        reads = R.Reads(c, [body.bot])
-        grants = R.access(c, body.bot, row['org'], reads=reads)['effective']
-        missing = reads.missing
-        # Its own repository only when this company may use it: one the App cannot reach (installed on chosen
-        # repositories) or another company's is left out, and the bot works from its computer (R.home).
-        homes = R.Homes(c)
-        own_unused = homes.why(source, repo)
-        if own_unused:
-            grants = [g for g in grants if g['full_name'].lower() != repo.lower()]
+        found = token_grants(c, body.bot, row["org"], settings.github_owner)
+        grants, repo, own_unused, missing, homes = (
+            found.grants,
+            found.repo,
+            found.own_unused,
+            found.missing,
+            found.homes,
+        )
         extra, runs = _agent_ops_extra_repos(c, who, request.app) if body.bot == AGENT_OPS else (set(), [])
         if extra:
             # The server's token cache is keyed on the exact repository set, so a narrower run never gets this one.
