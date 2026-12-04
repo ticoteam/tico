@@ -77,6 +77,21 @@ describe('Your plan needs attention @s1224', () => {
     expect((screen.getByTestId('app') as HTMLElement).inert).toBe(true);
   });
 
+  it('in the iPhone app, links to no payment outside the App Store', async () => {
+    (window as { tico?: unknown }).tico = { platform: 'ios' };
+    try {
+      await refuse(() => {
+        throw locked();
+      });
+      show(<PlanLock />);
+      const lock = await screen.findByRole('alertdialog', { name: 'Your plan needs attention' });
+      expect(within(lock).getByRole('button', { name: 'Check again' })).toBeTruthy();
+      expect(within(lock).queryByRole('button', { name: 'Open billing' })).toBeNull();
+    } finally {
+      delete (window as { tico?: unknown }).tico;
+    }
+  });
+
   it('offers the owner the download of every file', async () => {
     queryClient.setQueryData(['me'], { id: 'human:me', email: '', role: 'owner', slug: null });
     await refuse(() => {

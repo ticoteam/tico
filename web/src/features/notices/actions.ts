@@ -1,6 +1,7 @@
 import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import { meQuery, queryClient } from '@/data';
+import { inIosApp } from '@/desktop';
 import { BILLING_URL, EXPORT_PATH, checkPlan, currentLock } from './queries';
 
 /* What a person can do from the notices that stand over every page: a locked plan, and the app's files failing to
@@ -15,6 +16,8 @@ export const openBilling = defineAction({
   kind: 'view',
   tico: false,
   input: z.strictObject({}),
+  // Not in the iPhone app (inIosApp).
+  can: () => !inIosApp(),
   // HQ's page, beside the app: paying there and coming back to Check again opens the app.
   run: () => void window.open(currentLock()?.billingUrl ?? BILLING_URL, '_blank', 'noopener,noreferrer'),
   target: () => LOCK,

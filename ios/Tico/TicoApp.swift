@@ -1,3 +1,5 @@
+import MetricKit
+import os
 import SwiftUI
 import TicoCore
 import UIKit
@@ -26,6 +28,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppModel.shared.memoryWarning() }
         }
+        MXMetricManager.shared.add(MetricReports.shared)
         return true
     }
 
@@ -54,5 +57,26 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
     {
         let handled = MainActor.assumeIsolated { AppModel.shared.router.handle(shortcut: shortcutItem) }
         completionHandler(handled)
+    }
+}
+
+/// What iOS measured of the app on this device (crashes, hangs, launch time), into the device's log under
+/// team.tico.ios, where a TestFlight tester's sysdiagnose carries it. Nothing leaves the phone.
+final class MetricReports: NSObject, MXMetricManagerSubscriber, Sendable {
+    static let shared = MetricReports()
+    private let log = Logger(subsystem: "team.tico.ios", category: "metrics")
+
+    func didReceive(_ payloads: [MXMetricPayload]) {
+        log.notice("metric reports: \(payloads.count, privacy: .public)")
+    }
+
+    func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        for payload in payloads {
+            log.error("""
+            diagnostics: crashes \(payload.crashDiagnostics?.count ?? 0, privacy: .public), \
+            hangs \(payload.hangDiagnostics?.count ?? 0, privacy: .public), \
+            disk writes \(payload.diskWriteExceptionDiagnostics?.count ?? 0, privacy: .public)
+            """)
+        }
     }
 }

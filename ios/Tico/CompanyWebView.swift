@@ -1,4 +1,5 @@
 import Observation
+import os
 import SafariServices
 import SwiftUI
 import TicoCore
@@ -8,7 +9,7 @@ import WebKit
 /// One company's page: its WKWebView over its own website data store, the bridge when the server asks for it, and
 /// the navigation rules (TicoCore Navigation). The web view can be unloaded and made again; the session stays.
 @MainActor
-final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     let companyId: String
     let origin: String
     let capabilities: ServerCapabilities
@@ -27,6 +28,12 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var failure: String?
     private var themeObservation: NSKeyValueObservation?
     private var bridge: Bridge?
+    private var crashes = CrashLoop()
+    /// The load the app started for a sign-in (POST /auth/session), and what to do once it has loaded.
+    private var signInLoad: (navigation: WKNavigation, finished: () -> Void)?
+    /// Each download under way, and the folder of its own it lands in.
+    private var downloads: [ObjectIdentifier: URL] = [:]
+    private let log = Logger(subsystem: "team.tico.ios", category: "page")
 
     init(company: Company, capabilities: ServerCapabilities) {
         companyId = company.id
@@ -100,6 +107,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView = nil
         bridge = nil
         bridgeReady = false
+        signInLoad = nil
         docGen += 1
         AppModel.shared.calls.pageDetached(companyId)
     }
@@ -137,10 +145,12 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate {
                                     in: nil, in: .page) { _ in }
     }
 
-    /// The page's own sign-out or a sign-in the app started: load an address on its origin, as the page.
-    func load(_ request: URLRequest) {
+    /// A sign-in the app started: load an address on its origin, as the page. `finished` runs once that load (its
+    /// redirects included) has finished, never for a later one.
+    func load(_ request: URLRequest, finished: @escaping () -> Void) {
         failure = nil
-        webView?.load(request)
+        guard let navigation = webView?.load(request) else { return }
+        signInLoad = (navigation, finished)
     }
 
     private func themeChanged(_ color: UIColor?) {
@@ -163,6 +173,9 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate {
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void)
     {
         guard let raw = action.request.url?.absoluteString else { return decisionHandler(.cancel) }
+        if action.shouldPerformDownload, action.targetFrame?.isMainFrame ?? false, Navigation.downloadAllowed(raw, origin: origin) {
+            return decisionHandler(.download)
+        }
         guard action.targetFrame?.isMainFrame ?? false else {
             // A frame inside the page (a user-made page on the files origin, the /visuals/ redirect to it).
             if action.targetFrame == nil { return decisionHandler(.cancel) }
@@ -192,9 +205,29 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void)
+    {
+        let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+        let download = response.isForMainFrame && Navigation.isDownload(canShowMIMEType: response.canShowMIMEType, contentDisposition: disposition)
+        decisionHandler(download ? .download : .allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         failure = nil
         AppModel.shared.pool.noteChange()
+        if let load = signInLoad, load.navigation === navigation {
+            signInLoad = nil
+            load.finished()
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -217,21 +250,80 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     /// iOS ended this page's web content process (memory, a crash). The call, owned by Swift, goes on; the page loads
-    /// again (now if on screen, else when shown) and adopts it.
+    /// again (now if on screen, else when shown) and adopts it. A page that keeps ending says so instead of reloading
+    /// forever.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         bridgeReady = false
         docGen += 1
         AppModel.shared.calls.pageDetached(companyId)
-        if AppModel.shared.pool.activeId == companyId { webView.reload() } else { unload() }
+        let again = crashes.crashed(at: Date().timeIntervalSince1970)
+        log.error("web content ended (again: \(again, privacy: .public))")
+        guard AppModel.shared.pool.activeId == companyId else { return unload() }
+        if again {
+            // Through reload(), so a page that ended before its first load finished opens its start again.
+            reload()
+        } else {
+            failure = "\(Address.hostOf(origin)) stopped working on this iPhone."
+            AppModel.shared.pool.noteChange()
+        }
+    }
+
+    // MARK: WKDownloadDelegate
+
+    /// Each download lands in a folder of its own under the app's temporary directory, so two files of the same name
+    /// never meet and the folder goes whole once shared.
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                  completionHandler: @escaping @MainActor @Sendable (URL?) -> Void)
+    {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("downloads", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            return completionHandler(nil)
+        }
+        downloads[ObjectIdentifier(download)] = folder
+        completionHandler(folder.appendingPathComponent(Navigation.downloadFileName(suggestedFilename)))
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let folder = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        guard let file = files.first, let top = UIApplication.shared.topViewController else { return Self.remove(folder) }
+        let share = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        share.completionWithItemsHandler = { _, _, _, _ in Self.remove(folder) }
+        if let popover = share.popoverPresentationController {
+            popover.sourceView = top.view
+            popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        top.present(share, animated: true)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        if let folder = downloads.removeValue(forKey: ObjectIdentifier(download)) { Self.remove(folder) }
+        log.error("download failed: \((error as NSError).code, privacy: .public)")
+    }
+
+    private nonisolated static func remove(_ folder: URL) {
+        try? FileManager.default.removeItem(at: folder)
     }
 
     // MARK: WKUIDelegate
 
+    /// No second window: the company's own address loads in this view (a file it answers with downloads), and the
+    /// rest goes where the navigation rules send it.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView?
     {
-        if let raw = action.request.url?.absoluteString {
-            AppModel.shared.apply(Navigation.decideNewWindow(raw, navContext), from: self)
+        guard let raw = action.request.url?.absoluteString else { return nil }
+        switch Navigation.decideNewWindow(raw, navContext) {
+        case .stay where action.shouldPerformDownload:
+            webView.startDownload(using: action.request) { [weak self] download in download.delegate = self }
+        case .stay, .signIn:
+            webView.load(action.request)
+        case let decision:
+            AppModel.shared.apply(decision, from: self)
         }
         return nil
     }

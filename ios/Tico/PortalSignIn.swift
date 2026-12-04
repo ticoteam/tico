@@ -1,5 +1,6 @@
 import AuthenticationServices
 import Observation
+import os
 import TicoCore
 import UIKit
 
@@ -10,7 +11,8 @@ import UIKit
 ///   their first switch, so no burst of system alerts;
 /// - a company's own PKCE sign-in (TicoCore SignInFlow): `/auth/login?next=tico://signin&code_challenge=…`, then
 ///   POST /auth/session with the code, the verifier and the page it was for (`next`) inside that company's own web
-///   view, confirmed only when the page reports a signed-in person within 15 s; else that session is signed out.
+///   view, confirmed only when the page reports a signed-in person within 35 s of loading (the POST itself has 45 s);
+///   else that session is signed out.
 @MainActor
 @Observable
 final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
@@ -24,6 +26,7 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     private(set) var lazy: Set<String> = []
 
     let portal = Portal.origin(env: ProcessInfo.processInfo.environment["TICO_PORTAL_URL"])
+    @ObservationIgnored private let log = Logger(subsystem: "team.tico.ios", category: "sign-in")
 
     // MARK: Cloud picker
 
@@ -74,9 +77,9 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         run(flow.handle(.reportSelf(companyId: companyId, signedOut: signedOut)))
     }
 
-    /// The POST /auth/session load finished in the company's web view.
-    func sessionLoaded() {
-        run(flow.handle(.sessionLoaded(authGen: flow.authGen)))
+    /// The POST /auth/session load of attempt `gen` finished in the company's web view.
+    func sessionLoaded(authGen gen: Int) {
+        run(flow.handle(.sessionLoaded(authGen: gen)))
     }
 
     func dismissError() {
@@ -94,12 +97,14 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
                 sheet = nil
             case let .postSession(companyId, code, verifier, next, gen):
                 postSession(companyId: companyId, code: code, verifier: verifier, next: next, gen: gen)
-            case let .startTimer(gen):
+            case let .startTimer(gen, seconds):
                 timer?.cancel()
                 timer = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(NativeSignIn.verifyTimeout))
+                    try? await Task.sleep(for: .seconds(seconds))
                     guard !Task.isCancelled, let self else { return }
-                    self.run(self.flow.handle(.timeout(authGen: gen)))
+                    let effects = self.flow.handle(.timeout(authGen: gen))
+                    if !effects.isEmpty { self.log.error("sign-in timed out after \(seconds, privacy: .public) s") }
+                    self.run(effects)
                 }
             case let .revoke(companyId):
                 revoke(companyId)
@@ -164,8 +169,7 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         request.setValue("1", forHTTPHeaderField: NativeSignIn.header)
         request.httpBody = NativeSignIn.sessionBody(code: code, verifier: verifier, next: next)
         app.show(companyId, url: nil)
-        app.pool.session(companyId)?.load(request)
-        run(flow.handle(.sessionLoaded(authGen: gen)))
+        app.pool.session(companyId)?.load(request) { [weak self] in self?.sessionLoaded(authGen: gen) }
     }
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {

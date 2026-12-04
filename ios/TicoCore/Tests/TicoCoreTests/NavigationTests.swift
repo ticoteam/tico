@@ -97,6 +97,48 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(decideNewWindow("data:text/html,hi", ctx), .block)
     }
 
+    func testOpensTheCompanysOwnAddressInItsOwnViewWhenAskedForANewWindow() {
+        // Safari has none of the company's cookie: the file or page would answer 401 there
+        XCTAssertEqual(decideNewWindow("https://acme.tico.team/api/v2/files/f1/download", ctx), .stay)
+        XCTAssertEqual(decideNewWindow("https://acme.tico.team/tasks/t1", ctx), .stay)
+        XCTAssertEqual(decideNewWindow("https://acme.tico.team/auth/login?next=/", ctx), .signIn)
+        XCTAssertEqual(decideNewWindow("https://acme.tico.team/auth/login?next=/", with { $0.nativeSignIn = true }),
+                       .nativeSignIn(url: "https://acme.tico.team/auth/login?next=/"))
+        // only the exact origin: another port, scheme or a look-alike host is not the company
+        XCTAssertEqual(decideNewWindow("https://acme.tico.team:8443/x", ctx), .external(url: "https://acme.tico.team:8443/x"))
+        XCTAssertEqual(decideNewWindow("http://acme.tico.team/x", ctx), .block)
+        XCTAssertEqual(decideNewWindow("https://acme.tico.team.evil.example/x", ctx), .external(url: "https://acme.tico.team.evil.example/x"))
+    }
+
+    func testDownloadsWhatTheMainFrameCannotShowOrIsSentAsAFile() {
+        XCTAssertTrue(Navigation.isDownload(canShowMIMEType: false, contentDisposition: nil))
+        XCTAssertTrue(Navigation.isDownload(canShowMIMEType: true, contentDisposition: #"attachment; filename="tico-statement-2026-11.csv""#))
+        XCTAssertTrue(Navigation.isDownload(canShowMIMEType: true, contentDisposition: "  Attachment"))
+        XCTAssertFalse(Navigation.isDownload(canShowMIMEType: true, contentDisposition: #"inline; filename="attachment.pdf""#))
+        XCTAssertFalse(Navigation.isDownload(canShowMIMEType: true, contentDisposition: "attachments"))
+        XCTAssertFalse(Navigation.isDownload(canShowMIMEType: true, contentDisposition: nil))
+    }
+
+    func testDownloadsOnlyTheCompanysOwnFilesAndWhatThePageMade() {
+        XCTAssertTrue(Navigation.downloadAllowed("https://acme.tico.team/api/v2/billing/statements/2026-11.csv", origin: ctx.origin))
+        XCTAssertTrue(Navigation.downloadAllowed("blob:https://acme.tico.team/4f1c-9a", origin: ctx.origin))
+        XCTAssertTrue(Navigation.downloadAllowed("data:text/csv,a,b", origin: ctx.origin))
+        XCTAssertFalse(Navigation.downloadAllowed("blob:https://evil.example/4f1c-9a", origin: ctx.origin))
+        XCTAssertFalse(Navigation.downloadAllowed("https://files.acme.example/x.csv", origin: ctx.origin))
+        XCTAssertFalse(Navigation.downloadAllowed("file:///etc/passwd", origin: ctx.origin))
+    }
+
+    func testNamesADownloadAsOneVisibleFile() {
+        XCTAssertEqual(Navigation.downloadFileName("tico-statement-2026-11.csv"), "tico-statement-2026-11.csv")
+        XCTAssertEqual(Navigation.downloadFileName("../../etc/passwd"), "etcpasswd")
+        XCTAssertEqual(Navigation.downloadFileName(".hidden"), "hidden")
+        XCTAssertEqual(Navigation.downloadFileName("a\\b:c\u{0}d.pdf"), "abcd.pdf")
+        XCTAssertEqual(Navigation.downloadFileName("  "), "download")
+        let long = Navigation.downloadFileName(String(repeating: "x", count: 300) + ".pdf")
+        XCTAssertEqual(long.count, 120)
+        XCTAssertTrue(long.hasSuffix(".pdf"))
+    }
+
     func testOpensAFilesOriginPageInSafariWhenAskedForANewWindow() {
         let page = "https://files.acme.example/visuals/tok"
         XCTAssertEqual(decideNewWindow(page, ctx), .external(url: page))

@@ -12,7 +12,10 @@ struct RootView: View {
             if app.store.companies.isEmpty {
                 AddCompanyView(prefill: nil, welcome: true)
             } else {
+                // The page lifts its own content over the keyboard (web/src/lib/keyboard.ts): a web view SwiftUI also
+                // shrinks would be squeezed twice.
                 CompanyWebContainer(webView: app.pool.activeWebView)
+                    .ignoresSafeArea(.keyboard)
                 if let failure = app.pool.activeFailure {
                     UnreachableView(name: Companies.displayName(app.store.active?.name ?? ""), message: failure) {
                         app.pool.session(app.pool.activeId)?.reload()

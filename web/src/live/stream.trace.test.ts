@@ -32,6 +32,7 @@ class TracedEventSource extends FakeEventSource {
 }
 
 const RETRY_FN = 'connect'; // stream.ts: retryTimer and restartTimer both call connect()
+const HIDDEN_FN = 'suspend'; // stream.ts: the iPhone app's hidden-page timer
 const RESTART_MS = 30; // stream.ts RESTART_MS
 const OFFLINE_AFTER_MS = 10_000; // stream.ts OFFLINE_AFTER_MS
 
@@ -46,10 +47,18 @@ let nextId = 1;
 const realSetTimeout = globalThis.setTimeout;
 
 const kind = (t: Timer) =>
-  t.name === RETRY_FN ? (t.ms === RESTART_MS ? 'restart' : 'retry') : t.ms === OFFLINE_AFTER_MS ? 'offline' : 'other';
+  t.name === RETRY_FN
+    ? t.ms === RESTART_MS
+      ? 'restart'
+      : 'retry'
+    : t.name === HIDDEN_FN
+      ? 'hidden'
+      : t.ms === OFFLINE_AFTER_MS
+        ? 'offline'
+        : 'other';
 const pending = (k: string) => [...timers.values()].filter((t) => kind(t) === k);
 
-function fire(k: 'retry' | 'restart' | 'offline'): void {
+function fire(k: 'retry' | 'restart' | 'offline' | 'hidden'): void {
   const all = pending(k);
   // Each pending timer of a kind is a separate step in the model: the one stream.ts set last is the one its handle names.
   const t = all.at(-1);
@@ -136,7 +145,21 @@ afterEach(() => {
   stopLive();
   queryClient.clear();
   vi.unstubAllGlobals();
+  delete (window as { tico?: unknown }).tico;
+  Reflect.deleteProperty(document, 'visibilityState');
 });
+
+/** The page in the iPhone app, hidden and shown as the app's warm pool does. */
+function iPhonePage() {
+  let visibility: DocumentVisibilityState = 'visible';
+  (window as { tico?: unknown }).tico = { platform: 'ios' };
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+  const to = (state: DocumentVisibilityState) => {
+    visibility = state;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  return { hide: () => to('hidden'), show: () => to('visible') };
+}
 
 it('records the stream through connect, events, failures with backoff, offline, expiry and stop', async () => {
   const t = recorder('lifecycle');
@@ -188,11 +211,29 @@ it('records the stream through connect, events, failures with backoff, offline, 
   await settled();
   t.observe('Ready');
 
+  // The iPhone app hides the page: after a minute its stream closes, still live, and a change of follows waits. Shown
+  // again, it opens from where it was; its ready finds it live already, so nothing the model sees changes.
+  const from = current().params.get('after');
+  const page = iPhonePage();
+  page.hide();
+  t.unseen();
+  fire('hidden');
+  t.observe('Suspend');
+  expect(liveStatus()).toBe('live');
+  restartLive();
+  t.unseen();
+  page.show();
+  t.observe('Wake');
+  expect(current().params.get('after')).toBe(from);
+  current().feed(opening(920, 915));
+  await settled();
+  t.unseen();
+
   stopLive();
   t.observe('StopLive');
   expect(timers.size).toBe(0);
   t.print();
-  expect(t.lines).toHaveLength(17);
+  expect(t.lines).toHaveLength(19);
 });
 
 // The schedules the model's counterexamples took (formal/LiveStream.broken.cfg): a stop while a retry and a restart

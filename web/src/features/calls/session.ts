@@ -707,7 +707,19 @@ async function verifiedActor(): Promise<string | null> {
   }
 }
 
-if (typeof window !== 'undefined' && nativeCalls()) void verifiedActor().then(resumeNative, () => undefined);
+/** The page's start in the iPhone app. Offline, the server cannot say who is signed in: the call the app holds is taken
+    over once the live stream is back, so its call screen and Leave come back with the network. */
+export function resumeAtStart(): void {
+  void verifiedActor().then(resumeNative, () => {
+    const off = onConnectionStatus((s) => {
+      if (s !== 'live') return;
+      off();
+      resumeAtStart();
+    });
+  });
+}
+
+if (typeof window !== 'undefined' && nativeCalls()) resumeAtStart();
 
 // Signing out (401 session expiry) tears down any active call and live microphone immediately, and a call the app
 // holds that this page never took over.

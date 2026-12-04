@@ -43,6 +43,23 @@ public enum MemoryPool {
     }
 }
 
+/// A page whose web content keeps ending (a page that crashes WebKit as it loads) would reload forever: once it has
+/// ended `limit` times within `window` seconds, it stays down and says so until the person tries again.
+public struct CrashLoop: Equatable, Sendable {
+    public static let window: Double = 60
+    public static let limit = 2
+
+    private var times: [Double] = []
+
+    public init() {}
+
+    /// Notes an end at `now`: true when the page should load again, false when it has ended too often to.
+    public mutating func crashed(at now: Double) -> Bool {
+        times = times.filter { now - $0 < Self.window } + [now]
+        return times.count < Self.limit
+    }
+}
+
 /// memory.ts's names.
 public let MAX_LIVE = MemoryPool.maxLive
 public func viewsToUnload(_ views: [MemoryPool.ViewUse], activeId: String?, max: Int = MemoryPool.maxLive) -> [String] {

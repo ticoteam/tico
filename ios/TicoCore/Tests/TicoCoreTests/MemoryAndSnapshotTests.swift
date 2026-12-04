@@ -25,6 +25,29 @@ final class MemoryPoolTests: XCTestCase {
         XCTAssertEqual(viewsToUnload([view("a", 1), view("b", 2, inCall: true)], activeId: "a", max: 1), [])
     }
 
+    func testReloadsAPageWhoseContentEndedOnceButNotOneThatKeepsEnding() {
+        var crashes = CrashLoop()
+        XCTAssertTrue(crashes.crashed(at: 100))
+        XCTAssertFalse(crashes.crashed(at: 130))
+        // a minute later the earlier ends are forgotten
+        XCTAssertTrue(crashes.crashed(at: 200))
+        XCTAssertFalse(crashes.crashed(at: 259))
+        XCTAssertFalse(crashes.crashed(at: 300))
+        XCTAssertTrue(crashes.crashed(at: 400))
+    }
+
+    func testAsksTheServersAtLaunchAndAtMostOnceAMinuteFromTheForeground() {
+        var gate = HealthRefreshGate()
+        XCTAssertTrue(gate.allow(at: 1000, force: true))
+        XCTAssertFalse(gate.allow(at: 1001))
+        XCTAssertFalse(gate.allow(at: 1059))
+        XCTAssertTrue(gate.allow(at: 1060))
+        XCTAssertFalse(gate.allow(at: 1061))
+        // a launch always asks
+        XCTAssertTrue(gate.allow(at: 1062, force: true))
+        XCTAssertFalse(gate.allow(at: 1100))
+    }
+
     func testUnderMemoryPressureKeepsOnlyThePageOnScreenTheCallsToo() {
         let views = [view("a", 3), view("b", 1, inCall: true), view("c", 2), view("d", 4, loaded: false)]
         XCTAssertEqual(MemoryPool.viewsToUnloadUnderPressure(views, activeId: "a"), ["b", "c"])

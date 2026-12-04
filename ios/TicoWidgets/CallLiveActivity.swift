@@ -12,7 +12,7 @@ struct CallLiveActivity: Widget {
                 Image(systemName: "phone.fill").foregroundStyle(.green)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Tico call").font(.headline)
-                    CallTimer(startedAt: context.state.startedAt).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    CallTimer(startedAt: context.state.startedAt, stale: context.isStale).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer()
                 CallButtons(muted: context.state.muted)
@@ -26,7 +26,7 @@ struct CallLiveActivity: Widget {
                     Label("Tico call", systemImage: "phone.fill").font(.subheadline).foregroundStyle(.green)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    CallTimer(startedAt: context.state.startedAt).font(.subheadline.monospacedDigit())
+                    CallTimer(startedAt: context.state.startedAt, stale: context.isStale).font(.subheadline.monospacedDigit())
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     CallButtons(muted: context.state.muted)
@@ -34,7 +34,7 @@ struct CallLiveActivity: Widget {
             } compactLeading: {
                 EmptyView()
             } compactTrailing: {
-                CallTimer(startedAt: context.state.startedAt)
+                CallTimer(startedAt: context.state.startedAt, stale: context.isStale)
                     .font(.caption2.monospacedDigit())
                     .frame(maxWidth: 44)
                     .foregroundStyle(.green)
@@ -45,11 +45,15 @@ struct CallLiveActivity: Widget {
     }
 }
 
+/// A stale activity is one the app stopped refreshing (it crashed or was killed with the call): no timer runs on.
 struct CallTimer: View {
     let startedAt: Date?
+    let stale: Bool
 
     var body: some View {
-        if let startedAt {
+        if stale {
+            Text("Ended")
+        } else if let startedAt {
             Text(startedAt, style: .timer).multilineTextAlignment(.trailing)
         } else {
             Text("Connecting")

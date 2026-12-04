@@ -292,6 +292,73 @@ describe('a tab shown again', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(read).toHaveBeenCalledTimes(1);
   });
+
+  describe('in the iPhone app', () => {
+    beforeEach(() => {
+      (window as { tico?: unknown }).tico = { platform: 'ios' };
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ actor: 'human:a', email: '', role: 'human' })));
+      queryClient.setQueryData(['me'], { id: 'human:a', email: '', role: 'person', slug: null });
+    });
+    afterEach(() => {
+      delete (window as { tico?: unknown }).tico;
+    });
+
+    it('reconnects from where it was as soon as it shows, however short the absence', () => {
+      startLive();
+      FakeEventSource.last.feed(opening(900));
+      setVisible('hidden');
+      vi.advanceTimersByTime(2000);
+      setVisible('visible');
+      expect(FakeEventSource.all).toHaveLength(2);
+      expect(FakeEventSource.all[0]?.readyState).toBe(2);
+      expect(FakeEventSource.last.params.get('after')).toBe('900');
+    });
+
+    it('closes a hidden page’s stream after a minute and opens it again from the newest change when shown', async () => {
+      startLive();
+      const first = FakeEventSource.last;
+      first.feed(opening(900) + taskFrame(904, task('t1')));
+      setVisible('hidden');
+      vi.advanceTimersByTime(59_999);
+      expect(first.readyState).not.toBe(2);
+      vi.advanceTimersByTime(1);
+      expect(first.readyState).toBe(2);
+      expect(liveStatus()).toBe('live');
+      // the follows changing while it is closed open nothing until it shows
+      restartLive();
+      vi.advanceTimersByTime(60_000);
+      expect(FakeEventSource.all).toEqual([first]);
+
+      setVisible('visible');
+      expect(FakeEventSource.all).toHaveLength(2);
+      expect(FakeEventSource.last.params.get('after')).toBe('904');
+      FakeEventSource.last.feed(opening(910, 904));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(liveStatus()).toBe('live');
+    });
+
+    it('leaves a stream that was not live to its own retries', () => {
+      startLive();
+      FakeEventSource.last.feed(opening(900));
+      FakeEventSource.last.fail();
+      setVisible('hidden');
+      vi.advanceTimersByTime(250);
+      expect(FakeEventSource.all).toHaveLength(2);
+      vi.advanceTimersByTime(60_000);
+      expect(FakeEventSource.last.readyState).not.toBe(2);
+    });
+  });
+
+  it('in a browser, keeps a hidden tab’s stream open and reads nothing again on a short absence', () => {
+    startLive();
+    const first = FakeEventSource.last;
+    first.feed(opening(900));
+    setVisible('hidden');
+    vi.advanceTimersByTime(20_000);
+    setVisible('visible');
+    expect(FakeEventSource.all).toEqual([first]);
+    expect(first.readyState).not.toBe(2);
+  });
 });
 
 describe('follows', () => {

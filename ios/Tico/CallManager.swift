@@ -4,6 +4,7 @@ import AVKit
 import CallKit
 import LiveKit
 import Observation
+import os
 import TicoCore
 import UIKit
 
@@ -53,6 +54,12 @@ final class CallManager: NSObject {
     /// The last mute in line: mutes run one at a time.
     @ObservationIgnored private var muting: Task<Void, Never>?
     @ObservationIgnored private var activity: Activity<CallActivityAttributes>?
+    /// Moves the Live Activity's stale date on while the call lasts, so only a call the app stopped tending goes stale.
+    @ObservationIgnored private var activityKeeper: Task<Void, Never>?
+    /// The call CallKit last gave live audio: a deactivation that comes after it is the call it replaced, ending late.
+    @ObservationIgnored private var audioTicket: CallTicket?
+    /// The system route picker on screen, kept until it says it closed.
+    @ObservationIgnored private var routePicker: AVRoutePickerView?
     @ObservationIgnored private var levelTimer: Timer?
     @ObservationIgnored private var watchingLevels = false
     @ObservationIgnored private var throttle = LevelThrottle()
@@ -61,6 +68,10 @@ final class CallManager: NSObject {
     @ObservationIgnored private var caption: [String: String]?
 
     static let connectTimeout: Duration = .seconds(15)
+    /// A Live Activity not refreshed for this long reads as ended: the app crashed or was killed with the call.
+    static let activityStaleAfter: TimeInterval = 3600
+    static let activityRefresh: Duration = .seconds(1800)
+    private static let log = Logger(subsystem: "team.tico.ios", category: "calls")
 
     override init() {
         let config = CXProviderConfiguration()
@@ -153,14 +164,17 @@ final class CallManager: NSObject {
     }
 
     /// The system's audio route picker, in place of a browser's microphone menu.
+    /// The hidden picker stays in the window while its menu is up (removing it early closes the menu on some devices),
+    /// and goes when the picker says the menu closed.
     func showRoutes() {
+        routePicker?.removeFromSuperview()
         let picker = AVRoutePickerView(frame: .zero)
         picker.isHidden = true
+        picker.prioritizesVideoDevices = false
+        picker.delegate = self
         UIApplication.shared.keyWindow?.addSubview(picker)
-        if let button = picker.subviews.compactMap({ $0 as? UIButton }).first {
-            button.sendActions(for: .touchUpInside)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { picker.removeFromSuperview() }
+        routePicker = picker
+        picker.subviews.compactMap { $0 as? UIButton }.first?.sendActions(for: .touchUpInside)
     }
 
     func showScreen() {
@@ -260,6 +274,7 @@ final class CallManager: NSObject {
             throw CallRefused.cancelled
         }
         usesCallKit = started
+        if started { reportDetails(ticket) }
         #if targetEnvironment(simulator)
         if !started {
             configureAudioSession()
@@ -267,6 +282,20 @@ final class CallManager: NSObject {
             audioActivated()
         }
         #endif
+    }
+
+    /// What CallKit offers for the call. Without holding, iOS never offers "Hold & Accept" for a phone call coming in:
+    /// a held call would keep CallKit's audio session and leave this one silent when it came back.
+    private func reportDetails(_ ticket: CallTicket) {
+        let update = CXCallUpdate()
+        update.remoteHandle = CXHandle(type: .generic, value: "Tico call")
+        update.localizedCallerName = title.isEmpty ? "Tico call" : title
+        update.hasVideo = false
+        update.supportsHolding = false
+        update.supportsGrouping = false
+        update.supportsUngrouping = false
+        update.supportsDTMF = false
+        provider.reportCall(with: ticket.uuid, updated: update)
     }
 
     private func connect(_ args: CallJoin, _ ticket: CallTicket) async throws {
@@ -300,7 +329,10 @@ final class CallManager: NSObject {
             await releasing?.value
             throw CallRefused(.identityMismatch)
         }
-        if usesCallKit { provider.reportOutgoingCall(with: ticket.uuid, connectedAt: Date()) }
+        if usesCallKit {
+            provider.reportOutgoingCall(with: ticket.uuid, connectedAt: Date())
+            reportDetails(ticket)
+        }
         refreshParticipants(room)
         // The microphone is published through the mute line, so a mute asked meanwhile comes after it.
         let published = await applyMute(machine.muted, for: ticket)
@@ -361,7 +393,10 @@ final class CallManager: NSObject {
     func end(_ reason: CallEndReason, for ticket: CallTicket, fromEndAction: Bool = false) async {
         if machine.ticket == ticket {
             let event: CallMachine.Event = reason == .left ? .hangUp : reason == .timeout ? .connectTimeout : .ended(reason)
-            if machine.handle(event) { release(ticket, reason, fromEndAction: fromEndAction) }
+            if machine.handle(event) {
+                Self.log.notice("call ended: \(reason.rawValue, privacy: .public)")
+                release(ticket, reason, fromEndAction: fromEndAction)
+            }
         }
         await releasing?.value
     }
@@ -384,6 +419,8 @@ final class CallManager: NSObject {
         self.room = nil
         roomTicket = nil
         await room?.disconnect()
+        activityKeeper?.cancel()
+        activityKeeper = nil
         if let activity {
             await activity.end(nil, dismissalPolicy: .immediate)
             self.activity = nil
@@ -405,10 +442,12 @@ final class CallManager: NSObject {
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP])
+        // A2DP is output only, so voice chat never routes to it; asking for it beside HFP can make the category fail.
+        try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
     }
 
     private func audioActivated() {
+        audioTicket = machine.ticket
         machine.handle(.audioActivated)
         try? AudioManager.shared.setEngineAvailability(.default)
     }
@@ -455,15 +494,26 @@ final class CallManager: NSObject {
     private func startActivity() {
         guard activity == nil, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let state = CallActivityAttributes.ContentState(startedAt: Date(), muted: machine.muted)
-        activity = try? Activity.request(attributes: CallActivityAttributes(), content: .init(state: state, staleDate: nil), pushType: nil)
+        activity = try? Activity.request(attributes: CallActivityAttributes(), content: .init(state: state, staleDate: Self.staleDate()), pushType: nil)
+        guard activity != nil else { return }
+        activityKeeper?.cancel()
+        activityKeeper = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.activityRefresh)
+                guard !Task.isCancelled, let self else { return }
+                self.updateActivity()
+            }
+        }
     }
 
     private func updateActivity() {
         guard let activity else { return }
         let started = machine.startedAt.map { Date(timeIntervalSince1970: $0) }
         let state = CallActivityAttributes.ContentState(startedAt: started, muted: machine.muted)
-        Task { await activity.update(.init(state: state, staleDate: nil)) }
+        Task { await activity.update(.init(state: state, staleDate: Self.staleDate())) }
     }
+
+    private static func staleDate() -> Date { Date().addingTimeInterval(activityStaleAfter) }
 }
 
 extension CallManager: CXProviderDelegate {
@@ -516,8 +566,22 @@ extension CallManager: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         MainActor.assumeIsolated {
+            // Without holding, CallKit takes a live call's audio only by ending it. A call still live that already has
+            // its own audio is hearing the call it replaced deactivate late: turning the engine off would silence it.
+            if let ticket = self.machine.ticket, ticket == self.audioTicket, self.machine.phase != .ending { return }
+            self.audioTicket = nil
             try? AudioManager.shared.setEngineAvailability(.none)
             self.machine.handle(.audioDeactivated)
+        }
+    }
+}
+
+extension CallManager: AVRoutePickerViewDelegate {
+    nonisolated func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+        MainActor.assumeIsolated {
+            guard self.routePicker === routePickerView else { return }
+            routePickerView.removeFromSuperview()
+            self.routePicker = nil
         }
     }
 }

@@ -358,6 +358,23 @@ describe('Settings › Billing @s1081', () => {
     expect(screen.getByRole('link', { name: 'Change plan' }).getAttribute('href')).toBe('https://billing.example.test');
   });
 
+  it('in the iPhone app, shows the balance with no link to pay outside the App Store', async () => {
+    serve();
+    queryClient.setQueryData(billingQuery.queryKey, {
+      ...BILL,
+      cloud: { plan: 'Team', access: 'locked', billing_url: 'https://billing.example.test' },
+      booking_url: 'https://book.example.test',
+    } as never);
+    (window as { tico?: unknown }).tico = { platform: 'ios' };
+    try {
+      show(<SettingsPage section="billing" />, '/settings/billing');
+      expect(await screen.findByText('$7.00')).toBeTruthy();
+      for (const name of ['Change plan', 'Add credit', 'Pay now']) expect(screen.queryByRole('link', { name })).toBeNull();
+    } finally {
+      delete (window as { tico?: unknown }).tico;
+    }
+  });
+
   it('rejects non-https billing_url for Change plan link', async () => {
     serve();
     queryClient.setQueryData(billingQuery.queryKey, {

@@ -7,6 +7,7 @@ import { keys } from '@/data/keys';
 import { invalidateOnScreen } from '@/data/onScreen';
 import { refetchQuiet } from '@/data/optimistic';
 import { queryClient } from '@/data/query-client';
+import { inIosApp } from '@/desktop';
 import { sawBuild } from '@/lib/build';
 import { tabId } from '@/lib/tab';
 import { dropFrame, push, setSink } from './frame';
@@ -60,6 +61,10 @@ const OFFLINE_AFTER_MS = 10_000; // under this a drop shows nothing (platforms.m
 // change seen, so the server replays what was missed (or says `reset`); the quiet areas are not read again for it, as
 // they would not have been had the tab stayed in view (patch.ts reads what went stale while hidden as it shows).
 const AWAY_MS = 30_000;
+// The iPhone app freezes a page it does not show, and a warm company page may sit hidden for hours: its stream is
+// closed after this, and opens again from the newest change seen as soon as it shows. Shown again sooner, it
+// reconnects at once all the same, since a frozen page's socket may be dead with nothing to say so.
+const IOS_HIDDEN_MS = 60_000;
 const RESTART_MS = 30; // several follows changing at once reconnect once
 
 let scopeOf: () => StreamScope = () => ({
@@ -84,6 +89,7 @@ let heldRestart = false; // the follows changed before the first stream said whe
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let restartTimer: ReturnType<typeof setTimeout> | undefined;
 let offlineTimer: ReturnType<typeof setTimeout> | undefined;
+let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
 
 // ---------------------------------------------------------------- status
 
@@ -313,6 +319,7 @@ async function probe(reconnect: boolean): Promise<boolean> {
 function halt(): void {
   clearTimeout(retryTimer);
   clearTimeout(restartTimer);
+  clearTimeout(hiddenTimer);
   clearOffline();
   es?.close();
   es = null;
@@ -344,14 +351,25 @@ function wake(): void {
   connect();
 }
 
+/** A hidden iPhone page's stream closes, keeping where it was: restartLive and liveFrom then wait for it to open again. */
+function suspend(): void {
+  hiddenTimer = undefined;
+  if (!started || status !== 'live' || !es || document.visibilityState !== 'hidden') return;
+  clearTimeout(restartTimer);
+  es.close();
+  es = null;
+}
+
 function onVisibility(): void {
+  clearTimeout(hiddenTimer);
+  hiddenTimer = document.visibilityState === 'hidden' && inIosApp() ? setTimeout(suspend, IOS_HIDDEN_MS) : undefined;
   if (document.visibilityState === 'hidden') {
     hiddenAt = Date.now();
     return;
   }
   const away = hiddenAt ? Date.now() - hiddenAt : 0;
   hiddenAt = 0;
-  if (status !== 'live' || away > AWAY_MS) wake();
+  if (status !== 'live' || !es || away > AWAY_MS || (away > 0 && inIosApp())) wake();
 }
 const onPageShow = (e: PageTransitionEvent) => {
   if (e.persisted) {
@@ -393,6 +411,8 @@ export function stopLive(): void {
   started = false;
   clearTimeout(retryTimer);
   clearTimeout(restartTimer);
+  clearTimeout(hiddenTimer);
+  hiddenTimer = undefined;
   clearOffline();
   es?.close();
   es = null;

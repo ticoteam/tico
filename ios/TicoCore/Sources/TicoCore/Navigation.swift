@@ -84,12 +84,48 @@ public enum Navigation {
         return externalOrBlock(url)
     }
 
-    /// A new-window request (`window.open`, `target=_blank`). No page gets a second window: another company switches,
-    /// anything else Safari may open goes there (a files-origin page's "Open in new tab" too), and the rest is dropped.
+    /// A new-window request (`window.open`, `target=_blank`). No page gets a second window: the company's own address
+    /// opens in its own view, the one with its cookie (Safari's would have none and get a 401), as a top-level
+    /// navigation would; another company switches; anything else Safari may open goes there (a files-origin page's
+    /// "Open in new tab" too), and the rest is dropped.
     public static func decideNewWindow(_ raw: String, _ ctx: NavContext) -> NavDecision {
         guard let url = WebURL(raw) else { return .block }
+        if url.isHTTP, url.origin == ctx.origin { return decide(raw, ctx) }
         if let other = ctx.others.first(where: { $0.origin == url.origin }) { return switchTo(other, url) }
         return externalOrBlock(url)
+    }
+
+    /// A main-frame answer the web view cannot show, or one the server sends as a file (`Content-Disposition:
+    /// attachment`), is downloaded and handed to the share sheet: shown inline it would fail, or leave the person on a
+    /// raw file with no way back.
+    public static func isDownload(canShowMIMEType: Bool, contentDisposition: String?) -> Bool {
+        guard canShowMIMEType else { return true }
+        let kind = contentDisposition?.split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces).lowercased()
+        return kind == "attachment"
+    }
+
+    /// A link the page marks as a download (`<a download>`): its own origin's files, and what the page made itself
+    /// (blob: of its own origin, data:). Anything else goes through the navigation rules.
+    public static func downloadAllowed(_ raw: String, origin: String) -> Bool {
+        if raw.hasPrefix("data:") { return true }
+        if raw.hasPrefix("blob:") { return WebURL(String(raw.dropFirst(5)))?.origin == origin }
+        guard let url = WebURL(raw), url.isHTTP else { return false }
+        return url.origin == origin
+    }
+
+    /// A file name for a download, from what the server or page suggested: one path component, no control characters,
+    /// never hidden or empty.
+    public static func downloadFileName(_ suggested: String) -> String {
+        let bad = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
+        var name = String(String.UnicodeScalarView(suggested.unicodeScalars.filter { !bad.contains($0) }))
+        name = name.trimmingCharacters(in: .whitespaces)
+        while name.hasPrefix(".") { name.removeFirst() }
+        if name.count > 120 {
+            let ext = (name as NSString).pathExtension
+            let keep = ext.isEmpty || ext.count > 10 ? "" : "." + ext
+            name = String(name.prefix(120 - keep.count)) + keep
+        }
+        return name.isEmpty ? "download" : name
     }
 
     /// A navigation inside an iframe. The page's own frames (a user-made page on the files origin, the server's

@@ -100,7 +100,7 @@ Two more harnesses do the same for the other web models, and every run of each m
 - `web/src/live/stream.trace.test.ts` (`VITE_LIVE_STREAM_TRACE=1`, `LIVE_STREAM_TRACE <run> {json}`) drives the real
   `stream.ts` against `LiveStream.tla`. It replaces `setTimeout` with a list it fires by hand, so each step fires one
   timer, and holds the `expired` probes to answer them later. `lifecycle`: connect, an event, failures with backoff,
-  offline, expiry and stop. `races`: a stop while a retry or a restart is pending, two connects overlapping, the
+  offline, expiry, the iPhone app closing a hidden page's stream and opening it when shown, and stop. `races`: a stop while a retry or a restart is pending, two connects overlapping, the
   restart timer firing after a failure (its `connect()` is the model's `Wake`), an `expired` probe answering after a
   wake and a failure, and a sign-out with a second probe still out.
 - `web/src/features/calls/session.trace.test.ts` (`VITE_CALL_TRACE=1`, `CALL_TRACE <run> {json}`) drives the real
