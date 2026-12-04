@@ -32,6 +32,16 @@ final class NativeSignInTests: XCTestCase {
         XCTAssertEqual(String(decoding: NativeSignIn.sessionBody(code: "c+1", verifier: "v/2"), as: UTF8.self), "code=c%2B1&code_verifier=v%2F2")
     }
 
+    func testSessionRequestSetsOriginAndNativeHeader() {
+        let req = NativeSignIn.sessionRequest(origin: "https://ticoteam.tico.team", code: "c+1", verifier: "v/2", next: "/tasks")
+        XCTAssertEqual(req?.url?.absoluteString, "https://ticoteam.tico.team/auth/session")
+        XCTAssertEqual(req?.httpMethod, "POST")
+        XCTAssertEqual(req?.value(forHTTPHeaderField: "Content-Type"), "application/x-www-form-urlencoded")
+        XCTAssertEqual(req?.value(forHTTPHeaderField: NativeSignIn.header), "1")
+        XCTAssertEqual(req?.value(forHTTPHeaderField: "Origin"), "https://ticoteam.tico.team")
+        XCTAssertEqual(req?.httpBody.map { String(decoding: $0, as: UTF8.self) }, "code=c%2B1&code_verifier=v%2F2&next=%2Ftasks")
+    }
+
     func testRevokesThroughTheServersRealSignOut() {
         // backend/auth.py LOGOUT_PATH; there is no /auth/logout
         XCTAssertEqual(NativeSignIn.logoutPath, "/api/v2/logout")

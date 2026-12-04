@@ -112,6 +112,19 @@ public enum NativeSignIn {
         return Data(body.utf8)
     }
 
+    /// The POST /auth/session request the company's web view loads. Sets Origin explicitly because
+    /// WKWebView.load(URLRequest) otherwise sends `Origin: null`, which backend/oidc.py refuses.
+    public static func sessionRequest(origin: String, code: String, verifier: String, next: String? = nil) -> URLRequest? {
+        guard let url = URL(string: origin + sessionPath) else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue("1", forHTTPHeaderField: header)
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+        request.httpBody = sessionBody(code: code, verifier: verifier, next: next)
+        return request
+    }
+
     /// Whether the revoking view follows a step of the sign-out: the sign-out itself, and an identity proxy's own
     /// sign-out on the company's origin. Anything after it (the signed-out page, a sign-in it would start) is not
     /// loaded: the session is gone once the sign-out answered.
