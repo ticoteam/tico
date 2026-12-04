@@ -607,8 +607,14 @@ def _bot_denial(c, v, row, root, audience):
 def _bot_standing(c, v, root, audience):
     if audience == "shared":
         return (not v.runner_turn) and (_participates(v.actor, root) or home_owner(root) == v.actor)
-    if audience == "personal" and root.get("room_key"):
-        return (not v.runner_turn) and (_participates(v.actor, root) or _room_bot_is(root, v.actor))
+    if audience == "personal":
+        if v.runner_turn:
+            return (not root.get("room_key")) and _is_member(c, v, root["id"])
+        return (
+            (_participates(v.actor, root) or _room_bot_is(root, v.actor))
+            if root.get("room_key")
+            else (_is_member(c, v, root["id"]) or _participates(v.actor, root))
+        )
     if audience == "company":
         return v.runner_turn or _participates(v.actor, root)
     if audience == "team":
@@ -1090,10 +1096,9 @@ def readable_sql(
         participant = _participant_sql("r", me)
         if internal:
             # An internal bot reads company threads and its own group's team threads; shared rooms and keyed personal
-            # rooms stay turn-grant only.
+            # rooms stay turn-grant only, and unkeyed personal DMs require explicit thread_members membership.
             standing = (
-                f"(COALESCE(r.audience,'participants')<>'shared' "
-                f"AND NOT (r.audience='personal' AND COALESCE(r.room_key,'')<>'') AND {participant}) "
+                f"(COALESCE(r.audience,'participants') NOT IN ('shared','personal') AND {participant}) "
                 f"OR r.audience='company' "
                 f"OR (r.audience='team' AND r.audience_group_id IN {_qlist(v.chain(c))})"
             )
