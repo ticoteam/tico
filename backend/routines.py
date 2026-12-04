@@ -145,7 +145,10 @@ def create(c, actor, bot, fields, *, key=None, at=None):
     if key is not None and had(c, bot, key):
         return row(c, sid)
     text = entry["instructions"] or DEFAULT_TEXT
-    enabled = bool(fields.get("enabled", True)) and bot not in {b["bot"] for b in message_bot_mailboxes(c)}
+    inbox_bots = {
+        p["inbox_bot"] for p in (_roster(c).get("people") or []) if p.get("inbox_bot") and not p.get("hidden")
+    }
+    enabled = bool(fields.get("enabled", True)) and bot not in inbox_bots
     if len(text) > F.MAX_PROMPT:
         text, enabled = text[: F.MAX_PROMPT], False
     trigger = _trigger(entry)
