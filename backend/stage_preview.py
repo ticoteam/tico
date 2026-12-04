@@ -152,10 +152,13 @@ def preview(
     if rubric is not None and not rubric:
         raise _problem("validation", "A decision model check needs its question", 422)
     reader = Reader(conn, who, auth)
-    saved_rule = SS.rule_on(conn, pipeline_id, stage_id)
+    want_stage = skip_question is not None or rubric is not None
+    saved_rule = SS.rule_on(conn, pipeline_id, stage_id) if want_stage else None
     draft = _draft(saved_rule, pipeline_id, stage_id, question) if question else None
     problem = SR.skip_problem(conn, pipeline_id, stage_id, (saved_rule or {}).get("id")) if draft else ""
-    saved_checks = [r for r in R.on_stage(conn, stage_id) if r["kind"] == "check" and TV.rubric_of(r)]
+    saved_checks = (
+        [r for r in R.on_stage(conn, stage_id) if r["kind"] == "check" and TV.rubric_of(r)] if want_stage else []
+    )
     limit = max(1, min(LIMIT, int(limit)))
     stage_ids = [stage_id] + ([str(before["id"])] if before else [])
     rows: list[Row] = []

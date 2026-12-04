@@ -914,10 +914,12 @@ def edit(conn: Any, by: str, rule_id: str, fields: Any, revision: int | None = N
         raise _problem("rule_changed", "The rule changed since you read it. Read it again.", 409)
     merged = {**_fields(rule), **fields}
     if fields.get("then") == MONITOR and "then_params" not in fields and "do" not in fields:
-        # Caller explicitly chose `then='monitor'` (Wake owner) without specifying `do`: do not keep stale `tell_manager`.
+        # Caller explicitly switched from `tell_manager` to `monitor` (Wake owner) without passing `do`: reset to
+        # wake_owner, while preserving `leave_alone` on unrelated edits (e.g. renames).
         raw_params = merged.get("then_params")
         params: dict[str, Any] = dict(raw_params) if isinstance(raw_params, dict) else {}
-        params.pop("do", None)
+        if params.get("do") == "tell_manager":
+            params.pop("do", None)
         merged["then_params"] = params
     if rule.get("on_kind") == SYSTEM:
         merged["on_kind"] = SYSTEM

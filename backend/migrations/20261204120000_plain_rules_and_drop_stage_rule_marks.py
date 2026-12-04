@@ -96,25 +96,29 @@ def up(conn):
         if has_mon:
             conn.execute(
                 "UPDATE stage_rules SET then_do='monitor', jev='', questions='[]', then_map='{}', "
-                "then_params='{\"do\":\"tell_manager\"}', every_minutes=NULL, recheck_minutes=NULL "
-                "WHERE event='timer' AND then_do IN ('tell_manager', 'move_back')"
+                "then_params='{\"do\":\"tell_manager\"}', every_minutes=NULL, recheck_minutes=NULL, "
+                "revision=revision+1 "
+                "WHERE event='timer' AND then_do IN ('tell_manager', 'move_back') AND COALESCE(TRIM(jev), '')=''"
             )
             conn.execute(
                 "UPDATE stage_rules SET then_do='monitor', jev='', questions='[]', then_map='{}', "
-                "then_params='{\"do\":\"wake_owner\"}', every_minutes=NULL, recheck_minutes=NULL "
-                "WHERE event='timer' AND then_do='tell_owner'"
+                "then_params='{\"do\":\"wake_owner\"}', every_minutes=NULL, recheck_minutes=NULL, "
+                "revision=revision+1 "
+                "WHERE event='timer' AND then_do='tell_owner' AND COALESCE(TRIM(jev), '')=''"
             )
             # Rewrite default Stuck check from typed DSL to plain-English ask + wake_owner.
             conn.execute(
                 "UPDATE stage_rules SET jev=?, questions='[]', then_map='{}', "
-                "then_params='{\"do\":\"wake_owner\"}', every_minutes=NULL, recheck_minutes=NULL "
+                "then_params='{\"do\":\"wake_owner\"}', every_minutes=NULL, recheck_minutes=NULL, "
+                "revision=revision+1 "
                 "WHERE id='sr_stuck_check' AND (questions <> '[]' OR (jev='' AND then_params='{}'))",
                 (STUCK_ASK,),
             )
             # Rewrite built-in Health Monitor from typed DSL to plain-English ask + file.
             conn.execute(
                 "UPDATE stage_rules SET jev=?, questions='[]', then_map='{}', "
-                "then_params='{\"do\":\"file\"}', every_minutes=NULL, recheck_minutes=NULL "
+                "then_params='{\"do\":\"file\"}', every_minutes=NULL, recheck_minutes=NULL, "
+                "revision=revision+1 "
                 "WHERE id='builtin:health' AND questions <> '[]'",
                 (HEALTH_ASK,),
             )
@@ -132,7 +136,7 @@ def up(conn):
                 params.setdefault("do", "wake_owner")
                 conn.execute(
                     "UPDATE stage_rules SET jev=?, questions='[]', then_map='{}', then_params=?, "
-                    "every_minutes=NULL, recheck_minutes=NULL WHERE id=?",
+                    "every_minutes=NULL, recheck_minutes=NULL, revision=revision+1 WHERE id=?",
                     (ask, json.dumps(params), rid),
                 )
 

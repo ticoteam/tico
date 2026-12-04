@@ -440,7 +440,7 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
       stages: stage ? [stage] : [],
       event: rule && rule.event.includes(',') && !timer && rule.event.split(',')[0] === event ? rule.event : event,
       ...(timer ? { timerKind, timerHours: h } : {}),
-      decisionModel: timer && then === 'monitor' ? ask.trim() : '',
+      decisionModel: timer && (then === 'monitor' || then === 'tell_manager') ? ask.trim() : '',
       then: timer ? then : 'block',
       ...(reason.trim() ? { reason: reason.trim() } : {}),
     };
@@ -503,7 +503,7 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
       {timer ? (
         <>
           <Select label="Then" options={STAGE_THENS} value={then} onValueChange={setThen} />
-          {then === 'monitor' && (
+          {(then === 'monitor' || then === 'tell_manager') && (
             <Field label="Only if" area value={ask} onValueChange={setAsk} placeholder="Leave blank to always run (free)" />
           )}
         </>
