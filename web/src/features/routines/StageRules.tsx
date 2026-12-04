@@ -251,10 +251,19 @@ export function StageRules({ pipeline, stage, stageName = '', leave, edits = {},
     <div className="rr ps-moments sf">
       <Step icon={SKIP} name="Skip this stage when…" note="optional">
         {blocked ? (
-          <p className="sf-locked" data-target={`skip:${stage}:locked`}>
-            <Icon name="lock" />
-            <span>{blocked}</span>
-          </p>
+          <>
+            <p className="sf-locked" data-target={`skip:${stage}:locked`}>
+              <Icon name="lock" />
+              <span>{blocked}</span>
+            </p>
+            {/* A question it can no longer take is cleared here, so the same save retires the rule and is not refused. */}
+            {editable && skip.trim() && (
+              <button type="button" className="sf-add" data-target={`skip:${stage}:clear`} onClick={() => setSkip('')}>
+                <Icon name="close" />
+                <span>Clear skip rule</span>
+              </button>
+            )}
+          </>
         ) : (
           <Field
             label="Skip this stage when…"

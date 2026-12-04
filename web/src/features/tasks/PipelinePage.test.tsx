@@ -495,6 +495,30 @@ describe('A stage’s rules, saved with the pipeline', () => {
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/ops'));
   });
 
+  it('after a refused skip, a question changed back to the one first read still goes over theirs', async () => {
+    let rules = [SKIP];
+    serve((url, method) => {
+      if (method === 'GET' && url === '/api/v2/pipelines/ops') return { status: 200, body: { pipeline: REC } };
+      if (method === 'GET' && url.startsWith('/api/v2/stage-rules')) return rulesOf(rules);
+      if (url === '/api/v2/pipelines/ops' && posts.length === 1) {
+        rules = [{ ...SKIP, jev: 'Gift cards and stickers', revision: 4 }];
+        return { status: 409, body: { error: { code: 'rule_changed', detail: 'Someone changed Skip this stage when on Packing since you read it.' } } };
+      }
+      return { status: 200, body: { pipeline: { ...REC, settings_version: 6 } } };
+    });
+    show(<PipelinePage pipeline="ops" fresh={false} />, '/tasks/ops/edit');
+    const packing = await open('Packing');
+    const skip = await within(step(packing, 'Skip this stage when…')).findByDisplayValue('Only a gift card');
+    fireEvent.change(skip, { target: { value: 'Only a sticker' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText(/Yours is kept/);
+    await waitFor(() => expect(skip.hasAttribute('disabled') || skip.getAttribute('aria-disabled') === 'true').toBe(false));
+    fireEvent.change(skip, { target: { value: 'Only a gift card' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.body.stages).toMatchObject([{ id: 'o1' }, { id: 'o2', skip_rule: { question: 'Only a gift card', rule_id: 'sr9', revision: 4 } }]);
+  });
+
   /** The record with ids on Packing's requirements, as the server reads them, and theirs a save later. */
   const IDS = { ...REC, stages: [REC.stages[0], { ...REC.stages[1], requirements: [{ id: 'r1', kind: 'owner_done' }, { id: 'c1', kind: 'check', settings: { rubric: 'Packed' } }] }] };
   const clashWith = (theirs: Record<string, unknown>) => {
@@ -524,6 +548,16 @@ describe('A stage’s rules, saved with the pipeline', () => {
       settings_version: 6,
       stages: [{ id: 'o1' }, { id: 'o2', requirements: [{ id: 'r1', kind: 'owner_done' }, { id: 'c1', kind: 'check', settings: { rubric: 'Packed and labeled' } }, { id: 'r2', kind: 'ok', who_oks: 'people_only' }] }],
     });
+  });
+
+  it('Save mine reads a check cleared here and removed by them as the same removal, not a clash', async () => {
+    const theirs = { ...IDS, settings_version: 6, stages: [IDS.stages[0], { ...IDS.stages[1], requirements: [{ id: 'r1', kind: 'owner_done' }] }] };
+    clashWith(theirs);
+    await editRubric('');
+    fireEvent.click(screen.getByRole('button', { name: 'Save mine' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(screen.queryByText(/You both changed/)).toBeNull();
+    expect((posts[1]!.body.stages as Record<string, unknown>[])[1]!.requirements).toEqual([{ id: 'r1', kind: 'owner_done' }]);
   });
 
   it('Save mine waits when both changed the same check, and says which', async () => {

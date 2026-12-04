@@ -93,7 +93,9 @@ function rebase(mine: Row[], base: PipelineSettingsRecord, theirs: PipelineSetti
     if (!r.requirements) return next;
     const id = (q: Req) => (typeof q.id === 'string' ? q.id : '');
     const baseBy = new Map((was.requirements ?? []).filter(id).map((q) => [id(q), q as Req]));
-    const mineBy = new Map(r.requirements.filter(id).map((q) => [id(q), q]));
+    // A check cleared here is removed by the save: it is a removal, so theirs removing it too is no clash.
+    const written = r.requirements.filter((q) => !unwritten(q));
+    const mineBy = new Map(written.filter(id).map((q) => [id(q), q]));
     const out: Req[] = [];
     for (const t of (now.requirements ?? []) as Req[]) {
       const b = baseBy.get(id(t));
@@ -112,7 +114,7 @@ function rebase(mine: Row[], base: PipelineSettingsRecord, theirs: PipelineSetti
       if (m && !same(m, b) && !(now.requirements ?? []).some((t) => id(t as Req) === key)) both.push(`${leaveWords(b)} on ${where}`);
     }
     const strip = ({ id: _id, ...rest }: Req) => rest;
-    for (const m of r.requirements) {
+    for (const m of written) {
       if (id(m) && baseBy.has(id(m))) continue;
       // The same gate added by both of them is added once.
       if (!out.some((t) => same(strip(t), strip(m)))) out.push(m);
@@ -185,7 +187,9 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
   // listing that says otherwise is older than the record.
   const mayEdit = !p || rec.data?.may_change === true;
   // While a save is out nothing changes: an edit made then would be lost when it lands.
-  const locked = !mayEdit || busy;
+  /** The rules read again after a refused save: the draft stays as it is until they land. */
+  const [refreshing, setRefreshing] = useState(false);
+  const locked = !mayEdit || busy || refreshing;
   /** The record the edits started from, for what a stage had when it was opened. */
   const read = base ?? rec.data;
 
@@ -294,18 +298,26 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
   const ruleChanged = async (from: Draft) => {
     if (!p) return;
     let rules = skipRules;
+    setRefreshing(true);
     try {
       rules = (await qc.fetchQuery({ ...stageRulesQuery('active'), staleTime: 0 })).items;
     } catch {
       // The rules as last read: Save again is refused once more until they can be read.
+    } finally {
+      setRefreshing(false);
     }
-    const skips = Object.fromEntries(
-      Object.entries(from.skips).map(([sid, d]) => {
-        const now = skipRuleOn(rules, p.id, sid);
-        return [sid, { ...d, ruleId: now?.id ?? null, revision: now?.revision ?? null }];
-      }),
-    );
-    setDraft({ ...from, skips });
+    // Each question is now read against the rule as it is, its words included: one changed back to what was first
+    // read differs from theirs, so it is sent.
+    const reread = (d: Draft): Draft => ({
+      ...d,
+      skips: Object.fromEntries(
+        Object.entries(d.skips).map(([sid, k]) => {
+          const now = skipRuleOn(rules, p.id, sid);
+          return [sid, { ...k, ruleId: now?.id ?? null, revision: now?.revision ?? null, was: now?.jev ?? '' }];
+        }),
+      ),
+    });
+    setDraft((cur) => reread(cur ?? from));
     setHeld({ text: 'Someone changed Skip this stage when since you read it. Yours is kept: Save again to put it over theirs, or Cancel to keep theirs.', move: false });
   };
 

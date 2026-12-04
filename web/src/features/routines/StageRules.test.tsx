@@ -283,6 +283,18 @@ describe('A stage’s rules, one column', () => {
     expect(screen.queryByRole('textbox', { name: 'Another check' })).toBeNull();
   });
 
+  it('a stage that can no longer take its saved skip offers to clear it, so the same save retires it', async () => {
+    serve();
+    rules([skipRule]);
+    const seen: StageEdits[] = [];
+    show(<Editor seen={seen} first />);
+    const skip = await screen.findByRole('region', { name: 'Skip this stage when…' });
+    expect(within(skip).getByText(/first stage: a new task would skip it/)).toBeTruthy();
+    fireEvent.click(within(skip).getByRole('button', { name: 'Clear skip rule' }));
+    expect(seen.at(-1)?.skip).toEqual({ text: '', ruleId: 'sr9', revision: 2, was: 'Only docs changed' });
+    expect(within(skip).queryByRole('button', { name: 'Clear skip rule' })).toBeNull();
+  });
+
   it('a skip edit carries the rule as it was at the first edit, not as it is when saved', async () => {
     serve();
     rules([skipRule]);
