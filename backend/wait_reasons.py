@@ -16,7 +16,8 @@ RUNS: Fix = ("Open Runs", "#/settings", "runs")
 COMPUTERS: Fix = ("Open Computers", "#/settings", "devices")
 BOT_SETTINGS: Fix = ("Open bot settings", "#/settings", "bots")
 BILLING: Fix = ("Open Billing", "#/settings", "billing")
-USAGE: Fix = ("Raise limit", "#/usage", "")
+LIMITS: Fix = ("Open Limits", "#/limits", "")
+USAGE: Fix = ("Raise limit", "#/limits", "")
 # The agent's model and Paid by choice: a plan at its usage limit is fixed by switching model (or by waiting).
 SWITCH_MODEL: Fix = ("Switch model", "#/settings", "bots")
 # Where a task's checkout or a turn's saved session is: the fix opens that one computer (Settings > Computers).
@@ -184,10 +185,10 @@ REASONS: dict[str, Reason] = {
         BOT_SETTINGS,
         "stopped runs",
     ),
-    "budget": _r(
-        "Tico stopped it for too many runs in a short time: check its last runs, then release it or raise its budget",
-        BOT_SETTINGS,
-        "run budget",
+    "runaway": _r(
+        "Tico stopped it for too many runs in a short time: check its last runs, then release it or raise its runaway limit in Limits",
+        LIMITS,
+        "runaway guard",
     ),
     "backoff": _r("Pausing after a failed run: it tries again in a moment", RUNS, "a failed run"),
     # The owner's "Turns at once" for the bot is full across every computer: its queued work starts when one ends.

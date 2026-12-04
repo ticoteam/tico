@@ -65,6 +65,7 @@ PAGES = {
     "automations": page("automations", "automations", limit=500),
     "learnings": page("learnings", "nights"),
     "usage": page("usage", "rows", **{"from": str(WEEK_AGO.date()), "to": str(NOW.date())}),
+    "limits": page("limits", "pace"),
     "changelog": page("changelog", "entries"),
     "settings": page("bots"),
     "settings-inboxes-letters-out": page("letters", "items"),

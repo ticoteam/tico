@@ -483,7 +483,7 @@ function MoveItems({ machines, rows, onPick }: { machines: Machine[]; rows: Row[
   );
 }
 
-type Change = { what: 'model' | 'tasks' | 'limit'; slug: string; name: string };
+type Change = { what: 'model' | 'tasks'; slug: string; name: string };
 
 function TasksDialog({ slug, name, now, onClose }: { slug: string; name: string; now?: TaskModel | null; onClose: () => void }) {
   const models = useQuery(modelsQuery);
@@ -536,38 +536,6 @@ function TasksDialog({ slug, name, now, onClose }: { slug: string; name: string;
           />
         )}
       </div>
-    </Dialog>
-  );
-}
-
-function LimitDialog({ slug, name, now, onClose }: { slug: string; name: string; now?: number | null; onClose: () => void }) {
-  const [value, setValue] = useState(now != null ? String(now) : '');
-  const [busy, setBusy] = useState(false);
-  const n = value.trim() === '' ? undefined : Number(value);
-  const bad = n !== undefined && (!Number.isFinite(n) || n < 0);
-  const save = async () => {
-    setBusy(true);
-    const ok = await act('usage.setLimit', { agent: slug, ...(n !== undefined ? { monthly: n } : {}) });
-    setBusy(false);
-    if (ok) onClose();
-  };
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      title={`${name}'s limit`}
-      actions={
-        <>
-          <Button variant="quiet" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" busy={busy} disabled={bad} onClick={() => save()}>
-            Save
-          </Button>
-        </>
-      }
-    >
-      <Field label="Dollars a month" type="number" value={value} onValueChange={setValue} error={bad ? 'Not a number' : undefined} autoFocus />
     </Dialog>
   );
 }
@@ -644,13 +612,12 @@ function FleetLine({ a, slug, r, by, picked, open, owner, machines, limit, onPic
       ) : (
         <span className="row-cell">{computer ?? 'No computer'}</span>
       )}
-      <button type="button" className="fl-lim" title="Limit a month" aria-label={`${a.name}'s limit`} disabled={limit?.may_edit === false} onClick={edit('limit')}>
-        {limit?.monthly_usd != null ? usd(limit.monthly_usd) : 'None'}
-      </button>
+      <Link to="/limits" search={{ scope: `bot:${slug}` }} className="fl-lim" title="Manage limits" aria-label={`${a.name}'s limits`}>
+        {limit?.monthly_usd != null ? usd(limit.monthly_usd) : 'Limits'}
+      </Link>
       <Menu trigger={<IconButton icon="more" label={`More for ${a.name}`} size="sm" quiet className="fl-more" />}>
         <MenuItem label="Model" meta={modelWords(r) || 'None'} disabled={!manage} onSelect={edit('model')} />
         <MenuItem label="Tasks" meta={tasks || 'Same'} disabled={!manage} onSelect={edit('tasks')} />
-        <MenuItem label="Limit" meta={limit?.monthly_usd != null ? usd(limit.monthly_usd) : 'None'} disabled={limit?.may_edit === false} onSelect={edit('limit')} />
       </Menu>
     </div>
   );
@@ -871,9 +838,6 @@ export function AgentList({ open }: { open?: string }) {
       {changing && <ModelsDialog agents={checked} onClose={() => setChanging(false)} onDone={() => setPicked(new Set())} />}
       {editing?.what === 'model' && editRow && <ModelPicker agent={editRow} open onOpenChange={(o) => !o && setEditing(null)} />}
       {editing?.what === 'tasks' && <TasksDialog slug={editing.slug} name={editing.name} now={editRow?.task_model} onClose={() => setEditing(null)} />}
-      {editing?.what === 'limit' && (
-        <LimitDialog slug={editing.slug} name={editing.name} now={limits.data?.bots[editing.slug]?.own_monthly_usd} onClose={() => setEditing(null)} />
-      )}
     </>
   );
 }

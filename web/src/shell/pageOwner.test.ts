@@ -7,6 +7,7 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   '[_]dev.dot.tsx': ['/_dev/dot', '_dev', null],
   '[_]dev.kinds.tsx': ['/_dev/kinds', '_dev', null],
   'alignment.tsx': ['/alignment', 'goals', 'page'],
+  'limits.tsx': ['/limits', 'limits', 'page'],
   'calendar.tsx': ['/calendar', 'calendar', 'tico'],
   'call.$room.tsx': ['/call/r1', 'call', null],
   'company.finance.tsx': ['/company/finance', 'finance', 'page'],

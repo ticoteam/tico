@@ -243,7 +243,7 @@ describe('Settings › Agents', () => {
     for (const m of sent) expect(m.body).toMatchObject({ kind: 'machine', runner_id: 'r2' });
   });
 
-  it('a limit is changed where it stands', async () => {
+  it("an agent's limit cell links to Limits scoped to that agent", async () => {
     queryClient.setQueryData(limitsQuery.queryKey, {
       bots: { alpha: { monthly_usd: 120, own_monthly_usd: 120, percent: 10, month_spent: 12, blocked: null, may_edit: true } as never },
       default: { count_subscription: false, daily_usd: null, hourly_usd: null, monthly_usd: null, per_30m_usd: null, weekly_usd: null },
@@ -253,12 +253,9 @@ describe('Settings › Agents', () => {
     });
     serve(() => ({ status: 200, body: {} }));
     show(<SettingsPage section="agents" />, '/settings/agents');
-    const lim = await screen.findByRole('button', { name: "Alpha Agent's limit" });
+    const lim = await screen.findByRole('link', { name: "Alpha Agent's limits" });
     expect(lim.textContent).toBe('$120');
-    fireEvent.click(lim);
-    fireEvent.change(await screen.findByRole('spinbutton', { name: 'Dollars a month' }), { target: { value: '80' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/usage/limits/alpha', method: 'PUT', body: { monthly_usd: 80 } }));
+    expect(lim.getAttribute('href')).toMatch(/\/limits\?scope=bot(%3A|:)alpha/);
   });
 
   it('the head box checks every agent shown; a search says how many it found', async () => {
@@ -1402,14 +1399,12 @@ describe('Settings › Agents › drag', () => {
 });
 
 describe('Settings › Agents on a phone', () => {
-  it("a row's ⋯ reaches its model, tasks and limit", async () => {
+  it("a row's ⋯ reaches its model and tasks", async () => {
     serve(() => ({ status: 200, body: {} }));
     show(<SettingsPage section="agents" />, '/settings/agents');
     fireEvent.click(await screen.findByRole('button', { name: 'More for Alpha Agent' }));
     expect(await screen.findByRole('menuitem', { name: /Model/ })).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /Tasks/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('menuitem', { name: /Limit/ }));
-    expect(await screen.findByRole('spinbutton', { name: 'Dollars a month' })).toBeTruthy();
   });
 });
 

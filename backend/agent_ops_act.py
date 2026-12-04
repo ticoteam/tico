@@ -411,6 +411,7 @@ DO = _routes(
     ("PUT", r"usage/limits"),
     ("PUT", rf"usage/limits/{_S}"),
     ("PUT", rf"usage/pools/(company|groups/{_S})"),
+    ("POST", r"limits/release"),
     # The Tico AI Gateway address, off or back to automatic is a provider change too (the owner's, which the route
     # checks). Saving its key is a secret, refused in the request; checking it changes nothing.
     ("PUT", r"providers/gateway"),
@@ -463,6 +464,7 @@ LIMITS = re.compile(API + rf"usage/limits(/{_S})?")
 
 # Comes back as a Confirm card; it runs only on the person's own click, as them.
 CONFIRM = _routes(
+    ("PATCH", r"limits"),
     ("PUT", r"letters/settings"),
     ("PUT", rf"letters/outboxes/company/grants/(bot|person)/{_S}"),
     ("DELETE", rf"letters/outboxes/company/grants/(bot|person)/{_S}"),
@@ -595,6 +597,14 @@ def classify(method, path, body=None, rules=None, to_bot=None):
     if method == "PUT" and path == API + "system/suggestions":
         # Outcome reporting follows the owner's words; sharing counts needs the owner's own consent in Settings.
         return "do" if isinstance(body, dict) and set(body) == {"report_suggestion_outcomes"} else None
+    if (
+        method == "PATCH"
+        and path == API + "limits"
+        and isinstance(body, dict)
+        and body.get("target") in ("alerts_company", "alerts_me")
+    ):
+        # Alert spending caps are person-only (personal_alerts.person rejects every non-empty via).
+        return None
     if any(m == method and p.fullmatch(path) for m, p in CONFIRM):
         return "confirm"
     if method == "PUT" and RULES.fullmatch(path) and confirm_rules(body):
@@ -713,8 +723,8 @@ WHY_CARD = [
         "It can send a saved key to a new address, so it waits for your own OK.",
     ),
     (
-        re.compile(API + r"(providers|usage/limits(/.+)?|usage/pools/.+)"),
-        "Your team's rules make changes to AI providers and spending limits wait for your own OK.",
+        re.compile(API + r"(providers|usage/limits(/.+)?|usage/pools/.+|limits)"),
+        "Your team's rules make changes to AI providers and limits wait for your own OK.",
     ),
     (re.compile(API + rf"bots/{_S}/repositories"), "Which repositories a bot can reach is yours to OK."),
     (

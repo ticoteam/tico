@@ -598,6 +598,8 @@ def _blocked(c, bot, location, refusal):
 
         words = limit_words(refusal.get("payer")) or wait_reasons.say(reason)[0]
         return words, _fix("#/bot/" + slug + "/model", "Switch model"), reason
+    if reason == "runaway":
+        return "Stopped by runaway guard", _fix(f"/limits?scope=bot:{slug}", "Open Limits"), reason
     if reason in BUDGET_REASONS:
         return OUT_OF_BUDGET, _fix("/company/finance?tab=budgets", "Open Finance"), reason
     label = machine.get("label") or "its computer"

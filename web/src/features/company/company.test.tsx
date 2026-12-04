@@ -259,7 +259,7 @@ describe('Tabs', () => {
     expect(strategy).toHaveLength(5);
     expect(strategy.some((h) => h.includes('goals'))).toBe(false);
     // Budget is the agents' spend limits, in Usage (old #/strategy/budget)
-    expect(strategy).toContain('/company/usage?view=limits');
+    expect(strategy).toContain('/limits');
     for (const h of [...strategy, '/company/risk', '/company/risk/disputes']) expect(addresses.some((re) => re.test(h.split('?')[0] ?? h)), h).toBe(true);
     cleanup();
     // Risk switches to Disputes in its head, not with a tab row
