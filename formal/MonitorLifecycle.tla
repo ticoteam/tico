@@ -14,12 +14,16 @@
 \*   WakeMonitorEnqueue / WakeMonitorSettleNote / WakeMonitorSettleWake -> backend/rules.py
 \*   ChatMonitorEnqueue / ChatMonitorAllow / ChatMonitorHoldOrDecideDown /
 \*       HumanResolvesChatHold / ChatHoldExpiresUnsent -> backend/org_rule_check.py
-\*   MoveForwardPass / EnterGatedStage / MoveForwardSkip / MoveForwardAdvance / PersonApproveOK ->
-\*       backend/stage_skips.py (assess, resolve_next) + backend/stage_rules.py (skip_problem) +
-\*       backend/task_verdicts.py (run, nudge) + backend/task_engine.py (advance, move, _may_push_past)
+\*   EnterGatedStage / SkipVetoed / EnterSideStage / LeaveSideStage / CheckPass / AdvanceFromGate /
+\*       PersonApproveOK -> backend/stage_skips.py (assess, resolve_next) + backend/stage_rules.py
+\*       (skip_problem) + backend/task_verdicts.py (run, nudge) + backend/rules.py (_move) +
+\*       backend/task_engine.py (advance, move, _may_push_past)
 \*
 \* Left out of the model: multi-task contention, wall-clock timestamps (modeled abstractly via
-\* RateWindowAdvances / SnoozeExpires / QuietFloor), and Decide prompt payloads.
+\* RateWindowAdvances / SnoozeExpires / QuietFloor), Decide prompt payloads, human overrides that are
+\* legitimately outside MoveForwardNeverPassesPersonOK (a person's push-past with a reason, a person's
+\* manual move past a gate, Agent Ops acting on a person's request — treated as PersonApproveOK), and
+\* moving back from "past" into an earlier stage / new visit.
 EXTENDS Integers
 
 CONSTANTS MaxAutoRuns, MaxVersion, ApplyFixes
@@ -40,15 +44,15 @@ VARIABLES
   decideUp,       \* TRUE | FALSE (Decide available vs down/over-cap)
   monSnapshotVer, \* -1 when idle, else version captured before async Decide sweep
   staleActionDone,\* TRUE if a monitor mutated a task with a stale snapshot (`ApplyFixes = FALSE` bug)
-  stage,          \* "before_gate" | "gated" | "past" (relative to a stage with a Person OK requirement)
-  personOk,       \* "none" | "person" | "rule" ("rule" = illegal rule-stamped OK when ApplyFixes = FALSE)
-  moveVerdict     \* "none" | "pass" (stage rule's Decide verdict for Skip or Ready-to-leave move_forward)
+  stage,          \* "before_gate" | "side_before" | "gated" | "side_gated" | "past"
+  personOk,       \* "none" | "person" (real human OK on the gated stage)
+  checkVerdict    \* "none" | "pass" (task_verdicts `check` requirement pass on the gated stage)
 
 vars == <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
           checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
-          monSnapshotVer, staleActionDone, stage, personOk, moveVerdict>>
+          monSnapshotVer, staleActionDone, stage, personOk, checkVerdict>>
 
-stageVars == <<stage, personOk, moveVerdict>>
+stageVars == <<stage, personOk, checkVerdict>>
 
 Init ==
   /\ taskState = "open"
@@ -68,7 +72,7 @@ Init ==
   /\ staleActionDone = FALSE
   /\ stage = "before_gate"
   /\ personOk = "none"
-  /\ moveVerdict = "none"
+  /\ checkVerdict = "none"
 
 CanBump == version < MaxVersion
 NextVer(v) == v + 1
@@ -308,55 +312,68 @@ ToggleDecide ==
                  checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending,
                  monSnapshotVer, staleActionDone, stageVars>>
 
-\* Decide returns `pass` on a stage rule's Move forward check (Skip from before_gate, or Ready-to-leave in gated).
-MoveForwardPass ==
+\* Task leaves the pre-gate stage and enters the stage that requires a Person OK (new visit clears checkVerdict).
+\* Also represents a vetoed `then_do='skip'` (`stage_skips.assess` returns VETOED before asking Decide, so
+\* `resolve_next` stops at the Person OK stage).
+EnterGatedStage ==
+  /\ taskState = "open" /\ stage = "before_gate"
+  /\ stage' = "gated" /\ checkVerdict' = "none"
+  /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
+                 checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
+                 monSnapshotVer, staleActionDone, personOk>>
+
+\* Bot or rule moves an open task into a side stage (e.g. Rejected / Release hold) while its Person OK is unmet.
+EnterSideStage ==
+  /\ taskState = "open"
+  /\ stage \in {"before_gate", "gated"}
+  /\ personOk = "none"
+  /\ stage' = IF stage = "before_gate" THEN "side_before" ELSE "side_gated"
+  /\ checkVerdict' = "none"
+  /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
+                 checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
+                 monSnapshotVer, staleActionDone, personOk>>
+
+\* Bot or rule (`rules.py:_move` -> `task_engine.py:move`) leaves a side stage.
+\* Before the fix (`ApplyFixes = FALSE`, main before Step 7), `task_engine.py:move` skipped `_may_push_past`
+\* for `side` moves, allowing a bot/rule to jump from a side stage past an unmet Person OK stage into "past".
+\* With `ApplyFixes = TRUE`, `task_engine.py:move` refuses with `task_needs_person` so a non-human can only
+\* return to the pre-gate or gated stage.
+LeaveSideStage ==
+  /\ taskState = "open" /\ stage \in {"side_before", "side_gated"}
+  /\ IF ApplyFixes THEN
+       stage' = IF stage = "side_before" THEN "before_gate" ELSE "gated"
+     ELSE
+       stage' \in {"before_gate", "gated", "past"}
+  /\ checkVerdict' = "none"
+  /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
+                 checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
+                 monSnapshotVer, staleActionDone, personOk>>
+
+\* Decide returns `pass` on a stage `check` requirement (`task_verdicts.run`) once the Person OK is met.
+CheckPass ==
   /\ taskState = "open" /\ decideUp = TRUE
-  /\ stage \in {"before_gate", "gated"} /\ moveVerdict = "none"
-  /\ moveVerdict' = "pass"
+  /\ stage = "gated" /\ personOk = "person" /\ checkVerdict = "none"
+  /\ checkVerdict' = "pass"
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
                  monSnapshotVer, staleActionDone, stage, personOk>>
 
-\* Task leaves the pre-gate stage and enters the stage that requires a Person OK (new visit clears moveVerdict).
-EnterGatedStage ==
-  /\ taskState = "open" /\ stage = "before_gate"
-  /\ stage' = "gated" /\ moveVerdict' = "none"
+\* `task_engine.advance` (called directly or via `task_verdicts.nudge`) leaves the gated stage only when
+\* every requirement — including the person's OK (`personOk = "person"`) — is met.
+AdvanceFromGate ==
+  /\ taskState = "open" /\ stage = "gated" /\ personOk = "person"
+  /\ stage' = "past" /\ checkVerdict' = "none"
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
                  monSnapshotVer, staleActionDone, personOk>>
 
-\* Stage rule's Skip (move_forward) tries to jump past the Person OK stage from before_gate.
-\* With ApplyFixes=TRUE, skip_problem / task_engine.move vetoes skipping a people_only stage so the task enters gated.
-MoveForwardSkip ==
-  /\ taskState = "open" /\ stage = "before_gate" /\ moveVerdict = "pass"
-  /\ stage' = IF ApplyFixes THEN "gated" ELSE "past"
-  /\ moveVerdict' = "none"
-  /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
-                 checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone, personOk>>
-
-\* Stage rule's Ready-to-leave (move_forward) tries to advance out of the Person OK stage on a Decide pass verdict.
-\* With ApplyFixes=TRUE, task_engine.advance requires a real person's OK (personOk = "person") and never stamps one.
-MoveForwardAdvance ==
-  /\ taskState = "open" /\ stage = "gated" /\ moveVerdict = "pass"
-  /\ IF ApplyFixes THEN
-       /\ personOk = "person"
-       /\ stage' = "past" /\ moveVerdict' = "none"
-       /\ UNCHANGED personOk
-     ELSE
-       /\ stage' = "past" /\ moveVerdict' = "none"
-       /\ personOk' \in {personOk, "rule"}
-  /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
-                 checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone>>
-
-\* A real person satisfies the stage's Person OK requirement (the only way personOk becomes "person").
+\* A real person satisfies the stage's `people_only` OK requirement (`task_engine.answer`).
 PersonApproveOK ==
   /\ taskState = "open" /\ stage = "gated" /\ personOk = "none"
   /\ personOk' = "person"
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone, stage, moveVerdict>>
+                 monSnapshotVer, staleActionDone, stage, checkVerdict>>
 
 Next ==
   \/ BotFinishOpen \/ BotFinishSnooze \/ BotFinishDone \/ EndTaskDuringRun
@@ -368,7 +385,7 @@ Next ==
   \/ ChatMonitorEnqueue \/ ChatMonitorAllow \/ ChatMonitorHoldOrDecideDown
   \/ HumanResolvesChatHold \/ ChatHoldExpiresUnsent
   \/ ToggleDecide
-  \/ MoveForwardPass \/ EnterGatedStage \/ MoveForwardSkip \/ MoveForwardAdvance \/ PersonApproveOK
+  \/ EnterGatedStage \/ EnterSideStage \/ LeaveSideStage \/ CheckPass \/ AdvanceFromGate \/ PersonApproveOK
 
 TypeOK ==
   /\ taskState \in {"open", "snoozed", "done", "closed"}
@@ -376,16 +393,14 @@ TypeOK ==
   /\ autoRunsInWin <= MaxAutoRuns
   /\ chatHold \in {"none", "evaluating", "held_human", "delivered", "canceled"}
   /\ wakePending \in {"none", "pending", "settled"}
-  /\ stage \in {"before_gate", "gated", "past"}
-  /\ personOk \in {"none", "person", "rule"}
-  /\ moveVerdict \in {"none", "pass"}
+  /\ stage \in {"before_gate", "side_before", "gated", "side_gated", "past"}
+  /\ personOk \in {"none", "person"}
+  /\ checkVerdict \in {"none", "pass"}
 
 NoSilentDrop == silentDropped = FALSE
 NoStaleMonitorAction == staleActionDone = FALSE
 LimitHoldImpliesDeferred == limitHold => deferredJob
-MoveForwardNeverPassesPersonOK ==
-  /\ personOk # "rule"
-  /\ (stage = "past" => personOk = "person")
+MoveForwardNeverPassesPersonOK == stage = "past" => personOk = "person"
 
 Fairness ==
   /\ WF_vars(MechanicalCrashRetry)

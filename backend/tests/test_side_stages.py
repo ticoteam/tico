@@ -361,3 +361,39 @@ def test_never_stuck_never_picks_up_a_task_sitting_in_a_side_stage(c, later):
     assert later(hours=5) == {}  # by hand: no ladder, no move on, nothing late
     assert later(days=3) == {}
     assert E.task(c, row["id"])["stage"]["name"] == "Rejected"
+
+
+def test_bot_or_rule_cannot_bypass_person_ok_stage_via_side_stage(c):
+    human_ok = {
+        "name": "Human OK",
+        "owner": ANA,
+        "requirements": [{"kind": "ok", "who_oks": "people_only", "line": "Approve release"}],
+    }
+    deploy = {"name": "Deploy", "owner": REVIEWER}
+    release_hold = {"name": "Release hold", "side": True, "owner": MANAGER}
+    _pipeline(c, (IN_PROGRESS, REJECTED, human_ok, release_hold, deploy))
+
+    # 1. From before the Person OK stage -> side stage -> bot or rule cannot jump to Deploy or Done.
+    t1 = X.new_task(c, ANA, "Ship payment flow", "eng")
+    _move(c, t1["id"], "Rejected", BUILDER)
+    with pytest.raises(H.Refused, match="task_needs_person"):
+        _move(c, t1["id"], "Deploy", REVIEWER)
+    with pytest.raises(H.Refused, match="task_needs_person"):
+        rules.TASK_RUNNERS["move"](c, t1["id"], {"stage": "Deploy"}, "Rule: jump ahead")
+    with pytest.raises(H.Refused, match="task_needs_person"):
+        rules.TASK_RUNNERS["move"](c, t1["id"], {"stage": "done"}, "Rule: finish")
+    # Entering the Person OK stage itself is still allowed, and a human can move past it directly.
+    assert _move(c, t1["id"], "Human OK", REVIEWER)["stage"]["name"] == "Human OK"
+
+    # 2. From inside the Person OK stage (unmet) -> side stage -> bot/rule still cannot jump to Deploy.
+    _move(c, t1["id"], "Release hold", REVIEWER)
+    with pytest.raises(H.Refused, match="task_needs_person"):
+        _move(c, t1["id"], "Deploy", REVIEWER)
+    with pytest.raises(H.Refused, match="task_needs_person"):
+        rules.TASK_RUNNERS["move"](c, t1["id"], {"stage": "Deploy"}, "Rule: jump past gate")
+    # A person can still move it directly from the side stage.
+    assert _move(c, t1["id"], "Deploy", ANA)["stage"]["name"] == "Deploy"
+
+    # 3. Once a task has legitimately passed Human OK (entered Deploy), a bot can return from Release hold to Deploy.
+    _move(c, t1["id"], "Release hold", REVIEWER)
+    assert _move(c, t1["id"], "Deploy", REVIEWER)["stage"]["name"] == "Deploy"
