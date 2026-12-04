@@ -59,7 +59,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Conversations | Chats with bots: send, list, and stream replies. |
 | Tasks | Work assigned to people and bots. |
 | Pipelines | The stages a task goes through and what it takes to leave each one. |
-| Updates | Daily and weekly updates bots post to people. |
+| Updates | The updates bots and people post on their cadence. |
 | Changelog | Product announcements and the signed-in person's read state ([guide](updates.md)). |
 | Needs you | What is waiting on the signed-in person: questions, tasks, approvals. |
 | Meetings | Recorded meetings. |
