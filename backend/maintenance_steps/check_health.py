@@ -362,6 +362,7 @@ def _page_findings(c, ctx, notes, stuck=frozenset()):
             # Its way out: a line whose fix changes under the same id (Connect GitHub, then Choose a repository) tells
             # the open Agent Ops task the new fix (_task_for).
             | ({"action": fixes} if fixes else {})
+            | _page_wait(c, str(check["id"]), _now(ctx))
         )
     offline = page.get("offline") or {}
     notes["offline"] = {
@@ -369,6 +370,25 @@ def _page_findings(c, ctx, notes, stuck=frozenset()):
         "named": {key: list(offline.get(key.split(":", 1)[1], [])) for key in OFFLINE_KEYS},
     }
     return len(page.get("checks", [])), out
+
+
+# Page checks a login's usage limit explains while its hold lasts: the Health Monitor rests them until the hold's end
+# (health_monitor.resting), then they file as before.
+PAGE_WAITS = ("computer_plan_held", "turns", "limited_no_fallback", "default_login_limited")
+
+
+def _page_wait(c, check_id, now):
+    """A page check's expected wait: {until_at, wait} when a usage-limit hold on the login it is about ends ahead."""
+    base, _, computer = check_id.partition(":")
+    if base not in PAGE_WAITS:
+        return {}
+    if base == "computer_plan_held":
+        until = HM.login_wait(c, now, plans=True)
+    elif computer:
+        until = HM.login_wait(c, now, runner_id=computer)
+    else:
+        until = HM.login_wait(c, now, every=True)
+    return {"until_at": until, "wait": "login_limit"} if until else {}
 
 
 def _unread(notes, reader):
@@ -436,13 +456,15 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True):
     silent = set(offline["silent"]) if offline is not None else set()
     named = _reg_get(c, OFFLINE_STATE) if offline is not None else {}
     stuck = set(offline.get("stuck", [])) if offline is not None else set()  # its own finding's: no aggregate names it
-    held = {}
+    held, held_sigs = {}, set()
     for row in c.execute("SELECT key,signature,pending FROM health_findings WHERE present=1").fetchall():
         if row["key"] in seen or _unread_key(row["key"], unread):
             continue
         members = set(named.get(row["key"], []))
-        if row["key"] in OFFLINE_KEYS and members & silent and not members & stuck:
+        # Held while one computer it named is silent for its own outage (not a stuck update's, which has its own finding).
+        if row["key"] in OFFLINE_KEYS and members & (silent - stuck):
             held[row["key"]] = named[row["key"]]
+            held_sigs.add(row["signature"])
             continue
         c.execute("UPDATE health_findings SET present=0, pending=0 WHERE key=?", (row["key"],))
         if not row["pending"]:
@@ -504,12 +526,15 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True):
     registered = set() if unread else _registered_signatures(c)
     current = HM.signals(c, found, now)
     if fresh is not None:
-        HM.keep_verdicts(c, fresh, current, now, complete=not unread)
+        HM.keep_verdicts(c, fresh, current, now, complete=not unread, keep=held_sigs)
     gate = {"current": current, "fresh": fresh or {}, "limit": limit, "waiting": set(HM.deferred(c))}
     for sig in sorted(filed_sigs | gone_sigs | registered):
         rows = _filed_rows(c, sig)
-        if not rows:  # nothing filed is left for this signature: it cleared
-            _cleared_comment(c, sig, now, wakes)
+        if not rows:
+            # Nothing filed is left: it cleared, unless a place still has it (pending, or unread this run) or an offline
+            # finding of it is held.
+            if sig not in held_sigs and not _present(c, sig):
+                _cleared_comment(c, sig, now, wakes)
             continue
         if sig not in filed_sigs:  # another place still has it; nothing new was filed here
             continue
@@ -524,8 +549,9 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True):
 
     details["open"] = c.execute("SELECT count(*) FROM health_findings WHERE present=1 AND pending=0").fetchone()[0]
     deferred = details["deferred"]
-    woke = _wake(c, wakes, details, HM.overflow_notice(len(deferred)), any(d["new"] for d in deferred))
-    details.update(HM.finish(c, found, now, record=record, complete=not unread))
+    resting = {sig for sig, signal in current.items() if signal["resting"]}
+    woke = _wake(c, wakes, details, HM.overflow_notice(len(deferred)), any(d["new"] for d in deferred), resting)
+    details.update(HM.finish(c, found, now, record=record, complete=not unread, keep=held_sigs))
     return {
         "status": "ran",
         "reason": "",
@@ -692,6 +718,13 @@ def _report_due(c, sig, now):
     )
 
 
+def _present(c, sig):
+    return (
+        c.execute("SELECT 1 FROM health_findings WHERE signature=? AND present=1 LIMIT 1", (sig,)).fetchone()
+        is not None
+    )
+
+
 def _filed_rows(c, sig):
     return c.execute(
         "SELECT * FROM health_findings WHERE signature=? AND present=1 AND pending=0 ORDER BY key", (sig,)
@@ -715,7 +748,16 @@ def _task_create(c, title, body):
     try:
         c.execute("SAVEPOINT check_health_task")
         with SRC.writing_as("check-health"):  # the task shows it came from the Health check (sources.filers)
-            made = H.task_create(c, H.TICO_ACTOR, f"Health: {title}"[:200], body, H.bot_actor(AGENT_OPS), lint=False)
+            # Each signature is its own task: two signals may share a title (a check's fixed meaning), so no title dedupe.
+            made = H.task_create(
+                c,
+                H.TICO_ACTOR,
+                f"Health: {title}"[:200],
+                body,
+                H.bot_actor(AGENT_OPS),
+                deduplicate=False,
+                lint=False,
+            )
         c.execute("RELEASE check_health_task")
         return made
     except Exception:  # noqa: BLE001 - a refusal to file one task must not undo the check's record
@@ -776,29 +818,33 @@ def _comment(c, task_id, text, wake):
         return False
 
 
-def _wake(c, wakes, details, notice="", overflowed=False):
+def _wake(c, wakes, details, notice="", overflowed=False, resting=frozenset()):
     """Agent Ops is woken once per run, however many of its tasks changed: one comment, on one of those tasks, that lists them.
     The tasks the gate refused (or whose comment failed) wait in the marker for the next run. `notice` (how many
     signatures the `health.file` limits deferred) ends the wake; when nothing else changed but a signature was newly
     deferred (`overflowed`), the wake goes on the newest open Health task for the notice alone. Returns 1 when the wake
-    went out, else 0."""
+    went out, else 0. `resting`: the signatures that rest this run; their tasks' wakes wait in the marker."""
     waiting = _wake_waiting(c)
-    ids = []
+    ids, rests = [], []
     for task_id in waiting + wakes:
-        if task_id not in ids and _open(c, task_id):
-            ids.append(task_id)
+        if task_id in ids or task_id in rests or not _open(c, task_id):
+            continue
+        # A task whose signal rests now (a pause or an expected wait) waits in the marker until it is actionable.
+        (rests if _rests(c, task_id, resting) else ids).append(task_id)
     if not ids and notice and overflowed and (newest := _newest_open(c)):
         ids.append(newest)
     if ids and notice:
         details["overflow"] = notice
     if not ids:
-        if waiting:
+        if rests:
+            _reg_set(c, WAKE_KEY, rests)
+            details["wake_waiting"] = rests
+        elif waiting:
             c.execute("DELETE FROM registry_metadata WHERE key=?", (WAKE_KEY,))
         return 0
     allowed = _wake_allowed(c, ids)
-    held = [task_id for task_id in ids if task_id not in allowed]
-    text = _wake_text(c, allowed) + (f" {notice}" if notice else "")
-    if allowed and _comment(c, allowed[0], text, wake=True):
+    held = [task_id for task_id in ids if task_id not in allowed] + rests
+    if allowed and _comment(c, allowed[0], _wake_text(c, allowed), wake=True):
         maintenance_limits.record(c, AGENT_OPS, allowed)
         if held:
             _reg_set(c, WAKE_KEY, held)
@@ -807,9 +853,14 @@ def _wake(c, wakes, details, notice="", overflowed=False):
             c.execute("DELETE FROM registry_metadata WHERE key=?", (WAKE_KEY,))
         details["woke_tasks"] = allowed
         return 1
-    _reg_set(c, WAKE_KEY, ids)
-    details["wake_waiting"] = ids
+    _reg_set(c, WAKE_KEY, ids + rests)
+    details["wake_waiting"] = ids + rests
     return 0
+
+
+def _rests(c, task_id, resting):
+    """Whether a signal the Health task is registered for rests this run."""
+    return any(_reg_get(c, _reg_key(sig)).get("task") == task_id for sig in resting)
 
 
 def _wake_allowed(c, ids):
@@ -845,11 +896,13 @@ def _wake_text(c, ids):
         for task in (H.task(c, task_id) for task_id in ids[:WAKE_LIST])
     ]
     more = f" and {len(ids) - WAKE_LIST} more" if len(ids) > WAKE_LIST else ""
+    notice = HM.overflow_notice(len(HM.deferred(c)))
     return (
         "Health wake: these Agent Ops tasks changed since Agent Ops last looked: "
         + "; ".join(parts)
         + more
         + ". Each task says what changed; close the ones marked cleared."
+        + (f" {notice}" if notice else "")
     )
 
 

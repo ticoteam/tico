@@ -86,9 +86,11 @@ Check health's findings are one list of signals, one per problem however many pl
 Monitor (`GET /api/v2/monitors?on=system:health`; every teammate reads it, it is changed in code) decides which of
 them gets an Agent Ops task:
 
-- **Resting**: a bot a person paused, a snoozed task, a limit's wait or a login's usage-limit hold still ahead, or a
-  usage limit whose provider reset is still ahead. It is listed and never files or wakes anyone. Once the reset passes,
-  or turns keep stopping on the limit after an earlier reset, it is a problem again.
+- **Resting**: a bot a person paused, a company pause (for queue, setup and limit problems), a snoozed task, a check
+  held until its model's reset, a limit's wait or a usage-limit hold still ahead on a login the bot or computer signs
+  in with (Health's plan and turns lines included), or a usage limit whose provider reset is still ahead. It is listed
+  and never files or wakes anyone, and a wake waiting for its task waits on. Once the reset passes with no turn
+  completing since, or turns keep stopping on the limit after an earlier reset, it is a problem again.
 - **Always filed**: a bad problem, a production check and an urgent check, whatever Decide says, even when Decide is
   down.
 - **Asked**: any other warning, on its second run, is put to Decide: file it now, or wait for the next run. Decide
@@ -99,8 +101,9 @@ them gets an Agent Ops task:
   findings waiting for tomorrow's limit"). A dead background worker (`worker_died`) files at once, outside these
   limits.
 
-The owner and Admins can preview the Monitor on its last ten snapshots (`POST /api/v2/monitors/system:health/preview`):
-each holds only the signals' fixed meanings, counts and times, never a finding's own text.
+Every complete run keeps a snapshot, the last ten kept. The owner and Admins can preview the Monitor on them (`POST
+/api/v2/monitors/system:health/preview`), leaving out problems that already have an open task: each holds only the
+signals' fixed meanings, counts and times, never a finding's own text or the bot, computer or task it names.
 
 ## Findings and tasks
 

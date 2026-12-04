@@ -141,12 +141,32 @@ def test_places_of_one_signature_are_one_signal_and_snapshots_keep_no_private_te
     step(install, monkeypatch, decide)
     (snap,) = [s for s in state(install, HM.SNAPSHOTS_KEY, []) if s["signals"] and s["signals"][0].get("task")]
     (signal,) = snap["signals"]
-    assert signal["affected_count"] == 2 and signal["keys"] == ["runner_outdated", "runner_outdated:B"]
+    assert signal["affected_count"] == 2 and "keys" not in signal
     assert signal["title"] == MH.MEANING["runner_outdated"]  # the fixed meaning, never a computer's name
     assert set(signal["task"]) == {"id", "signature", "status", "closed_at"}
     kept = json.dumps(state(install, HM.SNAPSHOTS_KEY, []))
-    assert PRIVATE not in kept and "Computer A" not in kept
+    assert PRIVATE not in kept and "Computer A" not in kept and "runner_outdated:B" not in kept
     assert decide.blobs and not any(PRIVATE in blob for blob in decide.blobs)
+
+
+def test_a_signal_title_is_its_checks_fixed_words_never_a_bot_computer_or_task_name(install, found, monkeypatch):
+    found[:] = [
+        item("queue_refused", "assistant", title="Morgan's oldest queued job has been refused for over 12 hours"),
+        item("check_limited", "task-1", title="Morgan's check on Codex is held by its usage limit"),
+        item("page:turns", "runner-1", title="Acme Payroll Mac: 3 turns waiting"),
+        item("acme_check", "A", title="Pushes stuck on Acme Payroll"),
+    ]
+    decide = Decide("no")
+    step(install, monkeypatch, decide)
+    step(install, monkeypatch, decide)  # the second run asks Decide about each plain warning
+    signals = {s["check_id"]: s for s in state(install, HM.SNAPSHOTS_KEY, [])[-1]["signals"]}
+    assert signals["queue_refused"]["title"] == MH.MEANING["queue_refused"]
+    assert signals["check_limited"]["title"] == MH.MEANING["check_limited"]
+    assert signals["page:turns"]["title"] == "Health page check: turns"
+    assert signals["acme_check"]["title"] == "acme_check"  # no meaning on record: the check id, not its title
+    kept = json.dumps(state(install, HM.SNAPSHOTS_KEY, [])) + "".join(decide.blobs)
+    assert decide.blobs and "Morgan" not in kept and "Acme Payroll" not in kept
+    assert "assistant" not in kept and "runner-1" not in kept and "task-1" not in kept
 
 
 def test_snapshots_keep_the_newest_ten_each_under_fifty_kb(install, found):
@@ -224,6 +244,138 @@ def test_a_stop_after_an_earlier_reset_passed_counts_as_outliving_it():
     ]
     assert MH._outlived(hits) == 2  # 04:00 and 05:00 came after the 03:00 reset; 02:00 did not
     assert MH._outlived([("2030-01-07T05:00:00Z", None), ("2030-01-07T01:00:00Z", None)]) == 0
+
+
+def _runner(api):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT id FROM runners ORDER BY created_at LIMIT 1").fetchone()[0]
+
+
+def _login_hold(c, login, until):
+    c.execute(
+        "INSERT INTO holds(id, kind, holdable_type, holdable_id, until_at, created_by_id, created_at, updated_at) "
+        "VALUES(?, 'usage_limit', 'login', ?, ?, 'keeper', ?, ?)",
+        ("hold-" + H.new_id(), login, until, H.now(), H.now()),
+    )
+
+
+def _company_paused(api, c):
+    c.execute(
+        "INSERT INTO holds(id, kind, holdable_type, holdable_id, created_by_id, created_at, updated_at) "
+        "VALUES('hold-company', 'paused', 'company', '', 'keeper', ?, ?)",
+        (H.now(), H.now()),
+    )
+    return item("queue_idle", "assistant", severity=MH.BAD) | {"key": "queue_idle:assistant"}
+
+
+def _bots_login_limited(api, c):
+    c.execute(
+        "INSERT OR REPLACE INTO assignments(bot, runner_id, generation, updated_at, updated_by) "
+        "VALUES('assistant', ?, 1, ?, 't')",
+        (_runner(api), H.now()),
+    )
+    _login_hold(c, f"{_runner(api)}||claude", H.shift(H.now(), hours=2))
+    return item("limited_no_fallback", "assistant", severity=MH.BAD) | {"key": "limited_no_fallback:assistant"}
+
+
+def _check_held(api, c):
+    task = H.task_create(c, H.TICO_ACTOR, "Review the launch copy on Codex", "x", "bot:assistant", lint=False)
+    c.execute(
+        "INSERT INTO registry_metadata(key, value) VALUES(?, ?)",
+        ("check-limited:" + task["id"], json.dumps({"runtime": "codex", "until": H.shift(H.now(), hours=2)})),
+    )
+    return item("check_limited", "x", severity=MH.BAD) | {"key": "check_limited:" + task["id"]}
+
+
+@pytest.mark.parametrize("wait", [_company_paused, _bots_login_limited, _check_held])
+def test_a_company_pause_a_login_limit_and_a_held_check_rest(install, found, monkeypatch, wait):
+    with install.app.state.store.transaction() as c:
+        found[:] = [wait(install, c)]
+    result = step(install, monkeypatch, Decide("yes"))
+    assert result["details"]["resting"] == [found[0]["signature"]]
+    assert tasks(install) == [] and result["woke"] == 0
+
+
+def _page(monkeypatch, *checks, offline=None):
+    page = {"checks": list(checks), **({"offline": offline} if offline is not None else {})}
+    monkeypatch.setattr(health, "view", lambda c, *a, **k: page)
+
+
+def test_a_page_check_waiting_on_a_login_limit_rests_until_the_hold_ends(install, found, monkeypatch):
+    rid = _runner(install)
+    plans = {"id": "computer_plan_held", "label": "Computer plans at their limit", "status": "bad"}
+    turns = {"id": "turns:" + rid, "label": "Turns", "status": "warn"}
+    _page(monkeypatch, plans | {"summary": "1 computer(s) wait for a model plan."}, turns | {"summary": "3 waiting."})
+    with install.app.state.store.transaction() as c:
+        _login_hold(c, "sub:plan-1|claude", H.shift(H.now(), hours=2))
+        _login_hold(c, f"{rid}||claude", H.shift(H.now(), hours=2))
+    step(install, monkeypatch)
+    rested = step(install, monkeypatch)
+    assert len(rested["details"]["resting"]) == 2 and tasks(install) == []
+    with install.app.state.store.transaction() as c:
+        c.execute("UPDATE holds SET until_at=? WHERE kind='usage_limit'", (H.shift(H.now(), minutes=-1),))
+    step(install, monkeypatch)
+    assert len(tasks(install)) == 2
+
+
+def test_a_limited_bot_rests_until_its_providers_reset(install, found, monkeypatch):
+    from backend import providers
+
+    store = install.app.state.store
+    ahead = H.shift(H.now(), hours=2)
+    with store.transaction() as c:
+        providers.save(
+            c,
+            "human:test",
+            {
+                "expected_revision": providers.load(c)["revision"],
+                "enabled": ["anthropic"],
+                "runtime": "claude",
+                "auto_fallback": True,
+            },
+            H.now(),
+        )
+        H.sync_registry(c, {"acme-bot": {"name": "acme-bot", "status": "active"}}, None)
+        H.event(
+            c,
+            H.TICO_ACTOR,
+            "attempt.limited",
+            "a-1",
+            {"bot": "acme-bot", "retry_after": ahead, "provider_reset": True},
+        )
+        found[:] = [i for i in MH._bot_checks(c, store.settings) if i["check_id"] == "limited_no_fallback"]
+    assert found and found[0]["until_at"] == ahead
+    step(install, monkeypatch)
+    assert step(install, monkeypatch)["details"]["resting"] and tasks(install) == []
+
+
+def test_a_default_login_past_its_reset_with_no_turn_since_stops_resting_and_files(install, found, monkeypatch):
+    from backend.tests.helpers.maintenance_health import turn
+
+    store, rid = install.app.state.store, _runner(install)
+    reset = H.shift(H.now(), hours=1)
+    quota = {"outcome": "failed", "limited": True, "profile_used": None, "check": "codex", "limit_resets_at": reset}
+    for ago in (30, 20):
+        turn(install, rid, quota, ago)
+
+    def read():
+        with store.read() as c:
+            found[:] = [i for i in MH._login_checks(c, store.settings) if rid in i["key"]]
+
+    read()
+    step(install, monkeypatch)
+    read()
+    assert len(found) == 1 and found[0]["until_at"] == reset[:19] + "Z"
+    assert step(install, monkeypatch)["details"]["resting"] and tasks(install) == []
+    with store.transaction() as c:  # the provider's reset passes, and no turn on the login has completed since
+        c.execute(
+            "UPDATE attempts SET result=json_set(result, '$.limit_resets_at', ?) WHERE runner_id=?",
+            (H.shift(H.now(), minutes=-5), rid),
+        )
+    read()
+    assert len(found) == 1, "the finding stays past the reset, no longer a wait"
+    after = step(install, monkeypatch)
+    assert after["details"]["resting"] == [] and len(tasks(install)) == 1
 
 
 # ----------------------------------------------------------------------------- the watermark
@@ -336,6 +488,112 @@ def test_a_task_closes_only_on_a_read_that_found_it_gone(install, found, monkeyp
     assert tasks(install)[0]["id"] == task["id"]
 
 
+def test_a_signature_with_a_place_still_pending_is_not_cleared(install, found, monkeypatch):
+    found[:] = [item("acme_check", "A", severity=MH.BAD)]
+    step(install, monkeypatch)
+    (task,) = tasks(install)
+    # The filed place is gone, but another place of the same signature was just seen (pending, not yet filed).
+    found[:] = [item("acme_check", "A") | {"key": "acme_check:B"}]
+    result = step(install, monkeypatch)
+    assert result["details"]["pending"] == ["acme_check:B"]
+    assert result["details"]["cleared"] == ["acme_check:A"] and tasks(install)[0]["status"] == "open"
+    assert tasks(install)[0]["id"] == task["id"]
+
+
+def test_an_offline_finding_held_for_a_silent_computer_keeps_its_task_deferral_and_verdict(install, found, monkeypatch):
+    computers = {"id": "computers", "label": "Computers", "status": "bad", "summary": "2 computers offline."}
+    _page(monkeypatch, computers, offline={"silent": [], "computers": ["comp-x", "comp-y"], "waiting": []})
+    step(install, monkeypatch)
+    (task,) = tasks(install)
+    with install.app.state.store.read() as c:
+        sig = c.execute("SELECT signature FROM health_findings WHERE key='page:computers'").fetchone()[0]
+    with install.app.state.store.transaction() as c:
+        HM._set(c, HM.DEFERRED_KEY, {sig: {"retry_after": H.shift(H.now(), days=1), "since": H.now()}})
+        HM._set(c, HM.VERDICTS_KEY, {sig: {"action": HM.FILE, "mark": "m", "at": H.now()}})
+    # comp-x is silent (its own outage), comp-y's update is stuck (its own finding): the aggregate is held for comp-x.
+    monkeypatch.setattr(check_health.runner_versions, "stuck", lambda c: {"comp-y": {}})
+    _page(monkeypatch, offline={"silent": ["comp-x"], "computers": [], "waiting": []})
+    result = step(install, monkeypatch)
+    assert result["details"]["held"] == ["page:computers"] and result["details"]["cleared"] == []
+    assert tasks(install)[0]["status"] == "open" and tasks(install)[0]["id"] == task["id"]
+    assert sig in state(install, HM.DEFERRED_KEY, {}) and sig in state(install, HM.VERDICTS_KEY, {})
+
+
+def test_two_signatures_that_share_a_title_each_get_their_own_task(install, found, monkeypatch):
+    found[:] = [
+        item("push_stuck", "A", severity=MH.BAD, title="Pushes are stuck"),
+        item("pull_stuck", "B", severity=MH.BAD, title="Pushes are stuck"),
+    ]
+    step(install, monkeypatch)
+    assert [t["title"] for t in tasks(install)] == ["Health: Pushes are stuck"] * 2
+
+
+# ----------------------------------------------------------------------------- the wake, snapshots and previews
+def test_a_take_counts_its_day_from_the_runs_clock(install):
+    store, now = install.app.state.store, H.now()
+    with store.transaction() as c:
+        for n in range(HM_LIMIT):
+            assert HM.take(c, f"hm-{n:012d}", now)[1] is None
+        assert HM.take(c, "hm-later", now)[1] is not None
+        assert HM.take(c, "hm-later-2", H.shift(now, days=2))[1] is None
+
+
+def test_the_wake_says_how_many_wait_for_the_limit_now(install, found, monkeypatch):
+    found[:] = [item("push_stuck", "A", severity=MH.BAD)]
+    step(install, monkeypatch)
+    (task,) = tasks(install)
+    with install.app.state.store.transaction() as c:
+        HM._set(c, HM.DEFERRED_KEY, {f"hm-{n}": {"retry_after": H.shift(H.now(), days=1)} for n in range(3)})
+        text = check_health._wake_text(c, [task["id"]])
+    assert text.endswith("3 more findings waiting for tomorrow's limit.")
+
+
+def test_a_waiting_wake_for_a_task_whose_signal_now_rests_waits_on(install, found, monkeypatch):
+    found[:] = [item("run_hold", "assistant", severity=MH.BAD) | {"key": "run_hold:assistant"}]
+    step(install, monkeypatch)
+    (task,) = tasks(install)
+    before = len(wakes(install))
+    with install.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='paused' WHERE id='assistant'")
+        c.execute(
+            "INSERT OR REPLACE INTO registry_metadata(key, value) VALUES('health-wake:pending', ?)",
+            (json.dumps([task["id"]]),),
+        )
+    result = step(install, monkeypatch)
+    assert result["woke"] == 0 and len(wakes(install)) == before
+    assert state(install, "health-wake:pending", None) == [task["id"]]
+
+
+def test_an_approved_report_sent_takes_the_report_limit_once(install):
+    from types import SimpleNamespace
+
+    store = install.app.state.store
+    asked = [{"requirement_id": "ok-1", "asked_by_id": owner(install)}]
+    support = SimpleNamespace(claimed=lambda c: list(asked), file_approved=lambda who, rid: {"ticket": {"id": "t-1"}})
+
+    def charged():
+        with store.read() as c:
+            return c.execute("SELECT count(*) FROM limit_hits WHERE action=?", (HM.REPORT,)).fetchone()[0]
+
+    assert MH._send_approved(store, support)["ok-1"]["ticket"] == "t-1"
+    assert charged() == 1
+    MH._send_approved(store, support)  # HQ answers a retry with the first ticket: no second charge
+    assert charged() == 1
+
+
+def test_every_complete_pass_appends_a_snapshot(install, found, monkeypatch):
+    found[:] = [item("runner_outdated", "A")]
+    for _ in range(3):
+        step(install, monkeypatch)
+    assert len(state(install, HM.SNAPSHOTS_KEY, [])) == 3
+
+
+def test_a_preview_skips_a_signal_whose_task_is_open():
+    signal = {"kind": MH.SETUP, "severity": MH.WARN, "resting": False, "is_invariant": False, "urgent": False}
+    snaps = [{"signals": [signal | {"task": {"id": "t-1", "status": "open"}}, signal | {"signature": "hm-2"}]}]
+    assert [s["signature"] for _, s in HM.preview_targets(snaps, 10)] == ["hm-2"]
+
+
 # ----------------------------------------------------------------------------- the carried-over registry
 def _migrate(api):
     spec = importlib.util.spec_from_file_location("health_monitor_migration", MIGRATION)
@@ -387,7 +645,6 @@ def test_the_health_monitor_is_listed_to_teammates_and_previewed_only_by_owner_a
     assert HM.HEALTH_ID not in json.dumps(company)
     signal = {
         "signature": "hm-000000000001",
-        "keys": ["runner_outdated:A"],
         "check_id": "runner_outdated",
         "kind": MH.SETUP,
         "severity": MH.WARN,

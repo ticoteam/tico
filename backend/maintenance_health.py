@@ -134,6 +134,11 @@ MEANING = {
     "responder_has_tasks": "A bot with the Responder profile, which takes no tasks, has open tasks.",
     "doer_idle": "A Doer's runs for a week all did nothing: its profile may not fit what it is asked to do.",
     "org_rules_unchecked": "A fifth or more of today's bot outputs that rules apply to went out without a rule check.",
+    "check_limited": "A check subtask's turns have stopped on its model's usage limit on every try for hours.",
+    "queue_refused": "A bot's oldest queued job has been refused by its execution gate for over 12 hours.",
+    "claim_failed": "Tico could not start a bot's queued runs: an error happened while it prepared each one.",
+    "claim_check": "Tico's claim check for a bot's queued runs keeps failing, so the claim passes the bot over.",
+    "runner_route_latency": "Runner requests to the server wait too long.",
     **{p[0]: p[4] + "." for p in LOG_PATTERNS},
 }
 # What a Tico bug report says the fix is: one constant per tico-bug check, never a finding's own text.
@@ -409,11 +414,13 @@ def _computer_login(runtime, harness):
     return bool(runtime) and harness_caps(harness, runtime).get("api_keys") != "bot"
 
 
-def out_of_quota_logins(c, settings=None):
+def out_of_quota_logins(c, settings=None, expired=False):
     """Each computer's default login (a turn with no subscription profile, on a harness the computer signs in rather
     than each bot's own key) whose latest turns in the last day, on one runtime, stopped on a usage limit LOGIN_LIMITS
     times or more with no turn there completing since, and whose provider gave no reset time or one still ahead. A turn
-    that failed for another reason says nothing either way. [{runner_id, runtime, limits, since, resets_at}]"""
+    that failed for another reason says nothing either way. `expired` keeps a login whose reset has passed too: Health
+    keeps reporting it, no longer as a wait, until a turn there completes. [{runner_id, runtime, limits, since,
+    resets_at, outlived}]"""
     now = H.now()
     seen, configs, out = {}, {}, []
     for r in c.execute(
@@ -453,7 +460,7 @@ def out_of_quota_logins(c, settings=None):
     for login in seen.values():
         reset = H.parse_ts(login["resets_at"])  # a reset Tico cannot read counts as none
         reset = reset.replace(tzinfo=timezone.utc) if reset and not reset.tzinfo else reset
-        if login["limits"] >= LOGIN_LIMITS and (reset is None or reset > H.parse_ts(now)):
+        if login["limits"] >= LOGIN_LIMITS and (expired or reset is None or reset > H.parse_ts(now)):
             out.append(
                 {
                     **{k: login[k] for k in ("runner_id", "runtime", "limits", "since")},
@@ -490,8 +497,9 @@ def _login_checks(c, settings):
     }
     labels = {rid: r["label"] for rid, r in runners.items()}
     record = providers.load(c, settings)
+    now = H.now()
     out = []
-    for x in out_of_quota_logins(c, settings):
+    for x in out_of_quota_logins(c, settings, expired=True):
         label = labels.get(x["runner_id"])
         if not label:
             continue  # a removed computer runs nothing more
@@ -519,9 +527,11 @@ def _login_checks(c, settings):
             continue
         name = providers.RUNTIME_LABELS.get(x["runtime"], x["runtime"])
         reset = (
-            f"; the provider says it resets at {x['resets_at'][:16].replace('T', ' ')} UTC"
-            if x["resets_at"]
-            else "; the provider gave no reset time"
+            "; the provider gave no reset time"
+            if not x["resets_at"]
+            else f"; the provider's reset at {x['resets_at'][:16].replace('T', ' ')} UTC has passed"
+            if x["resets_at"] <= now
+            else f"; the provider says it resets at {x['resets_at'][:16].replace('T', ' ')} UTC"
         )
         out.append(
             _finding(
@@ -546,6 +556,12 @@ def _rest(login):
     """A usage-limit finding's wait, for the Health Monitor's resting rule (health_monitor.resting): the provider's
     reset, and how many stops outlived an earlier reset. None of it is stored or reported."""
     return {"until_at": login["resets_at"], "outlived": login["outlived"]} if login.get("resets_at") else {}
+
+
+def _bot_wait(hits):
+    """A bot's usage-limit stops (created_at, provider reset or None), newest first, as `_rest` reads a login: the
+    newest stop's provider reset and how many stops outlived an earlier one."""
+    return {"resets_at": hits[0][1] if hits else None, "outlived": _outlived(hits)}
 
 
 def _check_hold_checks(c):
@@ -657,13 +673,19 @@ def _bot_checks(c, settings=None):
 
     out = []
     since = H.shift(H.now(), hours=-24)
-    limited = {}
-    for r in c.execute("SELECT detail FROM events WHERE action='attempt.limited' AND created_at>?", (since,)):
+    limited, hits = {}, {}
+    for r in c.execute(
+        "SELECT detail,created_at FROM events WHERE action='attempt.limited' AND created_at>? ORDER BY created_at DESC",
+        (since,),
+    ):
         detail = json.loads(r["detail"] or "{}")
         if (detail.get("source") or {}).get("kind") == login_holds.CAPACITY_KIND:
             continue  # a busy model for two minutes, not a spent subscription or spend limit
         if detail.get("bot"):
             limited[detail["bot"]] = limited.get(detail["bot"], 0) + 1
+            # Only a provider's own reset is a wait with an end; Tico's own retry time is a guess.
+            reset = detail.get("retry_after") if detail.get("provider_reset") else None
+            hits.setdefault(detail["bot"], []).append((r["created_at"], reset))
     record = providers.load(c, settings)
     company = providers.default_fallbacks(record)
     for bot, n in sorted(limited.items()):
@@ -692,6 +714,7 @@ def _bot_checks(c, settings=None):
                     f"Gateway work. {n} turn(s) stopped in the last 24 hours.",
                     f"Sign in another {login} login, or add a Docker runner.",
                 )
+                | _rest(_bot_wait(hits[bot]))
             )
         else:
             out.append(
@@ -705,6 +728,7 @@ def _bot_checks(c, settings=None):
                     f"Agent Ops: give {label} a fallback model on another provider (Settings > Bots > {label} > "
                     "Fallback), or raise its limit if the team chose one.",
                 )
+                | _rest(_bot_wait(hits[bot]))
             )
     for slug, name, count, what, oldest in health.unfinished_setup(c):
         out.append(
@@ -1339,8 +1363,11 @@ def _send_approved(store, support):
             sent[name] = {"signature": name, "deferred": getattr(exc, "code", None) or type(exc).__name__}
             continue
         ticket = answer["ticket"]["id"]
-        if rid in reports:
-            with store.transaction() as c:
+        with store.transaction() as c:
+            # A sent ticket counts on `health.report` like any new one; a person's click always passes. One charge per
+            # OK: a retry that HQ answers with the first ticket holds the same action id and is not charged twice.
+            limits.take(c, f"health.report:approval:{rid}", {"system:health": "health.report"}, person=True)
+            if rid in reports:
                 c.execute(
                     "UPDATE health_reports SET ticket_id=?, reported_at=?, reported_occurrences="
                     "(SELECT coalesce(max(occurrences),0) FROM health_findings WHERE signature=?) "

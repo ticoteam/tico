@@ -6,9 +6,10 @@ list of signals, and which of them may become an Agent Ops task now.
   meaning (maintenance_health.MEANING, else the check's own label), the worst severity, how many places have it, a hash
   of its fix, when it was first and last seen, and three flags (`resting`, `urgent`, `is_invariant`). No finding
   detail, task text or message text is in a signal.
-- Resting (`resting`): an intentional pause or an expected wait. A bot a person paused, a task snoozed, a `limited`
-  hold (backend/limits.py) or a login's usage-limit hold still ahead, or a usage-limit finding whose provider reset
-  (`until_at`) is still ahead. Once that reset passes, or turns keep failing on the limit after an earlier reset
+- Resting (`resting`): an intentional pause or an expected wait. A bot a person paused, a company pause (for the
+  checks in PAUSE_SENSITIVE), a task snoozed, a check subtask held until its model's reset (`check-limited:<task>`), a
+  `limited` hold (backend/limits.py) or a usage-limit hold still ahead on a login the bot signs in with (`login_wait`),
+  or a finding whose reset (`until_at`: a provider's, or a page check's login hold) is still ahead. Once that reset passes, or turns keep failing on the limit after an earlier reset
   (maintenance_health.LOGIN_LIMITS of them), the signal is actionable again. A resting signal is recorded and shown,
   and never files a task or wakes Agent Ops.
 - The Monitor: the built-in `builtin:health` row in stage_rules (on_kind `system`, target `health`, every 60 minutes:
@@ -25,8 +26,8 @@ list of signals, and which of them may become an Agent Ops task now.
   (check_health.file_check_now) takes no limit.
 - Watermark (`watermark`): a hash over each signal's (signature, severity, places, fix hash, resting, open task,
   closed at). An unchanged watermark with no deferred signal due and no verdict due asks Decide nothing.
-- Snapshots (SNAPSHOTS_KEY): the newest SNAPSHOTS allowlisted lists, each at most SNAPSHOT_BYTES, for the Monitor's
-  preview (monitors_api, `on=system:health`).
+- Snapshots (SNAPSHOTS_KEY): one per complete real pass, the newest SNAPSHOTS kept, each an allowlisted list at most
+  SNAPSHOT_BYTES, for the Monitor's preview (monitors_api, `on=system:health`). No finding key is in one.
 """
 
 import hashlib
@@ -92,10 +93,27 @@ BOT_KEYED = frozenset(
         "claim_check",
         "stuck_setup",
         "queue_idle",
+        "queue_refused",
         "worktree_error",
     }
 )
 TASK_KEYED = frozenset({"check_limited"})
+# Checks a company pause explains: no turn starts while it is on, so queued, held and limited work waits on purpose.
+PAUSE_SENSITIVE = frozenset(
+    {
+        "limited_no_fallback",
+        "stuck_setup",
+        "queue_idle",
+        "queue_refused",
+        "check_limited",
+        "page:turns",
+        "page:queue",
+        "page:waiting",
+        "page:queue_refused",
+    }
+)
+# Checks a usage limit on a login the bot signs in with explains, while it lasts.
+LOGIN_KEYED = frozenset({"limited_no_fallback", "queue_idle", "queue_refused"})
 # Holds that are a wait with an end: a limit's deferral (limits.LIMITED) and a login's usage limit (holds.LOGIN_LIMIT).
 WAIT_HOLDS = ("limited", "usage_limit")
 
@@ -142,8 +160,17 @@ def immediate(item: Mapping[str, Any]) -> bool:
 
 
 def _title(item: Mapping[str, Any]) -> str:
+    """A signal's fixed words: its check's meaning or label, never a finding's own title, which can name a bot, a
+    computer, a person or a task."""
+    from . import invariants
+
     check = str(item.get("check_id") or "")
-    return str(MH.MEANING.get(check) or item.get("title") or check)[:TITLE_CHARS]
+    if check.startswith("page:"):
+        return f"Health page check: {check[len('page:') :].replace('_', ' ')}"[:TITLE_CHARS]
+    if check.startswith("inv:"):
+        found: Any = invariants.BY_ID.get(check[len("inv:") :])
+        return (f"Production check: {found.label}" if found is not None else check)[:TITLE_CHARS]
+    return str(MH.MEANING.get(check) or check)[:TITLE_CHARS]
 
 
 def _part(key: str, at: int) -> str:
@@ -153,17 +180,22 @@ def _part(key: str, at: int) -> str:
 
 def resting(conn: Any, item: Mapping[str, Any], now: str) -> bool:
     """Whether a finding is an intentional pause or an expected wait now (module docstring)."""
-    until = H.parse_ts(str(item.get("until_at") or "")) if item.get("until_at") else None
-    if until is not None:
-        at = H.parse_ts(now)
-        until = until.replace(tzinfo=at.tzinfo) if until.tzinfo is None else until
-        return until > at and int(item.get("outlived") or 0) < int(MH.LOGIN_LIMITS)
     check, key = str(item.get("check_id") or ""), str(item.get("key") or "")
+    if check in PAUSE_SENSITIVE and _company_paused(conn):
+        return True
+    if item.get("until_at"):
+        until = H.parse_ts(str(item["until_at"]))
+        if until is not None:
+            at = H.parse_ts(now)
+            until = until.replace(tzinfo=at.tzinfo) if until.tzinfo is None else until
+            return until > at and int(item.get("outlived") or 0) < int(MH.LOGIN_LIMITS)
     if check in TASK_KEYED and (task_id := _part(key, 1)):
         if conn.execute(
             "SELECT 1 FROM snoozes WHERE task_id=? AND ended_at IS NULL AND (until_at IS NULL OR until_at>?)",
             (task_id, now),
         ).fetchone():
+            return True
+        if check == "check_limited" and _check_held(conn, task_id, now):
             return True
         return _waits(conn, "task", task_id, now)
     if check in BOT_KEYED and (bot := _part(key, 1)):
@@ -175,20 +207,70 @@ def resting(conn: Any, item: Mapping[str, Any], now: str) -> bool:
             (bot,),
         ).fetchone():
             return True
-        return _waits(conn, "bot", bot, now)
+        return _waits(conn, "bot", bot, now, logins=check in LOGIN_KEYED)
     return False
 
 
-def _waits(conn: Any, kind: str, ident: str, now: str) -> bool:
-    marks = ",".join("?" * len(WAIT_HOLDS))
+def _company_paused(conn: Any) -> bool:
+    """A person paused the whole company (backend/company_pause.py): no turn starts, so queued work waits on purpose."""
     return (
         conn.execute(
-            f"SELECT 1 FROM holds WHERE kind IN ({marks}) AND released_at IS NULL AND until_at>? AND "
-            "((holdable_type=? AND holdable_id=?) OR coalesce(bot_id,'')=?) LIMIT 1",
-            (*WAIT_HOLDS, now, kind, ident, ident if kind == "bot" else "\x00"),
+            "SELECT 1 FROM holds WHERE kind='paused' AND holdable_type='company' AND released_at IS NULL LIMIT 1"
         ).fetchone()
         is not None
     )
+
+
+def _check_held(conn: Any, task_id: str, now: str) -> bool:
+    """A check subtask a usage limit holds until its reset (check_models.hold): `check-limited:<task>`'s `until`."""
+    row = conn.execute("SELECT value FROM registry_metadata WHERE key=?", ("check-limited:" + task_id,)).fetchone()
+    until = str(_loads(row[0] if row else None, {}).get("until") or "")
+    return bool(until) and until > now
+
+
+def _waits(conn: Any, kind: str, ident: str, now: str, *, logins: bool = False) -> bool:
+    """Whether a wait with an end still ahead holds a bot or a task: its own `limited` or usage-limit hold and, with
+    `logins`, a usage-limit hold on a login the bot signs in with (its computer's own, or a plan it is given)."""
+    marks = ",".join("?" * len(WAIT_HOLDS))
+    if conn.execute(
+        f"SELECT 1 FROM holds WHERE kind IN ({marks}) AND released_at IS NULL AND until_at>? AND "
+        "((holdable_type=? AND holdable_id=?) OR coalesce(bot_id,'')=?) LIMIT 1",
+        (*WAIT_HOLDS, now, kind, ident, ident if kind == "bot" else "\x00"),
+    ).fetchone():
+        return True
+    return kind == "bot" and logins and login_wait(conn, now, bot=ident) is not None
+
+
+def login_wait(
+    conn: Any, now: str, *, bot: str = "", runner_id: str = "", plans: bool = False, every: bool = False
+) -> str | None:
+    """The earliest end still ahead of an open usage-limit hold on a login (backend/login_holds.py): a bot's (its
+    computer's own logins and the plans it is given), a computer's own logins, with `plans` any plan's, with `every`
+    any login's. None when no such hold waits."""
+    where: list[str] = ["1"] if every else []
+    args: list[Any] = []
+    if bot:
+        # A login's holdable_id starts with its computer (`<runner>|<profile>|<runtime>`) or its plan (`sub:<id>|...`).
+        where.append(
+            "EXISTS (SELECT 1 FROM assignments s WHERE s.bot=? AND substr(holdable_id,1,length(s.runner_id)+1)="
+            "s.runner_id || '|') OR EXISTS (SELECT 1 FROM agent_subscriptions a WHERE a.bot=? AND "
+            "a.subscription_id<>'' AND substr(holdable_id,1,length(a.subscription_id)+5)='sub:' || a.subscription_id "
+            "|| '|')"
+        )
+        args += [bot, bot]
+    if runner_id:
+        where.append("substr(holdable_id,1,length(?)+1)=? || '|'")
+        args += [runner_id, runner_id]
+    if plans:
+        where.append("substr(holdable_id,1,4)='sub:'")
+    if not where:
+        return None
+    row = conn.execute(
+        "SELECT min(until_at) FROM holds WHERE kind='usage_limit' AND holdable_type='login' AND released_at IS NULL "
+        f"AND until_at>? AND ({' OR '.join(where)})",
+        (now, *args),
+    ).fetchone()
+    return str(row[0]) if row and row[0] else None
 
 
 def _registry(conn: Any, sig: str) -> Row:
@@ -231,7 +313,6 @@ def signals(conn: Any, found: Iterable[Mapping[str, Any]], now: str) -> dict[str
         open_task, closed_task, closed_at = _task_state(conn, sig)
         out[sig] = {
             "signature": sig,
-            "keys": keys,
             "check_id": check,
             "kind": str(head.get("kind") or ""),
             "severity": MH.BAD if any(i.get("severity") == MH.BAD for i in items) else MH.WARN,
@@ -372,10 +453,9 @@ class SignalTarget:
 
 
 def allowlisted(signal: Mapping[str, Any]) -> Row:
-    """A signal as a snapshot and a preview keep it."""
+    """A signal as a snapshot and a preview keep it: no finding key, which names a bot, a computer or a task."""
     keep = (
         "signature",
-        "keys",
         "check_id",
         "kind",
         "severity",
@@ -414,11 +494,19 @@ def ask(store: "Store", asked: Sequence[Mapping[str, Any]], *, engine_: Any = ..
 
 
 def keep_verdicts(
-    conn: Any, fresh: Mapping[str, str], current: Mapping[str, Mapping[str, Any]], now: str, *, complete: bool
+    conn: Any,
+    fresh: Mapping[str, str],
+    current: Mapping[str, Mapping[str, Any]],
+    now: str,
+    *,
+    complete: bool,
+    keep: Iterable[str] = (),
 ) -> None:
     """The verdicts Decide gave this run, kept with the signal's mark. On a run every reader read (`complete`), the
-    verdicts of signals gone are dropped; otherwise a gone signal may only be unread."""
-    kept = {sig: v for sig, v in verdicts(conn).items() if sig in current or not complete}
+    verdicts of signals gone are dropped; otherwise a gone signal may only be unread. `keep`: signals not seen now that
+    are not gone either (an offline finding held while its computers are silent)."""
+    held = set(keep)
+    kept = {sig: v for sig, v in verdicts(conn).items() if sig in current or sig in held or not complete}
     for sig, action in fresh.items():
         if sig in current:
             kept[sig] = {"action": action, "mark": _mark(current[sig]), "at": now}
@@ -444,7 +532,7 @@ def take(conn: Any, sig: str, now: str) -> tuple[str, limits.Limited | None]:
     action_id = f"health.file:{sig}:{uuid.uuid4().hex[:12]}"
     if held and str(held.get("retry_after") or "") > now:
         return action_id, limits.Limited(action_id, limits.ms(str(held["retry_after"])))
-    taken = limits.take(conn, action_id, {f"health_sig:{sig}": FILE_SIG, SCOPE: FILE_ALL})
+    taken = limits.take(conn, action_id, {f"health_sig:{sig}": FILE_SIG, SCOPE: FILE_ALL}, now_ms=limits.ms(now))
     if isinstance(taken, limits.Limited):
         waiting[sig] = {"retry_after": taken.until, "since": str((held or {}).get("since") or now)}
         _set(conn, DEFERRED_KEY, waiting)
@@ -467,25 +555,33 @@ def overflow_notice(count: int) -> str:
 
 
 # ----------------------------------------------------------------------------- after the lifecycle
-def finish(conn: Any, found: Iterable[Mapping[str, Any]], now: str, *, record: bool, complete: bool) -> Row:
+def finish(
+    conn: Any,
+    found: Iterable[Mapping[str, Any]],
+    now: str,
+    *,
+    record: bool,
+    complete: bool,
+    keep: Iterable[str] = (),
+) -> Row:
     """After a run's lifecycle: drop the deferred signals that got their task, and, on a run every reader read
-    (`complete`), those that are gone. A real pass (`record`) that is complete writes the watermark and, when it moved,
-    the snapshot: a run with a reader down sees only part of the list. Returns {watermark, waiting}: the signals still
-    deferred."""
+    (`complete`), those that are gone (not those in `keep`: held, not gone). A real pass (`record`) that is complete
+    writes the watermark and appends a snapshot: a run with a reader down sees only part of the list. Returns
+    {watermark, waiting}: the signals still deferred."""
     current = signals(conn, found, now)
     waiting = deferred(conn)
+    held = set(keep)
     kept = {
         sig: d
         for sig, d in waiting.items()
-        if (sig in current and not current[sig]["open_task_id"]) or (sig not in current and not complete)
+        if (sig in current and not current[sig]["open_task_id"])
+        or (sig not in current and (not complete or sig in held))
     }
     if kept != waiting:
         _set(conn, DEFERRED_KEY, kept)
     mark = watermark(current)
     if record and complete:
-        before = _get(conn, WATERMARK_KEY, {})
-        if before.get("hash") != mark or not _get(conn, SNAPSHOTS_KEY, []):
-            append_snapshot(conn, current, mark, now)
+        append_snapshot(conn, current, mark, now)
         _set(conn, WATERMARK_KEY, {"hash": mark, "at": now})
     return {"watermark": mark, "waiting": sorted(kept)}
 
@@ -526,13 +622,15 @@ def snapshots(conn: Any, limit: int = SNAPSHOTS) -> list[Row]:
 
 def preview_targets(found: Sequence[Mapping[str, Any]], most: int) -> list[tuple[Row, Row]]:
     """(snapshot, signal) pairs a preview asks about: the signals the Monitor would be asked about (setup, not resting,
-    not on the floor), newest snapshot first, at most `most`."""
+    not on the floor, no Agent Ops task open), newest snapshot first, at most `most`."""
     out: list[tuple[Row, Row]] = []
     for snap in found:
         for raw in cast(list[Any], snap.get("signals") or []):
             signal = cast(Row, raw)
             if signal.get("kind") != MH.SETUP or signal.get("resting"):
                 continue
+            if cast(Row, signal.get("task") or {}).get("status") == "open":
+                continue  # an Agent Ops task is open for it: the Monitor is not asked
             if signal.get("severity") == MH.BAD or signal.get("is_invariant") or signal.get("urgent"):
                 continue
             out.append((dict(snap), signal))

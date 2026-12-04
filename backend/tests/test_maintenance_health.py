@@ -1538,6 +1538,8 @@ def _part_reset(api, runner, monkeypatch, *, reset_minutes, raised, hq=None, com
     assert bool(found) is raised, found
     if reset_minutes == 60:
         assert "resets at " + reset[:16].replace("T", " ") + " UTC" in next(iter(found.values()))["detail"]
+    if reset_minutes == -1:
+        assert "has passed" in next(iter(found.values()))["detail"]
 
 
 def _part_older(api, runner, monkeypatch, hq=None, comments=None, clock=None):
@@ -1846,7 +1848,7 @@ def test_a_default_login_limit_is_a_finding_until_a_turn_or_the_reset_clears_it(
         _part_quota,
         (_part_reset, {"reset_minutes": None, "raised": True}),
         (_part_reset, {"reset_minutes": 60, "raised": True}),
-        (_part_reset, {"reset_minutes": -1, "raised": False}),
+        (_part_reset, {"reset_minutes": -1, "raised": True}),  # past its reset with no turn since: still reported
         _part_older,
         _part_failed,
         _part_own_key,
