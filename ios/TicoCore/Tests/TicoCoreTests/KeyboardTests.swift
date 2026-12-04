@@ -27,4 +27,13 @@ final class KeyboardTests: XCTestCase {
         XCTAssertFalse(KeyboardBar.closes(dx: -45, dy: 45))
         XCTAssertFalse(KeyboardBar.closes(dx: 0, dy: -80))
     }
+
+    func testKeepsTheBarOnAPageThatCannotCloseTheKeyboardItself() {
+        // the web view's answer to probeScript: a page from before closeKeyboard answers false, a blank one nothing
+        XCTAssertTrue(KeyboardBar.pageCloses(true))
+        XCTAssertTrue(KeyboardBar.pageCloses(NSNumber(value: true)))
+        XCTAssertFalse(KeyboardBar.pageCloses(false))
+        XCTAssertFalse(KeyboardBar.pageCloses(nil))
+        XCTAssertFalse(KeyboardBar.pageCloses("true"))
+    }
 }

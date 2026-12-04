@@ -236,6 +236,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
             signInLoad = nil
             load.finished()
         }
+        keyboard?.pageLoaded()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -476,8 +477,10 @@ struct CompanyWebContainer: UIViewRepresentable {
 }
 
 /// Takes the grey previous, next and Done bar off the keyboard for this web view's fields, and closes the keyboard on a
-/// drag down the page instead, keeping the field's draft unsaved (TicoCore KeyboardBar). WebKit has no setting for the bar: it is the `inputAccessoryView`
-/// of WebKit's content view, the fields' first responder, so that view gets a subclass whose bar is nil.
+/// drag down the page instead, keeping the field's draft unsaved (TicoCore KeyboardBar). WebKit has no setting for the
+/// bar: it is the `inputAccessoryView` of WebKit's content view, the fields' first responder, so that view's class is
+/// swapped for a subclass whose bar is nil. Only a page that can close the keyboard itself loses the bar: each loaded
+/// page is asked, and a page from an older server keeps its Done.
 @MainActor
 final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
     private weak var webView: WKWebView?
@@ -486,13 +489,23 @@ final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
     init(_ webView: WKWebView) {
         self.webView = webView
         super.init()
-        Self.removeBar(from: webView)
         let drag = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
         drag.cancelsTouchesInView = false
         drag.delaysTouchesBegan = false
         drag.delaysTouchesEnded = false
         drag.delegate = self
         webView.addGestureRecognizer(drag)
+    }
+
+    /// A page finished loading: the bar comes off when it can close the keyboard itself, and is back when it cannot.
+    func pageLoaded() {
+        webView?.evaluateJavaScript(KeyboardBar.probeScript) { [weak self] answer, _ in
+            let closes = KeyboardBar.pageCloses(answer)
+            MainActor.assumeIsolated {
+                guard let self, let webView = self.webView else { return }
+                Self.showBar(!closes, in: webView)
+            }
+        }
     }
 
     @objc private func dragged(_ drag: UIPanGestureRecognizer) {
@@ -521,17 +534,24 @@ final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
         webView.scrollView.subviews.first { KeyboardBar.isContentView(NSStringFromClass(type(of: $0))) }
     }
 
-    private static func removeBar(from webView: WKWebView) {
+    /// Swaps the content view between WebKit's own class (the bar) and its barless subclass, made once per class.
+    private static func showBar(_ show: Bool, in webView: WKWebView) {
         guard let content = contentView(of: webView) else { return }
-        let base: AnyClass = type(of: content)
-        guard let name = KeyboardBar.barless(NSStringFromClass(base)) else { return }
-        if let made: AnyClass = NSClassFromString(name) {
+        let now: AnyClass = type(of: content)
+        let name = NSStringFromClass(now)
+        if show {
+            // the barless subclass's superclass is WebKit's own
+            if KeyboardBar.barless(name) == nil, let base = class_getSuperclass(now) { object_setClass(content, base) }
+            return
+        }
+        guard let barless = KeyboardBar.barless(name) else { return }
+        if let made: AnyClass = NSClassFromString(barless) {
             object_setClass(content, made)
             return
         }
         let getter = #selector(getter: UIResponder.inputAccessoryView)
         guard let method = class_getInstanceMethod(UIResponder.self, getter),
-              let made = objc_allocateClassPair(base, name, 0) else { return }
+              let made = objc_allocateClassPair(now, barless, 0) else { return }
         let noBar: @convention(block) (AnyObject) -> UIView? = { _ in nil }
         class_addMethod(made, getter, imp_implementationWithBlock(unsafeBitCast(noBar, to: AnyObject.self)),
                         method_getTypeEncoding(method))
