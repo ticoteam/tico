@@ -402,19 +402,22 @@ def materialised(c, bot):
     ).fetchone()[0] + redesign_migration.wake_rules_by(c, "bot", bot, MATERIALISED)
 
 
-def materialise(c, bot, source):
-    """Copy a profile's rows into this bot's "What wakes" automation, to be edited as any of its rules. Returns how
-    many."""
+def materialise(c, bot, source, enforce_cap=True):
+    """Copy a profile's rows into this bot's "What wakes" automation, to be edited as any of its rules, after every
+    rule it has already (in the rules table or its What wakes, on or off). Returns how many. `enforce_cap=False` (the
+    startup `migrate`) copies them past the rule list's limit rather than stop a start."""
     from . import redesign_migration, rules
     from .store import Problem
 
     found = rules.PROFILE_RULES.get(source, ())
     if not found:
         return 0
-    held = redesign_migration.wake_rows(c)
-    if c.execute("SELECT count(*) FROM rules").fetchone()[0] + len(held) + len(found) > rules.MAX_ROWS:
+    held = redesign_migration.every_wake_rule(c)
+    if enforce_cap and c.execute("SELECT count(*) FROM rules").fetchone()[0] + len(held) + len(found) > rules.MAX_ROWS:
         raise Problem("conflict", "The rule list is full; delete a rule before this bot can have its own", 409)
-    start = max((r["position"] for r in held if (r["scope_kind"], r["scope_id"]) == ("bot", bot)), default=0) + 1
+    table = c.execute("SELECT max(position) FROM rules WHERE scope_kind='bot' AND scope_id=?", (bot,)).fetchone()[0]
+    mine = [r["position"] for r in held if (r["scope_kind"], r["scope_id"]) == ("bot", bot)]
+    start = max([table or 0, *mine]) + 1
     at = H.now()
     rows = [
         {
@@ -593,7 +596,7 @@ def migrate(c, tell=True):
         BS.write(c, row["bot"], declared)
         c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (row["bot"],))
         if name == CUSTOM and source and rules.PROFILE_RULES.get(source):
-            materialise(c, row["bot"], source)
+            materialise(c, row["bot"], source, enforce_cap=False)  # a full rule list never stops a start
         H.event(c, H.TICO_ACTOR, "bot.profile_migrated", row["bot"], {"profile": name, "options": options})
         if row["state"] == "archived":
             continue

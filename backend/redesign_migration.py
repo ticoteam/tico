@@ -245,33 +245,38 @@ def add_wake_rules(c, scope_kind, scope_id, rows, via="wake rules"):
     return out
 
 
+def _made_by(rule, created_by):
+    """Whether a Filter rule is a wake rule `created_by` made."""
+    return any(
+        isinstance((t.get("args") or {}).get("rule"), dict) and t["args"]["rule"].get("created_by") == created_by
+        for t in rule.get("then") or []
+    )
+
+
 def drop_wake_rules(c, scope_kind, scope_id, created_by):
     """Take out of a scope's "What wakes" automations the rules `created_by` made (a Custom profile's copied rows,
-    when the bot changes profile). Returns how many went."""
+    when the bot changes profile), and nothing else: a step keeps its other rules, and goes only once it holds none.
+    An automation left with no step is deleted as any delete is (`automations.remove`). Returns how many went."""
     from . import automations
 
     who, gone = system_who(c), 0
     for row, flow in _wakes_of(c, scope_kind, scope_id):
-        keep = [
-            s
-            for s in flow["steps"]
-            if not any(
-                ((t.get("args") or {}).get("rule") or {}).get("created_by") == created_by
-                for r in s.get("rules") or []
-                for t in r.get("then") or []
-                if isinstance((t.get("args") or {}).get("rule"), dict)
-            )
-        ]
-        if len(keep) == len(flow["steps"]):
+        keep, dropped = [], 0
+        for step in flow["steps"]:
+            rules = [r for r in step.get("rules") or [] if not _made_by(r, created_by)]
+            dropped += len(step.get("rules") or []) - len(rules)
+            if rules:
+                keep.append({**step, "rules": rules})
+        if not dropped:
             continue
-        gone += len(flow["steps"]) - len(keep)
+        gone += dropped
         if keep:
             kept = {**flow, "steps": keep}
             automations._save(
                 c, who.actor, row["id"], automations._checked(c, kept, wake_steps=False), flow, via="profile"
             )
         else:
-            c.execute("UPDATE automations SET deleted_at=?, enabled=0 WHERE id=?", (_now(), row["id"]))
+            automations.remove(c, who.actor, row, via="profile")
     return gone
 
 
@@ -282,8 +287,7 @@ def wake_rules_by(c, scope_kind, scope_id, created_by):
         for _, flow in _wakes_of(c, scope_kind, scope_id)
         for s in flow["steps"]
         for r in s.get("rules") or []
-        for t in r.get("then") or []
-        if isinstance((t.get("args") or {}).get("rule"), dict) and t["args"]["rule"].get("created_by") == created_by
+        if _made_by(r, created_by)
     )
 
 
@@ -470,12 +474,13 @@ def check_wakes(flow, c=None, saved=None, aid=None):
                 raise Problem("invalid", _missing_why(value, names), 422)
 
 
-def wake_rows(c, event=None):
-    """The wake rules of the enabled "What wakes" automations, read back as rules-table rows (rules.py adds them to
-    its own). `event` keeps rows on that event or `*`; None keeps every row."""
+def _held(c, live):
+    """Every wake rule the "What wakes" automations hold, as rules-table rows; `live` keeps only enabled
+    automations."""
     try:
         found = c.execute(
-            "SELECT id, flow FROM automations WHERE id>=? AND id<? AND deleted_at IS NULL AND enabled=1",
+            "SELECT id, flow FROM automations WHERE id>=? AND id<? AND deleted_at IS NULL"
+            + (" AND enabled=1" if live else ""),
             (WAKES_PREFIX, WAKES_PREFIX[:-1] + "`"),
         ).fetchall()
     except Exception:  # sqlite3.OperationalError: no automations table yet
@@ -483,9 +488,19 @@ def wake_rows(c, event=None):
     out = []
     for row in found:
         try:
-            rows = wake_rules_of(row["id"], _json(row["flow"], {}))
+            out += wake_rules_of(row["id"], _json(row["flow"], {}))
         except ValueError:  # saved before the check (or by hand): nothing it shows can run
             log.warning("redesign migration: %s cannot be read as wake rules", row["id"])
-            continue
-        out += [r for r in rows if r["enabled"] and (event is None or r["event"] in (event, "*"))]
     return out
+
+
+def wake_rows(c, event=None):
+    """The wake rules of the enabled "What wakes" automations, read back as rules-table rows (rules.py adds them to
+    its own). `event` keeps rows on that event or `*`; None keeps every row."""
+    return [r for r in _held(c, True) if r["enabled"] and (event is None or r["event"] in (event, "*"))]
+
+
+def every_wake_rule(c):
+    """Every wake rule the "What wakes" automations hold, on or off, as rules-table rows (what counts toward the rule
+    list's size and a scope's positions)."""
+    return _held(c, False)

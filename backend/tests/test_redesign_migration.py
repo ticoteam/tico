@@ -175,3 +175,26 @@ def test_a_turn_prompt_runs_whole_up_to_32000_characters():
         services,
     )
     assert services.turns[0]["prompt"] == words
+
+
+def test_dropping_a_profiles_rules_keeps_a_persons_rule_in_the_same_step(api):
+    profile = {**wake_rule("rule_profile", ("bot", "assistant")), "created_by": "profile"}
+    person = wake_rule("rule_person", ("bot", "assistant"), "step_entered", "note", position=2)
+    aid = add_wake_rules(api, ("bot", "assistant"), [profile, person])
+    with db(api).transaction() as c:
+        flow = json.loads(c.execute("SELECT flow FROM automations WHERE id=?", (aid,)).fetchone()[0])
+        first, second = flow["steps"]
+        # A person put their rule in the step the profile's rule is in.
+        flow["steps"] = [{**first, "rules": [*first["rules"], *second["rules"]]}]
+        c.execute("UPDATE automations SET flow=? WHERE id=?", (json.dumps(flow, sort_keys=True), aid))
+        assert M.drop_wake_rules(c, "bot", "assistant", "profile") == 1
+        assert [r["id"] for r in M.every_wake_rule(c) if r["scope_id"] == "assistant"] == ["rule_person"]
+    only = add_wake_rules(api, ("bot", "ops"), [{**wake_rule("rule_ops", ("bot", "ops")), "created_by": "profile"}])
+    with db(api).transaction() as c:
+        assert M.drop_wake_rules(c, "bot", "ops", "profile") == 1
+    assert rows(api, "SELECT enabled, deleted_at IS NOT NULL AS gone FROM automations WHERE id=?", (only,)) == [
+        {"enabled": 0, "gone": 1}
+    ]
+    assert rows(api, "SELECT via FROM audit_log WHERE object=? AND after IS NULL", ("automation:" + only,)) == [
+        {"via": "profile"}
+    ]
