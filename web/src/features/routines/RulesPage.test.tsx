@@ -593,6 +593,22 @@ describe('Rules: pipelines and stages', () => {
     expect(await screen.findByRole('combobox', { name: 'When' })).toBeTruthy();
   });
 
+  it('a stage’s Skip this stage when reads as a rule that acts, and Edit opens its pipeline’s editor, never the old form', async () => {
+    record();
+    const skip = { ...stage, id: 'sr7', name: 'Skip Review', jev: 'Only docs changed', then: 'skip', not_acting: '' } as StageRule;
+    stageRules([skip]);
+    const router = show('/company/rules?tab=stages&panel=stage:sr7');
+    expect(await screen.findByTitle('Enters Review, the decision model decides, Skip this stage')).toBeTruthy();
+    const panel = await screen.findByRole('complementary', { name: 'Skip Review' });
+    expect(within(panel).getByText('Skip this stage')).toBeTruthy();
+    expect(within(panel).getByRole('heading', { name: 'Skip this stage when' })).toBeTruthy();
+    expect(within(panel).queryByText(/Paused|does not act|It acts/)).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/p1/edit'));
+    expect(screen.queryByRole('region', { name: 'Decision model question' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove question' })).toBeNull();
+  });
+
   it('edits a rule with no Decision model field, and saves one with an old question only once it is removed', async () => {
     const sent = record((url, method) => (method !== 'GET' && url.includes('/stage-rules/sr1') ? ok({ ...stage, jev: '', revision: 2 }) : url.includes('/stage-rules') ? ok({ items: [stage], built_in: [], may_add: true }) : nothing()));
     stageRules([stage]);
@@ -657,27 +673,26 @@ describe('A stage’s rules', () => {
   const rules: StageRules = { items: [stage, wide, elsewhere], built_in: [], may_add: true };
   const leave = { requirements: [{ kind: 'page', settings: { document: 'Spec' } }, { kind: 'pr_merged' }], by_hand: true };
 
-  it('lists the rules that act as a task enters, and what it takes to leave; no While here', async () => {
+  it('lists the rules that act as a task enters under Skip this stage when, and the hard gates; no While here', async () => {
     record();
     queryClient.setQueryData<StageRules>(stageRulesQuery('active').queryKey, rules);
-    show('/tasks', <StageRulesList pipeline="p1" stage="s2" leave={leave} />);
-    const enter = await screen.findByRole('region', { name: 'On entering' });
+    show('/tasks', <StageRulesList pipeline="p1" stage="s2" stageName="Review" leave={leave} onEdit={() => {}} />);
+    const enter = await screen.findByRole('region', { name: 'Skip this stage when…' });
     expect(within(enter).getByTitle('Enters Review, the decision model decides, Block')).toBeTruthy();
     expect(within(enter).getAllByRole('button', { name: 'More' })).toHaveLength(1);
     expect(screen.queryByRole('region', { name: 'While here' })).toBeNull();
-    const out = screen.getByRole('region', { name: 'To leave' });
+    const out = screen.getByRole('region', { name: 'Hard gates' });
     expect(within(out).getByTitle('Approve Spec')).toBeTruthy();
-    expect(within(within(out).getByTitle('PR merged')).getByTitle('Built in')).toBeTruthy();
+    expect(within(out).getByTitle('PR merged: nobody moves a task past it')).toBeTruthy();
     expect(within(out).getByTitle('OK from anyone')).toBeTruthy();
     expect(within(out).queryByRole('button', { name: 'Add rule' })).toBeNull();
-    expect(screen.getAllByRole('button', { name: /^On entering|^To leave/ })).toHaveLength(2);
   });
 
   it('adds a rule with its pipeline and stage preset, and stays on the page', async () => {
     const sent = record((url, method) => (method === 'POST' && url.includes('/api/v2/stage-rules') ? ok({ ...stage, id: 'sr9' }) : url.includes('/stage-rules') ? ok(rules) : nothing()));
     queryClient.setQueryData<StageRules>(stageRulesQuery('active').queryKey, rules);
-    show('/tasks', <StageRulesList pipeline="p1" stage="s2" />);
-    const enter = await screen.findByRole('region', { name: 'On entering' });
+    show('/tasks', <StageRulesList pipeline="p1" stage="s2" onEdit={() => {}} />);
+    const enter = await screen.findByRole('region', { name: 'Skip this stage when…' });
     fireEvent.click(within(enter).getByRole('button', { name: 'Add rule' }));
     expect(within(enter).queryByRole('combobox', { name: 'Pipeline' })).toBeNull();
     expect(within(enter).getByRole('textbox', { name: 'Why' })).toBeTruthy();
@@ -687,7 +702,17 @@ describe('A stage’s rules', () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]!.body).toMatchObject({ pipeline: 'p1', stages: ['s2'], event: 'enters', jev: '', then: 'block' });
     await waitFor(() => expect(within(enter).queryByRole('textbox', { name: 'Why' })).toBeNull());
-    expect(screen.getByRole('region', { name: 'On entering' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Skip this stage when…' })).toBeTruthy();
+  });
+
+  it('a stage that reads only offers no Add rule, Edit or Remove', async () => {
+    record();
+    queryClient.setQueryData<StageRules>(stageRulesQuery('active').queryKey, rules);
+    show('/tasks', <StageRulesList pipeline="p1" stage="s2" leave={leave} />);
+    const enter = await screen.findByRole('region', { name: 'Skip this stage when…' });
+    expect(within(enter).getByTitle('Enters Review, the decision model decides, Block')).toBeTruthy();
+    expect(within(enter).queryByRole('button', { name: 'Add rule' })).toBeNull();
+    expect(within(enter).queryByRole('button', { name: 'More' })).toBeNull();
   });
 });
 

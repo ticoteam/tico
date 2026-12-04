@@ -1,7 +1,18 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { api, operation } from '@/api/client';
-import type { Automation, AutomationHeld, AutomationOverviewRuns, AutomationTemplate, MaintenanceRunStarted, MaintenanceStepChange, MaintenanceUpdate, RuleDueSaved, StageRuleFields as StageRuleBody } from '@/api/schema';
+import type {
+  Automation,
+  AutomationHeld,
+  AutomationOverviewRuns,
+  AutomationTemplate,
+  MaintenanceRunStarted,
+  MaintenanceStepChange,
+  MaintenanceUpdate,
+  RuleDueSaved,
+  StagePreviewAnswer,
+  StageRuleFields as StageRuleBody,
+} from '@/api/schema';
 import type { RuleBreak } from '@/conversation';
 import type { Dest } from './board';
 import { pageOwnersQuery, QUIET_STALE_MS, queryClient, quietRoot, write } from '@/data';
@@ -566,6 +577,19 @@ export const stageRulesQuery = (status: 'active' | 'suggested') =>
     queryFn: ({ signal }): Promise<StageRules> =>
       operation('GET /api/v2/stage-rules', { query: status === 'suggested' ? { status: 'suggested' } : {} }, { signal }),
   });
+
+/** What a stage's unsaved rules would do (POST /api/v2/pipelines/{id}/stages/{sid}/preview): a draft Skip this stage when
+    and a draft decision model check asked of the stage's last few tasks the person may read, beside the saved ones, and
+    how many open tasks a save could move at once. It changes nothing but the company's Decide spend (429 at its cap). */
+export function previewStage(pipeline: string, stage: string, draft: { skip: string; check: string }, signal?: AbortSignal): Promise<StagePreviewAnswer> {
+  const skip = draft.skip.trim();
+  const check = draft.check.trim();
+  return operation(
+    'POST /api/v2/pipelines/{pipeline_id}/stages/{stage_id}/preview',
+    { path: { pipeline_id: pipeline, stage_id: stage }, body: { skip_rule: skip ? { question: skip } : null, check_rubric: check || null, limit: 5 } },
+    { signal },
+  );
+}
 
 export const ruleGroupsQuery = queryOptions({
   queryKey: ['rules', 'groups'],

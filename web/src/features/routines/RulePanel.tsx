@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
 import { answerLine, jumpTo, RuleCheck } from '@/conversation';
 import { queryClient, useActors } from '@/data';
@@ -25,7 +26,7 @@ import { Face, press, RemoveItem, useConfirmRemove, useName, Verb, Word } from '
 import { orgRulesQuery, partiesOf, ruleBreaksQuery, ruleHistoryMore, ruleHistoryQuery, ruleSourcesQuery, stageRulesQuery, teamsQuery, type RuleBreaks } from './queries';
 import type { RuleBreak } from '@/conversation';
 import type { OrgRule, RuleHold, RuleVersion, StageRule } from './types';
-import { agentWords, BROKEN, cap, dayWords, exactWords, STAGE_EVENTS, STAGE_THENS, STAGE_TIMERS, stageParts } from './words';
+import { agentWords, BROKEN, cap, dayWords, exactWords, isSkipRule, STAGE_EVENTS, STAGE_THENS, STAGE_TIMERS, stageParts } from './words';
 
 /* One rule, as a panel (rules.js rulePanel): When, Check and Then as facts, then the tasks it holds. Edit turns the
    panel into the rule's editor; `org:new` and `stage:new` open the editor empty. */
@@ -317,10 +318,14 @@ function StageView({ id, onClose }: { id: string; onClose: () => void }) {
   const teams = useQuery(teamsQuery).data ?? [];
   const [editing, setEditing] = useState(false);
   const remove = useConfirmRemove();
+  const navigate = useNavigate();
   if (!r) return <Gone title="Rule" loading={loading} onClose={onClose} />;
-  if (editing) return <StageEditor rule={r} onDone={() => setEditing(false)} onClose={onClose} />;
+  // A stage's Skip this stage when is saved with its pipeline: it is changed in the pipeline editor, never this form.
+  const skip = isSkipRule(r);
+  if (editing && !skip) return <StageEditor rule={r} onDone={() => setEditing(false)} onClose={onClose} />;
   const parts = stageParts(r, (tid) => teams.find((g) => g.id === tid)?.name);
   const tmp = r.id.startsWith('tmp:');
+  const edit = () => (skip ? void navigate({ to: `/tasks/${encodeURIComponent(r.pipeline_id)}/edit` }) : setEditing(true));
   return (
     <SidePanel
       className="rr"
@@ -331,7 +336,7 @@ function StageView({ id, onClose }: { id: string; onClose: () => void }) {
         <Head
           can={r.can_edit !== false && r.status !== 'suggested'}
           tmp={tmp}
-          onEdit={() => setEditing(true)}
+          onEdit={edit}
           onRemove={() => remove.confirm(r.name || 'this rule', () => void press('rules.remove', { rule: r.id, kind: 'stage' }))}
         />
       }
@@ -348,7 +353,7 @@ function StageView({ id, onClose }: { id: string; onClose: () => void }) {
       </section>
       {r.jev && (
         <section className="rail-sec">
-          <h3>Decision model</h3>
+          <h3>{skip ? 'Skip this stage when' : 'Decision model'}</h3>
           <p className="inst t-read">{r.jev}</p>
         </section>
       )}

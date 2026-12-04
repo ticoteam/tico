@@ -13,6 +13,18 @@ STAGE_SIDE = {
     "description": "A side stage is a work stage that tasks enter and leave by hand. It follows a main work stage.",
 }
 STAGE_PLACE = obj({"id": "s", "name": "s", "side": "b"})
+# A stage's Skip this stage when, saved in the same transaction as the record (pipeline_settings._write_skip_rules).
+STAGE_SKIP_RULE = {
+    "type": ["object", "null"],
+    "properties": {
+        "question": {"type": ["string", "null"], "maxLength": 1000},
+        "rule_id": {"type": ["string", "null"]},
+        "revision": {"type": ["integer", "null"], "minimum": 1},
+    },
+    "description": "Left out, the stage's Skip this stage when stays. null retires it. A question adds or changes it; "
+    "an empty question retires it. rule_id and revision are the rule as you read it (none: you read no rule): one "
+    "added, changed or retired since answers 409 rule_changed and nothing is saved",
+}
 
 SCHEMAS.update(
     {
@@ -32,7 +44,7 @@ SCHEMAS.update(
                     "description": "The furthest end a bot's snooze may have, in hours; null for no limit. Left out, "
                     "it stays",
                 },
-                "stages": items(obj({"side": STAGE_SIDE}, required=[])),
+                "stages": items(obj({"side": STAGE_SIDE, "skip_rule": STAGE_SKIP_RULE}, required=[])),
             },
             required=[],
         ),

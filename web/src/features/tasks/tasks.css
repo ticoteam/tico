@@ -125,6 +125,8 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 .pe-facts .w-pname+.w-pgoal{grid-column:span 3}
 html[data-layout="cards"] .pe-facts{grid-template-columns:minmax(0,1fr) 88px}
 html[data-layout="cards"] .pe-facts :is(.w-pgoal,.w-manager,.w-pname){grid-column:1/-1}
+.pe-snooze{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:var(--s-3)}
+.pe-snooze>.f{flex:0 1 180px;min-width:0}
 .pe-facts .f,.ps-facts .f{justify-items:stretch}
 /* an open stage's facts on one line (more.js stage): Goal, Owner, Limit, then Side; a phone stacks Goal and Owner */
 .ps-facts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,240px) 74px auto;gap:var(--s-3);align-items:end;margin-bottom:var(--s-2)}

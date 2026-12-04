@@ -345,6 +345,21 @@ export const STAGE_THENS = [
   { value: 'tell_owner', label: 'Tell the owner' },
   { value: 'move_back', label: 'Move back' },
 ] as const;
+/** What a stage rule does, in words: the Then choices, and a stage's own Skip this stage when (saved in the pipeline
+    editor, never chosen here). */
+const THEN_WORDS: Record<string, string> = { ...Object.fromEntries(STAGE_THENS.map((t) => [t.value, t.label])), skip: 'Skip this stage' };
+
+/** A stage's Skip this stage when: its question is what the rule is, so the rule acts. */
+export const isSkipRule = (r: Pick<StageRule, 'then'>) => r.then === 'skip';
+
+/** A server's reason with its wire field names said the way the pages say them: never a field's raw name. */
+export function wireWords(text: string): string {
+  return text
+    .replace(/\b(?:body\.)?(?:stages\[\d+\]\.)?skip_rule\.question\b/g, 'Skip this stage when')
+    .replace(/\b(?:body\.)?(?:stages\[\d+\]\.)?(?:requirements\[\d+\]\.)?settings\.rubric\b/g, 'Ready to leave when')
+    .replace(/\b(?:body\.)?(?:stage\.)?(?:jev|decisionModel)\b/gi, 'decision model question');
+}
+
 export const BROKEN = [
   { value: 'block', label: 'Block' },
   { value: 'escalate', label: 'Escalate' },
@@ -392,7 +407,7 @@ export function stageParts(
     return [condWords(k, v, team)];
   });
   if (r.jev) ifs.push('the decision model decides');
-  const then = STAGE_THENS.find((t) => t.value === r.then)?.label ?? 'It acts';
+  const then = THEN_WORDS[r.then] ?? 'It acts';
   return [stageWhen(r, (r.stage_names ?? []).join(' or ')), ...(ifs.length ? [ifs.join(', ')] : []), then];
 }
 
