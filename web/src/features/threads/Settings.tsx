@@ -25,7 +25,8 @@ const KEEP = [
 type Keep = (typeof KEEP)[number]['value'];
 
 /** Rooms that are not a plain thread: an agent's Home, a task's chat, a meeting's. */
-const special = (t: Thread) => t.audience === 'home' || t.audience === 'task' || t.audience === 'meeting' || !!t.task_id;
+const special = (t: Thread) =>
+  t.audience === 'home' || t.audience === 'shared' || t.audience === 'task' || t.audience === 'meeting' || !!t.task_id;
 
 /**
  * One thread's settings beyond the ⋯ menu: how it notifies you, who can read it, pinned for everyone, how long it keeps

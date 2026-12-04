@@ -1306,7 +1306,7 @@ def still_addressed(c: Any, message: Any, bot: Any) -> bool:
     if root is None or root.get("audience") not in T.AUDIENCES:
         return True
     audience = T.audience_of(root)
-    if audience == "task" or (
+    if audience in ("task", "shared") or (
         audience != "members" and H.message_task_id(message, H.conversation(c, got(thread)["id"]))
     ):
         return True

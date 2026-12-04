@@ -334,10 +334,10 @@ def _open_dm(c: Any, actor: Any, resolved: Any, legacy: Any = True):
             return r[0]
     if not legacy:
         return None
-    # A migrated DM or personal chat has no stored audience: its participant list is who it is with.
+    # A legacy direct DM or personal chat has participants without thread_members rows.
     for r in c.execute(
         "SELECT c.id, c.participants, c.scope, c.owner_id FROM conversations c "
-        "WHERE c.audience IS NULL AND c.kind='chat' AND c.task_id IS NULL AND c.parent_id IS NULL "
+        "WHERE c.audience IN ('participants','personal') AND c.kind='chat' AND c.task_id IS NULL AND c.parent_id IS NULL "
         "AND c.closed_at IS NULL AND c.archived_at IS NULL "
         "AND COALESCE(c.scope,'direct') IN ('direct','personal') "
         f"AND EXISTS (SELECT 1 FROM {T._PARTICIPANTS.format(r='c')} WHERE value=?) "  # pyright: ignore[reportPrivateUsage]
@@ -461,18 +461,11 @@ def home(c: Any, owner_id: Any, *, create: Any = True):
     if owner.startswith("bot:"):
         owner = H.resolve_actor(c, owner) or owner  # a bot named by its slug: the Home is stored under its id
     row = c.execute(
-        "SELECT id FROM conversations WHERE audience='home' AND owner_id=? AND closed_at IS NULL "
-        "AND archived_at IS NULL LIMIT 1",
+        "SELECT id FROM conversations WHERE audience IN ('home','shared') AND parent_id IS NULL AND owner_id=? "
+        "AND closed_at IS NULL AND archived_at IS NULL ORDER BY CASE audience WHEN 'home' THEN 0 ELSE 1 END, "
+        "COALESCE(last_message_at,created_at) DESC LIMIT 1",
         (owner,),
     ).fetchone()
-    if row is None and owner.startswith("bot:"):
-        # A bot's shared room is its Home (the migration keeps one open per bot).
-        row = c.execute(
-            f"SELECT id FROM conversations c WHERE c.scope='shared' AND c.closed_at IS NULL AND "
-            f"c.archived_at IS NULL AND COALESCE(c.room_key,'')<>'' AND {T._ROOM_BOT.format(r='c')}=? "  # pyright: ignore[reportPrivateUsage]
-            "ORDER BY COALESCE(c.last_message_at,c.created_at) DESC LIMIT 1",
-            (owner[4:],),
-        ).fetchone()
     if row:
         return T.thread_row(c, row[0])
     if not create:
