@@ -343,22 +343,12 @@ def manages(pid, kind, ident, roster, employees, archived=(), bare_people=False)
         return False
     if kind == "person" and _clean(ident) == pid:
         return True
-    parent, seen = org_parent(kind, ident, roster, employees, archived, bare_people), set()
-    while parent and parent not in seen:
-        seen.add(parent)
-        if parent == "p:" + pid:
-            return True
-        head, _, rest = parent.partition(":")
-        if head == "g":
-            group = ((roster or {}).get("org_groups") or {}).get(rest) or {}
-            parent = ("p:" + _clean(group.get("reports_to"))) if _clean(group.get("reports_to")) else ""
-        elif head == "p":
-            parent = org_parent("person", rest, roster, employees, archived, bare_people)
-        elif head == "b":
-            parent = org_parent("bot", rest, roster, employees, archived, bare_people)
-        else:
-            parent = ""
-    return False
+    if kind not in ("person", "bot"):
+        return False
+    from . import org_chain
+
+    target = ("human:" if kind == "person" else "bot:") + _clean(ident)
+    return ("human:" + pid) in org_chain.ancestors(target, roster, employees, archived, bare_people=bare_people)
 
 
 def bots_of(pid, roster, employees):

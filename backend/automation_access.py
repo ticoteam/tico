@@ -91,11 +91,9 @@ class Chart:
 
     def above(self: Any, key: Any) -> Any:
         """Every key above this one, nearest first."""
-        out, at = cast("list[Any]", []), self.up(key)
-        while at and at not in out and at != key:
-            out.append(at)
-            at = self.up(at)
-        return out
+        from . import org_chain
+
+        return org_chain.walk(key, self.up)
 
     def lead(self: Any, gid: Any) -> Any:
         """The group's lead (CONTRACT §3 `lead`), else the person it reports to."""

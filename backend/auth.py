@@ -351,13 +351,9 @@ def validate_identity(c, who):
 
 def above(parents, me, slug):
     """Whether the bot `me` is above `slug` in the `reports_to` chain; `parents` is {bot: reports_to}."""
-    seen, parent = {slug}, parents.get(slug, "")
-    while parent and parent not in seen:
-        if parent == me:
-            return True
-        seen.add(parent)
-        parent = parents.get(parent, "")
-    return False
+    from . import org_chain
+
+    return org_chain.bot_above(parents, me, slug)
 
 
 def _own_ask_to_a_person(who, row):
