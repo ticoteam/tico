@@ -12,12 +12,11 @@ from typing import TYPE_CHECKING, Literal
 
 from fastapi import Request
 from pydantic import Field
-from clients import git_repository, sessions
+from clients import git_repository
 
 from . import api_routing, hubdb as H, repositories as R, runner_wire, worktree_waits as waits
 from .auth import validate_identity
 from .deps import Injected
-from .live_privacy import ROOM_PREFIX
 from .models import Contract
 from .slugs import slugify
 from .store import Problem, readiness_document
@@ -1781,29 +1780,6 @@ def session_tasks(request: Request, body: SessionTasks, deps: Injected):
             raise Problem('forbidden', 'A registered computer is required', 403)
         out = []
         for item in body.sessions:
-            if item.task.startswith(sessions.LEGACY_MEETING_FOLDER):
-                # Older runners still need to clean up worktrees made before the hub upgrade.
-                conv = item.task[len(sessions.LEGACY_MEETING_FOLDER) :]
-                if c.execute(
-                    "SELECT 1 FROM attempts WHERE runner_id=? AND bot_id=? AND lane=?",
-                    (who.runner_id, item.bot, sessions.LEGACY_MEETING_LANE + conv),
-                ).fetchone():
-                    room = c.execute("SELECT room_key FROM conversations WHERE id=?", (conv,)).fetchone()
-                    key = (room["room_key"] if room else "") or ""
-                    meeting = (
-                        key.startswith(ROOM_PREFIX)
-                        and c.execute(
-                            "SELECT state FROM live_meetings WHERE id=?", (key[len(ROOM_PREFIX) :],)
-                        ).fetchone()
-                    )
-                    out.append(
-                        {
-                            'bot': item.bot,
-                            'task': item.task,
-                            'status': 'open' if meeting and meeting['state'] != 'ended' else 'done',
-                        }
-                    )
-                continue
             # The owner and when that bot's last turn in the lane ended (a running one: when it started) let a
             # low disk take away idle worktrees of open tasks, other bots' tasks first (runner-rs/src/disk_clean.rs).
             row = c.execute(

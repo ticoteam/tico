@@ -936,13 +936,7 @@ def job_refusal(
     ):
         return "cooling_off"  # a check on a Tico model waits on the Gateway's hold and its one probe
     lane = E.job_lane(c, job["bot_id"], config, message, conversation)
-    # A hub upgrade leaves active meeting attempts on the lane they were leased with.
-    if (
-        (job["bot_id"], lane) in busy
-        or (job["bot_id"], E.sessions.LEGACY_MEETING_LANE + message["conversation_id"]) in busy
-        or (job["bot_id"], task_id) in live
-        or E.filer_live(c, message)
-    ):
+    if (job["bot_id"], lane) in busy or (job["bot_id"], task_id) in live or E.filer_live(c, message):
         return "lane_held"
     if E.turn_moved_on(c, job["bot_id"], task_id, refs, live or None):
         return "task_turn_out"

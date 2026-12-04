@@ -13,10 +13,6 @@ BOT_THREAD = "bot"
 # the bot's main checkout and so run one at a time.
 MAIN_LANE = "main"
 
-# Existing attempts and runner checkouts still name the retired lane and folder during an upgrade.
-LEGACY_MEETING_LANE = "private:"
-LEGACY_MEETING_FOLDER = "private-"
-
 
 def stateless(config):
     """Whether the bot keeps nothing from one task to the next. The server sets `stateless` on the config it hands
