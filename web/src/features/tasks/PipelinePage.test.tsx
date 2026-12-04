@@ -401,31 +401,18 @@ describe('A stage’s rules, saved with the pipeline', () => {
     fireEvent.change(within(step(packing, 'Ready to leave when…')).getByRole('textbox', { name: 'Ready to leave when…' }), { target: { value: 'Packed and labeled ' } });
     fireEvent.click(within(step(packing, 'Hard gates')).getByRole('button', { name: 'Add hard gate' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /Person OK/ }));
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Max snoozes' }), { target: { value: '4' } });
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Max snooze hours' }), { target: { value: '12' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({
       url: '/api/v2/pipelines/ops',
       body: {
         settings_version: 5,
-        max_snoozes: 4,
-        max_snooze_hours: 12,
         stages: [
           { id: 'o1', requirements: [] },
           { id: 'o2', requirements: [{ kind: 'owner_done' }, { kind: 'check', settings: { rubric: 'Packed and labeled' } }, { kind: 'ok', who_oks: 'people_only' }] },
         ],
       },
     });
-  });
-
-  it('a snooze limit past the most the server takes holds Save back', async () => {
-    backend(REC, []);
-    show(<PipelinePage pipeline="ops" fresh={false} />, '/tasks/ops/edit');
-    fireEvent.change(await screen.findByRole('spinbutton', { name: 'Max snoozes' }), { target: { value: '500' } });
-    expect(screen.getByText('From 1 to 100')).toBeTruthy();
-    const save = screen.getByRole('button', { name: 'Save' });
-    expect(save.hasAttribute('disabled') || save.getAttribute('aria-disabled') === 'true').toBe(true);
   });
 
   it('saves Skip this stage when inside the pipeline’s one save, as a stage that had no rule when it was read', async () => {
@@ -592,7 +579,7 @@ describe('A stage’s rules, saved with the pipeline', () => {
     expect(off(within(step(packing, 'Skip this stage when…')).getByRole('textbox', { name: 'Skip this stage when…' }))).toBe(true);
     expect(off(within(step(packing, 'Ready to leave when…')).getByRole('textbox', { name: 'Ready to leave when…' }))).toBe(true);
     expect(within(packing).queryByRole('button', { name: 'Add hard gate' })).toBeNull();
-    expect(off(screen.getByRole('spinbutton', { name: 'Max snoozes' }))).toBe(true);
+    expect(off(screen.getByRole('textbox', { name: 'Prefix' }))).toBe(true);
     land(new Response(JSON.stringify({ pipeline: { ...REC, goal: 'Faster', settings_version: 6 } }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     await waitFor(() => expect(posts).toHaveLength(1));
   });
@@ -607,13 +594,10 @@ describe('A stage’s rules, saved with the pipeline', () => {
   });
 
   it('one the record says may not change the pipeline changes nothing on it, though the board listing says they may', async () => {
-    backend({ ...REC, may_change: false, max_snoozes: 3 }, [SKIP]);
+    backend({ ...REC, may_change: false }, [SKIP]);
     show(<PipelinePage pipeline="ops" fresh={false} />, '/tasks/ops/edit');
     const off = (el: HTMLElement) => el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
-    const snoozes = (await screen.findByRole('spinbutton', { name: 'Max snoozes' })) as HTMLInputElement;
-    expect(snoozes.value).toBe('3');
-    expect(off(snoozes)).toBe(true);
-    expect(off(screen.getByRole('textbox', { name: 'Goal' }))).toBe(true);
+    expect(off(await screen.findByRole('textbox', { name: 'Goal' }))).toBe(true);
     expect(off(screen.getByRole('textbox', { name: 'Prefix' }))).toBe(true);
     expect(off(screen.getByRole('combobox', { name: 'Manager' }))).toBe(true);
     expect(off(screen.getByRole('button', { name: 'Add stage' }))).toBe(true);

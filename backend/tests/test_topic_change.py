@@ -335,7 +335,7 @@ def test_the_topic_clear_leaves_the_same_state_as_the_manual_clear(chat):
 # -------------------------------------------------------------------------------- no clear
 
 
-def test_a_refer_back_an_unsure_answer_an_error_the_cap_or_the_budget_sends_in_the_same_session(chat):
+def test_a_refer_back_an_unsure_answer_an_error_the_cap_or_the_budget_sends_in_the_same_session(chat, monkeypatch):
     api, machine, conversation, model, usage = chat
     unchanged = {"epoch": 0, "bot_epoch": 0, "thread": True}
 
@@ -365,7 +365,11 @@ def test_a_refer_back_an_unsure_answer_an_error_the_cap_or_the_budget_sends_in_t
         assert checks(api)[-1]["clear"] is False and checks(api)[-1]["error"]
     model.fail = None
 
-    api.app.state.store.settings.decisions_daily_calls_owner = 0
+    from backend import limits
+
+    monkeypatch.setitem(limits.CEILINGS, "decide.call", {"day": 1})
+    with api.app.state.store.transaction() as c:
+        limits.record(c, "spent-topic", {"human:ana": "decide.call"})
     model.calls.clear()
     send(UNRELATED)
     assert model.calls == [] and checks(api)[-1]["error"] == "budget"

@@ -325,7 +325,8 @@ mode. Each provider keeps what it receives under its own terms.
 Of each decision and market ask, the server keeps an audit event, never the text that was sent: `judge.call` (the label,
 the number of questions, the value and confidence per answer, the model, token usage and latency; Slack routing adds the
 Slack event id) and `market.ask` (the model, the latency, how many excerpts and how long the question was). Each actor
-has a daily cap on these calls (`TICO_DECISIONS_DAILY_CALLS_OWNER`, `_HUMAN`, `_BOT`; README.md).
+has a sliding 24-hour call ceiling in `backend/limits.py` (`decide.call`; market asks use their own `market:<actor>`
+scope), plus the team's monthly USD cap (`TICO_DECISIONS_MONTHLY_USD`; README.md).
 
 ## Tico models through Tico HQ
 

@@ -1,8 +1,7 @@
 """The limits on a bot's snoozes (task_engine.snooze_limit, `task.snooze` in backend/limits.py): how often a task is
 snoozed, and how far off (BOT_SNOOZE_DAYS; a snooze with no end gets BOT_SNOOZE_DEFAULT_DAYS). A snooze past either is
 refused with what to do instead, never shortened. A person's snooze and a customer wait are not held to them. Past the
-limits the snooze route refuses before the org rule check's model call. A pipeline's old `max_snoozes` and
-`max_snooze_hours` are still saved as they were, and nothing reads them.
+limits the snooze route refuses before the org rule check's model call.
 
 Synthetic rows only (backend/tests/helpers/engine.py).
 """
@@ -10,7 +9,6 @@ Synthetic rows only (backend/tests/helpers/engine.py).
 import pytest
 
 from backend import limits
-from backend import pipeline_settings as PS
 from backend import task_engine as E
 from backend.store import H
 from backend.tests.helpers import engine as X
@@ -31,12 +29,6 @@ def c(company):
         X.bot(conn, "lead")
         conn.execute("UPDATE pipelines SET manager_id='bot:lead' WHERE id='general'")
         yield conn
-
-
-def _limits(c, **limits):
-    record = PS.read(c, "general")
-    assert record is not None
-    return PS.save(c, ANA, {**record, **limits}, record["settings_version"])
 
 
 def _snooze(c, task_id, until=FAR, by=BOT, why="Vendor replies later"):
@@ -81,24 +73,6 @@ def test_a_bots_snooze_with_no_end_ends_in_a_week_and_tells_nobody(c):
     assert out["snooze"]["until_at"] == H.shift(out["snooze"]["created_at"], days=E.BOT_SNOOZE_DEFAULT_DAYS)
     assert not c.execute("SELECT 1 FROM messages WHERE recipient_id='bot:lead'").fetchone()
     assert _snooze(c, row["id"], until=None, by=ANA)["snooze"]["until_at"] is None  # a person's may have no end
-
-
-def test_only_a_person_sets_the_limits_and_a_record_that_leaves_them_out_keeps_them(c):
-    saved = _limits(c, max_snoozes=2, max_snooze_hours=72)
-    assert (saved["max_snoozes"], saved["max_snooze_hours"]) == (2, 72)
-    record = PS.read(c, "general")
-    assert record is not None
-    kept = {k: v for k, v in record.items() if k not in PS.SNOOZE_LIMITS}
-    again = PS.save(c, ANA, {**kept, "goal": "Everything else"}, record["settings_version"])
-    assert (again["max_snoozes"], again["max_snooze_hours"]) == (2, 72)
-    with pytest.raises(H.Refused, match="Only a person changes how often or how long"):
-        PS.save(c, "bot:lead", {**again, "max_snoozes": 5}, again["settings_version"])
-    with pytest.raises(H.Refused, match="whole number from 1 to"):
-        PS.save(c, ANA, {**again, "max_snoozes": 0}, again["settings_version"])
-    cleared = PS.save(c, ANA, {**again, "max_snoozes": None, "max_snooze_hours": None}, again["settings_version"])
-    assert (cleared["max_snoozes"], cleared["max_snooze_hours"]) == (None, None)
-    log = c.execute("SELECT detail FROM events WHERE action='pipeline.save' ORDER BY rowid").fetchall()
-    assert any("max_snoozes" in str(r[0]) for r in log)
 
 
 def test_the_snooze_route_refuses_a_bot_past_the_limit_with_what_to_do_next(api):
@@ -200,29 +174,6 @@ def _customer_thread(c):
         (mid, thread, BOT, H.now(), mid),
     )
     return thread, H.message(c, mid)["seq"]
-
-
-def test_limits_past_their_bounds_are_refused_and_a_large_one_never_breaks_a_snooze(c):
-    record = PS.read(c, "general")
-    assert record is not None
-    for field, value in (("max_snoozes", 2**63), ("max_snoozes", PS.MOST_SNOOZES + 1)):
-        with pytest.raises(H.Refused, match=f"from 1 to {PS.MOST_SNOOZES}"):
-            PS.save(c, ANA, {**record, field: value}, record["settings_version"])
-    with pytest.raises(H.Refused, match=f"from 1 to {PS.LONGEST_SNOOZE_HOURS}"):
-        PS.save(c, ANA, {**record, "max_snooze_hours": 100_000_000}, record["settings_version"])
-    saved = PS.save(c, ANA, {**record, "max_snooze_hours": PS.LONGEST_SNOOZE_HOURS}, record["settings_version"])
-    assert saved["max_snooze_hours"] == PS.LONGEST_SNOOZE_HOURS
-    # A value written before the bounds (or by hand) is compared as a span: no date is made out of range.
-    c.execute("UPDATE pipelines SET max_snooze_hours=100000000 WHERE id='general'")
-    row = X.new_task(c, ANA, "Chase the vendor", assignee=BOT)
-    soon = H.shift(H.now(), hours=1)
-    assert _snooze(c, row["id"], until=soon)["snooze"]["until_at"] == soon
-
-
-def test_the_published_bounds_are_the_ones_a_save_holds():
-    from backend.api_schemas import pipelines as schema
-
-    assert (schema.MOST_SNOOZES, schema.LONGEST_SNOOZE_HOURS) == (PS.MOST_SNOOZES, PS.LONGEST_SNOOZE_HOURS)
 
 
 def test_a_snooze_past_the_limit_is_refused_before_the_org_rule_check_even_when_a_rule_matches(ruled):

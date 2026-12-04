@@ -69,8 +69,8 @@ order, one short HTTP attempt each with no client-side retries on top of the gat
 (`tico-decide-low`), then Jev on your own TypeSafe key if you set one; no other model is asked. A failure moves on to
 the next, so an outage costs at most eleven attempts per provider per question batch for a message.
 
-Routing a message is a decision call on the server's key, so it counts against the sender's daily decision cap
-(`TICO_DECISIONS_DAILY_CALLS_OWNER` / `_HUMAN`, the same cap as `POST /api/v2/decisions`) and is audited as one
+Routing a message is a decision call on the server's key, so it counts against the sender's sliding 24-hour
+`decide.call` limit (`backend/limits.py`, the same ceiling as `POST /api/v2/decisions`) and is audited as one
 `judge.call` event by the sender (`via: slack`, the label, the question count, the provider and model that answered, usage and latency; never the
 text, and a failed call keeps only its error code, never the provider's error text). A message counts once, when it is routed or finally fails, however many tries it took. Over the cap the decision
 model is not asked: the message goes to the assistant (or Agent Ops) with `routed_by: budget` and the reason on it, and when

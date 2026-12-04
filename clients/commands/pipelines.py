@@ -483,8 +483,7 @@ def _confirmed(args, name):
 
 # A stage has no expected time any more: the flag only says what holds a bot to time instead.
 EXPECTED_MOVED = (
-    "A stage has no expected time any more: the pipeline limits how often and how long a bot snoozes a task "
-    "(tico pipeline update <id> --max-snoozes N --max-snooze-hours N)"
+    "A stage has no expected time any more: a bot's snooze is bounded by `task.snooze` in backend/limits.py"
 )
 
 
@@ -649,9 +648,8 @@ def pipeline_create(api, args):
 
 @tool(
     "tico_pipeline_update",
-    "Change a pipeline's own fields: name, goal, manager, owner, prefix, private (only while it holds no task), and "
-    "a person sets how often and how long a bot may snooze a task (max_snoozes, max_snooze_hours; 0 for the "
-    "default). Its stages change with tico_stage_*. The company's owner and Admins, the pipeline's owner or its "
+    "Change a pipeline's own fields: name, goal, manager, owner, prefix, private (only while it holds no task). "
+    "Its stages change with tico_stage_*. The company's owner and Admins, the pipeline's owner or its "
     "manager. "
     'Example: tico pipeline update product --goal "Specs a builder can build from"',
     {
@@ -662,18 +660,6 @@ def pipeline_create(api, args):
         "owner": _s("Its owner: human:<id>, or a bot"),
         "prefix": _s("One or two letters its task numbers start with"),
         "private": {"type": "boolean", "description": "Its tasks are read only by its manager and the company's owner"},
-        "max_snoozes": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 100,
-            "description": "How many times a bot may snooze a task in one stage; 0 for the default, 3",
-        },
-        "max_snooze_hours": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 8784,
-            "description": "The furthest end a bot's snooze may have, in hours; 0 for no limit",
-        },
         "version": VERSION_SEEN,
     },
     required=("pipeline",),
@@ -684,9 +670,6 @@ def pipeline_update(api, args):
     for arg, field in (("name", "name"), ("goal", "goal"), ("prefix", "prefix"), ("private", "private")):
         if args.get(arg) is not None:
             record[field] = args[arg]
-    for field in ("max_snoozes", "max_snooze_hours"):
-        if args.get(field) is not None:
-            record[field] = args[field] or None  # 0: back to the default
     for arg, field in (("manager", "manager_id"), ("owner", "owner_id")):
         if args.get(arg):
             record[field] = _actor(api, args[arg])
@@ -1410,7 +1393,7 @@ CLI = (
     ),
     Command(
         "pipeline update",
-        "change a pipeline's name, goal, manager, owner, prefix, privacy or snooze limits (its stages change with "
+        "change a pipeline's name, goal, manager, owner, prefix or privacy (its stages change with "
         "tico stage)" + CHANGERS,
         args=(_either("private"),),
         example='tico pipeline update product --goal "Specs a builder can build from"',

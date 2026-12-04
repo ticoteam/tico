@@ -51,7 +51,8 @@ from . import api_routing
 from .deps import Injected
 from .models import Contract
 from .decision_slots import NEUTRAL, REFUSED, Calls
-from .judge import audit_detail, daily_cap, over_spend_cap, server_engine, used_today
+from . import limits
+from .judge import DECIDE_CALL, audit_detail, over_spend_cap, release_call, reserve_call, server_engine
 from .store import H, Problem
 
 LOG = logging.getLogger("tico.ask_ingest")
@@ -392,12 +393,15 @@ def preflight(store, primary, who, target, title, text, kind="task"):
             if engine is None:
                 # No decision model at all is Decide off: nothing to record. The month's cap is a failure kept.
                 return {**verdict, "error": "spend_cap"} if over_spend_cap(c, store.settings) else None
-            if used_today(c, H.TICO_ACTOR) >= daily_cap(store.settings, "bot"):
-                return {**verdict, "error": "budget"}
             items = open_items(c, person, who.actor)
             asker = _bot_line(c, who.actor)
             person_name = H.person_name(c, H.actor_id(person)) or H.actor_id(person)
+        taken = reserve_call(store, H.TICO_ACTOR, DECIDE_CALL)
+        if isinstance(taken, limits.Limited):
+            return {**verdict, "error": "budget"}
         answers, call, error = _judge(store, engine, qset, own, items, asker, person_name, title, text, kind)
+        if error in ("busy", "breaker", "spend_cap", "unconfigured"):
+            release_call(store, taken)
         verdict.update(answers=answers, call=call, error=error)
         return {**verdict, "items": {n: i for n, (i, _) in items.items()}, "criteria": _criteria(own)}
     except Exception as exc:  # the gate never stops the write

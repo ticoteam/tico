@@ -37,7 +37,6 @@ The step result is {status, reason, checked, found, woke, cost_usd, details}; `w
 out, else 0.
 """
 
-import json
 import logging
 from datetime import datetime, timezone
 
@@ -54,67 +53,11 @@ AGENT_OPS = MH.AGENT_OPS
 REGISTRY_PREFIX = HM.TASK_PREFIX  # registry_metadata key per signature: {task, keys, count, cleared, severity, action}
 BUSY_FRESH_HOURS = 2  # a busy process not posted this long clears: its computer stopped sampling
 REREPORT_HOURS = 24  # a Tico bug already reported is reported again (a comment) at most this often
-WAKE_KEY = "health-wake:pending"  # registry_metadata: the task ids whose Agent Ops wake waits (the gate refused it, or a comment failed)
+WAKE_KEY = HM.WAKE_KEY  # registry_metadata: task ids whose Agent Ops wake waits (owned by health_monitor)
 WAKE_LIST = 20  # the wake comment names this many tasks; the rest are counted
+TAGS = HM.TAGS
+tag_of = HM.tag_of
 
-# How fast a check files. "urgent": on the first run that finds it. Any check not listed is "noisy": it files on the second
-# run that finds it, so a problem that comes and goes in one run does not wake anyone. Page checks are listed by their
-# Health page id (the part before the first colon: `disk:<computer>` is `disk`).
-TAGS = {
-    # urgent: Tico's own pipeline is failing (a push, a worktree, the event stream, runner requests), a busy process
-    # the runner already confirmed over two samples, the database and its write lock, backups, and sign-in
-    "push_stuck": "urgent",
-    "worktree_error": "urgent",
-    "worktree_fallback": "urgent",
-    "cannot_fetch": "urgent",
-    "event_stream": "urgent",
-    "worker_died": "urgent",  # a server's background worker is dead until a restart: nothing comes back on its own
-    "readiness_403": "urgent",
-    "local_busy": "urgent",
-    "lease_overdue": "urgent",
-    "sign_in_held": "urgent",
-    "long_holds": "urgent",
-    "runner_errors": "urgent",
-    "backups": "urgent",
-    "credential_kms": "urgent",
-    "github_auth": "urgent",
-    "computer_signin": "urgent",
-    "models": "urgent",
-    "gateway": "urgent",
-    "hook_relay": "urgent",
-    "never_stuck": "urgent",  # a rule that holds at all times is broken (never_stuck.rules_hold): an engine bug
-    "update_stuck": "urgent",  # already held 45 minutes or still 15 (runner_versions.stuck): no blip
-    # noisy (the default for anything else): a state that can be a blip, a slow or idle computer, a usage limit, a version
-    "runner_outdated": "noisy",
-    "limited_no_fallback": "noisy",
-    "default_login_limited": "noisy",
-    "runner_restarting": "noisy",
-    "stuck_setup": "noisy",
-    "computer_silent": "noisy",
-    "queue_idle": "noisy",
-    "server_cpu": "noisy",
-    "run_hold": "noisy",
-    "new_sessions": "noisy",
-    "turn_budget": "noisy",
-    "reviewer_holds_tasks": "noisy",
-    "responder_has_tasks": "noisy",
-    "doer_idle": "noisy",
-    "org_rules_unchecked": "noisy",
-    "refused_again": "noisy",
-    "webhook_stuck": "noisy",
-    "automation_overdue": "noisy",
-    "relay_silent": "noisy",
-    "recorder_drops": "noisy",
-    "queue": "noisy",
-    "computer_logins": "noisy",
-    "tokens": "noisy",
-    "slow": "noisy",
-    "runner_load": "noisy",
-    "performance": "noisy",
-    "disk": "noisy",
-    "turns": "noisy",
-    "turn_limit": "noisy",  # most often a limit lowered while the bot's turns ran: it clears as they end
-}
 # Health page checks this step files another way, so the page reader leaves them out: `invariant:<id>` rows are the
 # production checks, which the invariant reader files as `inv:<id>`; refused queued work is the code check's per-bot
 # `queue_refused` task, and slow runner requests are the code check's `runner_route_latency` Tico bug report.
@@ -132,21 +75,9 @@ FIX_PERSON = {
 }
 
 
-def tag_of(check_id):
-    """`urgent` or `noisy` for a finding's check id: a page check by its Health page id (`page:disk:<computer>` is `disk`),
-    a production check by its own id (`inv:lease_overdue` is `lease_overdue`)."""
-    if check_id.startswith("page:"):
-        base = check_id[len("page:") :].split(":", 1)[0]
-    elif check_id.startswith("inv:"):
-        base = check_id[len("inv:") :]
-    else:
-        base = check_id
-    return TAGS.get(base, "noisy")
-
-
 def task_of(c, signature):
     """The Agent Ops task open for a signature, or None (a closed one is not open)."""
-    task = _open(c, _reg_get(c, _reg_key(signature)).get("task"))
+    task = _open(c, HM.registry(c, signature).get("task"))
     return task["id"] if task else None
 
 
@@ -317,7 +248,7 @@ def _invariant_findings(c, now, at, notes, checks=None):
 # reports (health.view `filing`): a silent computer's outage is its own finding's (computer_silent). `apply` holds one of
 # these findings, not clears it, while the computers its last text named are silent: that is no recovery.
 OFFLINE_KEYS = ("page:computers", "page:waiting")
-OFFLINE_STATE = "health-offline:state"  # registry_metadata: per offline finding, the computers its last text named
+OFFLINE_STATE = HM.OFFLINE_STATE  # registry_metadata: per offline finding, the computers its last text named
 
 
 def _page_findings(c, ctx, notes, stuck=frozenset()):
@@ -469,7 +400,7 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, r
     }
     # A signature whose task a person closed, or anyone reopened, after the readers read is left whole for the next
     # scan: its findings are neither written nor cleared, and its task is not touched.
-    fenced = {sig for sig in _registered_signatures(c) if HM.moved_since(_reg_get(c, _reg_key(sig)), read)}
+    fenced = {sig for sig in HM.registered_signatures(c) if HM.moved_since(HM.registry(c, sig), read)}
     details["fenced"] = sorted(fenced)
     found = [item for item in found if item["signature"] not in fenced]
     seen = {item["key"]: item for item in found}
@@ -482,7 +413,7 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, r
     unread = set(notes.get("unread", []))
     offline = notes.get("offline")
     silent = set(offline["silent"]) if offline is not None else set()
-    named = _reg_get(c, OFFLINE_STATE) if offline is not None else {}
+    named = HM.offline_state(c) if offline is not None else {}
     stuck = set(offline.get("stuck", [])) if offline is not None else set()  # its own finding's: no aggregate names it
     held, held_sigs, kept_offline = {}, set(), {}
     for row in c.execute("SELECT key,signature,pending FROM health_findings WHERE present=1").fetchall():
@@ -512,8 +443,8 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, r
         was_present = bool(row and row["present"])
         # Urgent, bad and production checks file now. Any other files on its second run (its row was pending), and a
         # repeat of a filed one counts.
-        filed = was_present or HM.immediate(item)
-        pending = 0 if filed else 1
+        pending = 1 if HM.pending_on_run(was_present, item) else 0
+        filed = not pending
         first_seen = row["first_seen_at"] if was_present else now
         # A busy process keeps the sample time its computer posted (MH.record_idle): a run does not refresh it, so the process
         # clears when that time is too old (_busy_findings), not when a run happens to see it.
@@ -550,13 +481,13 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, r
     if offline is not None:  # what each offline finding names now, for the next run's hold (kept for held or fenced)
         state = {**kept_offline, **held}
         state.update({key: offline["named"][key] for key in OFFLINE_KEYS if key in seen})
-        _reg_set(c, OFFLINE_STATE, state)
+        HM.save_offline_state(c, state)
 
     # 3. Setup findings: one Agent Ops task per signature. Tico bugs are reported (returned for the caller to file). A task
     # registered for a signature with nothing filed left (a task seeded by the Health Monitor's retirement, or one whose
     # rows were lost) clears too, so Agent Ops is never left a task that nothing will ever close. Skipped on a run where a
     # reader failed: its rows are unread, not gone.
-    registered = set() if unread else _registered_signatures(c)
+    registered = set() if unread else HM.registered_signatures(c)
     current = HM.signals(c, found, now)
     # Decide's answers count only for the mark each judged: one whose signal moved since is asked again next run.
     valid, moved = HM.judged(fresh or {}, current)
@@ -608,7 +539,7 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
     """Opens or updates the Agent Ops task of a setup signature with its filed rows. A task that is new, comes back, gets
     worse or clears is added to `wakes` (one Agent Ops wake per run, `_wake`). A comment moves its marker only when it is
     written: a comment that fails is tried again on the next run. A new task needs the Health Monitor's yes (`_may_open`)."""
-    reg = _reg_get(c, _reg_key(sig))
+    reg = HM.registry(c, sig)
     task = _open(c, reg.get("task"))
     signal = gate["current"].get(sig) or {}
     total = sum(r["occurrences"] for r in rows)
@@ -636,7 +567,7 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
         reg.update(gen=gen, fp=showing)
         if action := _action(seen, rows):
             reg["action"] = action
-        _reg_set(c, _reg_key(sig), reg)
+        HM.save_registry(c, sig, reg)
         details["tasks"][sig] = made["id"]
         wakes.append(made["id"])
         return
@@ -696,7 +627,7 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
     reg["gen"] = gen
     if shown:
         reg.update(fp=showing, keys=places)
-    _reg_set(c, _reg_key(sig), reg)
+    HM.save_registry(c, sig, reg)
     details["tasks"][sig] = task["id"]
 
 
@@ -756,26 +687,26 @@ def _cleared_comment(c, sig, now, wakes):
     A task a person wrote on is theirs to settle: it gets a cleared comment instead, stays open, and Agent Ops is woken
     for it. A task that is gone for Agent Ops (closed, or given to a person) is only marked cleared. The marker moves only
     with the close or the comment."""
-    reg = _reg_get(c, _reg_key(sig))
+    reg = HM.registry(c, sig)
     if not reg or reg.get("cleared"):
         return
     task = _open(c, reg.get("task"))
     # A confirmed clear ends the incident: a new generation, and a person's acknowledgment ends with it (HM.cleared).
     if task is None:
         HM.cleared(reg)
-        _reg_set(c, _reg_key(sig), reg)
+        HM.save_registry(c, sig, reg)
         return
     said = f"Cleared at {now[:16]} UTC: the check passes now. {str(task['title']).removeprefix('Health: ')}"
     if not _person_wrote(c, task["id"]):
         if _close(c, task["id"], said):
             HM.cleared(reg)
-            _reg_set(c, _reg_key(sig), reg)
+            HM.save_registry(c, sig, reg)
         return
     if not _comment(c, task["id"], said + " A person wrote here, so it stays open: close it with them.", wake=False):
         return
     wakes.append(task["id"])
     HM.cleared(reg)
-    _reg_set(c, _reg_key(sig), reg)
+    HM.save_registry(c, sig, reg)
 
 
 def _report_due(c, sig, now):
@@ -901,7 +832,7 @@ def _wake(c, wakes, details, notice="", overflowed=False, resting=frozenset()):
     signatures the `health.file` limits deferred) ends the wake; when nothing else changed but a signature was newly
     deferred (`overflowed`), the wake goes on the newest open Health task for the notice alone. Returns 1 when the wake
     went out, else 0. `resting`: the signatures that rest this run; their tasks' wakes wait in the marker."""
-    waiting = _wake_waiting(c)
+    waiting = HM.wake_waiting(c)
     ids, rests = [], []
     for task_id in waiting + wakes:
         if task_id in ids or task_id in rests or not _open(c, task_id):
@@ -914,30 +845,30 @@ def _wake(c, wakes, details, notice="", overflowed=False, resting=frozenset()):
         details["overflow"] = notice
     if not ids:
         if rests:
-            _reg_set(c, WAKE_KEY, rests)
+            HM.set_wake_waiting(c, rests)
             details["wake_waiting"] = rests
         elif waiting:
-            c.execute("DELETE FROM registry_metadata WHERE key=?", (WAKE_KEY,))
+            HM.set_wake_waiting(c, [])
         return 0
     allowed = _wake_allowed(c, ids)
     held = [task_id for task_id in ids if task_id not in allowed] + rests
     if allowed and _comment(c, allowed[0], _wake_text(c, allowed), wake=True):
         maintenance_limits.record(c, AGENT_OPS, allowed)
         if held:
-            _reg_set(c, WAKE_KEY, held)
+            HM.set_wake_waiting(c, held)
             details["wake_waiting"] = held
         elif waiting:
-            c.execute("DELETE FROM registry_metadata WHERE key=?", (WAKE_KEY,))
+            HM.set_wake_waiting(c, [])
         details["woke_tasks"] = allowed
         return 1
-    _reg_set(c, WAKE_KEY, ids + rests)
+    HM.set_wake_waiting(c, ids + rests)
     details["wake_waiting"] = ids + rests
     return 0
 
 
 def _rests(c, task_id, resting):
     """Whether a signal the Health task is registered for rests this run."""
-    return any(_reg_get(c, _reg_key(sig)).get("task") == task_id for sig in resting)
+    return any(HM.registry(c, sig).get("task") == task_id for sig in resting)
 
 
 def _wake_allowed(c, ids):
@@ -946,21 +877,11 @@ def _wake_allowed(c, ids):
     return [task_id for task_id in ids if maintenance_limits.allow(c, AGENT_OPS, task_id)]
 
 
-def _wake_waiting(c):
-    """The task ids whose wake waits. A marker that is not a list of ids (an older or damaged one) waits for nothing."""
-    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (WAKE_KEY,)).fetchone()
-    try:
-        found = json.loads(row["value"]) if row else []
-    except ValueError:
-        return []
-    return [str(t) for t in found if isinstance(t, str) and t] if isinstance(found, list) else []
-
-
 def _newest_open(c):
     """The newest open Agent Ops task this step registered, or None."""
     newest = None
-    for sig in _registered_signatures(c):
-        task = _open(c, _reg_get(c, _reg_key(sig)).get("task"))
+    for sig in HM.registered_signatures(c):
+        task = _open(c, HM.registry(c, sig).get("task"))
         if task and (newest is None or (task["created_at"], task["id"]) > (newest["created_at"], newest["id"])):
             newest = task
     return newest["id"] if newest else None
@@ -995,34 +916,6 @@ def _open(c, task_id):
 
 def _agent_ops_active(c):
     return (H.bot(c, AGENT_OPS) or {}).get("state") == "active"
-
-
-def _reg_key(sig):
-    return REGISTRY_PREFIX + sig
-
-
-def _registered_signatures(c):
-    """Every signature with an Agent Ops task registered (open or not): the step's registry, one row per signature."""
-    return {
-        row["key"][len(REGISTRY_PREFIX) :]
-        for row in c.execute("SELECT key FROM registry_metadata WHERE key LIKE ?", (REGISTRY_PREFIX + "%",)).fetchall()
-    }
-
-
-def _reg_get(c, key):
-    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
-    try:
-        found = json.loads(row["value"]) if row else {}
-    except ValueError:
-        return {}
-    return found if isinstance(found, dict) else {}
-
-
-def _reg_set(c, key, value):
-    c.execute(
-        "INSERT INTO registry_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (key, json.dumps(value)),
-    )
 
 
 def _elapsed(since, now, hours):

@@ -243,10 +243,14 @@ def test_decide_off_or_at_the_cap_opens_the_task_at_once_exactly_as_before(api, 
     assert [t["body"] for t in tasks(api)] == [QUESTION, INJECTION] and engine.calls == [] and not quiet
 
 
-def test_the_bots_daily_budget_used_delivers_untriaged(api, quiet):
+def test_the_bots_daily_budget_used_delivers_untriaged(api, quiet, monkeypatch):
+    from backend import limits
+
     r = hosted(api)
     engine = model(api, spam=0.99)
-    api.app.state.store.settings.decisions_daily_calls_bot = 0
+    monkeypatch.setitem(limits.CEILINGS, "decide.screen", {"day": 1})
+    with api.app.state.store.transaction() as c:
+        limits.record(c, "triage-spent", {"bot:ops": "decide.screen"})
     report(api, r, task("hq:TK-7", body=INJECTION))
     drain(api)
     (only,) = tasks(api)

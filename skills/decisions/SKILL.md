@@ -185,9 +185,10 @@ version for a bot:
 - The key is Tico's: do not ask for it, look for it, or call the API yourself. A bot that
   needs thousands of calls from its own software asks Ana for a key of its own, which is an
   access request (`policies/access.md`).
-- There is a budget per actor per day (`GET /api/v2/decisions` reports it; the server sets it with
-  `TICO_DECISIONS_DAILY_CALLS_OWNER`, `_HUMAN` and `_BOT`). A loop that spends it is a bug; stop and say so.
+- There is a sliding 24-hour budget per actor (`GET /api/v2/decisions` reports it; enforced by
+  `decide.call` in `backend/limits.py`). A loop that spends it is a bug; stop and say so.
 - There is also a spend cap for the whole team per UTC month (`TICO_DECISIONS_MONTHLY_USD`, $50 by default;
+  non-gate callers stop at 80% so 20% stays reserved for enforcing Block/Escalate org-rule gates;
   `GET /api/v2/decisions` shows `spent_this_month_usd`). At the cap, or when a call's most would not fit under it, the call is a 429 `spend_cap`: carry on as you
   would without Decide (your own judgment, or a person), and do not retry before the 1st.
 - Test before you trust. Run a new question over ten rows you already know the answer to and

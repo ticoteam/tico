@@ -53,17 +53,7 @@ PIPELINE_FIELDS = (
     "private",
     "factory_id",
     "preset",
-    "max_snoozes",
-    "max_snooze_hours",
 )
-# A pipeline's old limits on a bot's snooze, kept when a record leaves them out. The engine no longer reads them: a bot's
-# snooze ends within task_engine.BOT_SNOOZE_DAYS and is held to the `task.snooze` limit (backend/limits.py).
-SNOOZE_LIMITS = ("max_snoozes", "max_snooze_hours")
-# The largest each limit may be (backend/api_schemas/pipelines.py publishes them): a number past these is a typo, and a
-# far larger one would not fit the column or a date.
-MOST_SNOOZES = 100
-LONGEST_SNOOZE_HOURS = 24 * 366
-SNOOZE_LIMITS_PEOPLE_ONLY = "Only a person changes how often or how long a bot may snooze a task here."
 STAGE_FIELDS = (
     "name",
     "purpose",
@@ -971,10 +961,7 @@ def _stored_people(req: Row) -> str | None:
 
 
 # A stage has no expected time any more: a write that still sets one is refused with what holds a bot to time instead.
-EXPECTED_MOVED = (
-    "A stage has no expected time any more ({}): the pipeline limits how often and how long a bot snoozes a task "
-    "(max_snoozes, max_snooze_hours)."
-)
+EXPECTED_MOVED = "A stage has no expected time any more ({}): a bot's snoozes are bounded by the `task.snooze` limit."
 
 
 def _stage_in(raw: object, position: int, problems: list[str]) -> Row:
@@ -1053,18 +1040,6 @@ def _parse(record: object) -> tuple[Row, list[str]]:
         "private": _flag(item.get("private"), "Private", problems),
         "factory_id": _ref(item.get("factory_id"), "The factory", problems),
         "preset": _ref(item.get("preset"), "The preset", problems),
-        "max_snoozes": _count(
-            item.get("max_snoozes"),
-            f"The most snoozes in a stage is a whole number from 1 to {MOST_SNOOZES}.",
-            problems,
-            MOST_SNOOZES,
-        ),
-        "max_snooze_hours": _count(
-            item.get("max_snooze_hours"),
-            f"The longest snooze is a whole number of hours from 1 to {LONGEST_SNOOZE_HOURS}.",
-            problems,
-            LONGEST_SNOOZE_HOURS,
-        ),
     }
     out["stages"] = [
         _stage_in(s, i, problems)
@@ -1546,8 +1521,6 @@ def _write_pipeline(conn: "sqlite3.Connection", record: Row, existing: Row | Non
         record["owner_id"],
         1 if record["private"] else 0,
         record["factory_id"],
-        record["max_snoozes"],
-        record["max_snooze_hours"],
     ]
     if existing:
         from . import paid_renders
@@ -1555,7 +1528,7 @@ def _write_pipeline(conn: "sqlite3.Connection", record: Row, existing: Row | Non
         held = paid_renders.pipeline_holders(conn, str(existing["id"]))  # its owner or manager may be who they wait on
         conn.execute(
             "UPDATE pipelines SET name=?, goal=?, prefix=?, manager_id=?, owner_id=?, private=?, factory_id=?, "
-            "max_snoozes=?, max_snooze_hours=?, settings_version = settings_version + 1, updated_at=? WHERE id=?",
+            "settings_version = settings_version + 1, updated_at=? WHERE id=?",
             (*values, ts, existing["id"]),
         )
         for task_id, before in held.items():
@@ -1563,8 +1536,8 @@ def _write_pipeline(conn: "sqlite3.Connection", record: Row, existing: Row | Non
         return str(existing["id"])
     pid = record["id"] or H.new_id()
     conn.execute(
-        "INSERT INTO pipelines (id, name, goal, prefix, manager_id, owner_id, private, factory_id, max_snoozes, "
-        "max_snooze_hours, preset, settings_version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
+        "INSERT INTO pipelines (id, name, goal, prefix, manager_id, owner_id, private, factory_id, preset, "
+        "settings_version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,1,?,?)",
         (pid, *values, record["preset"], ts, ts),
     )
     return pid
@@ -1890,11 +1863,6 @@ def save(
     parsed, problems = _parse(record)
     existing = task_engine.pipeline(conn, parsed["id"]) if parsed["id"] else None
     _may_change(conn, by, existing, seen_version)
-    for key in SNOOZE_LIMITS:
-        if existing and key not in record:
-            parsed[key] = existing.get(key)  # a record that leaves the limits out (an older client) keeps them
-    if is_bot(by) and any(parsed[key] != (existing or {}).get(key) for key in SNOOZE_LIMITS):
-        _refuse(conn, by, "task_settings", SNOOZE_LIMITS_PEOPLE_ONLY)
     if (
         existing
         and pipeline_rights.canonical(conn, parsed["owner_id"]) != pipeline_rights.canonical(conn, existing["owner_id"])

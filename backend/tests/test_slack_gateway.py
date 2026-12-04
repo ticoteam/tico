@@ -750,8 +750,12 @@ def test_slack_rate_limit_retry_rechecks_copy_preferences(gateway, hub, setting,
     assert len(gateway.slack.posts) == int(active)
 
 
-def test_routing_counts_against_the_senders_daily_cap_and_over_it_the_assistant_gets_the_message(gateway, hub):
-    hub.settings.decisions_daily_calls_human = 1
+def test_routing_counts_against_the_senders_daily_cap_and_over_it_the_assistant_gets_the_message(
+    gateway, hub, monkeypatch
+):
+    from backend import limits
+
+    monkeypatch.setitem(limits.CEILINGS, "decide.call", {"day": 1})
     first = send(
         gateway,
         "please review the vendor terms",

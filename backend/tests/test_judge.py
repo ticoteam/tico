@@ -100,23 +100,17 @@ def test_the_gateway_is_asked_once_then_typesafe_and_nothing_after():
     assert seen == ["gateway", "typesafe"] and B.step_models(chain.steps) == [J.GATEWAY_MODEL, J.MODEL]
 
 
-def test_the_daily_cap_is_a_setting_per_role(api):
+def test_the_decide_call_limit_stops_calls_over_ceiling(api, monkeypatch):
+    from backend import limits
+
     engine = fake(api)
-    api.app.state.store.settings.decisions_daily_calls_owner = 1
+    monkeypatch.setitem(limits.CEILINGS, B.DECIDE_CALL, {"day": 1})
     assert get(api, "decisions")["daily_calls"] == 1
+    assert get(api, "decisions")["used_today"] == 0
     post(api, "decisions", {"state": {"team": "Acme"}, "questions": QUESTIONS})
+    assert get(api, "decisions")["used_today"] == 1
     result = api.post("/api/v2/decisions", json={"state": {"team": "Acme"}, "questions": QUESTIONS}, headers=headers())
     assert result.status_code == 429 and result.json()["error"]["code"] == "budget" and len(engine.calls) == 1
-
-
-def test_from_env_reads_the_daily_caps(monkeypatch, tmp_path):
-    from backend.config import Settings
-
-    monkeypatch.setenv("TICO_DB", str(tmp_path / "hub.db"))
-    monkeypatch.setenv("TICO_DECISIONS_DAILY_CALLS_BOT", "250")
-    settings = Settings.from_env()
-    assert (settings.decisions_daily_calls_bot, settings.decisions_daily_calls_human) == (250, B.DAILY_CALLS["human"])
-    assert B.daily_cap(settings, "bot") == 250
 
 
 def test_a_caller_records_one_outcome_for_its_own_decision_call(api):

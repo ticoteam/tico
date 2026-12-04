@@ -22,8 +22,6 @@ TOP = (
     ("owner_id", "owner"),
     ("private", "private"),
     ("factory_id", "factory"),
-    ("max_snoozes", "most snoozes in a stage"),
-    ("max_snooze_hours", "longest snooze in hours"),
 )
 STAGE = (
     ("purpose", "goal"),

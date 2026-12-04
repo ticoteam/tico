@@ -206,11 +206,11 @@ def problem(got):
 
 
 def no_calls_left(monkeypatch):
-    """The day's rule-check calls spent: the shared cap a Warn-only check reads, and a bot's enforcing room."""
+    """The day's rule-check calls spent: the `decide.rules` room a Warn-only check reads, and a bot's enforcing room."""
     from backend import limits
     from backend import org_rule_check as K
 
-    monkeypatch.setattr(K.B, "daily_cap", lambda *a, **k: 0)
+    monkeypatch.setattr(K, "reserve_rules", lambda *a, **k: limits.Limited("full", 0))
     monkeypatch.setattr(K, "reserve_gate", lambda *a, **k: limits.Limited("full", 0))
 
 

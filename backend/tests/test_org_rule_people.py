@@ -292,10 +292,14 @@ def test_where_takes_the_four_targets_and_names_a_real_team_or_thread(ruled):
     assert set((made.get("rule") or made)["where"]) == {"has_outside_members", "kind:dm", "team:support"}
 
 
-def test_people_have_their_own_daily_call_cap(ruled):
+def test_people_have_their_own_daily_call_cap(ruled, monkeypatch):
+    from backend import limits
+
     api, judge = ruled
     block_everyone(api)
-    api.app.state.store.settings.decisions_daily_calls_human = 0
+    monkeypatch.setitem(limits.CEILINGS, K.RULES_CALL, {"day": 1})
+    with api.app.state.store.transaction() as c:
+        limits.record(c, "people-spent", {"rules:people": K.RULES_CALL})
     got = write(api, "cara-test", "Our favorite color is gold.")
     assert "held" not in got and judge.calls == []  # over the people's cap: delivered unchecked
     assert get(api, "rules/stats")["unchecked_today"] == 1
@@ -330,13 +334,19 @@ def test_a_persons_own_write_is_checked_and_passes_when_the_bots_enforcing_room_
 
 
 def test_people_calls_and_spend_are_counted_apart_from_the_bots(ruled):
+    from backend import limits
+
     api, _ = ruled
-    with api.app.state.store.transaction() as c:
+    store = api.app.state.store
+    assert isinstance(K.reserve_rules(store, True, 1), list)
+    assert isinstance(K.reserve_rules(store, False, 1), list)
+    with store.transaction() as c:
         H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"people": True, "cost_usd": 2.5})
         H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"cost_usd": 1.0})
         H.event(c, H.TICO_ACTOR, "judge.call", "person-ask-ingest@1", {"people": True, "cost_usd": 4.0})
-    with api.app.state.store.read() as c:
-        assert K.calls_today(c, people=True) == 1 and K.calls_today(c) == 1
+    with store.read() as c:
+        assert limits.count(c, "rules:people", K.RULES_CALL, 0) == 1
+        assert limits.count(c, "rules:bots", K.RULES_CALL, 0) == 1
     assert get(api, "rules/stats")["people_usd"] == 2.5
 
 

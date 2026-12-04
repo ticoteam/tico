@@ -46,6 +46,13 @@ CEILINGS: dict[str, dict[str, int]] = {
     "health.file_sig": {"day": 1},
     "health.report": {"day": 5},
     "gate.hold": {"hr": 20, "day": 80},
+    # Non-gate Decide callers (each isolated from `decide.gate` / `decide.gate_author`, which stay reserved for
+    # bot Block/Escalate enforcement).
+    "decide.call": {"day": 5_000},
+    "decide.rules": {"day": 5_000},
+    "decide.draft": {"day": 200},
+    "decide.screen": {"day": 5_000},
+    "decide.rank": {"hr": 40, "day": 4_000},
     # A bot's Block or Escalate rule check, one hit per Decide call it makes (org_rule_check.reserve_gate): the
     # company's room and each author's own, so drafts, Warn-only checks, Monitors and other Decide callers never spend
     # it, and one flooding bot never spends every other's.
@@ -74,6 +81,11 @@ SEMANTICS: dict[str, str] = {
     "health.file_sig": DEFER,
     "health.report": DEFER,
     "gate.hold": REFUSE,
+    "decide.call": REFUSE,
+    "decide.rules": REFUSE,
+    "decide.draft": REFUSE,
+    "decide.screen": REFUSE,
+    "decide.rank": DEFER,
     "decide.gate": REFUSE,
     "decide.gate_author": REFUSE,
     "pr.requeue": DEFER,
