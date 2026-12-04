@@ -11,7 +11,7 @@
 //!   refused, a question to the user, which `question` reads, cancelled, anything else unsupported), `cancel`, and the
 //!   lifecycle's parameters (`new_session`, `open_session`, `prompt`) with `resume_method` (how an agent resumes a
 //!   saved conversation, by what `initialize` said it can do).
-//! - A turn's updates as its events: `chunk_text` and `new_message` (a text chunk, and whether it starts a message),
+//! - A turn's updates as its events: `chunk` and `new_message` (a chunk's text, and whether it starts a message),
 //!   `text_delta`, `thought_delta` and `tool_started`; `usage` (a prompt's token counts) and `completed_status`.
 //! - `Client`: requests in flight by id, each answered to its own waiter (`request`) or handed back to the host
 //!   (`Slot::Hold`, as a `session/prompt` whose answer ends a turn), for a host whose one reader runs in the
@@ -369,9 +369,10 @@ pub fn error_text(err: &Value) -> String {
     }
 }
 
-/// The text a `session/update` (an `agent_message_chunk` or `agent_thought_chunk`) carries, when it carries any.
-pub fn chunk_text(u: &Value) -> Option<&str> {
-    u["content"]["text"].as_str().filter(|t| !t.is_empty())
+/// The text a `session/update` (an `agent_message_chunk` or `agent_thought_chunk`) carries, as it came, when it carries
+/// any: an empty value is none. A host that takes text only reads `as_str` of it; the generic one takes any value.
+pub fn chunk(u: &Value) -> Option<&Value> {
+    Some(&u["content"]["text"]).filter(|t| truthy(Some(t)))
 }
 
 /// Whether text chunk `u` starts a new message: it names its message (`messageId`), and the chunk before it named
@@ -396,7 +397,7 @@ pub fn text_delta(thread: Option<&str>, turn: Option<&str>, text: &str) -> Value
 }
 
 /// The model's thinking as a `delta` event.
-pub fn thought_delta(thread: Option<&str>, turn: Option<&str>, text: &str) -> Value {
+pub fn thought_delta(thread: Option<&str>, turn: Option<&str>, text: &Value) -> Value {
     event(
         "delta",
         thread,
@@ -421,11 +422,11 @@ pub fn tool_started(thread: Option<&str>, turn: Option<&str>, u: &Value) -> Valu
     )
 }
 
-/// A `session/prompt` answer's `usage` as the agent counts it: input (cache reads and writes left out), cache reads,
-/// cache writes and output.
-pub fn usage(result: &Value) -> (i64, i64, i64, i64) {
+/// A `session/prompt` answer's `usage` as the agent counts it, each number read by the host's `count`: input (cache
+/// reads and writes left out), cache reads, cache writes and output.
+pub fn usage(result: &Value, count: impl Fn(&Value) -> i64) -> (i64, i64, i64, i64) {
     let u = &result["usage"];
-    let n = |k: &str| crate::execute::count(&u[k]);
+    let n = |k: &str| count(&u[k]);
     (
         n("inputTokens"),
         n("cachedReadTokens"),

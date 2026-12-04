@@ -1001,8 +1001,23 @@ fn conversation(text: &str) -> Option<String> {
 /// A prompt's own usage: this turn's, however long the conversation, as input, output and cached. agy's input leaves out
 /// what it read from the cache, which Tico's input counts.
 fn usage(result: &Value) -> (i64, i64, i64) {
-    let (input, cached, _, output) = acp::usage(result);
+    let (input, cached, _, output) = acp::usage(result, count);
     (input, output, cached)
+}
+
+/// Python's `int(value or 0)` for a usage count, never below 0: a number, a string of one with space around it, or a
+/// bool.
+fn count(v: &Value) -> i64 {
+    let n = match v {
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .unwrap_or(0),
+        Value::String(s) => s.trim().parse().unwrap_or(0),
+        Value::Bool(b) => *b as i64,
+        _ => 0,
+    };
+    n.max(0)
 }
 
 /// `error`, followed by the last ERROR_CHARS of what agy `said` (stderr, skipped lines) when it said anything.
@@ -1804,9 +1819,9 @@ fn last_answer(mut answered: Vec<(i64, acp::Reply)>) -> Answer {
     if result.is_object() {
         for earlier in answered.iter().filter_map(|(_, a)| a.as_ref().ok()) {
             for k in ["inputTokens", "outputTokens", "cachedReadTokens"] {
-                let n = crate::execute::count(&earlier["usage"][k]);
+                let n = count(&earlier["usage"][k]);
                 if n > 0 {
-                    result["usage"][k] = json!(crate::execute::count(&result["usage"][k]) + n);
+                    result["usage"][k] = json!(count(&result["usage"][k]) + n);
                 }
             }
         }
@@ -3130,12 +3145,12 @@ impl AntigravityHost {
         stream: &mut Stream,
         u: &Value,
     ) -> Result<(), String> {
-        let text = acp::chunk_text(u);
+        let text = acp::chunk(u).filter(|t| t.is_string());
         let (tid, turn) = (Some(tid), Some(turn));
         match u["sessionUpdate"].as_str().unwrap_or_default() {
             "agent_message_chunk" => {
                 stream.worked = true;
-                if let Some(text) = text {
+                if let Some(text) = text.and_then(Value::as_str) {
                     let moved = acp::new_message(&mut stream.message, u);
                     let new_message = std::mem::take(&mut stream.new_message) || moved;
                     let piece = super::add_piece(&mut stream.streamed, new_message, text);
@@ -3908,6 +3923,25 @@ for line in sys.stdin:
             .replace("@NO_BROWSER@", NO_BROWSER),
         );
         path.display().to_string()
+    }
+
+    #[test]
+    fn usage_counts_read_as_python_int_reads_them_in_an_answer_and_across_steers() {
+        let odd = json!({"usage": {"inputTokens": " 12 ", "outputTokens": true, "cachedReadTokens": "-3"}});
+        assert_eq!(usage(&odd), (12, 1, 0));
+        let answered = vec![
+            (1, Ok(odd)),
+            (
+                2,
+                Ok(
+                    json!({"stopReason": "end_turn", "usage": {"inputTokens": "5", "outputTokens": 2.0, "cachedReadTokens": true}}),
+                ),
+            ),
+        ];
+        let Answer::Ok(last) = last_answer(answered) else {
+            panic!("the last answer is a result");
+        };
+        assert_eq!(usage(&last), (17, 3, 1));
     }
 
     #[test]

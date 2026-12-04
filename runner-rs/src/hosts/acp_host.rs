@@ -1147,7 +1147,7 @@ impl AcpHost {
         let (s, t) = (Some(sid.as_str()), Some(turn.as_str()));
         match (
             u["sessionUpdate"].as_str().unwrap_or_default(),
-            acp::chunk_text(u),
+            acp::chunk(u),
         ) {
             ("agent_message_chunk", Some(text)) => {
                 // Under the reply lock, which `finish` takes after marking the turn done: a chunk for a turn that has
@@ -1164,7 +1164,7 @@ impl AcpHost {
                     }
                     let mut message = self.0.message.lock().unwrap();
                     let new_message = acp::new_message(message.entry(turn.clone()).or_default(), u);
-                    super::add_piece(r, new_message, text)
+                    super::add_piece(r, new_message, &text_of(text))
                 };
                 self.emit(acp::text_delta(s, t, &piece));
                 drop(reply);
@@ -1669,7 +1669,7 @@ fn first_text(values: &[&Value]) -> String {
 /// A `session/prompt` answer's token counts, as `[acp] usage` reads them: input (cache reads and writes included),
 /// cache reads, cache writes and output. None when it is not read, or nothing was spent.
 fn counts(usage: Usage, result: &Value) -> Option<(i64, i64, i64, i64)> {
-    let (input, read, written, output) = acp::usage(result);
+    let (input, read, written, output) = acp::usage(result, crate::execute::count);
     let (input, cached, written, output) = match usage {
         Usage::None => return None,
         Usage::Acp => (input + read + written, read, written, output),
@@ -2173,6 +2173,32 @@ ACME_NO_TELEMETRY = "1""#,
             "the prompt's answer has no slot left waiting for it"
         );
         assert!(host.0.prompts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_chunk_whose_text_is_not_a_string_still_reaches_the_turn() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = AcpHost::new("acme", "grok", "grok", grok(), tx);
+        host.0
+            .turns
+            .lock()
+            .unwrap()
+            .insert("sess-1".into(), "turn-1".into());
+        for kind in ["agent_message_chunk", "agent_thought_chunk"] {
+            host.on_notification(
+                "session/update",
+                &json!({"sessionId": "sess-1", "update": {"sessionUpdate": kind, "content": {"type": "text", "text": 42}}}),
+            );
+        }
+        let deltas: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        let text = |kind: &str| {
+            deltas
+                .iter()
+                .find(|e| e["delta_kind"] == kind)
+                .map(|e| e["text"].clone())
+        };
+        assert_eq!(text("text"), Some(json!("42")), "{deltas:?}");
+        assert_eq!(text("thought"), Some(json!(42)), "{deltas:?}");
     }
 
     // Paused time: a turn xAI ended well settles once `XAI_ANSWER_GRACE` passes with no answer.
