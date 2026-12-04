@@ -204,8 +204,8 @@ def _payload(c, sender, receiver, cap, today):
 
 def _blocked_line(c, sender, receiver):
     return c.execute(
-        "SELECT id, per_day, org_rule_id, updated_at, updated_by_id FROM reach_lines "
-        "WHERE sender_id=? AND receiver_id=? AND blocked=1 LIMIT 1",
+        "SELECT id, per_day, blocked, org_rule_id, updated_at, updated_by_id FROM reach_lines "
+        "WHERE sender_id=? AND receiver_id=? AND task_blocked=1 LIMIT 1",
         (sender, receiver),
     ).fetchone()
 
@@ -242,9 +242,9 @@ def _clear_block(c, actor_, sender, receiver):
     blocked = _blocked_line(c, sender, receiver)
     if not blocked:
         return
-    if blocked["per_day"] is not None or blocked["org_rule_id"] is not None:
+    if blocked["per_day"] is not None or blocked["blocked"] or blocked["org_rule_id"] is not None:
         c.execute(
-            "UPDATE reach_lines SET blocked=0, updated_at=?, updated_by_id=? WHERE id=?",
+            "UPDATE reach_lines SET task_blocked=0, updated_at=?, updated_by_id=? WHERE id=?",
             (H.now(), actor_, blocked["id"]),
         )
     else:
@@ -253,8 +253,8 @@ def _clear_block(c, actor_, sender, receiver):
 
 def apply(c, actor_, sender, receiver, per_day, via=None):
     """Save a cap (or remove it, with None) and audit the change: the whole cap before and after, null where there was none
-    or it is removed. `per_day == 0` synchronously becomes a blocked reach line (`reach_lines.blocked = 1`), preserving
-    any independently configured positive `reach_lines.per_day`. `via` names the approval a bot's change came through."""
+    or it is removed. `per_day == 0` synchronously sets `reach_lines.task_blocked = 1` (gating tasks only, never touching
+    admin `reach_lines.blocked` or independently configured positive `reach_lines.per_day`). `via` names the approval."""
     before = current(c, sender, receiver)
     if per_day == 0:
         if before == 0:
@@ -262,18 +262,19 @@ def apply(c, actor_, sender, receiver, per_day, via=None):
         now = H.now()
         c.execute("DELETE FROM task_caps WHERE sender=? AND receiver=?", (sender, receiver))
         existing = c.execute(
-            "SELECT id, per_day, blocked FROM reach_lines WHERE sender_id=? AND receiver_id=?", (sender, receiver)
+            "SELECT id, per_day, blocked, task_blocked FROM reach_lines WHERE sender_id=? AND receiver_id=?",
+            (sender, receiver),
         ).fetchone()
         if existing:
-            # Preserve any independently configured positive reach_lines.per_day (> 0).
+            # Preserve any independently configured reach_lines.blocked, positive per_day (> 0), or org_rule_id.
             c.execute(
-                "UPDATE reach_lines SET blocked=1, updated_at=?, updated_by_id=? WHERE id=?",
+                "UPDATE reach_lines SET task_blocked=1, updated_at=?, updated_by_id=? WHERE id=?",
                 (now, actor_, existing["id"]),
             )
         else:
             c.execute(
-                "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, org_rule_id, created_at, "
-                "updated_at, created_by_id, updated_by_id) VALUES(?,?,?,NULL,1,NULL,?,?,?,?)",
+                "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, task_blocked, org_rule_id, "
+                "created_at, updated_at, created_by_id, updated_by_id) VALUES(?,?,?,NULL,0,1,NULL,?,?,?,?)",
                 (H.new_id(), sender, receiver, now, now, actor_, actor_),
             )
         audit_log.write(
@@ -338,7 +339,7 @@ def forget(c, teammate):
     ).fetchall():
         apply(c, H.TICO_ACTOR, row["sender"], row["receiver"], None, via="group move")
     for row in c.execute(
-        "SELECT sender_id, receiver_id FROM reach_lines WHERE blocked=1 AND (sender_id=? OR receiver_id=?)",
+        "SELECT sender_id, receiver_id FROM reach_lines WHERE task_blocked=1 AND (sender_id=? OR receiver_id=?)",
         (teammate, teammate),
     ).fetchall():
         if row["sender_id"].startswith(("bot:", "human:")) and row["receiver_id"].startswith(("bot:", "human:")):
@@ -409,7 +410,7 @@ def _listing(c, auth, who):
         )
     for r in c.execute(
         "SELECT sender_id, receiver_id, updated_at, updated_by_id FROM reach_lines "
-        "WHERE blocked=1 ORDER BY sender_id, receiver_id"
+        "WHERE task_blocked=1 ORDER BY sender_id, receiver_id"
     ):
         pair = (r["sender_id"], r["receiver_id"])
         if pair in seen or not (pair[0].startswith(("bot:", "human:")) and pair[1].startswith(("bot:", "human:"))):

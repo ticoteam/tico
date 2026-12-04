@@ -88,8 +88,6 @@ def _mod(name: str) -> Any:
         from . import pages as found
     elif name == "people":
         from . import people as found
-    elif name == "privacy":
-        from . import task_privacy as found
     elif name == "reconnects":
         from . import reconnects as found
     elif name == "repositories":
@@ -225,35 +223,25 @@ def _pages(c: Any, who: Any, ref: Any, by_id: bool, auth: Any) -> list[Any]:
 
 def _page_subject_can_open(c: Any, page: Any, subject: str, auth: Any = None) -> bool:
     """Whether `subject` can effectively open `page` under canonical `files.file_visible` rules (audience, scope,
-    private task, blob/attempt privacy)."""
+    private task, blob/attempt privacy). Uses `Auth.read_policy(c)` when called without a request `auth`."""
     auth_mod = _mod("auth")
-    kind, _, ident = str(subject or "").partition(":")
+    if auth is None:
+        auth = auth_mod.Auth.read_policy(c)
+    kind, _, _ident = str(subject or "").partition(":")
     if kind == "bot":
         subj = auth_mod.Identity(subject, "bot")
-    elif kind == "human" and auth is not None:
+    elif kind == "human":
         try:
             subj = auth.identity_for_actor(c, subject)
-        except Problem:
-            return False
+        except (Problem, AttributeError):
+            from . import teammate_access
+
+            subj = teammate_access._viewer_for(c, subject)
+            if subj is None:
+                return False
     else:
-        subj = auth_mod.Identity(subject, "human")
-    if auth is not None:
-        return bool(_mod("files").file_visible(c, auth, subj, page, {}))
-    if not _page_subject_reads(c, page, subject):
         return False
-    scope = str(page["scope"] or "")
-    if kind == "bot" and ident != str(page["bot_id"]) and not scope.startswith("task:"):
-        return False
-    privacy = _mod("privacy")
-    if page["task_id"] and not privacy.task_readable(c, subj, H.task(c, page["task_id"])):
-        return False
-    memo: dict[Any, Any] = {}
-    for ver in c.execute("SELECT blob_id, attempt_id FROM bot_file_versions WHERE file_id=?", (page["id"],)).fetchall():
-        if ver["blob_id"] and not privacy.blob_readable(c, privacy.actor(subj), ver["blob_id"], memo=memo):
-            return False
-        if ver["attempt_id"] and not privacy.attempt_readable(c, privacy.actor(subj), ver["attempt_id"], memo=memo):
-            return False
-    return True
+    return bool(_mod("files").file_visible(c, auth, subj, page, {}))
 
 
 def _page_subject_reads(c: Any, page: Any, subject: str) -> bool:
@@ -1249,8 +1237,9 @@ def decline(c: Any, who: Any, rid: Any, vault: Any, auth: Any) -> Any:
 
 
 def open_for(c: Any, who: Any, vault: Any, auth: Any) -> Any:
-    """The open requests `who` may currently approve (computed live, never from a stale snapshot): live approvers
-    plus anyone who received a card and still holds `may_unblock`. Excludes archived bots and deleted resources."""
+    """The open requests `who` may currently approve (computed live in O(R) without walking the full company roster):
+    anyone who received a card and still holds `may_unblock`, or a live approver (bot owner who `_finishes`, else
+    anyone with `may_unblock` when no bot owner finishes). Excludes archived bots and deleted resources."""
     if not _present(c):
         return []
     rows = c.execute("SELECT * FROM access_requests WHERE state='open' ORDER BY created_at, id").fetchall()
@@ -1261,8 +1250,25 @@ def open_for(c: Any, who: Any, vault: Any, auth: Any) -> Any:
             continue
         if not may_unblock(c, who, row, vault, auth, for_grant=True):
             continue
-        live = {p.actor for p in approvers(c, row, vault, auth)}
-        if who.actor in live or who.actor in json.loads(row["cards"] or "{}"):
+        if who.actor in json.loads(row["cards"] or "{}"):
+            out.append(card_of(c, row) | {"created_at": row["created_at"]})
+            continue
+        owners = _bot_owners(c, row["subject"])
+        if who.actor in owners:
+            if _finishes(c, who, row, vault, auth):
+                out.append(card_of(c, row) | {"created_at": row["created_at"]})
+            continue
+        # Only fall back to non-owner approvers when no bot owner can finish the request (O(owners), never O(P)).
+        owner_handles = False
+        for actor in owners:
+            try:
+                person = auth.identity_for_actor(c, actor)
+            except Problem:
+                continue
+            if _finishes(c, person, row, vault, auth):
+                owner_handles = True
+                break
+        if not owner_handles:
             out.append(card_of(c, row) | {"created_at": row["created_at"]})
     return out
 

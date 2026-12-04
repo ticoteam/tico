@@ -327,9 +327,11 @@ def test_bot_contact_and_zero_day_block_migration_preserves_positive_limits_and_
     caps = list(c.execute("SELECT sender, receiver, per_day FROM task_caps"))
     assert [(r["sender"], r["receiver"], r["per_day"]) for r in caps] == [("bot:analyst", "human:ana", 3)]
     migrated_line = c.execute(
-        "SELECT blocked, per_day FROM reach_lines WHERE sender_id='bot:desk' AND receiver_id='human:ana'"
+        "SELECT blocked, task_blocked, per_day FROM reach_lines WHERE sender_id='bot:desk' AND receiver_id='human:ana'"
     ).fetchone()
-    assert (migrated_line["blocked"], migrated_line["per_day"]) == (1, None)
+    assert (migrated_line["blocked"], migrated_line["task_blocked"], migrated_line["per_day"]) == (0, 1, None)
+    rs_desk = c.execute("SELECT replies_only, tasks_only FROM reach_settings WHERE party_id='bot:desk'").fetchone()
+    assert (rs_desk["replies_only"], rs_desk["tasks_only"]) == (None, 1)
 
 
 def test_replies_only_and_blocked_line_enforce_reach_and_may_book(api):
@@ -825,8 +827,11 @@ def test_sol_r1_private_bot_lifecycle_closed_seats_ordering_and_cycles(api):
     assert c.execute("SELECT reports_to FROM seats WHERE id='s-open'").fetchone()[0] == "human:ben"
     # Cycle falls back to owner (human:ana), NOT pub-cyc!
     assert c.execute("SELECT reports_to FROM bot_config WHERE bot='rep-cyc'").fetchone()[0] == "human:ana"
-    # Blocker 9: bot_contact='tasks' also sets replies_only=1 so peer notes are not widened!
-    assert c.execute("SELECT replies_only FROM reach_settings WHERE party_id='bot:mgr-tasks'").fetchone()[0] == 1
+    # Blocker 9 / Opus B3: bot_contact='tasks' sets tasks_only=1 (NOT replies_only=1) so peer tasks pass while notes/chat are denied!
+    rs_tasks = c.execute(
+        "SELECT replies_only, tasks_only FROM reach_settings WHERE party_id='bot:mgr-tasks'"
+    ).fetchone()
+    assert (rs_tasks["replies_only"], rs_tasks["tasks_only"]) == (None, 1)
     # Idempotency: second pass changes zero revisions!
     revs_before = dict(c.execute("SELECT bot, revision FROM bot_config").fetchall())
     MIGRATION.up(c)
@@ -863,17 +868,22 @@ def test_sol_r1_replies_only_third_party_task_and_task_caps_sync_and_legacy_api(
     line = post(api, "reach/lines", {"sender": "bot:ops", "receiver": "human:ana", "per_day": 5})["line"]
     assert line["per_day"] == 5 and line["blocked"] is False
 
-    # Set task_cap per_day=0 via legacy PUT /api/v2/task-caps -> blocks synchronously AND preserves reach_lines.per_day=5!
+    # Set task_cap per_day=0 via legacy PUT /api/v2/task-caps -> sets task_blocked=1 AND preserves reach_lines.per_day=5!
     put(api, "task-caps", {"sender": "bot:ops", "receiver": "human:ana", "per_day": 0})
     with api.app.state.store.read() as c:
-        rl = c.execute("SELECT blocked, per_day FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
-        assert (rl["blocked"], rl["per_day"]) == (1, 5)
+        rl = c.execute("SELECT blocked, task_blocked, per_day FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
+        assert (rl["blocked"], rl["task_blocked"], rl["per_day"]) == (0, 1, 5)
         # Synchronous enforcement via task_caps.check even for a human sender or helper!
         try:
             task_caps.check(c, "bot:ops", "human:ana")
             raise AssertionError("expected Capped")
         except task_caps.Capped as exc:
             assert exc.payload["cap"] == 0
+        # Opus B2: task_blocked=1 blocks new kind='task' while still allowing chat & own=True replies!
+        rctx = reach.context(c)
+        assert reach.decide(rctx, "bot:ops", "human:ana", "task").allowed is False
+        assert reach.decide(rctx, "bot:ops", "human:ana", "chat", own=True).allowed is True
+        assert reach.decide(rctx, "bot:ops", "human:ana", "chat").allowed is True
 
     # Helper booking blocked synchronously by explicit blocked=1 reach line!
     post(api, "reach/lines", {"sender": "bot:assistant", "receiver": "human:ben", "blocked": True})
@@ -881,19 +891,19 @@ def test_sol_r1_replies_only_third_party_task_and_task_caps_sync_and_legacy_api(
         ok, reason = reach.may_book(c, "bot:assistant", "human:ben")
         assert ok is False and "blocks" in reason
 
-    # Legacy GET /api/v2/task-caps lists converted block; PUT positive replaces it & restores reach_lines.per_day=5; DELETE clears!
+    # Legacy GET /api/v2/task-caps lists converted block; PUT positive replaces it & preserves reach_lines.per_day=5; DELETE clears!
     listed = get(api, "task-caps")["caps"]
     assert any(c["sender"] == "bot:ops" and c["receiver"] == "person:ana" and c["per_day"] == 0 for c in listed)
     put(api, "task-caps", {"sender": "bot:ops", "receiver": "human:ana", "per_day": 3})
     with api.app.state.store.read() as c:
-        rl2 = c.execute("SELECT blocked, per_day FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
-        assert (rl2["blocked"], rl2["per_day"]) == (0, 5)
+        rl2 = c.execute("SELECT blocked, task_blocked, per_day FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
+        assert (rl2["blocked"], rl2["task_blocked"], rl2["per_day"]) == (0, 0, 5)
     put(api, "task-caps", {"sender": "bot:ops", "receiver": "human:ana", "per_day": 0})
     r_del = api.delete("/api/v2/task-caps?sender=bot:ops&receiver=human:ana", headers=headers())
     assert r_del.status_code == 200
     with api.app.state.store.read() as c:
-        rl3 = c.execute("SELECT blocked, per_day FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
-        assert (rl3["blocked"], rl3["per_day"]) == (0, 5)
+        rl3 = c.execute("SELECT blocked, task_blocked, per_day FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
+        assert (rl3["blocked"], rl3["task_blocked"], rl3["per_day"]) == (0, 0, 5)
 
 
 def test_sol_r1_website_login_delete_and_tool_key_capability_approvers(api):
@@ -977,3 +987,166 @@ def test_sol_r1_website_login_delete_and_tool_key_capability_approvers(api):
         assert not TA.may_change_access(
             c, cara, TA.account(row), action=TA.DELETE, admins=api.app.state.vault.admins, auth=api.app.state.auth
         )
+
+
+# --------------------------------------------------------------------------- Opus Round 2 regression tests
+def test_opus_r2_blockers_and_should_fixes(api):
+    """Covers Opus Round 2 B1, B2, B3, S1, S2, S3:
+    - B1: Admin-set reach_lines.blocked=1 survives task_caps.forget() and PUT/DELETE task-caps.
+    - B2: task_caps per_day=0 sets task_blocked=1, blocking kind='task' while allowing chat & own=True replies;
+      explicit reach_lines.blocked=1 also allows own=True replies to a person.
+    - B3: Migrated bot_contact='tasks' (tasks_only=1) STILL accepts peer-bot kind='task' while denying peer-bot note/chat.
+    - S1: AR.settled(c) with auth=None uses Auth.read_policy(c) + canonical files.file_visible.
+    - S2: AR.open_for(c, who, ...) runs in O(R) without scanning the full humans roster.
+    - S3: task_reads.refuse_comment still enforces reach.check on a bot target even when task_represents(who, owner_id).
+    """
+    from backend import task_caps, task_reads
+    from backend.tests.helpers.api_tools import key as add_key, tool as add_tool
+    from backend.tests.helpers.bot_contact import bot as make_bot, token as bot_token
+
+    # B1 + B2: Admin-set reach_lines.blocked=1 survives task_caps.forget('bot:ops') AND allows own=True person replies!
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to='human:ana' WHERE bot='ops'")
+    admin_line = post(api, "reach/lines", {"sender": "bot:ops", "receiver": "human:ben", "blocked": True})["line"]
+    assert admin_line["blocked"] is True
+    put(api, "task-caps", {"sender": "bot:ops", "receiver": "human:ana", "per_day": 0})
+    with api.app.state.store.transaction() as c:
+        rctx = reach.context(c)
+        # B2: task_caps per_day=0 blocks kind='task' but allows chat & own=True replies; blocked=1 allows own=True!
+        assert reach.decide(rctx, "bot:ops", "human:ana", "task").allowed is False
+        assert reach.decide(rctx, "bot:ops", "human:ana", "chat", own=True).allowed is True
+        assert reach.decide(rctx, "bot:ops", "human:ben", "chat", own=True).allowed is True
+        assert reach.decide(rctx, "bot:ops", "human:ben", "chat", own=False).allowed is False
+        # B1: task_caps.forget('bot:ops') clears task_blocked (ops->ana) while leaving admin blocked=1 (ops->ben) intact!
+        task_caps.forget(c, "bot:ops")
+        assert c.execute("SELECT blocked FROM reach_lines WHERE id=?", (admin_line["id"],)).fetchone()["blocked"] == 1
+        assert (
+            c.execute(
+                "SELECT 1 FROM reach_lines WHERE sender_id='bot:ops' AND receiver_id='human:ana' AND task_blocked=1"
+            ).fetchone()
+            is None
+        )
+
+    # B3: Migrated bot_contact='tasks' (tasks_only=1) accepts peer-bot kind='task' while refusing peer-bot note & chat!
+    make_bot(api, "desk2", "Desk2")
+    make_bot(api, "sender2", "Sender2")
+    sender_tok = bot_token(api, "sender2")
+    with api.app.state.store.transaction() as c:
+        desk_id = H.resolve_bot(c, "desk2")["id"]
+        now = H.now()
+        c.execute(
+            "INSERT INTO reach_settings(id, party_id, mode, chats_per_day, tasks_per_day, book, replies_only, "
+            "tasks_only, created_at, updated_at, updated_by_id) VALUES(?,?,NULL,NULL,NULL,NULL,NULL,1,?,?,?)",
+            (H.new_id(), "bot:" + desk_id, now, now, "system:migration"),
+        )
+    # Peer bot CAN file a task on desk2!
+    post(api, "tasks", {"owner": "desk2", "title": "Intake item", "body": "Please process."}, token=sender_tok)
+    # Peer bot CANNOT send unsolicited chat or note to desk2!
+    ref_chat = post(api, "chat/desk2", {"text": "Hey"}, token=sender_tok, expected=409)
+    assert ref_chat["error"]["code"] == "reach_replies_only"
+    ref_note = post(api, "notes", {"to": "desk2", "text": "FYI"}, token=sender_tok, expected=409)
+    assert ref_note["error"]["code"] == "reach_replies_only"
+
+    # S1: AR.settled(c) with auth=None uses Auth.read_policy(c) + canonical files.file_visible!
+    open_task = make_task(api, "bot:cpo", "S1 Task")
+    with api.app.state.store.transaction() as c:
+        now = H.now()
+        c.execute(
+            "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,current_version,state,"
+            "first_activity_at,last_activity_at,archived) VALUES('pg-s1-bw','cpo','bot','bw','BW','page',"
+            "'text/html','tico_blob',1,'ready',?,?,0)",
+            (now, now),
+        )
+        c.execute(
+            "INSERT INTO pages(file_id,cadence,audience,archived,created_at,updated_at) VALUES('pg-s1-bw','none',?,0,?,?)",
+            (encode({"everyone": False, "people": ["ana"], "teams": [], "bots": ["finance"]}), now, now),
+        )
+        c.execute(
+            "INSERT INTO bot_files(id,bot_id,scope,task_id,identity,title,kind,mime,locator,current_version,state,"
+            "first_activity_at,last_activity_at,archived) VALUES('pg-s1-ok','cpo',?,?,'ok','OK','page',"
+            "'text/html','tico_blob',1,'ready',?,?,0)",
+            ("task:" + open_task, open_task, now, now),
+        )
+        c.execute(
+            "INSERT INTO pages(file_id,cadence,audience,archived,created_at,updated_at) VALUES('pg-s1-ok','none',?,0,?,?)",
+            (encode({"everyone": False, "people": ["ana"], "teams": [], "bots": ["finance"]}), now, now),
+        )
+        # Bot-wide page cannot be opened by finance even when listed in audience -> settled(auth=None) stays open!
+        c.execute(
+            "INSERT INTO access_requests(id,subject,resource_type,resource_id,resource_name,level,kind,reason,"
+            "requested_by,state,created_at) VALUES('ar-s1-bw','bot:finance','page','pg-s1-bw','BW','read','page_read',"
+            "'','human:ana','open',?)",
+            (now,),
+        )
+        # Task-scoped page CAN be opened by finance -> settled(auth=None) closes as granted!
+        c.execute(
+            "INSERT INTO access_requests(id,subject,resource_type,resource_id,resource_name,level,kind,reason,"
+            "requested_by,state,created_at) VALUES('ar-s1-ok','bot:finance','page','pg-s1-ok','OK','read','page_read',"
+            "'','human:ana','open',?)",
+            (now,),
+        )
+        AR.settled(c, resource_type="page")
+        assert c.execute("SELECT state FROM access_requests WHERE id='ar-s1-bw'").fetchone()[0] == "open"
+        assert c.execute("SELECT state FROM access_requests WHERE id='ar-s1-ok'").fetchone()[0] == "granted"
+
+    # S2: AR.open_for runs in O(R) without scanning all humans in the company!
+    setup_vault(api)
+    tid = add_tool(api)["id"]
+    add_key(api, tid, "acme-s2-synthetic-rw-00112233", level="read_write")
+    s2_req = post(api, "access-requests", {"resource": tid, "level": "read_write", "for_bot": "ops"})
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
+        for n in range(40):
+            c.execute(
+                "INSERT INTO humans(id,name,email) VALUES(?,?,?)", (f"extra{n}", f"Extra {n}", f"e{n}@acme.example")
+            )
+    sqls = []
+    with api.app.state.store.read() as c:
+        ben = api.app.state.auth.identity_for_actor(c, "human:ben")
+        c.set_trace_callback(sqls.append)
+        try:
+            ids = [r["id"] for r in AR.open_for(c, ben, api.app.state.vault, api.app.state.auth)]
+        finally:
+            c.set_trace_callback(None)
+    assert s2_req["id"] in ids and len(sqls) < 40, len(sqls)
+
+    # S3: task_reads.refuse_comment still enforces reach.check on a bot target even when task_represents(who, owner_id).
+    make_bot(api, "boss3", "Boss3")
+    make_bot(api, "rep3", "Rep3", reports_to="boss3")
+    make_bot(api, "req3", "Req3")
+    put(api, "reach/settings/bot:req3", {"replies_only": True})
+    with api.app.state.store.transaction() as c:
+        boss3_id = H.resolve_bot(c, "boss3")["id"]
+        rep3_id = H.resolve_bot(c, "rep3")["id"]
+        req3_id = H.resolve_bot(c, "req3")["id"]
+        t_row = {
+            "id": H.new_id(),
+            "owner_id": "bot:" + rep3_id,
+            "requester_id": "bot:" + req3_id,
+            "private": 0,
+            "origin_actor": None,
+        }
+        # boss3 represents rep3 (its direct report), AND req3 is the requester (a bot target with replies_only=True)!
+        # Block boss3 -> req3 explicitly to verify reach.check is NOT skipped by task_represents(boss3, rep3).
+        c.execute(
+            "INSERT INTO reach_lines(id,sender_id,receiver_id,per_day,blocked,task_blocked,org_rule_id,"
+            "created_at,updated_at,created_by_id,updated_by_id) VALUES(?,?,?,NULL,1,0,NULL,?,?,?,?)",
+            (H.new_id(), "bot:" + boss3_id, "bot:" + req3_id, H.now(), H.now(), "human:ana", "human:ana"),
+        )
+        from backend.auth import Identity
+
+        boss3_who = Identity("bot:" + boss3_id, "bot")
+        # Make rep3 the requester and req3 the target when boss3 == owner_id's manager:
+        t_row_target_req = {**t_row, "owner_id": "bot:" + rep3_id, "requester_id": "bot:" + req3_id}
+        # Pick req3 as target by setting owner_id to boss3's report and blocking boss3 -> rep3 with blocked=1:
+        c.execute(
+            "INSERT INTO reach_lines(id,sender_id,receiver_id,per_day,blocked,task_blocked,org_rule_id,"
+            "created_at,updated_at,created_by_id,updated_by_id) VALUES(?,?,?,NULL,1,0,NULL,?,?,?,?)",
+            (H.new_id(), "bot:" + boss3_id, "bot:" + rep3_id, H.now(), H.now(), "human:ana", "human:ana"),
+        )
+        assert H.task_represents(c, "bot:" + boss3_id, "bot:" + rep3_id) is True
+        try:
+            task_reads.refuse_comment(c, api.app.state.auth, boss3_who, t_row_target_req)
+            raise AssertionError("expected reach.Refused")
+        except reach.Refused as exc:
+            assert exc.code == "reach_line"

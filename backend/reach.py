@@ -272,6 +272,16 @@ def line_view(c, auth, who, row, ctx):
     }
 
 
+def _is_task_block_only(row):
+    """A reach_lines row that holds only a converted task_caps per_day=0 block (no reach-line limit, block or rule)."""
+    return (
+        bool(row.get("task_blocked"))
+        and row.get("per_day") is None
+        and not row.get("blocked")
+        and not row.get("org_rule_id")
+    )
+
+
 def listing(c, auth, who):
     """GET /api/v2/reach: the defaults, the stored settings, each party's effective values, the lines, and the parties
     the caller may change. A setting, line or party naming a teammate the caller may not See is left out."""
@@ -296,7 +306,9 @@ def listing(c, auth, who):
         "settings": [_setting_view(r) for p, r in sorted(ctx["settings"].items()) if shown(p)],
         "effective": effective_view,
         "lines": [
-            line_view(c, auth, who, r, ctx) for r in ctx["lines"] if shown(r["sender_id"]) and shown(r["receiver_id"])
+            line_view(c, auth, who, r, ctx)
+            for r in ctx["lines"]
+            if not _is_task_block_only(r) and shown(r["sender_id"]) and shown(r["receiver_id"])
         ],
         "may_edit": [p for p in parties if may_edit(c, auth, who, p, ctx)],
     }
@@ -472,14 +484,17 @@ def add_line(c, auth, who, body, via=None):
     if sender == receiver:
         raise Problem("validation", "A line runs between two parties", 422)
     _require_edit(c, auth, who, sender, ctx)
-    if c.execute("SELECT 1 FROM reach_lines WHERE sender_id=? AND receiver_id=?", (sender, receiver)).fetchone():
+    existing_row = c.execute(
+        "SELECT * FROM reach_lines WHERE sender_id=? AND receiver_id=?", (sender, receiver)
+    ).fetchone()
+    if existing_row and not _is_task_block_only(dict(existing_row)):
         raise Problem("conflict", "There is already a line from that sender to that receiver: change it instead", 409)
     if len(ctx["lines"]) >= LINES_MAX:
         raise Problem("validation", f"A company keeps up to {LINES_MAX} lines", 422)
     per_day, blocked = _normalize_line_limit(body.get("per_day"), bool(body.get("blocked")))
     now = H.now()
     row = {
-        "id": H.new_id(),
+        "id": str(existing_row["id"]) if existing_row else H.new_id(),
         "sender_id": sender,
         "receiver_id": receiver,
         "per_day": per_day,
@@ -487,11 +502,17 @@ def add_line(c, auth, who, body, via=None):
         "org_rule_id": None,
     }
     rule_id = _rule_write(c, auth, who, row, _rule_text(body.get("rule")))
-    c.execute(
-        "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, org_rule_id, created_at, updated_at, "
-        "created_by_id, updated_by_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (row["id"], sender, receiver, per_day, blocked, rule_id, now, now, who.actor, who.actor),
-    )
+    if existing_row:
+        c.execute(
+            "UPDATE reach_lines SET per_day=?, blocked=?, org_rule_id=?, updated_at=?, updated_by_id=? WHERE id=?",
+            (per_day, blocked, rule_id, now, who.actor, row["id"]),
+        )
+    else:
+        c.execute(
+            "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, org_rule_id, created_at, updated_at, "
+            "created_by_id, updated_by_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (row["id"], sender, receiver, per_day, blocked, rule_id, now, now, who.actor, who.actor),
+        )
     stored = _line_row(c, row["id"])
     audit_log.write(c, who.actor, "reach_line:" + row["id"], None, _line_core(stored), via or _via(who))
     _line_event(c, who, "added", stored, {"per_day": per_day, "blocked": bool(blocked)})
@@ -558,7 +579,14 @@ def remove_line(c, auth, who, line_id, via=None, checked=True):
         _require_edit(c, auth, who, row["sender_id"], context(c))
     if row["org_rule_id"]:
         _rule_write(c, auth, who, row, None)
-    c.execute("DELETE FROM reach_lines WHERE id=?", (line_id,))
+    if row.get("task_blocked"):
+        # Preserve an active task_caps zero block on this pair when removing the Rules › Internal reach line.
+        c.execute(
+            "UPDATE reach_lines SET per_day=NULL, blocked=0, org_rule_id=NULL, updated_at=?, updated_by_id=? WHERE id=?",
+            (H.now(), who.actor, line_id),
+        )
+    else:
+        c.execute("DELETE FROM reach_lines WHERE id=?", (line_id,))
     audit_log.write(c, who.actor, "reach_line:" + line_id, _line_core(row), None, via or _via(who))
     _line_event(c, who, "removed", row)
     return {"id": line_id, "removed": True}
@@ -736,30 +764,31 @@ def decide(
         return Decision(True, "self")
     if system:
         return Decision(True, "system")
+    if str(receiver).startswith("human:") and own:
+        return Decision(True, "solicited")
     eff = effective(ctx, sender)
     line = line_for(ctx, sender, receiver)
     if line is not None and (line.get("blocked") or line["per_day"] == 0):
         return _refused(ctx, "reach_line", sender, receiver, eff["mode"], line, unseen=unseen)
+    if kind == "task" and line is not None and line.get("task_blocked"):
+        return _refused(ctx, "reach_line", sender, receiver, eff["mode"], line, unseen=unseen)
     if is_helper(ctx, sender) or is_helper(ctx, receiver):
         return Decision(True, "helper")
-    if str(receiver).startswith("human:"):
-        if own:
-            return Decision(True, "solicited")
-    elif solicited:
+    if not str(receiver).startswith("human:") and solicited:
         return Decision(True, "solicited")
-    if (
-        H.is_bot(receiver)
-        and effective(ctx, receiver).get("replies_only")
-        and not _is_manager_of(ctx, sender, receiver)
-    ):
-        return _refused(ctx, "reach_replies_only", sender, receiver, eff["mode"], unseen=unseen)
+    if H.is_bot(receiver) and not _is_manager_of(ctx, sender, receiver):
+        if effective(ctx, receiver).get("replies_only"):
+            return _refused(ctx, "reach_replies_only", sender, receiver, eff["mode"], unseen=unseen)
+        if kind != "task" and bool((ctx["settings"].get(receiver) or {}).get("tasks_only")):
+            return _refused(ctx, "reach_replies_only", sender, receiver, eff["mode"], unseen=unseen)
     if not str(receiver).startswith("human:") and on_task:
         return Decision(True, "task")
     why = "open"
-    if line is not None:
-        if line["per_day"] is not None and count(("line", line)) >= line["per_day"]:
-            return _refused(ctx, "reach_line", sender, receiver, eff["mode"], line, unseen=unseen)
-    if line is not None:
+    reach_line = None if (line is None or _is_task_block_only(line)) else line
+    if reach_line is not None:
+        if reach_line["per_day"] is not None and count(("line", reach_line)) >= reach_line["per_day"]:
+            return _refused(ctx, "reach_line", sender, receiver, eff["mode"], reach_line, unseen=unseen)
+    if reach_line is not None:
         why = "line"
     elif receiver == _managers(ctx).get(sender):
         # A bot may always take a question or a hand-off to its own manager, in any mode: its refusals send it there.
@@ -826,7 +855,7 @@ def _refused(ctx, code, sender, receiver, mode, line=None, cap=None, unseen=froz
     if code == "reach_line" and line is not None:
         head = (
             f"A line on Rules › Internal blocks {s} from reaching {r}."
-            if line.get("blocked") or line["per_day"] == 0
+            if line.get("blocked") or line.get("task_blocked") or line["per_day"] == 0
             else f"{s} has reached {r} {line['per_day']} times today, the most its line on Rules › Internal allows."
         )
     elif mode == "nearby":
@@ -1341,22 +1370,27 @@ def check(
     found = decide(ctx, sender, receiver, kind, count=count)
     if found.allowed:
         return
-    # An explicit blocked line is a synchronous hard block: never bypassed by shared-task or reply exemptions.
+    # An explicit blocked line (or task_blocked on kind='task') is a synchronous hard block: never bypassed by
+    # shared-task or bot-solicited exemptions (a person's own reply `person_asked` still passes).
     blocked_line = line_for(ctx, sender, receiver)
     hard_blocked = (
         found.why == "reach_line"
         and blocked_line is not None
-        and (blocked_line.get("blocked") or blocked_line["per_day"] == 0)
+        and (
+            blocked_line.get("blocked")
+            or blocked_line["per_day"] == 0
+            or (kind == "task" and blocked_line.get("task_blocked"))
+        )
     )
     task_id = task_of(c, task_id, _many(conversation_id)[0] if _many(conversation_id) else None)
-    if not hard_blocked:
-        if receiver.startswith("human:"):
-            if person_asked(c, sender, receiver, task_id, conversation_id, in_reply_to) or (
-                ask and assignee_of(c, sender, receiver, task_id)
-            ):
-                return
-        elif found.why == "reach_replies_only":
-            # Replies-only accepts only contact the receiver itself initiated (never arbitrary third-party shared tasks).
+    if receiver.startswith("human:"):
+        if person_asked(c, sender, receiver, task_id, conversation_id, in_reply_to) or (
+            not hard_blocked and ask and assignee_of(c, sender, receiver, task_id)
+        ):
+            return
+    elif not hard_blocked:
+        if found.why == "reach_replies_only":
+            # Replies-only / migrated tasks-only accepts only contact the receiver itself initiated (never arbitrary third-party shared tasks).
             if solicited(c, sender, receiver, conversation_id, in_reply_to):
                 return
             if task_id:

@@ -362,10 +362,16 @@ def _reparent_private_bot_reports(conn, tables, ts):
 
 
 def _retire_bot_contact(conn, tables, ts):
-    if "reach_settings" in tables and "replies_only" not in _columns(conn, "reach_settings"):
-        conn.execute(
-            "ALTER TABLE reach_settings ADD COLUMN replies_only INTEGER CHECK (replies_only IS NULL OR replies_only IN (0, 1))"
-        )
+    if "reach_settings" in tables:
+        rs_cols = _columns(conn, "reach_settings")
+        if "replies_only" not in rs_cols:
+            conn.execute(
+                "ALTER TABLE reach_settings ADD COLUMN replies_only INTEGER CHECK (replies_only IS NULL OR replies_only IN (0, 1))"
+            )
+        if "tasks_only" not in rs_cols:
+            conn.execute(
+                "ALTER TABLE reach_settings ADD COLUMN tasks_only INTEGER NOT NULL DEFAULT 0 CHECK (tasks_only IN (0, 1))"
+            )
     if "bot_settings" not in tables:
         return
     bs_cols = _columns(conn, "bot_settings")
@@ -394,7 +400,21 @@ def _retire_bot_contact(conn, tables, ts):
                             "UPDATE bot_config SET access=?, revision=revision+1 WHERE bot=?",
                             (json.dumps(doc, sort_keys=True, separators=(",", ":")), bot_id),
                         )
-            if mode in ("tasks", "replies") and "reach_settings" in tables:
+            if mode == "tasks" and "reach_settings" in tables:
+                party = "bot:" + str(bot_id)
+                existing = conn.execute("SELECT id FROM reach_settings WHERE party_id=?", (party,)).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE reach_settings SET tasks_only=1, updated_at=?, updated_by_id='system:migration' WHERE party_id=?",
+                        (ts, party),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO reach_settings(id, party_id, mode, chats_per_day, tasks_per_day, book, replies_only, "
+                        "tasks_only, created_at, updated_at, updated_by_id) VALUES(?,?,NULL,NULL,NULL,NULL,NULL,1,?,?,?)",
+                        (uuid.uuid4().hex, party, ts, ts, "system:migration"),
+                    )
+            elif mode == "replies" and "reach_settings" in tables:
                 party = "bot:" + str(bot_id)
                 existing = conn.execute("SELECT id FROM reach_settings WHERE party_id=?", (party,)).fetchone()
                 if existing:
@@ -405,7 +425,7 @@ def _retire_bot_contact(conn, tables, ts):
                 else:
                     conn.execute(
                         "INSERT INTO reach_settings(id, party_id, mode, chats_per_day, tasks_per_day, book, replies_only, "
-                        "created_at, updated_at, updated_by_id) VALUES(?,?,NULL,NULL,NULL,NULL,1,?,?,?)",
+                        "tasks_only, created_at, updated_at, updated_by_id) VALUES(?,?,NULL,NULL,NULL,NULL,1,0,?,?,?)",
                         (uuid.uuid4().hex, party, ts, ts, "system:migration"),
                     )
             if has_extra and "bot_contact" in extra:
@@ -428,9 +448,14 @@ def _retire_bot_contact(conn, tables, ts):
 
 def _migrate_zero_blocks(conn, tables, ts):
     if "reach_lines" in tables:
-        if "blocked" not in _columns(conn, "reach_lines"):
+        rl_cols = _columns(conn, "reach_lines")
+        if "blocked" not in rl_cols:
             conn.execute(
                 "ALTER TABLE reach_lines ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0 CHECK (blocked IN (0, 1))"
+            )
+        if "task_blocked" not in rl_cols:
+            conn.execute(
+                "ALTER TABLE reach_lines ADD COLUMN task_blocked INTEGER NOT NULL DEFAULT 0 CHECK (task_blocked IN (0, 1))"
             )
         conn.execute("UPDATE reach_lines SET blocked=1, per_day=NULL WHERE per_day=0")
         if "task_caps" in tables:
@@ -444,15 +469,15 @@ def _migrate_zero_blocks(conn, tables, ts):
                     "SELECT id FROM reach_lines WHERE sender_id=? AND receiver_id=?", (sender, receiver)
                 ).fetchone()
                 if existing:
-                    # Preserve any independently configured positive reach_lines.per_day (> 0) when adding a block.
+                    # Preserve any independently configured reach_lines.blocked / per_day (> 0) / org_rule_id.
                     conn.execute(
-                        "UPDATE reach_lines SET blocked=1, updated_at=?, updated_by_id=? WHERE id=?",
+                        "UPDATE reach_lines SET task_blocked=1, updated_at=?, updated_by_id=? WHERE id=?",
                         (at, by, existing[0]),
                     )
                 else:
                     conn.execute(
-                        "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, org_rule_id, "
-                        "created_at, updated_at, created_by_id, updated_by_id) VALUES(?,?,?,NULL,1,NULL,?,?,?,?)",
+                        "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, task_blocked, org_rule_id, "
+                        "created_at, updated_at, created_by_id, updated_by_id) VALUES(?,?,?,NULL,0,1,NULL,?,?,?,?)",
                         (uuid.uuid4().hex, sender, receiver, at, at, by, by),
                     )
             if zeros:
