@@ -59,7 +59,8 @@ final class NativeSignInTests: XCTestCase {
         var flow = SignInFlow()
         _ = flow.handle(.start(companyId: "ctidy", prompt: "select_account", next: "/threads/42?tab=files")) { "verifier" }
         XCTAssertEqual(flow.handle(.callback(.code("code1234"), authGen: 1)),
-                       [.postSession(companyId: "ctidy", code: "code1234", verifier: "verifier", next: "/threads/42?tab=files", authGen: 1), .startTimer(authGen: 1)])
+                       [.postSession(companyId: "ctidy", code: "code1234", verifier: "verifier", next: "/threads/42?tab=files", authGen: 1),
+                        .startTimer(authGen: 1, seconds: NativeSignIn.finishTimeout)])
         XCTAssertEqual(String(decoding: NativeSignIn.sessionBody(code: "code1234", verifier: "verifier", next: "/threads/42?tab=files"), as: UTF8.self),
                        "code=code1234&code_verifier=verifier&next=%2Fthreads%2F42%3Ftab%3Dfiles")
         // an unsafe next never reaches the server, and a later attempt does not inherit an earlier one's
@@ -80,13 +81,13 @@ final class NativeSignInTests: XCTestCase {
         XCTAssertEqual(flow.handle(.start(companyId: "chotmic", prompt: nil)), [])
         XCTAssertEqual(flow.handle(.callback(.code("code1234"), authGen: 1)),
                        [.postSession(companyId: "ctidy", code: "code1234", verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", next: nil, authGen: 1),
-                        .startTimer(authGen: 1)])
+                        .startTimer(authGen: 1, seconds: NativeSignIn.finishTimeout)])
         // a replayed callback never redeems twice
         XCTAssertEqual(flow.handle(.callback(.code("code1234"), authGen: 1)), [])
         // a page reporting signed out, or another company's page, proves nothing
         XCTAssertEqual(flow.handle(.reportSelf(companyId: "ctidy", signedOut: true)), [])
         XCTAssertEqual(flow.handle(.reportSelf(companyId: "chotmic", signedOut: false)), [])
-        XCTAssertEqual(flow.handle(.sessionLoaded(authGen: 1)), [])
+        XCTAssertEqual(flow.handle(.sessionLoaded(authGen: 1)), [.startTimer(authGen: 1, seconds: NativeSignIn.verifyTimeout)])
         XCTAssertEqual(flow.phase, .checking)
         XCTAssertEqual(flow.handle(.reportSelf(companyId: "ctidy", signedOut: false)), [.signedIn(companyId: "ctidy")])
         XCTAssertEqual(flow.phase, .signedIn)
@@ -94,7 +95,47 @@ final class NativeSignInTests: XCTestCase {
         XCTAssertEqual(flow.handle(.timeout(authGen: 1)), [])
     }
 
-    func testRevokesAnUnconfirmedSessionAfterFifteenSeconds() {
+    func testGivesTheSessionPostAndThenTheLoadedPageEachTheirOwnWait() {
+        XCTAssertEqual(NativeSignIn.verifyTimeout, 35)
+        XCTAssertEqual(NativeSignIn.finishTimeout, 45)
+        var flow = SignInFlow()
+        _ = flow.handle(.start(companyId: "ctidy", prompt: nil))
+        // the POST has its own wait while it loads: a slow network never counts against the page
+        XCTAssertEqual(flow.handle(.callback(.code("code1234"), authGen: 1)).last, .startTimer(authGen: 1, seconds: NativeSignIn.finishTimeout))
+        XCTAssertEqual(flow.phase, .finishing)
+        // a load from an older attempt starts nothing
+        XCTAssertEqual(flow.handle(.sessionLoaded(authGen: 0)), [])
+        XCTAssertEqual(flow.phase, .finishing)
+        // once it loaded, the page gets its whole wait from then on, and only once
+        XCTAssertEqual(flow.handle(.sessionLoaded(authGen: 1)), [.startTimer(authGen: 1, seconds: NativeSignIn.verifyTimeout)])
+        XCTAssertEqual(flow.handle(.sessionLoaded(authGen: 1)), [])
+        XCTAssertEqual(flow.handle(.reportSelf(companyId: "ctidy", signedOut: false)), [.signedIn(companyId: "ctidy")])
+    }
+
+    func testRevokesASessionWhosePostNeverLoaded() {
+        var flow = SignInFlow()
+        _ = flow.handle(.start(companyId: "ctidy", prompt: nil))
+        _ = flow.handle(.callback(.code("code1234"), authGen: 1))
+        // NoStuckSheet: still finishing, the timer ends it; CleanSignedOut: the half-made session is signed out
+        XCTAssertEqual(flow.handle(.timeout(authGen: 1)), [.revoke(companyId: "ctidy"), .showError(companyId: "ctidy", .failed)])
+        XCTAssertFalse(flow.inFlight)
+        // NoFalseSignedIn: a page that reports afterwards proves nothing
+        XCTAssertEqual(flow.handle(.reportSelf(companyId: "ctidy", signedOut: false)), [])
+        XCTAssertEqual(flow.phase, .failed(.failed))
+    }
+
+    func testSignsInWhenThePageReportsBeforeItsLoadFinished() {
+        var flow = SignInFlow()
+        _ = flow.handle(.start(companyId: "ctidy", prompt: nil))
+        _ = flow.handle(.callback(.code("code1234"), authGen: 1))
+        XCTAssertEqual(flow.handle(.reportSelf(companyId: "ctidy", signedOut: false)), [.signedIn(companyId: "ctidy")])
+        // the load finishing afterwards starts no timer for an attempt that is over
+        XCTAssertEqual(flow.handle(.sessionLoaded(authGen: 1)), [])
+        XCTAssertEqual(flow.handle(.timeout(authGen: 1)), [])
+        XCTAssertEqual(flow.phase, .signedIn)
+    }
+
+    func testRevokesAnUnconfirmedSessionAfterTheWait() {
         var flow = SignInFlow()
         _ = flow.handle(.start(companyId: "ctidy", prompt: nil))
         _ = flow.handle(.callback(.code("code1234"), authGen: 1))

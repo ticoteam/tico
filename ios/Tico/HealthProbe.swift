@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import TicoCore
 
 /// Asks a server's `/healthz` what it offers this app (`native_bridge`, `native_sign_in`), on the canonical app host,
@@ -19,6 +20,7 @@ final class HealthProbe {
     @ObservationIgnored private let session: URLSession
     /// Bumped per company by each refresh and by `forget`: an answer that comes back after a newer one was asked is dropped.
     @ObservationIgnored private var generations: [String: Int] = [:]
+    @ObservationIgnored private let log = Logger(subsystem: "team.tico.ios", category: "health")
 
     init() {
         let config = URLSessionConfiguration.ephemeral
@@ -56,6 +58,7 @@ final class HealthProbe {
     func refresh(_ company: Company) async -> Bool {
         let generation = bump(company.id)
         let answer = await ask(company.origin)
+        if case .failure = answer.result { log.error("health probe failed: status \(answer.status, privacy: .public)") }
         // A slow answer to an older ask must not bring back a bridge a newer answer withdrew.
         guard generations[company.id] == generation, case let .tico(caps) = answer.result else { return false }
         let previous = capabilities[company.id] ?? .none

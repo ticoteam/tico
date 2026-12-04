@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { refusal, run, useAction } from '@/actions';
 import { meQuery } from '@/data';
+import { inIosApp } from '@/desktop';
 import { Button } from '@/kit/Button';
 import { toast } from '@/kit/Toast';
 import { CenteredCard } from '@/pagekinds';
@@ -49,9 +50,11 @@ function Locked({ reason }: { reason: string | null }) {
               <Button busy={check.pending} onClick={() => again()}>
                 Check again
               </Button>
-              <Button variant="primary" onClick={() => run('notices.openBilling', {}, click)}>
-                Open billing
-              </Button>
+              {!inIosApp() && (
+                <Button variant="primary" onClick={() => run('notices.openBilling', {}, click)}>
+                  Open billing
+                </Button>
+              )}
             </span>
           </>
         }

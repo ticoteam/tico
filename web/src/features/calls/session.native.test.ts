@@ -27,7 +27,24 @@ vi.mock('./queries', () => ({
   leaveCall: (...a: unknown[]) => mocks.leaveCall(...a),
 }));
 
-import { adoptNativeCall, callState, canShare, giveUp, join, leave, levelOf, prime, resetCall, resumeNative, setMuted, showRoutes, showScreen, useCall, watchLevels } from './session';
+import {
+  adoptNativeCall,
+  callState,
+  canShare,
+  giveUp,
+  join,
+  leave,
+  levelOf,
+  prime,
+  resetCall,
+  resumeAtStart,
+  resumeNative,
+  setMuted,
+  showRoutes,
+  showScreen,
+  useCall,
+  watchLevels,
+} from './session';
 
 type Joined = Parameters<TicoNativeCalls['join']>[0];
 type Patch = Omit<NativeCallPatch, 'callId' | 'attempt'> & Partial<Pick<NativeCallPatch, 'callId' | 'attempt'>>;
@@ -119,6 +136,48 @@ describe('the native engine', () => {
     await leave();
     expect(mocks.leaveCall).toHaveBeenCalledWith('c9');
     expect(n.calls.leave).toHaveBeenCalledOnce();
+  });
+
+  it('a page that loaded offline takes over the app’s call once the stream is live again', async () => {
+    const n = app();
+    n.calls.current.mockResolvedValue({ callId: 'c9', attempt: 4, me: ME, state: { phase: 'live', me: ME } });
+    const me = vi
+      .spyOn(queryClient, 'fetchQuery')
+      .mockRejectedValueOnce(new TypeError('Load failed'))
+      .mockResolvedValueOnce({ id: ME, email: 'me@acme.example', role: 'person', slug: null });
+    resumeAtStart();
+    await flush();
+    expect(callState().phase).toBe('idle');
+    expect(n.calls.current).not.toHaveBeenCalled();
+
+    // still offline: nothing is asked again until the stream is live
+    connectionChanged('connecting');
+    await flush();
+    expect(me).toHaveBeenCalledTimes(1);
+    connectionChanged('live');
+    await flush();
+    expect(callState()).toMatchObject({ callId: 'c9', phase: 'live' });
+    // it asked once more, and listens no longer
+    connectionChanged('offline');
+    connectionChanged('live');
+    await flush();
+    expect(me).toHaveBeenCalledTimes(2);
+    me.mockRestore();
+    await leave();
+    expect(mocks.leaveCall).toHaveBeenCalledWith('c9');
+  });
+
+  it('a page that loaded signed out hangs up and waits for nothing', async () => {
+    const n = app();
+    n.calls.current.mockResolvedValue({ callId: 'c9', attempt: 4, me: ME, state: { phase: 'live', me: ME } });
+    const me = vi.spyOn(queryClient, 'fetchQuery').mockRejectedValueOnce(Object.assign(new Error('unauthenticated'), { status: 401 }));
+    resumeAtStart();
+    await flush();
+    expect(n.calls.leave).toHaveBeenCalledOnce();
+    connectionChanged('live');
+    await flush();
+    expect(me).toHaveBeenCalledOnce();
+    me.mockRestore();
   });
 
   it('adopts nothing when the app holds no call, or one already over', async () => {

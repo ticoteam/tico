@@ -104,6 +104,10 @@ export interface TicoDesktop {
 export const desktop = (): TicoDesktop | null =>
   (typeof window !== 'undefined' && (window as { tico?: TicoDesktop }).tico) || null;
 
+/** Inside the iPhone app. Its pages link to no payment outside the App Store (App Store Review Guideline 3.1.1): the
+    billing page's links show in a browser and the desktop app only. */
+export const inIosApp = (): boolean => desktop()?.platform === 'ios';
+
 /** The iPhone app's native call, or null in a browser and the desktop app. */
 export const nativeCalls = (): TicoNativeCalls | null => desktop()?.calls ?? null;
 

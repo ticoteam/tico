@@ -11,6 +11,7 @@ import { Pill } from '@/kit/Pill';
 import { Select } from '@/kit/Select';
 import { run } from '@/actions/run';
 import { refusal } from '@/actions';
+import { inIosApp } from '@/desktop';
 import { fmtDate } from '@/lib';
 import { toast } from '@/kit/Toast';
 import { FiguresStrip, ReadFault, Section } from '@/pagekinds';
@@ -95,8 +96,10 @@ function Statement({ b, month, onMonth }: { b: BillingMonth; month: string; onMo
   );
 }
 
-/** Where credit is added, by the person on HQ's pages: links, never actions Tico can take. */
+/** Where credit is added, by the person on HQ's pages: links, never actions Tico can take, and none in the iPhone app
+    (inIosApp). */
 function Pay({ b }: { b: BillingMonth }) {
+  if (inIosApp()) return null;
   const cloud = b.cloud;
   const pay = payUrl(cloud?.billing_url);
   const book = payUrl(b.booking_url);

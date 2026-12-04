@@ -8,6 +8,7 @@
 import type * as SentryBrowser from '@sentry/browser';
 import type { ErrorEvent, StackFrame } from '@sentry/browser';
 import { ApiError } from '@/api/client';
+import { inIosApp } from '@/desktop';
 import { observabilityConfig } from './queries';
 
 // The window's own errors and rejections come through the SDK's handlers, tagged `error` by scrub.
@@ -125,6 +126,8 @@ export function scrub(event: ErrorEvent, environment: string, release: string | 
     const v = given[key];
     if (typeof v === 'string' && v) tags[key] = v;
   }
+  // The iPhone app's WebKit fails in its own ways: its reports are told apart from a browser's.
+  if (inIosApp()) tags.platform = 'ios';
   return {
     type: undefined,
     event_id: event.event_id,

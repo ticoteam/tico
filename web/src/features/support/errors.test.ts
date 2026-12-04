@@ -123,5 +123,12 @@ describe('error reports', () => {
     const missing = errors.scrub(event('TypeError', 'Failed to fetch dynamically imported module: https://acme.tico.team/next/assets/Tasks-1a2b.js'), 'production', undefined);
     expect(missing?.exception?.values?.[0]?.value).toBe('Failed to fetch dynamically imported module: <url>');
     expect(errors.scrub({ type: undefined, message: 'no exception' }, 'production', undefined)).toBeNull();
+
+    (window as { tico?: unknown }).tico = { platform: 'ios' };
+    try {
+      expect(errors.scrub(event('Error', 'x'), 'production', 'v1')?.tags).toEqual({ app: 'tico-web', source: 'page_fault', route: '/_app/tasks/$id', platform: 'ios' });
+    } finally {
+      delete (window as { tico?: unknown }).tico;
+    }
   });
 });

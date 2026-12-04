@@ -29,7 +29,7 @@ public enum SignInErrorKind: String, Equatable, Sendable {
     case unavailable
     /// The account is not on this company's list.
     case notOnRoster = "not_on_roster"
-    /// Anything else, a 15 s wait for the page included.
+    /// Anything else, a wait for the server or the page that ran out included.
     case failed
 }
 
@@ -48,7 +48,11 @@ public enum NativeSignIn {
     public static let logoutPath = "/api/v2/logout"
     /// The header that marks the POST as the app's own: a form on another site cannot add it.
     public static let header = "Tico-Native-Sign-In"
-    public static let verifyTimeout: TimeInterval = 15
+    /// From the moment the signed-in page loaded until it reports who is signed in: a slow phone network may take
+    /// most of it to load the page's scripts and ask /api/v2/me.
+    public static let verifyTimeout: TimeInterval = 35
+    /// From the code coming back until the POST to /auth/session has loaded: a POST that never answers still ends.
+    public static let finishTimeout: TimeInterval = 45
 
     /// The prompts the server forwards to the provider.
     static let prompts: Set<String> = ["select_account", "login", "consent", "none"]
@@ -125,8 +129,9 @@ public enum NativeSignIn {
 }
 
 /// One sign-in at a time, tied to its company and its attempt (`authGen`). A company counts as signed in only when its
-/// own page reports a signed-in person; fifteen seconds without that is a failure, and the half-made session is
-/// revoked. Checked as TicoIosSignIn.tla: NoFalseSignedIn, NoStuckSheet, CleanSignedOut, SingleRedeem.
+/// own page reports a signed-in person. The POST has `finishTimeout` to load, then the page `verifyTimeout` to report;
+/// either running out is a failure, and the half-made session is revoked. Checked as TicoIosSignIn.tla:
+/// NoFalseSignedIn, NoStuckSheet, CleanSignedOut, SingleRedeem.
 public struct SignInFlow: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
         case idle
@@ -155,7 +160,8 @@ public struct SignInFlow: Equatable, Sendable {
         case openSheet(companyId: String, challenge: String, prompt: String?, authGen: Int)
         case closeSheet
         case postSession(companyId: String, code: String, verifier: String, next: String?, authGen: Int)
-        case startTimer(authGen: Int)
+        /// Replaces any timer running: `timeout(authGen:)` once `seconds` pass.
+        case startTimer(authGen: Int, seconds: TimeInterval)
         /// GET /api/v2/logout in that company's website data store (its page loaded or not): a session the page never
         /// confirmed does not linger.
         case revoke(companyId: String)
@@ -205,7 +211,8 @@ public struct SignInFlow: Equatable, Sendable {
                 guard let v = verifier, !redeemed else { return [] }
                 redeemed = true
                 phase = .finishing
-                return [.postSession(companyId: id, code: code, verifier: v, next: next, authGen: gen), .startTimer(authGen: gen)]
+                return [.postSession(companyId: id, code: code, verifier: v, next: next, authGen: gen),
+                        .startTimer(authGen: gen, seconds: NativeSignIn.finishTimeout)]
             case let .error(kind):
                 reset(to: .failed(kind))
                 return [.showError(companyId: id, kind)]
@@ -217,7 +224,8 @@ public struct SignInFlow: Equatable, Sendable {
         case let .sessionLoaded(gen):
             guard gen == authGen, phase == .finishing else { return [] }
             phase = .checking
-            return []
+            // The page's wait starts once it loaded, not while the POST was still on its way.
+            return [.startTimer(authGen: gen, seconds: NativeSignIn.verifyTimeout)]
 
         case let .reportSelf(id, signedOut):
             guard id == companyId, phase == .finishing || phase == .checking, !signedOut else { return [] }

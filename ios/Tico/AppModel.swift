@@ -73,6 +73,7 @@ final class AppModel {
     var pendingRemoval: Company?
     var pageAlert: PageAlert?
     @ObservationIgnored private var launched = false
+    @ObservationIgnored private var healthGate = HealthRefreshGate()
 
     private init() {}
 
@@ -85,12 +86,18 @@ final class AppModel {
         calls.sweepOrphanActivities()
         if let active = store.activeId { show(active, url: nil) }
         router.markReady()
-        Task { await refreshCapabilities() }
+        askServers(force: true)
     }
 
-    /// Back in the foreground: ask each server again; a page whose server now offers more (or less) loads again.
+    /// Back in the foreground: ask each server again (at most once a minute); a page whose server now offers more (or
+    /// less) loads again.
     func foreground() {
         guard launched else { return }
+        askServers(force: false)
+    }
+
+    private func askServers(force: Bool) {
+        guard healthGate.allow(at: Date().timeIntervalSince1970, force: force) else { return }
         Task { await refreshCapabilities() }
     }
 
@@ -103,8 +110,14 @@ final class AppModel {
     /// page is made again with what the server now offers when it is on screen and holds no call, else later
     /// (`show`, `callReleased`).
     private func refreshCapabilities() async {
-        for company in store.companies {
-            await probe.refresh(company)
+        let companies = store.companies
+        // Every server at once: one slow or unreachable server does not hold up the others' answers.
+        await withTaskGroup(of: Void.self) { group in
+            for company in companies {
+                group.addTask { @MainActor in await self.probe.refresh(company) }
+            }
+        }
+        for company in companies {
             guard let session = pool.session(company.id), pageOutdated(session) else { continue }
             if session.capabilities.nativeBridge != probe.caps(company.id).nativeBridge { session.revokeBridge() }
             rebuildIfIdle(company.id)

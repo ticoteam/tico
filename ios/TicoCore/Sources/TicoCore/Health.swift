@@ -63,3 +63,20 @@ public enum Health {
         return target
     }
 }
+
+/// When the app asks its servers again: always at launch, and on coming back to the foreground only once `interval`
+/// seconds have passed since the last ask, so flicking between apps does not ask every server each time.
+public struct HealthRefreshGate: Equatable, Sendable {
+    public static let interval: Double = 60
+
+    private var last: Double?
+
+    public init() {}
+
+    /// True when an ask should go now (`force`: the launch); it then counts as the last ask.
+    public mutating func allow(at now: Double, force: Bool = false) -> Bool {
+        if !force, let last, now - last < Self.interval { return false }
+        last = now
+        return true
+    }
+}

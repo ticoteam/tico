@@ -22,6 +22,8 @@
 (*   ProbeIn     probe(true) answers: still the same person                *)
 (*   ProbeOut    probe answers 401: signedOut() -> halt()                  *)
 (*   OfflineFire the offline timer fires while connecting                  *)
+(*   Suspend     the iPhone app's page hidden a minute: suspend() closes   *)
+(*               a live stream and it stays 'live' until shown (Wake)      *)
 (*   StopLive    stopLive()                                                *)
 (*                                                                         *)
 (* ApplyFixes = FALSE is main before FV-7: onerror and probe(true) set     *)
@@ -156,6 +158,12 @@ OfflineFire ==
   /\ status' = IF status = "connecting" THEN "offline" ELSE status
   /\ UNCHANGED <<started, es, timers, handle, probes>>
 
+(* suspend(): only a live stream closes; nothing is armed, and showing the page again is Wake. *)
+Suspend ==
+  /\ started /\ es /\ status = "live"
+  /\ es' = FALSE
+  /\ UNCHANGED <<started, status, timers, handle, probes, offlineTimer>>
+
 StopLive ==
   /\ started
   /\ started' = FALSE
@@ -167,7 +175,7 @@ StopLive ==
 
 Next ==
   \/ StartLive \/ Wake \/ RetryFire \/ Ready \/ Error \/ Expired
-  \/ ProbeIn \/ ProbeOut \/ OfflineFire \/ StopLive
+  \/ ProbeIn \/ ProbeOut \/ OfflineFire \/ Suspend \/ StopLive
 
 Spec == Init /\ [][Next]_vars
 

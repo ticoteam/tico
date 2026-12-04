@@ -122,6 +122,15 @@ private let bridgeScript = #"""
   if (window.top !== window || window.location.origin !== OWN) return;
   const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tico;
   if (!handler || window.tico) return;
+  // [data-desktop="ios"] styles apply from the first paint, not once the app's scripts run (markDesktop). At document
+  // start the root element may not exist yet: it is marked the moment the parser adds it.
+  const mark = () => { document.documentElement.dataset.desktop = 'ios'; };
+  if (document.documentElement) mark();
+  else new MutationObserver((_, seen) => {
+    if (!document.documentElement) return;
+    seen.disconnect();
+    mark();
+  }).observe(document, { childList: true });
   const post = handler.postMessage.bind(handler);
   let gen = -1;
   let ready = null;
