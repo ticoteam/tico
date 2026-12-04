@@ -21,12 +21,6 @@ SCHEMAS['Card'] = obj(
                 'unread_threads',
                 'my_tasks',
                 'updates',
-                'growth_number',
-                'growth_funnel',
-                'growth_channels',
-                'growth_retention',
-                'growth_board',
-                'floor',
             ]
         },
         'title': 's',
@@ -45,19 +39,9 @@ SCHEMAS['CardList'] = obj({'cards': items(ref('Card')), 'next': 'n'})
 SCHEMAS['Place'] = obj(
     {
         'place': 's',
-        'kind': {'enum': ['dashboard', 'growth', 'team', 'bot', 'task', 'person']},
+        'kind': {'enum': ['bot']},
         'saved': 'b',
         'can_edit': 'b',
-        'can_link': {
-            'type': 'boolean',
-            'description': 'Task places: whether the reader may link a readable page; does not grant card or pin management',
-        },
-        'month': {'type': 'string', 'description': 'growth: the month its cards read (YYYY-MM)'},
-        'months': {
-            'type': 'array',
-            'items': {'type': 'string'},
-            'description': 'growth: the newest 24 months with cohort rows, oldest first',
-        },
         'pins': items(
             obj(
                 {
@@ -66,7 +50,6 @@ SCHEMAS['Place'] = obj(
                     'position': 'i',
                     'size': {'enum': ['small', 'medium', 'large']},
                     'card': ref('Card'),
-                    'can_unpin': {'type': 'boolean', 'description': 'Task pins: whether this reader may unlink it'},
                     'page': obj(
                         {
                             'file_id': 's',
@@ -90,9 +73,6 @@ SCHEMAS['Place'] = obj(
                 required=['id', 'item', 'position', 'size'],
             )
         ),
-        'audience': {'type': 'object', 'description': 'A team page: who sees it (docs/permissions.md)'},
-        'name': 's',
-        'group': 's',
     },
     required=['place', 'kind', 'saved', 'can_edit', 'pins'],
 )

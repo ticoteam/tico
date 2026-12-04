@@ -694,7 +694,6 @@
   "backend/tests/test_groups.py": 4.99,
   "backend/tests/test_groups_leads.py": 14.02,
   "backend/tests/test_growth.py": 13.49,
-  "backend/tests/test_growth_cards.py": 6.14,
   "backend/tests/test_growth_numbers.py": 16.48,
   "backend/tests/test_handoff_first.py": 1.83,
   "backend/tests/test_harness_actions.py": 7.18,

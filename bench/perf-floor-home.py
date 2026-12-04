@@ -1,15 +1,15 @@
-"""Measures the Company page's two reads at app open, GET /api/v2/company/floor (the Floor) and GET
-/api/v2/places/person:me (Home's cards), on a fictional software company: the preset pipelines and their role bots,
-thirty more bots, OPEN open tasks spread over every work stage (a third with an OK asked of Ana or Ben, a fifth with a
-PR), CLOSED finished tasks, threads with @s, and a month of daily updates.
+"""Measures the Company page's read at app open, GET /api/v2/company/floor (the Floor), on a fictional software
+company: the preset pipelines and their role bots, thirty more bots, OPEN open tasks spread over every work stage (a
+third with an OK asked of Ana or Ben, a fifth with a PR), CLOSED finished tasks, threads with @s, and a month of daily
+updates.
 
     nice -n 19 .venv/bin/python bench/perf-floor-home.py
 
 For each read, as Ana (the company's person, on every task's ladder) and as Ben, it prints the statements one call
-runs, how many of them Needs you's build (views.needs_items) runs inside it, and the median wall time of RUNS calls;
-for Home, the same per card. Then the statement shapes that repeat most in each read, with the wall time from each
-statement to the next one summed (the statement and the Python after it), and the query plans of the Floor's own
-statements. PROFILE=1 adds a cProfile of each read.
+runs, how many of them Needs you's build (views.needs_items) runs inside it, and the median wall time of RUNS calls.
+Then the statement shapes that repeat most in each read, with the wall time from each statement to the next one summed
+(the statement and the Python after it), and the query plans of the Floor's own statements. PROFILE=1 adds a cProfile
+of each read.
 
 Only fictional data, in a temporary folder that is removed afterwards. Never point it at a real hub.
 """
@@ -29,7 +29,6 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import conftest  # noqa: F401  (the fictional registry and isolated benchmark settings)
 
-from backend import cards as CARDS
 from backend import pipeline_settings as PS
 from backend import task_engine as E
 from backend import threads
@@ -47,7 +46,7 @@ THREADS = int(os.environ.get("THREADS", 150))
 RUNS = int(os.environ.get("RUNS", 21))
 WORKERS = [f"worker{n:02d}" for n in range(30)]
 PEOPLE = ["human:ana", "human:ben", "human:cara"]
-READS = ("/api/v2/company/floor", "/api/v2/places/person:me", "/api/v2/health")
+READS = ("/api/v2/company/floor", "/api/v2/health")
 SKIP = (Problem, H.Refused)  # a move or an ask the engine refuses for this task: the bench goes on without it
 
 
@@ -232,7 +231,7 @@ def tracing(store, seen):
             setattr(store, name, opened)
 
 
-# The functions whose statements each read is split into: Needs you's build, each Home card, the Floor's own reads and
+# The functions whose statements each read is split into: Needs you's build, the Floor's own reads and
 # Health's parts, as "module:function" (a span inside another counts in both).
 SPANS = (
     "backend.views:needs_items",
@@ -277,7 +276,7 @@ SPANS = (
 
 @contextlib.contextmanager
 def attributed(seen, spans):
-    """How many statements of `seen` ran inside each of SPANS, and inside each Home card ({name: count})."""
+    """How many statements of `seen` ran inside each of SPANS ({name: count})."""
     import importlib
 
     patched = []
@@ -298,9 +297,6 @@ def attributed(seen, spans):
         if hasattr(module, attr):
             patched.append((module, attr, getattr(module, attr)))
             setattr(module, attr, counted(attr, getattr(module, attr)))
-    card_data = CARDS.card_data
-    patched.append((CARDS, "card_data", card_data))
-    CARDS.card_data = lambda ctx, template, settings: counted("card " + template, card_data)(ctx, template, settings)
     try:
         yield
     finally:

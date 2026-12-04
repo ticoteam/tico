@@ -112,12 +112,6 @@ def has_fts(c):
     return c.execute("SELECT 1 FROM sqlite_master WHERE name='file_text'").fetchone() is not None
 
 
-def own_place(who):
-    """The reader's Company page (backend/cards.py person places), or '' for anyone who has none."""
-    actor = str(who.actor or "")
-    return "person:" + actor[6:] if who.role in ("owner", "human") and actor.startswith("human:") else ""
-
-
 def has_pins(c):
     """Pins are another change's table (docs/pages.md); the filter and the row's places wait for it."""
     return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pins'").fetchone() is not None
@@ -364,19 +358,17 @@ class Library:
             "(SELECT id FROM tasks WHERE owner_id IN (SELECT value FROM json_each(?))))"
         ), [json.dumps(bots), json.dumps(actors)]
 
-    def _pins(self, c, who, fid, cache):
-        """Where a file is pinned, as places the reader may know of; a task place only when they may read the task."""
+    @staticmethod
+    def _pins(c, fid):
+        """The agent sidebars a file is pinned to (backend/cards.py): pins at retired places are no place."""
         if not has_pins(c):
             return []
-        out = []
-        for r in c.execute("SELECT DISTINCT place FROM pins WHERE item=?", ("page:" + fid,)):
-            place = str(r["place"])
-            if place.startswith("person:") and place != own_place(who):  # someone's Company page is theirs alone
-                continue
-            if place.startswith("task:") and not self.files.task_info(c, who, place[5:], cache):
-                continue
-            out.append(place)
-        return out
+        return [
+            str(r["place"])
+            for r in c.execute(
+                "SELECT DISTINCT place FROM pins WHERE item=? AND place LIKE 'bot:%' ORDER BY place", ("page:" + fid,)
+            )
+        ]
 
     def row_view(self, c, who, r, caches, known):
         page = r["page_cadence"] is not None
@@ -388,7 +380,7 @@ class Library:
             actor_name=known.get(value.get("actor") or "", ""),
             page={"cadence": r["page_cadence"], "archived": bool(r["page_archived"])} if page else None,
             archived=bool(r["archived"] or (page and r["page_archived"])),
-            pins=self._pins(c, who, r["id"], caches["task"]),
+            pins=self._pins(c, r["id"]),
         )
         if page:
             value.update(self.page_info(c, who, r))
@@ -457,12 +449,10 @@ class Library:
                 params += args
             if pinned:
                 where.append(
-                    "EXISTS (SELECT 1 FROM pins WHERE item='page:' || f.id AND (place NOT LIKE 'person:%' OR place=?))"
+                    "EXISTS (SELECT 1 FROM pins WHERE item='page:' || f.id AND place LIKE 'bot:%')"
                     if has_pins(c)
                     else "0"
                 )
-                if has_pins(c):
-                    params.append(own_place(who))
             cache, caches = {}, {"task": {}, "repo": {}}
             spent = [0]
 

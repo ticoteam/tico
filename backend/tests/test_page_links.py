@@ -471,7 +471,9 @@ def test_relationship_filters_cannot_find_hidden_targets(api):
             assert not hidden.json().get('next_cursor')
 
 
-def test_task_files_and_context_follow_live_and_backfilled_pins(api):
+def test_task_files_and_context_follow_links_and_a_legacy_pin_goes_with_its_link(api):
+    """A task is no place to pin to any more (backend/cards.py): a page pinned there before still lists on the task,
+    and unlinking it there takes the old pin with the link."""
     from backend import live_blocks
 
     ops = bot(api, 'ops')
@@ -500,21 +502,21 @@ def test_task_files_and_context_follow_live_and_backfilled_pins(api):
         ]
 
     assert membership() == [[], [], [], []]
-    pin = post(api, 'pins', {'place': target, 'item': 'page:' + fid})
-    assert membership() == [[fid], [fid], [fid], [fid]]
     with api.app.state.store.transaction() as c:
         c.execute(
-            "INSERT INTO page_links SELECT 'pin:' || id,?,place,'related',made_by,created_at FROM pins WHERE id=?",
-            (fid, pin['id']),
+            "INSERT INTO pins(id,place,item,position,size,made_by,created_at) "
+            "VALUES('old-pin',?,?,0,'medium','human:ana','2026-01-01')",
+            (target, 'page:' + fid),
         )
     assert membership() == [[fid], [fid], [fid], [fid]]
-    assert api.delete('/api/v2/pins/' + pin['id'], headers=headers()).status_code == 200
+    unlinked = api.delete(f'/api/v2/pages/{fid}/links', params={'target': target, 'role': 'related'}, headers=headers())
+    assert unlinked.status_code == 200, unlinked.text
     assert membership() == [[], [], [], []]
 
     assert add_link(api, fid, target).status_code == 200
-    pin = post(api, 'pins', {'place': target, 'item': 'page:' + fid})
-    assert api.delete('/api/v2/pins/' + pin['id'], headers=headers()).status_code == 200
     assert membership() == [[fid], [fid], [fid], [fid]]
+    with api.app.state.store.read() as c:
+        assert not c.execute("SELECT 1 FROM pins WHERE item=?", ('page:' + fid,)).fetchone()
 
 
 def test_a_bot_that_may_comment_on_a_task_still_may_not_link_its_page_as_the_tasks_spec(api):

@@ -180,11 +180,11 @@ describe('pages by operation', () => {
   it('archives a page, pins it and takes the pin off', async () => {
     answer = () => ({});
     await changePage('p/1', { archived: true });
-    await changePagePin('p/1', 'team:home');
-    await changePagePin('p/1', 'team:home', 'pin 1');
+    await changePagePin('p/1', 'bot:scout');
+    await changePagePin('p/1', 'bot:scout', 'pin 1');
     expect(writes()).toEqual([
       { method: 'PATCH', url: '/api/v2/pages/p%2F1', body: { archived: true } },
-      { method: 'POST', url: '/api/v2/pins', body: { place: 'team:home', item: 'page:p/1', size: 'small' } },
+      { method: 'POST', url: '/api/v2/pins', body: { place: 'bot:scout', item: 'page:p/1', size: 'small' } },
       { method: 'DELETE', url: '/api/v2/pins/pin%201', body: null },
     ]);
     expect(keyed()).toBe(true);

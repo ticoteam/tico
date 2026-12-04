@@ -196,8 +196,7 @@ def test_restricted_page_leak_matrix_across_stored_shapes_transports_and_deletio
         token="cara-test",
     )["message"]
     assistant_room = room(api, "cara-test")["room_id"]
-    post(api, "pins", {"place": "dashboard", "item": "page:" + fid})
-    post(api, "pins", {"place": "person:cara", "item": "page:" + fid}, token="cara-test")
+    post(api, "pins", {"place": "bot:ops", "item": "page:" + fid})
     read_task = post(api, "rules/read", {"file_id": fid, "source_id": source(api)}, token="reader-test")["task_id"]
     rule = post(
         api,
@@ -327,9 +326,7 @@ def test_restricted_page_leak_matrix_across_stored_shapes_transports_and_deletio
         "tasks/" + tid + "/tree",
         "oks/" + file_ok["requirement_id"],
         "tasks/" + tid + "/links",
-        "places/dashboard",
-        "places/task:" + tid,
-        "places/person:cara",
+        "places/bot:ops",
         "messages/" + comment["id"],
         "messages/" + assistant["id"],
         "conversations",

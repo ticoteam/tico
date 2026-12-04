@@ -195,7 +195,7 @@ the top. Size it by its content, never 100vh except the card rule below. Tico sh
 `tico file search` finds files by their text.
 
 ## Widget view
-A page pinned to a sidebar, the Dashboard or a team page shows as a card, and opens full size on a tap. In a card Tico
+A page pinned to an agent's sidebar shows as a card, and opens full size on a tap. In a card Tico
 sets `data-tico-view=card` and `data-tico-size` (small, medium or large) on `<html>`; at full size it sets `full`.
 Pages are dark, like the app: a dark background, light text, chart colours that read on dark. Set your own background
 and text colours together, and give dark values (`@media (prefers-color-scheme: dark)` or dark by default); check it in

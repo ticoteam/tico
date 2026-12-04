@@ -41,7 +41,7 @@ RUNS = int(os.environ.get("RUNS", 20))
 PATHS = tuple(
     os.environ.get(
         "PATHS",
-        "/api/employees,/api/v2/threads/rail,/api/v2/places/person:me,/api/v2/bots,/api/v2/health,/api/v2/company/floor",
+        "/api/employees,/api/v2/threads/rail,/api/v2/bots,/api/v2/health,/api/v2/company/floor",
     ).split(",")
 )
 # Ana owns the company; Cara is a person with no admin rights (Ben is a bot admin in the test registry).

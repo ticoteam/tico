@@ -94,8 +94,8 @@ TAGS = {
     "decided by the company's policy per channel and audience, approved once where it asks first, and settled from the "
     "provider's answer.",
     'Webhooks': "Outgoing webhooks: endpoints a person owns, the events Tico sends them, and each send's log (docs/webhooks.md).",
-    'Cards and pins': "Tico's built-in cards and where pages and cards are pinned: the Dashboard, team pages, bot "
-    "sidebars and tasks (docs/overview.md). A card shows each reader only what they may see.",
+    'Cards and pins': "Tico's built-in cards and the pages and cards pinned to a bot's sidebar (docs/overview.md). A "
+    "card shows each reader only what they may see, and a pin widens nobody's read.",
     # Settings > Providers: saved plans, keys and agent payment choices (backend/model_subscriptions.py).
     'Model subscriptions': "Saved plans and keys in people's pools, and each agent's Paid by per runtime. People can "
     "add their own plans and API keys. Owners and admins can add for a teammate. The provider's owner or an admin "

@@ -13,7 +13,7 @@ from backend import needs_share
 from backend import task_engine as E
 from backend import views as V
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import Identity, get, headers
+from backend.tests.helpers.api import Identity, get, headers, post
 
 ANA = Identity("human:ana", "owner", "ana@acme.example")
 
@@ -46,8 +46,8 @@ def _alone(api, monkeypatch, who=ANA, **how):
 
 
 def test_one_open_builds_the_list_once_and_each_answer_is_todays(api, monkeypatch):
-    """Done-when 1: needs-you twice, four live-stream starts, the company floor and two places, all at once with no
-    write in between: one build, and each answer equals the answer each request gets with nothing shared (today's)."""
+    """Done-when 1: needs-you twice, four live-stream starts, the company floor, a sidebar and a card, all at once
+    with no write in between: one build, and each answer equals the answer each request gets with nothing shared (today's)."""
     from concurrent.futures import Future
 
     for k in range(3):
@@ -60,8 +60,9 @@ def test_one_open_builds_the_list_once_and_each_answer_is_todays(api, monkeypatc
 
     calls = [lambda: get(api, "needs-you"), lambda: get(api, "needs-you?count=1")]
     calls += [baseline] * 4
-    calls += [lambda: get(api, "company/floor"), lambda: get(api, "places/dashboard")]
-    calls += [lambda: get(api, "places/person:me")]
+    needs = post(api, "cards", {"template": "needs_attention", "place": "bot:ops"})["card"]["id"]
+    calls += [lambda: get(api, "company/floor"), lambda: get(api, "places/bot:ops")]
+    calls += [lambda: get(api, "cards?ids=" + needs)]
     with monkeypatch.context() as alone:
         alone.setattr(needs_share, "mark", lambda c: None)
         today = [call() for call in calls]

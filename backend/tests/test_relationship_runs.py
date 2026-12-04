@@ -285,12 +285,7 @@ def test_relationship_page_links_and_pins_follow_the_bound_entity(api):
             "UPDATE entity_sources SET source_type='note_me',source_id=?,visibility='restricted' WHERE entity_id=?",
             (owner.actor, north),
         )
-    own, other = [
-        post(api, "tasks", {"title": name, "body": "Review", "owner": "ana", "entity": entity})["id"]
-        for name, entity in (("North task", north), ("South task", south))
-    ]
-    for place in ("dashboard", f"task:{own}", f"task:{other}"):
-        post(api, "pins", {"place": place, "item": f"page:{page}"})
+    post(api, "pins", {"place": "bot:ops", "item": f"page:{page}"})
     machine = worker(api)
     heartbeat(api, machine)
     attempt = claim(api, machine, runs.BOT)
@@ -300,7 +295,7 @@ def test_relationship_page_links_and_pins_follow_the_bound_entity(api):
     assert [link["target"] for link in shown["page"]["links"] if link["target"].startswith("entity:")] == [
         entity_lane(north)
     ]
-    assert [pin["place"] for pin in shown["pinned"]] == [f"task:{own}"]
+    assert shown["pinned"] == []  # a relationship run is told of no sidebar
 
 
 def intake_source(c, mailbox, owner):

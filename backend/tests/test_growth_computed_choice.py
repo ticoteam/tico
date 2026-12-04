@@ -12,9 +12,6 @@ import pytest
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.company import bot
 from backend.tests.helpers.growth_computed import TODAY, as_csv, september
-from backend.tests.helpers.growth_cards import classic_cards  # noqa: F401 (the fixture)
-
-pytestmark = pytest.mark.usefixtures("classic_cards")  # these test the Number and Channels cards
 
 SEPT = "2026-09"
 CHOOSE = {"channel": "search-ads", "month": SEPT, "field": "kept_d30"}
@@ -57,15 +54,6 @@ def asks(api, to="bot:ops"):
         ]
 
 
-def card(api, template, metric=None):
-    view = get(api, f"places/growth?month={SEPT}")
-    return next(
-        p["card"]["data"]
-        for p in view["pins"]
-        if p["card"]["template"] == template and (metric is None or p["card"]["settings"].get("metric") == metric)
-    )
-
-
 def test_a_computed_figure_names_the_customers_source_it_came_from(api):
     owned_channel(api)
     load(api, september())
@@ -91,21 +79,6 @@ def test_a_differing_typed_actual_asks_the_channels_owner_once(api):  # AC-14
     assert said == [ask_text(70)]
     load(api, september())  # the next load: asked already, no second notice
     assert len(asks(api)) == 1
-    # The Number card lists it with Keep and Use for the owner, as a source's conflict is.
-    conflicts = card(api, "growth_number", "kept_d30")["origin"]["conflicts"]
-    assert conflicts == [
-        {
-            "channel": "search-ads",
-            "channel_name": "Search ads",
-            "month": SEPT,
-            "field": "kept_d30",
-            "typed": 70,
-            "value": 75.0,
-            "source": "40 customers",
-            "against": "computed",
-            "may": True,  # ana, the owner
-        }
-    ]
 
 
 def test_only_the_channels_owner_or_an_admin_chooses(api):
@@ -140,7 +113,6 @@ def test_keeping_the_typed_number_sticks_across_later_loads(api):
     row = sept(api)
     assert row["kept_d30"] == 70 and row["computed_or_typed"]["kept_d30"] == "typed" and row["typed"] == {}
     assert row["origins"]["kept_d30"]["differs"] == {"typed": 70, "chosen": "typed", "computed": 80.0}
-    assert card(api, "growth_number", "kept_d30")["origin"]["conflicts"] == []
     assert len(asks(api)) == 1
     # The other computed figures of the month are still computed.
     assert row["computed_or_typed"]["new_customers"] == "computed"
@@ -183,11 +155,11 @@ def test_nothing_to_choose_when_the_typed_number_matches(api):
     assert refused["error"]["code"] == "not_found"
 
 
-def test_the_retention_card_shows_both_values_where_they_differ(api):
+def test_the_computed_cohorts_show_both_values_where_they_differ(api):
     owned_channel(api)
     put(api, "growth/cohorts", {"channel": "search-ads", "month": SEPT, "kept_d30": 70, "quality": "actual"})
     load(api, september())
-    computed = card(api, "growth_retention")["computed"]
+    computed = get(api, f"growth/computed?month={SEPT}")
     search = next(r for r in computed["cohorts"] if r["value"] == "search-ads")
     assert search["kept_d30"]["value"] == 75.0
     assert search["typed"] == {"kept_d30": {"typed": 70, "chosen": None, "may": True}}
@@ -246,15 +218,8 @@ def test_a_member_sees_both_values_but_no_keep_or_use(api):
     owned_channel(api)
     put(api, "growth/cohorts", {"channel": "search-ads", "month": SEPT, "kept_d30": 70, "quality": "actual"})
     load(api, september())
-    view = get(api, f"places/growth?month={SEPT}", token="cara-test")
-    number = next(
-        p["card"]["data"]
-        for p in view["pins"]
-        if p["card"]["template"] == "growth_number" and p["card"]["settings"].get("metric") == "kept_d30"
-    )
-    assert [(c["typed"], c["may"]) for c in number["origin"]["conflicts"]] == [(70, False)]
-    retention = next(p["card"]["data"] for p in view["pins"] if p["card"]["template"] == "growth_retention")
-    search = next(r for r in retention["computed"]["cohorts"] if r["value"] == "search-ads")
+    theirs = get(api, f"growth/computed?month={SEPT}", token="cara-test")
+    search = next(r for r in theirs["cohorts"] if r["value"] == "search-ads")
     assert search["typed"] == {"kept_d30": {"typed": 70, "chosen": None, "may": False}}
     # The channel's owner may, though not an admin.
     ops = bot(api, "ops")

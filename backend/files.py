@@ -91,7 +91,7 @@ def raw_media(request, imported=False):
     return BF.is_media(raw_name(dict(request.query_params), imported))
 
 
-# pinned / unpinned: a page put on or taken off a place (backend/cards.py), with the place in its detail.
+# pinned / unpinned: a page put on or taken off an agent's sidebar (backend/cards.py), with the place in its detail.
 # reviewed: a verdict on one version from an answer to a review question (backend/file_reviews.py), in its detail.
 ACTIONS = (
     "created",
@@ -441,9 +441,9 @@ def page_audience_visible(c, auth, who, row, cache):
 
 
 def file_visible(c, auth, who, row, cache) -> bool:
-    """Whether `who` may know this file exists: its scope's visibility, or a person's pin of it to the Dashboard or a
-    team page they see (backend/cards.py widened), and never a runner's. A private task's file is never widened, except
-    to the Rules Owner run a person asked to read it (asked_to_read)."""
+    """Whether `who` may know this file exists: its scope's visibility, and never a runner's. Pinning a page anywhere
+    widens nothing. A private task's file is never widened, except to the Rules Owner run a person asked to read it
+    (asked_to_read)."""
     if who.role not in ("owner", "human", "bot"):
         return False
     from . import relationship_runs
@@ -457,7 +457,7 @@ def file_visible(c, auth, who, row, cache) -> bool:
         except Problem:
             return False
         return file_visible(c, auth, sponsor, row, cache)
-    # A page's own audience and its pins are read as the request sees (auth.run_viewer: a run of the shared Assistant in
+    # A page's own audience is read as the request sees (auth.run_viewer: a run of the shared Assistant in
     # a person's own chat as that person); its task, below, by the run's principal.
     reader = auth.run_viewer(c, who)
     if not page_audience_visible(c, auth, reader, row, cache):
@@ -490,11 +490,7 @@ def file_visible(c, auth, who, row, cache) -> bool:
             cache[key] = True
         except Problem:
             cache[key] = False
-    if cache[key]:
-        return True
-    from . import cards
-
-    return cards.widened(c, auth, reader, row["id"], cache)
+    return cache[key]
 
 
 def page_rows(c, ids):

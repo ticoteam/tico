@@ -10,7 +10,6 @@ from backend.modules.growth import growth_sync as GS
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, put
 from backend.tests.helpers.company import bot
-from backend.tests.helpers.growth_cards import classic_cards  # noqa: F401 (the fixture)
 from backend.tests.helpers.growth_computed import TODAY, as_csv, september
 
 M = GS._month(GS._index(GS.this_month()) - 1)  # last month: inside a synced source's window
@@ -250,23 +249,6 @@ def test_a_trace_opened_or_a_source_picked_is_counted_once_a_day_per_reader(api)
     with api.app.state.store.read() as c:
         rows = H._rows(c.execute("SELECT actor, use FROM growth_line_uses ORDER BY actor, use"))
     assert [(r["actor"], r["use"]) for r in rows] == [("human:ana", "trace"), ("human:cara", "source")]
-
-
-@pytest.mark.usefixtures("classic_cards")
-def test_the_funnel_shows_no_share_between_kpis_of_unlike_units(api):
-    """AC-18: customers over dollars is no share; two counts still show theirs, whatever they count."""
-    for name, unit, stage, value in (
-        ("Ad spend", "$", "reach", 20000),
-        ("Sign-ups", "", "acquire", 200),
-        ("Activated", "", "activate", 50),
-        ("Kept homes", "homes", "retain", 40),
-    ):
-        found = kpi(api, name, unit=unit, value=value)
-        post(api, f"kpis/{found}", {"stage": stage})
-    view = get(api, f"places/growth?month={M}")
-    funnel = next(p["card"]["data"] for p in view["pins"] if p["card"]["template"] == "growth_funnel")
-    conv = {s["stage"]: s["conv"] for s in funnel["stages"]}
-    assert conv["acquire"] is None and conv["activate"] == 25.0 and conv["retain"] == 80.0
 
 
 def test_a_number_computed_from_uploaded_customers_says_how_many_and_lists_no_typed_source(api, monkeypatch):

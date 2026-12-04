@@ -269,9 +269,6 @@ def test_assistant_page_links_use_the_shared_recognizer_on_all_transports(api):
 
 
 def test_pin_positions_are_dense_and_headers_do_not_name_hidden_items(api):
-    saved = put(api, "places/dashboard", {})
-    for pin in saved["pins"]:
-        assert api.delete("/api/v2/pins/" + pin["id"], headers=headers()).status_code == 200
     _, attempt = turn(api)
     ids = []
     for i in range(3):
@@ -280,17 +277,17 @@ def test_pin_positions_are_dense_and_headers_do_not_name_hidden_items(api):
         assert response.status_code == 200, response.text
         ids.append(fid)
     for fid in ids:
-        post(api, "pins", {"place": "dashboard", "item": "page:" + fid})
+        post(api, "pins", {"place": "bot:ops", "item": "page:" + fid})
     edit(api, ids[1], {"people": ["ben"]})
-    response = api.get("/api/v2/places/dashboard", headers=headers("cara-test"))
+    response = api.get("/api/v2/places/bot:ops", headers=headers("cara-test"))
     assert response.status_code == 200, response.text
     pins = response.json()["pins"]
-    assert [p["position"] for p in pins] == [0, 1]
+    assert [p["position"] for p in pins] == [4, 5]  # after the four built-ins, counting only what Cara sees
     assert [p["item"] for p in pins] == ["page:" + ids[0], "page:" + ids[2]]
     assert ids[1] not in response.text
     assert "hidden" not in str(response.headers).lower()
     names = [part.strip().split(";", 1)[0] for part in response.headers["server-timing"].split(",")]
     edit(api, ids[1], None)
-    restored = api.get("/api/v2/places/dashboard", headers=headers("cara-test"))
-    assert [p["position"] for p in restored.json()["pins"]] == [0, 1, 2]
+    restored = api.get("/api/v2/places/bot:ops", headers=headers("cara-test"))
+    assert [p["position"] for p in restored.json()["pins"]] == [4, 5, 6]
     assert names == [part.strip().split(";", 1)[0] for part in restored.headers["server-timing"].split(",")]

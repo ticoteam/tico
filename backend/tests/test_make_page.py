@@ -1,10 +1,9 @@
-"""Make page runs separately with the person’s ordinary rights and publishes a pinned page."""
+"""Make page runs separately with the person’s ordinary rights and publishes a page linked to its task."""
 
 import json
 
 import pytest
 
-from backend import cards
 from backend.store import H, encode
 from backend.tests.helpers.api import as_member, assign, get, headers, post, ready, restrict, runner  # noqa: F401
 from backend.tests.helpers.assistant import assistant_turn, say
@@ -29,15 +28,6 @@ def status(api, tid, person="ben-test"):
     return get(api, f"tasks/{tid}/make-page", person)["make_page"]
 
 
-def fill_pins(api, tid, count=cards.PLACE_MAX):
-    with api.app.state.store.transaction() as c:
-        for i in range(count):
-            c.execute(
-                "INSERT INTO pins(id,place,item,position,size,made_by,created_at) VALUES(?,?,?,?,?,?,?)",
-                (H.new_id(), "task:" + tid, f"card:placeholder-{i}", i, "medium", "human:ana", H.now()),
-            )
-
-
 def assert_no_page(api):
     with api.app.state.store.read() as c:
         assert not c.execute("SELECT 1 FROM pages").fetchone()
@@ -45,7 +35,7 @@ def assert_no_page(api):
         assert not c.execute("SELECT 1 FROM bot_file_versions").fetchone()
 
 
-def test_make_page_files_and_pins_clean_html_as_the_person_with_authenticated_attempt(api):
+def test_make_page_files_and_links_clean_html_as_the_person_with_authenticated_attempt(api):
     t = task(api, private=False)
     mid = record(api, {"private": False})
     link(api, mid, [t["id"]])
@@ -80,15 +70,11 @@ def test_make_page_files_and_pins_clean_html_as_the_person_with_authenticated_at
         v = c.execute("SELECT * FROM bot_file_versions WHERE file_id=?", (fid,)).fetchone()
         assert f["scope"] == "task:" + t["id"] and f["bot_id"] == "assistant"
         assert v["attempt_id"] == attempt["id"] and v["actor"] == "human:ben"
-        assert (
-            c.execute(
-                "SELECT made_by FROM pins WHERE place=? AND item=?", ("task:" + t["id"], "page:" + fid)
-            ).fetchone()[0]
-            == "human:ben"
-        )
+        assert c.execute("SELECT 1 FROM page_links WHERE page_id=? AND target=?", (fid, "task:" + t["id"])).fetchone()
+        assert not c.execute("SELECT 1 FROM pins WHERE item=?", ("page:" + fid,)).fetchone()  # a task is no place
     assert status(api, t["id"])["state"] == "made"
     with api.app.state.store.transaction() as c:
-        c.execute("DELETE FROM pins WHERE place=? AND item=?", ("task:" + t["id"], "page:" + fid))
+        c.execute("DELETE FROM page_links WHERE page_id=? AND target=?", (fid, "task:" + t["id"]))
         c.execute("UPDATE pages SET archived=1 WHERE file_id=?", (fid,))
     assert status(api, t["id"])["state"] == "made"
     post(api, f"attempts/{attempt['id']}/complete", {"outcome": "completed", "last_seq": 0}, machine["token"])
@@ -216,22 +202,6 @@ def test_task_access_checks_apply_to_the_route_status_and_publishing(api):
         c.execute("UPDATE tasks SET private=1,requester_id='human:cara' WHERE id=?", (t["id"],))
     refused = page(api, attempt, task=t["id"])
     assert refused.status_code in (403, 404), refused.text
-
-
-def test_pin_cap_is_visible_at_start_and_rechecked_at_publish_with_atomic_rollback(api):
-    t = task(api, private=False)
-    fill_pins(api, t["id"])
-    refused = post(api, f"tasks/{t['id']}/make-page", {"text": "Make a plan"}, "ben-test", expected=409)
-    assert refused["error"]["detail"] == "This task has 60 pins"
-    assert status(api, t["id"]) is None
-    with api.app.state.store.transaction() as c:
-        c.execute("DELETE FROM pins WHERE place=?", ("task:" + t["id"],))
-    _, attempt, _ = start(api, t["id"])
-    fill_pins(api, t["id"])
-    result = page(api, attempt, task=t["id"])
-    assert result.status_code == 409, result.text
-    assert result.json()["error"]["detail"] == "This task has 60 pins"
-    assert_no_page(api)
 
 
 def test_failed_request_survives_later_chat_and_ignores_an_unrelated_pin(api):
@@ -394,20 +364,6 @@ def test_make_page_on_a_private_task_keeps_its_normal_task_audience(api):
         assert not task_privacy.attempt_readable(c, "bot:assistant", attempt["id"])
 
 
-def test_person_who_makes_a_page_can_unlink_it_from_someone_elses_task(api):
-    t = task(api, private=False)
-    _, attempt, _ = start(api, t["id"], person="cara-test")
-    made = page(api, attempt, task=t["id"])
-    assert made.status_code == 200, made.text
-    fid = made.json()["page"]["file_id"]
-    pins = get(api, "places/task:" + t["id"], "cara-test")["pins"]
-    pin = next(p for p in pins if p.get("page", {}).get("file_id") == fid)
-    assert pin["can_unpin"]
-    removed = api.delete("/api/v2/pins/" + pin["id"], headers=headers("cara-test"))
-    assert removed.status_code == 200, removed.text
-    assert status(api, t["id"], "cara-test")["state"] == "made"
-
-
 def test_make_page_does_not_fall_back_to_bot_rights_after_person_loses_sign_in(api):
     t = task(api, private=False)
     machine = runner(api)
@@ -440,11 +396,6 @@ def test_people_sharing_the_assistant_do_not_overwrite_each_others_page(api):
         assert refused.status_code == expected, refused.text
     refused = api.delete("/api/v2/files/" + fid, headers=headers(token))
     assert refused.status_code == 403, refused.text
-    pin = get(api, "places/task:" + t["id"], token)["pins"][0]
-    refused = api.patch("/api/v2/pins/" + pin["id"], json={"size": "large"}, headers=headers(token))
-    assert refused.status_code == 403, refused.text
-    refused = api.delete("/api/v2/pins/" + pin["id"], headers=headers(token))
-    assert refused.status_code == 403, refused.text
     other = page(api, second, task=t["id"], data=b"<h1>Cara's plan</h1>")
     assert other.status_code == 200, other.text
     assert other.json()["page"]["file_id"] != fid
@@ -476,7 +427,6 @@ def test_make_page_replacement_requires_write_rights_and_the_same_task(api, pers
             assert c.execute("SELECT count(*) FROM pages").fetchone()[0] == 2
         return
     assert original["replaced_by_id"] is None and original["version"] == 1
-    assert [p["page"]["file_id"] for p in get(api, "places/task:" + t["id"], "ben-test")["pins"]] == [fid]
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM pages").fetchone()[0] == 1
         assert c.execute("SELECT count(*) FROM bot_files").fetchone()[0] == 1

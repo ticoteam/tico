@@ -157,7 +157,7 @@ class Worker:
         kind, task, thread = pick["kind"], pick["task"], pick["thread"]
         mark = lambda: f"gate-mark-{int(time.time() * 1000):013d}"
         if kind == "home":
-            await self.call(client, "GET", "GET /api/v2/places/{place}", "places/person:me", tok, planned=at)
+            await self.call(client, "GET", "GET /api/v2/company/floor", "company/floor", tok, planned=at)
         elif kind == "needs":
             await self.call(client, "GET", "GET /api/v2/needs-you", "needs-you", tok, planned=at)
         elif kind == "needs_summary":

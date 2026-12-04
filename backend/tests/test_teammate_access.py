@@ -323,23 +323,9 @@ def test_hiding_reaches_task_columns_events_the_stream_and_bot_rows(acme):
         assert any(o["id"] == "cara" for o in row.get("bot_owners") or []) is sees, name
 
 
-def test_a_team_page_is_seen_by_its_groups_read_and_old_audiences_move_there(acme):
+def test_old_team_page_audiences_move_into_their_groups_read(acme):
     api, tokens = acme
     store = api.app.state.store
-    # "Seen by" on the team page sets the group's Read; See (the chart) and Write (the members) stay.
-    api.put("/api/v2/places/team:sales", json={}, headers=headers("ana-test"))
-    r = api.put(
-        "/api/v2/places/team:sales",
-        json={"audience": {"everyone": False, "people": ["dee"]}},
-        headers=headers("ana-test"),
-    )
-    assert r.status_code == 200, r.text
-    assert r.json()["audience"]["people"] == ["dee"]
-    doc = get(api, "groups/sales/access", "ana-test")
-    assert doc["see"]["everyone"] and doc["read"]["people"] == ["dee"] and doc["write"]["teams"] == ["sales"]
-    assert any(g["id"] == "sales" for g in get(api, "groups", "fay-test"))  # still on everyone's chart
-    assert api.get("/api/v2/places/team:sales", headers=headers("dee-test")).status_code == 200
-    assert api.get("/api/v2/places/team:sales", headers=headers("fay-test")).status_code in (403, 404)
     # An install from before: a narrowed page audience moves into its group's Read once, never widening it.
     set_access(api, "groups/legal", see=EVERYONE, read={"people": ["cara"]}, write={"teams": ["legal"]})
     with store.transaction() as c:

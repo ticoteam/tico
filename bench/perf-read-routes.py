@@ -173,7 +173,6 @@ def paths(api):
         "/api/v2/automations?limit=500",
         "/api/v2/notes",
         "/api/v2/notes?limit=500",
-        "/api/v2/places/dashboard",
         "/api/v2/tasks?status=done&sort=finished&snoozed=hide&brief=1&limit=200",
         "/api/v2/tasks?status=closed&sort=finished&snoozed=hide&brief=1&limit=200",
         "/api/v2/tasks?status=done&sort=finished&lane=company&limit=50",
@@ -258,7 +257,7 @@ def report(api):
 
 
 def explain(api):
-    """The plans and median times of the Dashboard cards' recent-done counts and of the Done archive's page read
+    """The plans and median times of the task cards' recent-done counts and of the Done archive's page read
     (H.tasks, as the list route calls it, its tags included), as the company's person and as a person who is not."""
     from backend import cards
 
@@ -276,7 +275,7 @@ def explain(api):
         who = store.settings.test_identities[token]
         with store.read_transaction() as c:
             visible = auth.task_sql(c, who)
-            ctx = cards.Ctx(c, auth, who, store.settings, None, None, None)
+            ctx = cards.Ctx(c, auth, who, store.settings)
             for name, card, s in (
                 ("tasks_by_status", cards.tasks_by_status, {"team": None}),
                 ("done_per_week", cards.done_per_week, {"team": None, "weeks": 8}),

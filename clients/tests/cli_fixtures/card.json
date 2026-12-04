@@ -54,14 +54,14 @@
    "card",
    "list",
    "--place",
-   "dashboard"
+   "bot:scout"
   ],
   "tools": [
    [
     "tico_card_list",
     {
      "operation_id": null,
-     "place": "dashboard"
+     "place": "bot:scout"
     }
    ]
   ],
@@ -73,7 +73,7 @@
    ],
    [
     "GET",
-    "places/dashboard",
+    "places/bot:scout",
     null
    ]
   ],
@@ -137,7 +137,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "Example: tico card add {tasks_by_status|tasks_by_stage|done_per_week|needs_you|spend|kpi|automation_runs|latest_pages|needs_attention|unread_threads|my_tasks|updates|growth_number|growth_funnel|growth_channels|growth_retention|growth_board|floor}\ntemplate: The card\ntico card add: error: the following arguments are required: template",
+  "stderr": "Example: tico card add {tasks_by_status|tasks_by_stage|done_per_week|needs_you|spend|kpi|automation_runs|latest_pages|needs_attention|unread_threads|my_tasks|updates}\ntemplate: The card\ntico card add: error: the following arguments are required: template",
   "exit": 64
  },
  {
@@ -186,7 +186,7 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "tico card add: error: argument template: invalid choice: 'nope' (choose from tasks_by_status, tasks_by_stage, done_per_week, needs_you, spend, kpi, automation_runs, latest_pages, needs_attention, unread_threads, my_tasks, updates, growth_number, growth_funnel, growth_channels, growth_retention, growth_board, floor)",
+  "stderr": "tico card add: error: argument template: invalid choice: 'nope' (choose from tasks_by_status, tasks_by_stage, done_per_week, needs_you, spend, kpi, automation_runs, latest_pages, needs_attention, unread_threads, my_tasks, updates)",
   "exit": 64
  },
  {
@@ -204,14 +204,8 @@
    "3",
    "--kpi",
    "k1",
-   "--metric",
-   "cac",
-   "--channel",
-   "google-search",
-   "--months",
-   "6",
    "--place",
-   "dashboard",
+   "bot:scout",
    "--size",
    "large"
   ],
@@ -219,13 +213,10 @@
    [
     "tico_card_add",
     {
-     "channel": "google-search",
      "count": 3,
      "kpi": "k1",
-     "metric": "cac",
-     "months": 6,
      "operation_id": null,
-     "place": "dashboard",
+     "place": "bot:scout",
      "size": "large",
      "team": "eng",
      "template": "done_per_week",
@@ -249,13 +240,10 @@
       "team": "eng",
       "weeks": 8,
       "count": 3,
-      "kpi": "k1",
-      "metric": "cac",
-      "channel": "google-search",
-      "months": 6
+      "kpi": "k1"
      },
      "title": "Shipped",
-     "place": "dashboard",
+     "place": "bot:scout",
      "size": "large"
     }
    ]
@@ -404,24 +392,15 @@
    "--count",
    "3",
    "--kpi",
-   "k1",
-   "--metric",
-   "cac",
-   "--channel",
-   "google-search",
-   "--months",
-   "6"
+   "k1"
   ],
   "tools": [
    [
     "tico_card_update",
     {
      "card": "c1",
-     "channel": "google-search",
      "count": 3,
      "kpi": "k1",
-     "metric": "cac",
-     "months": 6,
      "operation_id": null,
      "team": "eng",
      "title": "Shipped",
@@ -443,10 +422,7 @@
       "team": "eng",
       "weeks": 8,
       "count": 3,
-      "kpi": "k1",
-      "metric": "cac",
-      "channel": "google-search",
-      "months": 6
+      "kpi": "k1"
      },
      "title": "Shipped"
     }
@@ -462,12 +438,12 @@
    "update",
    "c1",
    "--place",
-   "dashboard"
+   "bot:scout"
   ],
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "tico card update: error: unrecognized arguments: --place dashboard It takes: --agent, --channel, --count, --kpi, --metric, --months, --pipeline, --team, --title, --weeks",
+  "stderr": "tico card update: error: unrecognized arguments: --place bot:scout It takes: --agent, --count, --kpi, --pipeline, --team, --title, --weeks",
   "exit": 64
  },
  {

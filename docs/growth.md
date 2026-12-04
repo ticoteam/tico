@@ -365,9 +365,7 @@ Ads and Social Ads (the growth channel packs in the same section).
 - **Ending.** A measured experiment is Done; one stopped before it is measured is Closed with the reason. A Monitoring
   task that can no longer be fixed is Closed with the reason, and an idea is filed for what to try instead.
 
-Growth reads both forms. An open task in Growth Experiments or Growth Monitoring is in the Growth board (`tico card`
-template `growth_board`) lane its stage gives (Running is Live, Watching and Slipping are Working, with Slipping marked, Building is In
-development, Ideas is On deck); a move into Running is a test's start marker, and a move from
+Growth reads both forms. A move into Running is a test's start marker, and a move from
 Growth Experiments to Done (kept, with its `result:` tag) or Closed (dropped) its finish marker. A stage a team added
 to Growth Experiments or Monitoring reads as that pipeline's first stage. Success Experiments and
 Success Monitoring are not read here.

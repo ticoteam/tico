@@ -196,21 +196,18 @@ Threads ([Threads](threads.md)) have their own audience, separate from a bot's t
   the reviewer sends it anyway. A held message nobody decides within 24 hours expires unsent ([Rules](dev/rules-plan.md)).
 
 A page's maintainer bot and its managers may narrow **Who can see it**, archive and restore it. The audience applies
-to people and bots after inherited file visibility, including wider pins; the maintainer and managers always pass
+to people and bots after inherited file visibility; the maintainer and managers always pass
 that audience check. Only managers see its chosen names ([Pages](pages.md#who-can-see-it)).
 
-## Dashboard, team pages and pins
+## Sidebar pins
 
-The owner and admins arrange the Dashboard. A team page is arranged by them and by a person who leads the group or a group
-above it; it is the group's content, so it is seen by whoever may Read the group (See is only being on the chart).
-**Seen by** on the page opens the group's Access editor ([People and groups](#people-and-groups));
-`PUT /api/v2/places/team:<group>` with an `audience` sets the group's Read to it. A page audience narrowed before this
-release moved into its group's Read once on upgrade: whoever both the page and the group's Read let in (the page's
-audience when Read was Everyone), never more; See was left as it was. A bot pins only its own pages and cards, to its own
-sidebar or a task it holds or asked for; a person who manages a bot may pin another bot's page to its sidebar. A page a
-person pins to the Dashboard or a team page may be read by that place's audience, and a private task's file is never
-pinned there ([Company](overview.md), [Files](files.md)). Agent Ops does all of this with the rights of the person who
-asked (`tico card`, `tico pin`).
+A bot's sidebar (`bot:<slug>`) is the one place pages and cards are pinned. Whoever may Read the bot sees it; the bot
+itself, or a person who manages it, arranges it. A bot pins only its own pages and cards; a person who manages a bot may
+pin a page they may read to its sidebar. A pin never changes who may read a page: each reader sees a pinned page or card
+only with their own rights ([Company](overview.md#sidebar-cards-and-pins), [Files](files.md)). A team page audience
+narrowed before team pages were retired moved into its group's Read once on upgrade: whoever both the page and the
+group's Read let in (the page's audience when Read was Everyone), never more; See was left as it was. Agent Ops does all
+of this with the rights of the person who asked (`tico card`, `tico pin`).
 
 ## History's Log
 

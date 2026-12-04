@@ -77,7 +77,12 @@ def test_legacy_exact_title_labels_are_task_local_and_survive_title_purge(api, p
     tid, _, fid = public_page(api)
     if pinned:
         tid = post(api, "tasks", {"owner": "ops", "title": "Pinned draft", "body": "Review", "private": False})["id"]
-        post(api, "pins", {"place": "task:" + tid, "item": "page:" + fid})
+        with api.app.state.store.transaction() as c:  # a pin from before a task was no place (backend/cards.py)
+            c.execute(
+                "INSERT INTO pins(id,place,item,position,size,made_by,created_at) "
+                "VALUES('old-pin',?,?,0,'medium','human:ana','2026-01-01')",
+                ("task:" + tid, "page:" + fid),
+            )
     # Old comments that carry a question (read as history; nothing writes one now), seeded as an old file holds them.
     questions = [
         {
