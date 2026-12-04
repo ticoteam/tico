@@ -1,0 +1,350 @@
+"""Server-owned Task Creation Rule (`backend/task_creation_rule.py`) + `task.for_person` limit (`backend/limits.py`):
+- Pre-seeded editable/removable Internal Task Creation Rule (`kind:task_for_person`).
+- Refuses FYI / bot's-own-work tasks for a person with `422 ask_refused` BEFORE any task, ❓, or hold card is written.
+- Explicit Decide-outage pass-through while still enforcing `task.for_person` sliding-window limit and normal Block rules.
+- Covers bot API creates including subtasks; bypasses people, Assistant/Agent Ops for a person, routed work, bot-to-bot.
+- Revalidates actor, recipient, and rule version inside commit transaction; replays idempotency answers without charging.
+"""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from backend import limits
+from backend import org_rule_check as ORC
+from backend import org_rules as OR
+from backend import person_asks
+from backend import question_marks
+from backend import task_creation_rule as TCR
+from backend.store import H
+from backend.tests.helpers.tasks_board import api, bot_token, headers  # noqa: F401
+from clients import judge as J
+
+
+class PlainDecide:
+    """Fake Decide for the single `holds` noul question (questions/monitor.json)."""
+
+    def __init__(self, noul=0.1, reason="", *, fail=None, before=None):
+        self.noul = noul
+        self.reason = reason
+        self.fail = fail
+        self.before = before
+        self.calls = []
+
+    def __call__(self, state, questions, label=None):
+        self.calls.append({"state": state, "questions": questions, "label": label})
+        if self.before:
+            self.before()
+        if self.fail:
+            raise self.fail
+        noul = self.noul(state, questions) if callable(self.noul) else self.noul
+        return {
+            "model": "jev-1.14",
+            "usage": {"input_tokens": 200, "output_tokens": 10},
+            "ms": 40,
+            "answers": {"holds": {"type": "noul", "noul": noul, "reason": self.reason}},
+        }
+
+
+def _snapshot(api):
+    with api.app.state.store.read() as c:
+        return {
+            table: [tuple(r) for r in c.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+            for table in (
+                "tasks",
+                "messages",
+                "jobs",
+                "visits",
+                "question_marks",
+                "refusals",
+                "holds",
+                "org_rule_holds",
+                "limit_hits",
+            )
+        }
+
+
+def test_task_creation_rule_is_preseeded_editable_removable_and_listed(api):
+    with api.app.state.store.read() as c:
+        rows = OR.task_creation_rules(c, "bot:ops", "human:ben")
+        assert len(rows) == 1
+        assert rows[0]["text"] == OR.TASK_FOR_PERSON_TEXT
+        assert rows[0]["if_broken"] == "block"
+        # Normal org_rule_check matching never sees task_for_person rules (no hold cards!).
+        assert not any(r["id"] == rows[0]["id"] for r in OR.matching(c, "bot:ops", ["human:ben"]))
+
+    # Flat Rules inventory lists it under scope=internal with clear When label.
+    inv = api.get("/api/v2/monitors?scope=internal", headers=headers("ben-test")).json()
+    found = next(r for r in inv["items"] if r["id"] == rows[0]["id"])
+    assert found["when"] == "Before a bot files a task for a person"
+    assert found["action"] == "block"
+
+    # Retiring it removes it permanently; ensure_builtin never re-adds it.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE org_rules SET status='retired' WHERE id=?", (rows[0]["id"],))
+        assert OR.ensure_task_creation_rule(c) is None
+        assert OR.task_creation_rules(c, "bot:ops", "human:ben") == []
+
+
+def test_refused_bot_task_returns_422_ask_refused_with_zero_task_question_or_hold(api):
+    model = PlainDecide(noul=0.92, reason="Just a status FYI")
+    api.app.state.judge = model
+    token = bot_token(api, "ops")
+    before = _snapshot(api)
+
+    r = api.post(
+        "/api/v2/tasks",
+        json={"owner": "ben", "title": "Build succeeded", "body": "FYI CI is green."},
+        headers=headers(token),
+    )
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert err["code"] == "ask_refused" and not err["retryable"]
+    assert "Just a status FYI" in err["detail"]
+    assert _snapshot(api) == before
+    assert len(model.calls) == 1
+
+
+def test_legitimate_bot_task_commits_question_and_charges_task_for_person_limit(api, time_machine):
+    time_machine.move_to(datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc), tick=False)
+    model = PlainDecide(noul=0.05)
+    api.app.state.judge = model
+    token = bot_token(api, "ops")
+
+    # 3 tasks in an hour pass and land on Ben's Needs you (❓).
+    for i in range(3):
+        r = api.post(
+            "/api/v2/tasks",
+            json={"owner": "ben", "title": f"Approve contract {i}", "body": "Signature required."},
+            headers=headers(token),
+        )
+        assert r.status_code == 200, r.text
+        tid = r.json()["task"]["id"]
+        with api.app.state.store.read() as c:
+            assert any(m["person_id"] == "human:ben" for m in question_marks.on_task(c, tid))
+
+    # 4th task within the hour hits task.for_person (hr: 3) -> 422 ask_refused with zero rows written!
+    before = _snapshot(api)
+    r4 = api.post(
+        "/api/v2/tasks",
+        json={"owner": "ben", "title": "Approve contract 3", "body": "Another signature."},
+        headers=headers(token),
+    )
+    assert r4.status_code == 422 and r4.json()["error"]["code"] == "ask_refused", r4.text
+    assert _snapshot(api) == before
+
+    # Once the 1-hour window rolls past, room opens again!
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE limit_hits SET at = at - 3660000 WHERE action=?", (TCR.ACTION,))
+    r5 = api.post(
+        "/api/v2/tasks",
+        json={"owner": "ben", "title": "Approve contract 4", "body": "After window."},
+        headers=headers(token),
+    )
+    assert r5.status_code == 200, r5.text
+
+
+@pytest.mark.parametrize("how", ["unconfigured", "spend_cap", "busy", "error", "unsure"])
+def test_decide_outage_passes_through_while_limit_and_normal_block_rules_still_enforce(api, monkeypatch, how):
+    token = bot_token(api, "ops")
+    if how == "unconfigured":
+        api.app.state.judge = None
+    elif how == "spend_cap":
+        api.app.state.judge = PlainDecide(noul=0.95)
+        monkeypatch.setattr(TCR, "over_spend_cap", lambda _c, _s: "monthly cap")
+    elif how == "busy":
+        api.app.state.judge = PlainDecide(noul=0.95)
+        pool = TCR.calls_for(api.app.state.store)
+        acquired = [pool.slots.acquire(blocking=False) for _ in range(TCR.CONCURRENCY)]
+        assert all(acquired)
+    elif how == "error":
+        api.app.state.judge = PlainDecide(fail=J.JudgeError("unavailable", "provider down"))
+    elif how == "unsure":
+        api.app.state.judge = PlainDecide(noul=0.5)
+
+    try:
+        r = api.post(
+            "/api/v2/tasks",
+            json={"owner": "ben", "title": "Sign vendor NDA", "body": "Needs Ben's review."},
+            headers=headers(token),
+        )
+        assert r.status_code == 200, r.text
+        tid = r.json()["task"]["id"]
+        with api.app.state.store.read() as c:
+            assert any(m["person_id"] == "human:ben" for m in question_marks.on_task(c, tid))
+            assert limits.count(c, "person:ben", TCR.ACTION, 3600) == 1
+    finally:
+        if how == "busy":
+            pool = TCR.calls_for(api.app.state.store)
+            for _ in range(TCR.CONCURRENCY):
+                pool.slots.release()
+
+
+def test_people_and_bot_to_bot_bypass_gate_while_subtasks_are_covered(api):
+    model = PlainDecide(noul=0.95, reason="Bot own work")
+    api.app.state.judge = model
+    token = bot_token(api, "ops")
+
+    # Person filing for a person bypasses gate completely.
+    r_person = api.post(
+        "/api/v2/tasks",
+        json={"owner": "ben", "title": "Person task", "body": "FYI from Ana."},
+        headers=headers("ana-test"),
+    )
+    assert r_person.status_code == 200 and len(model.calls) == 0
+
+    # Bot filing for itself bypasses gate.
+    parent = api.post(
+        "/api/v2/tasks",
+        json={"owner": "ops", "title": "Ops parent task", "body": "Internal work."},
+        headers=headers(token),
+    )
+    assert parent.status_code == 200 and len(model.calls) == 0
+
+    # Bot filing a SUBTASK for a person IS gated and refused cleanly!
+    sub = api.post(
+        "/api/v2/tasks",
+        json={
+            "owner": "ben",
+            "title": "Status update subtask",
+            "body": "FYI progress.",
+            "parent": parent.json()["task"]["id"],
+        },
+        headers=headers(token),
+    )
+    assert sub.status_code == 422 and sub.json()["error"]["code"] == "ask_refused"
+    assert len(model.calls) == 1
+
+
+def test_rule_change_between_preflight_and_commit_revalidates_and_enforces_new_version(api):
+    token = bot_token(api, "ops")
+    calls = 0
+
+    def flip_rule():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # Edit the Task Creation Rule after preflight #1 ran, bumping its version!
+            with api.app.state.store.transaction() as c:
+                c.execute(
+                    "UPDATE org_rules SET text=?, version=version+1 WHERE where_terms=?",
+                    ("Refuse anything about snacks.", OR.TASK_FOR_PERSON_ONLY),
+                )
+
+    # First call passes (0.1); second call (on updated rule version) refuses (0.95)!
+    model = PlainDecide(noul=lambda _s, _q: 0.1 if calls == 1 else 0.95, reason="About snacks", before=flip_rule)
+    api.app.state.judge = model
+
+    r = api.post(
+        "/api/v2/tasks",
+        json={"owner": "ben", "title": "Buy snacks", "body": "Chips and salsa."},
+        headers=headers(token),
+    )
+    assert r.status_code == 422 and r.json()["error"]["code"] == "ask_refused", r.text
+    assert len(model.calls) == 2
+
+
+def test_idempotent_retry_replays_without_new_decide_call_or_double_limit_charge(api):
+    model = PlainDecide(noul=0.1)
+    api.app.state.judge = model
+    token = bot_token(api, "ops")
+    hdrs = {**headers(token), "Idempotency-Key": "tc-idem-1"}
+
+    r1 = api.post("/api/v2/tasks", json={"owner": "ben", "title": "Approve wire", "body": "Urgent."}, headers=hdrs)
+    r2 = api.post("/api/v2/tasks", json={"owner": "ben", "title": "Approve wire", "body": "Urgent."}, headers=hdrs)
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert r1.json()["task"]["id"] == r2.json()["task"]["id"]
+    assert len(model.calls) == 1
+    with api.app.state.store.read() as c:
+        assert limits.count(c, "person:ben", TCR.ACTION, 3600) == 1
+
+
+def test_task_creation_pool_is_isolated_from_org_rule_check_gate_slots(api):
+    assert TCR.calls_for(api.app.state.store) is not ORC.calls_for(api.app.state.store, gate=True)
+    assert person_asks.gated(type("Id", (), {"role": "bot", "via": None, "actor": "bot:ops"})()) is True
+    assert person_asks.gated(type("Id", (), {"role": "person", "via": None, "actor": "human:ben"})()) is False
+    assert person_asks.gated(type("Id", (), {"role": "bot", "via": "assistant", "actor": "bot:ops"})()) is False
+
+
+def test_refusal_can_be_fixed_and_retried_with_same_idempotency_key(api):
+    refuse = True
+    model = PlainDecide(noul=lambda _s, _q: 0.95 if refuse else 0.05, reason="Status FYI")
+    api.app.state.judge = model
+    token = bot_token(api, "ops")
+    hdrs = {**headers(token), "Idempotency-Key": "tc-fix-retry"}
+    body = {"owner": "ben", "title": "Build status", "body": "FYI green."}
+
+    before = _snapshot(api)
+    r1 = api.post("/api/v2/tasks", json=body, headers=hdrs)
+    assert r1.status_code == 422 and r1.json()["error"]["code"] == "ask_refused"
+    assert _snapshot(api) == before
+
+    refuse = False
+    r2 = api.post(
+        "/api/v2/tasks",
+        json={**body, "title": "Approve prod release", "body": "Sign off before 5pm."},
+        headers=hdrs,
+    )
+    assert r2.status_code == 200, r2.text
+    assert len(model.calls) == 2
+
+
+def test_repeated_task_creation_refusals_never_quarantine_or_hold_bot(api):
+    model = PlainDecide(noul=0.95, reason="Bot own work")
+    api.app.state.judge = model
+    token = bot_token(api, "ops")
+    before = _snapshot(api)
+    for i in range(6):
+        r = api.post(
+            "/api/v2/tasks",
+            json={"owner": "ben", "title": f"Verify deploy {i}", "body": "Own work."},
+            headers=headers(token),
+        )
+        assert r.status_code == 422 and r.json()["error"]["code"] == "ask_refused"
+    assert _snapshot(api) == before
+    with api.app.state.store.read() as c:
+        assert H.bot(c, "ops")["state"] == "active"
+
+
+def test_normal_company_block_rule_still_holds_independently_of_task_creation_rule(api):
+    """Normal company Block org rules still create their hold card independently of the Task Creation Rule."""
+    created = api.post(
+        "/api/v2/rules",
+        json={
+            "kind": "internal",
+            "text": "Never mention the secret launch codename.",
+            "who": {"all_bots": True},
+            "if_broken": "block",
+        },
+        headers=headers("ana-test"),
+    )
+    assert created.status_code == 200, created.text
+
+    # Normal org_rule_check answers broken for the company Block rule.
+    def fake_judge(state, questions, label=None):
+        if label and label.startswith("rule-check@"):
+            return {
+                "model": "jev-1.14",
+                "usage": {"input_tokens": 100, "output_tokens": 10},
+                "ms": 20,
+                "answers": {qid: {"type": "noul", "noul": 0.95} for qid in questions},
+            }
+        return {
+            "model": "jev-1.14",
+            "usage": {"input_tokens": 100, "output_tokens": 10},
+            "ms": 20,
+            "answers": {"holds": {"type": "noul", "noul": 0.05}},
+        }
+
+    api.app.state.judge = fake_judge
+    token = bot_token(api, "ops")
+    r = api.post(
+        "/api/v2/tasks",
+        json={"owner": "ben", "title": "Project Falcon launch", "body": "Sign off on Falcon."},
+        headers=headers(token),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json().get("held") and r.json()["held"]["outcome"] == "blocked"
+    assert [rule["text"] for rule in r.json()["held"]["rules"]] == ["Never mention the secret launch codename."]
+    with api.app.state.store.read() as c:
+        assert limits.count(c, "person:ben", TCR.ACTION, 3600) == 0  # held create never charges task.for_person!

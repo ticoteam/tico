@@ -1,0 +1,263 @@
+"""Server-owned Task Creation Rule (`kind:task_for_person`) + `task.for_person` rate limit.
+
+Replaces `ask_ingest.py` on the `POST /api/v2/tasks` create path without reusing normal hold-producing org-rule Blocks:
+- Evaluates active `org_rules` carrying `where=["kind:task_for_person"]` (pre-seeded once as an editable/removable
+  Internal rule) via the single plain-English `holds` noul question (`questions/monitor.json`) in an isolated
+  `decision_slots.Calls` pool outside the write transaction (`preflight`).
+- Explicit Decide-outage policy: passes through on Decide unconfigured, spend cap, busy, breaker, timeout, malformed
+  answer, or provider error while still enforcing the deterministic `task.for_person` sliding-window limit in
+  `backend/limits.py` and all normal company policy rules (`org_rule_check`).
+- Revalidates effective `(actor, recipient)` and active rule `(id, version)` set inside the commit transaction
+  (`enforce`): raises `StaleVerdict` on mismatch so the route re-preflights once cleanly; raises `422 ask_refused`
+  BEFORE any task, ❓, or hold card is written (zero Needs You flicker, zero quarantine/refusal counter bump).
+- Charges `task.for_person` ONLY when a new bot->person ask commits, in the same write transaction as the task and ❓.
+"""
+
+from dataclasses import dataclass
+import logging
+import threading
+from typing import Any
+import weakref
+
+from clients import judge as J
+
+from . import limits, monitor_core, org_rules, person_asks
+from .decision_slots import NEUTRAL, REFUSED, Calls
+from .judge import audit_detail, over_spend_cap, server_engine
+from .store import H, Problem
+
+LOG = logging.getLogger("tico.task_creation_rule")
+LABEL = "task-creation-rule@2"
+DEADLINE = 10
+CONCURRENCY = 8  # isolated pool apart from org_rule_check gates
+MAX_TEXT = 1500  # title + body excerpt sent to Decide
+ACTION = "task.for_person"
+
+_POOLS: weakref.WeakKeyDictionary[Any, Calls] = weakref.WeakKeyDictionary()
+_LOCK = threading.Lock()
+
+
+def calls_for(store: Any) -> Calls:
+    """Dedicated concurrency/breaker pool for Task Creation Rule checks, isolated from org_rule_check gates."""
+    with _LOCK:
+        pool = _POOLS.get(store)
+        if pool is None:
+            pool = Calls(CONCURRENCY, "task_creation_rule")
+            _POOLS[store] = pool
+        return pool
+
+
+@dataclass(frozen=True)
+class Verdict:
+    actor: str
+    person: str
+    rules: tuple[tuple[str, int], ...]
+    refused: bool
+    reason: str
+    rule_id: str
+    rule_text: str
+    status: str  # "passed" | "refused" | "unsure" | "unconfigured" | "failed_open" | "no_rules"
+
+
+class StaleVerdict(Exception):
+    """Raised inside the write transaction when the resolved (who, owner) or active task-creation rule versions
+    changed between preflight and commit; the route catches it, re-preflights outside the write, and retries once."""
+
+    def __init__(self, who: Any, owner: str) -> None:
+        super().__init__("task creation verdict stale")
+        self.who = who
+        self.owner = owner
+
+
+def _resolve_human(c: Any, owner_raw: Any) -> str | None:
+    if not owner_raw:
+        return None
+    person = H.resolve_actor(c, owner_raw)
+    if not person or not H.is_human(person) or not H.human(c, H.actor_id(person)):
+        return None
+    return str(person)
+
+
+def _ask(
+    calls: Calls, engine: Any, state: dict[str, Any], questions: dict[str, Any], label: str
+) -> tuple[Any, str | None]:
+    """Run one Decide call under `calls` (slot + breaker) with `DEADLINE` timeout, never raising."""
+    refused, probe = calls.admit()
+    if refused:
+        return None, refused
+    box: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            with J.within(DEADLINE):
+                box["result"] = engine(state, questions, label)
+        except J.JudgeError as exc:
+            box["error"] = exc.code
+        except Exception as exc:  # noqa: BLE001 - quality gate explicitly passes through on Decide faults
+            LOG.warning("task_creation_rule call failed: %s", type(exc).__name__)
+            box["error"] = "error"
+        finally:
+            calls.slots.release()
+
+    worker = threading.Thread(target=work, name="task-creation-rule", daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        calls.slots.release()
+        calls.done(None, probe)
+        return None, "busy"
+    worker.join(DEADLINE)
+    if worker.is_alive():
+        calls.done(False, probe)
+        return None, "timeout"
+    error: str | None = box.get("error")
+    answered = error is None and box.get("result") is not None
+    calls.done(None if error in NEUTRAL else answered, probe)
+    return box.get("result"), error
+
+
+def _audit(store: Any, result: dict[str, Any] | None, outcome: str, rule_id: str, error: str | None = None) -> None:
+    detail: dict[str, Any] = {"label": LABEL, "outcome": outcome, "rule_id": rule_id}
+    if result is not None:
+        detail.update(audit_detail(result))
+    if error:
+        detail["error"] = error
+    with store.transaction() as c:
+        H.event(c, H.TICO_ACTOR, "judge.call", LABEL, detail)
+
+
+def _excerpt(title: Any, body: Any) -> str:
+    head = str(title or "").strip()
+    rest = str(body or "").strip()
+    text = f"{head}\n\n{rest}".strip() if rest else head
+    return text if len(text) <= MAX_TEXT else text[: MAX_TEXT - 1] + "…"
+
+
+def preflight(
+    store: Any,
+    primary_engine: Any,
+    who: Any,
+    owner_raw: Any,
+    title: Any,
+    body: Any,
+    *,
+    routed: bool = False,
+    assistant_bot: str = "",
+) -> Verdict | None:
+    """Evaluate active Task Creation Rules (`kind:task_for_person`) outside the write transaction.
+    Returns None when the caller or target is not gated (person, Assistant/Agent Ops for person, bot owner, routed)."""
+    if routed or not person_asks.gated(who, assistant_bot):
+        return None
+    with store.read() as c:
+        person = _resolve_human(c, owner_raw)
+        if not person:
+            return None
+        rules = org_rules.task_creation_rules(c, who.actor, person)
+        versions = tuple((str(r["id"]), int(r.get("version") or 1)) for r in rules)
+        if not rules:
+            return Verdict(who.actor, person, (), False, "", "", "", "no_rules")
+        if over_spend_cap(c, store.settings) is not None:
+            return Verdict(who.actor, person, versions, False, "", "", "", "failed_open")
+        engine = server_engine(store, c, primary_engine)
+        if engine is None:
+            return Verdict(who.actor, person, versions, False, "", "", "", "unconfigured")
+        bot_name = H.actor_name(c, who.actor)
+
+    pool = calls_for(store)
+    state = {
+        "target": {"kind": "task_create", "from": "bot", "to": "person"},
+        "facts": {"sender_kind": "bot", "recipient_kind": "person", "bot": str(bot_name)},
+        "evidence": [{"by": "bot", "at": H.now(), "quote": _excerpt(title, body)}],
+    }
+    enforcing = [r for r in rules if r.get("if_broken") in ("block", "escalate")]
+    if not enforcing:
+        return Verdict(who.actor, person, versions, False, "", "", "", "passed")
+
+    saw_unsure = False
+    for rule in enforcing:
+        ask_text = str(rule.get("text") or "").strip()
+        if not ask_text:
+            continue
+        questions = monitor_core.built(ask_text)
+        raw_res, error = _ask(pool, engine, state, questions, LABEL)
+        if error in REFUSED:
+            return Verdict(who.actor, person, versions, False, "", "", "", "failed_open")
+        result: dict[str, Any] | None = dict(raw_res) if isinstance(raw_res, dict) else None
+        if error is not None or result is None:
+            _audit(store, result, "failed_open", str(rule["id"]), error or "shape")
+            return Verdict(who.actor, person, versions, False, "", "", "", "failed_open")
+
+        answers = result.get("answers")
+        if not isinstance(answers, dict):
+            _audit(store, result, "failed_open", str(rule["id"]), "shape")
+            return Verdict(who.actor, person, versions, False, "", "", "", "failed_open")
+
+        merged: dict[str, Any] = dict(answers)
+        ev = result.get("evidence")
+        if isinstance(ev, dict) and isinstance(ev.get("summary"), str):
+            merged.setdefault("reason", ev["summary"])
+        elif isinstance(result.get("reason"), str):
+            merged.setdefault("reason", result["reason"])
+        v = monitor_core.verdict(merged)
+        word = str(v["word"])
+        reason = str(v["reason"] or "")
+        _audit(store, result, "refused" if word == "yes" else word, str(rule["id"]))
+        if word == "yes":
+            return Verdict(
+                who.actor,
+                person,
+                versions,
+                True,
+                reason,
+                str(rule["id"]),
+                ask_text,
+                "refused",
+            )
+        if word == "unsure":
+            saw_unsure = True
+
+    return Verdict(who.actor, person, versions, False, "", "", "", "unsure" if saw_unsure else "passed")
+
+
+def _refusal_message(verdict: Verdict) -> str:
+    why = f" {verdict.reason}." if verdict.reason else ""
+    return (
+        f"Refused by rule ({verdict.rule_text}):{why} "
+        "Handle it yourself, post an update on your own task, or ask a question with `tico task ask`."
+    )
+
+
+def enforce(
+    c: Any,
+    who: Any,
+    owner: str,
+    verdict: Verdict | None,
+    *,
+    routed: bool = False,
+    assistant_bot: str = "",
+) -> None:
+    """Revalidate (actor, owner) and active task-creation rule versions inside the write transaction.
+    Raises StaleVerdict if preflight must be re-run for the resolved actor/recipient/rules, or 422 ask_refused
+    on a confirmed violation — BEFORE any task, ❓, or hold card is written."""
+    if routed or not person_asks.gated(who, assistant_bot) or not H.is_human(owner):
+        return
+    rules = org_rules.task_creation_rules(c, who.actor, owner)
+    versions = tuple((str(r["id"]), int(r.get("version") or 1)) for r in rules)
+    if verdict is None or verdict.actor != who.actor or verdict.person != owner or verdict.rules != versions:
+        raise StaleVerdict(who, owner)
+    if verdict.refused:
+        raise Problem("ask_refused", _refusal_message(verdict), 422)
+
+
+def charge(c: Any, owner: str, task_id: str) -> None:
+    """Charge `task.for_person` inside the commit transaction ONLY when a new bot->person ask commits.
+    Raises 422 ask_refused (rolling back the transaction with zero task/❓/hold) when the recipient's limit is full."""
+    scope = f"person:{H.actor_id(owner)}"
+    taken = limits.take(c, f"{ACTION}:{task_id}", {scope: ACTION})
+    if isinstance(taken, limits.Limited):
+        person_name = H.person_name(c, H.actor_id(owner)) or H.actor_id(owner)
+        raise Problem(
+            "ask_refused",
+            f"Too many bot tasks for {person_name}: {taken.words()}. Room again at {taken.until}.",
+            422,
+        )

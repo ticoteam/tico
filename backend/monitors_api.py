@@ -199,8 +199,16 @@ def _flat_inventory(
             r = org_rules._row(raw)
             kind = "external" if r.get("kind") == "external" else "internal"
             if_broken = str(r.get("if_broken") or "block")
-            where = "External" if kind == "external" else "Company"
-            when = str(r.get("applies_when") or "Before sending or acting")
+            where_terms = r.get("where") or []
+            if org_rules.TASK_FOR_PERSON in where_terms:
+                where = "All agents → People"
+                when = "Before a bot files a task for a person"
+            elif org_rules.ASK in where_terms:
+                where = "Company"
+                when = "Before a bot asks a person"
+            else:
+                where = "External" if kind == "external" else "Company"
+                when = str(r.get("applies_when") or "Before sending or acting")
             all_rows.append(
                 {
                     "id": str(r["id"]),

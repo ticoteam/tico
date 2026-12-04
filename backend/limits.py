@@ -55,6 +55,8 @@ CEILINGS: dict[str, dict[str, int]] = {
     "pr.requeue": {"day": 3},
     # One "Arrived after this task ended" line in a task's history a day (task_wakes.may_start_decision).
     "task.ended_note": {"day": 1},
+    # Bot-authored tasks filed for a person (backend/task_creation_rule.py), per recipient person.
+    "task.for_person": {"hr": 3, "day": 10},
 }
 SEMANTICS: dict[str, str] = {
     "task.auto_run": DEFER,
@@ -76,6 +78,7 @@ SEMANTICS: dict[str, str] = {
     "decide.gate_author": REFUSE,
     "pr.requeue": DEFER,
     "task.ended_note": REFUSE,
+    "task.for_person": REFUSE,
 }
 
 
