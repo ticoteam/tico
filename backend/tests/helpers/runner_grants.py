@@ -123,9 +123,9 @@ def seed(c, bots, rng, tools=60, runners=8):
         grants.append((f"g{n}", cid, "bot:" + bot, parent, now if n % 8 == 7 else None))
     grants += [(f"o{n}", rng.choice(keys), rng.choice(subjects), None, None) for n in range(60)]
     c.executemany(
-        "INSERT OR IGNORE INTO credential_grants(id,credential_id,subject,granted_by,parent_id,created_at,revoked_at) "
-        "VALUES(?,?,?,'human:ana',?,?,?)",
-        [(g, cid, s, p, now, r) for g, cid, s, p, r in grants],
+        "INSERT OR IGNORE INTO credential_grants(id,credential_id,subject,granted_by,created_at,revoked_at) "
+        "VALUES(?,?,?,'human:ana',?,?)",
+        [(g, cid, s, now, r) for g, cid, s, _p, r in grants],
     )
     return c.execute(
         "SELECT SUM(ciphertext IS NULL), SUM(COALESCE(holder,'')!=''), SUM(kind='login') FROM credentials"

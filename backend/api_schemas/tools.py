@@ -284,6 +284,7 @@ SCHEMAS['WebsiteTool'] = obj(
                 {
                     'id': 's',
                     'kind': {'enum': ['shared', 'own']},
+                    'added_by': 'n',
                     'username': 's',
                     'has_password': 'b',
                     'has_totp': 'b',

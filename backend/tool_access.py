@@ -13,8 +13,7 @@ The rule, in order:
   credential administrator included, unless it lists them.
 - Changing a tool, its keys, settings or sign-in, a level, a group's or every bot's or every computer's access: a
   credential administrator. Who can see a tool: the owner, or an administrator who can see it.
-- Giving a bot a key: an administrator; the member who stored that key for a bot they manage; or a person who holds
-  the key passing it on to a bot they own (the grant hangs on theirs, `Decision.parent`).
+- Giving a bot a key: an administrator, or the member who added that key for a bot they manage (or a bot for itself).
 - Taking a grant back: an administrator, or whoever stored the key or made the grant, from a bot they manage.
 - Storing a value for a bot (its key card, `tico credential set --for-bot`): an administrator, or a member who manages
   the bot while the team rule "Members store credentials" is on, for a new key or one they stored.
@@ -73,7 +72,6 @@ class Decision:
     ok: bool
     why: str = ""
     hidden: bool = False
-    parent: str | None = None
     extra: dict[str, str] = field(default_factory=lambda: {})
 
 
@@ -258,7 +256,13 @@ def decide(
         return _revoke(c, who, resource, is_admin, admins, auth)
     if action == STORE:
         return _store(c, who, resource, subject, is_admin, admins, auth)
-    if action in (CREATE, EDIT, DELETE) and resource.kind == ACCOUNT:
+    if action == DELETE and resource.kind == ACCOUNT:
+        creator = str(resource.row["created_by"] or "") if resource.row is not None else ""
+        added = bool(creator) and role in ("owner", "human") and creator == str(getattr(who, "actor", ""))
+        return Decision(
+            is_admin or added, "Ask a credential administrator or the person who added this login to remove it."
+        )
+    if action in (CREATE, EDIT) and resource.kind == ACCOUNT:
         holder = str(resource.row["holder"] or "") if resource.row is not None else ""
         own = bool(holder) and role in ("owner", "human") and (holder == who.actor or manages(c, who, holder, auth))
         return Decision(is_admin or own, "Ask a credential administrator or the account's holder to change this login.")
@@ -307,23 +311,9 @@ def _grant(c: Any, who: Who, resource: Resource, subject: str, is_admin: bool, a
             "You can share a credential you added only with bots you own or manage. "
             + _ask(c, admins, f"give it to {slug}"),
         )
-    owner_ids: Any = importlib.import_module(".bot_access", __package__).owner_ids
-    held: Any = (
-        _credentials().effective_grant(c, cid, who.actor) if getattr(who, "role", "") in ("human", "owner") else None
-    )
-    row: Any = (
-        c.execute("SELECT owner_id,bot_owners FROM bot_config WHERE bot=?", (H.actor_id(subject),)).fetchone()
-        if subject.startswith("bot:")
-        else None
-    )
-    me = str(H.actor_id(who.actor))
-    # A bot's owners (its creator and co-owners, and its operator) attach credentials they hold themselves.
-    if held and row and (row["owner_id"] == me or me in owner_ids(row["bot_owners"])):
-        return Decision(True, parent=str(held["id"]))
     return Decision(
         False,
-        _ask(c, admins, "give a bot a credential")
-        + (", or give a bot you manage a credential you added or were granted" if not held else ""),
+        _ask(c, admins, "give a bot a credential") + ", or give a bot you manage a credential you added",
     )
 
 

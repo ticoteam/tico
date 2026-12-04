@@ -413,24 +413,34 @@ def _agent_ops():
     return AGENT_OPS
 
 
+REPO_CREATION_GRANTS = 'repository-creation-grants'
+# Kept as an alias so callers referencing PRODUCT_GRANTS read the single unified map.
+PRODUCT_GRANTS = REPO_CREATION_GRANTS
+
+
+def _bot_creation(grants, bot):
+    entry = grants.get(bot)
+    return entry is True or (isinstance(entry, dict) and entry.get('bot') is True)
+
+
 def can_create_repositories(c, bot):
     # Keep this grant outside editable bot definitions; bots cannot grant it to themselves.
-    return bot == _agent_ops() or metadata(c, 'repository-creation-grants').get(bot) is True
-
-
-PRODUCT_GRANTS = 'product-repository-creation-grants'
+    return bot == _agent_ops() or _bot_creation(metadata(c, REPO_CREATION_GRANTS), bot)
 
 
 def can_create_product_repositories(c, bot):
     """Create product repositories: every bot has it unless the Owner or an admin switched it off for that bot (Chris,
-    Oct 17). The grants keep only explicit choices: `False` is a switch-off, kept until the Owner switches it back on,
-    and a bot with no entry, including one made later, has the default. Nothing writes the default in, so no
-    migration or template can overwrite an off."""
-    return product_creation(metadata(c, PRODUCT_GRANTS), bot)
+    Oct 17). The unified map keeps only explicit choices: `product: False` is a switch-off, kept until the Owner
+    switches it back on, and a bot with no entry, including one made later, has the default. Nothing writes the
+    default in, so no migration or template can overwrite an off."""
+    return product_creation(metadata(c, REPO_CREATION_GRANTS), bot)
 
 
 def product_creation(grants, bot):
-    return grants.get(bot) is not False
+    entry = grants.get(bot)
+    if isinstance(entry, dict):
+        return entry.get('product') is not False
+    return entry is not False
 
 
 _NOCASE = str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
@@ -471,15 +481,13 @@ class Reads:
             c,
             [
                 'repositories-confirmed-missing',
-                'repository-creation-grants',
-                PRODUCT_GRANTS,
+                REPO_CREATION_GRANTS,
                 *(key for _, key, *_ in FLAGS),
                 *ALL_STORED.values(),
             ],
         )
         self.missing = unreachable(c)
-        self.creation = metadata(c, 'repository-creation-grants')
-        self.product_creation = metadata(c, PRODUCT_GRANTS)
+        self.creation = metadata(c, REPO_CREATION_GRANTS)
         self.flags = {flag: metadata(c, key) for flag, key, *_ in FLAGS}
         self.all_flags = {flag: metadata(c, key) for flag, key in ALL_STORED.items()}
         self._enabled = self._bot_repos = self._all = None
@@ -580,8 +588,8 @@ def access(c, bot, org, reads=None):
         'all_repos': [ticked[k] for k in sorted(ticked)],
         'all_ticked': covered,
         'effective': effective,
-        'create_repositories': bot == _agent_ops() or reads.creation.get(bot) is True,
-        'create_product_repositories': product_creation(reads.product_creation, bot),
+        'create_repositories': bot == _agent_ops() or _bot_creation(reads.creation, bot),
+        'create_product_repositories': product_creation(reads.creation, bot),
     }
 
 
@@ -718,17 +726,24 @@ def set_access(c, bot, body, org, actor, legacy=False, team_list=False, own_clic
                 flags.pop(bot, None)
             if flags != metadata(c, stored):
                 save_metadata(c, stored, flags)
-    if body.create_repositories is not None:
-        grants = metadata(c, 'repository-creation-grants')
-        if body.create_repositories:
-            grants[bot] = True
+    if body.create_repositories is not None or (
+        product is not None and product != before['create_product_repositories']
+    ):
+        grants = metadata(c, REPO_CREATION_GRANTS)
+        raw = grants.get(bot)
+        entry = dict(raw) if isinstance(raw, dict) else ({'bot': True} if raw is True else {})
+        if body.create_repositories is not None:
+            if body.create_repositories:
+                entry['bot'] = True
+            else:
+                entry.pop('bot', None)
+        if product is not None and product != before['create_product_repositories']:
+            entry['product'] = bool(product)  # an explicit choice either way; an off must stick
+        if entry:
+            grants[bot] = entry
         else:
             grants.pop(bot, None)
-        save_metadata(c, 'repository-creation-grants', grants)
-    if product is not None and product != before['create_product_repositories']:
-        grants = metadata(c, PRODUCT_GRANTS)
-        grants[bot] = bool(product)  # an explicit choice either way; an off must stick
-        save_metadata(c, PRODUCT_GRANTS, grants)
+        save_metadata(c, REPO_CREATION_GRANTS, grants)
     after = access(c, bot, org)
     # Kept flags apply again when a grant returns to effect (Own or All back to Chosen, Own or Chosen back to All): that is
     # a gain too.

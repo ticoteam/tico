@@ -93,7 +93,14 @@ def test_each_field_comes_from_the_nearest_party_that_sets_it_then_everyone_then
         "chats_per_day": 50,
         "tasks_per_day": 5,
         "book": "anyone",
-        "from": {"mode": "*", "chats_per_day": "group:support", "tasks_per_day": "bot:finance", "book": None},
+        "replies_only": False,
+        "from": {
+            "mode": "*",
+            "chats_per_day": "group:support",
+            "tasks_per_day": "bot:finance",
+            "book": None,
+            "replies_only": None,
+        },
     }
     # A team takes it from the teams above it; someone on no team from Everyone, then the default.
     assert found["group:support-tier-2"]["chats_per_day"] == 50
@@ -110,6 +117,7 @@ def test_each_field_comes_from_the_nearest_party_that_sets_it_then_everyone_then
         "chats_per_day": None,
         "tasks_per_day": None,
         "book": None,
+        "replies_only": None,
     }
     assert "bot:finance" not in {s["party"] for s in reach(api)["settings"]}  # nothing left set: the row goes
     assert reach(api)["effective"]["bot:finance"]["tasks_per_day"] == 999
@@ -127,6 +135,7 @@ def test_a_setting_change_is_audited_and_bad_values_and_unknown_parties_are_refu
         "chats_per_day": 50,
         "tasks_per_day": None,
         "book": None,
+        "replies_only": None,
     }
     put_setting(api, "group:support", {"mode": "sometimes"}, expected=422)
     put_setting(api, "group:support", {"chats_per_day": 100001}, expected=422)
@@ -154,7 +163,7 @@ def test_a_lines_rule_is_an_internal_org_rule_made_edited_and_retired_with_it(ap
     add_line(api, {"sender": "bot:finance", "receiver": "group:support"}, expected=409)
     add_line(api, {"sender": "bot:finance", "receiver": "bot:finance"}, expected=422)
     edited = edit_line(api, line["id"], {"rule": "Send Support only refunds over $900."})["line"]
-    assert edited["rule"]["id"] == line["rule"]["id"] and edited["per_day"] == 0  # per_day not sent: kept
+    assert edited["rule"]["id"] == line["rule"]["id"] and edited["blocked"] is True and edited["per_day"] is None
     assert rule_row(api, line["rule"]["id"])["text"] == "Send Support only refunds over $900."
     dropped = edit_line(api, line["id"], {"rule": None, "per_day": 4})["line"]
     assert dropped["rule"] is None and dropped["per_day"] == 4

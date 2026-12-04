@@ -97,7 +97,7 @@ function show(at: string, node?: ReactNode) {
 
 const org = (over: Partial<OrgRule> = {}): OrgRule => ({ id: 'o1', kind: 'internal', text: 'Never merge on red', status: 'active', version: 1, can_edit: true, who: { everyone: true }, if_broken: 'block', ...over });
 const reach: Reach = {
-  defaults: { mode: 'nearby', book: 'nearby', chats_per_day: 40, tasks_per_day: 25 },
+  defaults: { mode: 'nearby', book: 'nearby', chats_per_day: 40, tasks_per_day: 25, replies_only: false },
   settings: [{ party: 'bot:rel', mode: 'open' }],
   effective: { '*': {}, 'bot:rel': { mode: 'open', from: { mode: 'bot:rel' } } },
   may_edit: ['*', 'bot:rel'],

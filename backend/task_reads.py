@@ -740,10 +740,12 @@ def refuse_comment(c, auth, who, row):
         if a and a not in (who.actor, H.TICO_ACTOR)
     ]
     target = next((a for a in others if H.is_bot(a)), None)
-    if target and not H.task_represents(c, who.actor, row["owner_id"]):
-        auth.require_write(c, who, H.actor_id(target))
     if target:
-        auth.require_bot_contact(c, who, target, task_id=row["id"], kind="comment")
+        if not H.task_represents(c, who.actor, row["owner_id"]):
+            auth.require_write(c, who, H.actor_id(target))
+        from . import reach
+
+        reach.check(c, who, target, "chat", task_id=row["id"])
 
 
 COVERS_SQL = (

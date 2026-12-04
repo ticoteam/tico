@@ -346,7 +346,7 @@ def _group_grants(c: Any, account: Any) -> list[str]:
     out: list[str] = []
     for grant in c.execute(
         "SELECT subject FROM credential_grants WHERE credential_id=? AND subject LIKE 'group:%' AND revoked_at IS NULL "
-        "AND parent_id IS NULL ORDER BY created_at, id",
+        "ORDER BY created_at, id",
         (account["id"],),
     ).fetchall():
         gid = str(grant["subject"])[len(GROUP) :]
@@ -787,13 +787,14 @@ def _account_view(
     """An account as the caller may see it, or the minimum needed to remove one they added."""
     uses = can_use(c, who.actor, account)
     manages = _may_manage(c, who, account, admins, auth)
-    removes = bool(vaults.may_remove(who, account["created_by"], manages=manages))
+    removes = bool(vaults.may_remove(who, account["created_by"], manages=admin))
     holder = account["holder"] or None
     if not (admin or uses or manages):
         return (
             {
                 "id": account["id"],
                 "kind": "own" if holder else "shared",
+                "added_by": account["created_by"],
                 "has_password": False,
                 "has_totp": False,
                 "all_bots": False,
@@ -822,6 +823,7 @@ def _account_view(
     out: dict[str, Any] = {
         "id": account["id"],
         "kind": "own" if holder else "shared",
+        "added_by": account["created_by"],
         "username": account["username"] or "",
         "has_password": bool(account["has_password"]),
         "has_totp": bool(account["has_totp"]),
@@ -1273,9 +1275,9 @@ def update_account(
 def delete_account(c: Any, who: Any, tool_id: str, account_id: str, admins: Iterable[str], auth: Any) -> dict[str, Any]:
     tool = _readable(c, who, tool_id, admins, auth)
     account = _account(c, tool["id"], account_id)
-    if not vaults.may_remove(who, account["created_by"], manages=_may_manage(c, who, account, admins, auth)):
+    if not vaults.may_remove(who, account["created_by"], manages=_admin(c, who, admins)):
         raise Problem(
-            "forbidden", "Ask a credential administrator or the account's holder to remove this account.", 403
+            "forbidden", "Ask a credential administrator or the person who added this account to remove it.", 403
         )
     api_tools._drop_key(c, who, account["id"])
     _close(str(account["id"]))

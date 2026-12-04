@@ -526,11 +526,6 @@ def task_dry_run(c, auth, who, body):
                     f"you can see {H.actor_name(c, target)} but may not give it work; "
                     "ask the person who runs it for Write access"
                 )
-            if not auth.bot_contact(c, who, H.actor_id(target)):
-                problems.append(
-                    f"{H.actor_name(c, target)} does not take tasks from other bots; ask its "
-                    "manager or a person to pass this on"
-                )
         if not title:
             problems.append("give it a title that says what you are asking for")
         elif H.is_bot(who.actor) and H.is_human(target) and general:

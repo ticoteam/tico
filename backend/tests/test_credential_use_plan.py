@@ -59,7 +59,6 @@ def test_effective_grant_seeks_the_grant_and_its_bot_by_key(c):
     found = plans(c, lambda: credentials.effective_grant(c, "key", "bot:books"))
     [plan] = found.values()
     assert any(p.startswith("SEARCH g USING INDEX credential_grant_active") for p in plan), plan
-    assert any(p.startswith("SEARCH bc USING") and "(bot=?)" in p for p in plan), plan
     assert not scans(found), found
 
 
