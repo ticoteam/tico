@@ -397,9 +397,12 @@ NoCrossHoldUnhold ==
 HoldStaysOpenWhileJobsHeld ==
     (overflowJobsLeft > 0) => overflowHoldOpen
 
-\* An overflow hold drained without re-deferral closes as `raised` by the human actor, not `expired` by `keeper`.
+\* An overflow hold drained without re-deferral closes as `raised` by the human actor; if a job re-defers onto
+\* the same hold (clearing `raised_by`), it closes as `expired` by `keeper`.
 OverflowPreservesRaisedAttribution ==
-    (~overflowHoldOpen /\ overflowClosedHow /= "none" /\ overflowWasRaised /\ ~overflowRedeferred)
-        => (overflowClosedHow = "raised" /\ overflowClosedBy = "human")
+    (~overflowHoldOpen /\ overflowClosedHow /= "none" /\ overflowWasRaised)
+        => IF overflowRedeferred
+           THEN (overflowClosedHow = "expired" /\ overflowClosedBy = "keeper")
+           ELSE (overflowClosedHow = "raised" /\ overflowClosedBy = "human")
 
 ====
