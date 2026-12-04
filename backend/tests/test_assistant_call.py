@@ -748,9 +748,9 @@ def test_no_yes_in_a_call_saves_a_goal_read_back_spoken_or_typed(meet, monkeypat
     _heard(meet, call, session, worker, start_ms=10_000)
     step = back["changes"][0]["steps"][0]
     path, body = step["path"].removeprefix("/api/v2/"), json.loads(step["body"])
-    # What she says aloud is not read with it (a yes to some by number, a stop), so the yes is hers to type in her chat.
+    # A yes in words, spoken or typed, saves nothing: only her tap on the read-back's Confirm card does.
     refused = asked(meet, path, body, session["token"], "turn", expected=403)["error"]
-    assert refused["code"] == "not_agreed" and "Tico chat" in refused["detail"]
+    assert refused["code"] == "not_agreed" and "Confirm card" in refused["detail"]
     said = say(meet, "Yes, save it.")  # typed in her chat while the call is on: the call's session still saves nothing
     typed = said.get("id") or said["message"]["id"]
     assert asked(meet, path, body, session["token"], typed, expected=403)["error"]["code"] == "not_agreed"

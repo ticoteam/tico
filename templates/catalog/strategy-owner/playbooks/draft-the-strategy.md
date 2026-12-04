@@ -22,10 +22,10 @@ appears only when a market page, a KPI reading or a source you read this run sta
 cites it, or when the owner said it. Otherwise the section says "unknown" and the gap is a claim for the owner or an
 Open question for the Librarian. No round figures, no "typically", no "roughly" from your own memory.
 
-**You propose at every level.** The strategy, the bets and every version are the owner's: `tico strategy draft` and
+**You propose.** The strategy, the bets and every version are the owner's: `tico strategy draft` and
 `tico strategy bet` refuse you unless you name a task with the owner's words on it
-(`playbooks/owner-chat.md`, step 4); asking another way is not a workaround. A drafting run from your own reading is the
-same at Passive, Suggests actions and Acts on its own: the result is always one proposal.
+(`playbooks/owner-chat.md`, step 4); asking another way is not a workaround. A drafting run from your own reading always
+ends in one proposal.
 
 ---
 
@@ -41,7 +41,6 @@ Start from the record, not from memory.
   the wedge you enter through; how you know people want it; why now; why this team; what you understand that others
   don't; who you fear and what stops a bigger company copying you; how you make money, how much, and the price that
   breaks; where the next 100 customers come from; the bet most people would call wrong; what you won't do.
-  Lenses (`playbooks/run-a-lens.md`) come after a first strategy is saved, not before.
 - The market: `tico market show company/self` (who the team is, from the Librarian's research), then
   `tico doc search --market "<the team's name>"`, the Overview and Theses pages, and Open questions. The market
   pages are the evidence the bets cite. If the market is empty, say so in the proposal's reason: the Librarian's
@@ -131,7 +130,7 @@ At most eight claims over the whole run, in rounds of up to four, numbered so th
 3 edit: ...".
 
 - Every run is a task (the owner's Assistant hands you one too): `tico task ask <id> --to <owner> "<the round>"`.
-  That is one ask; you are woken by their reply. Each round counts toward the owner's 5 a day (`asked_today` in `tico goal strategy-bot`).
+  That is one ask; you are woken by their reply.
 
 A kept claim goes in as it stands; an edit goes in in their words; a struck one comes out, and what it ruled out
 often belongs under "What we won't do". Do not argue: a position you think wrong goes in as theirs, with the

@@ -948,8 +948,6 @@ def parser(off=frozenset()):
     cli_spec.add(sub, tools_commands.ACCESS)  # tico access: clients/commands/tools.py
     cli_spec.add(sub, strategy_commands.CLI)  # tico growth: clients/commands/strategy.py
 
-    cli_spec.add(sub, strategy_commands.LENS)  # tico lens: clients/commands/strategy.py
-
     cli_spec.add(sub, market_commands.CLI)  # tico market: clients/commands/market.py
 
     # `tico listening` (clients/commands/listening.py): every leaf but save, which reads a file or stdin here.

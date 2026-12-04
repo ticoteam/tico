@@ -26,9 +26,8 @@ Inputs: `tico kpi list`, the `kpis/<slug>/` folder of each due KPI, and the sour
    data. Add one line to the report: the KPI, what was missing, and how long it has been.
 5. A KPI that fails twice in a row is a question for its owner: one task (`tico task create --owner <owner>`) that says what
    failed and what you need, after `tico task list` shows there is not one already.
-6. When every due KPI is done or reported, follow `playbooks/status-pass.md`, then, above Passive only
-   (`level` in `tico goal strategy-bot`), `playbooks/check-ins.md` for a goal that turned yellow or red in this run's status pass only; a goal already red before the run is not a new question. At level 3, then
-   `playbooks/acts-on-its-own.md` for each goal that is red or stalled, in this run.
+6. When every due KPI is done or reported, follow `playbooks/status-pass.md`, then `playbooks/check-ins.md` for a goal
+   that turned yellow or red in this run's status pass only; a goal already red before the run is not a new question.
 7. Final message, plain: readings posted (KPI, value, period), stale or missing, failures with the reason, and
    suggestions on overridden goals. Commit the repository and note progress on the task.
 

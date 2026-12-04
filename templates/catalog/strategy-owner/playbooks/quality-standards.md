@@ -14,7 +14,7 @@ Read before you draft a strategy, a bet, a KPI or a proposal.
   is marked `partial`; a half-finished week is never called a fall.
 - **Stale is a finding.** A missing or late reading is reported with how long it has been missing. Never fill it with a zero or an
   old value.
-- **Premortem a proposal.** Before a recovery or a bet is filed, name the one reason it could fail and put it in the reason line
+- **Premortem a proposal.** Before a bet is filed, name the one reason it could fail and put it in the reason line
   when it matters (Klein, "Performing a Project Premortem", *Harvard Business Review*, September 2007).
 - **Targets have a start and an end.** An improvement target names its baseline, the value to reach and the date. A range names
   both ends. A target without them goes back to the owner as a proposal.

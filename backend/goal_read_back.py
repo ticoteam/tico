@@ -1,27 +1,22 @@
-"""Goals agreed in words: the goal read-back (docs/goals-and-kpis.md; spec chat-first-goals.md).
+"""Goals agreed on a Confirm card: the goal read-back (docs/goals-and-kpis.md; spec chat-first-goals.md).
 
-In the owner's own chat, their Assistant asks Tico to read back the whole plan: every change to goals, their measures
-and the Strategy Owner's suggestions (`POST /api/v2/goals/read-back`). Tico writes the message itself, from the changes
-and what is stored now, posts it as the Assistant's reply and stores the exact saves it stands for (event
-`goal.read_back` on the message): each change is one or more steps, a route, a body. A change the owner could not make
-by their own click here (a colour, done or dropped, archiving, a reading, the company Vision) is refused before anything
-is posted.
+In the owner's own chat, their Assistant asks Tico to read back the whole plan: every change to goals and the Strategy
+Owner's suggestions (`POST /api/v2/goals/read-back`). Tico writes the message itself, from the changes and what is
+stored now, posts it as the Assistant's reply, stores the exact saves it stands for (event `goal.read_back` on the
+message: each change is one or more steps, a route, a body), and puts a Confirm card under it. A change the owner
+could not make by their own click is refused before anything is posted.
 
-The goal, goal-KPI and suggestion routes then accept the owner's agreement to it (`agreement`), one yes per request
-(spec one-yes-per-request): a message of the owner's own, cited by their Assistant, after the newest read-back in the
-chat. The Assistant judges the words ("sure, go for it" agrees; it asks again when unsure); questions, answers and
-notices in between keep the plan, and a changed plan is a newer read-back, which replaces it. The plan has no size limit
-beyond a bound against runaway input (`MOST`) and does not expire. Tico still reads a yes to some by number ("yes to 1
-and 3", "yes except 2") and saves only those. After the yes, "thanks" changes nothing; a stop ("stop", "wait", "no")
-from the owner, or a newer read-back, halts the saves not yet made. A save must be one stored step exactly, of a change
-the yes covers, saved once, and the goal must not have been changed by anyone since the read-back but these saves.
-Anything else is `403 not_agreed` and saves nothing. Each
-save is recorded as the owner, via their Assistant, citing their yes and the read-back (`H.DELEGATION`)."""
+The owner's tap on that card is their agreement (`POST /api/v2/goals/read-back/{mid}/save`, backend/goal_routes.py):
+it saves exactly the stored steps, in order, through the checks each step's own route makes, as the owner, in one
+write. The read-back is bound to its own card (`action_id`): only that card's verified tap saves it, never a personal
+token, the owner's own call, or another card naming the same route. Nothing the Assistant sends is saved: a goal route
+any unconfirmed turn of the owner's Assistant calls is `403 not_agreed` (backend/app.py, `saving`), and a colour, done,
+dropped or reopened stays the owner's click (`click_only`). The save is refused when a newer read-back replaced this one
+(`replaced`), when a goal or measure it changes was changed by anyone since (`changed_since`, 409), or when it was saved
+already (409): each step is saved once (`record`)."""
 
 import json
 import re
-
-from pydantic import ValidationError
 
 from . import strategy_bot
 from . import goals as G
@@ -33,10 +28,13 @@ MOST = 500
 EVENT = "goal.read_back"
 SAVED = "goal.read_back_save"
 NEW = "{new}"  # a step's goal is the one the change's first step created
-CLOSING_ONE = "Shall I save it?"
-CLOSING_MANY = "Shall I save {n}?"
+CLOSING = "Tap Confirm below to save it; nothing is saved until you do."
+CARD_SUMMARY = "Save this goal change"
+CARD_SUMMARY_MANY = "Save these goal changes"
+SAVE_PATH = "/api/v2/goals/read-back/{mid}/save"
+SAVE_ROUTE = re.compile(r"/api/v2/goals/read-back/[^/]+/save")
 
-# The routes a yes to a read-back saves through. Everything else on Goals stays a click or a card.
+# The routes a read-back's steps save through. The Assistant's own turn never writes them in the owner's chat.
 _SAVING = [
     re.compile(p)
     for p in (
@@ -47,61 +45,46 @@ _SAVING = [
     )
 ]
 
-# What stays the owner's click, in the one sentence the Strategy Owner passes on (criterion 12).
-CLICK = {
-    "colour": "Nothing was saved: a goal's colour is set by you on the Goals page.",
-    "status": "Nothing was saved: marking a goal done or dropped is done by you on the Goals page.",
-    "archive": "Nothing was saved: archiving is done by you on the Goals page.",
-    "reading": "Nothing was saved: a KPI reading is logged by you on the KPI itself.",
-    "vision": "Nothing was saved: the company Vision is set by you at the top of the Goals page.",
-    "strategy": "Nothing was saved: Strategy drafts and bets are changed by you on the Strategy page.",
-    "recovery": "Nothing was saved: a recovery suggestion is decided by you on its card.",
-    "kpi": "Nothing was saved: goals take no KPIs; a measure and its target are set on Growth.",
-}
-_CLICK_KINDS = {
-    "colour": "colour",
-    "color": "colour",
-    "status": "status",
-    "done": "status",
-    "dropped": "status",
-    "drop": "status",
-    "reopen": "status",
-    "archive": "archive",
-    "kpi_archive": "archive",
-    "delete": "archive",
-    "restore": "archive",
-    "reading": "reading",
-    "readings": "reading",
-    "kpi_reading": "reading",
-    "log": "reading",
-    "vision": "vision",
-    "company": "vision",
-    "description": "vision",
-    "strategy": "strategy",
-    "bet": "strategy",
-    "recovery": "recovery",
-}
-_CLICK_FIELDS = {
-    "colour": "colour",
-    "color": "colour",
-    "status": "status",
-    "done": "status",
-    "dropped": "status",
-    "archived": "archive",
-    "archive": "archive",
-    "value": "reading",
-    "reading": "reading",
-    "readings": "reading",
-    "vision": "vision",
-}
+# A suggestion the read-back does not take: a strategy draft, a measure, a target.
+STAYS_A_CLICK = "Nothing was saved: that suggestion is decided by you on its card."
+# Only goals and suggestions are read back: a colour, done or dropped, archiving, a KPI reading, the Vision and strategy
+# drafts stay the owner's click (docs/assistant.md "Goals, read back").
+NOT_READ_BACK = (
+    "Nothing was saved: a colour, done or dropped, archiving, a KPI reading, the Vision and strategy drafts stay "
+    "your click, and only goals and suggestions are read back."
+)
 # Goals take no KPIs (Growth owns measures), so a read-back adds, retargets or removes none.
 KINDS = ("goal_create", "goal_update", "suggestion")
 GOAL_FIELDS = ("title", "owner", "parent_id", "bet_id", "why")
+# A measure's definition as a suggestion's card shows it: stored with the read-back, so a save never writes over a
+# definition someone changed since (`changed_since`).
+KPI_FIELDS = ("name", "definition", "unit", "direction", "cadence", "source_note", "archived_at")
 SUGGESTIONS = ("goal_wording", "kpi_definition", "flag", "goal_why")
 
 
+def save_path(mid):
+    return SAVE_PATH.format(mid=mid)
+
+
+# A colour, done, dropped or reopened: the owner's own click, never a turn of their Assistant (NOT_READ_BACK).
+_CLICK_ONLY = re.compile(r"/api/v2/goals/[^/]+/(?:status|status/auto|reopen)")
+
+
+def click_only(method, path):
+    """Whether this write is one only the owner's own click makes: no turn of their Assistant makes it."""
+    return method == "POST" and bool(_CLICK_ONLY.fullmatch(str(path or "")))
+
+
+def assistant_turn(who):
+    """Any unconfirmed turn of a person's Assistant acting as the owner (backend/auth.py assistant_principal): their
+    cited chat turn, a Make Page turn (which clears `task_actor`), with or without the team's direct actions. Only the
+    owner's tap on a card (`confirmed`) is their own click."""
+    return who.via == "assistant" and not who.confirmed and who.role == "owner"
+
+
 def saving(method, path):
-    """Whether this write is one a yes to a goal read-back may make."""
+    """Whether this write is one a goal read-back's steps make: the Assistant's turn never makes it in the owner's
+    chat; the owner's tap on the read-back's Confirm card does."""
     return method == "POST" and any(p.fullmatch(str(path or "")) for p in _SAVING)
 
 
@@ -127,65 +110,11 @@ def strategy_turn(who):
     )
 
 
-def active():
-    """The read-back save the current write was let through for (backend/app.py), or None."""
-    record = H.DELEGATION.get() if H.VIA.get() == "assistant" else None
-    return (record or {}).get("goal_read_back") and record
-
-
-# ------------------------------------------------------------------ the owner's yes
-# The Assistant judges whether the owner's words agree. Tico still reads a yes to some by number, so a partial yes
-# never saves the rest, and a stop after the yes, so the saves not yet made halt.
-_YES = r"(?:yes|yep|yeah|ok|okay|sure|go ahead|save it)"
-_TAIL = r"[\s,.!]*(?:please|thanks|thank you)?[\s.!]*"
-_N = r"#?\d{1,2}"
-_NUMS = rf"{_N}(?:\s*(?:,\s*and|,|&|\+|and)\s*{_N})*"
-SOME = re.compile(
-    rf"{_YES}[\s,:]*(?:to\s+)?(?:numbers?\s+)?(?P<yes>{_NUMS})"
-    rf"(?:\s*[,;.]?\s*(?:and\s+|but\s+)?(?:no|not)\s+(?:to\s+)?(?P<no>{_NUMS}))?{_TAIL}",
-    re.I,
-)
-EXCEPT = re.compile(
-    rf"{_YES}(?:\s+to\s+all\s+but|(?:\s+to\s+all)?[\s,]*"
-    rf"(?:except(?:\s+for)?|but\s+not|apart\s+from|other\s+than))\s+(?:numbers?\s+)?(?P<no>{_NUMS})"
-    rf"{_TAIL}",
-    re.I,
-)
-
-
-def agreed(words, count):
-    """The change numbers the owner's agreement covers: those it names by number ("yes to 1 and 3", "yes except 2"),
-    else all of them. None when it names a number the plan does not have, or the same number both ways: the Assistant
-    asks again."""
-    text = _text(words)
-    numbers = lambda part: {int(n) for n in re.findall(r"\d+", part or "")}
-    if m := SOME.fullmatch(text):
-        yes, no = numbers(m["yes"]), numbers(m["no"])
-    elif m := EXCEPT.fullmatch(text):
-        no = numbers(m["no"])
-        yes = set(range(1, count + 1)) - no
-    else:
-        return set(range(1, count + 1))
-    if not yes or yes & no or any(n < 1 or n > count for n in yes | no):
-        return None
-    return yes
-
-
-def _text(words):
-    """A message's words with its whitespace collapsed, as the checks below read them."""
-    return " ".join(str(words or "").split())
-
-
-def halts(words):
-    """Whether the owner's message after their yes stops the saves not yet made (`_STOP`)."""
-    text = _text(words)
-    return bool(_STOP_ANYWHERE.search(text) or _STOP_OPENING.match(text))
-
-
 def not_agreed(detail):
     return Problem(
         "not_agreed",
-        detail + "; nothing was saved. Call read-back first (`tico goal read-back`), then save on their yes",
+        detail + "; nothing was saved. Read the plan back (`tico goal read-back`): the owner's tap on its Confirm "
+        "card saves it",
         403,
     )
 
@@ -204,11 +133,14 @@ def stored(c, message_id):
     # Require a fresh draft rather than show or save an unverifiable read-back.
     if any("read_owners" not in change for change in changes):
         raise not_agreed("This read-back predates its access checks")
+    detail = H._json(row["detail"], {}) or {}
     return {
         "id": row["id"],
         "created_at": row["created_at"],
         "conversation_id": row["conversation_id"],
         "changes": changes,
+        # The Confirm card Tico put under it: only that card's tap saves it.
+        "action_id": detail.get("action_id") or "",
     }
 
 
@@ -230,106 +162,55 @@ def _newest_read_back(c, room, sender, at, *, after=False):
     ).fetchone()
 
 
-def answered(c, who, cited):
-    """The read-back the owner's cited message agrees to, with the numbers it covers: the newest read-back in the chat
-    before their message (anything said in between keeps it), as long as no newer read-back has replaced it and the
-    owner has not said stop since. Only in their chat: a call's voice session (rooms.pin_call_lease) saves nothing on
-    a yes, spoken or typed, since what they say aloud (a yes to some by number, a stop) is not read with it."""
-    from . import rooms
+def replaced(c, back):
+    """Whether a newer read-back in the same chat replaced this one."""
+    msg = H.message(c, back["id"]) or {}
+    return bool(_newest_read_back(c, back["conversation_id"], msg.get("sender_id"), back["created_at"], after=True))
 
-    if who.attempt_id and rooms.pinned_person(c, who.attempt_id):
-        raise Problem(
-            "not_agreed",
-            "A goal read-back is saved only on the owner's yes in their Tico chat, not in a call; nothing was saved. "
-            "Ask them to say yes to it there",
-            403,
+
+def tapped(who, back):
+    """Whether this request is the verified tap on the read-back's own Confirm card (backend/auth.py checks the card's
+    secret and route before it sets `confirmed` and `action_id`): not a personal token, not the owner's own call, not
+    another card that names the same save."""
+    return bool(who.role == "owner" and who.confirmed and back.get("action_id") and who.action_id == back["action_id"])
+
+
+def retire_replaced(c, owner, room_id):
+    """A new read-back in this chat replaces the older ones: their Confirm cards still waiting are withdrawn in the same
+    write, so a card that can only refuse (`replaced`) neither waits in Needs you nor counts toward the pending cap."""
+    from . import assistant
+
+    gone = []
+    for r in c.execute(
+        "SELECT a.id, a.summary FROM assistant_actions a JOIN messages m ON m.id=substr(a.path, ?, length(a.path)-?) "
+        "WHERE a.owner=? AND a.status='pending' AND a.method='POST' AND a.path LIKE ? AND m.conversation_id=?",
+        (
+            len("/api/v2/goals/read-back/") + 1,
+            len("/api/v2/goals/read-back/") + len("/save"),
+            owner,
+            "/api/v2/goals/read-back/%/save",
+            room_id,
+        ),
+    ).fetchall():
+        c.execute("UPDATE assistant_actions SET status='withdrawn', decided_at=? WHERE id=?", (H.now(), r["id"]))
+        H.event(
+            c,
+            owner,
+            "assistant.action.withdrawn",
+            r["id"],
+            {"summary": r["summary"][:200], "reason": "A newer read-back replaced it", "owner": owner},
         )
-    msg = H.message(c, cited) or {}
-    room, at = msg.get("conversation_id"), str(msg.get("created_at") or "")
-    newest = msg.get("sender_id") == who.actor and _newest_read_back(c, room, who.task_actor, at)
-    back = stored(c, newest["id"]) if newest and newest["id"] != cited else None
-    if not back:
-        raise not_agreed("The owner's message is not a reply to a goal read-back")
-    if _newest_read_back(c, room, who.task_actor, at, after=True):
-        raise not_agreed("A newer read-back replaced the one the owner agreed to")
-    if halts(msg.get("body")):
-        raise not_agreed("The owner's reply stops or changes the plan; it is not a yes")
-    numbered = lambda body: bool(SOME.fullmatch(body) or EXCEPT.fullmatch(body))
-    words = _text(msg.get("body"))
-    if not numbered(words):
-        back_at = str(back["created_at"])
-        for said in c.execute(
-            "SELECT body FROM messages WHERE conversation_id=? AND sender_id=? AND created_at>? AND created_at<? "
-            "AND id<>? AND deleted_at IS NULL",
-            (room, who.actor, back_at, at, cited),
-        ):
-            if numbered(_text(said["body"])):
-                raise not_agreed(
-                    "The owner said yes to some of this read-back by number; read back what is left and save on "
-                    "their yes to it"
-                )
-    for later in c.execute(
-        "SELECT body FROM messages WHERE conversation_id=? AND sender_id=? AND created_at>? AND id<>? "
-        "AND deleted_at IS NULL ORDER BY created_at",
-        (room, who.actor, at, cited),
-    ):
-        if halts(later["body"]):
-            raise not_agreed("The owner said stop after their yes")
-    yes = agreed(msg.get("body"), len(back["changes"]))
-    if yes is None:
-        raise not_agreed("The owner's reply names a change the read-back does not have")
-    return back, yes, words[:120]
+        gone.append(r["id"])
+    if gone:
+        assistant._needs_moved(c, owner)
+    return gone
 
 
-# The owner's "no" to a suggestion in their chat (`POST /api/v2/proposals/turned-down`): no read-back and no second
-# yes. The cited message must open with a no; its words are the reason, unless they said only no.
+# The owner's "no" to a suggestion in their chat (`POST /api/v2/proposals/turned-down`): no read-back and no Confirm
+# card, since it changes nothing; the Assistant's words for it are the reason.
 # A Why is left out: proposing one replaces the Strategy Owner's Why still waiting, which a "no" must not reject.
 # A KPI suggestion filed before goals stopped taking them may still be turned down: a no links nothing.
 TURN_DOWN_KINDS = ("goal_wording", "goal_kpi", "kpi_definition", "kpi_target", "flag")
-# A yes that opens with "no" (no problem, no worries) is not a turn-down; "no problem, leave it" still is.
-_NO_YES = (
-    r"no\s+(?:problem|prob|worries|sweat|bother|stress|hurry|rush|trouble|biggie)\b"
-    r"(?![\s,.!]*(?:(?:just|but|at all)[\s,.!]*)*(?:leave|skip|nope|nah|not|don'?t|do not)\b)"
-)
-_NO_OPENING = re.compile(
-    rf"\s*(?!{_NO_YES})(?:no|nope|nah|not (?:that|this|now|one)|leave (?:it|that|this)|skip (?:it|that|this)|"
-    r"don'?t|do not)\b",
-    re.I,
-)
-_BARE_NO = re.compile(
-    r"[\s,.!]*(?:no|nope|nah|no thanks|no thank you|leave it|leave that|skip it|skip that|not now|"
-    r"not that|don'?t|do not)[\s,.!]*",
-    re.I,
-)
-
-
-# A stop from the owner: a safe failure when read too widely (the Assistant reads back what is left), so the
-# unambiguous stop phrases count anywhere in a message ("ok stop", "actually, wait"). "No" and "don't" are everyday
-# words inside an agreement ("yes to 1 and 3, no to 2", "sure, I don't mind"), so they count only when they open it,
-# and "no problem" or "no worries" never.
-_STOP_ANYWHERE = re.compile(
-    r"\b(?<!can't )(?<!cannot )(?:stop|halt|cancel|abort|pause|wait|hold\s+(?:on|off|it|up)|hang\s+on|"
-    r"never\s*mind|nevermind)\b",
-    re.I,
-)
-_STOP_OPENING = re.compile(rf"\s*(?!{_NO_YES})(?:no|nope|nah|don'?t|do not)\b", re.I)
-
-
-def turned_down_words(c, cited):
-    """The owner's words for their "no" (the reason the suggestion is stored with): 403 unless the cited message opens
-    with a no; "" when it is only a no."""
-    from .assistant import cited_message  # their message, or the call turn they spoke
-
-    msg = cited_message(c, cited) or {}
-    text = " ".join(str(msg.get("body") or "").split())
-    if not _NO_OPENING.match(text):
-        raise Problem(
-            "not_a_no",
-            "Only the owner's “no” to a suggestion is recorded this way; a yes is a read-back, and "
-            "anything else is for a draft",
-            403,
-        )
-    return "" if _BARE_NO.fullmatch(text) else text[:1000]
 
 
 def owner_actor(c, value, actor):
@@ -339,35 +220,6 @@ def owner_actor(c, value, actor):
     if value == G.COMPANY:
         return G.COMPANY
     return H.resolve_actor(c, value) or value
-
-
-def _model(path):
-    from . import models as M
-
-    if path == "/api/v2/goals":
-        return M.GoalCreate
-    for end, model in (("/why", M.GoalWhy), ("/decide", M.GoalProposalDecision)):
-        if path.endswith(end):
-            return model
-    return M.GoalUpdate
-
-
-def canonical(c, path, body, actor):
-    """A save's body as the route reads it, owners resolved: two bodies that save the same thing compare equal."""
-    if isinstance(body, (bytes, str)):
-        try:
-            body = json.loads(body or b"{}")
-        except ValueError:
-            return None
-    if not isinstance(body, dict):
-        return None
-    try:
-        data = _model(path)(**body).model_dump()
-    except (ValidationError, TypeError):
-        return None
-    if data.get("owner"):
-        data["owner"] = owner_actor(c, data["owner"], actor)
-    return data
 
 
 def shown(step, path=None):
@@ -391,6 +243,16 @@ def editor_words(actor):
     return "someone" if H.is_bot(actor or "") else H.actor_id(actor or "") or "someone"
 
 
+def kpi_snapshot(record):
+    """The measure as the read-back's card shows it (`KPI_FIELDS`), and its version."""
+    return {
+        "id": record["id"],
+        "fields": {k: record.get(k) for k in KPI_FIELDS},
+        "version": record.get("definition_version"),
+        "updated_at": record.get("updated_at"),
+    }
+
+
 def changed_since(c, back, change, done):
     """What someone changed on this change's goals since the read-back, other than its own saves, in words."""
     mine = {m for d in done.values() for m in d.get("marks") or []}
@@ -407,6 +269,13 @@ def changed_since(c, back, change, done):
             said.append(
                 f"{editor_words(p['decided_by'])} {did} the suggestion" if did else f"the suggestion was {p['status']}"
             )
+    # A measure whose definition the card showed, changed by anyone since (linked to a goal or not).
+    for seen in change.get("kpis") or []:
+        now = K.kpi(c, seen["id"])
+        if not now:
+            said.append(f"the measure “{seen['fields'].get('name') or 'none'}” was removed")
+        elif kpi_snapshot(now) != seen:
+            said.append(f"someone changed the measure “{seen['fields'].get('name') or 'none'}”")
     for gid in dict.fromkeys(goals):
         for r in c.execute(
             "SELECT id, actor_id AS actor, kind AS field, old, new, json_extract(data, '$.status_source') AS "
@@ -498,91 +367,24 @@ def read_back_access_stored(c, auth, changes, done):
             read_back_access(c, auth, raw)
 
 
-def agreement(c, who, cited, method, path, body, *, auth):
-    """What this save is, once checked against the read-back the owner said yes to: the delegation record's
-    `goal_read_back` part. Raises `not_agreed` (403), or 409 when the goal changed since or it was saved already."""
-    back, yes, words = answered(c, who, cited)
-    # Authorize before inspecting history: conflict details contain current private values.
-    # Both middleware and the writer call this gate with their own connection.
-    done = saves(c, back["id"])
-    read_back_access_stored(c, auth, back["changes"], done)
-    sent = canonical(c, path, body, who.actor)
-    found = None
-    for change in back["changes"]:
-        for i, step in enumerate(change["steps"]):
-            target = step_path(step, change, done)
-            if (
-                method == step["method"]
-                and path == target
-                and NEW not in target
-                and sent is not None
-                and sent == canonical(c, target, step["body"], who.actor)
-            ):
-                found = (change, i)
-                break
-        if found:
-            break
-    if not found:
-        raise not_agreed(
-            "That is not what was read back: save exactly a change from the read-back, no other field, value or goal"
-        )
-    change, i = found
-    if change["n"] not in yes:
-        raise not_agreed(f"The owner did not say yes to change {change['n']}")
-    if (change["n"], i) in done:
-        raise Problem("conflict", f"Change {change['n']} is saved already", 409)
-    if said := changed_since(c, back, change, done):
-        raise Problem(
-            "goal_changed",
-            f"Change {change['n']} was not saved: since the read-back "
-            + "; ".join(said)
-            + ". Tell the owner what changed and read it back again",
-            409,
-        )
-    return {
-        "goal_read_back": back["id"],
-        "change": change["n"],
-        "step": i,
-        "steps": len(change["steps"]),
-        "words": words,
-        "kind": change["kind"],
-    }
-
-
-def record(c, actor, claim, mark, out):
-    """Record the save in the write's own transaction: which step of which change, the goal it made or changed and
-    the goal history rows it wrote (so they are not read as someone else's change), and add the link to the reply."""
+def record(c, actor, back_id, change, step, mark, out):
+    """Record one saved step in the write's own transaction: which step of which change, the goal it made or changed
+    and the goal history rows it wrote (so they are not read as someone else's change). Returns the goal id."""
     gid = ((out or {}).get("goal") or {}).get("id") if isinstance(out, dict) else None
     marks = [r[0] for r in c.execute("SELECT id FROM history_events WHERE subject_type='goal' AND rowid>?", (mark,))]
     H.event(
         c,
         actor,
         SAVED,
-        claim["goal_read_back"],
-        {"change": claim["change"], "step": claim["step"], "goal_id": gid, "marks": marks},
+        back_id,
+        {"change": change, "step": step, "goal_id": gid, "marks": marks},
     )
     return gid
 
 
 def text(changes):
-    one = len(changes) == 1
-    if one:
+    if len(changes) == 1:
         head = "I'll save this goal:" if changes[0]["kind"] == "goal_create" else "I'll save this change:"
-        return head + "\n" + changes[0]["text"] + "\n" + CLOSING_ONE
+        return head + "\n" + changes[0]["text"] + "\n" + CLOSING
     lines = [f"{c['n']}. {c['text']}" for c in changes]
-    closing = CLOSING_MANY.format(n="both" if len(changes) == 2 else f"all {len(changes)}")
-    return f"I'll save these {len(changes)} changes:\n" + "\n".join(lines) + "\n" + closing
-
-
-def click_reason(raw):
-    """The sentence for a change that stays a click, or None."""
-    kind = str(raw.get("kind") or "").strip().lower()
-    if kind in _CLICK_KINDS:
-        return CLICK[_CLICK_KINDS[kind]]
-    for key in raw:
-        found = _CLICK_FIELDS.get(str(key).lower())
-        if found == "status" and str(raw[key] or "").lower() in ("red", "yellow", "green", "gray", "grey", "auto"):
-            found = "colour"
-        if found:
-            return CLICK[found]
-    return None
+    return f"I'll save these {len(changes)} changes:\n" + "\n".join(lines) + "\n" + CLOSING

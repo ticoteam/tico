@@ -703,27 +703,20 @@ export function createRisk(label: string) {
 
 /** One item of GET /api/v2/goals/needs-you (backend/goal_routes.py goals_needs_you, goal_asks.py for_person). */
 export type GoalNeed = GetGoalsNeedsYouResponse['items'][number];
-/** A recovery's option: what it would do, the Strategy Owner's pick marked. */
-export interface RecoveryOption {
-  label: string;
-  pick?: boolean;
-  actions?: { text: string; note?: string | null }[];
-}
-
 export const goalNeedsQuery = queryOptions({
   queryKey: ['goals', 'needs'],
   queryFn: async ({ signal }) => (await operation('GET /api/v2/goals/needs-you', {}, { signal })).items,
 });
 
-/** Yes or no on a suggestion that waits on you (a recovery's chosen `option`): it leaves the list once the server has
-    taken it. A yes may change goals, KPIs, the strategy or the brand draft, so those are read again. */
-export function decideNeed(proposal: string, decision: 'confirm' | 'reject', option?: number) {
+/** Yes or no on a suggestion that waits on you: it leaves the list once the server has taken it. A yes may change
+    goals, KPIs, the strategy or the brand draft, so those are read again. */
+export function decideNeed(proposal: string, decision: 'confirm' | 'reject') {
   return write<{ proposal: Proposal }>({
     key: goalNeedsQuery.queryKey,
     wait: true,
     optimistic: (items: GoalNeed[] | undefined) => items?.filter((i) => (i.proposal as { id?: string } | undefined)?.id !== proposal),
     send: async (idempotencyKey) => {
-      const out = await operation('POST /api/v2/proposals/{pid}/decide', { path: { pid: proposal }, body: { decision, ...(option != null && { option }) } }, { idempotencyKey });
+      const out = await operation('POST /api/v2/proposals/{pid}/decide', { path: { pid: proposal }, body: { decision } }, { idempotencyKey });
       for (const root of ['strategy', 'brand', 'kpis']) void queryClient.invalidateQueries({ queryKey: [root] });
       void queryClient.invalidateQueries({ queryKey: treeKey });
       return out;

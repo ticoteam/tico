@@ -288,11 +288,6 @@ def test_a_shared_parameter_that_puts_a_formula_out_of_range_leaves_no_spend_and
     assert shown["size"]["spend_usd"] is None and shown["size"]["low_usd"] is None and not shown["size"]["recomputed"]
     assert "out of range" in shown["size"]["error"] and shown["rolled_usd"] is None
     assert seen["total"]["spend_usd"] == B and shown["disagree"] is False
-    from backend import lenses as L
-
-    with api.app.state.store.read() as c:
-        sent = L._spend_input(c, {"applies_to": "market"})
-    assert [x["spend_usd"] for x in sent["segments"] if x["id"] == first] == [None]
 
 
 def test_the_tree_is_capped_and_a_segment_needs_a_defined_root(api):

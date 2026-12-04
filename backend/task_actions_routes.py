@@ -617,6 +617,13 @@ def core(
         asks_person = not routed and ask_ingest.gated(who, settings.assistant_bot) and H.is_human(owner)
         # The bot holds it when the person may read its work; else the task stays the person's, with the bot's question.
         holder = who.actor if asks_person and reads_bot(c, owner, who.actor) else owner
+        if H.is_human(holder) and not asks_person:
+            # A task handed to a person as theirs (routed work picks one) stays the person's to give (backend/
+            # person_only.py): the Strategy Owner proposes it. Its question to a person (`asks_person`) still goes.
+            from . import person_only
+
+            named = "a private task" if private else body.title
+            person_only.gate(c, who.actor, "person_task", f"give a task to {H.person_name(c, holder)}: {named}")
         # Decided private (a sensitive default included): a refusal while filing it keeps none of its words.
         with H.private_write(private):
             row = H.task_create(

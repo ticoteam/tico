@@ -60,10 +60,10 @@ def test_every_save_is_live_as_the_next_version_and_publish_only_answers_it(api)
     assert [f["key"] for f in get(api, "strategy/diff?from=1&to=4")["fields"]] == ["summary"]
 
 
-def test_only_the_owner_writes_and_reads_the_draft_a_bot_proposes_at_any_level(api):
+def test_only_the_owner_writes_and_reads_the_draft_a_bot_proposes(api):
     """Unless the Strategy Owner names a task with the owner's words on it (test_strategy_owners_words.py); it reads
     the draft so it can write onto its revision then."""
-    strategy_token = with_strategy_bot(api, level=3)
+    strategy_token = with_strategy_bot(api)
     ready(api)
     for token in ("ben-test", "cara-test", strategy_token):
         assert ("draft" in get(api, "strategy", token=token)) == (token == strategy_token)
@@ -498,17 +498,6 @@ def test_a_group_serves_a_bet_and_only_the_owner_links_it(api):
     group = post(api, "groups", {"name": "Growth", "bet_id": bet["id"]})
     group = group.get("group", group)
     assert group["bet_id"] == bet["id"]
-
-
-def test_trip_and_realign_cards_skip_the_daily_room(api):
-    from backend import goal_asks as GA
-
-    def card(kind, payload):
-        return {"kind": "proposal", "proposal": {"kind": kind, "payload": payload}}
-
-    assert GA.urgent(card(S.REALIGN, {}))
-    assert GA.urgent(card("strategy_draft", {"source": S.TRIPPED}))
-    assert not GA.urgent(card("strategy_draft", {}))
 
 
 def test_the_old_company_vision_moves_into_the_first_draft(api):

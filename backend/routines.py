@@ -115,10 +115,10 @@ def create(c, actor, bot, fields, *, key=None, at=None):
     at = _clock(at)
     bot = (H.resolve_bot(c, bot) or {}).get("id", H.actor_id(bot))  # a routine names its bot by id
     entry = validate(fields)
-    from . import strategy_acts
+    from . import person_only
 
     # more runs cost more: the owner's
-    strategy_acts.gate(c, actor, "cost", f"add a routine for {bot}: {entry['title']}")
+    person_only.gate(c, actor, "cost", f"add a routine for {bot}: {entry['title']}")
     require_trigger(c, entry["on"])
     H._takes_tasks(c, actor, "bot:" + bot, routine=True)  # every run of a routine is a task
     if key is not None:
@@ -160,9 +160,9 @@ def update(c, actor, sid, changes, *, at=None, restore=False):
             raise Problem("not_found", "Routine not found", 404)
         if changes.get("enabled") is not None and bool(changes["enabled"]) != bool(auto["enabled"]):
             if changes["enabled"]:
-                from . import strategy_acts
+                from . import person_only
 
-                strategy_acts.gate(c, actor, "cost", f"start the automation \"{auto['name']}\"")
+                person_only.gate(c, actor, "cost", f"start the automation \"{auto['name']}\"")
             _set_moved(c, actor, auto, changes["enabled"])  # its `routine.updated` event comes with it
         return row(c, sid)
     current = row(c, sid)
@@ -191,9 +191,9 @@ def update(c, actor, sid, changes, *, at=None, restore=False):
         or changes.get("enabled")
         and not current["enabled"]
     ):
-        from . import strategy_acts
+        from . import person_only
 
-        strategy_acts.gate(c, actor, "cost", f"change when {current['bot']}'s routine \"{current['title']}\" runs")
+        person_only.gate(c, actor, "cost", f"change when {current['bot']}'s routine \"{current['title']}\" runs")
     if (entry["on"] or None) != current["event_name"]:
         require_trigger(c, entry["on"])
     now = stamp(at)
@@ -302,12 +302,12 @@ def switch_on(c, actor, sid, found):
     if sid:
         update(c, actor, sid, {"enabled": True})
         return
-    from . import automations, strategy_acts
+    from . import automations, person_only
 
     auto = automations._row(c, found["automation"])
     if not auto:
         return
-    strategy_acts.gate(c, actor, "cost", f"start the automation \"{auto['name']}\"")
+    person_only.gate(c, actor, "cost", f"start the automation \"{auto['name']}\"")
     before = automations.flow_of(auto)
     automations._save(c, actor, auto["id"], {**before, "enabled": True}, before, via="setup")
 
@@ -331,10 +331,6 @@ def of_bot(c, bot):
 def no_input(c, settings, schedule, local):
     """Why a built-in routine's run would have nothing to work on, or None: such a run is skipped rather than
     opening a task its bot can only close."""
-    from . import strategy_bot
-
-    if held := strategy_bot.held_routine(c, schedule):
-        return held  # the Strategy Owner's KPI pass, while the owner has its regular checks off
     return area_hooks.market().routine_skip(c, settings, schedule, local)  # Market's daily curate, as shipped
 
 

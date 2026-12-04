@@ -1315,8 +1315,8 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         # the newest version), the bets with the retired ones and the history of both are the owner's.
         "strategy_versions": "id IS NOT NULL" if owner else "status='published'",
         "strategy_bets": "id IS NOT NULL" if owner else "id IS NULL",
-        # A lens run (backend/lenses.py) on the draft carries the unpublished strategy's words: the owner's. Every other
-        # run only discusses what is published.
+        # An older lens run on the draft carries the unpublished strategy's words: the owner's. Every other run only
+        # discusses what is published.
         "lens_runs": "id IS NOT NULL" if owner else "on_draft=0",
         # The market graph is the company's, the same way goals are.
         "entities": "1",

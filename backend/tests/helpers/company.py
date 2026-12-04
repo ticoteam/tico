@@ -81,12 +81,11 @@ def bot(api, slug):
     return token
 
 
-def with_strategy_bot(api, level=1):
-    """The Strategy Owner at `level` (the owner's choice; Passive unless asked otherwise; None leaves it as built, at the
-    default level), as its own agent credential."""
+def with_strategy_bot(api):
+    """The Strategy Owner, as its own agent credential."""
     from backend.tests.helpers.goal_asks import goal_manager
 
-    goal_manager(api, level)
+    goal_manager(api)
     return bot(api, "strategy-owner")
 
 

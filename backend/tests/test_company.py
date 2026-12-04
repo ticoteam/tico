@@ -6,7 +6,6 @@ the company (spec: Head of Product, Strategy Owner, tests 1, 2 and 4; v3 10.11).
 from backend import goal_asks as GA
 from backend.auth import Identity
 from backend.tests.helpers.api import get, headers, post  # noqa: F401
-from backend.tests.helpers.goal_asks import raise_level
 from backend.tests.helpers.company import bot, propose_why, with_strategy_bot
 
 STRATEGY_BOT = "bot:strategy-owner"
@@ -97,8 +96,7 @@ def test_no_bot_writes_the_company_or_accepts_a_why_the_strategy_bot_included(ap
 
 def test_the_strategy_bot_proposes_a_why_and_the_owner_accepts_or_edits_it(api):
     """Spec test 4: a goal with no Why is not tied to the vision; the Strategy Owner proposes one, the owner accepts it as
-    it is or edited, or writes their own. One open Why per goal, and none of them is a Needs you item of its own. At
-    Passive (where the owner asked for them in chat) they wait on their goals and nobody is asked; above it they are one
+    it is or edited, or writes their own. One open Why per goal, and none of them is a Needs you item of its own: they are one
     bundled item."""
     strategy_token = with_strategy_bot(api)
     a = post(api, "goals", {"title": "Grow rentals 30%", "owner": "company"})["goal"]["id"]
@@ -120,13 +118,8 @@ def test_the_strategy_bot_proposes_a_why_and_the_owner_accepts_or_edits_it(api):
     assert [
         p["may_decide"] for p in get(api, "goals/tree", token="cara-test")["proposals"] if p["kind"] == "goal_why"
     ] == [False]
-    # Never one Needs you item (or Strategy Owner task) per goal: the Strategy Owner bundles them (Dev 220), and only above
-    # Passive.
+    # Never one Needs you item (or Strategy Owner task) per goal: the Strategy Owner bundles them (Dev 220).
     assert not [i for i in get(api, "goals/needs-you")["items"] if i["kind"] == "proposal"]
-    with api.app.state.store.transaction() as conn:
-        GA.sync(conn, api.app.state.auth.owner_id(conn))
-        assert conn.execute("SELECT count(*) FROM goal_asks").fetchone()[0] == 0  # Passive: nobody asked
-    raise_level(api, 2)
     with api.app.state.store.transaction() as conn:
         GA.sync(conn, api.app.state.auth.owner_id(conn))
         assert [r[0] for r in conn.execute("SELECT kind FROM goal_asks ORDER BY kind")] == ["vision", "why"]

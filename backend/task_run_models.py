@@ -4,7 +4,7 @@ apart from the check model (backend/check_models.py), which holds when it cannot
 task model and then the bot's own model (backend/task_models.py `pick`). Whoever may set the bot's model may set this,
 and a bot never does, not even on its own task."""
 
-from . import strategy_acts
+from . import person_only
 from . import hubdb as H
 from . import providers
 from . import shared_bots
@@ -102,6 +102,6 @@ def may_set(c, auth, who, bot):
     every level (the "cost" gate settings_admin runs first)."""
     return (
         who.role != "bot"
-        and not strategy_acts.is_strategy_bot(who.actor)
+        and not person_only.is_strategy_bot(who.actor)
         and bool(auth.bot_manager(c, who, shared_bots.model_bot(c, bot)))
     )

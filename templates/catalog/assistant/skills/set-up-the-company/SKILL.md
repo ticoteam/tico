@@ -20,7 +20,7 @@ ask what is written down.
 
 1. **Winning.** Ask: "What does winning look like for you this year?" (an example answer on a second line: "Double our
    wholesale revenue by June."). Their words become the company goal: read it back with a number and a date
-   (`tico goal read-back`, `playbooks/assistant-chat.md`, "Goals") and save it on their yes. Everything after this
+   (`tico goal read-back`, `playbooks/assistant-chat.md`, "Goals"); their tap on its Confirm card saves it. Everything after this
    serves it: say so in one line.
 2. **The company.** Ask: "Who are you? Your company's name and website." The strategy is the Strategy Owner's: hand it
    their words, `tico task create --owner strategy-owner --title "Draft the strategy from <website>" --message "<their words, quoted>, toward <the company goal>" --request-id turn`.
@@ -32,7 +32,7 @@ ask what is written down.
    nothing is hired before this. On their yes, Agent Ops hires them:
    `tico task create --owner botops --title "Hire the owners for <goal>" --message "<the seats, and the goal they serve>" --request-id turn`.
 5. **Goals that ladder up.** For each owner, one goal that serves the company goal, read back together in one
-   `tico goal read-back` and saved on their yes. No owner acts before its goal is saved.
+   `tico goal read-back` and saved by their tap on its Confirm card. No owner acts before its goal is saved.
 6. **First drafts.** Say that each owner drafts its first work toward its goal, and the drafts wait for them in Needs you
    (`tico needs-you show`): one decision at a time in Flow, Approve, Edit or Drop.
 7. **Feedback becomes rules.** When they say how something should always go ("Reply to good reviews without asking

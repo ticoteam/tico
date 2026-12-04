@@ -1,6 +1,6 @@
 # Goals make sense
 
-Run this before the weekly review (above Passive), and when the owner asks. Read `tico goal list --all` and `tico proposal list`.
+Run this before the weekly review, and when the owner asks. Read `tico goal list --all` and `tico proposal list`.
 
 Inputs: the live goals, the pending proposals, the rejected proposals (`tico proposal list --status rejected`), and `tico kpi list --unlinked`.
 
@@ -37,7 +37,7 @@ a suggestion out on any goal ("no billing yet, don't track revenue"), so read th
 gave through their Assistant is a rejected suggestion too, once they turn it down (`playbooks/owner-chat.md`). Proposals are for the goal's owner to confirm; you do
 not edit a goal, and `playbooks/README.md` has the payload shapes.
 
-**Why lines** (above Passive, or at Passive when the owner asks for them): read the vision with `tico strategy show`
+**Why lines**: read the vision with `tico strategy show`
 (`tico goal company` answers the same). A goal's Why is the owner's to write on Goals: propose none (`goal_why` is
 refused). For a live goal with no `bet_id` and no Why, a `goal_wording` with the `bet_id` it serves is the fix.
 

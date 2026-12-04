@@ -116,8 +116,6 @@ from .models_goals import (
     StrategyVision as StrategyVision,
     StrategyPublish as StrategyPublish,
     StrategyDraftFrom as StrategyDraftFrom,
-    LensRun as LensRun,
-    LensApply as LensApply,
     StrategyBetCreate as StrategyBetCreate,
     StrategyBetUpdate as StrategyBetUpdate,
     MarketEvidenceCreate as MarketEvidenceCreate,
@@ -1239,30 +1237,6 @@ class UsageCount(Contract):
 class SuggestionSettings(Contract):
     share_stats_for_suggestions: StrictBool | None = None
     report_suggestion_outcomes: StrictBool | None = None
-
-
-class StrategyBotChecks(Contract):
-    on: bool
-
-
-class StrategyBotLevel(Contract):
-    level: Literal[1, 2, 3]
-
-
-# One change in a decision the Strategy Owner makes alone at level 3 (backend/strategy_acts.py).
-class StrategyBotChange(Contract):
-    do: Literal["create", "reorder", "reassign", "close"]
-    task_id: str | None = Field(default=None, max_length=100)
-    owner: str | None = Field(default=None, max_length=200)
-    title: str | None = Field(default=None, max_length=300)
-    body: str | None = Field(default=None, max_length=8000)
-    note: str | None = Field(default=None, max_length=1000)
-
-
-class StrategyBotDecision(Contract):
-    reason: str = Field(min_length=1, max_length=1000)
-    goal_id: str | None = Field(default=None, max_length=100)
-    changes: list[StrategyBotChange] = Field(min_length=1, max_length=10)
 
 
 class UsageCountNotice(Contract):

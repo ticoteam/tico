@@ -30,11 +30,11 @@ def refused(c, identity, exc, savepoint="domain_write"):
     write undone: the whole request's, or one task's of a bulk change (app.py task_bulk), which goes on to the next."""
     c.execute("ROLLBACK TO " + savepoint)
     c.execute("RELEASE " + savepoint)
-    from . import strategy_acts
+    from . import person_only
 
-    if isinstance(exc, strategy_acts.Proposed):
+    if isinstance(exc, person_only.Proposed):
         # Not a mistake to count toward quarantine: what stays the owner's becomes their proposal instead.
-        strategy_acts.settle(c, exc)
+        person_only.settle(c, exc)
         return Problem(exc.rule, exc.detail, 409)
     # Preserve refusal auditing, but never a partial domain operation.
     token = H.PRIVATE_WRITE.set(getattr(exc, 'private', False))

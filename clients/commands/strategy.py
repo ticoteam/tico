@@ -1,18 +1,17 @@
-"""Strategy, brand, growth and lenses.
+"""Strategy, brand and growth.
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
 import argparse
 import json
 from urllib.parse import quote
-import time
 from clients.tico import APIError
 
 from clients.cli_spec import Arg, Command, Group
 from clients.commands._registry import tool
 from clients.commands._schemas import _key, _s, _target
 from clients.commands._requester import _as_person
-from clients.commands._shared import json_file, text_file
+from clients.commands._shared import text_file
 
 
 # ----------------------------------------------------------------------------- strategy
@@ -1376,110 +1375,6 @@ CLI = (
         render=_growth_text,
         example="tico growth settings --set unit=customer --set margin_pct=70",
     ),
-)
-
-
-# ----------------------------------------------------------------------------- lenses
-LENS_WAIT_MAX = 60
-
-
-@tool(
-    "tico_lens_list",
-    "The lenses: thought exercises run against the strategy or the market, each with its steps "
-    "(the questions and the shape of each answer), what it shows and what would sharpen it.",
-    {"applies_to": {"type": "string", "enum": ["strategy", "market"], "description": "Only these lenses"}},
-)
-def lens_list(api, args):
-    return api.get("lenses", applies_to=args.get("applies_to"))
-
-
-@tool(
-    "tico_lens_run",
-    "Run a lens: answers by step key (a step left out is skipped and assumed from the strategy), on "
-    "the live strategy. The owner, the Strategy Owner and, for a market lens, the Librarian may run one. The Strategy "
-    "Owner's run files its changes as one strategy_draft proposal; nobody's run changes the strategy. Waits up to "
-    "`wait` seconds (at most 60) for the result.",
-    {
-        "lens": _s("Lens id, from `lens list`"),
-        "answers": {
-            "type": "object",
-            "description": "{step key: answer}. text: a string; list: an array of strings "
-            "(at most 12); scores: {columns: [\"Us\", ...], rows: [{factor, scores: [0-5 per column]}]}; "
-            "choice: one of the step's options",
-        },
-        "draft": {
-            "type": "boolean",
-            "description": "Owner only: run on the draft (the same words as the live version)",
-        },
-        "wait": {"type": "integer", "description": "Seconds to wait for the result; 0 returns the running run"},
-    },
-    required=("lens",),
-    writes=True,
-)
-def lens_run(api, args):
-    run = api.post(
-        f"lenses/{quote(args['lens'], safe='')}/runs",
-        {"answers": args.get("answers") or {}, "on": "draft" if args.get("draft") else "published"},
-        key=_key(args),
-    )
-    deadline = time.monotonic() + max(0, min(int(args.get("wait") or 0), LENS_WAIT_MAX))
-    while run.get("status") == "running" and time.monotonic() < deadline:
-        time.sleep(2)
-        run = api.get("lenses/runs/" + run["id"])
-    return run
-
-
-@tool(
-    "tico_lens_show",
-    "One lens run: its answers, state and result (summary, sections, chart, findings, assumptions, "
-    "changes, what would sharpen it). A run on the draft is the owner's.",
-    {"id": _s("Run id")},
-    required=("id",),
-)
-def lens_show(api, args):
-    return api.get("lenses/runs/" + quote(args["id"], safe=""))
-
-
-@tool(
-    "tico_lens_runs",
-    "Lens runs, newest first: each with its summary; tico_lens_show has the rest.",
-    {
-        "lens": _s("Only runs of this lens"),
-        "limit": {"type": "integer", "description": "At most this many (default 50)"},
-    },
-)
-def lens_runs(api, args):
-    return api.get("lenses/runs", lens=args.get("lens"), limit=args.get("limit"))
-
-
-def _answers(path):
-    """`--answers-file`: a JSON object of {step key: answer}."""
-    value = json_file(path)
-    if not isinstance(value, dict):
-        raise argparse.ArgumentTypeError("is a JSON object of {step key: answer}")
-    return value
-
-
-LENS = (
-    Group("lens", "thought exercises run against the strategy or the market"),
-    Command(
-        "lens list",
-        "the lenses, with their steps",
-        args=(Arg("applies_to", "--market", action="store_const", const="market"),),
-        example="tico lens list --market",
-    ),
-    Command(
-        "lens run",
-        "run a lens; prints the run, waiting up to 60 seconds for its summary",
-        args=(
-            Arg("lens", metavar="id"),
-            Arg("answers", "--answers-file", type=_answers, metavar="FILE"),
-            Arg("wait", "--no-wait", action="store_const", const=0, default=LENS_WAIT_MAX),
-        ),
-        example="tico lens run pre-mortem --answers-file answers.json",
-    ),
-    Command("lens show", "one run: answers, result and changes", example="tico lens show lr_1"),
-    Command("lens runs", "runs, newest first", example="tico lens runs --lens pre-mortem --limit 5"),
 )
 
 

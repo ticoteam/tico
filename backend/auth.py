@@ -124,6 +124,9 @@ class Identity:
     # may do and propose the rest, or (confirmed) the person's own click on a proposal it made.
     via: str = ""
     confirmed: bool = False
+    # The Confirm card that click runs (assistant_actions.id), verified with its secret: a route bound to one card
+    # (a goal read-back, backend/goal_read_back.py) runs only for that card.
+    action_id: str = ""
     # Acting for a human does not grant a bot membership in that human's private tasks.
     task_actor: str = ""
     # A service key's scope (backend/service_keys.py ROUTES): "tasks" or "update"; "skills-device" for a person's skills
@@ -828,6 +831,7 @@ class Auth:
     def authenticate(self, headers, path="", method=""):
         bearer = headers.get("authorization", "")
         token = bearer[7:] if bearer.startswith("Bearer ") else ""
+        action = headers.get("x-tico-assistant-action", "")
         if token.startswith("tico_st_") and getattr(self.proxy, "sessions", False):
             # A frontend's bearer session (backend/oidc.py): looked up like the browser's cookie.
             headers = {"cookie": self.proxy.cookie + "=" + token[len("tico_st_") :]}
@@ -929,7 +933,6 @@ class Auth:
                 relationship_runs.gate(c, self, who, path, method)
             if who.support:
                 _support_sessions.gate(who, path, method)
-            action = headers.get("x-tico-assistant-action", "")
             if action:
                 # The person's own click on something the Assistant proposed (backend/assistant.py
                 # confirm), and only that: never the Assistant's own identity or a token credential, and
@@ -967,6 +970,7 @@ class Auth:
                         else "assistant"
                     ),
                     confirmed=True,
+                    action_id=aid,
                 )
             return who
 

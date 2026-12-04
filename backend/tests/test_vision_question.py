@@ -36,7 +36,7 @@ def say(api, task_id, text, who="human:ana", answering=""):
 
 
 def test_the_owner_gets_the_vision_as_the_strategy_owners_question_not_a_to_do(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     sync(api)
     task = vision_row(api)
     # The Strategy Owner holds it and asks it: the owner's list has the question, and no to-do of theirs.
@@ -54,7 +54,7 @@ def test_the_owner_gets_the_vision_as_the_strategy_owners_question_not_a_to_do(a
 
 
 def test_a_vision_to_do_an_older_release_filed_is_closed_and_asked_as_the_question(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     with api.app.state.store.transaction() as c:
         old = H.task_create(
             c, MANAGER, "Tell your Strategy Owner what this team is for", "Write it", "human:ana", lint=False
@@ -73,7 +73,7 @@ def test_a_vision_to_do_an_older_release_filed_is_closed_and_asked_as_the_questi
 
 
 def test_a_vision_the_owner_sends_is_saved_in_their_words_said_and_the_question_closes(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     sync(api)
     task = vision_row(api)
     as_bot(api, "strategy-owner")
@@ -92,7 +92,7 @@ def test_a_vision_the_owner_sends_is_saved_in_their_words_said_and_the_question_
 
 
 def test_a_question_back_leaves_the_task_open_and_nothing_is_saved(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     sync(api)
     task = vision_row(api)
     as_bot(api, "strategy-owner")
@@ -112,7 +112,7 @@ def test_a_question_back_leaves_the_task_open_and_nothing_is_saved(api):
 def test_a_vision_written_without_spaces_is_saved_and_a_scrap_of_it_is_not(api):
     # Japanese puts no spaces between words: the whole vision is one "word" to split(), so its characters count.
     vision = "小さなチームが毎日もっと速く届けられるようにする"
-    goal_manager(api, level=2)
+    goal_manager(api)
     sync(api)
     task = vision_row(api)
     as_bot(api, "strategy-owner")
@@ -124,7 +124,7 @@ def test_a_vision_written_without_spaces_is_saved_and_a_scrap_of_it_is_not(api):
 
 
 def test_only_the_strategy_owner_saves_and_only_on_the_vision_question(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     sync(api)
     task = vision_row(api)
     say(api, task["id"], VISION)

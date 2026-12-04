@@ -39,8 +39,7 @@ CHECKIN_DAYS = 35  # longer than the longest update cadence (30 days), with slac
 TASK_DAYS = 14  # no task done for two weeks, on a goal at least that old: yellow
 NO_MEASURE = "No check-in yet"  # a goal with work done but no check-in to judge it by
 SOURCES = ("measured", "estimate")  # legacy names of a reading's quality; a connector name is a source
-# goal_why: the Strategy Owner's one line tying a goal to the company's vision (backend/company.py). recovery: the
-# Strategy Owner's bot-task changes to get a red or stalled goal back on track, at level 2 (backend/strategy_suggest.py).
+# goal_why: the Strategy Owner's one line tying a goal to the company's vision (backend/company.py).
 # strategy_draft: a change to the team's strategy draft and its bets, from any bot, the owner's to confirm.
 # strategy_realign: the goals of bets a strategy save retired or rewrote, filed by Tico for the owner (backend/strategy.py).
 # brand_draft: sections for the brand draft from any bot, an admin's to confirm (backend/brand.py).
@@ -51,7 +50,6 @@ PROPOSALS = (
     "kpi_target",
     "flag",
     "goal_why",
-    "recovery",
     "strategy_draft",
     "strategy_realign",
     "brand_draft",
@@ -849,12 +847,7 @@ def apply_auto(conn, goal_id, at=None):
 
 def refresh(conn, goal_ids=None, at=None):
     """The Strategy Owner's status pass: every live goal (or the ones named) gets its automatic colour
-    worked out again, which is how time passing turns fresh data stale. Nothing while the owner has the Strategy
-    Owner's regular checks off (backend/strategy_bot.py `checks`): turning them back on works every colour out again.
-    A check-in or a hand-back colours its own goal either way; the strategy's fit check runs either way too."""
-    if not strategy_bot.checks(conn):
-        _watch(conn)
-        return {"changed": [], "suggested": [], "checked": 0}
+    worked out again, which is how time passing turns fresh data stale."""
     rows = [goal(conn, g) for g in goal_ids] if goal_ids else goals(conn, live_only=True)
     changed, suggested = [], []
     for row in filter(None, rows):
@@ -943,7 +936,7 @@ def _payload_error(conn, kind, goal_id, kpi_id, payload):
     """What is wrong with a proposal's payload, in a sentence, or None."""
     if kind in NO_LONGER_PROPOSED:
         return NO_LONGER_PROPOSED[kind]
-    if kind in ("goal_wording", "goal_kpi", "flag", "goal_why", "recovery") and not goal(conn, goal_id):
+    if kind in ("goal_wording", "goal_kpi", "flag", "goal_why") and not goal(conn, goal_id):
         return "name the goal this is about"
     if kind == "brand_draft" and (goal_id or kpi_id):
         # A draft page proposal carries unpublished words: never filed under a goal or KPI members read.
@@ -996,10 +989,6 @@ def _payload_error(conn, kind, goal_id, kpi_id, payload):
             from . import company as C
 
             return C.why_payload_error(payload)
-        elif kind == "recovery":
-            from . import strategy_suggest
-
-            return strategy_suggest.payload_error(conn, goal_id, payload)
         elif kind == "strategy_draft":
             from . import strategy
 
@@ -1105,20 +1094,6 @@ def propose(conn, actor, kind, goal_id=None, kpi_id=None, payload=None, reason="
     payload = payload if isinstance(payload, dict) else {}
     if kind not in PROPOSALS:
         H.refuse(conn, actor, "kind", f"a proposal is {'|'.join(PROPOSALS)}, not {kind}")
-    if kind == "recovery":
-        from . import strategy_suggest
-
-        if actor != strategy_suggest.STRATEGY_BOT:
-            H.refuse(conn, actor, "identity", f"Only the {strategy_bot.name(conn)} proposes a recovery")
-        if not strategy_suggest.suggests(conn):
-            H.refuse(
-                conn,
-                actor,
-                "state",
-                f"The {strategy_bot.name(conn)} suggests recoveries at level 2 or 3; the owner "
-                "chooses the level in Settings",
-            )
-        kpi_id = None
     error = _payload_error(conn, kind, goal_id, kpi_id, payload)
     if error:
         H.refuse(conn, actor, "lint", error)
@@ -1188,10 +1163,9 @@ def proposal(conn, proposal_id):
     return _proposal_view(H._one(conn, "SELECT * FROM goal_proposals WHERE id=?", (proposal_id,)), conn)
 
 
-def decide(conn, actor, proposal_id, decision, note="", why=None, option=None, moves=None, target=None):
+def decide(conn, actor, proposal_id, decision, note="", why=None, moves=None, target=None):
     """The owner confirms (the change is made, as them) or rejects. Only a pending proposal is decided, once. A Why may
-    be confirmed as edited: `why` is the line they kept. A recovery is confirmed with one of its options (`option`, the
-    Strategy Owner's pick when None), made as the Strategy Owner (backend/strategy_suggest.py). A strategy realignment is
+    be confirmed as edited: `why` is the line they kept. A strategy realignment is
     confirmed with `moves`, per goal: keep, retire, or a bet id (backend/strategy.py). An Add a KPI suggestion may be
     confirmed with the person's own `target` for the link, checked as any link's target is, in place of its own."""
     H._writer(conn, actor)
@@ -1208,8 +1182,7 @@ def decide(conn, actor, proposal_id, decision, note="", why=None, option=None, m
         H.refuse(conn, actor, "kind", f"a decision is confirm|reject, not {decision}")
     if why is not None and (row["kind"] != "goal_why" or decision != "confirm"):
         H.refuse(conn, actor, "kind", "only a Why proposal is confirmed with an edited line")
-    if option is not None and (row["kind"] != "recovery" or decision != "confirm"):
-        H.refuse(conn, actor, "kind", "only a recovery is confirmed with one of its options")
+
     if moves and (row["kind"] != "strategy_realign" or decision != "confirm"):
         H.refuse(conn, actor, "kind", "only a strategy realignment is confirmed with moves")
     if target is not None:
@@ -1223,17 +1196,6 @@ def decide(conn, actor, proposal_id, decision, note="", why=None, option=None, m
         if error:
             _lint(conn, actor, error)
     result = None
-    if row["kind"] == "recovery" and decision == "confirm":
-        from . import strategy_suggest
-
-        if not strategy_suggest.suggests(conn):
-            H.refuse(
-                conn, actor, "state", f"The {strategy_bot.name(conn)} is at Passive now, where it changes no tasks"
-            )
-        pick = row["payload"]["pick"]
-        chosen = pick if option is None else option
-        if not isinstance(chosen, int) or not 0 <= chosen < len(row["payload"]["options"]):
-            H.refuse(conn, actor, "lint", f"choose option 0 to {len(row['payload']['options']) - 1}")
     if decision == "confirm":
         payload, goal_id, kpi_id = row["payload"], row["goal_id"], row["kpi_id"]
         if row["kind"] == "goal_wording":
@@ -1275,12 +1237,6 @@ def decide(conn, actor, proposal_id, decision, note="", why=None, option=None, m
                 H.refuse(conn, actor, "lint", "an accepted Why is one line; reject the proposal to leave it out")
             C.set_why(conn, actor, goal_id, kept, settled_by=proposal_id)
             result = {"why": kept, "edited": kept != proposed}
-        elif row["kind"] == "recovery":
-            applied = strategy_suggest.apply(conn, actor, row, chosen)
-            # Settled before its follow-up is filed: a retry of a retry is a new proposal, not this one found again.
-            conn.execute("UPDATE goal_proposals SET status='confirmed' WHERE id=?", (proposal_id,))
-            again = strategy_suggest.follow_up(conn, row, applied["left"])
-            result = {"option": chosen, "unchanged": chosen == pick, **applied, "follow_up": again and again["id"]}
         elif row["kind"] == "strategy_draft":
             # A bot's proposed strategy, written to the strategy and its bets as the owner, live at once.
             from . import strategy

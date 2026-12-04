@@ -124,47 +124,6 @@
  {
   "argv": [
    "proposal",
-   "decide",
-   "id-1",
-   "confirm",
-   "--note",
-   "note-1",
-   "--option",
-   "5",
-   "--on-behalf-of",
-   "on-behalf-of-1"
-  ],
-  "tools": [
-   [
-    "tico_proposal_decide",
-    {
-     "decision": "confirm",
-     "id": "id-1",
-     "note": "note-1",
-     "on_behalf_of": "on-behalf-of-1",
-     "operation_id": null,
-     "option": 5
-    }
-   ]
-  ],
-  "http": [
-   [
-    "POST",
-    "goal-proposals/id-1/decide",
-    {
-     "decision": "confirm",
-     "note": "note-1",
-     "option": 5
-    }
-   ]
-  ],
-  "stdout": "{\n  \"error\": \"KeyError: 'proposal'\"\n}\n",
-  "stderr": "",
-  "exit": 1
- },
- {
-  "argv": [
-   "proposal",
    "create",
    "--kind",
    "goal_wording",
