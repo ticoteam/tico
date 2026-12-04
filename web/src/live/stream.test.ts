@@ -92,7 +92,7 @@ describe('the stream', () => {
     expect(FakeEventSource.last.params.get('after')).toBe('5000');
   });
 
-  it('applies a burst as one cache write per frame', () => {
+  it('applies a burst of status lines as one cache write per frame', () => {
     const key = ['tasks', 'list', { status: 'open' }];
     queryClient.setQueryData<TaskList>(key, { tasks: [task('t1'), task('t2'), task('t3')], cursor: '900.a' });
     const batches = seen();
@@ -104,17 +104,17 @@ describe('the stream', () => {
     );
     startLive();
     let text = opening(900);
-    for (let n = 1; n <= 30; n++) text += taskFrame(900 + n, task(`t${(n % 3) + 1}`, { version: n + 1, title: `Edit ${n}` }));
+    for (let n = 1; n <= 30; n++) text += taskFrame(900 + n, task(`t${(n % 3) + 1}`, { version: n + 1, status_line: `Line ${n}` }), 'run');
     FakeEventSource.last.feed(text);
     expect(writes).toBe(0);
     flushFrame();
     expect(batches).toHaveLength(1);
     expect(batches[0]).toHaveLength(30);
     expect(writes).toBe(1);
-    expect(queryClient.getQueryData<TaskList>(key)?.tasks.map((t) => (t as { title?: string }).title)).toEqual([
-      'Edit 30',
-      'Edit 28',
-      'Edit 29',
+    expect(queryClient.getQueryData<TaskList>(key)?.tasks.map((t) => (t as { status_line?: string }).status_line)).toEqual([
+      'Line 30',
+      'Line 28',
+      'Line 29',
     ]);
   });
 
@@ -374,13 +374,13 @@ describe('follows', () => {
 
     leave();
     vi.advanceTimersByTime(1200);
-    stream.feed(taskFrame(901, task('t1', { title: 'Renamed while away', version: 2 })));
+    stream.feed(taskFrame(901, task('t1', { status_line: 'working', version: 2 }), 'run'));
     flushFrame();
     const leaveAgain = follow({ allTasks: true });
     offs.push(new QueryObserver(queryClient, { queryKey: key, queryFn: read }).subscribe(() => {}));
     vi.advanceTimersByTime(5000);
     expect(FakeEventSource.all).toEqual([stream]);
-    expect(queryClient.getQueryData<TaskList>(key)?.tasks[0]).toMatchObject({ title: 'Renamed while away' });
+    expect(queryClient.getQueryData<TaskList>(key)?.tasks[0]).toMatchObject({ status_line: 'working' });
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
     expect(read).not.toHaveBeenCalled();
 

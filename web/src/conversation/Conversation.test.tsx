@@ -2,7 +2,7 @@ import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, cleanup, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { queryClient, type Actor } from '@/data';
+import { keys, queryClient, type Actor } from '@/data';
 import { connectionChanged } from '@/data/held';
 import { stopLive, upsertMessage, type TimelineData } from '@/live';
 import type * as Live from '@/live';
@@ -512,6 +512,31 @@ describe('Conversation', () => {
 
     expect(p3Fetches).toBe(0);
     expect(screen.queryByText('That message is not in this chat')).toBeNull();
+  });
+
+  it("takes a DM the person reads out of the menu's Dots at once, before Catch up's count is read again", () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+    queryClient.setQueryData(keys.threads.catchUp(), { count: 2, ids: ['dm-read', 'd2'], mentions: [], dms: [{ id: 'dm-read', with: 'human:p2' }, { id: 'd2', with: 'human:p3' }] });
+    markRead('dm-read', 9);
+    expect(queryClient.getQueryData<{ dms: unknown[] }>(keys.threads.catchUp())?.dms).toEqual([{ id: 'd2', with: 'human:p3' }]);
+  });
+
+  it('keeps a DM read out of the Dots when an older read of the count lands, and shows it again when the read fails', async () => {
+    let fail!: (e: Error) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_, no) => (fail = no))));
+    const key = keys.threads.catchUp();
+    const before = { count: 1, ids: [], mentions: [], dms: [{ id: 'dm-older', with: 'human:p2' }] };
+    queryClient.setQueryData(key, before);
+    // a read of the count that left before the DM was read: it answers with the DM still unread
+    let land!: (v: unknown) => void;
+    const older = queryClient.fetchQuery({ queryKey: key, queryFn: () => new Promise((go) => (land = go)), staleTime: 0 }).catch(() => null);
+    markRead('dm-older', 3);
+    land(before);
+    await older;
+    expect(queryClient.getQueryData<{ dms: unknown[] }>(key)?.dms).toEqual([]);
+    // the read is refused: the Dots are read again from the server
+    await act(async () => fail(new TypeError('Failed to fetch')));
+    await waitFor(() => expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true));
   });
 
   it('resets in-memory read marks on signed-out and stopLive()', () => {
