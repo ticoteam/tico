@@ -17,6 +17,7 @@ from backend import outbound_actions as OA
 from backend import (
     bot_settings,
     gateway_connection,
+    needs_cache,
     outside_intake,
     pipeline_settings,
     relationship_runs,
@@ -416,6 +417,25 @@ def test_needs_you_rechecks_help_company_visibility_on_held_pages(api, flow, mon
     hq, _, _, _, intake, _ = flow
     monkeypatch.setenv("TICO_GATEWAY_KEY", GATEWAY)
     monkeypatch.setenv("TICO_GATEWAY_URL", URL)
+    # The Needs-you cache's clock stands still, so every cursor below reaches the held build however slow the runner
+    # is. Read on the real clock, an expired build would rebuild and restart too, and pass without the held page.
+    now = [needs_cache.clock()]
+    monkeypatch.setattr(needs_cache, "clock", lambda: now[0])
+    held_lists = needs_cache.of(api.app)
+    served, dropped = [], []
+    get_held, drop_held = held_lists.get, held_lists.drop
+
+    def get_seen(viewer, version):
+        built = get_held(viewer, version)
+        served.append(built is not None)
+        return built
+
+    def drop_seen(viewer, built):
+        dropped.append(built.version)
+        drop_held(viewer, built)
+
+    monkeypatch.setattr(held_lists, "get", get_seen)
+    monkeypatch.setattr(held_lists, "drop", drop_seen)
     first = intake(decide=False)
     hq.next_ticket = "TK-BCDEFGHJ"
     second = intake(decide=False)
@@ -431,10 +451,20 @@ def test_needs_you_rechecks_help_company_visibility_on_held_pages(api, flow, mon
     with api.app.state.store.transaction() as c:
         entities.add_source(c, H.TICO_ACTOR, entity, "finance_book", "private-book", visibility="restricted")
     held = get(api, f"needs-you?limit=1&cursor={page['next']}", token="cara-test")
+    # Both cursors were cut from the held build; the second was refused by the recheck once the company was restricted.
+    assert served == [True, True] and dropped == [page["version"]]
     assert held["restart"] and "entity_id" not in held["items"][0]["task"]
     fresh = get(api, "needs-you", token="cara-test")
     assert {item["task"]["id"] for item in fresh["items"]} == {first, second}
     assert all("entity_id" not in item["task"] for item in fresh["items"])
+    # The rebuilt list is held at the cursor's version until TTL passes on the same clock, and no longer after it:
+    # the frozen clock is what kept the build above.
+    assert fresh["version"] == held["version"] == held["next"].partition(".")[0]
+    get(api, f"needs-you?limit=1&cursor={held['next']}", token="cara-test")
+    assert served == [True, True, True] and dropped == [page["version"]]
+    now[0] += needs_cache.TTL + 1
+    get(api, f"needs-you?limit=1&cursor={held['next']}", token="cara-test")
+    assert served == [True, True, True, False] and dropped == [page["version"]]
 
 
 @pytest.mark.parametrize("failure", ["timeout", 429])
