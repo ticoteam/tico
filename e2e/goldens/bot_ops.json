@@ -128,7 +128,8 @@
         2700,
         3300
       ]
-    }
+    },
+    "watchers": []
   },
   "request": "GET /api/v2/bots/ops",
   "status": 200
