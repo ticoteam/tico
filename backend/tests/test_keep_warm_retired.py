@@ -114,7 +114,8 @@ def test_removal_cancels_a_queued_turn_and_takes_old_runs_off_their_task(c):
     _, queued = _notice(c, task_id, room, "queued")
     other = H.say(c, X.ANA, BOT, "Is the button done?", conversation_id=room)
     job = c.execute("SELECT id FROM jobs WHERE message_id=?", (other["id"],)).fetchone()[0]
-    before = task_wakes.runs_since(c, E.task(c, task_id))
+    on_task = "SELECT COUNT(*) FROM attempts WHERE task_id=?"
+    before = c.execute(on_task, (task_id,)).fetchone()[0]
     migration = importlib.import_module(MIGRATION)
     migration.up(c)
     migration.up(c)  # again: nothing more
@@ -124,4 +125,4 @@ def test_removal_cancels_a_queued_turn_and_takes_old_runs_off_their_task(c):
         "SELECT task_id, message_id, job_id, purpose, final_text FROM attempts WHERE id=?", (run,)
     ).fetchone()
     assert tuple(row) == (None, None, None, "keep warm", "ok")  # history, on no task
-    assert task_wakes.runs_since(c, E.task(c, task_id)) == before - 1
+    assert c.execute(on_task, (task_id,)).fetchone()[0] == before - 1

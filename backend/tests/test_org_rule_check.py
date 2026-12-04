@@ -706,8 +706,12 @@ def read_by_run(c, aid, task):
 
 
 def age_holds(api, hours):
+    """Every hold written `hours` ago, its expiry (`expires_at`) with it."""
     with api.app.state.store.transaction() as c:
-        c.execute("UPDATE org_rule_holds SET created_at=?", (H.shift(H.now(), hours=-hours),))
+        c.execute(
+            "UPDATE org_rule_holds SET created_at=?, expires_at=?",
+            (H.shift(H.now(), hours=-hours), H.shift(H.now(), hours=K.HELD_HOURS - hours)),
+        )
 
 
 def sweep_holds(api):
@@ -767,7 +771,10 @@ def test_the_sweep_expires_the_oldest_holds_up_to_its_batch_cap(ruled):
     ids = [say(api, f"Our favorite color is gold, number {n}")["held"]["id"] for n in range(3)]
     with api.app.state.store.transaction() as c:
         for hours, hold_id in zip((30, 27, 26), ids):
-            c.execute("UPDATE org_rule_holds SET created_at=? WHERE id=?", (H.shift(H.now(), hours=-hours), hold_id))
+            c.execute(
+                "UPDATE org_rule_holds SET created_at=?, expires_at=? WHERE id=?",
+                (H.shift(H.now(), hours=-hours), H.shift(H.now(), hours=K.HELD_HOURS - hours), hold_id),
+            )
     with api.app.state.store.transaction() as c:
         assert K.expire_unreviewed(c, H.now(), limit=2) == ids[:2]
     assert [hold_row(api, i)["state"] for i in ids] == ["kept", "kept", "held"]
@@ -878,10 +885,13 @@ def test_the_cache_splits_on_operation_and_rule_version(ruled):
     assert len(judge.calls) == 3
 
 
+@pytest.mark.parametrize("if_broken", ["warn", "block"])
 @pytest.mark.parametrize("how", ["timeout", "budget", "error"])
-def test_failing_open_delivers_and_writes_unchecked(ruled, monkeypatch, how):
+def test_a_check_decide_could_not_make_delivers_under_warn_and_holds_under_block(ruled, monkeypatch, how, if_broken):
+    """Decide out, slow or over its cap: a Warn rule's write is delivered, counted unchecked; a Block rule's is held, as
+    one too large to check is (org_rule_check._fail_closed)."""
     api, judge = ruled
-    color_rule(api)
+    color_rule(api, if_broken=if_broken)
     if how == "timeout":
         monkeypatch.setitem(K.DEADLINES, "low", 0.2)
         judge.hold = threading.Event()
@@ -894,6 +904,9 @@ def test_failing_open_delivers_and_writes_unchecked(ruled, monkeypatch, how):
     got = say(api, "Our favorite color is gold")
     if judge.hold:
         judge.hold.set()
+    if if_broken == "block":
+        assert "held" in got and bodies(api, "favorite color is gold") == []
+        return
     assert "held" not in got and len(bodies(api, "favorite color is gold")) == 1
     reasons = [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")]
     assert reasons == [{"timeout": "timeout", "budget": "budget", "error": "error"}[how]]
@@ -929,7 +942,7 @@ def test_a_rule_checks_spend_lands_in_the_decisions_budget(ruled):
 
 def test_a_spent_decisions_cap_stops_rule_checks(ruled):
     api, judge = ruled
-    color_rule(api)
+    color_rule(api, if_broken="warn")  # a Block rule would hold it (fail closed)
     store = api.app.state.store
     store.settings.decisions_monthly_usd = 1.0
     with store.transaction() as c:
@@ -942,7 +955,7 @@ def test_a_spent_decisions_cap_stops_rule_checks(ruled):
 
 def test_a_decisions_cap_spent_while_a_check_waits_its_turn_is_the_budget_too(ruled):
     api, judge = ruled
-    color_rule(api)
+    color_rule(api, if_broken="warn")  # a Block rule would hold it (fail closed)
     store = api.app.state.store
     store.settings.decisions_monthly_usd = 1.0
     with store.transaction() as c:  # under the cap, but with no room for one more call's most
@@ -1303,6 +1316,34 @@ def test_send_anyway_after_the_rule_changed_checks_again_and_keeps_the_nonce(rul
     assert sent["hold"]["state"] == "sent" and len(bodies(api, "favorite color is gold")) == 1
 
 
+def test_send_anyway_never_sends_past_a_new_block_rule_it_could_not_check(ruled, monkeypatch):
+    from backend import limits
+
+    api, judge = ruled
+    color_rule(api, if_broken="escalate", reviewer="ben")
+    held = say(api, "Our favorite color is gold")["held"]
+    view = get(api, f"rule-holds/{held['id']}", token="ben-test")
+    rule(api, {"kind": "internal", "text": "Never share the launch date.", "who": {"bots": ["ops"]}})
+    monkeypatch.setattr(K, "reserve_gate", lambda *a, **k: limits.Limited("full", 0))
+    r = api.post(f"/api/v2/rule-holds/{held['id']}/send", json={"nonce": view["nonce"]}, headers=headers("ben-test"))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "unchecked", r.text
+    assert hold_row(api, held["id"])["state"] == "held" and bodies(api, "favorite color is gold") == []
+    assert len(sql(api, "SELECT id FROM org_rule_holds")) == 1
+    monkeypatch.undo()
+    sent = post(api, f"rule-holds/{held['id']}/send", {"nonce": view["nonce"]}, token="ben-test")
+    assert sent["hold"]["state"] == "sent" and len(bodies(api, "favorite color is gold")) == 1
+
+
+def test_a_bots_unchecked_verdict_on_a_block_rule_holds_and_a_persons_does_not():
+    block, warn = {"id": "r1", "if_broken": "block", "text": "b"}, {"id": "r2", "if_broken": "warn", "text": "w"}
+    spent = {"author": "bot:ops", "outcome": "unchecked", "error": "day_cap", "broken": [], "rules": [block, warn]}
+    assert K.holds(spent) and K.holding_rules(spent) == [block]
+    assert not K.holds({**spent, "author": "human:ana"})
+    assert not K.holds({**spent, "error": "no_engine"}) and not K.holds({**spent, "draft": True})
+    assert not K.holds({**spent, "rules": [warn]})
+    assert K.holds({**spent, "outcome": "pass", "unchecked_rules": ["r1"]})
+
+
 def test_a_mail_approval_is_spent_once(ruled):
     api, _ = ruled
     color_rule(api, if_broken="escalate", reviewer="ben")
@@ -1486,6 +1527,108 @@ def test_rule_checks_and_ask_ingest_count_their_own_daily_calls(ruled):
     with api.app.state.store.read() as c:
         assert K.calls_today(c) == 3
         assert B.used_today(c, H.TICO_ACTOR) == 1
+
+
+# ---- a bot's enforcing checks have their own Decide calls ---------------------------------------------------------
+
+
+def test_spent_shared_calls_never_leave_a_bots_block_rule_unchecked(ruled):
+    """Drafts, Warn-only checks and Monitors spending the day's shared calls never make a Block rule unchecked."""
+    from backend import limits
+
+    api, judge = ruled
+    color_rule(api)
+    store = api.app.state.store
+    store.settings.decisions_daily_calls_bot = 1
+    with store.transaction() as c:
+        for _ in range(3):
+            H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"draft": True})
+        for n in range(limits.CEILINGS["monitor.call"]["day"]):
+            limits.record(c, f"flood-{n}", {"monitor:flood": "monitor.call"})
+    got = say(api, "My favorite color is blue")
+    assert got["held"]["outcome"] == "blocked" and len(judge.calls) == 1
+    assert "held" not in say(api, "The deploy is green.") and len(judge.calls) == 2
+    assert events(api, "rules.unchecked") == []
+    with store.read() as c:
+        assert K.calls_today(c) == 3  # the enforcing calls left the shared count alone
+        assert limits.count(c, "bot:ops", K.GATE_AUTHOR, 0) == 2
+
+
+def test_two_checks_racing_for_the_last_enforcing_call_admit_one(ruled, monkeypatch):
+    from backend import limits
+
+    api, _ = ruled
+    store = api.app.state.store
+    monkeypatch.setitem(limits.CEILINGS, K.GATE_AUTHOR, {"day": 1})
+    start, got = threading.Barrier(2), []
+
+    def reserve():
+        start.wait()
+        got.append(K.reserve_gate(store, "bot:ops", 1))
+
+    racers = [threading.Thread(target=reserve) for _ in range(2)]
+    for racer in racers:
+        racer.start()
+    for racer in racers:
+        racer.join()
+    assert sorted(isinstance(g, list) for g in got) == [False, True]
+    # All or none: a check that needs two calls with one left takes neither.
+    monkeypatch.setitem(limits.CEILINGS, K.GATE_AUTHOR, {"day": 2})
+    assert isinstance(K.reserve_gate(store, "bot:ops", 2), limits.Limited)
+    with store.read() as c:
+        assert limits.count(c, "bot:ops", K.GATE_AUTHOR, 0) == 1
+        assert limits.count(c, K.GATE_COMPANY, K.GATE_CALL, 0) == 1
+
+
+def test_a_flooding_bot_spends_only_its_own_enforcing_room_and_is_then_held(ruled, monkeypatch):
+    from backend import limits
+
+    api, judge = ruled
+    rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops", "finance"]}})
+    monkeypatch.setitem(limits.CEILINGS, K.GATE_AUTHOR, {"day": 2})
+    for n in range(2):
+        assert "held" not in say(api, f"Build {n} is green.")
+    assert len(judge.calls) == 2
+    # Out of room: never let through unchecked, and no call is made.
+    assert say(api, "Build 3 is green.")["held"] and bodies(api, "Build 3") == [] and len(judge.calls) == 2
+    assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["day_cap"]
+    # Another bot's room is its own.
+    assert "held" not in say(api, "Build 4 is green.", token="finance-test") and len(judge.calls) == 3
+
+
+def test_a_bots_enforcing_check_gives_back_the_calls_it_never_made(ruled, monkeypatch):
+    """A typed gate with every enforcing slot in use, a call the spend cap refused before the provider, and a fault in
+    the check each leave the bot's reserved Decide calls as they were."""
+    from backend import limits
+    from backend.tests.helpers.org_rules import builtin_off
+    from clients import judge as J
+
+    api, judge = ruled
+    builtin_off(api)  # the typed rule is the check's only call
+    made = color_rule(api)
+    asked = [{"id": "color", "type": "yes_no", "ask": "Does it tell Acme's favorite color?"}]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE org_rules SET questions=? WHERE id=?", (json.dumps(asked), made["id"]))
+    store = api.app.state.store
+    store.settings.rule_check_concurrency = 1
+
+    def reserved():
+        with store.read() as c:
+            return limits.count(c, "bot:ops", K.GATE_AUTHOR, 0)
+
+    slots = K.calls_for(store, gate=True).slots
+    assert slots.acquire(blocking=False)
+    try:
+        assert say(api, "Build 1 is green.")["held"] and judge.calls == []  # busy: unchecked, held
+    finally:
+        slots.release()
+    assert reserved() == 0
+    judge.fail = J.JudgeError("spend_cap", "the month's cap")
+    assert say(api, "Build 2 is green.")["held"] and reserved() == 0
+    judge.fail = None
+    monkeypatch.setattr(K, "_typed", lambda *a, **k: 1 / 0)
+    r = api.post("/api/v2/messages", json={"to": "ana", "text": "Build 3 is green."}, headers=headers("ops-test"))
+    assert r.status_code == 503 and reserved() == 0, r.text
 
 
 # ---- Send anyway: privacy, snapshot, full inputs, a new Warn ------------------------------------------------------
@@ -2342,7 +2485,7 @@ def test_a_rule_check_whose_jev_fails_is_unchecked_and_never_asks_the_company_mo
     from clients import judge as J
 
     api, judge = ruled
-    color_rule(api)
+    color_rule(api, if_broken="warn")  # a Block rule would hold it (fail closed)
     judge.fail = J.JudgeError("unavailable", "Jev did not answer", retryable=True)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic")  # a company model on the server is never asked
     with api.app.state.store.read() as c:
@@ -2386,7 +2529,7 @@ def test_a_bots_ask_a_rule_covers_is_refused_with_the_rules_words(ruled):
     # Refused, not held: nothing is asked and nothing waits for a reviewer.
     assert sql(api, "SELECT id FROM org_rule_holds") == []
     assert sql(api, "SELECT version FROM tasks WHERE id=?", (task["id"],))[0]["version"] == task["version"]
-    # With the rule check down, the ask goes through: better one extra ask than a lost one.
+    # With the rule check down, a Block rule's ask is held, never let through unchecked.
     judge.fail = TimeoutError("down")
     r = api.post(
         f"/api/v2/tasks/{task['id']}/asks",
@@ -2399,4 +2542,55 @@ def test_a_bots_ask_a_rule_covers_is_refused_with_the_rules_words(ruled):
         },
         headers=headers("ops-test"),
     )
-    assert r.status_code == 200 and r.json()["requirement_id"], r.text
+    assert r.status_code == 200 and "held" in r.json() and "requirement_id" not in r.json(), r.text
+
+
+def test_a_stored_suggestion_with_questions_is_not_accepted_while_decide_is_off(ruled):
+    api, judge = ruled
+    asked = [{"id": "color", "type": "yes_no", "ask": "Does it tell Acme's favorite color?"}]
+    body = {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block"}
+    suggested = rule(api, body, token="ops-test")
+    assert suggested["status"] == "suggested"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE org_rules SET questions=? WHERE id=?", (json.dumps(asked), suggested["id"]))
+    api.app.state.judge = None
+    r = api.post(f"/api/v2/rules/{suggested['id']}/accept", json={"version": 1}, headers=headers("ana-test"))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "decide_unconfigured", r.text
+    api.app.state.judge = judge
+    r = api.post(f"/api/v2/rules/{suggested['id']}/accept", json={"version": 1}, headers=headers("ana-test"))
+    assert r.status_code == 200, r.text
+
+
+def test_no_caller_writes_new_typed_questions_on_a_rule_but_one_can_take_them_off(ruled):
+    """Typed questions are not a stable API: create refuses them, edit takes only [] (off), reads still show a rule."""
+    api, _ = ruled
+    asked = [{"id": "color", "type": "yes_no", "ask": "Does it tell Acme's favorite color?"}]
+    body = {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block"}
+    rule(api, {**body, "questions": asked}, expected=422)
+    rule(api, {**body, "questions": {"questions": asked, "then_map": {"else": "hold"}}}, expected=422)
+    made = rule(api, body)
+    edit(api, made["id"], {"version": made["version"], "questions": asked}, expected=422)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE org_rules SET questions=? WHERE id=?", (json.dumps(asked), made["id"]))
+    edit(api, made["id"], {"version": made["version"], "questions": []})
+    assert sql(api, "SELECT questions FROM org_rules WHERE id=?", (made["id"],))[0]["questions"] == "[]"
+
+
+def test_a_hold_past_its_expiry_is_never_sent_and_is_kept(ruled):
+    api, judge = ruled
+    color_rule(api, if_broken="escalate", reviewer="ben")
+    held = say(api, "Our favorite color is gold")["held"]
+    view = get(api, f"rule-holds/{held['id']}", token="ben-test")
+    age_holds(api, K.HELD_HOURS + 1)  # the sweep has not run yet
+    r = api.post(f"/api/v2/rule-holds/{held['id']}/send", json={"nonce": view["nonce"]}, headers=headers("ben-test"))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "expired", r.text
+    assert bodies(api, "favorite color is gold") == []
+    assert hold_row(api, held["id"])["state"] == "kept"
+
+
+def test_a_spent_decisions_budget_never_lets_a_question_past_a_block_rule_unchecked():
+    from backend import task_rule_gate
+
+    block = [{"id": "r1", "if_broken": "block"}]
+    assert task_rule_gate.unchecked_holding({"outcome": "unchecked", "error": "budget", "rules": block})
+    assert not task_rule_gate.unchecked_holding({"outcome": "unchecked", "error": "no_engine", "rules": block})

@@ -56,8 +56,8 @@ PIPELINE_FIELDS = (
     "max_snoozes",
     "max_snooze_hours",
 )
-# A pipeline's limits on a bot's snoozes (task_engine.snooze_limit): a person's to set, and kept when a record leaves
-# them out. NULL is the default: MAX_SNOOZES snoozes in a stage, and no limit on hours.
+# A pipeline's old limits on a bot's snooze, kept when a record leaves them out. The engine no longer reads them: a bot's
+# snooze ends within task_engine.BOT_SNOOZE_DAYS and is held to the `task.snooze` limit (backend/limits.py).
 SNOOZE_LIMITS = ("max_snoozes", "max_snooze_hours")
 # The largest each limit may be (backend/api_schemas/pipelines.py publishes them): a number past these is a typo, and a
 # far larger one would not fit the column or a date.

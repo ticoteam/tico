@@ -121,7 +121,7 @@ def test_a_bot_snoozed_on_what_it_filed_is_woken_when_that_ends_and_a_persons_sn
             "bot:ops",
             bet["id"],
             "Waiting for Ana to apply it",
-            "2099-01-01T08:00:00Z",
+            H.shift(H.now(), days=7),
             H.task(c, bet["id"])["version"],
         )
         since = c.execute("SELECT max(rowid) FROM messages").fetchone()[0]

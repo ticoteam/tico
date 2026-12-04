@@ -211,14 +211,12 @@ def test_a_spec_a_person_sends_back_keeps_its_place_and_the_stage_sits_over_its_
     assert _stage(c, request) == "Ideas"
 
 
-def test_a_task_stuck_at_a_person_or_whose_bot_is_paused_keeps_its_slot(c, store):
-    """Given a task whose ladder reached level "person", or whose bot is Paused, it holds a slot."""
+def test_a_task_whose_bot_is_paused_keeps_its_slot(c, store):
+    """Given a task whose turn is a person's, it holds no slot; once its bot is Paused, it holds one."""
     stuck, paused = _in_spec(c, "Importer spec"), _in_spec(c, "Exporter spec")
     _to_person(c, store, stuck)
     _to_person(c, store, paused)
     assert W.slots(c, "product-spec").held == 0
-    c.execute("UPDATE visits SET level='person', person_id=? WHERE task_id=? AND left_at IS NULL", (ANA, stuck["id"]))
-    assert W.slots(c, "product-spec").held == 1
     c.execute("UPDATE bots SET state='quarantined' WHERE id='writer'")
     assert W.slots(c, "product-spec").held == 2
     assert not E.has_room(c, _spec(c))

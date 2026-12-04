@@ -963,11 +963,12 @@ def test_a_private_task_waits_before_a_stage_whose_owner_cannot_read_it_until_so
     assert not H.task_private_readable(c, BEN, H.task(c, row["id"]))
     assert X.wakes(c, row["id"], BEN) == []
     turn = H.task_view(c, row["id"], ANA)["turn"]
-    assert "Ben" in turn["line"] and "Who can see" in turn["fix"]
+    assert "Ben" in turn["line"] and turn["share"] == [BEN], turn
     from backend import waiting_on as W
 
-    (wait,) = W.waiting_on(c, row["id"])  # Needs you, lists and briefs read this line, not "Moving to Review"
-    assert wait.line == "Waits on Ana: Ben does the next step but can't see this private task", wait
+    waits = W.waiting_on(c, row["id"])  # Needs you shows Ana the share card right away; ROOM names the next step
+    assert any(w.line == "Stuck in Draft: Ben can't see this task" and w.share == (BEN,) for w in waits), waits
+    assert any(w.line == "Waits on Ana: Ben does the next step but can't see this private task" for w in waits), waits
     never_stuck.check(c)
     assert E.task(c, row["id"])["stage"]["name"] == "Draft"  # still held: nothing was shared
     H.set_task_readers(c, ANA, row["id"], add=[BEN])

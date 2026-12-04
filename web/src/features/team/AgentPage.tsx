@@ -11,6 +11,7 @@ import { Link } from '@/kit/Link';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
+import { toast } from '@/kit/Toast';
 import { fmtMoney } from '@/lib';
 import { FiguresStrip, PageMore, Record as RecordPage, Section } from '@/pagekinds';
 import { questionLine } from '@/features/task/exports';
@@ -28,7 +29,6 @@ import { FilesSection } from './Files';
 import { LastRun } from './LastRun';
 import { DecisionsSection, DreamSection } from './Learnings';
 import { AddToolDialog, ToolsSection } from './Tools';
-import { ListEditor, ListSections, useLists } from './Lists';
 import { AllTasks, EditDialog, Foot, Fold, OwnRow, OwnRows, PickLine, waitsOn } from './parts';
 import {
   agentFilesQuery,
@@ -47,6 +47,8 @@ import {
   learnedQuery,
   modelsQuery,
   openTasksQuery,
+  othersPage,
+  othersQuery,
   pauseQuery,
   rulesQuery,
   runsQuery,
@@ -57,6 +59,7 @@ import {
   sidebarPinsQuery,
   taskTabsQuery,
   type AgentRow,
+  type OwnTask,
   type RuleLine,
 } from './queries';
 
@@ -151,13 +154,11 @@ function AgentHead({
   const dream = useAction('agents.dream');
   const rename = useAction('agents.rename');
   const [archiving, setArchiving] = useState(false);
-  const [listing, setListing] = useState(false);
   const [addingTool, setAddingTool] = useState(false);
   const [stopOpen, setStopOpen] = useState(false);
   const [copying, setCopying] = useState(false);
   const canCopy = useCanMakeCopy(slug);
   const { data: stop } = useQuery(lastStopQuery(slug));
-  const { canEdit } = useLists(slug);
   const head: Head = {
     title: actor.name,
     path,
@@ -196,19 +197,60 @@ function AgentHead({
           )}
           <MenuItem label="Dream" icon="asleep" onSelect={() => void dream.run({ slug })} />
           {stop && <MenuItem label="Last run" icon="clock" onSelect={() => setStopOpen(true)} />}
-          {canEdit && !settings && <MenuItem label="New list" icon="list" onSelect={() => setListing(true)} />}
           {row?.can_manage !== false && !settings && <MenuItem label="Add tool" icon="plus" onSelect={() => setAddingTool(true)} />}
           {canCopy && <MenuItem label="Make my copy" icon="plus" onSelect={() => setCopying(true)} />}
           <MenuRule />
           <MenuItem label={`Archive ${actor.name}`} icon="archive" disabled={row?.can_manage === false} onSelect={() => setArchiving(true)} />
         </PageMore>
         {archiving && <ArchiveDialog open onOpenChange={setArchiving} slug={slug} name={actor.name} row={row} />}
-        {listing && <ListEditor open onOpenChange={setListing} slug={slug} />}
         {addingTool && <AddToolDialog slug={slug} name={actor.name} onClose={() => setAddingTool(false)} />}
       </>
     ),
   };
   return children(head);
+}
+
+/* ---------------------------------------------------------------- assigned to others */
+
+/** What it asked others to do (the fixed Assigned to others tab), 200 at a time: "N more" reads the next page. */
+function OthersSection({ slug, needs }: { slug: string; needs: ReadonlySet<string> | undefined }) {
+  const q = useQuery(othersQuery(slug));
+  const [later, setLater] = useState<{ rows: OwnTask[]; next: string | null } | null>(null);
+  const [reading, setReading] = useState(false);
+  const first = q.data?.tasks ?? [];
+  const seen = new Set(first.map((t) => t.id));
+  const rows = [...first, ...(later?.rows ?? []).filter((t) => !seen.has(t.id))];
+  const next = later ? later.next : (q.data?.next ?? null);
+  const more = (q.data?.count ?? 0) - rows.length;
+  const readMore = async () => {
+    if (!next) return;
+    setReading(true);
+    try {
+      const page = await othersPage(slug, next);
+      setLater((cur) => ({ rows: [...(cur?.rows ?? []), ...page.tasks], next: page.next }));
+    } catch {
+      toast({ text: "Couldn't read more", kind: 'failed' });
+    } finally {
+      setReading(false);
+    }
+  };
+  return (
+    <Section name="Assigned to others" count={q.data?.count}>
+      <OwnRows tasks={rows} needs={needs} label="Assigned to others" list={`rows:${slug}:others`} onEnd={next && !reading ? () => void readMore() : undefined} />
+      {more > 0 && (
+        <div className="stage-fold">
+          <span className="fold-label">Earlier</span>
+          {next ? (
+            <button type="button" disabled={reading} onClick={() => void readMore()}>
+              {more} more
+            </button>
+          ) : (
+            <span>{more} more</span>
+          )}
+        </div>
+      )}
+    </Section>
+  );
 }
 
 /* ---------------------------------------------------------------- widgets */
@@ -223,7 +265,6 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
   const update = useQuery(latestUpdateQuery(slug));
   const detail = useQuery(agentQuery(slug));
   const dream = useQuery(dreamQuery(slug));
-  const { lists } = useLists(slug);
   // Made recently shows once either read has something: its pictures and videos (a short read) never wait on its files.
   const files = useInfiniteQuery(agentFilesQuery(slug));
   const made = useQuery(agentMediaQuery(slug));
@@ -259,6 +300,9 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
     .map((l) => l.replace(/^\s*[-*•]\s+/, '').trim())
     .filter(Boolean);
   const doneN = done.data?.tasks.length ?? 0;
+  // Assigned to others shows only when it has some; the page says Nothing yet only once that read has come.
+  const others = useQuery(othersQuery(slug));
+  const othersN = others.data?.count ?? 0;
 
   // What each built-in draws, or null when it has nothing: Dream rides with Updates (not a widget of its own yet).
   const slot = (id: string): ReactNode => {
@@ -288,7 +332,7 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
               </Fold>
             )}
           </Section>
-          <ListSections slug={slug} needs={needs} />
+          {othersN > 0 && <OthersSection slug={slug} needs={needs} />}
         </>
       );
     if (id === 'files') return fileN > 0 ? <FilesSection slug={slug} list={actor.id} /> : null;
@@ -304,7 +348,7 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
     !waits.length &&
     !waiting.length &&
     !(on('updates') && (lines.length || dream.data)) &&
-    !(on('tasks') && (rest.length || doneN || lists.length)) &&
+    !(on('tasks') && (rest.length || doneN || othersN || others.isPending)) &&
     !(on('files') && fileN) &&
     !(on('tools') && toolN) &&
     !shownPins.length &&

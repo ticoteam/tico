@@ -11,7 +11,7 @@ computer.
 The ten states, in headline order:
 
     snoozed   someone set the task aside
-    person    a requirement names them, a bot asked them, the task is theirs, or the ladder reached them
+    person    a requirement names them, a bot asked them, or the task is theirs
     paused    it is a bot's turn and the bot cannot run
     bot       a requirement is not met and a bot has it
     jev       Jev is checking a page
@@ -157,14 +157,13 @@ def view(wait: Wait, shown: Callable[[str], bool]) -> Row:
 
 
 def person_for(conn: "sqlite3.Connection", row: Row) -> str | None:
-    """The person a task falls to when no bot can take it further: the one the ladder already chose, else the task's
-    holder where that is a person, else its assignee where that is a person (who it is for, whoever holds this stage),
+    """The person a task falls to when no bot can take it further: the task's holder where that is a person, else its assignee where that is a person (who it is for, whoever holds this stage),
     else the pipeline's owner or manager where that is a person, else the first person
     above its manager bot on the org chart (C16), else the company owner, else the person who has been here longest.
     Anyone on the way who left, was removed or cannot sign in is skipped, and on a private task anyone who cannot read
     it. A private task then falls to whoever asked for it, else a person on its reader list, a group's by its members
-    now (`H.reader_actors`). None only when nobody can sign in, or nobody who can reads it. The never-stuck
-    check hands a task to this same person (never_stuck._person).
+    now (`H.reader_actors`). None only when nobody can sign in, or nobody who can reads it. A Monitor's ask and the
+    Quiet floor (never_stuck.quiet_floor) ask this same person.
     One person's Needs you reads only `candidates`: a new way this names a person must be added there."""
     from . import hubdb
 
@@ -195,16 +194,12 @@ def _readers(conn: "sqlite3.Connection", row: Row) -> Iterator[str]:
 
 def _people_for(conn: "sqlite3.Connection", row: Row) -> Iterator[str]:
     """`person_for`'s people in order, each one that can act; read lazily, so the first one costs only its own read. The
-    holder is who has the work now, as `holder` reads it without its fallback to this ladder: a person owner, else the
-    pipeline's manager once the ladder handed it the task (or while it has no owner), else the owner. It comes before
-    the assignee, who the task is for."""
-    visit: Row = row.get("visit") or {}
+    holder is who has the work now, as `holder` reads it without its fallback to this ladder: the owner, else the
+    pipeline's manager while it has no owner. It comes before the assignee, who the task is for."""
     pipe: Row = row.get("pipeline") or {}
     owner = row.get("owner_id")
-    manager_has_it = not is_human(owner) and ((visit.get("level") or "owner") == "manager" or not owner)
     people = (
-        visit.get("person_id"),
-        pipe.get("manager_id") if manager_has_it else owner,
+        owner or pipe.get("manager_id"),
         row.get("assignee_id"),
         pipe.get("owner_id"),
         pipe.get("manager_id"),
@@ -300,20 +295,22 @@ _OWNER_SQL = "SELECT owner_id FROM bot_config WHERE bot=?"
 
 
 def holder(conn: "sqlite3.Connection", row: Row) -> str | None:
-    """Who has the task's own work now, as an actor: the owner, or the manager bot the ladder handed it to. A task the
-    ladder could take no further (level `person`) stays with its owner: the ladder wakes nobody more, and the
-    quiet-task rule tells the pipeline's manager (stage_rule_timers). A person's own task stays theirs whatever the
-    ladder did. A task with no owner is its pipeline manager's to hand out. A person who left or was removed has
-    nothing: it falls to `person_for`. Never None while the company has a person.
+    """Who has the task's own work now, as an actor: the owner. A stalled task stays with its owner: its Monitors
+    (the Stuck check, backend/stage_rule_timers.py) and the Quiet floor (backend/never_stuck.py) tell someone. A
+    task with no owner is its pipeline manager's to hand out, unless it is a private task the manager bot may not read:
+    then, as for a person who left or was removed, it falls to `person_for`. Never None while the company has a person.
     One person's Needs you reads only `candidates`: a new way this names a person must be added there."""
-    visit: Row = row.get("visit") or {}
-    level = visit.get("level") or "owner"
+    from . import hubdb
+
+    H: Any = hubdb
     pipe: Row = row.get("pipeline") or {}
     manager = pipe.get("manager_id")
     if is_human(row.get("owner_id")):
         return row["owner_id"] if R.active_person(conn, row["owner_id"]) else person_for(conn, row)
-    if level == "manager" or not row.get("owner_id"):
-        return manager if is_bot(manager) or R.active_person(conn, manager) else person_for(conn, row)
+    if not row.get("owner_id"):
+        if is_bot(manager) and (not H.task_private(conn, row) or H.task_private_readable(conn, manager, row)):
+            return manager
+        return manager if R.active_person(conn, manager) else person_for(conn, row)
     return row["owner_id"]
 
 
@@ -708,10 +705,9 @@ def of(
                 shut = shut or tuple(held["whom"])
                 share = tuple(held["whom"])
         out.append(Wait(ROOM, ahead["id"] if ahead else None, line, None, entered, share=share))
-    if visit.get("level") == "person" and not by_hand and shut:
-        # The ladder could take the task no further because it waits on someone who may not open it: only a person who
-        # reads it can let them in, so it is in that person's list, and the first thing it says is why. Any other task
-        # at this level stays with its bot (`holder`), out of every list: the quiet-task rule tells the manager.
+    if not by_hand and shut and not any(w.state == PERSON and w.share for w in out):
+        # It waits on someone who may not open it and no ask above already says so: only a person who reads it can
+        # let them in, so it is in that person's list, and the first thing it says is why.
         line = f"Stuck in {stage['name']}: {_share_line(conn, shut)}"
         since = visit.get("last_change_at") or entered
         out.insert(0, Wait(PERSON, person_for(conn, row), line, None, since, share=shut))
@@ -774,51 +770,27 @@ def turn_viewer(who: object) -> str | None:
 
 def turns(conn: "sqlite3.Connection", row: Row, waits: Sequence[Wait] | None = None) -> set[str]:
     """The bots whose turn it is on this task: each bot it waits on (Paused ones too: their wake waits until they can
-    run), and the pipeline's manager bot while the ladder has the task at its level. Empty at level `person`: the
-    ladder could take it no further and wakes nobody until it changes (the quiet-task rule tells the manager). A bot Paused on a cause a person fixes first (`Wait.fix`) has no turn: nothing it could
-    do would help, so it is not woken, and it is woken once when the cause goes (never_stuck's ladder)."""
-    visit: Row = row.get("visit") or {}
-    level = visit.get("level") or "owner"
-    if level == "person" or row["stage"]["kind"] != "work":
+    run). A bot Paused on a cause a person fixes first (`Wait.fix`) has no turn: nothing it could do would help, so it
+    is not woken, and it is woken once when the cause goes (never_stuck's lost-wake recovery)."""
+    if row["stage"]["kind"] != "work":
         return set()
     found = of(conn, row) if waits is None else waits
-    out = {str(wait.who) for wait in found if wait.state in (BOT, PAUSED) and wait.who and not wait.fix}
-    pipe: Row = row.get("pipeline") or {}
-    manager: str | None = pipe.get("manager_id")
-    if level == "manager" and is_bot(manager) and out:
-        out.add(str(manager))
-    return out
+    return {str(wait.who) for wait in found if wait.state in (BOT, PAUSED) and wait.who and not wait.fix}
 
 
 def turn(
-    conn: "sqlite3.Connection",
-    row: Row,
-    waits: Sequence[Wait] | None = None,
-    *,
-    paused: bool = False,
-    resting: bool = False,
+    conn: "sqlite3.Connection", row: Row, waits: Sequence[Wait] | None = None, *, paused: bool = False
 ) -> str | None:
-    """The one bot to wake about this task now, as the never-stuck ladder picks it: the bot with the task's own work,
-    before a bot that was only asked for an OK or an answer; the manager bot at level `manager`; nobody at level
-    `person`. With `paused`, a bot that cannot run yet is picked when no other can: its wake waits for it. With
-    `resting`, the bot whose turn it is at level `person` too, where the ladder wakes nobody (the quiet-task rule's
-    "the bot's turn", stage_rule_timers)."""
-    visit: Row = row.get("visit") or {}
-    level = visit.get("level") or "owner"
-    if (level == "person" and not resting) or row["stage"]["kind"] != "work":
+    """The one bot to wake about this task now: the bot with the task's own work, before a bot that was only asked for
+    an OK or an answer. With `paused`, a bot that cannot run yet is picked when no other can: its wake waits for it."""
+    if row["stage"]["kind"] != "work":
         return None
     found = of(conn, row) if waits is None else waits
     states = (BOT, PAUSED) if paused else (BOT,)
     bots = sorted(
         (w for w in found if w.state in states and w.who and not w.fix), key=lambda w: (w.state != BOT, w.ask)
     )
-    if not bots:
-        return None
-    pipe: Row = row.get("pipeline") or {}
-    manager: str | None = pipe.get("manager_id")
-    if level == "manager" and is_bot(manager):
-        return str(manager)
-    return bots[0].who
+    return bots[0].who if bots else None
 
 
 def on_person(
@@ -826,10 +798,9 @@ def on_person(
 ) -> bool:
     """Whether the task waits only on a person's OK or answer, so it gives up its slot in a stage with a limit
     (docs/dev/pipelines-v3.md, "Limits"): every wait on it is an ask of a person, and none is a bot's, Jev's, GitHub's or a
-    sub-task's. A task the ladder brought to a person (level `person`) is stuck work, not review, and so is one whose
-    owner bot cannot run (Paused): both keep their slot, or freeing it would hide them."""
-    visit: Row = row.get("visit") or {}
-    if (visit.get("level") or "owner") == "person" or row.get("snooze"):
+    sub-task's. A task whose owner bot cannot run (Paused) is stuck work, not review: it keeps its slot, or freeing it
+    would hide it."""
+    if row.get("snooze"):
         return False
     if not waits or any(wait.state != PERSON or not wait.ask for wait in waits):
         return False
@@ -839,21 +810,20 @@ def on_person(
 
 def on_person_many(conn: "sqlite3.Connection", waits: Mapping[str, Sequence[Wait]]) -> set[str]:
     """`on_person` for each task of a list, from its waits (`waiting_on_many`): the ids of those that wait only on a
-    person's OK or answer. One read of the tasks whose every wait is an ask of a person (their owner, open visit's level
-    and open snooze, all `on_person` reads of a task), and "can this bot run" once per owner bot: never a read per row,
+    person's OK or answer. One read of the tasks whose every wait is an ask of a person (their owner and open snooze,
+    all `on_person` reads of a task), and "can this bot run" once per owner bot: never a read per row,
     with or without a snapshot's cache (list rows, task_reads.brief)."""
     asked = [task_id for task_id, found in waits.items() if found and all(w.state == PERSON and w.ask for w in found)]
     if not asked:
         return set()
     seen = _seen(conn)
     out: set[str] = set()
-    for task_id, owner, level, snoozed in conn.execute(
-        "SELECT t.id, t.owner_id, v.level, EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id = t.id "
-        "AND s.ended_at IS NULL) FROM tasks t LEFT JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL "
-        "WHERE t.id IN (SELECT value FROM json_each(?))",
+    for task_id, owner, snoozed in conn.execute(
+        "SELECT t.id, t.owner_id, EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id = t.id "
+        "AND s.ended_at IS NULL) FROM tasks t WHERE t.id IN (SELECT value FROM json_each(?))",
         (json.dumps(asked),),
     ).fetchall():
-        row: Row = {"owner_id": owner, "visit": {"level": level} if level else None, "snooze": snoozed or None}
+        row: Row = {"owner_id": owner, "snooze": snoozed or None}
         if on_person(conn, row, waits[str(task_id)], seen):
             out.add(str(task_id))
     return out
@@ -1143,10 +1113,7 @@ _OPEN_SQL = (
     "AND s.by_id NOT LIKE 'bot:%%') ORDER BY t.id"
 )
 # What `candidates` reads of every open task when the person may be on its ladder (`_ladder_people`).
-_OPEN_ROWS = (
-    "t.id, t.owner_id, t.requester_id, t.private, t.readers, t.pipeline_id, t.stage_id, "
-    "v.id AS visit_id, v.level, v.person_id"
-)
+_OPEN_ROWS = "t.id, t.owner_id, t.requester_id, t.private, t.readers, t.pipeline_id, t.stage_id, v.id AS visit_id"
 _OPEN_JOIN = "tasks t LEFT JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL"
 # Of the requirements of every stage and of every open visit, what says whether a task may fall to its ladder.
 _STAGE_ASKS = (
@@ -1289,10 +1256,6 @@ def candidates(conn: "sqlite3.Connection", person: str, shots: bool = False) -> 
     found |= {
         str(row[0])
         for row in conn.execute("SELECT id FROM tasks WHERE assignee_id=? AND status='open'", (person,)).fetchall()
-    }
-    visits |= {
-        str(row[0])
-        for row in conn.execute("SELECT id FROM visits WHERE person_id=? AND left_at IS NULL", (person,)).fetchall()
     }
     for stage_id, visit_id in conn.execute(
         "SELECT stage_id, visit_id FROM requirements WHERE person_id IN (SELECT value FROM json_each(?1)) "
@@ -1443,17 +1406,23 @@ def _asks_by(rows: Iterable[Any]) -> dict[str, list[Row]]:
 
 
 def _falls(conn: "sqlite3.Connection", row: Row, asks: dict[str, list[Row]], visit_asks: dict[str, list[Row]]) -> bool:
-    """Whether an open task may fall to its person (`person_for`) in `of`: the ladder brought it to a person, or to
-    its manager; nobody owns it, or its owner left (`holder`); or a requirement on it waits on nobody it names, or on
-    someone who may not read this private task (`_ladder_ask`)."""
+    """Whether an open task may fall to its person (`person_for`) in `of`: nobody owns it, or its owner left (`holder`);
+    or a requirement on it waits on nobody it names, or on someone who may not read this private task (`_ladder_ask`);
+    or it is private and its next stage's owner, or someone that stage asks, may not read it (`E.shut_out`)."""
     owner = row["owner_id"]
-    if row["level"] in ("person", "manager") or not owner:
+    if not owner:
         return True
     if is_human(owner) and not R.active_person(conn, owner):
         return True
     private = row["private"] is None or bool(row["private"])
     requirements = chain(asks.get(str(row["stage_id"]), ()), visit_asks.get(str(row["visit_id"]), ()))
-    return any(_ladder_ask(conn, requirement, private) for requirement in requirements)
+    if any(_ladder_ask(conn, requirement, private) for requirement in requirements):
+        return True
+    if not private:
+        return False
+    full = E.task(conn, str(row["id"]))
+    ahead = E.next_stage(conn, full) if full else None
+    return bool(full and ahead and E.shut_out(conn, full, ahead))
 
 
 def _ladder_tasks(
@@ -1515,9 +1484,8 @@ def needs(
 ) -> list[Row]:
     """Needs you, for one person, oldest first: only what someone asks of them. Each OK or answer that names them is its
     own entry (`kind` "ask"). A task whose own work is theirs, with nothing asked of them, is not listed: it lives in
-    Tasks, and so does a task of theirs that others depend on (its row says "Blocks #307"). A task the never-stuck
-    ladder could take no further stays with its bot and is in nobody's list: the quiet-task rule tells the pipeline's
-    manager (stage_rule_timers). Two things a person must fix before anything can move are listed too: a private task
+    Tasks, and so does a task of theirs that others depend on (its row says "Blocks #307"). A stalled task stays with its
+    bot: its Monitors and the Quiet floor ask a person with a ❓, which is listed. Two things a person must fix before anything can move are listed too: a private task
     that waits on someone who may not open it, once, for the person who can let them in (`kind` "task", its wait's
     `share`); and a bot that cannot run, one entry per cause (`kind` "paused") for the person who can fix it, with the
     tasks it holds up, not one per task; a cause the company's Owner fixes first (Connect GitHub, `Wait.fix`) is

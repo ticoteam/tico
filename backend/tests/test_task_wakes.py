@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from backend import task_engine as E
 from backend import task_wakes
 from backend.store import H
 from backend.tests.helpers import engine as X
@@ -114,79 +115,12 @@ def test_a_bots_word_to_another_bot_about_a_persons_task_starts_no_run(c, genera
     assert H.message(c, said["id"])
 
 
-def _occurrence(c, task_id):
-    """A schedule's notice to the bot that the next occurrence was absorbed into this open task
-    (automations.absorb_into_open_task): automatic, about the task, and not one of the engine's wakes."""
-    said = H.notice(
-        c, H.TICO_ACTOR, BUILDER, "Scheduled occurrence absorbed.", refs={"task": task_id, "wake": "occurrence"}
-    )
-    assert _state(c, said["id"]) == "queued"
-    return said["id"]
-
-
-def test_every_automatic_start_about_a_task_is_held_by_its_turn_and_its_seven_runs(c, general):
-    from backend import never_stuck as NS
-
-    row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
-    first = _occurrence(c, row["id"])
-    assert task_wakes.may_start(c, first)  # the builder has the turn and runs to spare
-    c.execute("UPDATE jobs SET state='completed' WHERE id=?", (first,))
-    for _ in range(task_wakes.RUNS):
-        X.ran(c, row["id"], BUILDER)
-        task_wakes.add(c, row, BUILDER, row["visit"], "Carry on.", wake_key=f"{row['id']}:{H.new_id()}")
-    notice = _occurrence(c, row["id"])
-    assert not task_wakes.may_start(c, notice) and _state(c, notice) == "canceled"  # an eighth run never starts
-    c.execute("UPDATE jobs SET state='queued' WHERE id=?", (notice,))  # its retry
-    assert not task_wakes.may_start(c, notice) and _state(c, notice) == "canceled"
-    c.execute("UPDATE jobs SET state='canceled' WHERE state='queued'")  # what the claim held
-    at = H.now()
-    for _ in range(6):
-        at = H.shift(at, hours=12)
-        NS.check(c, at)
-    assert c.execute("SELECT level FROM visits WHERE id=?", (row["visit"]["id"],)).fetchone()[0] == "person"
-    c.execute(
-        "UPDATE visits SET last_change_attempt=(SELECT MAX(rowid) FROM attempts) WHERE id=?", (row["visit"]["id"],)
-    )
-    notice = _occurrence(c, row["id"])  # no runs since: the person has it all the same
-    assert not task_wakes.may_start(c, notice) and _state(c, notice) == "canceled"
-    asked = H.say(c, ANA, BUILDER, "What is left on this?", refs={"task": row["id"]})
-    assert task_wakes.may_start(c, asked) and _state(c, asked["id"]) == "queued"  # a person's own words still start
-
-
-@pytest.mark.parametrize("via", ["assistant", "botops", "token"])
-def test_only_words_a_person_typed_themselves_start_a_run_past_the_seven(c, general, via):
-    """The 7 runs hold "until a person acts": a message the Assistant or Agent Ops writes in a person's name, or one sent
-    with a personal token, is no person's act, and neither is Tico's carrier of one. A message typed in Slack is
-    the person's own."""
-    from backend import threads
-
-    row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
-    for _ in range(task_wakes.RUNS):
-        X.ran(c, row["id"], BUILDER)
-        task_wakes.add(c, row, BUILDER, row["visit"], "Carry on.", wake_key=f"{row['id']}:{H.new_id()}")
-    c.execute("UPDATE jobs SET state='canceled' WHERE state='queued'")
-    mark = H.BY_TOKEN.set(True) if via == "token" else H.VIA.set(via)
-    try:
-        written = H.say(c, ANA, BUILDER, "Keep going on this.", refs={"task": row["id"]})
-    finally:
-        (H.BY_TOKEN if via == "token" else H.VIA).reset(mark)
-    assert H.delegated(written["refs"]) and not H.typed_by_person(written) and H.in_person_name(written)
-    assert not task_wakes.may_start(c, written) and _state(c, written["id"]) == "canceled"
-    carrier = threads._carrier(c, H.conversation(c, written["conversation_id"]), written, BUILDER, "mention", None)
-    assert carrier and not H.typed_by_person(H.message(c, carrier))
-    assert not task_wakes.may_start(c, carrier) and _state(c, carrier) == "canceled"
-    slack = H.say(c, ANA, BUILDER, "Typed in Slack.", refs={"task": row["id"], "via": "slack"})
-    assert task_wakes.may_start(c, slack) and _state(c, slack["id"]) == "queued"
-
-
 def test_a_quiet_message_whose_job_was_queued_is_held_like_any_other(c, general):
     """Quiet keeps a message from queueing a run; it never lets a run that was queued anyway (a deferred delivery's
-    deadline, delivery._fire) past the turn and the 7 runs."""
+    deadline, delivery._fire) past the turn."""
     row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
-    for _ in range(task_wakes.RUNS):
-        X.ran(c, row["id"], BUILDER)
-        task_wakes.add(c, row, BUILDER, row["visit"], "Carry on.", wake_key=f"{row['id']}:{H.new_id()}")
     c.execute("UPDATE jobs SET state='canceled' WHERE state='queued'")
+    E.reassign(c, row["id"], ANA, ANA)  # a person's task now: the builder has no turn
     quiet = H.new_id()
     c.execute(
         "INSERT INTO messages (id, conversation_id, sender_id, recipient_id, kind, body, refs, created_at) "
@@ -194,7 +128,7 @@ def test_a_quiet_message_whose_job_was_queued_is_held_like_any_other(c, general)
         (quiet, row["conversation_id"], H.TICO_ACTOR, BUILDER, H._dump({"task": row["id"], "quiet": True}), H.now()),
     )
     c.execute("INSERT INTO jobs(id,message_id,bot_id,created_at) VALUES(?,?,?,?)", (quiet, quiet, "builder", H.now()))
-    assert not task_wakes.may_start(c, quiet) and _state(c, quiet) == "canceled"  # an eighth run never starts
+    assert not task_wakes.may_start(c, quiet) and _state(c, quiet) == "canceled"
 
 
 @pytest.mark.parametrize("via", ["", "assistant"])
@@ -239,10 +173,8 @@ def _start(company, c, message_id):
 
 
 def test_a_claim_starts_no_run_the_engine_holds_and_the_check_takes_the_task_on(company, c, general, monkeypatch):
-    """The claim asks may_start in its own write: a refused wake is canceled and nothing is leased, and the never-stuck
-    check takes the task on from there (here: 7 runs since the change, so a person has it)."""
+    """The claim asks may_start in its own write: a refused wake is canceled and nothing is leased."""
     from backend import execution
-    from backend import never_stuck as NS
 
     # Whether the bot may read the message is the claim's check before this one, and not what is tested here.
     monkeypatch.setattr(execution, "job_message_readable", lambda conn, bot, message: True)
@@ -252,22 +184,6 @@ def test_a_claim_starts_no_run_the_engine_holds_and_the_check_takes_the_task_on(
     assert _start(company, c, stray)["attempt"] is None  # the reviewer has no turn on that task
     assert _state(c, stray) == "canceled"
     assert c.execute("SELECT COUNT(*) FROM attempts WHERE job_id=?", (stray,)).fetchone()[0] == 0
-    mine = X.new_task(c, ANA, "Plan the week", assignee=BUILDER)
-    start = c.execute(
-        "SELECT j.id FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.state='queued' AND m.wake_key LIKE ?",
-        (mine["id"] + ":%",),
-    ).fetchone()[0]
-    for _ in range(task_wakes.RUNS):  # seven runs since the change, and its wake is queued again
-        X.ran(c, mine["id"], BUILDER)
-        c.execute("UPDATE jobs SET state='queued' WHERE id=?", (start,))
-    assert _start(company, c, start)["attempt"] is None  # an eighth run never starts
-    assert _state(c, start) == "canceled"
-    assert c.execute("SELECT COUNT(*) FROM attempts WHERE job_id=?", (start,)).fetchone()[0] == task_wakes.RUNS
-    at = H.now()
-    for _ in range(6):
-        at = H.shift(at, hours=12)
-        NS.check(c, at)
-    assert c.execute("SELECT level FROM visits WHERE id=?", (mine["visit"]["id"],)).fetchone()[0] == "person"
 
 
 def _carrier(c, task_id, bot, by):
@@ -303,89 +219,9 @@ def test_a_carrier_of_a_bots_post_about_a_snoozed_task_never_starts(c, general):
     assert not task_wakes.may_start(c, held) and _state(c, held) == "canceled"
 
 
-def test_a_carriers_run_is_about_the_task_of_the_message_it_carries_and_counts_for_it(api):
-    """Claimed, the carrier's run names the task of the message it carries, so it is one of the task's runs."""
-    from backend import task_engine as E
-    from backend.tests.helpers.api import assign, claim, post, ready, runner
-
-    machine = runner(api, "ana")
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
-    tid = post(api, "tasks", {"owner": "ops", "title": "Plan the week", "body": "Draft it."})["id"]
-    with api.app.state.store.transaction() as c:
-        X.bot(c, "reviewer", computer=False)
-        c.execute("UPDATE jobs SET state='canceled' WHERE state='queued'")
-        carried = _carrier(c, tid, "bot:ops", REVIEWER)
-        before = task_wakes.runs_since(c, E.task(c, tid))
-    aid = claim(api, machine)["id"]
-    post(api, f"attempts/{aid}/started", {"thread_id": "t-" + aid}, machine["token"])
-    with api.app.state.store.read() as c:
-        assert tuple(c.execute("SELECT job_id, task_id FROM attempts WHERE id=?", (aid,)).fetchone()) == (carried, tid)
-        assert task_wakes.runs_since(c, E.task(c, tid)) == before + 1
-
-
-def _carrier_in(c, conversation_id, about, bot, by):
-    """A bot's post in task A's conversation that names task B, and Tico's carrier of it to `bot`."""
-    from backend.enqueue import enqueue
-
-    post_id, carrier = H.new_id(), H.new_id()
-    c.execute(
-        "INSERT INTO messages (id, conversation_id, sender_id, recipient_id, kind, body, refs, created_at) "
-        "VALUES (?,?,?,?,'say','The footer task needs a look.',?,?)",
-        (post_id, conversation_id, by, bot, H._dump({"task": about}), H.now()),
-    )
-    refs = H._dump({"carries": post_id, "wake": "thread", "reason": "mention", "from": by})
-    c.execute(
-        "INSERT INTO messages (id, conversation_id, sender_id, recipient_id, kind, body, refs, created_at) "
-        "VALUES (?,?,?,?,'notice','The footer task needs a look.',?,?)",
-        (carrier, conversation_id, H.TICO_ACTOR, bot, refs, H.now()),
-    )
-    enqueue(c, {"id": carrier, "sender_id": H.TICO_ACTOR, "recipient_id": bot, "refs": refs, "created_at": H.now()})
-    return carrier
-
-
-def test_a_carrier_in_one_tasks_chat_of_a_post_about_another_is_held_and_counted_by_the_other(api):
-    """A carrier sits in task A's conversation and carries a bot's post about task B. Its run is B's: claimed with six
-    runs on B, it is B's seventh and A's count does not move; claimed again at B's seven, it is refused and nothing is
-    leased."""
-    from backend import task_engine as E
-    from backend.tests.helpers.api import assign, claim, post, ready, runner
-
-    machine = runner(api, "ana")
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
-    a = post(api, "tasks", {"owner": "ops", "title": "Plan the week", "body": "Draft it."})["id"]
-    b = post(api, "tasks", {"owner": "ops", "title": "Add the footer", "body": "Draft it."})["id"]
-    with api.app.state.store.transaction() as c:
-        X.bot(c, "reviewer", computer=False)
-        c.execute("UPDATE jobs SET state='canceled' WHERE state='queued'")
-        row_b = E.task(c, b)
-        for n in range(task_wakes.RUNS - 1):
-            task_wakes.add(c, row_b, "bot:ops", row_b["visit"], "Carry on.", wake_key=f"{b}:more:{n}")
-            X.ran(c, b, "bot:ops", runner=machine["runner_id"])
-        conv_a = E.task(c, a)["conversation_id"]
-        carried = _carrier_in(c, conv_a, b, "bot:ops", REVIEWER)
-        assert task_wakes.message_task(c, carried) == b  # the carried post's task, before A's conversation
-        before_a = task_wakes.runs_since(c, E.task(c, a))
-    aid = claim(api, machine)["id"]
-    post(api, f"attempts/{aid}/started", {"thread_id": "t-" + aid}, machine["token"])
-    post(api, f"attempts/{aid}/complete", {"outcome": "completed", "last_seq": 0}, machine["token"])
-    with api.app.state.store.transaction() as c:
-        assert tuple(c.execute("SELECT job_id, task_id FROM attempts WHERE id=?", (aid,)).fetchone()) == (carried, b)
-        assert task_wakes.runs_since(c, E.task(c, b)) == task_wakes.RUNS  # B is charged
-        assert task_wakes.runs_since(c, E.task(c, a)) == before_a  # A is not
-        c.execute("UPDATE jobs SET state='canceled' WHERE state='queued'")
-        held = _carrier_in(c, conv_a, b, "bot:ops", REVIEWER)
-    assert claim(api, machine) is None  # nothing leased
-    with api.app.state.store.read() as c:
-        assert _state(c, held) == "canceled"  # B is at its 7: refused
-        assert c.execute("SELECT COUNT(*) FROM attempts WHERE job_id=?", (held,)).fetchone()[0] == 0
-        assert task_wakes.runs_since(c, E.task(c, a)) == before_a
-
-
 def test_a_run_whose_task_changed_between_its_claim_and_its_start_never_starts(api):
     """The claim let the run through; then, before its computer started it, the task was snoozed, closed, handed to a
-    person or given another owner. The start asks the engine again (task_wakes.may_start, its own lease not counted):
+    person. The start asks the engine again (task_wakes.may_start, its own lease not counted):
     `started` is refused as a wait, the computer's next ask for a place is told to stop, and the run it then reports
     interrupted settles as skipped, its job canceled rather than queued again."""
     from backend import task_engine as E
@@ -398,7 +234,6 @@ def test_a_run_whose_task_changed_between_its_claim_and_its_start_never_starts(a
     changes = {
         "snoozed": lambda c, row: E.snooze(c, row["id"], ANA),
         "closed": lambda c, row: E.move(c, row["id"], E.CLOSED, ANA, "Not needed"),
-        "a person's": lambda c, row: c.execute("UPDATE visits SET level='person' WHERE id=?", (row["visit"]["id"],)),
         "owned by a person": lambda c, row: E.reassign(c, row["id"], ANA, ANA),
     }
     for change, made in changes.items():
@@ -418,35 +253,6 @@ def test_a_run_whose_task_changed_between_its_claim_and_its_start_never_starts(a
             assert ran[1] is None, change  # it never started
             assert c.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()[0] == "canceled", change
             assert not c.execute("SELECT 1 FROM jobs WHERE state='queued' AND bot_id='ops'").fetchone(), change
-
-
-def test_a_run_claimed_before_a_change_and_started_after_it_counts_for_the_change_it_started_in(api):
-    """The claim leased the run; then the task changed (a requirement came); then its computer started it. That start
-    is one of the 7 the new change allows, by the order the starts came in, not by when the lease was written: six more
-    runs and the visit has used all 7, and an eighth never starts."""
-    from backend import task_engine as E
-    from backend.tests.helpers.api import assign, claim, post, ready, runner
-
-    machine = runner(api, "ana")
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
-    token = machine["token"]
-    tid = post(api, "tasks", {"owner": "ops", "title": "Plan the week", "body": "Draft it."})["id"]
-    aid = claim(api, machine)["id"]
-    with api.app.state.store.transaction() as c:
-        E.changed(c, tid, ANA)  # after the claim, before the start
-    post(api, f"attempts/{aid}/started", {"thread_id": "t-" + aid}, token)
-    post(api, f"attempts/{aid}/complete", {"outcome": "completed", "last_seq": 0}, token)
-    with api.app.state.store.transaction() as c:
-        row = E.task(c, tid)
-        assert task_wakes.runs_since(c, row) == 1  # it started after the change: it is this change's
-        computer = c.execute("SELECT runner_id FROM attempts WHERE id=?", (aid,)).fetchone()[0]
-        for n in range(task_wakes.RUNS - 1):
-            task_wakes.add(c, row, "bot:ops", row["visit"], "Carry on.", wake_key=f"{tid}:more:{n}")
-            X.ran(c, tid, "bot:ops", runner=computer)
-        assert task_wakes.runs_since(c, E.task(c, tid)) == task_wakes.RUNS
-        eighth = task_wakes.add(c, row, "bot:ops", row["visit"], "Carry on.", wake_key=f"{tid}:more:eighth")
-        assert eighth and not task_wakes.may_start(c, eighth)  # an eighth run never starts
 
 
 def test_a_refused_start_stays_refused_for_its_lease_even_once_the_task_wants_it_again(api):
@@ -518,7 +324,7 @@ def test_a_live_run_on_one_task_never_hides_a_lost_wake_on_another_in_the_same_c
 
 def test_a_live_run_that_names_the_task_from_another_conversation_is_on_the_task(c, general):
     """A schedule's notice about the task sits in the bot's own chat, not the task's: its live run names the task,
-    counts for it, and is the bot being on it, read from the pass's one read of live runs."""
+    is the bot being on it, read from the pass's one read of live runs."""
     row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
     c.execute("UPDATE jobs SET state='canceled' WHERE state='queued'")
     chat = H._pair_conversation(c, H.TICO_ACTOR, BUILDER, "chat")["id"]
@@ -543,7 +349,6 @@ def test_a_live_run_that_names_the_task_from_another_conversation_is_on_the_task
     from backend import task_engine as E
 
     row = E.task(c, row["id"])
-    assert task_wakes.runs_since(c, row) == 1  # it counts for the task
     live = task_wakes.live_bots(c)
     assert task_wakes.live_run(c, row, BUILDER, live=live)  # and the bot is on it
     assert task_wakes.live_run(c, row, BUILDER)
@@ -563,83 +368,3 @@ def _chat_run(c, conversation_id, bot):
         (run, H.actor_id(bot), H.now(), H.now(), H.now(), message),
     )
     return message
-
-
-def test_a_run_counts_for_the_task_it_names_and_by_its_conversation_only_when_one_open_task_has_it(c, general):
-    from backend import task_engine as E
-
-    first = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
-    second = X.new_task(c, ANA, "Fix the footer", assignee=BUILDER)
-    c.execute("UPDATE tasks SET conversation_id=? WHERE id=?", (first["conversation_id"], second["id"]))
-    c.execute(
-        "UPDATE messages SET conversation_id=? WHERE wake_key LIKE ?", (first["conversation_id"], second["id"] + ":%")
-    )
-    X.ran(c, second["id"], BUILDER)  # the run names the footer task, in the conversation the two share
-    first, second = E.task(c, first["id"]), E.task(c, second["id"])
-
-    def runs(row):
-        return task_wakes.runs_since(c, row)
-
-    assert (runs(first), runs(second)) == (0, 1)
-    assert task_wakes.last_run(c, first, BUILDER) is None
-    _chat_run(c, first["conversation_id"], BUILDER)  # two open tasks have that conversation: it is neither's
-    assert (runs(first), runs(second)) == (0, 1)
-    E.move(c, second["id"], E.CLOSED, ANA, "Not needed")
-    assert runs(E.task(c, first["id"])) == 1  # now the conversation is one open task's
-
-
-class _Recorder:
-    """A connection that keeps every statement it runs, to read their plans."""
-
-    def __init__(self, conn):
-        self.conn, self.seen = conn, []
-
-    def execute(self, sql, args=()):
-        self.seen.append((sql, tuple(args)))
-        return self.conn.execute(sql, args)
-
-
-def _run_plans(c, read, row):
-    """The plan of each statement `read` runs on `attempts`."""
-    rec = _Recorder(c)
-    read(rec, row)
-    return [
-        " | ".join(str(r[-1]) for r in c.execute("EXPLAIN QUERY PLAN " + sql, args))
-        for sql, args in rec.seen
-        if "FROM attempts" in sql
-    ]
-
-
-def test_a_run_count_reads_the_runs_since_the_change_and_looks_up_each_ones_start(c, general):
-    """The never-stuck pass counts runs for every task that is due: the count must not gather every start in the
-    company since the task's change or read every run there ever was (`SCAN a`). It reads the task's own runs (each
-    found by an index from the task: attempts_task, its wakes, its messages) and looks up each one's start by its unique
-    attempt id."""
-    from backend import task_engine as E
-
-    row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
-    for n in range(3):
-        assert task_wakes.add(c, row, BUILDER, row["visit"], "Carry on.", wake_key=f"{row['id']}:more:{n}")
-        X.ran(c, row["id"], BUILDER)
-    E.changed(c, row["id"], ANA)
-    row = E.task(c, row["id"])
-    assert task_wakes.add(c, row, BUILDER, row["visit"], "Carry on.", wake_key=f"{row['id']}:more:after")
-    X.ran(c, row["id"], BUILDER)
-    row = E.task(c, row["id"])
-    statements: list[str] = []
-    c.set_trace_callback(statements.append)
-    try:
-        assert task_wakes.runs_since(c, row) == 1  # the three before the change are the old change's
-    finally:
-        c.set_trace_callback(None)
-    (counted,) = [s for s in statements if s.lstrip().startswith("SELECT COUNT(*) FROM attempts")]
-    plan = [str(step[3]) for step in c.execute(f"EXPLAIN QUERY PLAN {counted}").fetchall()]
-    assert "SEARCH a USING INTEGER PRIMARY KEY (rowid=?)" in plan and any("attempts_task" in s for s in plan), plan
-    # Only the one-row table of the task's values and the list of its runs are scanned.
-    assert not [
-        s
-        for s in plan
-        if s.startswith("SCAN") and s not in ("SCAN p", "SCAN CONSTANT ROW") and not s.startswith("SCAN (subquery")
-    ], plan
-    assert not [s for s in plan if "run_starts" in s and "(attempt_id=?)" not in s], plan
-    assert any("run_starts" in step and "(attempt_id=?)" in step for step in plan), plan

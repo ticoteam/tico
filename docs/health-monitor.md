@@ -53,7 +53,7 @@ Check health runs the plain-code checks below and the Health page's own checks: 
 work, mail asks, bot history, computers offline, and the rest. Each check is tagged **urgent** or **noisy**:
 
 - **Urgent** checks file on the run that first finds the problem: `push_stuck`, `worktree_error`, the database and
-  backup checks, and auth.
+  backup checks, and auth. So does any problem Health calls bad, and every production check.
 - **Noisy** checks file only if the problem is still there on the next run, so a blip that clears first files nothing:
   `runner_outdated`, `slow` and `quota`.
 
@@ -74,19 +74,57 @@ Every other check, a full disk say, still sees it. The Health page's `computers`
 Tico-bug checks (each problem is also reported to Tico support): `queue_idle`, `worktree_fallback`, `event_stream`,
 `readiness_403`, `runner_route_latency`, `server_cpu`.
 
+The Health page's refused-queue and runner-latency lines are not filed a second time: `queue_refused` is an Agent Ops
+task per bot and `runner_route_latency` a Tico bug report. A task an older version filed from those page lines closes
+as cleared on the next run.
+
 Runner checks read the error lines each runner already sends with its heartbeat (`recent_errors`).
 
 **The idle-CPU check runs in the runner**, hourly. Each runner posts its samples to `POST /api/v2/runners/idle-load`
 (runner only). A process or Docker container is filed only when it is busy in two samples in a row. The model CLIs
 that run turns are left out.
 
+## The Health Monitor
+
+Check health's findings are one list of signals, one per problem however many places have it. The built-in **Health**
+Monitor (`GET /api/v2/monitors?on=system:health`; every teammate reads it, it is changed in code) decides which of
+them gets an Agent Ops task:
+
+- **Resting**: a bot a person paused, a company pause (for queue, setup and limit problems), a snoozed task, a check
+  held until its model's reset, a limit's wait or a usage-limit hold still ahead on a login the bot or computer signs
+  in with (Health's plan and turns lines included), or a usage limit whose provider reset is still ahead. It is listed
+  and never files or wakes anyone, and a wake waiting for its task waits on. Once the reset passes with no turn
+  completing since, or turns keep stopping on the limit after an earlier reset, it is a problem again.
+- **Always filed**: a bad problem, a production check and an urgent check, whatever Decide says, even when Decide is
+  down.
+- **Asked**: any other warning, on its second run, is put to Decide: file it now, or wait for the next run. Decide
+  is asked only when that problem changed since it last answered, or a day later; a run where nothing changed asks
+  nothing. When Decide is down or unsure, it files. An answer about a problem that changed while Decide was thinking
+  is not used: the next run asks about the problem as it is.
+- **Closed by a person**: a person who closes a Health task has seen it. The same problem (the same places, severity
+  and fix) files no new task, asks Decide nothing and retries no waiting limit while it lasts, even across a pause.
+  Only what the task showed counts: a place it never named, or a problem that cleared before the close, files
+  again. Reopening the task takes that back. It files again when the problem clears and comes back, when a place, its
+  severity or its fix changes, or when it is bad, a production check or an urgent check. A close by Agent Ops or any
+  bot, Tico's own close of a cleared task, Done and giving the task to someone else do not count.
+- **Limits**: at most one new task a problem a day and ten a day in all (`health.file`). A problem over either waits
+  for its next room and files then, even if nothing else changed; Agent Ops's wake says how many wait ("2 more
+  findings waiting for tomorrow's limit"). A dead background worker (`worker_died`) files at once, outside these
+  limits.
+
+A Health task's title is its problem's fixed meaning; which bot, computer or task has it is in the task's text. The
+Health Monitor keeps no history of its signals and has no preview: Settings > General > Health > Details shows what it
+finds. A run that read before another run wrote its findings writes nothing, and the next run reads again.
+
 ## Findings and tasks
 
-- Each problem is one Agent Ops task. A repeat adds to the task's count and moves its last-seen time; it does not open a
-  second task.
+- Each problem is one Agent Ops task, and never a second one while one is open. A repeat adds to the task's count and
+  moves its last-seen time, with no comment. More places, a place swapped for another, a rise to bad, a changed fix or
+  a cleared problem coming back say so on the task, naming the places it is on now.
 - When the problem clears, Tico closes the task with a "Cleared at" note, waking nobody; its open questions leave
-  people's Needs you. A task a person wrote on is theirs to settle: it gets the cleared comment, stays open, and Agent
-  Ops is woken for it. A problem that comes back after its task closed opens a new task.
+  people's Needs you. A check that could not be read, or an offline computer that is still silent, never clears one.
+  A task a person wrote on is theirs to settle: it gets the cleared comment, stays open, and Agent Ops is woken for it.
+  A problem that comes back after its task closed opens a new task, the next day at the earliest.
 - A finding with no Agent Ops bot is logged on the step result. No person gets a task from a health check.
 - Agent Ops gets one grouped wake for changed health tasks, subject to Maintenance's shared wake limits. A refused wake
   waits for the next allowed run.
@@ -100,7 +138,10 @@ where, the same on every install). Tico bug reports group by signature.
 
 ## Tico bugs
 
-A Tico-bug problem files one ticket to Tico support: one per problem, and at most 5 new tickets a day. The message is
+A Tico-bug problem files one ticket to Tico support: one per problem, and at most 5 new tickets a day
+(`health.report`). A report the owner OK'd takes its room when it is sent, by Maintenance or by `tico support send --ok`
+alike, and waits when the day's room is used up; an OK that is not a Health report does not count. The count starts from the upgrade that brings
+this limit: tickets sent before it do not count. The message is
 written from the check alone (what it means, the fix in fixed words, the signature, the version and how often it
 happened), with the redacted [diagnostics bundle](support.md). A finding's own text (which names computers and bots),
 task text, message text and people's words are never sent. A busy process is named only when it is one of Tico's own;

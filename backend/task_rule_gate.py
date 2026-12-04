@@ -146,9 +146,12 @@ def local_cause(verdict: Row | None) -> str | None:
 
 
 def held_locally(verdict: Row | None) -> Row | None:
-    """A verdict whose day's calls were spent, on the hold path: every rule it meets broken as `too_large` is, the
-    cause kept (`local`), so `org_rule_check.apply` holds it or warns that it went unchecked."""
+    """A bot's verdict whose day's calls were spent, on the hold path: every rule it meets broken as `too_large` is,
+    the cause kept (`local`), so `org_rule_check.apply` holds it or warns that it went unchecked. A person's own write
+    stays unchecked (it is never held for a check that could not run), its judged part included."""
     if not verdict or "refused" in verdict or "applied" in verdict:
+        return verdict
+    if H.is_human(str(verdict.get("author") or "")):
         return verdict
     if verdict.get("check") == "structured":
         judged: Row | None = verdict.get("judged")
@@ -185,9 +188,10 @@ QUESTIONS = ("question", "chat_question")
 
 
 NOT_ASKED_UNCHECKED = "Not asked yet: the company's rules could not be checked. Try again in a minute."
-# A check that did not run for how the install is set up (no decision model, its spend cap) or because the rules changed
-# under it lets a ❓ go, as it lets any write go; any other failure (busy, the day's calls, a timeout) may clear on a try.
-GOES_UNCHECKED = ("no_engine", "budget", "rules_changed")
+# A check that did not run because no decision model is set up, or because the rules changed under it (the write
+# re-read them and sent back any new Block or Escalate rule), lets a ❓ go, as it lets any write go. Any other failure
+# (the spend cap, busy, the day's calls, a timeout) never lets a ❓ past a Block rule unchecked: it may clear on a try.
+GOES_UNCHECKED = ("no_engine", "rules_changed")
 
 
 def asks_person(verdict: Row) -> bool:
@@ -339,7 +343,9 @@ class TaskRules:
                     and H.is_human(str(self.rule_target(c, who, to) or ""))
                 )
                 if not org_rule_check.in_force(c, ask):
-                    return None  # no rule in force: nothing read, nothing asked
+                    # No rule in force: nothing read, nothing asked. The write still looks again as it commits
+                    # (`apply`): a rule that came into force since is a new check, never skipped.
+                    return {"outcome": "no_rules", "none_in_force": True, "asking": ask}
                 try:
                     row: Row = self.auth.task(c, who, self.auth.resolve_task(c, who, tid))
                 except Problem as exc:
@@ -388,6 +394,10 @@ class TaskRules:
         `version` sent or not. A verdict that holds still holds. An ask (`ask`) a rule covers is refused back to the
         bot with the rule's words, and nothing is held. A person's ask is held or warned like their other writes."""
         if not verdict:
+            return None
+        if verdict.get("none_in_force"):
+            if org_rule_check.in_force(c, bool(verdict.get("asking"))):
+                raise Problem("task_changed", CHANGED, 409, retryable=True)
             return None
         if "refused" in verdict:
             raise verdict["refused"]

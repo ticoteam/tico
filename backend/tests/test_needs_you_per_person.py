@@ -58,7 +58,7 @@ def _same_for_everyone(c):
 
 def test_each_persons_list_is_the_one_every_persons_pass_gives_them(c):
     """AC-5: asks, own work (in no list), Paused bots, a cause the Owner fixes first, snoozes by a bot and by a person, a
-    private task asking someone who may not read it, tasks that fall to a person by the ladder, and a person who left."""
+    private task asking someone who may not read it, tasks that fall to a person, and a person who left."""
     for slug in ("builder", "reviewer", "manager", "helper", "orphan"):
         X.bot(c, slug)
     X.pipeline(c, manager="bot:manager")
@@ -99,10 +99,8 @@ def test_each_persons_list_is_the_one_every_persons_pass_gives_them(c):
         c, secret["id"], "bot:builder", "ok", CARA, "OK the price", seen_version=secret["version"], shows=X.shown(c)
     )
     c.execute("UPDATE tasks SET private=1 WHERE id=?", (secret["id"],))
-    # Falls to a person: nobody owns it and its pipeline has no manager; the ladder reached a person; an OK names nobody.
+    # Falls to a person: nobody owns it and its pipeline has no manager; an OK names nobody.
     X.new_task(c, BEN, "Sort the shared inbox", "ops")
-    stuck = X.new_task(c, ANA, "Fix the footer", "eng", assignee="bot:builder")
-    c.execute("UPDATE visits SET level='person' WHERE id=?", (stuck["visit"]["id"],))
     nobody = X.new_task(c, ANA, "Pick a logo", assignee="bot:builder")
     E.add_requirement(
         c, nobody["id"], "bot:builder", "ok", BEN, "OK a logo", seen_version=nobody["version"], shows=X.shown(c)
@@ -117,7 +115,7 @@ def test_each_persons_list_is_the_one_every_persons_pass_gives_them(c):
 
     every = _same_for_everyone(c)
     kinds = {person: sorted({n["kind"] for n in items}) for person, items in every.items()}
-    # Own work, and a task the ladder rested on, are in no list (Cara left, so her OK on the private task is Ana's ask).
+    # Own work is in no list (Cara left, so her OK on the private task is Ana's ask).
     assert kinds[ANA] == ["ask", "paused"] and kinds[BEN] == ["ask", "paused"]
     assert any("href" in n for n in every[ANA] if n["kind"] == "paused")  # Connect GitHub reached the Owner
 
@@ -213,10 +211,8 @@ def test_a_pipeline_owner_reads_their_pipeline_and_the_private_tasks_they_read_a
     X.pipeline(c, "eng", "Engineering", BUILD)
     X.pipeline(c, "ops", "Operations", ({"name": "Sort", "requirements": [{"kind": "owner_done"}]},))
     c.execute("UPDATE pipelines SET owner_id='human:cy' WHERE id='eng'")
-    theirs = X.new_task(c, ANA, "Fix the footer", "eng", assignee="bot:builder")
-    c.execute("UPDATE visits SET level='person' WHERE id=?", (theirs["visit"]["id"],))
+    X.new_task(c, ANA, "Fix the footer", "eng", assignee="bot:builder")
     other = X.new_task(c, ANA, "Fix the header", "ops", assignee="bot:builder")
-    c.execute("UPDATE visits SET level='person' WHERE id=?", (other["visit"]["id"],))
     secrets = {}
     for readers in (["group:ops"], ["human:ben"]):
         row = X.new_task(c, "bot:reviewer", f"Draft the review {readers[0]}", "ops", assignee="bot:builder")
@@ -227,7 +223,7 @@ def test_a_pipeline_owner_reads_their_pipeline_and_the_private_tasks_they_read_a
     assert (company, pipelines) == (False, {"eng"})
     asks = c.execute(W._STAGE_ASKS).fetchall()
     found = W._ladder_tasks(c, "human:cy", company, pipelines, asks)
-    assert found == {theirs["id"], secrets["group:ops"]}
+    assert found == {secrets["group:ops"]}  # their own pipeline's task has an owner that can act: it never falls
     listed = {n["task_id"] for n in W.needs(c, "human:cy")}
     assert secrets["human:ben"] not in listed and other["id"] not in listed
     _same_for_everyone(c)

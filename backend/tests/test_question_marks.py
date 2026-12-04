@@ -66,7 +66,8 @@ def _open(c, task_id):
 
 
 def test_a_bot_waiting_on_its_own_question_mark_is_not_chased_and_is_again_once_the_person_replied(c, general, later):
-    """Silent break 1: the never-stuck ladder never wakes a bot for a task it left waiting on its own ❓."""
+    """Silent break 1: the never-stuck pass never wakes a bot for a task it left waiting on its own ❓; the person's
+    reply wakes it once."""
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     X.ran(c, task_id, BUILDER)
     mark = _ask(c, task_id)
@@ -78,13 +79,14 @@ def test_a_bot_waiting_on_its_own_question_mark_is_not_chased_and_is_again_once_
     [item] = [i for i in W.needs(c, ANA) if i["kind"] == "question"]
     assert item["id"] == "qmark:" + mark["id"] and item["task_id"] == task_id and item["line"] == ASKED
 
+    queued = "SELECT count(*) FROM jobs WHERE bot_id='builder' AND state='queued'"
+    assert c.execute(queued).fetchone()[0] == 0
     with Q.answering(mark["id"]):
         H.task_comment(c, ANA, task_id, "Yes, Friday works.")
     assert _open(c, task_id) == []
-    assert W.turn(c, E.task(c, task_id)) == BUILDER  # her reply hands the task back to the ladder
+    assert W.turn(c, E.task(c, task_id)) == BUILDER  # her reply hands the task back to the bot
     assert [i for i in W.needs(c, ANA) if i["kind"] == "question"] == []
-    X.ran(c, task_id, BUILDER)  # the run her reply started ended, and the bot did not answer
-    assert later(seconds=900) == {"woken": 1}
+    assert c.execute(queued).fetchone()[0] == 1 and later(minutes=15) == {}  # her reply's run is its next go
 
 
 def test_a_reply_by_the_persons_assistant_clears_it_and_says_so(c, general):
@@ -103,7 +105,7 @@ def test_a_reply_ends_the_bots_snooze_of_the_task(c, general):
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     mark = _ask(c, task_id)
     row = E.task(c, task_id)
-    E.snooze(c, task_id, BUILDER, "waiting on Ana", "2099-01-01T00:00:00Z", seen_version=row["version"])
+    E.snooze(c, task_id, BUILDER, "waiting on Ana", H.shift(H.now(), days=5), seen_version=row["version"])
     with Q.answering(mark["id"]):
         H.task_comment(c, ANA, task_id, "Yes, Friday works.")
     assert not E.task(c, task_id).get("snooze")
@@ -534,7 +536,12 @@ def test_a_reply_in_a_shared_chat_resumes_the_task_whose_mark_it_cleared(c, gene
     )
     mark = _ask(c, task["id"])
     E.snooze(
-        c, task["id"], BUILDER, "waiting on Ana", "2099-01-01T00:00:00Z", seen_version=E.task(c, task["id"])["version"]
+        c,
+        task["id"],
+        BUILDER,
+        "waiting on Ana",
+        H.shift(H.now(), days=5),
+        seen_version=E.task(c, task["id"])["version"],
     )
     H.say(c, ANA, BUILDER, "Friday is fine.", conversation_id=said["conversation_id"])  # no refs.task: the room's reply
     assert Q.get(c, mark["id"])["cleared_reason"] == "replied"

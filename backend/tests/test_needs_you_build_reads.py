@@ -590,7 +590,7 @@ def test_tasks_primed_again_in_a_snapshot_read_nothing_more_until_a_write(api):
 def held_and_asked(api, capped, asked, start=0):
     """Ana's rows without a task, numbered on from `start`: `capped` more bots of hers with a cap of their own (daily,
     weekly or monthly) each with an open task, under it; `asked` more decisions the Goals page filed for her (a
-    proposal on a task of hers, filed with a ❓ on it, and a Why line of a goal of hers of its own); `asked` more Confirm
+    proposal on a task of hers, filed with a ❓ on it); `asked` more Confirm
     cards of hers, each with its message in her Tico chat, and as many that only answer an OK asked of her on a task
     (named by its id or its number), which her list holds already. The first call also adds the one bot over its own
     cap."""
@@ -616,28 +616,15 @@ def held_and_asked(api, capped, asked, start=0):
                 "('goal-ana', 'Grow', ?, ?, ?, ?)",
                 (ANA, H.now(), ANA, H.now()),
             )
-            why = X.new_task(c, ANA, "Confirm the whys", "eng", assignee=ANA)
-            c.execute(
-                "INSERT INTO goal_asks (kind, ref, owner, task_id, created_at) VALUES ('why', 'goal-ana', ?, ?, ?)",
-                (ANA, why["id"], H.now()),
-            )
         for k in range(start, start + asked):
             row = X.new_task(c, ANA, f"Decide proposal {k}", "eng", assignee=f"bot:{BOTS[k % len(BOTS)]}")
             said = H.task_comment(c, row["owner_id"], row["id"], f"Take proposal {k}?", wake=False)
             Q.mark(c, row["owner_id"], said["id"], ANA)
             c.execute(
-                "INSERT INTO goals (id, title, owner_id, created_at, created_by_id, updated_at) VALUES (?,?,?,?,?,?)",
-                (f"goal-{k:02d}", f"Grow {k}", ANA, H.now(), ANA, H.now()),
+                "INSERT INTO goal_proposals (id, kind, goal_id, proposed_by, proposed_at) "
+                "VALUES (?, 'kpi_target', 'goal-ana', 'bot:strategy', ?)",
+                (f"prop{k:02d}", H.now()),
             )
-            for pid, kind, goal in (
-                (f"prop{k:02d}", "kpi_target", "goal-ana"),
-                (f"why{k:02d}", "goal_why", f"goal-{k:02d}"),
-            ):
-                c.execute(
-                    "INSERT INTO goal_proposals (id, kind, goal_id, proposed_by, proposed_at) "
-                    "VALUES (?, ?, ?, 'bot:strategy', ?)",
-                    (pid, kind, goal, H.now()),
-                )
             c.execute(
                 "INSERT INTO goal_asks (kind, ref, owner, task_id, created_at) VALUES ('proposal', ?, ?, ?, ?)",
                 (f"prop{k:02d}", ANA, row["id"], H.now()),
@@ -687,7 +674,7 @@ def held_and_asked(api, capped, asked, start=0):
 def test_more_capped_bots_goal_decisions_and_confirm_cards_read_no_more_statements(api):
     """The rows without a task (S6) cost the same whatever their number: Ana's bots with caps of their own read their
     spend in one statement scoped to those bots, and only the one over its cap has its tasks read; her goal decisions'
-    ❓ and Why lines, and her Confirm cards' messages, are each one read for all of them. The list is the row-by-row
+    ❓, and her Confirm cards' messages, are each one read for all of them. The list is the row-by-row
     build's, and the notice is what usage_limits.over says of the bot held."""
     from backend import usage_limits
 
@@ -698,7 +685,7 @@ def test_more_capped_bots_goal_decisions_and_confirm_cards_read_no_more_statemen
     many_items, many = build(api, ANA, "snapshot")
     kinds = [i["kind"] for i in many_items]
     assert kinds.count("notice") == 1 and kinds.count("tico_ok") == 12, kinds
-    assert kinds.count("goal") == 12 + 1, kinds  # a proposal each, and one Why bundle
+    assert kinds.count("goal") == 12, kinds  # a proposal each
     [notice] = [i for i in many_items if i["kind"] == "notice"]
     with store.read() as c:
         met = usage_limits.over(c, "spender")
@@ -708,8 +695,6 @@ def test_more_capped_bots_goal_decisions_and_confirm_cards_read_no_more_statemen
         **{k: met[k] for k in ("period", "spent", "limit", "until")},
     }
     assert met["cap_source"] == "bot" and notice["until"] == met["until"]
-    [why] = [i for i in many_items if i["kind"] == "goal" and i["goal"]["kind"] == "why"]
-    assert why["goal"]["proposals"] == sorted(f"why{k:02d}" for k in range(12))
     assert all(i["goal"]["mark_id"] for i in many_items if i["kind"] == "goal" and i["goal"]["kind"] == "proposal")
     assert all(i.get("message_id") for i in many_items if i["kind"] == "tico_ok")
     # A card that only answers an OK her list holds is that OK, listed once.

@@ -85,6 +85,7 @@ def _mod(name: str) -> Any:
 
 KINDS = ("in_stage", "quiet", "waiting_person")
 THENS = ("tell_manager", "tell_owner", "move_back")
+URGENT_TELL = "manager.tell_urgent"  # the limit on a manager's urgent wakes (backend/limits.py)
 BATCH_HOURS = 1  # a manager's Stage rules wake: one an hour at most
 LISTED = 30  # tasks named in one wake; the rest are counted
 SYSTEM = "system"
@@ -94,19 +95,23 @@ SYSTEM = "system"
 # ends). `t` and `v` are the task and its open visit.
 _ACTIVE = (
     "MAX(v.entered_at, COALESCE(v.last_change_at, ''), COALESCE((SELECT MAX(m.created_at) FROM messages m "
-    "WHERE m.conversation_id = t.conversation_id AND m.sender_id <> 'keeper'), ''), "
+    "WHERE m.conversation_id = t.conversation_id AND m.sender_id <> 'keeper' "
+    "AND json_extract(m.refs, '$.monitor') IS NULL), ''), "
     # task_id first: snoozes is indexed on it (snoozes_task), not on visit_id.
     "COALESCE((SELECT MAX(z.ended_at) FROM snoozes z WHERE z.task_id = t.id AND z.visit_id = v.id), ''))"
 )
-# Open work tasks the pass works on: not snoozed, not in a by-hand stage. A blocked one is read too (`blocked`).
-_TASKS = (
+_SNOOZED = "EXISTS (SELECT 1 FROM snoozes z WHERE z.task_id = t.id AND z.ended_at IS NULL)"
+# Open work tasks not in a by-hand stage, snoozed ones included (`snoozed`): a Monitor that may unsnooze reads them.
+# A blocked one is read too (`blocked`).
+_OPEN_WORK = (
     "SELECT t.id, t.title, t.number, t.owner_id, t.pipeline_id, t.stage_id, t.conversation_id, "
     f"v.id AS visit_id, v.entered_at, s.name AS stage_name, {_ACTIVE} AS active_at, "
-    f"{task_depends.BLOCKED % 't'} AS blocked "
+    f"{task_depends.BLOCKED % 't'} AS blocked, {_SNOOZED} AS snoozed "
     "FROM tasks t JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL JOIN stages s ON s.id = t.stage_id "
-    "WHERE t.pipeline_id IS NOT NULL AND t.status = 'open' AND s.kind = 'work' AND s.by_hand = 0 "
-    "AND NOT EXISTS (SELECT 1 FROM snoozes z WHERE z.task_id = t.id AND z.ended_at IS NULL)"
+    "WHERE t.pipeline_id IS NOT NULL AND t.status = 'open' AND s.kind = 'work' AND s.by_hand = 0"
 )
+# The ones the pass works on: not snoozed.
+_TASKS = _OPEN_WORK + f" AND NOT {_SNOOZED}"
 # The same, for the tasks a never-stuck read pass found work on, given as one JSON list.
 _TASKS_OF = _TASKS + " AND t.id IN (SELECT value FROM json_each(?))"
 # Each blocker's last activity, as `_ACTIVE` reads it: on its open visit, else (a Done task held until its release) when
@@ -186,12 +191,15 @@ def sweep(
             # With the urgent matches an earlier write of this pass judged (a redo's timers span several), or one
             # that ended before its wake: each still wakes its manager now.
             now |= _urgent_pending(conn)
+            woken: set[str] = set()
             for manager in sorted(now):
                 # One wake per manager per pass: everything waiting when its hour is open, else only the urgent tasks.
                 only_urgent = "" if not _had_hour(conn, manager, at) else _mod("stage_rules").URGENT_SUPPORT
-                if _wake_manager(conn, manager, at, only_urgent):
+                if _wake_manager_urgently(conn, manager, at, only_urgent):
                     done["wakes"] += 1
-            done["wakes"] += flush(conn, at, skip=now)
+                    woken.add(manager)
+            # A manager whose urgent wake was not sent (its `manager.tell_urgent` room spent) still gets its hourly one.
+            done["wakes"] += flush(conn, at, skip=woken)
     return done
 
 
@@ -330,9 +338,9 @@ def _judge(conn: Any, rule: Row, task: Row, at: str, done: dict[str, int]) -> st
 
 # ----------------------------------------------------------------------------- If
 def _matches(conn: Any, rule: Row, task: Row) -> bool:
-    """The rule's If: `turn` is read here (whose turn the task is, as the never-stuck ladder reads it: a bot's, also
-    once the ladder has rested on it and wakes nobody, or a person's when the first thing it waits on is a person; a
-    blocked task's is its owner's, who chases what it waits on); every other key by stage_rules.matches."""
+    """The rule's If: `turn` is read here (whose turn the task is, as the never-stuck check reads it: a bot's, or a
+    person's when the first thing it waits on is a person; a blocked task's is its owner's, who chases what it waits
+    on); every other key by stage_rules.matches."""
     SR, E, W = _mod("stage_rules"), _mod("task_engine"), _mod("waiting_on")
     row = E.task(conn, task["id"])
     if not row or not _in_scope(rule, row):
@@ -345,9 +353,7 @@ def _matches(conn: Any, rule: Row, task: Row) -> bool:
             return False
     elif turn:
         waits: list[Any] = W.of(conn, row)
-        who: str | None = W.turn(conn, row, waits, resting=True) or (
-            waits[0].who if waits and waits[0].state == W.PERSON else None
-        )
+        who: str | None = W.turn(conn, row, waits) or (waits[0].who if waits and waits[0].state == W.PERSON else None)
         if _kind(who) != turn:
             return False
     return bool(SR.matches(conn, rule, row)[0])
@@ -440,8 +446,8 @@ def _tell_owner(conn: Any, rule: Row, task: Row, said: str, done: dict[str, int]
     SR, E, task_wakes = _mod("stage_rules"), _mod("task_engine"), _mod("task_wakes")
     owner = task["owner_id"]
     row = E.task(conn, task["id"])
-    if not H.is_bot(owner) or not row or (row["visit"].get("level") or "owner") == "person":
-        return False  # at level person no run starts (task_wakes.may_start): telling it would say what did not happen
+    if not H.is_bot(owner) or not row:
+        return False
     key = f"{task['id']}:{task['visit_id']}:{task_wakes.STAGE_RULE}:{rule['id']}:{task['active_at']}"
     body = task_wakes.body(conn, row, said, to=owner)
     if not task_wakes.add(conn, row, owner, row["visit"], body, wake_key=key, refs=_rule_refs([rule])):
@@ -522,6 +528,21 @@ def flush(conn: Any, at: str | None = None, skip: set[str] | None = None) -> int
 
 def _named(row: Row) -> str:
     return f"#{row['number']} {row.get('title')}" if row.get("number") else str(row.get("title"))
+
+
+def _wake_manager_urgently(conn: Any, manager: str, at: str, only_rule: str) -> bool:
+    """`_wake_manager` for an urgent match, charged to the manager's `manager.tell_urgent` limit: over it, the matches
+    stay pending and a later pass wakes it when there is room. A wake that was not written gives its room back."""
+    from . import limits
+
+    action_id = f"manager.tell_urgent:{manager}:{at}"
+    taken = limits.take(conn, action_id, {str(manager): URGENT_TELL})
+    if isinstance(taken, limits.Limited):
+        return False
+    if _wake_manager(conn, manager, at, only_rule):
+        return True
+    limits.release_action(conn, action_id)
+    return False
 
 
 def _wake_manager(conn: Any, manager: str, at: str, only_rule: str = "") -> bool:
@@ -716,3 +737,340 @@ def caught(conn: Any, task_ids: Iterable[str]) -> dict[str, Row]:
     ).fetchall():
         out.setdefault(str(task_id), {"since": at, "rule": name})
     return out
+
+
+# ----------------------------------------------------------------------------- Monitors (Then: monitor)
+LEASE = 50  # checks one Monitor pass takes, at most
+LEASE_S = 300  # how long a pass holds its checks before another may take them
+RETRY = (5, 60)  # minutes a check waits after Decide could not answer: the first wait, doubling up to the last
+EVIDENCE = 12  # messages a blob quotes, newest kept
+# Precedence when two Monitors act on one task in a pass: the narrower scope first (task, stage, pipeline, company).
+ORDER = {"task": 0, "stage": 1, "pipeline": 2, "company": 3, "system": 4}
+# What a task's evidence mark reads: its open visit, its last change, and the newest message in its room that is not a
+# Monitor's own (`refs.monitor`) and not hidden or deleted, edits included.
+_MARK = (
+    "SELECT v.id, COALESCE(v.last_change_at, ''), "
+    "COALESCE((SELECT MAX(COALESCE(m.edited_at, m.created_at)) || '/' || COUNT(*) FROM messages m "
+    "WHERE m.conversation_id = t.conversation_id AND m.deleted_at IS NULL AND m.hidden_at IS NULL "
+    "AND json_extract(m.refs, '$.monitor') IS NULL), ''), "
+    "COALESCE((SELECT z.id FROM snoozes z WHERE z.task_id = t.id AND z.ended_at IS NULL), ''), t.version "
+    "FROM tasks t JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL WHERE t.id = ?"
+)
+_EVIDENCE = (
+    "SELECT m.sender_id, m.created_at, m.body FROM messages m WHERE m.conversation_id = ? AND m.deleted_at IS NULL "
+    "AND m.hidden_at IS NULL AND m.restricted = 0 AND json_extract(m.refs, '$.monitor') IS NULL "
+    "ORDER BY m.created_at DESC, m.id DESC LIMIT ?"
+)
+
+
+def monitor_rules(conn: Any) -> list[Row]:
+    """The sweep Monitors in force: active, not retired, Then `monitor`, with questions and a timer this module knows.
+    The narrowest scope first (`ORDER`)."""
+    SR = _mod("stage_rules")
+    if not SR.has_table(conn):
+        return []
+    out: list[Row] = []
+    for row in conn.execute(
+        "SELECT * FROM stage_rules WHERE then_do='monitor' AND questions <> '[]' AND status='active' "
+        "AND retired_at IS NULL ORDER BY created_at, id"
+    ).fetchall():
+        rule: Row = SR.view(row)
+        timer: Row = rule["timer"]
+        try:
+            hours = float(timer["hours"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if timer.get("kind") not in KINDS or hours < 0 or SR.not_acting(rule):
+            continue
+        out.append({**rule, "timer_kind": timer["kind"], "hours": hours})
+    return sorted(out, key=lambda r: ORDER.get(str(r.get("on_kind") or "stage"), 9))
+
+
+def evidence_mark(conn: Any, task_id: str) -> tuple[str, str, str, int] | None:
+    """(mark, visit id, snooze id, task version) of the task now, or None when it has no open visit. The mark moves
+    with any change, answer or message, never with a Monitor's own note."""
+    found = conn.execute(_MARK, (task_id,)).fetchone()
+    if not found:
+        return None
+    return f"{found[0]}|{found[1]}|{found[2]}", str(found[0]), str(found[3] or ""), int(found[4] or 0)
+
+
+def _candidates(conn: Any, found: list[Row], at: str) -> list[tuple[Row, Row]]:
+    """(rule, task) for every task each Monitor's facts catch now: in scope, its timer due, its If true, and nothing on
+    the way for it (no live run, no wake queued for its owner)."""
+    task_wakes = _mod("task_wakes")
+    unsnoozes = {str(rule["id"]) for rule in found if "unsnooze" in _mod_actions().named(rule.get("then_map"))}
+    tasks: list[Row] = [dict(r) for r in conn.execute(_OPEN_WORK if unsnoozes else _TASKS).fetchall()]
+    if any(rule["timer_kind"] == "in_stage" for rule in found):
+        # In-stage clocks start at a person's last answer, as `sweep` reads them: one read for every task.
+        answered = last_answers(conn, [(str(t["visit_id"]), str(t["id"]), str(t["entered_at"])) for t in tasks])
+        for task in tasks:
+            task["answered_at"] = answered.get(str(task["visit_id"]))
+    live = task_wakes.live_bots(conn, at)
+    out: list[tuple[Row, Row]] = []
+    for rule in found:
+        target = str(rule.get("target_id") or "")
+        for task in tasks:
+            if target and task["id"] != target:
+                continue
+            if task.get("snoozed") and str(rule["id"]) not in unsnoozes:
+                continue  # a snoozed task is only for a Monitor that may take it off snooze
+            if not _in_scope(rule, task):
+                continue
+            started = _started(conn, rule, task)
+            if not started or not _due(conn, rule, task, started, at):
+                continue
+            if not _matches(conn, rule, task):
+                continue
+            owner = task.get("owner_id")
+            if H.is_bot(owner):
+                row = _mod("task_engine").task(conn, task["id"])
+                if row and (
+                    task_wakes.live_run(conn, row, owner, at, live) or task_wakes.queued(conn, task["id"], owner)
+                ):
+                    continue
+            out.append((rule, task))
+    return out
+
+
+def _lease(store: Any, at: str) -> tuple[str, list[Row]]:
+    """Take up to LEASE due checks, writing a row for a (Monitor, task) seen for the first time. Due: not backing off,
+    and due by time, or its task's mark or the Monitor's revision changed since it was last checked."""
+    token = H.new_id()
+    until = H.shift(at, seconds=LEASE_S)
+    taken: list[Row] = []
+    with store.transaction() as conn:
+        found = monitor_rules(conn)
+        if not found:
+            return token, []
+        for rule, task in _candidates(conn, found, at):
+            if len(taken) >= LEASE:
+                break
+            now = evidence_mark(conn, task["id"])
+            if not now:
+                continue
+            mark, visit_id, snooze_id, version = now
+            revision = int(rule.get("revision") or 1)
+            conn.execute(
+                "INSERT OR IGNORE INTO monitor_checks (rule_id, target_id, rule_revision, visit_id, seen_mark) "
+                "VALUES (?,?,?,?, '')",
+                (rule["id"], task["id"], revision, visit_id),
+            )
+            claimed = conn.execute(
+                "UPDATE monitor_checks SET lease_token=?, lease_until=? WHERE rule_id=? AND target_id=? "
+                "AND (lease_until IS NULL OR lease_until <= ?) AND (retry_after IS NULL OR retry_after <= ?) "
+                "AND (next_due_at IS NULL OR next_due_at <= ? OR seen_mark <> ? OR rule_revision <> ?)",
+                (token, until, rule["id"], task["id"], at, at, at, mark, revision),
+            ).rowcount
+            if claimed:
+                taken.append(
+                    {
+                        "rule": rule,
+                        "task": task,
+                        "mark": mark,
+                        "visit_id": visit_id,
+                        "snooze_id": snooze_id,
+                        "version": version,
+                    }
+                )
+    return token, taken
+
+
+def _item(conn: Any, check: Row) -> Any:
+    """The blob one check asks about, built in a read: the task's facts as code reads them, and the newest messages in
+    its room, quoted."""
+    core = _mod_core()
+    task: Row = check["task"]
+    row = _mod("task_engine").task(conn, task["id"])
+    private = bool(row and H.task_private(conn, row))
+    quiet_h = None
+    start, now = H.parse_ts(str(task["active_at"])), H.parse_ts(H.now())
+    if start and now:
+        quiet_h = round(float((now - start).total_seconds()) / 3600, 1)
+    last = (
+        _mod("task_wakes").last_run(conn, row, task.get("owner_id")) if row and H.is_bot(task.get("owner_id")) else None
+    )
+    facts: Row = {
+        "stage": task["stage_name"],
+        "quiet_hours": quiet_h,
+        "owner": _kind(task.get("owner_id")),
+        "blocked": bool(task.get("blocked")),
+        "snoozed": bool(task.get("snoozed")),
+        "last_run": (last or {}).get("state"),
+        "waits_on": [w.state for w in _mod("waiting_on").of(conn, row)][:5] if row else [],
+    }
+    evidence = [
+        {"by": _kind(str(m[0])) or "tico", "at": str(m[1] or ""), "text": str(m[2] or "")}
+        for m in reversed(conn.execute(_EVIDENCE, (task["conversation_id"], EVIDENCE)).fetchall())
+    ]
+    return core.Item(
+        id=str(task["id"]),
+        target={"kind": "task", "title": str(task.get("title") or "")},
+        facts=facts,
+        evidence=evidence,
+        private=private,
+        reader_key=f"task:{task['id']}" if private else "company",
+        mark=str(check["mark"]),
+    )
+
+
+def _mod_core() -> Any:
+    from . import monitor_core
+
+    return monitor_core
+
+
+def _engine(store: Any) -> Any:
+    from . import judge
+
+    decide: Any = judge
+    with store.read() as c:
+        return decide.server_engine(store, c, decide.primary_engine(store.settings, store))
+
+
+def monitor_sweep(store: Any, at: str | None = None, *, engine: Any = ...) -> dict[str, int]:
+    """One Monitor pass, on the Heartbeat: lease the due checks (a short write), build each blob in a read, ask Decide
+    with no transaction held, then settle each check in its own short write, fenced on its lease, the Monitor's
+    revision and the task's snapshot. Decide unavailable: nothing is done and the check waits (`RETRY`). `engine` is
+    the test's fake; by default judge.server_engine."""
+    core = _mod_core()
+    at = str(at or H.now())
+    done = {"checked": 0, "acted": 0, "left_alone": 0, "waiting": 0, "stale": 0}
+    token, taken = _lease(store, at)
+    if not taken:
+        return done
+    asks: Any = _engine(store) if engine is ... else engine
+    by_rule: dict[str, list[Row]] = {}
+    for check in taken:
+        by_rule.setdefault(str(check["rule"]["id"]), []).append(check)
+    for checks in by_rule.values():
+        rule = checks[0]["rule"]
+        with store.read() as c:
+            items = [_item(c, check) for check in checks]
+        asked = core.ask(store, asks, rule, items)
+        for check, answer in zip(checks, asked.answers, strict=True):
+            outcome = _settle_check(store, token, check, answer, at)
+            done["checked"] += 1
+            done[outcome] = done.get(outcome, 0) + 1
+    return done
+
+
+def _settle_check(store: Any, token: str, check: Row, answer: Any, at: str) -> str:
+    """One check's verdict, written if its lease, its Monitor and its task's snapshot still hold: at most one action
+    that changes the task per snapshot, whichever Monitor gets there first (`ORDER`). Returns what happened: `acted`,
+    `left_alone`, `waiting` (Decide could not answer) or `stale`."""
+    core, actions = _mod_core(), _mod_actions()
+    rule: Row = check["rule"]
+    task_id = str(check["task"]["id"])
+    with store.transaction() as conn:
+        held = conn.execute(
+            "SELECT * FROM monitor_checks WHERE rule_id=? AND target_id=? AND lease_token=?",
+            (rule["id"], task_id, token),
+        ).fetchone()
+        if not held:
+            return "stale"
+        held = dict(held)
+        live = conn.execute(
+            "SELECT revision FROM stage_rules WHERE id=? AND status='active' AND retired_at IS NULL", (rule["id"],)
+        ).fetchone()
+        if not live or int(live[0] or 1) != int(rule.get("revision") or 1):
+            _release(conn, rule["id"], task_id)
+            return "stale"
+        if isinstance(answer, BaseException):
+            verdict = core.parse(held.get("last_verdict"), {})
+            fails = int(verdict.get("fails") or 0) + 1 if isinstance(verdict, dict) else 1
+            wait = min(RETRY[1], RETRY[0] * 2 ** (fails - 1))
+            conn.execute(
+                "UPDATE monitor_checks SET retry_after=?, lease_token=NULL, lease_until=NULL, last_outcome=?, "
+                "last_verdict=?, checked_at=? WHERE rule_id=? AND target_id=?",
+                (
+                    H.shift(at, minutes=wait),
+                    "failed",
+                    json.dumps({"fails": fails, "error": str(getattr(answer, "code", "") or type(answer).__name__)}),
+                    at,
+                    rule["id"],
+                    task_id,
+                ),
+            )
+            return "waiting"
+        now = evidence_mark(conn, task_id)
+        if not now or (now[0], now[2], now[3]) != (check["mark"], check["snooze_id"], check["version"]):
+            _release(conn, rule["id"], task_id)
+            return "stale"
+        if _on_the_way(conn, check["task"], at):
+            # Its owner started a run, or a wake was queued, while Decide was asked: that run looks at it first.
+            _release(conn, rule["id"], task_id)
+            return "stale"
+        last = held.get("last_action") if held.get("seen_mark") == check["mark"] else None
+        verdict = core.decide(rule, answer, last)
+        action, params = str(verdict["action"]), cast_row(verdict["params"])
+        if action in actions.MUTATING and _already_acted(conn, rule["id"], task_id, check["mark"]):
+            action, verdict = actions.LEAVE_ALONE, {**verdict, "superseded": True}
+        result = actions.run(conn, rule, task_id, action, params, mark=check["mark"])
+        recheck = int(params.get("recheck_minutes") or rule.get("recheck_minutes") or rule.get("every_minutes") or 30)
+        every = int(rule.get("every_minutes") or 30)
+        next_due = result.until or H.shift(at, minutes=recheck if action == actions.LEAVE_ALONE else every)
+        acted = action in actions.MUTATING and result.outcome in ("queued", "delivered")
+        conn.execute(
+            "UPDATE monitor_checks SET rule_revision=?, visit_id=?, snooze_id=?, seen_mark=?, next_due_at=?, "
+            "retry_after=NULL, lease_token=NULL, lease_until=NULL, last_verdict=?, last_action=?, last_outcome=?, "
+            "last_acted_at=CASE WHEN ? THEN ? ELSE last_acted_at END, "
+            "acted_mark=CASE WHEN ? THEN ? ELSE acted_mark END, checked_at=? WHERE rule_id=? AND target_id=?",
+            (
+                int(rule.get("revision") or 1),
+                check["visit_id"],
+                check["snooze_id"] or None,
+                check["mark"],
+                next_due,
+                json.dumps({"words": verdict.get("words"), "rule": verdict.get("rule")}),
+                action if result.outcome != "deferred" else last,
+                result.outcome,
+                1 if acted else 0,
+                at,
+                1 if acted else 0,
+                check["mark"],
+                at,
+                rule["id"],
+                task_id,
+            ),
+        )
+        return "acted" if acted else "left_alone"
+
+
+def cast_row(value: Any) -> Row:
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _already_acted(conn: Any, rule_id: str, task_id: str, mark: str) -> bool:
+    """Another Monitor already changed something on this task for this same snapshot: `acted_mark` is the snapshot it
+    last acted on, so a later look that left it alone on the same snapshot does not hide the action."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM monitor_checks WHERE target_id=? AND rule_id<>? AND acted_mark=? LIMIT 1",
+            (task_id, rule_id, mark),
+        ).fetchone()
+        is not None
+    )
+
+
+def _on_the_way(conn: Any, task: Row, at: str) -> bool:
+    """Whether the task's owner bot has a live run on it or a wake queued for it (as `_candidates` reads it)."""
+    owner = task.get("owner_id")
+    if not H.is_bot(owner):
+        return False
+    task_wakes = _mod("task_wakes")
+    row = _mod("task_engine").task(conn, task["id"])
+    return bool(row and (task_wakes.live_run(conn, row, owner, at) or task_wakes.queued(conn, task["id"], owner)))
+
+
+def _release(conn: Any, rule_id: str, task_id: str) -> None:
+    conn.execute(
+        "UPDATE monitor_checks SET lease_token=NULL, lease_until=NULL WHERE rule_id=? AND target_id=?",
+        (rule_id, task_id),
+    )
+
+
+def _mod_actions() -> Any:
+    from . import monitor_actions
+
+    return monitor_actions

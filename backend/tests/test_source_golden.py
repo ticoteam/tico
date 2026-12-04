@@ -405,14 +405,14 @@ def queued(w, *numbers, release=None):
 
 
 def dropped(w, times):
-    """A PR dropped from the queue `times` times in one visit, the owner (then the manager) queuing it again between."""
+    """A PR dropped from the queue `times` times in one visit, its owner queuing it again between."""
     task_id = queued(w)
     for n in range(1, times + 1):
         w.gh.drop(REPO, 1, "The merge group's checks failed", check="e2e", url="https://ci.example/run/9")
         Seam.refresh(w.store, w.gh, later(10 * n))
         if n < times:
             with w.tx() as c:
-                Seam.requeue(c, task_id, EM if n >= 2 else RM)
+                Seam.requeue(c, task_id, RM)
             Seam.run_queue(w.store, w.gh)
     return task_id
 
@@ -725,12 +725,12 @@ def _(w):
     return dropped(w, 2)
 
 
-@situation("dropped from the queue, 3rd: the manager")
+@situation("dropped from the queue, 3rd")
 def _(w):
     return dropped(w, 3)
 
 
-@situation("dropped from the queue, 4th: a person")
+@situation("dropped from the queue, 4th")
 def _(w):
     return dropped(w, 4)
 

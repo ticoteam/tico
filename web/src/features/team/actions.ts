@@ -55,14 +55,11 @@ import {
   wakeUp,
   startLogin,
   startLogout,
-  saveTabs,
-  taskTabsQuery,
   tellTico,
   unlistTool,
   TICO_TEXT_MAX,
-  type TaskTab,
 } from './queries';
-import { instructionsChange, LIST_FIELDS, managerOf, rowOf, seatHref, type ListLine } from './model';
+import { instructionsChange, managerOf, seatHref } from './model';
 import { ADD_STEPS, TABS } from './tabs';
 
 export { ADD_STEPS, TABS, type AddStep, type Tab } from './tabs';
@@ -493,78 +490,6 @@ export const cancelCloud = defineAction({
   },
   did: () => 'Canceled the request',
   target: (_input, out) => (out?.agent ? onCloud(out.agent) : null),
-});
-
-/* ---------------------------------------------------------------- its own lists */
-
-const listName = z.string().check(z.minLength(1), z.maxLength(40));
-const listId = z.string().check(z.regex(/^c\d{1,3}$/), z.describe("a list's key (c0, c1…) as its page names it"));
-// A row's value in words: "open" or "open,done" (Status), a number of days, "overdue" or days (Due), "this_bot", "me",
-// "others" or an actor id (Assigned to, Asked by), "any", "person", "bot", "me" or "not_me" (Waiting on), "you" (Needs).
-const listRows = z.array(z.strictObject({ field: z.enum(LIST_FIELDS), value: z.string().check(z.minLength(1), z.maxLength(200)) })).check(z.maxLength(20));
-const onList = (slug: string, list: string) => ({ kind: 'list', id: `${slug}:${list}` });
-const own = (tabs: TaskTab[], list: string) => {
-  const i = Number(list.slice(1));
-  if (!tabs[i] || tabs[i].builtin) throw new Error(`No list ${list}`);
-  return i;
-};
-const mayEdit = (qc: { getQueryData: (k: readonly unknown[]) => unknown }, slug: string) =>
-  (qc.getQueryData(taskTabsQuery(slug).queryKey) as { can_edit?: boolean } | undefined)?.can_edit !== false;
-
-export const addList = defineAction({
-  id: 'agents.addList',
-  title: "Add a list to an agent's page: tasks matching a saved filter",
-  kind: 'change',
-  input: z.strictObject({ slug, name: listName, conditions: listRows }),
-  can: ({ queryClient }, { slug }) => mayEdit(queryClient, slug),
-  run: async (_ctx, { slug, name, conditions }) => {
-    let key = '';
-    await said("Couldn't add the list", () =>
-      saveTabs(slug, (tabs) => {
-        key = `c${tabs.length}`;
-        return [...tabs, { name, conditions: conditions.map((c) => rowOf(c as ListLine)) }];
-      }),
-    );
-    return { list: key };
-  },
-  did: ({ name }) => `Added ${name}`,
-  target: ({ slug }, out) => (out ? onList(slug, out.list) : onPage(slug)),
-});
-
-export const changeList = defineAction({
-  id: 'agents.changeList',
-  title: "Rename one of an agent's lists, or change its filter",
-  kind: 'change',
-  input: z.strictObject({ slug, list: listId, name: z.optional(listName), conditions: z.optional(listRows) }),
-  can: ({ queryClient }, { slug }) => mayEdit(queryClient, slug),
-  run: (_ctx, { slug, list, name, conditions }) =>
-    said("Couldn't change the list", () =>
-      saveTabs(slug, (tabs) => {
-        const i = own(tabs, list);
-        return tabs.map((t, j) =>
-          j === i ? { ...t, ...(name ? { name } : {}), ...(conditions ? { conditions: conditions.map((c) => rowOf(c as ListLine)) } : {}) } : t,
-        );
-      }),
-    ),
-  did: ({ name }) => (name ? `Changed ${name}` : 'Changed the list'),
-  target: ({ slug, list }) => onList(slug, list),
-});
-
-export const removeList = defineAction({
-  id: 'agents.removeList',
-  title: "Remove one of an agent's lists (its tasks stay)",
-  kind: 'change',
-  input: z.strictObject({ slug, list: listId }),
-  can: ({ queryClient }, { slug }) => mayEdit(queryClient, slug),
-  run: (_ctx, { slug, list }) =>
-    said("Couldn't remove the list", () =>
-      saveTabs(slug, (tabs) => {
-        const i = own(tabs, list);
-        return tabs.filter((_t, j) => j !== i);
-      }),
-    ),
-  did: () => 'Removed the list',
-  target: ({ slug }) => onPage(slug),
 });
 
 /* ---------------------------------------------------------------- its last run */

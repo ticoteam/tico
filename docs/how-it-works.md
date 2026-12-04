@@ -15,8 +15,8 @@ model subscriptions and sends the results back. The in-app Help page (**?** in t
   the owner's too; the other three are helpers it hands work to. Agent Ops sets up and
   fixes bots, computers, Tools and Credentials; the [Librarian](librarian.md) answers from the team's docs and the Tico
   manual; the [Strategy Owner](goals-and-kpis.md#the-strategy-bot) keeps KPIs and goal status current. The [General Manager](general-manager.md)
-  is a built-in helper outside the chart: it manages the General pipeline, and once an hour it looks for tasks that say
-  Paused, held bots and duplicates, and wakes only when it finds something. [Check health](health-monitor.md) is a
+  is a built-in helper outside the chart: it manages the General pipeline, and wakes only when Tico hands it a General task
+  that is stuck, Late or unassigned. [Check health](health-monitor.md) is a
   plain-code step that runs hourly and opens one Agent Ops task
   per install problem.
 - **Message bots** work a human's email or a Slack channel. **External agents** (Hermes, OpenClaw, Codex, Claude) connect
@@ -32,7 +32,7 @@ model subscriptions and sends the results back. The in-app Help page (**?** in t
 | Agent Ops (built-in) | Sets up and fixes bots, computers, Tools and Credentials | Sidebar | “Add a bot that answers #support” |
 | Librarian (built-in) | Answers from your docs and the Tico manual, with sources | Ask the Librarian on Docs and on Strategy's Market tab | “What is our refund limit?” |
 | Strategy Owner (built-in) | Keeps KPIs and goal colours current | Top of Goals; ask your Assistant | “Why is this goal yellow?” |
-| General Manager (built-in) | Manages General; tidies tasks hourly on weekdays: Paused tasks, held bots, duplicates | Its “Task check” tasks; its bot page → Settings | `tico general-manager status` |
+| General Manager (built-in) | Manages General: a General task that is stuck, Late or unassigned | The General tasks handed to it; its bot page → Settings | `tico general-manager status` |
 | Your bots | Do the team's work from their Instructions | Team in the sidebar: its Home or a task | “Draft replies to the open tickets” |
 | Message bots (Beta) | Work a human's email or a Slack channel | Message bots in the sidebar | “Sort today's email” |
 

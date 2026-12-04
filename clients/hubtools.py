@@ -16,7 +16,6 @@ from clients.commands.task_work import (
     task_attach,
     task_comment,
     task_label,
-    general_manager_run,
     general_manager_set,
     general_manager_status,
 )
@@ -183,7 +182,6 @@ __all__ = [
     "task_create",
     "task_label",
     "task_list",
-    "general_manager_run",
     "general_manager_set",
     "general_manager_status",
     "task_relate",

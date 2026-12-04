@@ -1,14 +1,15 @@
-"""A pipeline's limits on a bot's snoozes (task_engine.snooze_limit, pipeline_settings SNOOZE_LIMITS): how many times
-in one stage (`max_snoozes`, 3 when unset) and how far off (`max_snooze_hours`). A snooze past either is refused with
-what to do instead, never shortened, and so is one with no end under a limit on hours. A person's snooze and a customer
-wait are not held to them; a snooze with no end where no hours are set still tells the manager. Past the limits the
-snooze route refuses before the org rule check's model call.
+"""The limits on a bot's snoozes (task_engine.snooze_limit, `task.snooze` in backend/limits.py): how often a task is
+snoozed, and how far off (BOT_SNOOZE_DAYS; a snooze with no end gets BOT_SNOOZE_DEFAULT_DAYS). A snooze past either is
+refused with what to do instead, never shortened. A person's snooze and a customer wait are not held to them. Past the
+limits the snooze route refuses before the org rule check's model call. A pipeline's old `max_snoozes` and
+`max_snooze_hours` are still saved as they were, and nothing reads them.
 
 Synthetic rows only (backend/tests/helpers/engine.py).
 """
 
 import pytest
 
+from backend import limits
 from backend import pipeline_settings as PS
 from backend import task_engine as E
 from backend.store import H
@@ -49,46 +50,37 @@ def _refused_with_blocked():
     return pytest.raises(H.Refused, match="Blocked\\? tico task relate <id> depends_on #N")
 
 
-def test_a_bots_fourth_snooze_in_a_stage_is_refused_by_default_and_nothing_changes(c):
+def test_a_bots_snoozes_of_a_task_stop_at_its_limit_and_nothing_changes(c):
     row = X.new_task(c, ANA, "Chase the vendor", assignee=BOT)
-    for _ in range(E.MAX_SNOOZES):
-        assert _snooze(c, row["id"])["snooze"]
+    for _ in range(limits.CEILINGS[E.SNOOZE_LIMIT]["day"]):
+        assert _snooze(c, row["id"], until=H.shift(H.now(), days=1))["snooze"]
         E.unsnooze(c, row["id"], ANA)
-    before = E.task(c, row["id"])
     with _refused_with_blocked() as refused:
-        _snooze(c, row["id"])
-    assert "allows 3" in str(refused.value)
-    after = E.task(c, row["id"])
-    assert after["snooze"] is None
-    assert (after["visit"]["level"], after["visit"]["bot_snoozes"]) == (before["visit"]["level"], E.MAX_SNOOZES)
+        _snooze(c, row["id"], until=H.shift(H.now(), days=1))
+    assert "snoozed too often" in str(refused.value)
+    assert E.task(c, row["id"])["snooze"] is None
     assert _snooze(c, row["id"], by=ANA)["snooze"]  # a person is not held to it
 
 
-def test_a_pipelines_max_snoozes_and_max_snooze_hours_refuse_never_shorten(c):
-    _limits(c, max_snoozes=1, max_snooze_hours=24)
+def test_a_bots_snooze_past_thirty_days_is_refused_never_shortened(c):
     row = X.new_task(c, ANA, "Chase the vendor", assignee=BOT)
-    far = H.shift(H.now(), hours=48)
+    far = H.shift(H.now(), days=E.BOT_SNOOZE_DAYS + 1)
     with _refused_with_blocked() as refused:
         _snooze(c, row["id"], until=far)
-    assert "24 h at most" in str(refused.value)
-    assert E.task(c, row["id"])["snooze"] is None  # not set to 24 h instead
-    near = H.shift(H.now(), hours=12)
+    assert f"{E.BOT_SNOOZE_DAYS} days at most" in str(refused.value)
+    assert E.task(c, row["id"])["snooze"] is None  # not set to 30 days instead
+    near = H.shift(H.now(), days=E.BOT_SNOOZE_DAYS - 1)
     assert _snooze(c, row["id"], until=near)["snooze"]["until_at"] == near
     E.unsnooze(c, row["id"], ANA)
-    with _refused_with_blocked() as refused:
-        _snooze(c, row["id"], until=near)
-    assert "General allows 1" in str(refused.value)
-    assert _snooze(c, row["id"], by=ANA, until=far)["snooze"]["until_at"] == far  # a person's is not capped
+    assert _snooze(c, row["id"], by=ANA, until=FAR)["snooze"]["until_at"] == FAR  # a person's is not capped
 
 
-def test_a_snooze_with_no_end_where_no_hours_are_set_still_tells_the_manager(c):
+def test_a_bots_snooze_with_no_end_ends_in_a_week_and_tells_nobody(c):
     row = X.new_task(c, ANA, "Chase the vendor", assignee=BOT)
-    out = _snooze(c, row["id"], until=None, why="On ice until the vendor is back")
-    assert out["snooze"] and out["snooze"]["until_at"] is None
-    told = c.execute(
-        "SELECT m.recipient_id, m.body FROM messages m WHERE m.wake_key LIKE ?", (f"{row['id']}:%:on_ice:%",)
-    ).fetchall()
-    assert [r[0] for r in told] == ["bot:lead"] and "On ice, with no end date" in told[0][1]
+    out = _snooze(c, row["id"], until=None, why="Until the vendor is back")
+    assert out["snooze"]["until_at"] == H.shift(out["snooze"]["created_at"], days=E.BOT_SNOOZE_DEFAULT_DAYS)
+    assert not c.execute("SELECT 1 FROM messages WHERE recipient_id='bot:lead'").fetchone()
+    assert _snooze(c, row["id"], until=None, by=ANA)["snooze"]["until_at"] is None  # a person's may have no end
 
 
 def test_only_a_person_sets_the_limits_and_a_record_that_leaves_them_out_keeps_them(c):
@@ -110,21 +102,13 @@ def test_only_a_person_sets_the_limits_and_a_record_that_leaves_them_out_keeps_t
 
 
 def test_the_snooze_route_refuses_a_bot_past_the_limit_with_what_to_do_next(api):
-    with api.app.state.store.transaction() as c:
-        _limits(c, max_snoozes=1)
     token = bot_token(api, "ops")
     task = post(api, "tasks", {"owner": "ops", "title": "Tidy the roadmap", "body": "Close stale items."})
-
-    def version():
-        got = api.get(f"/api/v2/tasks/{task['id']}", headers={"Authorization": f"Bearer {token}"})
-        return got.json()["task"]["version"]
-
-    post(api, f"tasks/{task['id']}/snooze", {"version": version(), "why": "Look again", "until": "2099-01-05"}, token)
-    post(api, f"tasks/{task['id']}/unsnooze", {"why": "Back"})
+    version = api.get(f"/api/v2/tasks/{task['id']}", headers={"Authorization": f"Bearer {token}"}).json()["task"]
     refused = post(
         api,
         f"tasks/{task['id']}/snooze",
-        {"version": version(), "why": "Look again", "until": "2099-01-06"},
+        {"version": version["version"], "why": "Look again", "until": "2099-01-06"},
         token,
         expected=409,
     )
@@ -186,22 +170,17 @@ def test_the_migration_retires_the_while_here_rules_keeps_supports_and_adds_the_
     assert conn.execute("SELECT id, retired_at FROM stage_rules ORDER BY id").fetchall() == stamps
 
 
-def test_a_snooze_with_no_end_under_a_limit_on_hours_is_refused_and_a_customer_wait_is_not(c):
-    """No end would outlast any limit on hours: the bot is told to give one. A customer wait has its own limit."""
-    _limits(c, max_snooze_hours=1)
+def test_a_customer_wait_is_not_counted_toward_the_snooze_limit(c):
     row = X.new_task(c, ANA, "Chase the vendor", assignee=BOT)
-    with _refused_with_blocked() as refused:
-        _snooze(c, row["id"], until=None)
-    assert "1 h at most: give an end date" in str(refused.value)
-    assert E.task(c, row["id"])["snooze"] is None
-    assert _snooze(c, row["id"], until=None, by=ANA)["snooze"]["until_at"] is None  # a person's is not held to it
-    E.unsnooze(c, row["id"], ANA)
+    for _ in range(limits.CEILINGS[E.SNOOZE_LIMIT]["day"]):
+        _snooze(c, row["id"], until=H.shift(H.now(), days=1))
+        E.unsnooze(c, row["id"], ANA)
     thread, sent = _customer_thread(c)
     end = H.shift(H.now(), days=5)
     waiting = E.snooze(
         c, row["id"], BOT, "", end, E.task(c, row["id"])["version"], customer_wait=(thread, CUSTOMER, sent)
     )
-    assert waiting["snooze"]["until_at"] == end  # five days, past the hour: a customer wait is not counted
+    assert waiting["snooze"]["until_at"] == end
 
 
 CUSTOMER = "ext:email:customer"
@@ -248,11 +227,9 @@ def test_the_published_bounds_are_the_ones_a_save_holds():
 
 def test_a_snooze_past_the_limit_is_refused_before_the_org_rule_check_even_when_a_rule_matches(ruled):
     """A Block org rule that matches the snooze's words would hold it for a reviewer, after a model call. Past the
-    pipeline's limits it is refused first: no model call, no hold, the BLOCKED line."""
+    limits it is refused first: no model call, no hold, the BLOCKED line."""
     api, judge = ruled
     color_rule(api)
-    with api.app.state.store.transaction() as c:
-        _limits(c, max_snoozes=1)
     task = task_for_ops(api)
 
     def snooze(why, until, expected):
@@ -265,8 +242,6 @@ def test_a_snooze_past_the_limit_is_refused_before_the_org_rule_check_even_when_
         assert r.status_code == expected, r.text
         return r.json()
 
-    snooze("Look again on Monday", "2099-01-05", 200)
-    post(api, f"tasks/{task['id']}/unsnooze", {"why": "Back"})
     asked = len(judge.calls)
     refused = snooze("Waiting: our favorite color is red.", "2099-01-06", 409)
     assert "Blocked? tico task relate <id> depends_on #N." in str(refused)
@@ -297,16 +272,6 @@ def test_the_late_rules_retire_whichever_order_the_migrations_run_in_on_a_compan
         assert made and made[0]  # it was made, and retired
 
 
-def test_the_log_says_a_cleared_max_snoozes_is_the_default_and_cleared_hours_are_no_limit(c):
-    from backend import pipeline_changes as PC
-
-    said = PC.lines(c, "general", {"max_snoozes": [5, None], "max_snooze_hours": [24, None]})
-    assert said == [
-        f"changed the most snoozes in a stage from 5 to the default, {E.MAX_SNOOZES}",
-        "changed the longest snooze in hours from 24 to none",
-    ]
-
-
 def test_a_task_that_changed_between_the_check_and_the_write_is_sent_again_not_snoozed(api, monkeypatch):
     """The route read the snooze as past the limits, and the write found it within them (a move reset the count, a
     person raised the limit): nothing is written, and the bot is told to send it again."""
@@ -319,7 +284,7 @@ def test_a_task_that_changed_between_the_check_and_the_write_is_sent_again_not_s
     changed = post(
         api,
         f"tasks/{task['id']}/snooze",
-        {"version": version["version"], "why": "Look again", "until": "2099-01-05"},
+        {"version": version["version"], "why": "Look again", "until": H.shift(H.now(), days=2)[:10]},
         token,
         expected=409,
     )

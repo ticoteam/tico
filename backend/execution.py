@@ -1371,12 +1371,11 @@ class Execution:
         from . import task_wakes
 
         if not task_wakes.may_start(c, row["message_id"]):
-            # The engine canceled its wake: the bot has no turn on the task now, the task ended, or the visit started
-            # its 7 runs since it last changed. Under this write lock, so two claims never both take the seventh. The
-            # never-stuck check writes a lost wake again for a bot that still has a turn, and hands a task at 7 runs to
-            # a person.
+            # The engine canceled its wake: the bot has no turn on the task now, or the task ended or is snoozed. The
+            # never-stuck check writes a lost wake again for a bot that still has a turn; how many runs a task gets is
+            # the `task.auto_run` limit's, charged below.
             clear_stop_status(c, row)
-            H.event(c, H.TICO_ACTOR, "job.suppress", row["id"], {"reason": "no_turn_or_runs"})
+            H.event(c, H.TICO_ACTOR, "job.suppress", row["id"], {"reason": "no_turn"})
             return {"attempt": None, "dropped": True}
         # The bot's budget and back-off: an error in them passes the bot over, and holds no run.
         with shared_check():
@@ -2767,7 +2766,7 @@ class Execution:
 
         if not org_rule_check.holds(rule_check):
             return None
-        broken = [r for r in rule_check["rules"] if r["id"] in rule_check["broken"] and r["if_broken"] != "warn"]
+        broken = org_rule_check.holding_rules(rule_check)
         note = org_rule_check.held_note(c, "bot:" + row["bot_id"], broken[0])
         found = c.execute(
             "SELECT m.conversation_id FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.id=?", (row["job_id"],)

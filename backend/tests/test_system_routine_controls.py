@@ -15,7 +15,6 @@ from backend.tests.helpers.api import get, post, put  # noqa: F401  (fixture)
 
 TIMED = {
     "kpi_asks",
-    "task_manager_report",
     "bookkeeper_check",
 }  # the jobs with a schedule preset
 
@@ -186,3 +185,13 @@ def test_moved_switches_keep_their_values_and_write_the_same_team_rules(api, mon
         rules = team_rules.load(c)
     assert rules["topic_fresh"] is False
     put(api, "system-routines/topic_fresh", {"preset": "hourly"}, token="ben-test", expected=422)
+
+
+def test_the_business_hours_preset_runs_hourly_on_weekdays_only():
+    zone = SR.zone()
+    at = lambda day, hour: datetime(2026, 10, day, hour, 5, tzinfo=zone).astimezone(timezone.utc)  # Oct 23 is a Friday
+    cfg = {"preset": SR.BUSINESS, "at": "09:00", "on": True}
+    assert SR.due(cfg, at(23, 9), None) and not SR.due(cfg, at(23, 9), at(23, 9)) and SR.due(cfg, at(23, 10), at(23, 9))
+    assert not SR.due(cfg, at(23, 19), None) and not SR.due(cfg, at(24, 10), None)  # after 18:00, and a Saturday
+    after_close = SR.next_due(cfg, at(23, 17), at(23, 18))
+    assert after_close.astimezone(zone).weekday() == 0 and after_close.astimezone(zone).hour == 8  # Monday 08:00

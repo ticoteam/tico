@@ -25,6 +25,7 @@ from pydantic import Field
 from . import (
     api_routing,
     diagnostics,
+    limits,
     login_holds,
     models_preset,
     providers,
@@ -48,7 +49,8 @@ SETUP, BUG = "setup", "tico-bug"
 # A finding's severity, lowest first. `bad` where the Health page says bad for the same thing; a rise wakes the bot.
 WARN, BAD = "warn", "bad"
 SEVERITY = (WARN, BAD)
-REPORTS_PER_DAY = 5  # new tickets the monitor files in a day; a repeat on a filed ticket is not counted
+REPORT_LIMIT = "health.report"  # the one limit on new Health tickets (limits.CEILINGS), on REPORT_SCOPE
+REPORT_SCOPE = "system:health"
 SERVER_CPU = 40.0  # the server's average CPU over an hour, in percent, while hardly anyone used it
 QUIET_REQUESTS = 600  # requests in that hour below which the server counts as idle
 REPEATED = 3  # a runner error line seen this often in its last 50 is a pattern, not a blip
@@ -133,6 +135,11 @@ MEANING = {
     "responder_has_tasks": "A bot with the Responder profile, which takes no tasks, has open tasks.",
     "doer_idle": "A Doer's runs for a week all did nothing: its profile may not fit what it is asked to do.",
     "org_rules_unchecked": "A fifth or more of today's bot outputs that rules apply to went out without a rule check.",
+    "check_limited": "A check subtask's turns have stopped on its model's usage limit on every try for hours.",
+    "queue_refused": "A bot's oldest queued job has been refused by its execution gate for over 12 hours.",
+    "claim_failed": "Tico could not start a bot's queued runs: an error happened while it prepared each one.",
+    "claim_check": "Tico's claim check for a bot's queued runs keeps failing, so the claim passes the bot over.",
+    "runner_route_latency": "Runner requests to the server wait too long.",
     **{p[0]: p[4] + "." for p in LOG_PATTERNS},
 }
 # What a Tico bug report says the fix is: one constant per tico-bug check, never a finding's own text.
@@ -408,11 +415,13 @@ def _computer_login(runtime, harness):
     return bool(runtime) and harness_caps(harness, runtime).get("api_keys") != "bot"
 
 
-def out_of_quota_logins(c, settings=None):
+def out_of_quota_logins(c, settings=None, expired=False):
     """Each computer's default login (a turn with no subscription profile, on a harness the computer signs in rather
     than each bot's own key) whose latest turns in the last day, on one runtime, stopped on a usage limit LOGIN_LIMITS
     times or more with no turn there completing since, and whose provider gave no reset time or one still ahead. A turn
-    that failed for another reason says nothing either way. [{runner_id, runtime, limits, since, resets_at}]"""
+    that failed for another reason says nothing either way. `expired` keeps a login whose reset has passed too: Health
+    keeps reporting it, no longer as a wait, until a turn there completes. [{runner_id, runtime, limits, since,
+    resets_at, outlived}]"""
     now = H.now()
     seen, configs, out = {}, {}, []
     for r in c.execute(
@@ -434,6 +443,7 @@ def out_of_quota_logins(c, settings=None):
                 "since": "",
                 "resets_at": None,
                 "open": True,
+                "hits": [],
             },
         )
         if not login["open"]:
@@ -445,19 +455,36 @@ def out_of_quota_logins(c, settings=None):
                 login["resets_at"] = result.get("limit_resets_at")  # the latest limit's reset is the one that counts
             login["limits"] += 1
             login["since"] = r["finished_at"]
+            login["hits"].append((r["finished_at"], result.get("limit_resets_at")))
         elif r["state"] == "completed":
             login["open"] = False  # it worked after its last limit
     for login in seen.values():
         reset = H.parse_ts(login["resets_at"])  # a reset Tico cannot read counts as none
         reset = reset.replace(tzinfo=timezone.utc) if reset and not reset.tzinfo else reset
-        if login["limits"] >= LOGIN_LIMITS and (reset is None or reset > H.parse_ts(now)):
+        if login["limits"] >= LOGIN_LIMITS and (expired or reset is None or reset > H.parse_ts(now)):
             out.append(
                 {
                     **{k: login[k] for k in ("runner_id", "runtime", "limits", "since")},
                     "resets_at": reset.strftime("%Y-%m-%dT%H:%M:%SZ") if reset else None,
+                    "outlived": _outlived(login["hits"]),
                 }
             )
     return out
+
+
+def _outlived(hits):
+    """How many of a login's usage-limit stops came after an earlier stop's reset had passed: the limit outlived the
+    time its provider gave, so waiting for the next reset is no plan. `hits`: (finished_at, resets_at), newest first."""
+    earliest, count = None, 0
+    for finished, resets in reversed(hits):
+        at = H.parse_ts(finished)
+        if earliest is not None and at is not None and at > earliest:
+            count += 1
+        reset = H.parse_ts(resets) if resets else None
+        if reset is not None:
+            reset = reset.replace(tzinfo=timezone.utc) if not reset.tzinfo else reset
+            earliest = reset if earliest is None else min(earliest, reset)
+    return count
 
 
 def _login_checks(c, settings):
@@ -471,8 +498,9 @@ def _login_checks(c, settings):
     }
     labels = {rid: r["label"] for rid, r in runners.items()}
     record = providers.load(c, settings)
+    now = H.now()
     out = []
-    for x in out_of_quota_logins(c, settings):
+    for x in out_of_quota_logins(c, settings, expired=True):
         label = labels.get(x["runner_id"])
         if not label:
             continue  # a removed computer runs nothing more
@@ -495,13 +523,16 @@ def _login_checks(c, settings):
                     f"{label}'s {login} login is used up. Bots are on Tico Gateway until it resets.",
                     f"Sign in another {login} login on {label} in Settings > Computers, or wait for it to reset.",
                 )
+                | _rest(x)
             )
             continue
         name = providers.RUNTIME_LABELS.get(x["runtime"], x["runtime"])
         reset = (
-            f"; the provider says it resets at {x['resets_at'][:16].replace('T', ' ')} UTC"
-            if x["resets_at"]
-            else "; the provider gave no reset time"
+            "; the provider gave no reset time"
+            if not x["resets_at"]
+            else f"; the provider's reset at {x['resets_at'][:16].replace('T', ' ')} UTC has passed"
+            if x["resets_at"] <= now
+            else f"; the provider says it resets at {x['resets_at'][:16].replace('T', ' ')} UTC"
         )
         out.append(
             _finding(
@@ -517,8 +548,21 @@ def _login_checks(c, settings):
                 "its plan or billing; or give the bots there a subscription with quota (Settings > AI "
                 "providers > Subscriptions).",
             )
+            | _rest(x)
         )
     return out
+
+
+def _rest(login):
+    """A usage-limit finding's wait, for the Health Monitor's resting rule (health_monitor.resting): the provider's
+    reset, and how many stops outlived an earlier reset. None of it is stored or reported."""
+    return {"until_at": login["resets_at"], "outlived": login["outlived"]} if login.get("resets_at") else {}
+
+
+def _bot_wait(hits):
+    """A bot's usage-limit stops (created_at, provider reset or None), newest first, as `_rest` reads a login: the
+    newest stop's provider reset and how many stops outlived an earlier one."""
+    return {"resets_at": hits[0][1] if hits else None, "outlived": _outlived(hits)}
 
 
 def _check_hold_checks(c):
@@ -630,13 +674,19 @@ def _bot_checks(c, settings=None):
 
     out = []
     since = H.shift(H.now(), hours=-24)
-    limited = {}
-    for r in c.execute("SELECT detail FROM events WHERE action='attempt.limited' AND created_at>?", (since,)):
+    limited, hits = {}, {}
+    for r in c.execute(
+        "SELECT detail,created_at FROM events WHERE action='attempt.limited' AND created_at>? ORDER BY created_at DESC",
+        (since,),
+    ):
         detail = json.loads(r["detail"] or "{}")
         if (detail.get("source") or {}).get("kind") == login_holds.CAPACITY_KIND:
             continue  # a busy model for two minutes, not a spent subscription or spend limit
         if detail.get("bot"):
             limited[detail["bot"]] = limited.get(detail["bot"], 0) + 1
+            # Only a provider's own reset is a wait with an end; Tico's own retry time is a guess.
+            reset = detail.get("retry_after") if detail.get("provider_reset") else None
+            hits.setdefault(detail["bot"], []).append((r["created_at"], reset))
     record = providers.load(c, settings)
     company = providers.default_fallbacks(record)
     for bot, n in sorted(limited.items()):
@@ -665,6 +715,7 @@ def _bot_checks(c, settings=None):
                     f"Gateway work. {n} turn(s) stopped in the last 24 hours.",
                     f"Sign in another {login} login, or add a Docker runner.",
                 )
+                | _rest(_bot_wait(hits[bot]))
             )
         else:
             out.append(
@@ -678,6 +729,7 @@ def _bot_checks(c, settings=None):
                     f"Agent Ops: give {label} a fallback model on another provider (Settings > Bots > {label} > "
                     "Fallback), or raise its limit if the team chose one.",
                 )
+                | _rest(_bot_wait(hits[bot]))
             )
     for slug, name, count, what, oldest in health.unfinished_setup(c):
         out.append(
@@ -1140,7 +1192,6 @@ def report(c_factory, support, auth, settings, who, key):
                 filed["ticket_id"] = done["id"]
             elif task_asks.standing(c, filed["approval_id"]) in ("sent_back", "withdrawn"):
                 cleared = filed["approval_id"]  # sent back or withdrawn: the signature can be reported again
-        today = _reports_today(c)
     if cleared:
         with store.transaction() as c:
             c.execute(
@@ -1188,19 +1239,33 @@ def report(c_factory, support, auth, settings, who, key):
                 (row["signature"], approval_id, now, row["occurrences"], now),
             )
         return {"signature": row["signature"], "approval": approval_id}
-    if today >= REPORTS_PER_DAY:
-        raise Problem("support_busy", f"The Health Monitor files at most {REPORTS_PER_DAY} new reports a day.", 429)
-    bundle = diagnostics.build(store, settings, auth, owner, support.census)
-    attachment = support.previews.keep(owner.actor, bundle)
+    # A new ticket takes the `health.report` limit, the one cap on new Health tickets; a person's own report always
+    # passes and still counts. A ticket that is not sent gives its room back.
+    action_id = f"health.report:{row['signature']}:{H.new_id()}"
+    with store.transaction() as c:
+        taken = limits.take(c, action_id, {REPORT_SCOPE: REPORT_LIMIT}, person=H.is_human(who.actor))
+    if isinstance(taken, limits.Limited):
+        raise Problem(
+            "support_busy", f"The Health Monitor's new reports for the day are used up: room at {taken.until}.", 429
+        )
     from . import rule_links
 
-    ticket = support.file(
-        owner,
-        support.ticket(message=message, include_ids=True, diagnostics=attachment),
-        "health:" + row["signature"],
-        source="health_monitor",
-        asker=rule_links.agent_of(store, who),  # Agent Ops's own report: checked on the support link at its delivery
-    )
+    try:
+        bundle = diagnostics.build(store, settings, auth, owner, support.census)
+        attachment = support.previews.keep(owner.actor, bundle)
+        ticket = support.file(
+            owner,
+            support.ticket(message=message, include_ids=True, diagnostics=attachment),
+            "health:" + row["signature"],
+            source="health_monitor",
+            asker=rule_links.agent_of(
+                store, who
+            ),  # Agent Ops's own report: checked on the support link at its delivery
+        )
+    except BaseException:
+        with store.transaction() as c:
+            limits.release_action(c, action_id)
+        raise
     now = H.now()
     with store.transaction() as c:
         c.execute(
@@ -1212,19 +1277,10 @@ def report(c_factory, support, auth, settings, who, key):
     return {"signature": row["signature"], "ticket": ticket["id"]}
 
 
-def _reports_today(c):
-    """New tickets sent in the last day, including OKs asked on an earlier day. Repeat comments do not count."""
-    return c.execute(
-        "SELECT count(*) FROM health_reports h LEFT JOIN support_tickets t ON t.id=h.ticket_id "
-        "WHERE h.ticket_id IS NOT NULL AND coalesce(t.created_at,h.created_at)>?",
-        (H.shift(H.now(), hours=-24),),
-    ).fetchone()[0]
-
-
 def file_reports(store, auth, settings, support, signatures):
     """HQ calls for the Tico bugs the step found, outside any transaction, as Agent Ops: the OKs it asks are Agent Ops's. The
     same report path as the route (`report`): a ticket once, a comment when it comes back worse, an OK asked of the owner
-    when the team rule is off, and at most REPORTS_PER_DAY new tickets a day (the rest wait for the next run). First the reports a person
+    when the team rule is off, and new tickets within the `health.report` limit (the rest wait for the next run). First the reports a person
     approved since the last run are sent (`_send_approved`). With support off (TICO_SUPPORT, a demo or a rehearsal copy)
     nothing leaves for HQ and nothing is asked. A copy run from source (support.from_source) sends nothing either, and
     says so in a `health_monitor.not_reported` event. Returns {signature: answer}."""
@@ -1263,8 +1319,9 @@ def _send_approved(store, support):
     """Deliver the reports a person's click claimed (support.claimed: the click used the OK and so queued the report;
     nothing here ever claims one). Each goes as whoever asked (support.file_approved, which rechecks the giver's
     authority before the first send), under the Idempotency-Key of its OK, so a failed or over-cap send goes again and
-    HQ answers a retry with the first ticket. A Health Monitor report keeps its ticket and current occurrence baseline
-    on its health report. Returns {signature or OK id: answer}."""
+    HQ answers a retry with the first ticket. A Health Monitor report takes its room on `health.report` in
+    file_approved itself (`reserve_report`), so it waits (`support_busy`) when the day has none however it is sent. It
+    keeps its ticket and current occurrence baseline on its health report. Returns {signature or OK id: answer}."""
     from . import task_asks
 
     with store.read() as c:
@@ -1283,14 +1340,10 @@ def _send_approved(store, support):
             kept = c.execute("SELECT 1 FROM support_tickets WHERE request_key=?", ("approval:" + rid,)).fetchone()
             if rid not in queued and kept and task_asks.standing(c, rid) == task_asks.USED:
                 waiting.append({"requirement_id": rid, "asked_by_id": (task_asks.grant(c, rid) or {})["asked_by_id"]})
-        today = _reports_today(c)
     sent = {}
     for row in waiting:
         rid = row["requirement_id"]
         name = reports.get(rid) or rid
-        if today >= REPORTS_PER_DAY:
-            sent[name] = {"signature": name, "deferred": "support_busy"}
-            continue
         try:
             answer = support.file_approved(SimpleNamespace(actor=row["asked_by_id"]), rid)
         except Exception as exc:  # noqa: BLE001 - a report that cannot be sent waits for the next run
@@ -1298,8 +1351,8 @@ def _send_approved(store, support):
             sent[name] = {"signature": name, "deferred": getattr(exc, "code", None) or type(exc).__name__}
             continue
         ticket = answer["ticket"]["id"]
-        if rid in reports:
-            with store.transaction() as c:
+        with store.transaction() as c:
+            if rid in reports:
                 c.execute(
                     "UPDATE health_reports SET ticket_id=?, reported_at=?, reported_occurrences="
                     "(SELECT coalesce(max(occurrences),0) FROM health_findings WHERE signature=?) "
@@ -1307,9 +1360,29 @@ def _send_approved(store, support):
                     (ticket, H.now(), name, name, rid),
                 )
                 H.event(c, row["asked_by_id"], "health_monitor.reported", name, {"ticket": ticket})
-        today += 1
         sent[name] = {"signature": name, "ticket": ticket, "approval": rid}
     return sent
+
+
+def report_action(rid):
+    """The `health.report` action id of an OK'd Health report: one per OK, so a retry is never charged twice."""
+    return f"health.report:approval:{rid}"
+
+
+def reserve_report(c, rid):
+    """In the caller's write transaction, right before an OK'd Health report is sent (support.file_approved, whoever
+    sends it): its room on `health.report` under its OK's own action id. A room taken more than a day ago is taken
+    again, so an old reservation never passes a full day. Returns None when admitted, else the Limited answer."""
+    at = limits.clock_ms()
+    action_id = report_action(rid)
+    c.execute("DELETE FROM limit_hits WHERE action_id=? AND at<=?", (action_id, at - limits.WINDOWS["day"] * 1000))
+    taken = limits.take(c, action_id, {REPORT_SCOPE: REPORT_LIMIT}, now_ms=at)
+    return taken if isinstance(taken, limits.Limited) else None
+
+
+def release_report(c, rid):
+    """A reserved Health report that was not sent gives its room back."""
+    limits.release_action(c, report_action(rid))
 
 
 def check(store, auth, settings, support=None):

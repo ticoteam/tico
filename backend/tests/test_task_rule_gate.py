@@ -187,13 +187,13 @@ def test_a_fault_in_the_rule_lookup_is_a_503_and_writes_nothing(ruled, monkeypat
     assert row(api, task["id"])["status"] != "done" and judge.calls == []
 
 
-def test_the_judge_being_out_lets_the_write_go_with_an_unchecked_event(ruled):
+def test_the_judge_being_out_holds_a_bots_write_fail_closed(ruled):
     api, judge = ruled
     color_rule(api)
     judge.fail = RuntimeError("provider down")
     task = task_for_ops(api)
     got = done_by_ops(api, task, "Our favorite color is red.")
-    assert "held" not in got and row(api, task["id"])["status"] == "done"
+    assert "held" in got and row(api, task["id"])["status"] != "done"
     assert reasons(api) == ["error"]
 
 
@@ -206,9 +206,12 @@ def problem(got):
 
 
 def no_calls_left(monkeypatch):
+    """The day's rule-check calls spent: the shared cap a Warn-only check reads, and a bot's enforcing room."""
+    from backend import limits
     from backend import org_rule_check as K
 
     monkeypatch.setattr(K.B, "daily_cap", lambda *a, **k: 0)
+    monkeypatch.setattr(K, "reserve_gate", lambda *a, **k: limits.Limited("full", 0))
 
 
 def all_slots_busy(monkeypatch):
@@ -294,9 +297,9 @@ def test_a_bots_ask_a_warn_rule_finds_broken_is_asked_with_the_warning(ruled):
 def test_a_bot_spending_the_days_calls_cannot_then_ask_unchecked(ruled, monkeypatch):
     api, judge = ruled
     color_rule(api)
-    from backend import org_rule_check as K
+    from backend import limits
 
-    monkeypatch.setattr(K.B, "daily_cap", lambda settings, who: 1)
+    monkeypatch.setitem(limits.CEILINGS, "decide.gate_author", {"day": 1})
     task = task_for_ops(api)
     bots_ask(api, task, "OK the launch day plan?")  # the day's one call
     assert len(judge.calls) == 1
@@ -349,6 +352,35 @@ def test_a_warn_only_done_note_or_persons_ask_with_every_call_slot_busy_is_saved
     got = done_by_ops(api, other, "All shipped.")
     assert "held" not in got and row(api, other["id"])["status"] == "done"
     assert set(reasons(api)) == {"busy"}
+
+
+def test_a_persons_write_with_the_days_calls_spent_is_never_held(ruled, monkeypatch):
+    """A person's own write goes unchecked when the people's calls are spent, its judged part under a Directory
+    check included: the Directory clearing it at commit never leaves the spent calls to hold it."""
+    from backend import org_rule_check as K
+    from backend import task_rule_gate
+
+    api, judge = ruled
+    made = rule(api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}})
+    no_calls_left(monkeypatch)
+    task = task_for_ops(api)
+    post(api, f"tasks/{task['id']}/asks", {"to": "ben", "line": "Is red okay?", "kind": "ok", "version": 1})
+    assert len(asks_on(api, task)) == 1 and judge.calls == []
+    block = {"id": made["id"], "version": made["version"], "if_broken": "block", "text": COLOR}
+    spent = {
+        "author": "human:ana",
+        "operation": "message",
+        "outcome": "unchecked",
+        "error": "day_cap",
+        "rules": [block],
+    }
+    spent |= {"recipients": ["human:ben"], "broken": [], "matched": [[made["id"], made["version"]]]}
+    structured = {"check": "structured", "author": "human:ana", "operation": "message", "judged": spent}
+    assert task_rule_gate.held_locally(spent) == spent
+    kept = task_rule_gate.held_locally(structured)
+    assert kept["judged"] == spent
+    with api.app.state.store.transaction() as c:
+        assert K.apply(c, kept) is None
 
 
 def test_a_rule_past_what_one_call_judges_still_holds_the_write(ruled, monkeypatch):

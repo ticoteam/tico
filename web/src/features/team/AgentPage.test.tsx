@@ -9,8 +9,8 @@ import { directoryQuery, queryClient, type Actor } from '@/data';
 // eslint-disable-next-line no-restricted-imports -- the test hands the page a stream event, as the shell's startLive does
 import { dispatch, installPatchers, resetPatchState } from '@/live/patch';
 import { needed } from './LastRun';
-import { fileName, fileOpen, lineOf, rowOf } from './model';
-import { agentsQuery, groupsQuery, type AgentFile, type AgentRow, type Group, type LastStop, type TaskTab } from './queries';
+import { fileName, fileOpen } from './model';
+import { agentsQuery, groupsQuery, type AgentFile, type AgentRow, type Group, type LastStop } from './queries';
 import { TeamWho } from './TeamWho';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -62,35 +62,6 @@ const byId = Object.fromEntries(actors.flatMap((a) => [[a.id, a], [a.slug ?? a.i
 const groups: Group[] = [{ id: 'g1', name: 'Design', parent: '', lead: 'human:p1', bots: ['0190-ana'], bot_slugs: ['ana'], people: ['p1'], order: 0 }];
 const roster: AgentRow[] = [{ id: '0190-ana', slug: 'ana', display_name: 'Ana', revision: 3 } as AgentRow];
 
-const defaults: TaskTab[] = [
-  { builtin: 'needs', name: 'Needs you', show_count: true, conditions: [{ field: 'needs', value: 'you' }] },
-  { builtin: 'done', name: 'Done recently', show_count: true },
-];
-const launch: TaskTab = { name: 'Launch', show_count: true, conditions: [{ field: 'label', value: 'launch' }] };
-const layout = (tabs: TaskTab[], canEdit = true) => ({ status: 200, body: { bot: '0190-ana', tabs, widgets: [], saved: true, can_edit: canEdit } });
-const task = (id: string, title: string) => ({ id, number: null, title, status: 'open', pipeline_id: null, updated_at: '2026-11-18T10:00:00Z' });
-
-/** Ana's page, her lists as `tabs`, the Launch list (c2) showing two of its five tasks; a PUT answers `put` when given. */
-function lists(tabs: TaskTab[], put?: (body: { tabs: TaskTab[] }) => Reply, canEdit = true) {
-  let now = tabs;
-  serve((url, method) => {
-    if (url.endsWith('/bots/ana/task-tabs') && method === 'PUT') {
-      const body = sent.at(-1)?.body as { tabs: TaskTab[] };
-      const r = put?.(body) ?? layout(body.tabs);
-      if (r.status === 200) now = body.tabs;
-      return r;
-    }
-    if (url.endsWith('/bots/ana/task-tabs')) return layout(now, canEdit);
-    if (url.includes('/task-tabs/tasks?tab=c2'))
-      return { status: 200, body: { tabs: [{ key: 'c2', name: 'Launch', count: 5, ids: ['t2', 't1'] }], tasks: [task('t1', 'Draft the post'), task('t2', 'Pick the date')] } };
-    if (url.includes('/task-tabs/tasks')) return { status: 200, body: { tabs: [], tasks: [] } };
-    return undefined;
-  });
-  show(<TeamWho who="ana" />, '/team/ana');
-}
-
-const putBody = () => sent.find((s) => s.method === 'PUT')?.body as { tabs: TaskTab[] } | undefined;
-
 beforeEach(() => {
   queryClient.clear();
   queryClient.setQueryData(['me'], { id: 'human:p1', email: '', role: 'person', slug: null });
@@ -99,126 +70,6 @@ beforeEach(() => {
   queryClient.setQueryData(agentsQuery.queryKey, roster);
 });
 afterEach(() => vi.unstubAllGlobals());
-
-describe('Its own lists @s611 @s653', () => {
-  it('writes a row the way the server stores it, and back', () => {
-    expect(rowOf({ field: 'status', value: 'open,done' })).toEqual({ field: 'status', value: ['open', 'done'] });
-    expect(rowOf({ field: 'created_within', value: '7' })).toEqual({ field: 'created_within', value: 7 });
-    expect(rowOf({ field: 'due', value: 'overdue' })).toEqual({ field: 'due', value: 'overdue' });
-    expect(rowOf({ field: 'due', value: '3' })).toEqual({ field: 'due', value: 3 });
-    expect(lineOf({ field: 'status', value: ['open', 'closed'] })).toEqual({ field: 'status', value: 'open,closed' });
-  });
-
-  it('shows each of its own lists as a section, newest first, with the count; the defaults are not repeated', async () => {
-    lists([...defaults, launch]);
-    const section = await screen.findByRole('region', { name: 'Launch' });
-    await waitFor(() => expect(section.querySelectorAll('.row')).toHaveLength(2));
-    expect(section.querySelectorAll('.row-title')[0]?.textContent).toBe('Pick the date');
-    expect(within(section).getByText('3 more')).toBeTruthy();
-    expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
-    expect(screen.queryByRole('region', { name: 'Done recently' })).toBeNull();
-  });
-
-  it('"N more" reads the next page from its next and shows it under the first', async () => {
-    const tabs: TaskTab[] = [{ name: 'Launch', show_count: true, conditions: [{ field: 'label', value: 'launch' }] }];
-    serve((url) => {
-      if (url.endsWith('/bots/ana/task-tabs')) return layout(tabs);
-      if (url.includes('/task-tabs/tasks?tab=c0&before='))
-        return ok({ tabs: [{ key: 'c0', name: 'Launch', count: 3, ids: ['t3'], next: null }], tasks: [task('t3', 'Book the room')] });
-      if (url.includes('/task-tabs/tasks?tab=c0'))
-        return ok({ tabs: [{ key: 'c0', name: 'Launch', count: 3, ids: ['t1', 't2'], next: '2026-11-01|t2' }], tasks: [task('t1', 'Draft the post'), task('t2', 'Pick the date')] });
-      return undefined;
-    });
-    show(<TeamWho who="ana" />, '/team/ana');
-    const section = await screen.findByRole('region', { name: 'Launch' });
-    fireEvent.click(await within(section).findByRole('button', { name: '1 more' }));
-    expect(await within(section).findByText('Book the room')).toBeTruthy();
-    expect(reads.some((u) => u.includes('before=2026-11-01%7Ct2'))).toBe(true);
-    expect(within(section).queryByText('1 more')).toBeNull();
-  });
-
-  it('has no list controls for someone who may not change them', async () => {
-    lists([...defaults, launch], undefined, false);
-    const section = await screen.findByRole('region', { name: 'Launch' });
-    expect(within(section).queryByRole('button', { name: 'Launch options' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    await screen.findByRole('menuitem', { name: 'Dream' });
-    expect(screen.queryByRole('menuitem', { name: 'New list' })).toBeNull();
-  });
-
-  it('adds a list from the page’s More menu, after the ones there', async () => {
-    lists([...defaults, launch]);
-    await screen.findByRole('region', { name: 'Launch' });
-    fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'New list' }));
-    const dialog = await screen.findByRole('dialog', { name: 'New list' });
-    expect(within(dialog).getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
-    fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Mine' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(putBody()?.tabs.map((t) => t.name)).toEqual(['Needs you', 'Done recently', 'Launch', 'Mine']));
-    const body = putBody();
-    expect(body?.tabs[3]).toEqual({ name: 'Mine', show_count: true, conditions: [{ field: 'assigned_to', value: 'this_bot' }] });
-    // A default keeps its own filter; Done recently is sent without one, and the widgets are left as they are.
-    expect(body?.tabs[0]?.conditions).toEqual([{ field: 'needs', value: 'you' }]);
-    expect(body?.tabs[1]).toEqual({ builtin: 'done', name: 'Done recently', show_count: true });
-    expect(body && 'widgets' in body).toBe(false);
-    expect(await screen.findByRole('region', { name: 'Mine' })).toBeTruthy();
-  });
-
-  it('renames a list and changes its filter', async () => {
-    lists([...defaults, launch]);
-    const section = await screen.findByRole('region', { name: 'Launch' });
-    fireEvent.click(within(section).getByRole('button', { name: 'Launch options' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Edit list' });
-    expect((within(dialog).getByLabelText('Row 1 value') as HTMLInputElement).value).toBe('launch');
-    fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Launch week' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Add row' }));
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Done' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
-    await waitFor(() =>
-      expect(putBody()?.tabs[2]).toEqual({
-        name: 'Launch week',
-        show_count: true,
-        conditions: [
-          { field: 'label', value: 'launch' },
-          { field: 'status', value: ['open', 'done'] },
-        ],
-      }),
-    );
-    expect(await screen.findByRole('region', { name: 'Launch week' })).toBeTruthy();
-  });
-
-  it('removes a list', async () => {
-    lists([...defaults, launch]);
-    const section = await screen.findByRole('region', { name: 'Launch' });
-    fireEvent.click(within(section).getByRole('button', { name: 'Launch options' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }));
-    await waitFor(() => expect(putBody()?.tabs.map((t) => t.name)).toEqual(['Needs you', 'Done recently']));
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Launch' })).toBeNull());
-  });
-
-  it('puts a removed list back when the server refuses', async () => {
-    lists([...defaults, launch], () => ({ status: 403, body: { error: { code: 'forbidden', detail: 'Only the bot or a person who manages it changes its sidebar' } } }));
-    const section = await screen.findByRole('region', { name: 'Launch' });
-    fireEvent.click(within(section).getByRole('button', { name: 'Launch options' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }));
-    await waitFor(() => expect(putBody()).toBeTruthy());
-    expect(await screen.findByRole('region', { name: 'Launch' })).toBeTruthy();
-  });
-
-  it('shows a Pipeline row from an older layout and saves only once it is removed', async () => {
-    lists([...defaults, { name: 'Launch', show_count: true, conditions: [{ field: 'pipeline', value: ['p1'] }] }]);
-    const section = await screen.findByRole('region', { name: 'Launch' });
-    fireEvent.click(within(section).getByRole('button', { name: 'Launch options' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Edit list' });
-    expect(within(dialog).getByText('Pipeline')).toBeTruthy();
-    expect(within(dialog).getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove row 1' }));
-    expect(within(dialog).getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
-  });
-});
 
 const file = (over: Partial<AgentFile>): AgentFile =>
   ({
@@ -428,6 +279,33 @@ describe('Last run @s639', () => {
     expect(within(dialog).getByText('The run ended with an error before it finished.')).toBeTruthy();
     expect(within(dialog).getByText('Yes: a person who manages this agent decides whether to try it again.')).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: 'Review' })).toBeNull();
+  });
+});
+
+describe('Assigned to others', () => {
+  const task = (id: string, title: string) => ({ id, number: null, title, status: 'open', pipeline_id: null, owner_id: 'human:p2', updated_at: '2026-11-18T10:00:00Z' });
+  const page = (count: number, tasks: ReturnType<typeof task>[], next: string | null) =>
+    ok({ bot: '0190-ana', tabs: [{ key: 'others', name: 'Assigned to others', count, ids: tasks.map((t) => t.id), next }], tasks });
+
+  it('shows what it asked others to do, not Nothing yet, when that is all it has', async () => {
+    serve((url) => (url.includes('/bots/ana/task-tabs/tasks?tab=others') ? page(1, [task('t1', 'Book the venue')], null) : undefined));
+    show(<TeamWho who="ana" />, '/team/ana');
+    const section = await screen.findByRole('region', { name: 'Assigned to others' });
+    expect(within(section).getByText('Book the venue')).toBeTruthy();
+    expect(screen.queryByText('Nothing yet')).toBeNull();
+  });
+
+  it('reads the next page from its cursor on N more', async () => {
+    serve((url) => {
+      if (!url.includes('/bots/ana/task-tabs/tasks?tab=others')) return undefined;
+      return url.includes('before=') ? page(3, [task('t3', 'Order the chairs')], null) : page(3, [task('t1', 'Book the venue'), task('t2', 'Print the menus')], '2026-11-18|t2');
+    });
+    show(<TeamWho who="ana" />, '/team/ana');
+    const section = await screen.findByRole('region', { name: 'Assigned to others' });
+    fireEvent.click(await within(section).findByRole('button', { name: '1 more' }));
+    expect(await within(section).findByText('Order the chairs')).toBeTruthy();
+    expect(reads.some((u) => u.includes('tab=others') && u.includes('before=2026-11-18%7Ct2'))).toBe(true);
+    expect(within(section).queryByRole('button', { name: /more/ })).toBeNull();
   });
 });
 

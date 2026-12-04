@@ -734,7 +734,7 @@ def in_person_name(message):
 def typed_by_person(message):
     """Whether a message is in a person's name and typed by their own hand: not delegated (the Assistant, Agent Ops, a
     token; a carrier copies its source's refs.via). Only that lifts a safeguard against runaway automatic runs and
-    spend: the 7 runs and level person, a retry backoff, a usage-limit cooldown. typed_by_person_sql is the row test."""
+    spend: the automatic-run limits, a retry backoff, a usage-limit cooldown. typed_by_person_sql is the row test."""
     return in_person_name(message) and not delegated((message or {}).get("refs"))
 
 

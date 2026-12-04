@@ -9,8 +9,7 @@ Read this before you draft a strategy, judge a bet, file a goal proposal, or rea
   `how` (how we sell) and `not` (what we won't do), plus any extra the owner adds. `proof_since` says when proof last changed. The owner writes it, never you; your drafts are proposals.
 - A bet is `proposed`, `active` or `retired`. Three to five bets (at most seven active). Every active bet has a `rules_out` and a
   `wrong_if`: a KPI with a threshold, a market entity, or a sentence with a check-by date.
-- Goals carry the bet they serve (`--bet` on `tico goal create|update`). Drafting is `playbooks/draft-the-strategy.md`; a bet whose
-  wrong-if trips is `playbooks/bet-tripped.md`.
+- Goals carry the bet they serve (`--bet` on `tico goal create|update`). Drafting is `playbooks/draft-the-strategy.md`.
 
 ## Goals
 - Humans and bots set goals; a goal takes no KPIs. A bet's health is the worst colour of its live goals.

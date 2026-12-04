@@ -52,12 +52,7 @@ LONGEST = 60
 
 
 def _word(c: sqlite3.Connection, key: str, value: object) -> str:
-    """One value as a person reads it: a name for a teammate, a factory's name, "none" for nothing. No `max_snoozes`
-    is the default number, not no limit."""
-    if key == "max_snoozes" and value is None:
-        from .task_engine import MAX_SNOOZES
-
-        return f"the default, {MAX_SNOOZES}"
+    """One value as a person reads it: a name for a teammate, a factory's name, "none" for nothing."""
     if value is None or value == "" or value == [] or value == {}:
         return "none"
     if isinstance(value, bool):

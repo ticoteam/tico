@@ -61,10 +61,6 @@ def test_general_manager_paths_send_what_the_hand_branch_sent(monkeypatch):
     assert task_work._no_key({"operation_id": None}) == {}
     status = run_line(["general-manager", "status"], monkeypatch)
     assert status["tools"] == [["tico_general_manager", {}]]
-    on = run_line(["general-manager", "on"], monkeypatch)
-    assert on["tools"] == [["tico_general_manager_set", {"on": True, "operation_id": None}]]
-    schedule = run_line(["general-manager", "schedule", "daily", "--at", "08:00"], monkeypatch)
-    assert schedule["tools"][0][1] == {"at": "08:00", "operation_id": None, "preset": "daily"}
     bot = run_line(["general-manager", "bot", "off"], monkeypatch)
     assert bot["tools"] == [["tico_general_manager_set", {"bot": "off", "operation_id": None}]]
 

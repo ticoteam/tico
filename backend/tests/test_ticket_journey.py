@@ -11,7 +11,10 @@ GitHub and the model behind Jev are doubles (helpers/ticket_journey.py). One jou
 
 import pytest
 
+from backend import decide_groups as DG
 from backend import pipeline_settings as PS
+from backend import stage_rule_timers as T
+from backend.store import H
 from backend.tests.helpers import ticket_journey as J
 from backend.tests.helpers.fake_github import FakeGitHub
 from backend.tests.helpers.fresh_install import booted, environment  # noqa: F401
@@ -316,24 +319,58 @@ def test_the_person_sends_the_spec_back_and_the_owner_writes_it_again(co):
     co.clean()
 
 
+class Stalled:
+    """Decide as a double for the Stuck check (stage_rules.STUCK_CHECK): every task it is asked about waits on nothing
+    outside and has stalled."""
+
+    WORDS = {"waiting_external": "no", "progress": "stalled"}
+
+    def __call__(self, state, questions, label=None):
+        parts = DG.split(state, questions)
+        mine = [own for _, _, own in parts] if parts else [{q: q for q in questions}]
+        answers = {}
+        for own in mine:
+            for asked, key in own.items():
+                word = self.WORDS.get(asked)
+                if questions[key]["type"] == "noul":
+                    answers[key] = {"noul": {"yes": 0.95, "no": 0.05}.get(word, 0.5)}
+                else:
+                    answers[key] = {"choice": word or "unsure", "confidence": 0.9}
+        return {"answers": answers, "model": "fake"}
+
+
 def test_an_owner_that_keeps_stopping_goes_to_the_manager_who_can_settle_it(co):
-    """The owner ends run after run in Build without doing the work: it is woken again after 15 minutes, 15 minutes
-    and an hour (a run that finished is not woken 2 minutes on), then the task goes to the pipeline's Manager, who can
-    reassign it, snooze it, move it on and move it back; a person's request is theirs or its owner's to close."""
+    """The owner ends its run in Build without doing the work. Quiet for 2 hours, the Stuck check asks Decide, which
+    calls it stalled: it wakes the owner. The owner stops again, and the next look tells the pipeline's Manager, before
+    any person is asked. The Manager can reassign it, snooze it, move it on and move it back; a person's request is
+    theirs or its owner's to close."""
     before = co.needs_you()
     task = to_build(co)
     co.handoff(task, "Build", co.owner).end("I could not do it.")
-    for minutes in (16, 16, 61):
+    decide = Stalled()
+
+    def look(minutes):
         co.later(minutes)
         co.beat()
-        again = co.turn_on(co.owner, task, f"again {minutes} minutes after it stopped")
-        again.end("I could not do it.")
-    co.later(3)
-    co.beat()
-    woken = [bot for bot, queued in co.queued() if queued == task]
-    assert woken == ["product-manager"], f"after the owner stopped for good, the queued wakes are {woken}"
-    manager = co.turn_on("product-manager", task, "after the owner stopped")
-    assert co.new_in_list(before) == [], "a stopped owner reached the person before the Manager had a try"
+        T.monitor_sweep(co.api.app.state.store, engine=decide)
+
+    look(119)
+    assert [bot for bot, queued in co.queued() if queued == task] == [], "the Stuck check looked before 2 h quiet"
+    look(3)
+    again = co.turn_on(co.owner, task, "by the Stuck check after 2 h quiet")
+    assert "looks stalled" in again.wake, f"the owner's wake does not say why: {again.wake[:300]}"
+    again.end("I could not do it.")
+    look(31)
+    told = co.rows(
+        "SELECT recipient_id FROM messages WHERE json_extract(refs, '$.monitor') IS NOT NULL "
+        "AND json_extract(refs, '$.task')=? AND recipient_id<>?",
+        (task, co.actor(co.owner)),
+    )
+    assert [co.slug_of(r["recipient_id"]) for r in told] == ["product-manager"], (
+        f"after the owner stopped again, the Stuck check told {told}. {co.line(task)}"
+    )
+    manager = co.turn_on("product-manager", task, "told by the Stuck check")
+    assert co.new_in_list(before) == [], "a stalled owner reached the person before the Manager had a try"
 
     def settle(*argv):
         manager.cli("task", *argv, "--version", manager.version(task))
@@ -354,7 +391,7 @@ def test_an_owner_that_keeps_stopping_goes_to_the_manager_who_can_settle_it(co):
     settle("reassign", task, "product-manager", "-m", "The owner is stuck.")
     assert co.task(task)["owner_id"] == co.actor("product-manager"), f"the reassign did not take. {co.line(task)}"
     settle("reassign", task, co.owner, "-m", "Back to its owner.")
-    settle("snooze", task, "--until", "2099-01-01", "-m", "Waits for a grant.")
+    settle("snooze", task, "--until", H.shift(H.now(), days=7)[:10], "-m", "Waits for a grant.")
     manager.cli("task", "unsnooze", task)
     settle("move", task, "next", "-m", "Built elsewhere.")
     assert co.task(task)["stage"]["name"] == "Review 1", f"the move on did not take. {co.line(task)}"

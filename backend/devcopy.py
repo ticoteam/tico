@@ -120,7 +120,7 @@ EMPTY = (
     "watcher_items",
     "watcher_refs",
     "task_manager_seen",
-    "task_manager_reports",  # the General Manager's repeat ledger and last checks: the copy starts its hourly report fresh
+    "task_manager_reports",  # the retired General Manager report's ledger and last checks: nothing reads them
     "bookkeeper_seen",
     "bookkeeper_watch_listed",  # the Finance Owner's ledgers: the copy starts its checks fresh
     "org_rule_holds",  # org rules: a held output could still be sent anyway from the copy
@@ -643,6 +643,10 @@ KEEP = frozenset(
         "task_verdicts",
         "task_verdict_wakes",
         "stage_skips",
+        # Each sweep Monitor's state on a task, and the messages a wake Monitor still holds (backend/monitor_core.py):
+        # kept with their tasks and messages.
+        "monitor_checks",
+        "monitor_pending",
         # Flow's opinion on each ask (backend/flow_opinions.py): kept with its tasks.
         "ask_opinions",
         # A person's snooze of one ask in their own Needs you (backend/ask_snoozes.py): kept with its tasks.

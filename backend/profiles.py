@@ -55,6 +55,7 @@ DOER, REVIEWER, LEAD, MANAGER, RESPONDER, MONITOR, CUSTOM = (
     "custom",
 )
 NAMES = (DOER, REVIEWER, LEAD, MANAGER, RESPONDER, MONITOR, CUSTOM)
+WATCHER = "monitor"  # stored value; shown as "Watcher" (a Monitor is a decision-model check, backend/monitor_core.py)
 DIGEST_HOUR = 9  # a lead's digest, in the team's time zone
 MATERIALISED = "profile"  # `created_by` of the rows a custom profile copied into the rules table
 # Traditional gate requests require a parent; explicit release QA can cover an entire release.

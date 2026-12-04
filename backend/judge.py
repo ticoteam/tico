@@ -672,9 +672,9 @@ def config(request: Request, deps: Injected):
 
 
 @router.get("/api/v2/decisions/readout")
-def readout(request: Request, deps: Injected, days: int = 7):
+def readout(request: Request, deps: Injected, days: int = 7, monitor_id: str | None = None):
     """The Decide readout over the last `days` (backend/decide_readout.py): the same readers as the config above,
-    since it names no caller, no state and no free-text label."""
+    since it names no caller, no state and no free-text label. `monitor_id`: one Monitor's calls only."""
     from .decide_readout import MAX_DAYS, readout as build
 
     store = deps.store
@@ -685,7 +685,7 @@ def readout(request: Request, deps: Injected, days: int = 7):
     if not 1 <= days <= MAX_DAYS:
         raise Problem("invalid", f"days is 1 to {MAX_DAYS}", 422)
     with store.read() as c:
-        return build(c, settings, days)
+        return build(c, settings, days, monitor_id=monitor_id)
 
 
 @router.post("/api/v2/decisions")

@@ -151,7 +151,7 @@ def test_a_failure_told_while_snoozed_is_a_quiet_note_and_the_next_one_wakes_the
     row = _task(store)
     with store.transaction() as c:
         seen = E.task(c, row["id"])["version"]
-        E.snooze(c, row["id"], OWNER, "waiting on the vendor", "2099-01-01T00:00:00Z", seen_version=seen)
+        E.snooze(c, row["id"], OWNER, "waiting on the vendor", H.shift(H.now(), days=7), seen_version=seen)
         assert _failed(c, row, ["who"], "One") == "note"
         quiet = c.execute(
             "SELECT count(*) FROM messages WHERE json_extract(refs, '$.task')=? AND wake_key LIKE '%:quiet:%'",

@@ -39,15 +39,18 @@ is_human: Callable[[object], bool] = _core.is_human
 NEXT, DONE, CLOSED, REOPEN = "next", "done", "closed", "reopen"
 LOG = logging.getLogger("tico.task_engine")
 MAX_DEPTH = 5  # sub-tasks nest at most this deep (C20)
-MAX_SNOOZES = 3  # a bot's snoozes in one stage when its pipeline sets no number (`pipelines.max_snoozes`)
+# A bot's snooze ends within BOT_SNOOZE_DAYS, and one it gives no end ends after BOT_SNOOZE_DEFAULT_DAYS: no bot sets a
+# task aside for good. How often it may snooze one is the `task.snooze` limit (backend/limits.py). A person's snooze may
+# have no end.
+BOT_SNOOZE_DAYS = 30
+BOT_SNOOZE_DEFAULT_DAYS = 7
 # What a bot whose snooze is refused is told: a wait that another task ends is a dependency, and a wait on a person is
 # an ask (the spec "A blocked task shows as Blocked, never Snoozed"). A snooze is only "look again on a date".
 BLOCKED = (
     "Blocked? tico task relate <id> depends_on #N. Waiting on a person or a decision? Ask them with a ❓ on the task."
 )
 CUSTOMER_WAIT_DAYS = 30
-# Seconds after a change before the never-stuck check looks at the task, and its gap before retrying a run that was cut
-# off. A run that finished is not woken this soon (never_stuck._ladder).
+# Seconds after a run was cut off (a crash, a limit) before the never-stuck check starts it again (never_stuck._cut_off).
 FIRST_TRY_S = 120
 # How long after a close or a Done its Undo gives back the visit it ended (the toast's five seconds, its hover and a
 # slow line included). Later, or by anyone else, the Undo of a close is an ordinary reopen (`_undoes_close`) and the
@@ -622,9 +625,8 @@ def _open_visit(conn: "sqlite3.Connection", task_id: str, stage_id: str, how: st
     H = _h()
     visit_id = H.new_id()
     conn.execute(
-        "INSERT INTO visits (id, task_id, stage_id, entered_at, entered_how, last_change_at, next_try_at) "
-        "VALUES (?,?,?,?,?,?,?)",
-        (visit_id, task_id, stage_id, ts, how, ts, H.shift(ts, seconds=FIRST_TRY_S)),
+        "INSERT INTO visits (id, task_id, stage_id, entered_at, entered_how, last_change_at) VALUES (?,?,?,?,?,?)",
+        (visit_id, task_id, stage_id, ts, how, ts),
     )
     from . import waiting_on
 
@@ -895,7 +897,7 @@ def _event(
 
 
 def _turn_of(conn: "sqlite3.Connection", row: Row, waits: "list[Any] | None" = None) -> tuple[str | None, str]:
-    """The one bot to wake about an open task now, as the never-stuck ladder picks it (`waiting_on.turn`), and the
+    """The one bot to wake about an open task now (`waiting_on.turn`), and the
     lead its wake starts with when it is not the owner: a stage with nobody set wakes the manager bot to pick someone
     (C25); a bot named on an OK is told what it is asked. None when it is nobody's turn, or a person's. `waits` saves
     reading them again when the caller has them."""
@@ -930,9 +932,9 @@ def _wake_turn(
     source: str | None = None,
     wake_key: str | None = None,
 ) -> str | None:
-    """Tell whoever has the turn in a stage the task just entered, once per visit: the bot the ladder would wake, and
+    """Tell whoever has the turn in a stage the task just entered, once per visit: the bot whose turn it is, and
     each other bot an OK or an answer names while it has a turn too (its ask's one wake: task_wakes.ask). A person is
-    not told: their list is a read. After that the ladder tries only its own bot. `lead` opens the wake when the turn's
+    not told: their list is a read. `lead` opens the wake when the turn's
     own lead says nothing; `refs`, `trigger` and `source` are a new task's own (`enter`). The task's wait span follows
     the waits read here (wait_spans.sync)."""
     from . import wait_spans
@@ -985,7 +987,7 @@ def _sync_wait(conn: "sqlite3.Connection", task_id: str) -> None:
 def _drop_stale(conn: "sqlite3.Connection", task_id: str) -> int:
     """The turn may have gone to someone else: cancel the wakes still queued for a bot that has no turn on the task
     now, and keep those of a bot that still has one, a bot named on an OK or an answer included (R2). A snoozed or
-    ended task, or one at level `person`, keeps none. Its wait span follows the waits read here (wait_spans.sync)."""
+    ended task keeps none. Its wait span follows the waits read here (wait_spans.sync)."""
     from . import wait_spans
     from . import waiting_on as W
 
@@ -1060,7 +1062,7 @@ def pick_again(conn: "sqlite3.Connection", task_id: str) -> bool:
     _write(conn, task_id, **fields)
     _picked(conn, task_id, str(visit["id"]), row["stage"], choice)
     stage_read(conn, task_id, row["stage"])
-    _reset_ladder(conn, visit, ts, SYSTEM)
+    _mark_change(conn, visit, ts, SYSTEM)
     _owned(conn, row, _task(conn, task_id), SYSTEM)
     moved = _task(conn, task_id)
     if _turn_of(conn, moved)[0] == choice.bot:
@@ -1649,6 +1651,15 @@ def move(
         updated_at=ts,
         **extra,
     )
+    if (status == "closed") != (row.get("status") == "closed"):
+        # A Health task a person closes acknowledges the signal it showed; a reopen takes that back. In this
+        # transaction, so no Health scan sees the close without its acknowledgment.
+        from . import health_monitor
+
+        if status == "closed":
+            health_monitor.on_task_closed(conn, task_id, by, ts)
+        else:
+            health_monitor.on_task_reopened(conn, task_id)
     entered_visit = _restore_visit(conn, restored) if restored else _open_visit(conn, task_id, target["id"], how, ts)
     if restored:
         stage_skips.unclear(conn, task_id, str(restored["left_at"]))  # the same visit, the same cycle
@@ -2009,14 +2020,13 @@ def _ended(conn: "sqlite3.Connection", row: Row, by: str) -> bool:
         "ORDER BY l.created_at, l.id",
         (link["visit_id"],),
     ).fetchall()
-    _reset_ladder(conn, above["visit"], _h().now(), by)
+    _mark_change(conn, above["visit"], _h().now(), by)
     above = _task(conn, above["id"])
     target, _ = _turn_of(conn, above)
     if not target and _may_wake_owner(above):
         target = str(above["owner_id"])
     if not target:
-        level = _part(above, "visit").get("level")
-        why = "snoozed" if above.get("snooze") else "person_level" if level == "person" else "no_bot_owner"
+        why = "snoozed" if above.get("snooze") else "no_bot_owner"
         _no_parent_wake(why, above["id"], row["id"])
     if target:
         from . import waiting_on as W
@@ -2040,13 +2050,8 @@ def _ended(conn: "sqlite3.Connection", row: Row, by: str) -> bool:
 
 def _may_wake_owner(row: Row) -> bool:
     """Whether a filing task's owner bot may hear that what it filed ended, though nobody has a turn (a person's OK
-    waits): the task is open, not snoozed and not at level person (task_wakes.may_start holds those too)."""
-    return (
-        row["status"] == "open"
-        and not row.get("snooze")
-        and (_part(row, "visit").get("level") or "owner") != "person"
-        and is_bot(row.get("owner_id"))
-    )
+    waits): the task is open and not snoozed (task_wakes.may_start holds those too)."""
+    return row["status"] == "open" and not row.get("snooze") and is_bot(row.get("owner_id"))
 
 
 def _no_parent_wake(why: str, parent_id: str, filed_id: str) -> None:
@@ -2172,12 +2177,11 @@ def _tell_manager(conn: "sqlite3.Connection", row: Row, text: str, what: str) ->
 
 
 TICOS_DONE = "Nothing else holds the task now"
-STUCK_TITLE = "Stuck"  # the heading of a stopped task's question (never_stuck.ask_person), kept in its settings
 
 
 def stuck_ask(requirement: Row) -> bool:
-    """A question on this visit taken back once nothing else holds the task: a stopped task's (never_stuck.ask_person,
-    by its heading) or a feature's about the task's own work (`ends_with_task`, backend/person_asks.py)."""
+    """A question on this visit taken back once nothing else holds the task: a feature's about the task's own work
+    (`ends_with_task`, backend/person_asks.py)."""
     if not requirement.get("visit_id"):
         return False
     settings: object = requirement.get("settings")
@@ -2185,7 +2189,7 @@ def stuck_ask(requirement: Row) -> bool:
     if not isinstance(found, dict):
         return False
     said = cast("dict[str, object]", found)
-    return said.get("title") == STUCK_TITLE or bool(said.get("ends_with_task"))
+    return bool(said.get("ends_with_task"))
 
 
 def advance(conn: "sqlite3.Connection", task_id: str) -> Row | None:
@@ -2200,8 +2204,8 @@ def advance(conn: "sqlite3.Connection", task_id: str) -> Row | None:
     target = next_stage(conn, row)
     unmet = R.unmet(conn, row)
     if target and unmet and all(stuck_ask(s.requirement) for s in unmet):
-        # Only a stopped task's question is left (never_stuck.ask_person): what it asked about is over (the bot
-        # finished, the release came), so it is taken back and the task moves on.
+        # Only a question about the task's own work is left: what it asked about is over (the bot finished, the
+        # release came), so it is taken back and the task moves on.
         hub = _h()
         for standing in unmet:
             conn.execute("UPDATE requirements SET withdrawn_at=? WHERE id=?", (hub.now(), standing.requirement["id"]))
@@ -2276,7 +2280,7 @@ def move_on_past_own_snooze(conn: "sqlite3.Connection", task_id: str, why: str, 
     stage_skips.owe(conn, row)
     conn.execute("SAVEPOINT move_on_past_own_snooze")
     try:
-        unsnooze(conn, task_id, SYSTEM, why)
+        unsnooze(conn, task_id, SYSTEM, why, consequence="moved_on")  # the move wakes the next stage's owner
         moved = advance(conn, task_id) is not None
     except H.Refused:  # logged by `advance`
         moved = False
@@ -2394,7 +2398,7 @@ def reassign(
         _refuse(conn, by, "task_ended", f"The task is {row['stage']['name']}. Reopen it first.", task_id)
     from . import paid_renders
 
-    held_by = paid_renders.holder(conn, task_id)  # who its paid shots wait on, compared once the ladder is reset
+    held_by = paid_renders.holder(conn, task_id)  # who its paid shots wait on, compared once the change is marked
     owner = owner or None
     if owner == row.get("owner_id"):
         return row
@@ -2411,8 +2415,8 @@ def reassign(
         conn.execute(
             "UPDATE visits SET holder_id=?, pick_state=NULL, pick_why=NULL WHERE id=?", (owner, row["visit"]["id"])
         )
-    _reset_ladder(conn, row["visit"], ts, by)  # the old owner's wakes go with its turn
-    paid_renders.holder_moved(conn, task_id, held_by)  # the whole reassignment, its ladder reset too
+    _mark_change(conn, row["visit"], ts, by)  # the old owner's wakes go with its turn
+    paid_renders.holder_moved(conn, task_id, held_by)  # the whole reassignment, its change marked too
     said = ". ".join(p for p in (why, f"Overturned rule {overturned['name']}" if overturned else "") if p) or why
     data: Row = {"stage": row["stage_id"], **({"overturned_rule": overturned["id"]} if overturned else {})}
     revision = _event(conn, task_id, by, "reassign", row.get("owner_id"), owner, said, data)
@@ -2453,10 +2457,9 @@ PROGRESS_SQL = (
 def progress_mark(conn: "sqlite3.Connection", visit_id: str, standings: Sequence[R.Standing] | None = None) -> str:
     """What the never-stuck check compares to tell a task that changed from one that did not: the answers, added
     requirements and filed tasks of this visit, and where each requirement stands (so a PR that opened or a check that
-    finished is a change). A comment is not a change (a person's that wakes the owner bot restarts the ladder itself:
-    `person_spoke`). Nor is a snooze or its end: setting a task aside earns no more runs. Nor is the task's version: it
-    says the row changed since someone looked, and a field edit (a new title, a label) raises it. A move and a reassign
-    start the ladder again themselves. `standings` saves reading them again when the caller has them."""
+    finished is a change). A comment is not a change (a person's that wakes the owner bot marks one itself:
+    `person_spoke`). Nor is a snooze or its end. Nor is the task's version: it says the row changed since someone
+    looked, and a field edit (a new title, a label) raises it. A move and a reassign mark a change themselves. `standings` saves reading them again when the caller has them."""
     from . import question_marks, read_cache
 
     found = cast("Any", read_cache).one(conn, PROGRESS_SQL, (visit_id,))  # a pass reads them for many (never_stuck)
@@ -2473,55 +2476,43 @@ def progress_mark(conn: "sqlite3.Connection", visit_id: str, standings: Sequence
     return f"{mark}.q{replies}" if replies else mark
 
 
-def _reset_ladder(conn: "sqlite3.Connection", visit: Row, ts: str, by: str) -> None:
-    """The task changed: start the never-stuck ladder again. The owner has it, no tries are counted, and the check
-    looks again after the first gap, also when the ladder had rested on it (Late included: it is in no person's list
-    to keep it in). Call it after the change is written, so the mark it keeps includes the change. Wakes still queued
-    for a bot that has no turn now are canceled (`_drop_stale`)."""
+def _mark_change(conn: "sqlite3.Connection", visit: Row, ts: str, by: str) -> None:
+    """The task changed: the visit keeps when (a lost wake is written again once per change, never_stuck._recover) and
+    the progress mark that includes it. Call it after the change is written. Wakes still queued for a bot that has no
+    turn now are canceled (`_drop_stale`)."""
     mark = progress_mark(conn, visit["id"])
-    look = _h().shift(ts, seconds=FIRST_TRY_S)
-    conn.execute(
-        "UPDATE visits SET tries=0, level='owner', person_id=NULL, next_try_at=?, last_change_at=?, progress_mark=? "
-        "WHERE id=?",
-        (look, ts, mark, visit["id"]),
-    )
+    conn.execute("UPDATE visits SET last_change_at=?, progress_mark=? WHERE id=?", (ts, mark, visit["id"]))
     _drop_stale(conn, visit["task_id"])
 
 
 def changed(conn: "sqlite3.Connection", task_id: str, by: str) -> None:
-    """Something a task waits on changed outside a move: an answer came, or was taken back. The ladder starts again.
+    """Something a task waits on changed outside a move: an answer came, or was taken back. The change is marked.
     Whoever calls this also wakes the bot it hands the turn to."""
     row = task(conn, task_id)
     if row and row["status"] == "open":
-        _reset_ladder(conn, row["visit"], _h().now(), by)
+        _mark_change(conn, row["visit"], _h().now(), by)
         from . import waiting_on
 
         waiting_on.tell_asked(conn, row["visit"])
 
 
 def person_spoke(conn: "sqlite3.Connection", task_id: str, by: str) -> None:
-    """A person wrote to the task's owner bot while the owner has it (a comment that wakes the bot): the ladder starts
-    again, as when an answer comes. The run the comment starts is the first of the new count, so if it stops before
-    the task is finished the bot is woken again after the first gap: never left for the hour a third try waits, and
-    never handed straight to the manager for runs spent before the person spoke. A person's own words or their token
-    count; the Assistant or Agent Ops acting for them do not (`hubdb.VIA`), since a bot that could restart the ladder could
-    keep a task going round it for ever. A task a person or the manager bot has keeps its level: Try again is the way
-    back from a person."""
+    """A person wrote to the task's owner bot while the owner has it (a comment that wakes the bot): a change is marked,
+    as when an answer comes, so a wake of it that is lost is written again once (never_stuck._recover). A person's own
+    words or their token count; the Assistant or Agent Ops acting for them do not (`hubdb.VIA`)."""
     H = _h()
     if not is_human(by) or H.VIA.get():
         return
     row = task(conn, task_id)
     if not row or row["status"] != "open" or row.get("snooze") or not row.get("visit"):
         return
-    if (row["visit"].get("level") or "owner") != "owner":
-        return
-    _reset_ladder(conn, row["visit"], H.now(), by)
+    _mark_change(conn, row["visit"], H.now(), by)
 
 
 def try_again(conn: "sqlite3.Connection", task_id: str, by: str, why: str | None = None) -> Row:
-    """Try again: hand a task the ladder or Late brought to a person back to its owner, with the count at zero. The
-    owner is woken once. Only a person tries again, in their own session (H.by_own_hand): a bot, or the Assistant or
-    Agent Ops acting for a person, that could restart the ladder could keep a task going round it for ever."""
+    """Try again: wake whoever has the turn on the task once more, as a change. Only a person tries again, in their own
+    session (H.by_own_hand): a bot, or the Assistant or Agent Ops acting for a person, that could could keep a task
+    going round for ever."""
     H = _h()
     row = task(conn, task_id)
     if not row:
@@ -2546,8 +2537,8 @@ def try_again(conn: "sqlite3.Connection", task_id: str, by: str, why: str | None
         _refuse(conn, by, "task_ended", f"The task is {row['stage']['name']}. Reopen it first.", task_id)
     ts = H.now()
     visit = row["visit"]
-    _reset_ladder(conn, visit, ts, by)
-    _event(conn, task_id, by, "try_again", visit.get("level"), "owner", why)
+    _mark_change(conn, visit, ts, by)
+    _event(conn, task_id, by, "try_again", None, "owner", why)
     out = _task(conn, task_id)
     target, _ = _turn_of(conn, out)
     if target:
@@ -2812,11 +2803,11 @@ def snooze(
     *,
     customer_wait: tuple[str, str, int] | None = None,
 ) -> Row:
-    """Set a task aside until a date, or with no end. A bot gives a reason. While snoozed nothing wakes for it, it is not
-    Late, it holds no slot and it leaves Needs you. A snooze is not a change: the ladder's count and level are kept,
-    so setting a task aside earns no runs. A bot's snooze past its pipeline's limits is refused, never shortened
-    (`snooze_limit`), here in the write as well as before it (`refuse_snooze_over`); a customer wait has its own
-    (CUSTOMER_WAIT_DAYS)."""
+    """Set a task aside until a date, or (a person's) with no end. A bot gives a reason. While snoozed nothing wakes for
+    it, it is not Late, it holds no slot and it leaves Needs you. A snooze is not a change. A bot's snooze ends within
+    BOT_SNOOZE_DAYS (one with no end gets BOT_SNOOZE_DEFAULT_DAYS), and one past that or past the `task.snooze` limit is
+    refused, never shortened (`snooze_limit`), here in the write as well as before it (`refuse_snooze_over`); a customer
+    wait has its own (CUSTOMER_WAIT_DAYS)."""
     H = _h()
     row = task(conn, task_id)
     if not row:
@@ -2846,26 +2837,26 @@ def snooze(
         _refuse(
             conn, by, "task_stage_rule", blocked, task_id, row=row, then=("ask", "file"), version=row.get("version")
         )
-    count_snooze = is_bot(by) and not customer_wait
-    _refuse_over(conn, by, row, snooze_limit(row, until, ts) if count_snooze else "")
+    bot_snooze = is_bot(by) and not customer_wait
+    if bot_snooze and not until:
+        until = H.shift(ts, days=BOT_SNOOZE_DEFAULT_DAYS)
+    _refuse_over(conn, by, row, snooze_limit(row, until, ts) if bot_snooze else "")
+    snooze_id = H.new_id()
+    if not customer_wait:
+        _take_snooze(conn, by, row, snooze_id)
     if row.get("snooze"):
         _filed_needs_a_person(conn, row, by)
         _end_snooze(conn, row["snooze"], by, ts)
     conn.execute(
         "INSERT INTO snoozes (id, task_id, visit_id, by_id, why, until_at, created_at, "
         "wait_thread_id, wait_sender, wait_after_seq) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (H.new_id(), task_id, visit["id"], str(by), why, until, ts, *(customer_wait or (None, None, None))),
+        (snooze_id, task_id, visit["id"], str(by), why, until, ts, *(customer_wait or (None, None, None))),
     )
-    if count_snooze:
-        conn.execute("UPDATE visits SET bot_snoozes = bot_snoozes + 1 WHERE id=?", (visit["id"],))
     task_wakes.drop(conn, task_id)  # nothing wakes for a snoozed task
     _event(conn, task_id, by, "snooze", None, until, why)
     H.event(conn, by, "task.snoozed", task_id, {"until": until, "why": why or "", "stage": row["stage_id"]})
     _sync_wait(conn, task_id)
-    out = _task(conn, task_id)
-    if not until and is_bot(by):
-        _tell_manager(conn, out, f"On ice, with no end date: {why}", f"on_ice:{out['snooze']['id']}")
-    return out
+    return _task(conn, task_id)
 
 
 def _filed_needs_a_person(conn: "sqlite3.Connection", row: Row, by: str) -> None:
@@ -2886,9 +2877,31 @@ def _keep_customer_wait(conn: "sqlite3.Connection", row: Row, by: str) -> NoRetu
     _refuse(conn, by, "task_customer_wait", "This task is waiting for a customer reply or its fallback date", row["id"])
 
 
+def _take_snooze(conn: "sqlite3.Connection", by: str, row: Row, snooze_id: str) -> None:
+    """Charge the snooze to the task's `task.snooze` limit, or refuse it. A person's own snooze always passes and is
+    counted (limits.take `person`)."""
+    from . import limits
+
+    person = bool(_h().by_own_hand(by))
+    taken = limits.take(conn, f"snooze:{snooze_id}", {f"task:{row['id']}": SNOOZE_LIMIT}, person=person)
+    if isinstance(taken, limits.Limited):
+        _refuse_over(conn, by, row, f"This task was snoozed too often: {taken.words()}. {BLOCKED}")
+
+
+SNOOZE_LIMIT = "task.snooze"  # the limited action (backend/limits.py)
+
+
+def _snooze_limited(conn: "sqlite3.Connection", row: Row) -> str:
+    """Why the task's `task.snooze` limit has no room now ("" when it has), read without charging anything."""
+    from . import limits
+
+    full = limits.over(conn, f"task:{row['id']}", SNOOZE_LIMIT, at=limits.clock_ms())
+    return f"This task was snoozed too often: {limits.Limited('', 0, tuple(full)).words()}. {BLOCKED}" if full else ""
+
+
 def _refuse_over(conn: "sqlite3.Connection", by: str, row: Row, over: str) -> None:
-    """Refuse a bot's snooze of `row` that `snooze_limit` found past its pipeline's limits (`over`); nothing when
-    `over` is empty."""
+    """Refuse a bot's snooze of `row` that `snooze_limit` or the `task.snooze` limit found too far or too often
+    (`over`); nothing when `over` is empty."""
     if over:
         _refuse(
             conn, by, "task_snooze_limit", over, row["id"], row=row, then=("depends", "ask"), version=row.get("version")
@@ -2898,44 +2911,36 @@ def _refuse_over(conn: "sqlite3.Connection", by: str, row: Row, over: str) -> No
 def refuse_snooze_over(
     conn: "sqlite3.Connection", task_id: str, by: str, until: str | None, *, customer_wait: bool = False
 ) -> None:
-    """Refuse `by`'s snooze of the task past its pipeline's limits, as `snooze` would, before anything else about the
-    write is weighed: the snooze route runs it in the write ahead of any org rule hold, after `snooze_over` kept it from
-    the rule check's model call. Nothing when the snooze is within them or not held to them (a person's, a customer
-    wait, a task that is not open)."""
+    """Refuse `by`'s snooze of the task past a bot's limits, as `snooze` would, before anything else about the write is
+    weighed: the snooze route runs it in the write ahead of any org rule hold, after `snooze_over` kept it from the
+    rule check's model call. Nothing when the snooze is within them or not held to them (a person's, a customer wait, a
+    task that is not open)."""
     if customer_wait or not is_bot(by):
         return
     row = task(conn, task_id)
     if row and row["status"] == "open" and row.get("visit"):
-        _refuse_over(conn, by, row, snooze_limit(row, until, _h().now()))
+        _refuse_over(conn, by, row, snooze_limit(row, until, _h().now()) or _snooze_limited(conn, row))
 
 
 def snooze_over(conn: "sqlite3.Connection", task_id: str, by: str, until: str | None) -> bool:
-    """Whether `by`'s snooze of the task goes past its pipeline's limits, read without writing anything."""
+    """Whether `by`'s snooze of the task goes past a bot's limits, read without writing anything."""
     if not is_bot(by):
         return False
     row = task(conn, task_id)
-    return bool(row and row["status"] == "open" and row.get("visit") and snooze_limit(row, until, _h().now()))
+    if not (row and row["status"] == "open" and row.get("visit")):
+        return False
+    return bool(snooze_limit(row, until, _h().now()) or _snooze_limited(conn, row))
 
 
 def snooze_limit(row: Row, until: str | None, ts: str) -> str:
-    """Why a bot's snooze of `row` goes past its pipeline's limits ("" when it does not): `max_snoozes` snoozes in this
-    stage already (MAX_SNOOZES when the pipeline sets none), or an end further off than `max_snooze_hours`. Under a
-    `max_snooze_hours`, a snooze needs an end: one with none would outlast any limit. The bot is told how to say what it
-    waits on instead (BLOCKED). The hours are compared as a span, so no limit makes a date out of range."""
-    pipe: Row = row.get("pipeline") or {}
-    name = str(pipe.get("name") or "This pipeline")
-    most = int(pipe.get("max_snoozes") or MAX_SNOOZES)
-    taken = int(row["visit"].get("bot_snoozes") or 0)
-    if taken >= most:
-        return f"Snoozed {taken} times in this stage: {name} allows {most}. {BLOCKED}"
-    hours = int(pipe.get("max_snooze_hours") or 0)
-    if not hours:
-        return ""
+    """Why a bot's snooze of `row` ends too far off ("" when it does not): past BOT_SNOOZE_DAYS. A snooze with no end
+    gets BOT_SNOOZE_DEFAULT_DAYS (`snooze`), so it is within. The bot is told how to say what it waits on instead
+    (BLOCKED). The days are compared as a span, so no limit makes a date out of range."""
     if not until:
-        return f"{name} snoozes a task for {hours} h at most: give an end date. {BLOCKED}"
+        return ""
     start, end = _h().parse_ts(ts), _h().parse_ts(until)
-    if start and end and (end - start).total_seconds() > hours * 3600:
-        return f"{name} snoozes a task for {hours} h at most. {BLOCKED}"
+    if start and end and (end - start).total_seconds() > BOT_SNOOZE_DAYS * 86_400:
+        return f"A bot snoozes a task for {BOT_SNOOZE_DAYS} days at most. {BLOCKED}"
     return ""
 
 
@@ -2967,10 +2972,10 @@ def unsnooze(
     manual: bool = False,
     expired_at: str | None = None,
 ) -> Row:
-    """End a task's snooze. Its end is not a change either: no wake is written here, and the ladder's count and level
-    are as they were. The task is due at once, and the never-stuck check wakes whoever has the turn on its next pass,
-    as the next try (at level `person` nobody is woken: it is back in that person's Needs you). It can leave the stage
-    one over its limit. `consequence` names the act that ends it by itself (an answer, a done, a reply): its history
+    """End a task's snooze. Its end is not a change either, but whoever has the turn is woken once for it, with a key
+    made from the snooze, so an end the never-stuck check and a person both reach is one wake. A wake a Monitor's
+    unsnooze writes runs behind the task's `task.auto_run` limit like any other. It can leave the stage one over its
+    limit. `consequence` names the act that ends it by itself (an answer, a done, a reply): its history
     row says so, so it is not a second decision of whoever acted. A person can end a customer wait explicitly.
     Other automatic unsnoozes leave it until its fallback."""
     row = task(conn, task_id)
@@ -2995,9 +3000,7 @@ def _resume_snooze(conn: "sqlite3.Connection", row: Row, by: str, why: str | Non
     task_id = str(row["id"])
     _end_snooze(conn, row["snooze"], by, ts)
     if consequence == "customer_reply":
-        _reset_ladder(conn, row["visit"], ts, by)
-    else:
-        conn.execute("UPDATE visits SET next_try_at=? WHERE id=?", (ts, row["visit"]["id"]))
+        _mark_change(conn, row["visit"], ts, by)
     _event(
         conn,
         task_id,
@@ -3014,6 +3017,15 @@ def _resume_snooze(conn: "sqlite3.Connection", row: Row, by: str, why: str | Non
             _task(conn, task_id),
             why or "",
             wake_key=f"{task_id}:{row['visit']['id']}:reply:{row['snooze']['id']}",
+        )
+    elif consequence is None:
+        # Its end, by its date or by hand, wakes whoever has the turn once. An act that ends it by itself (an answer,
+        # a done) wakes whom it wakes.
+        _wake_turn(
+            conn,
+            _task(conn, task_id),
+            "Your snooze on this task ended." if why is None else why,
+            wake_key=f"{task_id}:{row['visit']['id']}:unsnoozed:{row['snooze']['id']}",
         )
     else:
         _sync_wait(conn, task_id)
@@ -3052,7 +3064,8 @@ def end_release_snoozes(conn: "sqlite3.Connection", running: str, repo: str) -> 
     for (task_id,) in conn.execute(_RELEASE_WAITS, (repo,)).fetchall():
         snoozed: Row = (task(conn, task_id) or {}).get("snooze") or {}
         why = str(snoozed.get("why") or "")
-        out = unsnooze(conn, task_id, SYSTEM, f"Production runs {running} now")
+        # The release's own wake below says why: the end itself wakes nobody.
+        out = unsnooze(conn, task_id, SYSTEM, f"Production runs {running} now", consequence="release")
         target, _ = _turn_of(conn, out)
         if target:
             lead = f"Production runs {running} now (it ran {found[0]}). Your snooze ended: {why}".rstrip(": ")
@@ -3146,8 +3159,8 @@ def _write_ask(
     ends: bool = False,
     bound: bool = False,
 ) -> Row:
-    """The ask `add_requirement` checked, written on the task's visit: it replaces the bot's open one, starts the
-    ladder again and wakes whom it names. Returns the task with `requirement_id`. A `bound` ask (an OK bound to an
+    """The ask `add_requirement` checked, written on the task's visit: it replaces the bot's open one, marks a
+    change and wakes whom it names. Returns the task with `requirement_id`. A `bound` ask (an OK bound to an
     action, task_asks.ask_ok) replaces nothing and is never replaced (`_replace_open`): it is marked so in `settings`."""
     H = _h()
     task_id = str(row["id"])
@@ -3174,12 +3187,12 @@ def _write_ask(
             ts,
         ),
     )
-    _reset_ladder(conn, visit, ts, by)
+    _mark_change(conn, visit, ts, by)
     _event(conn, task_id, by, "requirement", None, requirement_id, line.strip(), {"kind": kind, "person": person})
     out = _task(conn, task_id)
     out["requirement_id"] = requirement_id
     # A person finds it in Needs you. A bot that is named is woken, once, when it has a turn now: not while a person
-    # has the task (Late or the ladder brought it there) or it is snoozed. Then the never-stuck check wakes it once it
+    # has the task (Late brought it there) or it is snoozed. Then the never-stuck check wakes it once it
     # has one.
     task_wakes.ask(conn, out, R.get(conn, requirement_id))
     return out
@@ -3281,7 +3294,7 @@ def withdraw_requirement(
         _refuse(conn, by, "task_needs_person", "A person asked this: only a person takes it back", visit["task_id"])
     ts = H.now()
     conn.execute("UPDATE requirements SET withdrawn_at=? WHERE id=?", (ts, requirement_id))
-    _reset_ladder(conn, visit, ts, by)
+    _mark_change(conn, visit, ts, by)
     _event(conn, visit["task_id"], by, "requirement_withdrawn", requirement_id, None, why)
     if not advance_task:
         return task(conn, visit["task_id"])

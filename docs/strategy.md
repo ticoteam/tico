@@ -33,7 +33,7 @@ Three activities make one loop:
 |---|---|---|
 | Craft the strategy | the owner, with the Strategy Owner proposing | the Strategy page: summary, bets, sections |
 | Craft the market | the Librarian | the market graph and pages under the Market tab |
-| Keep it honest | the Strategy Owner | a task to decide when a bet's wrong-if trips |
+| Keep it honest | the Strategy Owner | a proposal to decide when a bet is no longer right |
 
 Results close the loop: a goal links to a bet, and the bet's health is the colour of its KPI-backed goals and nothing
 else. A goal opens to the reason it exists: "bet 2, which cites this market entity and is wrong if churn passes 4%".
@@ -67,10 +67,10 @@ removes a thing.
   - `statement`: one sentence that could turn out wrong;
   - `why`: the reasoning, one or two sentences;
   - `rules_out`: what it refuses. Optional, not shown on the page;
-  - `wrong_if`: the observation that would retire it, with a check-by date. Optional, not shown on the page; the
-    [fit check](#the-fit-check) watches only bets that have one. It is
-    one of a KPI with a threshold ("monthly churn above 4%"), a market entity or page the bet rests on (the bet
-    trips when it changes), or a sentence. A sentence-only wrong-if shows as **not yet measurable**;
+  - `wrong_if`: the observation that would retire it, with a check-by date. Optional, not shown on the page; see
+    [the fit check](#the-fit-check). It is
+    one of a KPI with a threshold ("monthly churn above 4%"), a market entity or page the bet rests on (the bet is
+    wrong if it changes), or a sentence. A sentence-only wrong-if shows as **not yet measurable**;
   - `cites`: the market entities or pages the bet rests on (optional);
   - `status`: `proposed`, `active` or `retired`. A retired bet keeps its goals.
 - **Where we play.** The market's segments by spend ([Librarian](librarian.md#market-spend)), a sized segment inside
@@ -182,7 +182,6 @@ Strategy is the Strategy Owner's first job ([Your Strategy Owner](strategy-bot.m
   Each line names its source and period; it never invents a number, and bad news stays in. It files one
   `strategy_draft` proposal. The Monday note adds one line when the section is empty or `proof_since` is more than 30
   days old.
-- **Bet tripped** (`bet-tripped.md`): see [the fit check](#the-fit-check).
 - **Goals from the bets**: when the owner asks for goals, or after the bets change, it suggests one or two per
   active bet, each with `bet_id` set and a KPI that could serve as the bet's wrong-if. The Monday note names each
   active bet with no KPI-backed goal and each bet whose health is gray.
@@ -263,18 +262,15 @@ A draft an older release left waiting for a Publish click is live at the next st
 
 ## The fit check
 
-The server watches each active bet's wrong-if: a KPI reading crossing its threshold (from the KPI status pass), a
-change to a cited market entity or page (from market events), or a sentence bet's check-by date passing. When one
-trips, once per bet per wrong-if, it files a task for the Strategy Owner, "Bet N: may be wrong", with the evidence.
+A bet's wrong-if is what the owner and the Strategy Owner read the bet against. Nothing trips a bet by itself: the
+server files no task when a KPI reading crosses a threshold, a cited market entity changes or a check-by date passes.
+The wrong-if is stored with the bet, shown in `tico strategy show` and carried in every run's strategy summary, and a
+trip recorded by an earlier release stays in the strategy's history.
 
-The Strategy Owner's `bet-tripped.md` playbook reads the bet, the evidence, the readings or `tico market show <id>`, and the
-goals linked to the bet, and writes **one proposal** for the owner to decide: a `strategy_draft` that retires the bet,
-rewrites it, or keeps it with a new wrong-if, with its pick and why in a few lines. It never edits goals.
-
-The Librarian's [weekly briefing](market-briefing.md) feeds the same check from the other side: when it touches an active
-bet, the Strategy Owner weighs that bet and, only when it is no longer right, files one proposal marked as from the briefing. The
-[page monitors](market-watch.md) turn a competitor's changed pricing page into an insight; a bet trips on it only once the
-Librarian applies it to the entity.
+The Librarian's [weekly briefing](market-briefing.md) is where the market meets the bets: when it touches an active bet,
+the Strategy Owner weighs that bet and, only when it is no longer right, files one proposal marked as from the briefing:
+a `strategy_draft` that retires the bet, rewrites it, or keeps it with a new wrong-if. It never edits goals. The
+[page monitors](market-watch.md) turn a competitor's changed pricing page into an insight for the Librarian to apply.
 
 ## What bots see
 
