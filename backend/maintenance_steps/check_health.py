@@ -180,6 +180,10 @@ def run(c, ctx):
     # a quiet run (the watermark unchanged, nothing deferred due) asks nothing.
     fresh = HM.ask(store, asked)
     with store.transaction() as w:
+        if asked and HM.fence(w)["scan"] == read["scan"]:
+            # Re-read live findings after Decide so a source that cleared or moved while Decide ran cannot write stale
+            # findings or keep a pre-clear leave_alone verdict (`HM.judged` drops verdicts whose signal moved).
+            checked, found, notes = gather(w, ctx)
         result = apply(w, ctx, checked, found, notes, fresh=fresh, record=True, read=read)
     result["details"]["asked"], result["details"]["quiet"] = len(asked), quiet
     support = getattr(store, "report_support", None)  # support.py sets it on the app's store; none without an app
@@ -480,9 +484,13 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, r
     silent = set(offline["silent"]) if offline is not None else set()
     named = _reg_get(c, OFFLINE_STATE) if offline is not None else {}
     stuck = set(offline.get("stuck", [])) if offline is not None else set()  # its own finding's: no aggregate names it
-    held, held_sigs = {}, set()
+    held, held_sigs, kept_offline = {}, set(), {}
     for row in c.execute("SELECT key,signature,pending FROM health_findings WHERE present=1").fetchall():
-        if row["key"] in seen or _unread_key(row["key"], unread) or row["signature"] in fenced:
+        if row["key"] in seen or _unread_key(row["key"], unread):
+            continue
+        if row["signature"] in fenced:
+            if row["key"] in OFFLINE_KEYS and row["key"] in named:
+                kept_offline[row["key"]] = named[row["key"]]
             continue
         members = set(named.get(row["key"], []))
         # Held while a computer it named is silent for its own outage, and none of the computers it named is stuck
@@ -539,8 +547,8 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, r
         else:
             details["pending"].append(key)
 
-    if offline is not None:  # what each offline finding names now, for the next run's hold (kept for a held one)
-        state = dict(held)
+    if offline is not None:  # what each offline finding names now, for the next run's hold (kept for held or fenced)
+        state = {**kept_offline, **held}
         state.update({key: offline["named"][key] for key in OFFLINE_KEYS if key in seen})
         _reg_set(c, OFFLINE_STATE, state)
 
@@ -692,11 +700,10 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
     details["tasks"][sig] = task["id"]
 
 
-def _places(rows, most=10):
-    """The places a signature's task shows now: each filed finding's own title."""
-    titles = [str(r["title"]) for r in rows]
-    more = f" and {len(titles) - most} more" if len(titles) > most else ""
-    return "Places now: " + "; ".join(titles[:most]) + more + "."
+def _places(rows):
+    """The places a signature's task shows now: every filed finding's own title, so a close never acknowledges an
+    unnamed place."""
+    return "Places now: " + "; ".join(str(r["title"]) for r in rows) + "."
 
 
 def _severity(rows):

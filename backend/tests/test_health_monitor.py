@@ -869,6 +869,77 @@ def test_a_diagnostic_pass_that_sees_a_warning_clear_drops_its_verdict(install, 
     assert len(decide.calls) == 2  # asked again, not left alone on the old answer
 
 
+def test_a_swapped_place_beyond_ten_is_named_on_the_open_task(install, found, monkeypatch):
+    def place(n):
+        return item("runner_outdated", "A", title=f"Computer {n:02d} is outdated") | {
+            "key": f"runner_outdated:C{n:02d}"
+        }
+
+    found[:] = [place(n) for n in range(1, 12)]
+    task = filed(install, monkeypatch)
+    found[:] = [place(n) for n in range(1, 11)] + [place(12)]
+    step(install, monkeypatch)  # C12 pending
+    step(install, monkeypatch)  # C12 filed -> comment names every place, including C12
+    with install.app.state.store.read() as c:
+        said = [
+            r[0]
+            for r in c.execute(
+                "SELECT body FROM messages WHERE json_extract(refs,'$.task')=? AND body LIKE 'Also on 11 places%'",
+                (task["id"],),
+            )
+        ]
+    assert len(said) == 1 and "Computer 12 is outdated" in said[0] and "more" not in said[0]
+
+
+def test_a_fenced_pass_keeps_offline_aggregate_computer_list(install, found, monkeypatch):
+    page_finding = {
+        **item("page:computers", "A", title="Computer runner-a is offline"),
+        "key": "page:computers",
+        "signature": "page:computers",
+        "check_id": "page:computers",
+    }
+    found[:] = [page_finding]
+    store, auth = install.app.state.store, install.app.state.auth
+    ctx = check_health.context(auth, store.settings, store)
+    notes_seen = {"offline": {"silent": [], "named": {"page:computers": ["runner-a"]}, "stuck": []}}
+    with store.transaction() as c:
+        check_health.apply(c, ctx, 1, [page_finding], notes_seen, record=True)
+        check_health.apply(c, ctx, 1, [page_finding], notes_seen, record=True)
+    (task,) = tasks(install)
+    with store.transaction() as c:
+        seen = c.execute("SELECT version FROM tasks WHERE id=?", (task["id"],)).fetchone()[0]
+        H.task_close(c, "bot:" + MH.AGENT_OPS, task["id"], "Looks fine.", seen)
+        read = HM.fence(c)
+        # Reopen after the scan read -> signature is fenced on this pass while runner-a is silent.
+        H.task_move(c, owner(install), task["id"], "reopen", "Still offline.")
+        notes_silent = {"offline": {"silent": ["runner-a"], "named": {}, "stuck": []}}
+        fenced_res = check_health.apply(c, ctx, 1, [], notes_silent, record=True, read=read)
+        assert fenced_res["details"]["fenced"] == ["page:computers"]
+        # Next scan (un-fenced) still knows page:computers named runner-a and holds it instead of clearing.
+        next_res = check_health.apply(c, ctx, 1, [], notes_silent, record=True)
+        assert next_res["details"]["held"] == ["page:computers"] and next_res["details"]["cleared"] == []
+    assert tasks(install)[0]["status"] == "open"
+
+
+def test_a_source_that_clears_during_decide_does_not_save_a_leave_alone_verdict(install, found, monkeypatch):
+    found[:] = [item("runner_outdated", "A")]
+    decide = Decide("no")
+    step(install, monkeypatch, decide)  # pass 1: pending (not asked yet)
+    real_ask = HM.ask
+
+    def clearing_during_decide(store, asked, **kw):
+        answers = real_ask(store, asked, **kw)
+        found[:] = []  # source recovers while Decide is in flight
+        return answers
+
+    monkeypatch.setattr(HM, "ask", clearing_during_decide)
+    res = step(install, monkeypatch, decide)
+    monkeypatch.setattr(HM, "ask", real_ask)
+    assert res["details"]["left_alone"] == [] and state(install, HM.VERDICTS_KEY, {}) == {}
+    with install.app.state.store.read() as c:
+        assert c.execute("SELECT present FROM health_findings WHERE key='runner_outdated:A'").fetchone()[0] == 0
+
+
 # ----------------------------------------------------------------------------- the carried-over registry
 def _migrate(api):
     spec = importlib.util.spec_from_file_location("health_monitor_migration", MIGRATION)
