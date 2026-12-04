@@ -14,7 +14,7 @@ from backend import holds, limits, task_wakes, turn_budgets, wake_presets
 from backend.item_sources import github
 from backend.store import H
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import claim
+from backend.tests.helpers.api import assign, claim, get, post, ready, runner
 from backend.tests.helpers.run_failures import at, complete, setup as budget_setup
 
 ANA = X.ANA
@@ -166,6 +166,9 @@ def test_a_deferred_runs_limit_is_moot_once_its_task_snoozes_ends_or_changes_own
     # Back to the claim, whose engine check now drops it: never left held for a task that no longer wants it.
     assert c.execute("SELECT held, hold_kind FROM jobs WHERE id=?", (job["id"],)).fetchone()[:] == (0, "")
     assert not task_wakes.may_start(c, job["message_id"])
+    if change == "snoozed":
+        # The snooze's own drop canceled the engine's wake: the wake the snooze's end writes is the only one that runs.
+        assert c.execute("SELECT state FROM jobs WHERE id=?", (job["id"],)).fetchone()[0] == "canceled"
 
 
 def test_a_limited_hold_always_has_an_end_and_an_action(c):
@@ -262,3 +265,130 @@ def test_the_migration_carries_the_last_days_runs_into_the_bots_run_count(c, gen
     migration.up(c)  # again: nothing twice
     found = c.execute("SELECT action_id, at FROM limit_hits WHERE scope='bot:builder' AND action='bot.run'").fetchall()
     assert [tuple(r) for r in found] == [("recent", limits.ms(H.now()))]
+
+
+def _hits_of(c, action_id):
+    return c.execute("SELECT scope, action FROM limit_hits WHERE action_id=?", (action_id,)).fetchall()
+
+
+def test_a_run_refused_before_it_started_gives_both_its_limits_back(api):
+    from backend import task_engine as E
+
+    machine = runner(api, "ana")
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    tid = post(api, "tasks", {"owner": "ops", "title": "Plan the week", "body": "Draft it."})["id"]
+    aid = claim(api, machine)["id"]
+    with api.app.state.store.transaction() as c:
+        assert {r[1] for r in _hits_of(c, aid)} == {"bot.run", "task.auto_run"}
+        E.snooze(c, tid, ANA)
+    post(api, f"attempts/{aid}/started", {"thread_id": "t-" + aid}, machine["token"], expected=409)
+    post(api, f"attempts/{aid}/complete", {"outcome": "interrupted", "last_seq": 0}, machine["token"])
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT started_at FROM attempts WHERE id=?", (aid,)).fetchone()[0] is None
+        assert _hits_of(c, aid) == []  # skipped before it started: nothing ran, nothing counts
+
+
+def test_a_late_notice_the_claim_sweeps_away_says_so_in_the_tasks_history(api):
+    from backend import task_engine as E
+
+    machine = runner(api, "ana")
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    tid = post(api, "tasks", {"owner": "ops", "title": "Plan the week", "body": "Draft it."})["id"]
+    with api.app.state.store.transaction() as c:
+        E.move(c, tid, E.CLOSED, ANA, "Not needed")
+        # A Tico notice about the task, written and queued after it ended (as a late reply's wake would be).
+        late = H.new_id()
+        c.execute(
+            "INSERT INTO messages (id, conversation_id, sender_id, recipient_id, kind, body, refs, created_at) "
+            "VALUES (?,?,?,'bot:ops','notice','Checks finished.',?,?)",
+            (
+                late,
+                H.task(c, tid)["conversation_id"],
+                H.TICO_ACTOR,
+                '{"task": "%s", "wake_immediate": 1}' % tid,
+                H.now(),
+            ),
+        )
+        c.execute("INSERT INTO jobs (id, message_id, bot_id, created_at) VALUES (?,?,'ops',?)", (late, late, H.now()))
+    assert claim(api, machine) is None
+    with api.app.state.store.read() as c:
+        swept = c.execute(
+            "SELECT count(*) FROM events WHERE action='job.suppress' AND json_extract(detail,'$.task_id')=?", (tid,)
+        ).fetchone()[0]
+        lines = c.execute(
+            "SELECT count(*) FROM history_events WHERE subject_id=? AND kind='arrived_after_end'", (tid,)
+        ).fetchone()[0]
+        assert swept and lines == 1
+
+
+def test_messages_through_threads_count_without_being_refused_and_the_migration_keeps_the_last_hour(c, general):
+    from backend import threads
+
+    X.bot(c, "reviewer")
+    conv = H.open_conversation(c, BUILDER, [BUILDER, "bot:reviewer"], subject="the blog")
+    for n in range(H.CAP_PER_HOUR + 1):
+        threads.post(c, BUILDER, conv["id"], f"line {n}", to_actor="bot:reviewer")
+    scope = f"conv:{conv['id']}"
+    assert len(_hits(c, scope, "bot.message")) == H.CAP_PER_HOUR + 1  # counted, and none refused
+    c.execute("DELETE FROM limit_hits WHERE scope=?", (scope,))
+    importlib.import_module("backend.migrations.20261204081402_universal_rate_limits").up(c)
+    assert len(_hits(c, scope, "bot.message")) == H.CAP_PER_HOUR + 1  # the upgrade keeps the hour's count
+
+
+def test_a_deferred_run_shows_its_rate_limit_and_when_it_starts_on_the_run_and_the_task(c, general):
+    row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
+    job = _start_job(c, row["id"])
+    until = limits.ms(H.now()) + 600_000
+    limits.defer_job(c, job, _limited(until), task_id=row["id"])
+    held = dict(c.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone())
+    assert holds.why(c, "builder", kinds=holds.SAVED, job=held) == holds.RATE_LIMITED
+    label = holds.queued_reason(c, "builder", job=held)
+    assert "rate limit" in label and limits.iso(until)[11:16] in label  # the run's label says until when
+    assert task_wakes.task_cause(c, row["id"], BUILDER) == task_wakes.RATE_LIMITED  # the task card says why
+
+
+def test_a_hold_with_jobs_past_one_ticks_share_stays_until_they_all_go_back(c, general, time_machine):
+    from backend import task_engine as E
+
+    row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
+    first = _start_job(c, row["id"])
+    until = limits.ms(H.now()) + 60_000
+    hold = limits.defer_job(c, first, _limited(until), task_id=row["id"])
+    for n in range(limits.READMIT_AT_MOST):
+        message, at = H.new_id(), H.shift(H.now(), seconds=n + 1)
+        c.execute(
+            "INSERT INTO messages (id, conversation_id, sender_id, recipient_id, kind, body, refs, created_at) "
+            "VALUES (?,?,?,?,'say',?,?,?)",
+            (message, row["conversation_id"], ANA, BUILDER, f"More {n}", '{"task": "%s"}' % row["id"], at),
+        )
+        c.execute(
+            "INSERT OR IGNORE INTO jobs (id, message_id, bot_id, state, created_at) VALUES (?,?,'builder','queued',?)",
+            (message, message, at),
+        )
+        limits.defer_job(c, {"id": message, "bot_id": "builder"}, _limited(until), task_id=row["id"])
+    time_machine.move_to(limits.iso(until), tick=False)
+    assert len(limits.readmit_due(c)) == limits.READMIT_AT_MOST
+    assert c.execute("SELECT released_at FROM holds WHERE id=?", (hold["id"],)).fetchone()[0] is None  # one still held
+    E.snooze(c, row["id"], ANA)
+    assert c.execute("SELECT released_how FROM holds WHERE id=?", (hold["id"],)).fetchone()[0] == "moot"
+    assert not c.execute("SELECT 1 FROM jobs WHERE held=1 AND hold_kind='limited'").fetchone()  # none left stuck
+
+
+def test_a_requeue_paused_by_its_limit_says_until_when_once(c, general):
+    row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
+    for _ in range(3):
+        github.paused_by_limit(c, row, BUILDER)
+    assert github.paused_by_limit(c, row, BUILDER) and github.paused_by_limit(c, row, BUILDER)
+    limited = github.requeue_limit(c, row["id"])
+    assert limited and limited["until"] == H.shift(H.now(), days=1) and "limit" in limited["reason"]
+    lines = c.execute(
+        "SELECT count(*) FROM history_events WHERE subject_id=? AND kind='pr_requeue_limited'", (row["id"],)
+    ).fetchone()[0]
+    assert lines == 1  # one line for the wait, not one per refused try
+
+
+def test_the_prune_seeks_old_hits_by_time(c):
+    plan = " ".join(str(r[3]) for r in c.execute("EXPLAIN QUERY PLAN DELETE FROM limit_hits WHERE at<?", (T0,)))
+    assert "limit_hits_at" in plan, plan

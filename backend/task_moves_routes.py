@@ -1558,7 +1558,14 @@ def task_queue(request: Request, tid: str, body: M.TaskQueue, deps: Injected):
 
         owed = H.task_requeue(c, who.actor, task_id, body.version)
         prs = [(GS.split_key(e["item_key"]), e["pinned"]) for e in owed]
-        return {"queued": [{"repo": repo, "number": number, "head": head} for (repo, number), head in prs]}
+        answer: dict[str, Any] = {
+            "queued": [{"repo": repo, "number": number, "head": head} for (repo, number), head in prs]
+        }
+        # Nothing queued because a limit holds Queue again: why, and when it may be tried again.
+        limited = None if owed else GS.requeue_limit(c, task_id)
+        if limited:
+            answer["limited"] = limited
+        return answer
 
     return _work(_moves(request, deps), request, tid, body, call)
 

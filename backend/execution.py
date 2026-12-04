@@ -787,6 +787,13 @@ def suppress_notice(c, job, task_id, reason):
     c.execute("UPDATE messages SET delivered_at=coalesce(delivered_at,?) WHERE id=?", (H.now(), job['message_id']))
     clear_stop_status(c, job)
     H.event(c, H.TICO_ACTOR, 'job.suppress', job['id'], {'reason': reason, 'task_id': task_id})
+    task = H.task(c, task_id) if task_id else None
+    if task and task.get("pipeline_id"):
+        from . import task_wakes
+
+        # A notice about an engine task that came after it ended: its history says so, once a day.
+        made = c.execute("SELECT created_at FROM messages WHERE id=?", (job['message_id'],)).fetchone()
+        task_wakes.arrived_after_end(c, task, str(made[0]) if made else "")
 
 
 def request_stop(c, actor, aid, bot, detail):

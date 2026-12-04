@@ -661,8 +661,15 @@ TASK_QUARANTINED = "is quarantined on this task"
 # again by itself, and the operator already has the item about it.
 CLAIM_HELD = "couldn't start its run here: Tico tries it again"
 # Each hold on the bot's work on one task (backend/holds.py ON_TASK) as its cause. None asks a person: Agent Ops has the
-# first, and the other two lift by themselves (`ENDS_BY_ITSELF`, which Needs you leaves out).
-TASK_HOLD_CAUSES = {"cant_start": CANT_START, "task_quarantine": TASK_QUARANTINED, "claim_held": CLAIM_HELD}
+# first, and the others lift by themselves (`ENDS_BY_ITSELF`, which Needs you leaves out).
+# Or a rate limit deferred its run on the task (backend/limits.py): it starts by itself when the window has room.
+RATE_LIMITED = "is paused by a rate limit: its run starts by itself"
+TASK_HOLD_CAUSES = {
+    "cant_start": CANT_START,
+    "task_quarantine": TASK_QUARANTINED,
+    "claim_held": CLAIM_HELD,
+    "rate_limited": RATE_LIMITED,
+}
 ENDS_BY_ITSELF = tuple(TASK_HOLD_CAUSES.values())
 
 
@@ -1019,9 +1026,20 @@ def may_start_decision(conn: "sqlite3.Connection", message: str | Row, attempt: 
         return Admit(str(task["id"]))
     conn.execute("UPDATE jobs SET state='canceled' WHERE message_id=? AND state='queued'", (message_id,))
     ended = task["status"] in ("done", "closed")
-    if ended and str(found[5] or "") >= str(task.get("closed_at") or task.get("done_at") or "~"):
-        ended_note(conn, str(task["id"]))
+    if ended:
+        arrived_after_end(conn, task, str(found[5] or ""))
     return Refuse("task_ended" if ended else "no_turn_or_runs", str(task["id"]))
+
+
+def arrived_after_end(conn: "sqlite3.Connection", task: Row, created_at: str) -> bool:
+    """A run about an ended task was dropped: when what asked for it was written after the task ended, say so in the
+    task's history (`ended_note`, once a day). The claim's engine check and its obsolete-notice sweep both call it."""
+    if task.get("status") not in ("done", "closed"):
+        return False
+    ended_at = str(task.get("closed_at") or task.get("done_at") or "")
+    if not ended_at or not created_at or created_at < ended_at:
+        return False
+    return ended_note(conn, str(task["id"]))
 
 
 def ended_note(conn: "sqlite3.Connection", task_id: str) -> bool:

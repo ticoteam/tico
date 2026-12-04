@@ -18,7 +18,7 @@ kind at a time, written by `put` and ended by `release`:
 | `claim_held`      | job     | `holds`, kind `claim_error` on the job, while it waits | its wait, a start, or a release    |
 | `handed_back`     | job     | `holds`, kind `cant_start` on the job, while it waits  | its wait                           |
 | `backoff`         | bot     | `holds`, kind `failing`: its until_at                  | its wait (seconds)                 |
-| (limited)         | task/bot| `holds`, kind `limited` and its `action` (limits.py)    | its until_at, or the task ends     |
+| `rate_limited`    | job     | `jobs.hold_kind` limited, and its `limited` hold        | its until_at, or the task ends     |
 
 `why` walks them in this order and answers the first that holds the work it is asked about, by the kind's name: the
 claim's refusal reason, Health's reason key and the task card's cause all use the same names. A caller names the kinds
@@ -54,6 +54,7 @@ CANT_START = "cant_start"
 TASK_QUARANTINE = "task_quarantine"
 CLAIM_HELD = "claim_held"
 HANDED_BACK = "handed_back"
+RATE_LIMITED = "rate_limited"
 BACKOFF = "backoff"
 ORDER = (
     PAUSED,
@@ -67,13 +68,14 @@ ORDER = (
     TASK_QUARANTINE,
     CLAIM_HELD,
     HANDED_BACK,
+    RATE_LIMITED,
     BACKOFF,
 )
 
 # What stops the bot as a whole until something changes: its status row, its task cards and a sender's warning.
 STOPS = (PAUSED, QUARANTINED, COMPANY_PAUSED, CLOUD_LOCKED, RUN_HOLD, BUDGET, USAGE_LIMIT)
 # What holds the bot on one task while it can run elsewhere: that task's card.
-ON_TASK = (CANT_START, TASK_QUARANTINE, CLAIM_HELD)
+ON_TASK = (CANT_START, TASK_QUARANTINE, CLAIM_HELD, RATE_LIMITED)
 # The claim, before it looks at a bot's jobs. Its query takes only active bots, and the login hold is judged with the
 # computer it would run on (execution.login_refusal), so neither is read here.
 CLAIM_BOT = (COMPANY_PAUSED, CLOUD_LOCKED, RUN_HOLD, BACKOFF)
@@ -82,7 +84,7 @@ CLAIM_JOB = (BUDGET, BACKOFF)
 # What Tico stopped the bot for, as its status row shows it in place of its state, and the sender's warning names.
 STOPPED = (RUN_HOLD, BUDGET)
 # A run's "Saved - waiting" label: what Tico stopped the bot for, what holds this run, and a back-off wait.
-SAVED = (*STOPPED, CLAIM_HELD, BACKOFF)
+SAVED = (*STOPPED, CLAIM_HELD, RATE_LIMITED, BACKOFF)
 
 STATE_SQL = "SELECT state FROM bots WHERE id=?"
 
@@ -382,9 +384,25 @@ def task_quarantine_sql(many: bool = False) -> str:
     )
 
 
+def rate_limited_sql(many: bool = False) -> str:
+    """The bots a rate limit defers on one task (a `limited` hold on the task naming them, limits.defer_job), comma-joined,
+    each "bot until_at": held while that wait is ahead. With `many`, (task, bots) for every such task. Few rows: only the
+    open limited holds are read."""
+    return (
+        f"SELECT {'holdable_id, ' if many else ''}group_concat(DISTINCT bot_id || ' ' || until_at) "
+        "FROM holds INDEXED BY holds_open WHERE kind = 'limited' AND holdable_type = 'task' AND released_at IS NULL "
+        f"AND bot_id IS NOT NULL {'GROUP BY holdable_id' if many else 'AND holdable_id = ?'}"
+    )
+
+
 def _task_reads() -> list[tuple[str, str]]:
     """Each task-scoped kind with its one-task read."""
-    return [(CANT_START, cant_start_sql()), (TASK_QUARANTINE, task_quarantine_sql()), (CLAIM_HELD, claim_held_sql())]
+    return [
+        (CANT_START, cant_start_sql()),
+        (TASK_QUARANTINE, task_quarantine_sql()),
+        (CLAIM_HELD, claim_held_sql()),
+        (RATE_LIMITED, rate_limited_sql()),
+    ]
 
 
 def _many_sql(kind: str) -> str:
@@ -392,15 +410,20 @@ def _many_sql(kind: str) -> str:
         return cant_start_sql(many=True)
     if kind == TASK_QUARANTINE:
         return task_quarantine_sql(many=True)
+    if kind == RATE_LIMITED:
+        return rate_limited_sql(many=True)
     return claim_held_sql(many=True)
 
 
+WAITS = (CLAIM_HELD, RATE_LIMITED)  # task reads that name each bot with its wait's end
+
+
 def _held_bots(kind: str, bots: str, now: str) -> set[str]:
-    """The bots a task read (`_task_reads`) names: for CLAIM_HELD only those whose wait is still ahead of `now`."""
+    """The bots a task read (`_task_reads`) names: for a wait (WAITS) only those whose wait is still ahead of `now`."""
     found: set[str] = set()
     for each in bots.split(","):
         bot, _, until = each.partition(" ")
-        if bot and (kind != CLAIM_HELD or until > now):
+        if bot and (kind not in WAITS or until > now):
             found.add(bot)
     return found
 
@@ -601,6 +624,25 @@ def _handed_back(a: _Ask) -> bool:
     return a.job is not None and waiting(job_hold(a.c, CANT_START, a.job, a.loads))
 
 
+# A queued run a rate limit deferred, and when it starts again (limits.defer_job).
+LIMITED_JOB_SQL = "SELECT hold_until FROM jobs WHERE id=? AND state='queued' AND held=1 AND hold_kind='limited'"
+
+
+def limited_until(c: Any, job: Row) -> str | None:
+    """When the queued `job` a rate limit deferred starts again, or None when no limit holds it."""
+    if _col(job, "hold_kind") is not None and (_col(job, "hold_kind") != LIMITED or _col(job, "state") != "queued"):
+        return None
+    found = c.execute(LIMITED_JOB_SQL, (str(_col(job, "id")),)).fetchone()
+    return str(found[0]) if found and found[0] else None
+
+
+def _rate_limited(a: _Ask) -> bool:
+    if a.job is not None:
+        until = limited_until(a.c, a.job)
+        return bool(until) and str(until) > str(H.now())
+    return a.on_task(RATE_LIMITED)
+
+
 def _backoff(a: _Ask) -> bool:
     if a.backoff() != BACKOFF:
         return False
@@ -629,6 +671,7 @@ CHECKS: dict[str, Callable[[_Ask], bool]] = {
     TASK_QUARANTINE: lambda a: a.on_task(TASK_QUARANTINE),
     CLAIM_HELD: _claim_held,
     HANDED_BACK: _handed_back,
+    RATE_LIMITED: _rate_limited,
     BACKOFF: _backoff,
 }
 
@@ -676,6 +719,10 @@ def words(c: Any, bot: str, kind: str, job: Row | None = None) -> str:
         until = str(((job_hold(c, CLAIM_ERROR, job) or {}) if job is not None else {}).get("until_at") or "")
         at = f" at {until[11:16]} UTC" if len(until) >= 16 else ""
         return f"Tico couldn't start this run: an error happened while preparing it. It tries again{at}."
+    if kind == RATE_LIMITED:
+        until = str((limited_until(c, job) if job is not None else None) or "")
+        at = f" at {until[11:16]} UTC" if len(until) >= 16 else ""
+        return f"Paused by a rate limit: too many automatic runs in a short time. It starts again by itself{at}."
     if kind == COMPANY_PAUSED:
         from . import company_pause
 

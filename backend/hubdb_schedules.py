@@ -229,6 +229,13 @@ USAGE_REASONS = {
 NO_USAGE = {"input_tokens": 0, "cached_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0, "est_cost_usd": 0.0}
 
 
+# A run that ends without having started or done anything: no start, no write, no tool call.
+UNSTARTED_SQL = (
+    "SELECT 1 FROM attempts a WHERE a.id=? AND a.started_at IS NULL AND coalesce(a.writes,0)=0 "
+    "AND NOT EXISTS (SELECT 1 FROM attempt_events e WHERE e.attempt_id=? AND e.kind='tool')"
+)
+
+
 def turn_finish(
     conn: Any,
     actor: Any,
@@ -250,6 +257,10 @@ def turn_finish(
     conn.execute("UPDATE attempts SET settled_at=?, exit=?, summary=? WHERE id=?", (ts, exit_code, summary, turn_id))
     # Whether it acted, from what it wrote and its task's state as it ends (backend/run_triggers.py).
     conn.execute(f"UPDATE attempts SET {H.RT.SETTLE_SQL} WHERE id=?", (turn_id,))
+    if conn.execute(UNSTARTED_SQL, (turn_id, turn_id)).fetchone():
+        from . import limits
+
+        limits.release_action(conn, turn_id)  # it ended before it started: the limits it was charged give the run back
     measured = usage or None
     if usage:
         reason = "cost_unpriced" if usage.get("est_cost_usd") is None else None

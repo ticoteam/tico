@@ -321,9 +321,14 @@ def readmit_due(conn: Any, at: str | None = None) -> list[str]:
             "UPDATE jobs SET held=0, hold_until=NULL, hold_kind='' WHERE id IN (SELECT value FROM json_each(?))",
             (json.dumps(due),),
         )
-    conn.execute(
-        "UPDATE holds SET released_at=?, released_by_id='keeper', released_how='expired', updated_at=? "
-        "WHERE kind=? AND released_at IS NULL AND until_at<=?",
-        (now, now, LIMITED, now),
-    )
+    conn.execute(_EXPIRED, (now, now, LIMITED, now, LIMITED))
     return due
+
+
+# A limited hold whose wait has passed ends once none of its jobs is still held: a job past READMIT_AT_MOST waits for
+# the next tick under its hold, so the task still shows why and a snooze or end still finds it (moot).
+_EXPIRED = (
+    "UPDATE holds SET released_at=?, released_by_id='keeper', released_how='expired', updated_at=? "
+    "WHERE kind=? AND released_at IS NULL AND until_at<=? AND NOT EXISTS (SELECT 1 FROM json_each(holds.details, "
+    "'$.jobs') x JOIN jobs j ON j.id = x.value WHERE j.state='queued' AND j.held=1 AND j.hold_kind=?)"
+)

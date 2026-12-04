@@ -9,7 +9,9 @@
   holds backend/wake_presets.py plans, so neither ever reads or releases the other's.
 - A deferred run's limit is moot once its task ends, snoozes or changes owner: the hold is released (`moot`) and its
   jobs go back to the claim, which asks the engine again (task_wakes.may_start) and drops the ones it no longer wants.
-- The last day of runs is copied into `limit_hits` as `bot.run`, so a bot's daily budget does not start over.
+- The last day of runs is copied into `limit_hits` as `bot.run`, so a bot's daily budget does not start over, and the
+  last hour of bot-to-bot messages as `bot.message`, so the per-chat cap does not either.
+- `limit_hits_at`: Maintenance's prune deletes old hits by time alone.
 
 Running it again changes nothing.
 """
@@ -63,6 +65,14 @@ STATEMENTS = (
     "INSERT OR IGNORE INTO limit_hits(action_id, scope, action, at) "
     "SELECT id, 'bot:' || bot_id, 'bot.run', CAST(round((julianday(created_at) - 2440587.5) * 86400000) AS INTEGER) "
     "FROM attempts WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day') AND bot_id IS NOT NULL",
+    # The last hour of bot-to-bot messages, as the per-chat cap counted them, by the message's id.
+    "INSERT OR IGNORE INTO limit_hits(action_id, scope, action, at) "
+    "SELECT id, 'conv:' || conversation_id, 'bot.message', "
+    "CAST(round((julianday(created_at) - 2440587.5) * 86400000) AS INTEGER) FROM messages "
+    "WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour') AND sender_id LIKE 'bot:%' "
+    "AND recipient_id LIKE 'bot:%' AND kind <> 'notice'",
+    # Maintenance's prune deletes by time alone.
+    "CREATE INDEX IF NOT EXISTS limit_hits_at ON limit_hits(at)",
     "CREATE TRIGGER IF NOT EXISTS limited_moot_task AFTER UPDATE OF status, owner_id ON tasks "
     "WHEN (OLD.status = 'open' AND NEW.status IS NOT 'open') OR OLD.owner_id IS NOT NEW.owner_id "
     f"BEGIN {_MOOT.replace('{task}', 'NEW.id')} END",
