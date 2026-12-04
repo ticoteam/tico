@@ -1135,6 +1135,18 @@ def _part_approved_cap(api, runner, monkeypatch, hq=None, comments=None, clock=N
     assert MH.file_reports(store, auth, store.settings, support, []) == {
         waiting: {"signature": waiting, "deferred": "support_busy"}
     }
+    # `tico support send --ok` reaches Support's delivery itself: the same cap holds there, and a room this OK took
+    # more than a day ago does not pass a full day.
+    with store.transaction() as c:
+        rid = c.execute("SELECT approval_id FROM health_reports WHERE signature=?", (waiting,)).fetchone()[0]
+        asker = task_asks.grant(c, rid)["asked_by_id"]
+        c.execute(
+            "INSERT INTO limit_hits(action_id, scope, action, at) VALUES (?,?,?,?)",
+            (MH.report_action(rid), MH.REPORT_SCOPE, MH.REPORT_LIMIT, limits.clock_ms() - 25 * 3600 * 1000),
+        )
+    with pytest.raises(Problem) as refused:
+        support.file_approved(SimpleNamespace(actor=asker), rid)
+    assert refused.value.code == "support_busy" and refused.value.status == 429
     assert len(hq.tickets) == 1
     clock.at += timedelta(hours=25)
     sent = MH.file_reports(store, auth, store.settings, support, [])

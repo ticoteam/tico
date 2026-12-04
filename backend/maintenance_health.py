@@ -1319,10 +1319,9 @@ def _send_approved(store, support):
     """Deliver the reports a person's click claimed (support.claimed: the click used the OK and so queued the report;
     nothing here ever claims one). Each goes as whoever asked (support.file_approved, which rechecks the giver's
     authority before the first send), under the Idempotency-Key of its OK, so a failed or over-cap send goes again and
-    HQ answers a retry with the first ticket. A Health Monitor report takes room on `health.report` under its OK's own
-    action id before it is sent, and waits (`support_busy`) when there is none; one already delivered (its ticket kept
-    before a crash) is recorded without asking for room, and any other Support approval is outside the Health limit.
-    It keeps its ticket and current occurrence baseline on its health report. Returns {signature or OK id: answer}."""
+    HQ answers a retry with the first ticket. A Health Monitor report takes its room on `health.report` in
+    file_approved itself (`reserve_report`), so it waits (`support_busy`) when the day has none however it is sent. It
+    keeps its ticket and current occurrence baseline on its health report. Returns {signature or OK id: answer}."""
     from . import task_asks
 
     with store.read() as c:
@@ -1341,40 +1340,19 @@ def _send_approved(store, support):
             kept = c.execute("SELECT 1 FROM support_tickets WHERE request_key=?", ("approval:" + rid,)).fetchone()
             if rid not in queued and kept and task_asks.standing(c, rid) == task_asks.USED:
                 waiting.append({"requirement_id": rid, "asked_by_id": (task_asks.grant(c, rid) or {})["asked_by_id"]})
-        delivered = {
-            row["requirement_id"]
-            for row in waiting
-            if c.execute(
-                "SELECT 1 FROM support_tickets WHERE request_key=?", ("approval:" + row["requirement_id"],)
-            ).fetchone()
-        }
     sent = {}
     for row in waiting:
         rid = row["requirement_id"]
         name = reports.get(rid) or rid
-        # One stable action id per OK: a retry, or one HQ answers with the first ticket, is never charged twice.
-        action_id = f"health.report:approval:{rid}"
-        charged = rid in reports and rid not in delivered
-        if charged:
-            with store.transaction() as c:
-                taken = limits.take(c, action_id, {REPORT_SCOPE: REPORT_LIMIT})
-            if isinstance(taken, limits.Limited):
-                sent[name] = {"signature": name, "deferred": "support_busy"}
-                continue
         try:
             answer = support.file_approved(SimpleNamespace(actor=row["asked_by_id"]), rid)
         except Exception as exc:  # noqa: BLE001 - a report that cannot be sent waits for the next run
             log.warning("Report %s could not be sent yet", name, exc_info=True)
-            if charged:
-                with store.transaction() as c:
-                    limits.release_action(c, action_id)
             sent[name] = {"signature": name, "deferred": getattr(exc, "code", None) or type(exc).__name__}
             continue
         ticket = answer["ticket"]["id"]
         with store.transaction() as c:
             if rid in reports:
-                # Counted on the limit, never refused: its room was taken above, or it was delivered before a crash.
-                limits.record(c, action_id, {REPORT_SCOPE: REPORT_LIMIT})
                 c.execute(
                     "UPDATE health_reports SET ticket_id=?, reported_at=?, reported_occurrences="
                     "(SELECT coalesce(max(occurrences),0) FROM health_findings WHERE signature=?) "
@@ -1384,6 +1362,27 @@ def _send_approved(store, support):
                 H.event(c, row["asked_by_id"], "health_monitor.reported", name, {"ticket": ticket})
         sent[name] = {"signature": name, "ticket": ticket, "approval": rid}
     return sent
+
+
+def report_action(rid):
+    """The `health.report` action id of an OK'd Health report: one per OK, so a retry is never charged twice."""
+    return f"health.report:approval:{rid}"
+
+
+def reserve_report(c, rid):
+    """In the caller's write transaction, right before an OK'd Health report is sent (support.file_approved, whoever
+    sends it): its room on `health.report` under its OK's own action id. A room taken more than a day ago is taken
+    again, so an old reservation never passes a full day. Returns None when admitted, else the Limited answer."""
+    at = limits.clock_ms()
+    action_id = report_action(rid)
+    c.execute("DELETE FROM limit_hits WHERE action_id=? AND at<=?", (action_id, at - limits.WINDOWS["day"] * 1000))
+    taken = limits.take(c, action_id, {REPORT_SCOPE: REPORT_LIMIT}, now_ms=at)
+    return taken if isinstance(taken, limits.Limited) else None
+
+
+def release_report(c, rid):
+    """A reserved Health report that was not sent gives its room back."""
+    limits.release_action(c, report_action(rid))
 
 
 def check(store, auth, settings, support=None):

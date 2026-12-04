@@ -457,6 +457,22 @@ def test_a_bot_drafts_a_person_approves_and_the_bot_sends_one_ticket_owned_by_th
     assert len(hq.seen) == 1 and len(hq.tickets) == 1
 
 
+def test_a_bots_okd_report_is_sent_with_the_health_reports_day_used_up(environment, hq):  # noqa: F811  (the fixture)
+    from backend import limits
+    from backend import maintenance_health as MH
+
+    api = environment()
+    drafts_only(api)
+    with api.app.state.store.transaction() as c:  # the Health Monitor's day is used up: no other report waits on it
+        for n in range(limits.CEILINGS[MH.REPORT_LIMIT]["day"]):
+            limits.record(c, f"seed-{n}", {MH.REPORT_SCOPE: MH.REPORT_LIMIT})
+    bot = as_bot(api)
+    approval = draft(api, bot).json()
+    decide(api, approval["id"])
+    r = send(api, bot, approval["id"])
+    assert r.status_code == 200 and r.json()["ticket"]["id"] and len(hq.tickets) == 1, r.text
+
+
 def test_without_ids_only_the_message_goes(environment, hq):  # noqa: F811  (the fixture)
     api = environment()
     drafts_only(api)

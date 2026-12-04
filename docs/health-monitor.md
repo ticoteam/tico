@@ -103,7 +103,8 @@ them gets an Agent Ops task:
   is not used: the next run asks about the problem as it is.
 - **Closed by a person**: a person who closes a Health task has seen it. The same problem (the same places, severity
   and fix) files no new task, asks Decide nothing and retries no waiting limit while it lasts, even across a pause.
-  Reopening the task takes that back. It files again when the problem clears and comes back, when a place, its
+  Only what the task showed counts: a place it never named, or a problem that cleared before the close, files
+  again. Reopening the task takes that back. It files again when the problem clears and comes back, when a place, its
   severity or its fix changes, or when it is bad, a production check or an urgent check. A close by Agent Ops or any
   bot, Tico's own close of a cleared task, Done and giving the task to someone else do not count.
 - **Limits**: at most one new task a problem a day and ten a day in all (`health.file`). A problem over either waits
@@ -118,8 +119,8 @@ finds. A run that read before another run wrote its findings writes nothing, and
 ## Findings and tasks
 
 - Each problem is one Agent Ops task, and never a second one while one is open. A repeat adds to the task's count and
-  moves its last-seen time, with no comment. More places, a rise to bad, a changed fix or a cleared problem coming
-  back say so on the task.
+  moves its last-seen time, with no comment. More places, a place swapped for another, a rise to bad, a changed fix or
+  a cleared problem coming back say so on the task, naming the places it is on now.
 - When the problem clears, Tico closes the task with a "Cleared at" note, waking nobody; its open questions leave
   people's Needs you. A check that could not be read, or an offline computer that is still silent, never clears one.
   A task a person wrote on is theirs to settle: it gets the cleared comment, stays open, and Agent Ops is woken for it.
@@ -138,8 +139,8 @@ where, the same on every install). Tico bug reports group by signature.
 ## Tico bugs
 
 A Tico-bug problem files one ticket to Tico support: one per problem, and at most 5 new tickets a day
-(`health.report`). A report the owner OK'd takes its room when it is sent and waits for the next run when the day's
-room is used up; an OK that is not a Health report does not count. The count starts from the upgrade that brings
+(`health.report`). A report the owner OK'd takes its room when it is sent, by Maintenance or by `tico support send --ok`
+alike, and waits when the day's room is used up; an OK that is not a Health report does not count. The count starts from the upgrade that brings
 this limit: tickets sent before it do not count. The message is
 written from the check alone (what it means, the fix in fixed words, the signature, the version and how often it
 happened), with the redacted [diagnostics bundle](support.md). A finding's own text (which names computers and bots),

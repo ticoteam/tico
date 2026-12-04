@@ -388,9 +388,10 @@ def test_an_unchanged_scan_asks_nothing_and_wakes_nobody_and_a_move_asks_again(i
         assert same["details"]["quiet"] and same["details"]["asked"] == 0 and same["woke"] == 0
         assert same["details"]["watermark"] == mark
     assert len(decide.calls) == 1 and len(sent) == 4  # approved upstream reports are still sent on every run
-    # A second computer with it: the signal moved, Decide is asked again, and now files it.
+    # A second computer with it: once it files (its second run), the signal moved, Decide is asked again and files it.
     found.append(item("runner_outdated", "A") | {"key": "runner_outdated:B"})
     decide.word = "yes"
+    assert step(install, monkeypatch, decide)["details"]["asked"] == 0  # B's first run: pending, nothing moved yet
     moved = step(install, monkeypatch, decide)
     assert moved["details"]["asked"] == 1 and len(tasks(install)) == 1 and moved["woke"] == 1
     # A changed fix and a task closed since each move the watermark.
@@ -557,49 +558,21 @@ def test_a_waiting_wake_for_a_task_whose_signal_now_rests_waits_on(install, foun
     assert state(install, "health-wake:pending", None) == [task["id"]]
 
 
-def test_an_approved_report_sent_takes_the_report_limit_once(install):
-    from types import SimpleNamespace
-
-    store = install.app.state.store
-    with store.transaction() as c:  # a Health report the owner OK'd: only those take the Health limit
-        c.execute(
-            "INSERT INTO health_reports(signature,approval_id,created_at,reported_occurrences) VALUES('hm-1','ok-1',?,1)",
-            (H.now(),),
-        )
-    asked = [{"requirement_id": "ok-1", "asked_by_id": owner(install)}]
-    support = SimpleNamespace(claimed=lambda c: list(asked), file_approved=lambda who, rid: {"ticket": {"id": "t-1"}})
+def test_a_health_reports_room_is_one_per_ok_and_one_a_day_old_is_taken_again(install):
+    store, day = install.app.state.store, limits.CEILINGS[HM.REPORT]["day"]
 
     def charged():
         with store.read() as c:
             return c.execute("SELECT count(*) FROM limit_hits WHERE action=?", (HM.REPORT,)).fetchone()[0]
 
-    assert MH._send_approved(store, support)["hm-1"]["ticket"] == "t-1"
-    assert charged() == 1
-    MH._send_approved(store, support)  # HQ answers a retry with the first ticket: no second charge
-    assert charged() == 1
-
-
-def test_an_ordinary_support_approval_takes_no_health_room_and_a_health_one_waits_at_the_cap(install):
-    from types import SimpleNamespace
-
-    store, sent = install.app.state.store, []
     with store.transaction() as c:
-        c.execute(
-            "INSERT INTO health_reports(signature,approval_id,created_at,reported_occurrences) VALUES('hm-1','ok-h',?,1)",
-            (H.now(),),
-        )
-        for n in range(limits.CEILINGS[HM.REPORT]["day"]):  # the day's Health reports already sent
+        assert MH.reserve_report(c, "ok-1") is None and MH.reserve_report(c, "ok-1") is None  # a retry: one charge
+    assert charged() == 1
+    with store.transaction() as c:  # a day on, the day's room is full: ok-1's old room does not pass
+        c.execute("UPDATE limit_hits SET at=at-? WHERE action_id=?", (25 * 3600 * 1000, MH.report_action("ok-1")))
+        for n in range(day):
             limits.record(c, f"seed-{n}", {HM.SCOPE: HM.REPORT})
-    asked = [{"requirement_id": rid, "asked_by_id": owner(install)} for rid in ("ok-s", "ok-h")]
-    support = SimpleNamespace(
-        claimed=lambda c: list(asked), file_approved=lambda who, rid: sent.append(rid) or {"ticket": {"id": "t-" + rid}}
-    )
-    answers = MH._send_approved(store, support)
-    assert answers["ok-s"]["ticket"] == "t-ok-s" and answers["hm-1"] == {
-        "signature": "hm-1",
-        "deferred": "support_busy",
-    }
-    assert sent == ["ok-s"]  # the Health report was never sent at the cap
+        assert MH.reserve_report(c, "ok-1") is not None
 
 
 # ----------------------------------------------------------------------------- a person's close, clears and fences
@@ -802,6 +775,98 @@ def test_the_page_twins_clear_and_leave_the_code_task_and_the_bug_report(install
     with install.app.state.store.read() as c:
         row = c.execute("SELECT present, pending FROM health_findings WHERE key='runner_route_latency'").fetchone()
     assert tuple(row) == (1, 0)  # the bug report's finding stays, and with it the report path
+
+
+def test_closing_a_task_whose_problem_already_cleared_acknowledges_no_recurrence(install, found, monkeypatch):
+    found[:] = [item("runner_outdated", "A")]
+    task = filed(install, monkeypatch)
+    person = owner(install)
+    with install.app.state.store.transaction() as c:  # a person wrote on it: a clear leaves it open for them
+        H.task_comment(c, person, task["id"], "Looking at this.")
+    kept, found[:] = found[:], []
+    step(install, monkeypatch)
+    assert tasks(install)[0]["status"] == "open" and reg(install, kept[0])["cleared"]
+    close(install, task["id"], person)
+    assert "acked_at" not in reg(install, kept[0])
+    a_day_on(install)
+    found[:] = kept
+    step(install, monkeypatch)
+    step(install, monkeypatch)
+    assert len(tasks(install)) == 2
+
+
+def test_a_swapped_place_the_task_never_showed_is_not_acknowledged_by_its_close(install, found, monkeypatch):
+    found[:] = [item("runner_outdated", "A", title="Computer A is outdated")]
+    task = filed(install, monkeypatch)
+    shown_a = reg(install, found[0])["fp"]
+    found[:] = [item("runner_outdated", "A", title="Computer B is outdated") | {"key": "runner_outdated:B"}]
+    step(install, monkeypatch)  # A gone, B pending: nothing filed changes on the task
+    with monkeypatch.context() as m:  # B filed, but the comment that would show it cannot be written
+        m.setattr(check_health, "_comment", lambda *a, **k: False)
+        step(install, monkeypatch)
+    assert reg(install, found[0])["fp"] == shown_a
+    close(install, task["id"], owner(install))
+    a_day_on(install)
+    step(install, monkeypatch)
+    assert len(tasks(install)) == 2
+
+
+def test_a_swapped_place_is_shown_on_the_open_task_before_its_close_can_acknowledge_it(install, found, monkeypatch):
+    found[:] = [item("runner_outdated", "A", title="Computer A is outdated")]
+    task = filed(install, monkeypatch)
+    found[:] = [item("runner_outdated", "A", title="Computer B is outdated") | {"key": "runner_outdated:B"}]
+    step(install, monkeypatch)
+    step(install, monkeypatch)
+    with install.app.state.store.read() as c:
+        said = [
+            r[0]
+            for r in c.execute(
+                "SELECT body FROM messages WHERE json_extract(refs,'$.task')=? AND body LIKE 'Now on 1 place%'",
+                (task["id"],),
+            )
+        ]
+    assert len(said) == 1 and "Computer B is outdated" in said[0]
+    close(install, task["id"], owner(install))
+    a_day_on(install)
+    assert step(install, monkeypatch)["details"]["acked"] == [found[0]["signature"]] and len(tasks(install)) == 1
+
+
+def test_a_reopen_while_a_scan_is_in_flight_keeps_the_reopened_task_and_its_finding(install, found, monkeypatch):
+    found[:] = [item("runner_outdated", "A")]
+    task = filed(install, monkeypatch)
+    with install.app.state.store.transaction() as c:
+        seen = c.execute("SELECT version FROM tasks WHERE id=?", (task["id"],)).fetchone()[0]
+        H.task_close(c, "bot:" + MH.AGENT_OPS, task["id"], "Looks fine.", seen)
+    sig, real = found[0]["signature"], HM.ask
+
+    def reopening(store, asked, **kw):  # between the scan's read (problem gone) and its write
+        with store.transaction() as c:
+            H.task_move(c, owner(install), task["id"], "reopen", "Still broken.")
+        return real(store, asked, **kw)
+
+    found[:] = []
+    monkeypatch.setattr(HM, "ask", reopening)
+    stale = step(install, monkeypatch)
+    monkeypatch.setattr(HM, "ask", real)
+    assert stale["details"]["fenced"] == [sig] and stale["details"]["cleared"] == []
+    assert tasks(install)[0]["status"] == "open"
+    with install.app.state.store.read() as c:
+        assert c.execute("SELECT present FROM health_findings WHERE key='runner_outdated:A'").fetchone()[0] == 1
+
+
+def test_a_diagnostic_pass_that_sees_a_warning_clear_drops_its_verdict(install, found, monkeypatch):
+    found[:] = [item("runner_outdated", "A")]
+    decide = Decide("no")
+    step(install, monkeypatch, decide)
+    assert step(install, monkeypatch, decide)["details"]["left_alone"] and len(decide.calls) == 1
+    kept, found[:] = found[:], []
+    store = install.app.state.store
+    check_health.run_once(store, install.app.state.auth, store.settings)
+    assert state(install, HM.VERDICTS_KEY, {}) == {}
+    found[:] = kept
+    step(install, monkeypatch, decide)
+    step(install, monkeypatch, decide)
+    assert len(decide.calls) == 2  # asked again, not left alone on the old answer
 
 
 # ----------------------------------------------------------------------------- the carried-over registry

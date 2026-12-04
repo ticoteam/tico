@@ -463,6 +463,11 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, r
         "rejudge": [],
         "fenced": [],
     }
+    # A signature whose task a person closed, or anyone reopened, after the readers read is left whole for the next
+    # scan: its findings are neither written nor cleared, and its task is not touched.
+    fenced = {sig for sig in _registered_signatures(c) if HM.moved_since(_reg_get(c, _reg_key(sig)), read)}
+    details["fenced"] = sorted(fenced)
+    found = [item for item in found if item["signature"] not in fenced]
     seen = {item["key"]: item for item in found}
     wakes = []  # Agent Ops tasks whose change wakes Agent Ops this run: new, back, cleared
 
@@ -477,7 +482,7 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, r
     stuck = set(offline.get("stuck", [])) if offline is not None else set()  # its own finding's: no aggregate names it
     held, held_sigs = {}, set()
     for row in c.execute("SELECT key,signature,pending FROM health_findings WHERE present=1").fetchall():
-        if row["key"] in seen or _unread_key(row["key"], unread):
+        if row["key"] in seen or _unread_key(row["key"], unread) or row["signature"] in fenced:
             continue
         members = set(named.get(row["key"], []))
         # Held while a computer it named is silent for its own outage, and none of the computers it named is stuck
@@ -547,17 +552,11 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, r
     current = HM.signals(c, found, now)
     # Decide's answers count only for the mark each judged: one whose signal moved since is asked again next run.
     valid, moved = HM.judged(fresh or {}, current)
-    fenced = {sig for sig in _registered_signatures(c) if HM.moved_since(_reg_get(c, _reg_key(sig)), read)}
-    if fresh is not None:
-        HM.keep_verdicts(
-            c, {s: a for s, a in valid.items() if s not in fenced}, current, now, complete=not unread, keep=held_sigs
-        )
+    # Every pass keeps this run's verdicts and, when every reader read, drops those of signals gone: a diagnostic pass
+    # (no Decide) that sees a warning clear leaves no old leave_alone behind for its next showing.
+    HM.keep_verdicts(c, valid, current, now, complete=not unread, keep=held_sigs | fenced)
     gate = {"current": current, "fresh": valid, "moved": moved, "limit": limit, "waiting": set(HM.deferred(c))}
-    for sig in sorted(filed_sigs | gone_sigs | registered):
-        if sig in fenced:
-            # A person closed or reopened its task after this scan read: what they did stands until a scan sees it.
-            details["fenced"].append(sig)
-            continue
+    for sig in sorted(filed_sigs | gone_sigs | (registered - fenced)):
         rows = _filed_rows(c, sig)
         if not rows:
             # Nothing filed is left: it cleared, unless a place still has it (pending, or unread this run) or an offline
@@ -580,7 +579,7 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, r
     deferred = details["deferred"]
     resting = {sig for sig, signal in current.items() if signal["resting"]}
     woke = _wake(c, wakes, details, HM.overflow_notice(len(deferred)), any(d["new"] for d in deferred), resting)
-    details.update(HM.finish(c, found, now, record=record, complete=not unread, keep=held_sigs))
+    details.update(HM.finish(c, found, now, record=record, complete=not unread, keep=held_sigs | fenced))
     return {
         "status": "ran",
         "reason": "",
@@ -606,11 +605,13 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
     signal = gate["current"].get(sig) or {}
     total = sum(r["occurrences"] for r in rows)
     places = len(rows)
-    shown = {"gen": int(reg.get("gen") or 0)} | ({"fp": signal["fingerprint"]} if signal.get("fingerprint") else {})
+    # What the task shows: the fingerprint of its filed places. It moves to the registry only with a body or a comment
+    # that shows those places, so a person's close acknowledges only what the task showed them (HM.on_task_closed).
+    gen, showing = int(reg.get("gen") or 0), HM.fingerprint([dict(r) for r in rows])
     if task is None and (adopted := _adopt(c, sig)):
         # One open Agent Ops task a signature: one the registry lost (or never had) is taken back, not filed again.
         task = adopted
-        reg = {"task": adopted["id"], "keys": places, "count": total, "cleared": False}
+        reg = {"task": adopted["id"], "keys": places, "count": total, "cleared": False, "gen": gen, "fp": showing}
     if task is None:
         action_id = _may_open(c, sig, signal, now, details, gate)
         if action_id is False:
@@ -624,7 +625,7 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
             details["unrouted"].append({"signature": sig, "titles": [r["title"] for r in rows], "refused": True})
             return
         reg = {"task": made["id"], "keys": places, "count": total, "cleared": False, "severity": _severity(rows)}
-        reg.update(shown)  # what the person who closes it acknowledges (HM.on_task_closed)
+        reg.update(gen=gen, fp=showing)
         if action := _action(seen, rows):
             reg["action"] = action
         _reg_set(c, _reg_key(sig), reg)
@@ -632,12 +633,17 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
         wakes.append(made["id"])
         return
     resting = bool(signal.get("resting"))
+    where = _places(rows)
+    shown = False  # a comment this run showed the task's current places
     # A finding whose way out changed (a stuck update's turns stopped moving, say): the same task hears the new fix,
     # then the marker moves, and Agent Ops wakes. A finding that comes back says its current fix too.
     action, row = _action(seen, rows), rows[0]
     if action and not reg.get("cleared") and reg.get("action", action) != action:
-        if _comment(c, task["id"], f"Now: {row['title']}\n{row['detail']}\n\nFix:\n{row['fix']}", wake=False):
+        if _comment(
+            c, task["id"], f"Now: {row['title']}\n{row['detail']}\n\nFix:\n{row['fix']}\n\n{where}", wake=False
+        ):
             reg["action"] = action
+            shown = True
             wakes.append(task["id"])
     elif action and not reg.get("cleared"):
         reg["action"] = action
@@ -648,28 +654,49 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
             c,
             task["id"],
             f"Back: {rows[0]['title']} (seen {total} times, last at {now[:16]} UTC). "
-            f"The task was marked cleared; this is the same problem again.\n\nFix:\n{rows[0]['fix']}",
+            f"The task was marked cleared; this is the same problem again.\n\nFix:\n{rows[0]['fix']}\n\n{where}",
             wake=False,
         ):
             reg["cleared"] = False
+            shown = True
             reg["severity"] = severity
             if action:
                 reg["action"] = action
             wakes.append(task["id"])
     elif severity == MH.BAD and reg.get("severity") == MH.WARN and not resting:
-        if _comment(c, task["id"], f"Worse: {row['title']} is bad now (last seen {now[:16]} UTC).", wake=False):
-            reg["severity"] = severity
-            wakes.append(task["id"])
-    elif places > reg.get("keys", 1):
         if _comment(
-            c, task["id"], f"Also on {places} places now (last seen {now[:16]} UTC): {rows[0]['title']}.", wake=False
+            c, task["id"], f"Worse: {row['title']} is bad now (last seen {now[:16]} UTC).\n\n{where}", wake=False
         ):
-            reg["keys"] = places
+            reg["severity"] = severity
+            shown = True
+            wakes.append(task["id"])
+    elif not shown and (places > int(reg.get("keys") or 1) or (reg.get("fp") and reg["fp"] != showing)):
+        # More places, or the places, severity or fix the task shows changed (one place swapped for another): said on
+        # the task, quietly, before a person's close can acknowledge it.
+        said = "Also on" if places > int(reg.get("keys") or 1) else "Now on"
+        noun = "place" if places == 1 else "places"
+        if _comment(
+            c,
+            task["id"],
+            f"{said} {places} {noun} now (last seen {now[:16]} UTC): {rows[0]['title']}.\n\n{where}\n\nFix:\n"
+            f"{rows[0]['fix']}",
+            wake=False,
+        ):
+            shown = True
     reg.setdefault("severity", severity)
     reg["count"] = total
-    reg.update(shown)
+    reg["gen"] = gen
+    if shown:
+        reg.update(fp=showing, keys=places)
     _reg_set(c, _reg_key(sig), reg)
     details["tasks"][sig] = task["id"]
+
+
+def _places(rows, most=10):
+    """The places a signature's task shows now: each filed finding's own title."""
+    titles = [str(r["title"]) for r in rows]
+    more = f" and {len(titles) - most} more" if len(titles) > most else ""
+    return "Places now: " + "; ".join(titles[:most]) + more + "."
 
 
 def _severity(rows):

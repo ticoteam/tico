@@ -24,16 +24,19 @@ list of signals, and which of them may become an Agent Ops task now.
   `retry_after`, read whatever the watermark says, and filed on the first pass after that time while it is still
   there. The run's wake says how many wait (`overflow_notice`). The out-of-band `worker_died` filing
   (check_health.file_check_now) takes no limit.
-- Acknowledgment: each signal has a private fingerprint (`fingerprint`: a hash of its affected keys, its severity and
-  its normalized fix, never its count alone or its resting state) and a clear generation (`gen`, one more on each
-  confirmed clear). The registry entry of a signature's Health task keeps the fingerprint and generation the task last
-  showed (`fp`, `gen`). A person who closes that task acknowledges them (`on_task_closed`, inside the engine's close),
-  and a reopen takes the acknowledgment back (`on_task_reopened`). While the signal keeps the acknowledged fingerprint
+- Acknowledgment: each signal has a private fingerprint (`fingerprint`: a hash of its filed places' keys, its severity
+  and its normalized fix, never its count alone or its resting state) and a clear generation (`gen`, one more on each
+  confirmed clear). The registry entry of a signature's Health task keeps the fingerprint the task last showed (`fp`:
+  set only when the task or a comment on it showed those places, dropped on a clear) and the generation (`gen`). A
+  person who closes that task acknowledges them (`on_task_closed`, inside the engine's close); a task with nothing
+  shown since its problem cleared acknowledges nothing, and a reopen takes the acknowledgment back
+  (`on_task_reopened`). While the signal keeps the acknowledged fingerprint
   and generation and stays off the floor, it files no task, retries no deferral and asks Decide nothing (`acked`). A
   clear, a change of keys, severity or fix, or the floor files again. A bot's close, Tico's own clear, Done and a
   reassignment acknowledge nothing.
 - Fence (FENCE_KEY): a scan reads the fence with its findings (`fence`); its write is refused when another scan wrote
-  since (`stale`), and a signature acknowledged or reopened since the scan read is left for the next scan. Decide's
+  since (`stale`), and a signature whose task a person closed, or anyone reopened, since the scan read (`task_rev`) is
+  left whole for the next scan: its findings and its task alike. Decide's
   answers carry the mark they judged (`ask`); an answer whose signal moved since is asked again (`judged`).
 - Watermark (`watermark`): a hash over each signal's (signature, severity, fingerprint, generation, resting, open task,
   closed at, acknowledged). An unchanged watermark with no deferred signal due and no verdict due asks Decide nothing.
@@ -65,12 +68,12 @@ FILE_SIG = "health.file_sig"
 FILE_ALL = "health.file"
 REPORT = "health.report"
 # registry_metadata per signature: {task, keys, count, cleared, severity, action, fp, gen, acked_at, acked_fp, acked_gen,
-# ack_rev}
+# task_rev}
 TASK_PREFIX = "health-task:"
 WATERMARK_KEY = "health_monitor:watermark"
 VERDICTS_KEY = "health_monitor:verdicts"
 DEFERRED_KEY = "health-deferred"
-FENCE_KEY = "health_monitor:fence"  # {scan: writes of a scan, ack: acknowledgments and reopens}
+FENCE_KEY = "health_monitor:fence"  # {scan: writes of a scan, task: a person's closes and every reopen}
 ACK = ("acked_at", "acked_fp", "acked_gen")
 RECHECK_HOURS = 24  # a plain warning Decide left alone is asked about again after this long, changed or not
 FILE, LEAVE_ALONE = "file", "leave_alone"
@@ -321,8 +324,10 @@ def _acked(reg: Mapping[str, Any], signal: Mapping[str, Any]) -> bool:
     )
 
 
-def signals(conn: Any, found: Iterable[Mapping[str, Any]], now: str) -> dict[str, Row]:
-    """The findings seen now, one allowlisted record per signature (module docstring), by signature."""
+def signals(conn: Any, found: Iterable[Mapping[str, Any]], now: str, *, written: bool = True) -> dict[str, Row]:
+    """The findings seen now, one allowlisted record per signature (module docstring), by signature. Its fingerprint
+    covers the places filed this run: read after the run wrote its findings (`written`), those no longer pending;
+    read before, those seen on an earlier run or filing at once (check_health.apply's rule)."""
     grouped: dict[str, list[Mapping[str, Any]]] = {}
     for item in found:
         grouped.setdefault(str(item["signature"]), []).append(item)
@@ -335,6 +340,13 @@ def signals(conn: Any, found: Iterable[Mapping[str, Any]], now: str) -> dict[str
             keys,
         ).fetchall()
         live = [r for r in rows if r[3]]
+        state = {str(r[0]): (bool(r[3]), bool(r[4])) for r in rows}
+        filed = [
+            i
+            for i in items
+            if (written and state.get(str(i["key"])) == (True, False))
+            or (not written and (state.get(str(i["key"]), (False, False))[0] or immediate(i)))
+        ]
         first = min([str(r[1]) for r in live if r[1]] or [now])
         last = max([str(r[2]) for r in live if r[2]] or [now])
         head = items[0]
@@ -361,7 +373,7 @@ def signals(conn: Any, found: Iterable[Mapping[str, Any]], now: str) -> dict[str
             "open_task_id": open_task,
             "closed_task_id": closed_task,
             "recent_closed_at": closed_at,
-            "fingerprint": fingerprint(items),
+            "fingerprint": fingerprint(filed),
             "gen": int(reg.get("gen") or 0),
         }
         signal["acked"] = _acked(reg, signal)
@@ -440,7 +452,7 @@ def to_ask(conn: Any, found: Iterable[Mapping[str, Any]], now: str) -> tuple[lis
     """Read in the run's snapshot: the plain warnings Decide is asked about this run (each one a person has not
     acknowledged whose signal moved since Decide last answered, or whose answer is RECHECK_HOURS old), and whether the run is quiet: the watermark as the
     last full run wrote it, no deferred signal due and nothing to ask."""
-    current = signals(conn, found, now)
+    current = signals(conn, found, now, written=False)
     kept = verdicts(conn)
     asked = [
         s
@@ -632,10 +644,10 @@ def finish(
 
 # ----------------------------------------------------------------------------- the fence and acknowledgment
 def fence(conn: Any) -> dict[str, int]:
-    """{scan, ack} as a scan reads it with its findings: `scan` counts the scans written, `ack` the acknowledgments
-    and reopens."""
+    """{scan, task} as a scan reads it with its findings: `scan` counts the scans written, `task` a person's closes
+    of a Health task and every reopen of one."""
     found = cast(Row, _get(conn, FENCE_KEY, {}))
-    return {"scan": int(found.get("scan") or 0), "ack": int(found.get("ack") or 0)}
+    return {"scan": int(found.get("scan") or 0), "task": int(found.get("task") or 0)}
 
 
 def _bump(conn: Any, field: str) -> int:
@@ -655,8 +667,9 @@ def stale(conn: Any, read: Mapping[str, int] | None) -> bool:
 
 
 def moved_since(reg: Mapping[str, Any], read: Mapping[str, int] | None) -> bool:
-    """Whether a person closed or reopened the signature's task after the scan read: the next scan decides it."""
-    return read is not None and int(reg.get("ack_rev") or 0) > int(read.get("ack") or 0)
+    """Whether a person closed the signature's task, or anyone reopened it, after the scan read: the next scan
+    decides it."""
+    return read is not None and int(reg.get("task_rev") or 0) > int(read.get("task") or 0)
 
 
 def cleared(reg: Row) -> None:
@@ -664,6 +677,7 @@ def cleared(reg: Row) -> None:
     generation, and the acknowledgment ends with it."""
     reg["cleared"] = True
     reg["gen"] = int(reg.get("gen") or 0) + 1
+    reg.pop("fp", None)  # nothing the task shows is current any more: closing it acknowledges nothing
     for field in ACK:
         reg.pop(field, None)
 
@@ -679,22 +693,22 @@ def _naming(conn: Any, task_id: str) -> list[tuple[str, Row]]:
 
 def on_task_closed(conn: Any, task_id: str, actor: str, now: str) -> None:
     """The engine's close of `task_id` by a person, in its own transaction: the Health task the registry still names
-    for a signature acknowledges the fingerprint and generation it last showed. Anyone else's close acknowledges
-    nothing."""
+    for a signature acknowledges the fingerprint and generation it last showed. A task whose problem cleared since it
+    last showed one (no `fp`) acknowledges nothing, and neither does anyone else's close."""
     if not H.is_human(actor):
         return
     for key, reg in _naming(conn, task_id):
-        reg.update(acked_at=now, acked_fp=reg.get("fp"), acked_gen=int(reg.get("gen") or 0))
-        reg["ack_rev"] = _bump(conn, "ack")
+        if reg.get("fp") and not reg.get("cleared"):
+            reg.update(acked_at=now, acked_fp=reg["fp"], acked_gen=int(reg.get("gen") or 0))
+        reg["task_rev"] = _bump(conn, "task")
         _set(conn, key, reg)
 
 
 def on_task_reopened(conn: Any, task_id: str) -> None:
-    """The engine's reopen of `task_id`: the acknowledgment its close gave is taken back."""
+    """The engine's reopen of `task_id`, whoever closed it: any acknowledgment its close gave is taken back, and a scan
+    that read before the reopen leaves the signature alone."""
     for key, reg in _naming(conn, task_id):
-        if not any(field in reg for field in ACK):
-            continue
         for field in ACK:
             reg.pop(field, None)
-        reg["ack_rev"] = _bump(conn, "ack")
+        reg["task_rev"] = _bump(conn, "task")
         _set(conn, key, reg)
