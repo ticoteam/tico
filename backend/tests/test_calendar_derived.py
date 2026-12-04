@@ -4,12 +4,12 @@ fixture, so the tests state the schema they rely on."""
 
 from datetime import datetime, timedelta, timezone
 
-from backend import bot_hours, scheduler
+from backend import scheduler
 from backend.modules.channels.calendar import calendar_derived as D
-from backend.bot_hours import stamp
 from backend.store import H, encode
 
 UTC = timezone.utc
+stamp = D._stamp
 NOW = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 
 
@@ -318,7 +318,6 @@ def test_month_counts_are_runs_per_bot_per_company_day(company):
 
 def test_the_typed_names_in_the_module_are_the_helpers_they_stand_for():
     # Each name is a cast of the helper, so at run time it is that very object.
-    assert D._stamp is bot_hours.stamp
     assert D._next_due is scheduler.next_due
     assert D._bot is H.bot
     assert D._resolve_bot is H.resolve_bot

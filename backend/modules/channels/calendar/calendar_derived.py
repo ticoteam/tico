@@ -19,18 +19,23 @@ from zoneinfo import ZoneInfo
 
 from croniter import CroniterError, croniter
 
-from backend import bot_hours, scheduler
+from backend import scheduler
 from backend.store import H
+from backend.updates import ZONE  # a day in a month count is a company day, where the company keeps its calendar
 
 # The hub's helpers below are untyped, so pyright sees them as Unknown. Each cast gives the helper the signature the
 # calls here rely on; a cast changes only the static type, so each name is the helper itself, which a test checks.
-_stamp = cast("Callable[[datetime], str]", bot_hours.stamp)
 _next_due = cast("Callable[[str, datetime, str], datetime]", scheduler.next_due)
 _bot = cast("Callable[[sqlite3.Connection, str], dict[str, object] | None]", H.bot)
 _resolve_bot = cast("Callable[[sqlite3.Connection, str], dict[str, object] | None]", H.resolve_bot)
 _person_name = cast("Callable[[sqlite3.Connection, str], object]", H.person_name)
 
-ZONE = bot_hours.ZONE  # a day in a month count is a company day, as bot_hours' weeks are
+
+def _stamp(at: datetime) -> str:
+    """`at` in the format every stored timestamp has, so it compares as text."""
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+
+
 AUTOMATION = "automation:"  # a run's trigger_source when an automation's step or wake started it
 GROUP_MINUTES = 10  # a run shorter than this may join its neighbours in one block (group_runs)
 MIN_LENGTH = timedelta(minutes=15)  # the shortest planned length of a scheduled run
@@ -39,7 +44,7 @@ HOURLY = timedelta(hours=1)
 GAP_LOOK = 100  # firings read ahead to tell whether a schedule fires more often than hourly
 FIRING_BUDGET = 40_000  # firings read per schedule per call: a cron firing every minute over 62 days is cut here
 SHORT_TITLE = 80
-# The attempts that have a run record: bot_hours.Counter.count reads runs the same way.
+# The attempts that have a run record.
 RUN_FILTER = "(a.job_id IS NULL OR a.trigger IS NOT NULL)"
 RUN_SELECT = (
     "SELECT a.id, a.bot_id, a.created_at, a.started_at, a.finished_at, a.settled_at, a.thread_id, a.task_id, "
@@ -203,7 +208,7 @@ def _occurrence(
 
 def _run_rows(c: sqlite3.Connection, bot_ids: list[str], lo: datetime, hi: datetime, now: datetime) -> list[Run]:
     """The runs of `bot_ids` that overlap [lo, hi). A run runs from its start to its finish, or to `now` while it has
-    none. The two queries are the ones bot_hours reads: runs that closed after `lo`, and runs still open."""
+    none. Two queries: runs that closed after `lo`, and runs still open."""
     marks = _marks(bot_ids)
     closed = _rows(
         c,
@@ -646,8 +651,7 @@ def month_counts(
     end_utc: datetime,
     zone: ZoneInfo | str | None = None,
 ) -> list[dict[str, object]]:
-    """How many runs each bot had on each day of the window, a day in `zone` (the viewer's; default the company's ZONE,
-    whose Monday-to-Sunday weeks bot_hours keeps). A run is counted on the first window day it is in, so every count
+    """How many runs each bot had on each day of the window, a day in `zone` (the viewer's; default the company's ZONE). A run is counted on the first window day it is in, so every count
     falls inside the window."""
     day_zone = ZoneInfo(zone) if isinstance(zone, str) else zone or ZONE
     ids = _ids(bot_ids)
