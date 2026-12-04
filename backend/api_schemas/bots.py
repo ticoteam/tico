@@ -564,7 +564,8 @@ SCHEMAS["SlackPass"] = obj(
     {"id": "s", "created_at": "s", "count": "i", "skipped": "i", "messages": items(ref("SlackMessage"))}
 )
 
-# A bot's sidebar (backend/bot_task_tabs.py read): its widgets and task tabs in order. The Assistant's is the caller's own.
+# A bot's sidebar (backend/bot_task_tabs.py read): its widgets in order and its fixed task tabs. The Assistant's is
+# the caller's own.
 SCHEMAS["BotSidebar"] = obj(
     {
         "bot": "s",
@@ -588,6 +589,7 @@ SCHEMAS["BotSidebar"] = obj(
         "tabs": items(
             obj(
                 {
+                    "key": {"enum": ["needs", "active", "blocked", "others"]},
                     "builtin": {"enum": ["needs", "active", "blocked", "done", None]},
                     "name": "s",
                     "show_count": "b",
@@ -601,7 +603,7 @@ SCHEMAS["BotSidebar"] = obj(
                         )
                     ),
                 },
-                required=["name", "show_count"],
+                required=["key", "name", "show_count"],
             )
         ),
         "saved": "b",

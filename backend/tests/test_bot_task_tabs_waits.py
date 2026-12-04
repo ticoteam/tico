@@ -1,13 +1,11 @@
-"""A bot's task tabs read what a task waits on from the engine (backend/bot_task_tabs.py `waits_ids`, `tab_sql`): Needs
-you, Open and Waiting over the bot's own tasks. On a store with no app."""
+"""A bot's fixed task tabs read what a task waits on from the engine (backend/bot_task_tabs.py `waits_ids`, `tab_sql`):
+Needs you, Open, Waiting and Assigned to others over the bot's own tasks."""
 
 import json
-from typing import get_args
 
 import pytest
 
 from backend import bot_task_tabs as T
-from backend import models as M
 from backend import question_marks as Q
 from backend.store import H
 from backend.tests.helpers import engine as X
@@ -23,9 +21,8 @@ def c(company):
         yield conn
 
 
-def _shown(c, builtin, viewer=ANA):
-    tab = {"conditions": T.DEFAULT_CONDITIONS[builtin]}
-    where, args = T.tab_sql(c, tab, "ops", viewer)
+def _shown(c, key, viewer=ANA):
+    where, args = T.tab_sql(c, key, "ops", viewer)
     return {r[0] for r in c.execute(f"SELECT id FROM tasks WHERE {where}", args)}
 
 
@@ -39,6 +36,9 @@ def test_needs_you_and_waiting_read_the_engine_and_open_holds_the_bots_work(c):
     assert _shown(c, "active") == {working["id"], asking["id"]}
     assert _shown(c, "blocked") == set()  # what waits on Ana is in her Needs you, not in Waiting
     assert _shown(c, "blocked", viewer="human:ben") == {asking["id"]}
+    # What the bot asked of someone other than the viewer; what it asked of the viewer is theirs, in Needs you.
+    assert _shown(c, "others") == set()
+    assert _shown(c, "others", viewer="human:ben") == {for_ana["id"]}
 
 
 def test_the_tabs_route_lists_the_bots_tasks_the_caller_may_read(api):
@@ -48,26 +48,34 @@ def test_the_tabs_route_lists_the_bots_tasks_the_caller_may_read(api):
     assert any(task["id"] in tab["ids"] for tab in out["tabs"])
 
 
-def test_the_request_model_names_the_same_fields_as_the_filters():
-    assert set(get_args(M.BotTaskCondition.model_fields["field"].annotation)) == set(T.FIELDS)
-
-
-def test_a_filter_on_a_stage_and_a_pipeline_saves_and_reads_back(api):
-    """PUT /bots/{bot}/task-tabs keeps Stage and Pipeline rows, and a Task-list tabs 2/3 `types` tab becomes a Pipeline
-    row; a row saved under the old names (step, type) reads back under the new ones."""
-    rows = [{"field": "stage", "value": ["general-todo"]}, {"field": "pipeline", "value": ["general"]}]
-    tabs = [{"name": "General to do", "conditions": rows}, {"name": "Old", "types": ["general"], "states": ["open"]}]
-    r = api.put("/api/v2/bots/ops/task-tabs", json={"tabs": tabs}, headers=headers())
-    assert r.status_code == 200, r.text
-    saved = get(api, "bots/ops/task-tabs")["tabs"]
-    assert saved[0]["conditions"] == rows
-    assert {"field": "pipeline", "value": ["general"]} in saved[1]["conditions"]
+def test_a_layout_saved_with_custom_lists_reads_as_the_fixed_tabs(api):
+    """A row saved when tabs were editable filters (its `tabs` JSON, no widgets) is no saved layout: GET reads the
+    defaults, the tasks route counts only the fixed tabs, and a widget save keeps working over it."""
+    old = [
+        {"name": "Launch", "conditions": [{"field": "step", "value": ["general-todo"]}]},
+        {"name": "Old", "types": ["general"], "states": ["open"]},
+        {"builtin": "needs", "name": "Mine", "conditions": [{"field": "label", "value": "x"}]},
+    ]
     with api.app.state.store.transaction() as c:
-        old = [
-            {
-                "name": "Old",
-                "conditions": [{"field": "step", "value": ["general-todo"]}, {"field": "type", "value": ["general"]}],
-            }
-        ]
-        c.execute("UPDATE bot_task_tabs SET tabs=? WHERE bot='ops'", (json.dumps(old),))
-    assert get(api, "bots/ops/task-tabs")["tabs"][0]["conditions"] == rows
+        c.execute(
+            "INSERT INTO bot_task_tabs(bot,viewer,tabs,widgets,updated_at,updated_by) VALUES('ops','',?,NULL,?,?)",
+            (json.dumps(old), "2025-01-01T00:00:00Z", "human:ana"),
+        )
+    keys = [k for k in T.TABS]
+    sidebar = get(api, "bots/ops/task-tabs")
+    assert ([t["key"] for t in sidebar["tabs"]], sidebar["saved"]) == (keys, False)
+    # The stable v2 answer keeps the fields a tab had when tabs were editable.
+    assert [(t.get("builtin"), t["show_count"], bool(t["conditions"])) for t in sidebar["tabs"]] == [
+        ("needs", True, True),
+        ("active", True, True),
+        ("blocked", True, True),
+        (None, True, True),
+    ]
+    assert [t["key"] for t in get(api, "bots/ops/task-tabs/tasks")["tabs"]] == keys
+    assert get(api, "bots/ops/task-tabs/tasks?tab=c0")["tabs"] == []
+    r = api.put("/api/v2/bots/ops/task-tabs", json={"widgets": [{"id": "files"}]}, headers=headers())
+    assert r.status_code == 200, r.text
+    assert [w["id"] for w in r.json()["widgets"]] == ["files", "updates", "tasks", "tools"]
+    assert r.json()["tabs"] == sidebar["tabs"]
+    refused = api.put("/api/v2/bots/ops/task-tabs", json={"tabs": old, "widgets": None}, headers=headers())
+    assert refused.status_code == 422

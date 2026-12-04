@@ -67,66 +67,6 @@
       }
     },
     {
-      "id": "agents.addList",
-      "title": "Add a list to an agent's page: tasks matching a saved filter",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {
-          "slug": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100,
-            "description": "an agent's slug"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 40
-          },
-          "conditions": {
-            "maxItems": 20,
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "field": {
-                  "enum": [
-                    "status",
-                    "assigned_to",
-                    "asked_by",
-                    "waiting_on",
-                    "needs",
-                    "created_within",
-                    "updated_within",
-                    "done_within",
-                    "due",
-                    "label"
-                  ]
-                },
-                "value": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 200
-                }
-              },
-              "required": [
-                "field",
-                "value"
-              ],
-              "additionalProperties": false
-            }
-          }
-        },
-        "required": [
-          "slug",
-          "name",
-          "conditions"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "id": "agents.addTool",
       "title": "Add a tool to an agent's tools",
       "kind": "change",
@@ -241,70 +181,6 @@
       }
     },
     {
-      "id": "agents.changeList",
-      "title": "Rename one of an agent's lists, or change its filter",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {
-          "slug": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100,
-            "description": "an agent's slug"
-          },
-          "list": {
-            "type": "string",
-            "pattern": "^c\\d{1,3}$",
-            "description": "a list's key (c0, c1…) as its page names it"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 40
-          },
-          "conditions": {
-            "maxItems": 20,
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "field": {
-                  "enum": [
-                    "status",
-                    "assigned_to",
-                    "asked_by",
-                    "waiting_on",
-                    "needs",
-                    "created_within",
-                    "updated_within",
-                    "done_within",
-                    "due",
-                    "label"
-                  ]
-                },
-                "value": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 200
-                }
-              },
-              "required": [
-                "field",
-                "value"
-              ],
-              "additionalProperties": false
-            }
-          }
-        },
-        "required": [
-          "slug",
-          "list"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "id": "agents.dream",
       "title": "Start a dream: an agent cleans up its own memory",
       "kind": "change",
@@ -413,32 +289,6 @@
         },
         "required": [
           "slug"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "id": "agents.removeList",
-      "title": "Remove one of an agent's lists (its tasks stay)",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {
-          "slug": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100,
-            "description": "an agent's slug"
-          },
-          "list": {
-            "type": "string",
-            "pattern": "^c\\d{1,3}$",
-            "description": "a list's key (c0, c1…) as its page names it"
-          }
-        },
-        "required": [
-          "slug",
-          "list"
         ],
         "additionalProperties": false
       }

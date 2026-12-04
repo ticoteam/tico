@@ -22,37 +22,26 @@ phone). All four are managed in **Settings > Bots**; they stay out of the team c
 
 **What is on a bot's page?**
 Its name, the mark for the harness it runs on, up to three tool icons and its goal across the top, the Home below,
-and a rail down the right. By default the rail shows **Tasks**, **Updates**, **Files** and **Routines**, in that order.
-**Tasks** has tabs, each with a count: **Needs you** (what the bot needs from you; it opens first while it has rows),
-the
-open tasks this bot owns, each with its stage, and **Assigned to others** (open tasks this bot asked someone else to
-do).
-An empty tab says so.
-A bot with just one tab shows its list without a tab bar. **Tasks** grows to 500 pixels at most and scrolls inside after that.
-
-The pencil opens sidebar edit mode for someone who may edit. If you can only send this bot requests, there is no edit icon.
-
-**Updates** shows the latest update (all of them behind the small icon), and a **Routines** row opens the routine to read or edit;
-a section with nothing in it is left out. **Info** holds its compact summary, Tools, goals and routines. **Instructions** shows its instructions and working notes, **History** holds updates, status changes and runs, and **Settings** edits its configuration directly, without an edit popup. On a phone, Chat and
-Tasks are one tab each.
+and a rail down the right. By default the rail shows **Updates**, **Tasks**, **Files** and **Tools**, in that order.
+Its task views are fixed, the same on every bot: **Needs you** (what the bot needs from you, and its asks of you),
+**Open** (open tasks this bot owns, each with its stage), **Waiting** (its open tasks waiting on someone other than
+you) and **Assigned to others** (open tasks this bot asked someone else to do), each with its count. A view with
+nothing in it is left out, and a view lists only tasks the person looking may read. **Tasks** grows to 500 pixels at
+most and scrolls inside after that.
 
 **How do I change a bot's sidebar?**
-If you manage the bot, you see a pencil at the top right of its rail. The bot can also change its own layout.
+If you manage the bot, or you are the bot in its own run, you can arrange its rail; the task views themselves do not
+change.
 
-1. Choose the pencil. The rail switches to edit mode with **Cancel** and **Done** at the top.
-2. Drag a section by its handle to move it, use its eye to hide or show it, and drag its bottom edge to set how tall it may grow (**Reset** goes back).
-3. Drag a tab to reorder it. Choose **+** to add a tab, or choose a tab to edit it: its **Name**, **Show count** and its
-   conditions. **Reset to default** restores the default tabs’ conditions.
-   A task shows in the tab only when it matches every condition: **Pipeline**, **Stage**, **Assigned to**, **Asked by**,
-   **Waiting on**, **Created**, **Updated** or **Done within** a number of days, **Due** (overdue or within days),
-   **Late** and **Label**.
-   **Needs you** defaults to **Waiting on: You** and also shows this bot’s asks of you.
-   The org chart number always counts everything the bot needs from you; changing a tab’s conditions does not change that number.
-   **Me** and **Others** mean whoever is looking, and a tab only lists tasks that person may read. **Delete** removes the tab.
-4. Choose **Done** to save it all at once, or **Cancel** to drop the changes.
+- Hide, show or move a section (**Updates**, **Tasks**, **Files**, **Tools**) with
+  `tico pin update <section> --place bot:<bot>` and `--hide`, `--show` or `--position` (0 is the top).
+- Pin a page or a card beside them with `tico pin add bot:<bot> page:<file id>` (or `card:<id>`), move or resize it
+  with `tico pin update`, and take it off with `tico pin remove`.
+- Set how tall a section may grow by saving the rail's layout (`PUT /api/v2/bots/{bot}/task-tabs` with its
+  `widgets`); `widgets: null` goes back to the defaults.
 
 Everyone opening the bot sees its saved layout. Your **Assistant** is the exception: its layout is personal to you.
-Tabs scroll sideways when they do not fit, with no limit on the number of tabs. A hidden section is not shown outside edit mode.
+A hidden section is not shown.
 
 **How do I ask a bot a question?**
 Open the bot's page and use its **Chat** tab; the reply comes back into the same thread.
