@@ -270,26 +270,27 @@ async function phone(browser: Browser, name: string) {
   }
   const icons = () => page.locator('.phone>.tabbar button').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-label') ?? ''));
   const first = await icons();
-  check(first.slice(0, 3).join() === 'Search,Tico,Company' && !first.includes('Task'), `the bar on a board: ${first.join(', ')}`, `the bar on a board: ${first.join(', ') || 'none'}`);
+  // five, always: the last is the page owner's face, or Agent dimmed where no one owns the page
+  check(first.length === 5 && first.slice(0, 4).join() === 'Search,Menu,Tico,Page' && !first.includes('Task'), `the bar on a board: ${first.join(', ')}`, `the bar on a board: ${first.join(', ') || 'none'}`);
   const histBefore = await page.evaluate(() => history.length);
   const urlBefore = page.url();
-  // Company on the page opens the menu, and again puts it away; neither is a step in the history
-  await tab('Company').tap();
+  // Menu raises the menu and Page brings the page back; neither is a step in the history
+  await tab('Menu').tap();
   await settle(page, 600);
-  check((await card()) === 'menu', 'Company on the page raises the menu', `menu not up after Company (card: ${await card()})`);
+  check((await card()) === 'menu', 'Menu raises the menu', `menu not up after Menu (card: ${await card()})`);
   await shot(page, `phone-${name}-menu`);
-  await tab('Company').tap();
+  await tab('Page').tap();
   await settle(page, 600);
-  check((await card()) === 'none', 'Company again brings the page back', `the menu stayed (card: ${await card()})`);
+  check((await card()) === 'none', 'Page brings the page back from the menu', `the menu stayed (card: ${await card()})`);
   await tab('Tico').tap();
   await settle(page, 600);
   await page.locator('.phone .ly-tico textarea').first().blur();
-  await tab('Company').tap();
+  await tab('Page').tap();
   await settle(page, 600);
-  check((await card()) === 'none' && page.url() === urlBefore, 'Company from Tico brings the page back', `Company from Tico: card ${await card()}, ${page.url()}`);
+  check((await card()) === 'none' && page.url() === urlBefore, 'Page from Tico brings the page back', `Page from Tico: card ${await card()}, ${page.url()}`);
   check((await page.evaluate(() => history.length)) === histBefore, 'the bar adds nothing to the history', 'a tap on the bar pushed a history entry');
   // a place picked in the menu: the menu goes, the page comes, and Back is the page before
-  await tab('Company').tap();
+  await tab('Menu').tap();
   await settle(page, 600);
   await page.locator('.ly-menu .nav-item', { hasText: 'Calendar' }).first().tap();
   await settle(page, 900);

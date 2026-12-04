@@ -51,45 +51,66 @@ const current = () => within(bar()).getAllByRole('button').filter((b) => b.getAt
 const up = () => document.querySelector('.phone')?.getAttribute('data-card');
 
 describe('the phone’s bar', () => {
-  it('on a page: Search, Tico and Company, icons only, the page being Company', () => {
+  it('on a page: Search, Menu, Tico, Page and Agent, in that order, icons only, the page being Page', () => {
     render(cards());
-    expect(icons()).toEqual(['Search', 'Tico', 'Company']);
+    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Agent']);
     expect(bar().textContent).toBe('');
-    expect(current()).toEqual(['Company']);
+    expect(current()).toEqual(['Page']);
     expect(screen.getByRole('heading', { name: 'Finance' })).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('with a teammate’s chat (a DM): the Agent icon shows its face, after Company', () => {
+  it('with a teammate’s chat (a DM): the Agent icon shows its face, last, in the same five places', () => {
     render(cards({ chat: <p>Owner's chat</p>, tucked: true, faces: { chat: <i data-testid="face" /> } }));
-    expect(icons()).toEqual(['Search', 'Tico', 'Company', 'Finance Owner']);
+    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Finance Owner']);
     expect(within(icon('Finance Owner')).getByTestId('face')).toBeTruthy();
-    expect(current()).toEqual(['Company']);
+    expect(icon('Finance Owner').hasAttribute('aria-disabled')).toBe(false);
+    expect(current()).toEqual(['Page']);
   });
 
-  it('Company brings the page back from Tico and from the chat; on the page it opens the menu, and again puts it away', () => {
+  it('Menu and Page each bring their own card forward, from any card', () => {
     render(cards({ chat: <p>Owner's chat</p>, tucked: true }));
+    fireEvent.click(icon('Menu'));
+    expect(screen.getByRole('dialog', { name: 'Menu' })).toBeTruthy();
+    expect(current()).toEqual(['Menu']);
+    // Menu again keeps the menu up: Page is the way back
+    fireEvent.click(icon('Menu'));
+    expect(up()).toBe('menu');
+    fireEvent.click(icon('Page'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(current()).toEqual(['Page']);
     fireEvent.click(icon('Tico'));
     expect(screen.getByRole('dialog', { name: 'Tico' })).toBeTruthy();
     expect(current()).toEqual(['Tico']);
-    fireEvent.click(icon('Company'));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(current()).toEqual(['Company']);
-    fireEvent.click(icon('Finance Owner'));
-    fireEvent.click(icon('Company'));
-    expect(up()).toBe('none');
-    fireEvent.click(icon('Company'));
+    fireEvent.click(icon('Menu'));
     expect(screen.getByRole('dialog', { name: 'Menu' })).toBeTruthy();
-    expect(current()).toEqual(['Company']);
-    fireEvent.click(icon('Company'));
+    fireEvent.click(icon('Finance Owner'));
+    expect(screen.getByRole('dialog', { name: 'Finance Owner' })).toBeTruthy();
+    expect(current()).toEqual(['Finance Owner']);
+    fireEvent.click(icon('Page'));
+    expect(up()).toBe('none');
+    fireEvent.click(icon('Page'));
+    expect(up()).toBe('none');
+  });
+
+  it('on a page with no owner the Agent icon keeps its place, dimmed: it does nothing', () => {
+    render(cards());
+    const agent = icon('Agent');
+    expect(agent.getAttribute('aria-disabled')).toBe('true');
+    expect(agent.hasAttribute('disabled')).toBe(false); // still a focus stop, read as unavailable
+    fireEvent.click(agent);
+    expect(up()).toBe('none');
     expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(icon('Menu'));
+    fireEvent.click(icon('Agent'));
+    expect(up()).toBe('menu');
   });
 
   it('a tap on an icon adds nothing to the history: Back is navigation only', () => {
     window.history.replaceState(null, '', '/tasks/eng');
     const before = window.history.length;
     render(cards({ chat: <p>Owner's chat</p>, tucked: true }));
-    for (const name of ['Tico', 'Finance Owner', 'Company', 'Company', 'Tico', 'Company']) fireEvent.click(icon(name));
+    for (const name of ['Tico', 'Finance Owner', 'Page', 'Menu', 'Tico', 'Page']) fireEvent.click(icon(name));
     expect(window.history.length).toBe(before);
     expect(window.history.state).toBeNull();
   });
@@ -170,23 +191,26 @@ describe('the phone’s bar', () => {
 
   it('Escape puts a card away and the focus goes back to the bar', () => {
     render(cards());
-    fireEvent.click(icon('Company'));
+    fireEvent.click(icon('Menu'));
     const menu = screen.getByRole('dialog', { name: 'Menu' });
     expect(menu.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(menu, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(icon('Company'));
+    expect(document.activeElement).toBe(icon('Page'));
   });
 });
 
 describe('the phone’s chat card', () => {
-  it('a chat that opens comes up; one that ends goes, with its icon', () => {
+  it('a chat that opens comes up; one that ends goes, its icon dimmed in the same place', () => {
     const { rerender } = render(cards());
+    const slot = icon('Agent');
     rerender(cards({ chat: <p>Owner's chat</p> }));
     expect(screen.getByRole('dialog', { name: 'Finance Owner' })).toBeTruthy();
+    expect(icon('Finance Owner')).toBe(slot);
     rerender(cards());
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(icons()).toEqual(['Search', 'Tico', 'Company']);
+    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Agent']);
+    expect(icon('Agent').getAttribute('aria-disabled')).toBe('true');
   });
 
   it('is set again when its key (the page owner’s address) changes; a raise holds until then', () => {
@@ -228,7 +252,7 @@ describe('the phone’s chat card', () => {
 
   it('a place picked in the menu puts it away', () => {
     render(cards({ menu: <a href="/next/tasks" onClick={(e) => e.preventDefault()}>Tasks</a> }));
-    fireEvent.click(icon('Company'));
+    fireEvent.click(icon('Menu'));
     fireEvent.click(screen.getByRole('link', { name: 'Tasks' }));
     expect(up()).toBe('none');
   });
@@ -472,8 +496,8 @@ describe('phone: the frame', () => {
     const head = await screen.findByRole('heading', { name: 'Pricing review' });
     expect(head.closest('.phone > .pg')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(icons()).toEqual(['Search', 'Tico', 'Company']);
-    expect(current()).toEqual(['Company']);
+    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Agent']);
+    expect(current()).toEqual(['Page']);
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull();
   });
 
@@ -496,7 +520,8 @@ describe('phone: the frame', () => {
     );
     expect(await screen.findByRole('heading', { name: 'Birch Builder' })).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(icons()).toEqual(['Search', 'Tico', 'Company', 'Agent']);
+    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Agent']);
+    expect(icon('Agent').hasAttribute('aria-disabled')).toBe(false);
   });
 
   it('an agent’s page opens on its chat', async () => {
@@ -563,12 +588,21 @@ describe('phone: the frame', () => {
     expect(await screen.findByRole('dialog', { name: 'Agent' })).toBeTruthy();
   });
 
-  it('the company’s mark is the Company icon, as it is the menu’s tucked edge on a computer', async () => {
+  it('the company’s mark is the Menu icon, as it is the menu’s tucked edge on a computer', async () => {
     onPhone(
       () => <Frame arrangement="page" tico={<p>Tico</p>} menu={<nav aria-label="Main" />} page={<h1>Finance</h1>} marks={{ menu: <span className="co-mark">F</span> }} />,
       '/company/finance',
     );
-    expect(within(await screen.findByRole('button', { name: 'Company' })).getByText('F')).toBeTruthy();
+    await screen.findByRole('heading', { name: 'Finance' });
+    expect(within(icon('Menu')).getByText('F')).toBeTruthy();
+  });
+
+  it('on a computer (760 and wider) there is no bar: the frame lays out its sheets as before', () => {
+    width(1440);
+    render(<Frame arrangement="page" tico={<p>Tico</p>} menu={<p>Menu</p>} page={<h1>Finance</h1>} marks={{ menu: <span className="co-mark">F</span> }} />);
+    expect(document.querySelector('.phone')).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Bar' })).toBeNull();
+    expect(document.querySelector('.tab-menu, .tab-page, .tab-agent')).toBeNull();
   });
 
   it('syncs useCards() with html[data-layout="cards"] during cramped narrow-desktop fallback', () => {
