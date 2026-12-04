@@ -23,26 +23,46 @@ def test_org_chain_walk_ancestors_is_above_and_subtree(api):
     roster = {
         "people": [
             {"id": "ana", "name": "Ana", "reports_to": "", "hidden": False},
-            {"id": "ben", "name": "Ben", "reports_to": "ana", "hidden": False},
-            {"id": "cara", "name": "Cara", "reports_to": "ben", "hidden": False},
+            {"id": "ben", "name": "Ben", "reports_to": "ana", "hidden": False, "team": "eng"},
+            {"id": "cara", "name": "Cara", "reports_to": "ben", "hidden": False, "team": "eng"},
             {"id": "left", "name": "Left", "reports_to": "ben", "hidden": True},
         ],
-        "org_groups": {"eng": {"id": "eng", "name": "Eng", "reports_to": "ben", "lead": "ben"}},
+        "org_groups": {
+            "eng": {"id": "eng", "name": "Eng", "reports_to": "ana", "lead": "person:ben"},
+            "sub": {"id": "sub", "name": "Sub", "reports_to": "", "lead": "", "parent": "eng"},
+            "botgrp": {"id": "botgrp", "name": "BotGrp", "reports_to": "ana", "lead": "bot:ops"},
+        },
     }
     entries = {
-        "ops": {"reports_to": "human:ben", "team": "eng"},
+        "ops": {"reports_to": "human:ben", "team": "botgrp"},
         "sub-bot": {"reports_to": "ops", "team": "eng"},
+        "eng-bot": {"reports_to": "human:ana", "team": "eng"},
+        "bot-led": {"reports_to": "human:ana", "team": "botgrp"},
     }
     assert org_chain.ancestors("bot:sub-bot", roster, entries, bare_people=True) == [
         "bot:ops",
         "human:ben",
         "human:ana",
     ]
+    # use_group_lead normalizes `person:<id>` and `bot:<id>` group leads and steps through parent groups.
+    assert org_chain.ancestors("bot:eng-bot", roster, entries, bare_people=True, use_group_lead=True) == [
+        "human:ben",
+        "human:ana",
+    ]
+    assert org_chain.ancestors("bot:bot-led", roster, entries, bare_people=True, use_group_lead=True) == [
+        "bot:ops",
+        "human:ben",
+        "human:ana",
+    ]
+    assert org_chain._group_parent("sub", roster, entries, use_group_lead=True) == "g:eng"
+    assert org_chain._group_parent("eng", roster, entries, use_group_lead=True) == "p:ben"
+    assert org_chain.ancestors("group:unknown", roster, entries) == []
     assert goals.above("bot:sub-bot", roster, entries, bare_people=True) == ["bot:ops", "human:ben", "human:ana"]
     assert people.manages("ana", "bot", "sub-bot", roster, entries, bare_people=True) is True
     assert people.manages("cara", "bot", "sub-bot", roster, entries, bare_people=True) is False
 
     with api.app.state.store.read() as c:
+        assert org_chain.is_above(c, "human:ana", "human:ana") is False
         assert org_chain.is_above(c, "human:ana", "bot:sub-bot", roster=roster, entries=entries, archived=()) is True
         assert org_chain.is_above(c, "human:cara", "bot:sub-bot", roster=roster, entries=entries, archived=()) is False
         assert org_chain.subtree(c, "human:ben", roster=roster, entries=entries, archived=()) == {
@@ -50,8 +70,10 @@ def test_org_chain_walk_ancestors_is_above_and_subtree(api):
             "bot:ops",
             "bot:sub-bot",
         }
-        # task_caps.above delegates to org_chain cleanly
-        assert isinstance(task_caps.above(c, "bot:ops"), list)
+        # DB-backed defaults work without pre-loaded roster/entries.
+        assert isinstance(org_chain.is_above(c, "human:ana", "bot:ops"), bool)
+        assert isinstance(org_chain.subtree(c, "human:ana"), set)
+        assert all(not a.startswith("human:person:") for a in task_caps.above(c, "bot:ops"))
 
 
 def test_file_library_hides_private_bot_sidebar_pins_and_pinned_filter(api):
@@ -79,6 +101,12 @@ def test_file_library_hides_private_bot_sidebar_pins_and_pinned_filter(api):
         c.execute(
             "INSERT INTO pins(id, place, item, position, size, made_by, created_at) "
             "VALUES ('pin-priv-1', 'bot:finance', ?, 0, 'card', 'human:ana', '2026-01-01T00:00:00Z')",
+            ("page:" + fid,),
+        )
+        # Stale pin for a nonexistent bot must be excluded for everyone (matching cards.pinned_places).
+        c.execute(
+            "INSERT INTO pins(id, place, item, position, size, made_by, created_at) "
+            "VALUES ('pin-ghost-1', 'bot:nonexistent-ghost', ?, 1, 'card', 'human:ana', '2026-01-01T00:00:00Z')",
             ("page:" + fid,),
         )
 

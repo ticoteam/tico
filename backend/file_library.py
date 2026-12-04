@@ -359,16 +359,23 @@ class Library:
         ), [json.dumps(bots), json.dumps(actors)]
 
     def _readable_pin_places(self, c, who):
-        """Agent sidebar places (`bot:<slug>`) the caller may read, matching cards.pinned_places."""
+        """Agent sidebar places (`bot:<slug>`) with page pins that exist and the caller may read (cards.pinned_places)."""
         from . import relationship_runs
 
-        if who.actor == relationship_runs.ACTOR or who.role not in ("owner", "human", "bot"):
+        if not has_pins(c) or who.actor == relationship_runs.ACTOR or who.role not in ("owner", "human", "bot"):
             return frozenset()
-        places = set()
-        for (place,) in c.execute("SELECT DISTINCT place FROM pins WHERE place LIKE 'bot:%'"):
-            if self.auth.bot_access(c, who, place[4:])["read"]:
-                places.add(place)
-        return frozenset(places)
+        resolved: dict[str, str] = {}
+        for (place,) in c.execute("SELECT DISTINCT place FROM pins WHERE place LIKE 'bot:%' AND item LIKE 'page:%'"):
+            raw = str(place)[4:].strip()
+            if not raw:
+                continue
+            ident = (H.resolve_bot(c, raw) or {}).get("id", raw)
+            if H.bot(c, ident):
+                resolved[str(place)] = ident
+        if not resolved:
+            return frozenset()
+        access = self.auth.bot_accesses(c, who, list(set(resolved.values())))
+        return frozenset(place for place, bid in resolved.items() if (access.get(bid) or {}).get("read"))
 
     @staticmethod
     def _pins(c, fid, readable_places=None):
@@ -464,8 +471,9 @@ class Library:
                 sql, args = self._team_where(c, who, team)
                 where.append(sql)
                 params += args
-            pin_places = self._readable_pin_places(c, who) if has_pins(c) else frozenset()
+            pin_places = None
             if pinned:
+                pin_places = self._readable_pin_places(c, who)
                 if pin_places:
                     where.append(
                         "EXISTS (SELECT 1 FROM pins WHERE item='page:' || f.id "

@@ -41,6 +41,7 @@ def _group_parent(
     entries: dict[str, Any] | None,
     *,
     use_group_lead: bool = False,
+    follow_parent: bool | None = None,
 ) -> str:
     from . import people as P
 
@@ -50,16 +51,17 @@ def _group_parent(
 
         lead = G.lead_of(gid, roster or {}, entries or {}) if group else ""
         if lead:
-            kind = H.actor_kind(lead)
-            if kind == "bot":
-                return "b:" + H.actor_id(lead)
-            if kind == "human":
-                return "p:" + H.actor_id(lead)
+            if lead.startswith("bot:"):
+                return "b:" + lead[4:]
+            if lead.startswith("human:"):
+                return "p:" + lead[6:]
+            if lead.startswith("person:"):
+                return "p:" + lead[7:]
             return "p:" + P._clean(lead)
     boss = P._clean(group.get("reports_to"))
     if boss:
         return "p:" + boss
-    if use_group_lead and group.get("parent"):
+    if (use_group_lead if follow_parent is None else follow_parent) and group.get("parent"):
         return "g:" + P._clean(group.get("parent"))
     return ""
 
@@ -90,10 +92,17 @@ def ancestors(
         if head == "g":
             return _group_parent(rest, roster, entries, use_group_lead=use_group_lead)
         if head == "p":
-            return P.org_parent("person", rest, roster, entries, archived, bare_people)
-        if head == "b":
-            return P.org_parent("bot", rest, roster, entries, archived, bare_people)
-        return ""
+            nxt = P.org_parent("person", rest, roster, entries, archived, bare_people)
+        elif head == "b":
+            nxt = P.org_parent("bot", rest, roster, entries, archived, bare_people)
+        else:
+            return ""
+        if use_group_lead and nxt.startswith("g:"):
+            gid = nxt[2:]
+            if _group_parent(gid, roster, entries, use_group_lead=True) == key:
+                # A group's own lead sits above its group; don't bounce back into `g:<gid>` and stop early.
+                return _group_parent(gid, roster, entries, use_group_lead=False, follow_parent=True)
+        return nxt
 
     out: list[str] = []
     for key in walk(start_key, step):
@@ -125,9 +134,7 @@ def is_above(
         roster = G._roster(c) if roster is None else roster
         entries = G._configs(c) if entries is None else entries
         archived = G._archived(c) if archived is None else archived
-    return actor in ancestors(
-        target, roster, entries, archived, bare_people=bare_people, use_group_lead=use_group_lead
-    )
+    return actor in ancestors(target, roster, entries, archived, bare_people=bare_people, use_group_lead=use_group_lead)
 
 
 def subtree(
@@ -158,5 +165,6 @@ def subtree(
         cand
         for cand in candidates
         if cand != actor
-        and actor in ancestors(cand, roster, entries, archived_set, bare_people=bare_people, use_group_lead=use_group_lead)
+        and actor
+        in ancestors(cand, roster, entries, archived_set, bare_people=bare_people, use_group_lead=use_group_lead)
     }
