@@ -50,6 +50,18 @@ def _h() -> Any:
     return hubdb
 
 
+def gated(who: Any, assistant_bot: str = "") -> bool:
+    """Whether `who` is a bot acting as itself (or through Agent Ops on a bot's request): people, their Assistant
+    acting for them (`via`), Agent Ops acting for a person, and Tico are not gated."""
+    H = _h()
+    return bool(
+        getattr(who, "role", None) == "bot"
+        and getattr(who, "via", None) in (None, "", "botops")
+        and str(getattr(who, "actor", "")).startswith("bot:")
+        and H.actor_id(who.actor) != assistant_bot
+    )
+
+
 def owner_bot(conn: "sqlite3.Connection", bot: str | None) -> str | None:
     """`bot` as an actor when it is a bot this company has, set up and not archived, else None."""
     if not bot or not is_bot(bot):

@@ -171,13 +171,10 @@ def save(c, actor, person, body):
 
 def gated(who, assistant_bot=""):
     """Gate a bot writing as itself or through Agent Ops. A person, their Assistant acting for them
-    (`via`), Agent Ops acting for a person and Tico are not."""
-    return (
-        who.role == "bot"
-        and who.via in (None, "", "botops")
-        and str(who.actor).startswith("bot:")
-        and H.actor_id(who.actor) != assistant_bot
-    )
+    (`via`), Agent Ops acting for a person and Tico are not. Owned by backend/person_asks.py."""
+    from . import person_asks
+
+    return person_asks.gated(who, assistant_bot)
 
 
 def _needs(c, person):
