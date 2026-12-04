@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider, useLocation, useRouter } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { Dock } from '@/kit/Dock';
@@ -44,6 +44,8 @@ function onPhone(node: () => ReactNode, at: string) {
 const cards = (more: Partial<PhoneCardsProps> = {}) => (
   <PhoneCards page={<h1>Finance</h1>} tico={<p>Tico's chat</p>} menu={<a href="/next/tasks">Tasks</a>} labels={{ chat: 'Finance Owner' }} {...more} />
 );
+/** The page's own chat (its owner's): the key the frame gives only to it, which turns the Agent icon on. */
+const OWNER = '/company/finance';
 const bar = () => screen.getByRole('navigation', { name: 'Bar' });
 const icons = () => within(bar()).getAllByRole('button').map((b) => b.getAttribute('aria-label'));
 const icon = (name: string) => within(bar()).getByRole('button', { name });
@@ -61,7 +63,7 @@ describe('the phone’s bar', () => {
   });
 
   it('with a teammate’s chat (a DM): the Agent icon shows its face, last, in the same five places', () => {
-    render(cards({ chat: <p>Owner's chat</p>, tucked: true, faces: { chat: <i data-testid="face" /> } }));
+    render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true, faces: { chat: <i data-testid="face" /> } }));
     expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Finance Owner']);
     expect(within(icon('Finance Owner')).getByTestId('face')).toBeTruthy();
     expect(icon('Finance Owner').hasAttribute('aria-disabled')).toBe(false);
@@ -69,7 +71,7 @@ describe('the phone’s bar', () => {
   });
 
   it('Menu and Page each bring their own card forward, from any card', () => {
-    render(cards({ chat: <p>Owner's chat</p>, tucked: true }));
+    render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
     fireEvent.click(icon('Menu'));
     expect(screen.getByRole('dialog', { name: 'Menu' })).toBeTruthy();
     expect(current()).toEqual(['Menu']);
@@ -106,10 +108,20 @@ describe('the phone’s bar', () => {
     expect(up()).toBe('menu');
   });
 
+  it('a chat opened on its own on an unowned page (support from Help) comes up, but Agent stays dimmed', () => {
+    render(cards({ chat: <p>Tico support</p>, labels: { chat: 'Tico support' } }));
+    expect(screen.getByRole('dialog', { name: 'Tico support' })).toBeTruthy();
+    expect(icons()).toEqual(['Search', 'Menu', 'Tico', 'Page', 'Agent']);
+    expect(icon('Agent').getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(icon('Page'));
+    fireEvent.click(icon('Agent'));
+    expect(up()).toBe('none');
+  });
+
   it('a tap on an icon adds nothing to the history: Back is navigation only', () => {
     window.history.replaceState(null, '', '/tasks/eng');
     const before = window.history.length;
-    render(cards({ chat: <p>Owner's chat</p>, tucked: true }));
+    render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
     for (const name of ['Tico', 'Finance Owner', 'Page', 'Menu', 'Tico', 'Page']) fireEvent.click(icon(name));
     expect(window.history.length).toBe(before);
     expect(window.history.state).toBeNull();
@@ -127,6 +139,7 @@ describe('the phone’s bar', () => {
           </>
         ),
         chat: <p>Owner's chat</p>,
+        chatKey: OWNER,
         tucked: true,
         labels: {},
       }),
@@ -189,6 +202,28 @@ describe('the phone’s bar', () => {
     expect(screen.getByRole('dialog', { name: 'Tico' })).toBeTruthy();
   });
 
+  it('Escape from Tico’s box gives the focus to the bar, though the box lost it as its card went inert', () => {
+    // a browser blurs a focused box in a subtree made inert (its focus fix-up) before effects run; jsdom does not, so
+    // the card's content does it here, in a layout effect, as the card goes down
+    function Box() {
+      const phone = usePhoneCards();
+      const down = phone?.card !== 'tico';
+      useLayoutEffect(() => {
+        if (down) (document.activeElement as HTMLElement | null)?.blur();
+      }, [down]);
+      return <textarea aria-label="Message Tico" />;
+    }
+    render(cards({ tico: <Box /> }));
+    fireEvent.click(icon('Tico'));
+    const box = screen.getByRole('textbox', { name: 'Message Tico' });
+    expect(document.activeElement).toBe(box);
+    expect(document.querySelector('.phone')?.getAttribute('data-typing')).toBe('tico');
+    fireEvent.keyDown(box, { key: 'Escape' });
+    expect(up()).toBe('none');
+    expect(document.activeElement).toBe(icon('Page'));
+    expect(document.querySelector('.phone')?.hasAttribute('data-typing')).toBe(false);
+  });
+
   it('Escape puts a card away and the focus goes back to the bar', () => {
     render(cards());
     fireEvent.click(icon('Menu'));
@@ -204,7 +239,7 @@ describe('the phone’s chat card', () => {
   it('a chat that opens comes up; one that ends goes, its icon dimmed in the same place', () => {
     const { rerender } = render(cards());
     const slot = icon('Agent');
-    rerender(cards({ chat: <p>Owner's chat</p> }));
+    rerender(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER }));
     expect(screen.getByRole('dialog', { name: 'Finance Owner' })).toBeTruthy();
     expect(icon('Finance Owner')).toBe(slot);
     rerender(cards());
@@ -298,7 +333,7 @@ describe('the phone’s chat card', () => {
   });
 
   it('a card out of view takes no focus: it is inert until it comes up', () => {
-    render(cards({ chat: <p>Owner's chat</p>, tucked: true }));
+    render(cards({ chat: <p>Owner's chat</p>, chatKey: OWNER, tucked: true }));
     for (const s of ['tico', 'menu', 'chat']) expect(document.querySelector(`.phone > .ly-${s}`)?.hasAttribute('inert')).toBe(true);
     fireEvent.click(icon('Finance Owner'));
     expect(document.querySelector('.phone > .ly-chat')?.hasAttribute('inert')).toBe(false);
@@ -334,7 +369,7 @@ describe('phone: the bar while typing', () => {
   });
 
   it("a bot's chat box: the bar goes", () => {
-    render(cards({ chat: <textarea aria-label="Message Finance Owner" /> }));
+    render(cards({ chat: <textarea aria-label="Message Finance Owner" />, chatKey: OWNER }));
     fireEvent.click(icon('Finance Owner'));
     act(() => screen.getByRole('textbox', { name: 'Message Finance Owner' }).focus());
     expect(typing()).toBe('chat');
@@ -506,6 +541,7 @@ describe('phone: the frame', () => {
       () => (
         <Frame
           arrangement="agent"
+          pageKey="/team/builder"
           tico={<p>Tico</p>}
           menu={<nav aria-label="Main" />}
           page={<Sheet kind="chat" label="Chat with Birch Builder" />}
@@ -530,6 +566,7 @@ describe('phone: the frame', () => {
         <Frame
           arrangement="agent"
           chatFirst
+          pageKey="/team/builder"
           tico={<p>Tico</p>}
           menu={<nav aria-label="Main" />}
           page={<Sheet kind="chat" label="Chat with Birch Builder" />}

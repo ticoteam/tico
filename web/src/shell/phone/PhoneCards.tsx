@@ -1,8 +1,8 @@
 /* The phone: the page, three cards that can stand over it (Tico, the menu, an open chat) and one bar of five icons at
    the bottom, always in this order: Search · Menu · Tico · Page · Agent. Menu, Tico and Agent each bring their own card
-   up; Page puts any card down. Agent is always there so nothing shifts: with no chat on the page it is dimmed and does
-   nothing (aria-disabled). A task opens over all of it (the task modal). Which card is up is device state: a tap on
-   the bar changes it and adds nothing to the history, so Back is navigation only. */
+   up; Page puts any card down. Agent is always there so nothing shifts: on a page with no owner's chat it is dimmed
+   and does nothing (aria-disabled). A task opens over all of it (the task modal). Which card is up is device state: a
+   tap on the bar changes it and adds nothing to the history, so Back is navigation only. */
 import { useRouter } from '@tanstack/react-router';
 import { createContext, use, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
@@ -40,7 +40,9 @@ export interface PhoneCardsProps {
       a chat (`chat=`) or the person raises it. */
   tucked?: boolean;
   /** Whose chat it is (the Agent bar's page key): when it changes, the chat card is set again from `tucked` and the
-      address, even when they are the same as before. A card put down by hand stays down until then. */
+      address, even when they are the same as before. A card put down by hand stays down until then. Set only for the
+      page's own chat (its owner's, an agent's own page), so it is also what turns the Agent icon on: a chat opened on
+      its own (support, a DM by `chat=`) comes up as its card but leaves Agent dimmed, reached again by its own control. */
   chatKey?: string;
   /** Search, from the bar. */
   onSearch?: () => void;
@@ -147,8 +149,13 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
 
   // ---------- focus and the callback: everything that follows a change of card ----------
   const was = useRef<PhoneCard>('none');
+  // a card put down with the focus in it gives the focus back to the bar. Decided before it goes: a box in a card turned
+  // inert can lose the focus (the browser's fix-up) before the effect below runs.
+  const giveBack = useRef(false);
   useEffect(() => {
     const prev = was.current;
+    const back = giveBack.current;
+    giveBack.current = false;
     if (prev === card) return;
     was.current = card;
     onCardChange?.(card);
@@ -157,12 +164,21 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     const up = card === 'none' ? null : el.querySelector<HTMLElement>(`:scope > .ly-${card}`);
     // a card that came up with the cursor already in it (Tico's box, from the bar) keeps it there
     if (up && !up.contains(document.activeElement)) up.focus({ preventScroll: true });
-    else if (!up && prev !== 'none' && el.querySelector(`:scope > .ly-${prev}`)?.contains(document.activeElement))
-      el.querySelector<HTMLElement>(':scope > .tabbar [aria-current]')?.focus({ preventScroll: true });
+    else if (!up && prev !== 'none' && (back || el.querySelector(`:scope > .ly-${prev}`)?.contains(document.activeElement))) {
+      const tab = el.querySelector<HTMLElement>(':scope > .tabbar [aria-current]');
+      if (!tab) return;
+      // a box typed in kept the bar hidden (data-typing): it is shown first, or the focus does not take. The focusin
+      // that follows sets the typing state again from the tab, a field no more.
+      delete el.dataset.typing;
+      tab.focus({ preventScroll: true });
+    }
   }, [card, onCardChange]);
 
   const raise = (next: Slot) => setCard(next);
-  const tuck = () => setCard('none');
+  const tuck = () => {
+    giveBack.current = !!root.current?.querySelector(':scope > .ly.is-up')?.contains(document.activeElement);
+    setCard('none');
+  };
   useEffect(() => {
     foldHand = (sheet, folded) => {
       if (sheet !== 'tico') return;
@@ -310,7 +326,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
             <Tab name="page" label="Page" on={card === 'none'} onClick={tuck}>
               <Icon name="file" />
             </Tab>
-            {chat ? (
+            {chat && chatKey !== undefined ? (
               <Tab name="agent" label={labels.chat ?? 'Agent'} on={card === 'chat'} onClick={() => raise('chat')}>
                 {/* the face comes out as Tico hands work on (phone.css) */}
                 <span className="tab-face">{faces.chat ?? <Icon name="message" />}</span>
