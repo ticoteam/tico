@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { closingKeyboard } from '@/lib/keyboard';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
 
 export interface EditableTitleProps {
   title: string;
@@ -15,6 +15,7 @@ export interface EditableTitleProps {
 /** A title renamed in place: the field on the title's own line, in its own type (`.ih-title`). */
 export function EditableTitle({ title, label, onDone }: EditableTitleProps) {
   const [value, setValue] = useState(title);
+  const { hold, release } = useKeyboardHold();
   // Enter ends it, and the field's leaving then fires blur too: only the first counts.
   const done = useRef(false);
   const end = (next: string | null) => {
@@ -28,7 +29,8 @@ export function EditableTitle({ title, label, onDone }: EditableTitleProps) {
       aria-label={label}
       value={value}
       onChange={(e) => setValue(e.target.value)}
-      onBlur={() => closingKeyboard() || end(value.trim())}
+      onFocus={release}
+      onBlur={() => hold(() => end(value.trim())) || end(value.trim())}
       onKeyDown={(e) => {
         if (e.key === 'Enter') end(value.trim());
         else if (e.key === 'Escape') {

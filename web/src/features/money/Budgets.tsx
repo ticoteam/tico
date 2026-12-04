@@ -17,7 +17,6 @@ import { addMonths, budgetDay, budgetGroups, cash, centsOf, monShort, monthName,
 import { ActLink, Meter, Pfig, PhoneRows, Prow, readState, usePhone, usePress, useViewAs } from './parts';
 import { budgetHistoryQuery, budgetsQuery, growthReadQuery, pnlQuery, type Budget, type BudgetHistory } from './queries';
 import { panelOf, type FinanceSearch } from './search';
-import { closingKeyboard } from '@/lib/keyboard';
 
 /** A line's own budget: on the line, for no team, teammate or vendor, under no other (finance-pnl.ts finLineBudget). */
 export const lineBudget = (budgets: readonly Budget[], line: string) => {
@@ -464,7 +463,7 @@ function BudgetPanel({
         <Facts label="Budget">
           <LabelValue label="Budget">
             {/* Saved on Enter or when the field is left; `key` resets it when a refusal takes the amount back. */}
-            <form key={amount ?? 'none'} onSubmit={onSubmit} onBlur={(e: FocusEvent<HTMLFormElement>) => closingKeyboard() || save(typed(e.currentTarget))}>
+            <form key={amount ?? 'none'} onSubmit={onSubmit} onBlur={(e: FocusEvent<HTMLFormElement>) => save(typed(e.currentTarget))}>
               <Field
                 label={`Budget for this ${per}`}
                 labelHidden

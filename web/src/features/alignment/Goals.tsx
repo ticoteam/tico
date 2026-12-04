@@ -5,7 +5,7 @@ import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import type { TreeGoal } from '@/features/company/exports';
 import { COLOUR_NAME, isColour, nextColour, stepGoal, type MoveTarget } from './model';
 import { usePress } from './parts';
-import { closingKeyboard } from '@/lib/keyboard';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
 
 /* A list of goals as Alignment draws them, the company's and each teammate's alike: a dot that changes colour on a tap,
    a title that edits in place, "⋯" with Mark done, Move to, Archive and Auto, and `+ Add goal` at the end. A goal
@@ -55,6 +55,7 @@ function GoalLine({ g, owner, order, arrange, targets, drag, selected }: GoalLin
   const press = usePress();
   const [editing, setEditing] = useState(false);
   const kept = useRef(false);
+  const { hold, release } = useKeyboardHold();
   // Enter or Escape hands the focus back to the title; Tab out of the box goes on as usual.
   const back = useRef(false);
   const title = useRef<HTMLButtonElement>(null);
@@ -108,7 +109,11 @@ function GoalLine({ g, owner, order, arrange, targets, drag, selected }: GoalLin
           defaultValue={g.title}
           maxLength={300}
           autoFocus
-          onBlur={(e) => closingKeyboard() || save(e.currentTarget.value)}
+          onFocus={release}
+          onBlur={(e) => {
+            const v = e.currentTarget.value;
+            if (!hold(() => save(v))) save(v);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               back.current = true;
@@ -150,6 +155,7 @@ function AddGoal({ owner, label }: { owner: string; label: string }) {
   const press = usePress();
   const [open, setOpen] = useState(false);
   const kept = useRef(false);
+  const { hold, release } = useKeyboardHold();
   if (!open)
     return (
       <li className="al-add">
@@ -172,7 +178,11 @@ function AddGoal({ owner, label }: { owner: string; label: string }) {
         placeholder="New goal"
         maxLength={300}
         autoFocus
-        onBlur={(e) => closingKeyboard() || add(e.currentTarget.value)}
+        onFocus={release}
+          onBlur={(e) => {
+            const v = e.currentTarget.value;
+            if (!hold(() => add(v))) add(v);
+          }}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur();
           if (e.key === 'Escape') {
