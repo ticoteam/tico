@@ -394,6 +394,23 @@ def test_bot_or_rule_cannot_bypass_person_ok_stage_via_side_stage(c):
     # A person can still move it directly from the side stage.
     assert _move(c, t1["id"], "Deploy", ANA)["stage"]["name"] == "Deploy"
 
-    # 3. Once a task has legitimately passed Human OK (entered Deploy), a bot can return from Release hold to Deploy.
+    # 3. Close -> Reopen by a rule/bot from before or inside an unmet gate also cannot jump past Human OK.
+    t2 = X.new_task(c, ANA, "Ship checkout", "eng")
+    _move(c, t2["id"], "Rejected", BUILDER)
+    rules.TASK_RUNNERS["move"](c, t2["id"], {"stage": "closed"}, "Rule: close")
+    with pytest.raises(H.Refused, match="task_needs_person"):
+        rules.TASK_RUNNERS["move"](c, t2["id"], {"stage": "Deploy"}, "Rule: reopen past gate")
+
+    # 4. Once a person actually approves Human OK (even on a by-hand stage that then moves to a side stage),
+    # a bot/rule CAN move it forward to Deploy; and returning after Deploy is also allowed.
     _move(c, t1["id"], "Release hold", REVIEWER)
     assert _move(c, t1["id"], "Deploy", REVIEWER)["stage"]["name"] == "Deploy"
+
+    t3 = X.new_task(c, ANA, "Ship approved flow", "eng")
+    X.say_done(c, t3)
+    assert E.advance(c, t3["id"])["stage"]["name"] == "Human OK"
+    req_id = R.on_stage(c, E.task(c, t3["id"])["stage_id"])[0]["id"]
+    c.execute("UPDATE stages SET by_hand=1 WHERE id=?", (E.task(c, t3["id"])["stage_id"],))
+    X.answer(c, E.task(c, t3["id"]), req_id, "ok", ANA)
+    _move(c, t3["id"], "Release hold", REVIEWER)
+    assert _move(c, t3["id"], "Deploy", REVIEWER)["stage"]["name"] == "Deploy"

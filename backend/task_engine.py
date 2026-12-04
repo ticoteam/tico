@@ -1555,17 +1555,23 @@ def move(
             decided = [s for s in missing if R.asked_to_decide(s, by)]
             missing = [s for s in missing if not R.asked_to_decide(s, by)]
         _may_push_past(conn, by, row, why, missing, target["id"])
-    if side and not is_human(by) and target["kind"] in ("work", "done") and not target.get("side"):
-        # Leaving a side stage for a later main stage (or Done) must never bypass an unmet person's OK.
+    if (
+        (side or kind == "reopen")
+        and not is_human(by)
+        and target["kind"] in ("work", "done")
+        and not target.get("side")
+    ):
+        # Leaving a side stage or reopening into a later main stage (or Done) must never bypass an unmet person's OK.
         work = main_work(stages(conn, row["pipeline_id"]))
-        origin = conn.execute(
-            "SELECT s.position, s.id, v.how FROM visits v JOIN stages s ON s.id=v.stage_id "
+        origin_row = conn.execute(
+            "SELECT v.*, s.position AS _stage_pos, s.id AS _stage_id FROM visits v JOIN stages s ON s.id=v.stage_id "
             "WHERE v.task_id=? AND s.pipeline_id=? AND s.kind='work' AND s.side=0 "
             "ORDER BY v.rowid DESC LIMIT 1",
             (row["id"], row["pipeline_id"]),
         ).fetchone()
-        origin_at = (origin[0], origin[1]) if origin else (-1, "")
-        origin_met = bool(origin and origin[2] == "met")
+        origin = dict(origin_row) if origin_row else None
+        origin_at = (origin["_stage_pos"], origin["_stage_id"]) if origin else (-1, "")
+        origin_met = bool(origin and origin.get("how") == "met")
         target_at = (target["position"], target["id"]) if target["kind"] == "work" else None
         for st in work:
             st_at = (st["position"], st["id"])
@@ -1575,7 +1581,14 @@ def move(
                 continue
             if target_at is not None and st_at >= target_at:
                 break
-            if any(R.people_only(r) for r in R.on_stage(conn, st["id"])):
+            if origin and st_at == origin_at:
+                unmet_person = any(
+                    R.people_only(standing.requirement)
+                    for standing in R.unmet(conn, {**row, "stage_id": st["id"], "stage": st, "visit": origin})
+                )
+            else:
+                unmet_person = any(R.people_only(r) for r in R.on_stage(conn, st["id"]))
+            if unmet_person:
                 _refuse(
                     conn,
                     by,

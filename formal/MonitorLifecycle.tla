@@ -361,7 +361,7 @@ CheckPass ==
 \* `task_engine.advance` (called directly or via `task_verdicts.nudge`) leaves the gated stage only when
 \* every requirement — including the person's OK (`personOk = "person"`) — is met.
 AdvanceFromGate ==
-  /\ taskState = "open" /\ stage = "gated" /\ personOk = "person"
+  /\ taskState = "open" /\ stage = "gated" /\ personOk = "person" /\ checkVerdict = "pass"
   /\ stage' = "past" /\ checkVerdict' = "none"
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
