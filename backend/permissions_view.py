@@ -329,6 +329,7 @@ def _bot_action_source(
     *,
     roster: dict[str, Any] | None = None,
     entries: dict[str, Any] | None = None,
+    archived: set[str] | None = None,
 ) -> tuple[str, bool]:
     """Compute `(source, chain_browser_only)` strictly for `action` on a bot."""
     if not levels.get(action):
@@ -348,7 +349,9 @@ def _bot_action_source(
             return "Bot owner", False
         if _is_owner_or_admin(auth, subj):
             return "Owner/Admin", False
-        if org_chain.is_above(c, subj.actor, H.bot_actor(slug), bare_people=True):
+        if org_chain.is_above(
+            c, subj.actor, H.bot_actor(slug), roster=roster, entries=entries, archived=archived, bare_people=True
+        ):
             return CHAIN_BROWSER_ONLY, True
         return "Bot manager", False
 
@@ -370,7 +373,9 @@ def _bot_action_source(
         return "Bot owner", False
     if _is_owner_or_admin(auth, subj):
         return "Owner/Admin", False
-    if org_chain.is_above(c, subj.actor, H.bot_actor(slug), bare_people=True):
+    if org_chain.is_above(
+        c, subj.actor, H.bot_actor(slug), roster=roster, entries=entries, archived=archived, bare_people=True
+    ):
         return CHAIN_BROWSER_ONLY, True
     if action == "write" and TA.may_reply(c, subj, H.bot_actor(slug)):
         return "Reply-back rule", False
@@ -537,7 +542,9 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
             continue
         doc = BA.document(brow.get("access"))
         top_action = "read" if lv["read"] else ("write" if lv["write"] else "see")
-        source, is_chain = _bot_action_source(c, auth, subj, brow, doc, lv, top_action, roster=roster, entries=entries)
+        source, is_chain = _bot_action_source(
+            c, auth, subj, brow, doc, lv, top_action, roster=roster, entries=entries, archived=archived
+        )
         bots_out.append(
             {
                 "bot": brow["id"],
@@ -624,8 +631,8 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
             rinfo = Repos.access(c, meta["id"], org)
             for item in rinfo.get("effective") or []:
                 fname = str(item["full_name"])
-                rrow = repo_rows_by_name.get(fname.lower())
-                if rrow is not None and not _caller_can_see_repo(c, auth, who, rrow, org):
+                rrow = repo_rows_by_name.get(fname.lower()) or {"full_name": fname, "enabled": 1, "bot_repo": 1}
+                if not _caller_can_see_repo(c, auth, who, rrow, org):
                     continue
                 repos_out.append(
                     {
@@ -1073,15 +1080,18 @@ def _evaluate_actor_on_resource(
     res: dict[str, Any],
     *,
     action: str | None = None,
+    admins: Any = None,
     repos_reads: Any = None,
     roster: dict[str, Any] | None = None,
     entries: dict[str, Any] | None = None,
+    archived: set[str] | None = None,
     precomputed_levels: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Compute `{see, read, write, manage, source, chain_browser_only}` for `subj` on `res` (and specific `action`)."""
     kind = res["kind"]
     actor = subj.actor
-    admins = credential_admins(c, settings)
+    if admins is None:
+        admins = credential_admins(c, settings)
 
     if kind == "bot":
         brow = res["row"]
@@ -1089,7 +1099,7 @@ def _evaluate_actor_on_resource(
         lv = precomputed_levels or TA.levels_for(c, subj, H.bot_actor(brow["id"]), auth=auth)
         target_action = action or ("read" if lv["read"] else ("write" if lv["write"] else "see"))
         src, chain_only = _bot_action_source(
-            c, auth, subj, brow, doc, lv, target_action, roster=roster, entries=entries
+            c, auth, subj, brow, doc, lv, target_action, roster=roster, entries=entries, archived=archived
         )
         return {
             "see": bool(lv["see"]),
@@ -1188,7 +1198,13 @@ def _evaluate_actor_on_resource(
                 owner = threads.personal_owner(trow) or threads.home_owner(trow) or ""
                 if _is_owner_or_admin(auth, subj):
                     source = "Owner/Admin"
-                elif owner and owner != actor and org_chain.is_above(c, actor, owner, bare_people=True):
+                elif (
+                    owner
+                    and owner != actor
+                    and org_chain.is_above(
+                        c, actor, owner, roster=roster, entries=entries, archived=archived, bare_people=True
+                    )
+                ):
                     source = CHAIN_BROWSER_ONLY
                     chain_only = True
                 else:
@@ -1221,7 +1237,15 @@ def _evaluate_actor_on_resource(
                 if (
                     not _is_owner_or_admin(auth, subj)
                     and actor != H.bot_actor(prow["bot_id"])
-                    and org_chain.is_above(c, actor, H.bot_actor(prow["bot_id"]), bare_people=True)
+                    and org_chain.is_above(
+                        c,
+                        actor,
+                        H.bot_actor(prow["bot_id"]),
+                        roster=roster,
+                        entries=entries,
+                        archived=archived,
+                        bare_people=True,
+                    )
                 ):
                     source = CHAIN_BROWSER_ONLY
                     chain_only = True
@@ -1407,31 +1431,21 @@ def _evaluate_actor_on_resource(
     rec = res["record"]
     live = res["live"]
     if rec is not None:
-        if actor.startswith("human:"):
-            try:
-                media.authorized(c, subj, rec["id"])
-                can_read = True
-            except Problem:
-                can_read = False
-            can_manage = bool(can_read and media.may_write(subj, rec))
-        else:
-            bot_attached = bool(
-                c.execute(
-                    "SELECT 1 FROM live_meeting_bots b JOIN live_meetings m ON m.id=b.meeting_id "
-                    "WHERE m.imported_meeting_id=? AND m.discarded_at IS NULL AND b.bot=?",
-                    (rec["id"], H.actor_id(actor)),
-                ).fetchone()
-            )
-            can_read = bot_attached or res["mode"] == "team"
-            can_manage = False
+        # `media.authorized` routes bots through `context_search.readable` (enforcing `metadata.private is False`
+        # and attached-bot checks) and humans through live attendee/team/owner rules.
+        try:
+            media.authorized(c, subj, rec["id"])
+            can_read = True
+        except Problem:
+            can_read = False
+        can_manage = bool(can_read and actor.startswith("human:") and media.may_write(subj, rec))
         check_action = action or "read"
         allowed_here = {"see": can_read, "read": can_read, "write": can_manage, "manage": can_manage}[check_action]
+        team_for_subject = res["mode"] == "team" and (
+            actor.startswith("human:") or (rec.get("metadata") or {}).get("private") is False
+        )
         source = (
-            (
-                "Meeting owner/editor"
-                if can_manage
-                else ("Team meeting" if res["mode"] == "team" else "Meeting participant")
-            )
+            ("Meeting owner/editor" if can_manage else ("Team meeting" if team_for_subject else "Meeting participant"))
             if allowed_here
             else "Not granted"
         )
@@ -1463,14 +1477,20 @@ def _resource_view(c: Any, auth: Auth, settings: Any, who: Identity, kind: str, 
     res = _load_resource_for_caller(c, auth, settings, who, kind, ident)
     candidates = _visible_candidate_actors(c, auth, who)
 
-    # Apply resource-specific grant-list visibility rules (Blocker 7 & Blocker 8)
+    # Apply resource-specific grant-list visibility rules (Blocker 7 & Blocker 8) and restrict
+    # non-direct-human callers (delegated, bot, MCP/token, Support) to their own row so they
+    # cannot enumerate other actors' access via `/resource`.
     can_list_others = bool(res.get("caller_can_list_others", True))
     granted_by_caller: set[str] = res.get("caller_granted_subjects") or set()
-    if not can_list_others:
+    if not is_direct_human(who):
+        candidates = [(a, k, n) for a, k, n in candidates if a == who.actor]
+    elif not can_list_others:
         candidates = [(a, k, n) for a, k, n in candidates if a == who.actor or a in granted_by_caller]
 
+    admins = credential_admins(c, settings)
     roster = views.roster(c, shared=True)
     org_entries = G._configs(c)
+    archived = set(G._archived(c))
     bot_slugs = [H.actor_id(a) for a, k, _ in candidates if k == "bot"]
     repos_reads = Repos.Reads(c, bot_slugs) if kind == "repo" and bot_slugs else None
     if kind in ("credential", "tool"):
@@ -1484,7 +1504,16 @@ def _resource_view(c: Any, auth: Auth, settings: Any, who: Identity, kind: str, 
         except Problem:
             continue
         ev = _evaluate_actor_on_resource(
-            c, auth, settings, subj, res, repos_reads=repos_reads, roster=roster, entries=org_entries
+            c,
+            auth,
+            settings,
+            subj,
+            res,
+            admins=admins,
+            repos_reads=repos_reads,
+            roster=roster,
+            entries=org_entries,
+            archived=archived,
         )
         if any((ev["see"], ev["read"], ev["write"], ev["manage"])):
             if len(entries) >= RESOURCE_ENTRY_CAP:
@@ -1537,7 +1566,22 @@ def _explain_view(
             raise _not_found()
 
     subj = _subject_identity(c, auth, actor, caller=who)
-    ev = _evaluate_actor_on_resource(c, auth, settings, subj, res, action=action_norm)
+    admins = credential_admins(c, settings)
+    roster = views.roster(c, shared=True)
+    org_entries = G._configs(c)
+    archived = set(G._archived(c))
+    ev = _evaluate_actor_on_resource(
+        c,
+        auth,
+        settings,
+        subj,
+        res,
+        action=action_norm,
+        admins=admins,
+        roster=roster,
+        entries=org_entries,
+        archived=archived,
+    )
     allowed = bool(ev[action_norm])
     source = ev["source"]
     chain_only = bool(ev["chain_browser_only"] and allowed)
@@ -1567,23 +1611,56 @@ def _requests_view(c: Any, auth: Auth, settings: Any, vault: Any, who: Identity,
     admins = credential_admins(c, settings)
     org = Repos._owner(c, getattr(settings, "github_owner", ""))
     limit = max(1, min(int(limit or 50), 200))
-    # Do NOT apply SQL LIMIT before visibility filtering!
-    rows = c.execute(
-        "SELECT id, subject, resource_type, resource_id, resource_name, level, kind, reason, "
+    delegated = _is_delegated(who)
+    principals = task_privacy.actor(who)
+    chunk_size = max(limit * 2, 100)
+
+    req_cols = (
+        "id, subject, resource_type, resource_id, resource_name, level, kind, reason, "
         "requested_by, task_id, state, auto_approved, approvers, cards, repeats, resolved_by, "
-        "resolved_via, created_at, resolved_at "
-        "FROM access_requests ORDER BY CASE WHEN state='open' THEN 0 ELSE 1 END, created_at DESC"
-    ).fetchall()
+        "resolved_via, created_at, resolved_at"
+    )
+
+    bot_read_cache: dict[str, bool] = {}
+    tool_vis_cache: dict[str, bool] = {}
+    repo_vis_cache: dict[str, bool] = {}
+    task_read_cache: dict[str, bool] = {}
+
+    def _bot_readable(slug: str) -> bool:
+        if slug not in bot_read_cache:
+            bot_read_cache[slug] = bool(auth.bot_access(c, who, slug)["read"])
+        return bot_read_cache[slug]
+
+    def _resource_visible(rtype: str, rid: str) -> bool:
+        if rtype == AR.TOOL:
+            if rid not in tool_vis_cache:
+                trow = _tool_row_or_none(c, rid)
+                tool_vis_cache[rid] = trow is None or bool(api_tools.visible(c, who, trow, admins, auth))
+            return tool_vis_cache[rid]
+        if rtype == AR.REPOSITORY:
+            key = rid.lower()
+            if key not in repo_vis_cache:
+                rrow_raw = c.execute(
+                    "SELECT id, full_name, enabled, bot_repo FROM repositories WHERE lower(full_name)=lower(?)",
+                    (rid,),
+                ).fetchone()
+                repo_vis_cache[key] = rrow_raw is None or _caller_can_see_repo(c, auth, who, dict(rrow_raw), org)
+            return repo_vis_cache[key]
+        return True
+
+    def _can_read_request_task(tid: str) -> bool:
+        if tid not in task_read_cache:
+            task_row = H.task(c, tid)
+            task_read_cache[tid] = task_row is None or bool(H.task_private_readable(c, principals, task_row))
+        return task_read_cache[tid]
 
     items: list[dict[str, Any]] = []
     open_count = 0
-    for found in rows:
+
+    def _process_row(found: Any) -> bool:
+        nonlocal open_count
         r = dict(found)
         subj = str(r["subject"] or "")
-        if subj.startswith("bot:"):
-            slug = H.actor_id(subj)
-            if not auth.bot_access(c, who, slug)["read"]:
-                continue
         approvers: list[str] = []
         cards_map: dict[str, Any] = {}
         try:
@@ -1595,32 +1672,37 @@ def _requests_view(c: Any, auth: Auth, settings: Any, vault: Any, who: Identity,
         except ValueError:
             cards_map = {}
 
-        # Gate resource visibility across ALL resource types, handling deleted tools gracefully (never 404!)
-        if r["resource_type"] == AR.TOOL:
-            trow = _tool_row_or_none(c, r["resource_id"])
-            if trow is not None and not api_tools.visible(c, who, trow, admins, auth):
-                continue
-        elif r["resource_type"] == AR.REPOSITORY:
-            rrow_raw = c.execute(
-                "SELECT id, full_name, enabled, bot_repo FROM repositories WHERE lower(full_name)=lower(?)",
-                (str(r["resource_id"] or ""),),
-            ).fetchone()
-            if rrow_raw is not None and not _caller_can_see_repo(c, auth, who, dict(rrow_raw), org):
-                continue
-
-        live_unblock = bool(not _is_delegated(who) and vault is not None and AR.may_unblock(c, who, r, vault, auth))
+        # Cheap recipient/party checks BEFORE `may_unblock` / `bot_access` / resource queries
         is_recipient = who.actor in approvers or who.actor in cards_map
         is_party = r["requested_by"] == who.actor or subj == who.actor
-        if _is_delegated(who):
+        if delegated:
             if not is_party:
-                continue
-        elif not (is_recipient or is_party or live_unblock):
-            continue
+                return False
+            live_unblock = False
+        else:
+            needs_unblock_flag = r["state"] == "open" or (r["state"] == "granted" and bool(r["auto_approved"]))
+            if is_recipient or is_party:
+                live_unblock = bool(needs_unblock_flag and vault is not None and AR.may_unblock(c, who, r, vault, auth))
+            else:
+                live_unblock = bool(vault is not None and AR.may_unblock(c, who, r, vault, auth))
+                if not live_unblock:
+                    return False
+
+        if subj.startswith("bot:") and not _bot_readable(H.actor_id(subj)):
+            return False
+        if not _resource_visible(str(r["resource_type"] or ""), str(r["resource_id"] or "")):
+            return False
 
         if r["state"] == "open":
             open_count += 1
         if len(items) >= limit:
-            continue
+            return True
+
+        # Redact private-task reason unless caller is direct recipient/party or may read the task
+        reason_out = r["reason"] or ""
+        if reason_out and r.get("task_id") and not (is_recipient or is_party):
+            if not _can_read_request_task(str(r["task_id"])):
+                reason_out = ""
 
         can_decide = r["state"] == "open" and live_unblock
         can_grant_read_only = bool(can_decide and r["level"] == "read_write")
@@ -1636,7 +1718,7 @@ def _requests_view(c: Any, auth: Auth, settings: Any, vault: Any, who: Identity,
                 "resource_id": r["resource_id"],
                 "resource_name": r["resource_name"] or r["resource_id"],
                 "level": r["level"],
-                "reason": r["reason"] or "",
+                "reason": reason_out,
                 "requested_by": r["requested_by"],
                 "state": r["state"],
                 "auto_approved": bool(r["auto_approved"]),
@@ -1648,18 +1730,53 @@ def _requests_view(c: Any, auth: Auth, settings: Any, vault: Any, who: Identity,
                 "can_take_back": can_take_back,
             }
         )
+        return True
+
+    # Phase 1: chunked scan of open requests (keeps `open_count` exact without unbounded memory)
+    offset = 0
+    while True:
+        chunk = c.execute(
+            f"SELECT {req_cols} FROM access_requests WHERE state='open' ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (chunk_size, offset),
+        ).fetchall()
+        if not chunk:
+            break
+        for found in chunk:
+            _process_row(found)
+        if len(chunk) < chunk_size:
+            break
+        offset += chunk_size
+
+    # Phase 2: chunked scan of resolved requests — stop early as soon as `limit` visible rows are collected
+    offset = 0
+    while len(items) < limit:
+        chunk = c.execute(
+            f"SELECT {req_cols} FROM access_requests WHERE state!='open' ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (chunk_size, offset),
+        ).fetchall()
+        if not chunk:
+            break
+        for found in chunk:
+            _process_row(found)
+            if len(items) >= limit:
+                break
+        if len(chunk) < chunk_size:
+            break
+        offset += chunk_size
+
     return {"requests": items, "open_count": open_count}
 
 
 def _rules_view(c: Any, auth: Auth, settings: Any, who: Identity) -> dict[str, Any]:
     auth.domain(who)
-    role = auth.company_role(who) if who.role in ("owner", "human") else "bot"
-    can_write = not _is_support(who) and not _is_delegated(who)
+    if who.role not in ("owner", "human") or _is_support(who) or _is_delegated(who):
+        raise Problem("forbidden", "Only signed-in teammates can view company permission rules", 403)
+    role = auth.company_role(who)
     access_cfg = Access.load_access(c, settings)
     return {
         "you": role,
-        "can_edit_all": bool(can_write and role == "owner"),
-        "can_edit_admin_rules": bool(can_write and role in ("owner", "admin")),
+        "can_edit_all": role == "owner",
+        "can_edit_admin_rules": role in ("owner", "admin"),
         "admin_rules": list(team_rules.ADMIN_RULES),
         "rules": team_rules.load(c),
         "member_bot_limit": int(access_cfg.get("member_bot_limit", Access.MEMBER_BOT_LIMIT)),
@@ -1765,8 +1882,9 @@ def permissions_requests(request: Request, deps: Injected, limit: int = 50):
     **api_v2(
         "Permissions",
         "getPermissionRules",
-        "Company permission rules and defaults visible to every teammate, with edit capabilities for the caller.",
+        "Company permission rules and defaults visible to signed-in teammates, with edit capabilities for the caller.",
         PermissionsRulesView,
+        responses={"403": error("Only signed-in teammates can view company permission rules")},
     ),
 )
 def permissions_rules(request: Request, deps: Injected):

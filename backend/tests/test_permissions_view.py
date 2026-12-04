@@ -117,7 +117,7 @@ def test_support_delegated_and_token_identities_cannot_elevate(acme):
         )
 
     # Support (even full tier, bypassing live-session check directly into permissions_view) cannot inspect
-    # other humans, sees no requests, and gets False for rules edit flags.
+    # other humans, sees no requests, and is refused /permissions/rules with 403.
     sup_ident = store.settings.test_identities["support-full"]
     with store.read_transaction() as c:
         try:
@@ -128,17 +128,28 @@ def test_support_delegated_and_token_identities_cannot_elevate(acme):
         assert (
             PV._requests_view(c, api.app.state.auth, store.settings, api.app.state.vault, sup_ident)["requests"] == []
         )
-        sup_rules = PV._rules_view(c, api.app.state.auth, store.settings, sup_ident)
-        assert sup_rules["can_edit_all"] is False and sup_rules["can_edit_admin_rules"] is False
+        try:
+            PV._rules_view(c, api.app.state.auth, store.settings, sup_ident)
+            raise AssertionError("Support must not read /permissions/rules")
+        except Exception as exc:
+            assert getattr(exc, "status", None) == 403
 
-    # Delegated Assistant acting as Owner Ana cannot inspect Cara or edit rules
+    # Delegated Assistant acting as Owner Ana cannot inspect Cara or read /permissions/rules (403)
     assert _err_shape(api.get("/api/v2/permissions/subject/human:cara", headers=headers("assistant-as-ana"))) == (
         404,
         "not_found",
         "Not found",
     )
-    asst_rules = api.get("/api/v2/permissions/rules", headers=headers("assistant-as-ana")).json()
-    assert asst_rules["can_edit_all"] is False
+    assert api.get("/api/v2/permissions/rules", headers=headers("assistant-as-ana")).status_code == 403
+
+    # Bot identity cannot read /permissions/rules (403); direct humans (owner & member) can
+    store.settings.test_identities["bot-analyst"] = Identity("bot:analyst", "bot", agent=True)
+    assert api.get("/api/v2/permissions/rules", headers=headers("bot-analyst")).status_code == 403
+    ana_rules = api.get("/api/v2/permissions/rules", headers=headers("ana-test"))
+    assert ana_rules.status_code == 200 and ana_rules.json()["can_edit_all"] is True
+    eve_rules = api.get("/api/v2/permissions/rules", headers=headers("eve-test"))
+    assert eve_rules.status_code == 200
+    assert eve_rules.json()["can_edit_all"] is False and eve_rules.json()["can_edit_admin_rules"] is False
 
     # Manager Dee via personal API token (via_token=True) cannot perform browser-only org-chart inspection on Cara
     assert _err_shape(api.get("/api/v2/permissions/subject/human:cara", headers=headers("dee-token"))) == (
@@ -146,6 +157,17 @@ def test_support_delegated_and_token_identities_cannot_elevate(acme):
         "not_found",
         "Not found",
     )
+
+    # Round 2 polish: non-direct-human callers (delegated, CLI/MCP token, bot) only see their own row on /resource
+    for tok, own_actor in (
+        ("assistant-as-ana", "human:ana"),
+        ("dee-token", "human:dee"),
+        ("bot-analyst", "bot:analyst"),
+    ):
+        r_res = api.get("/api/v2/permissions/resource/bot/analyst", headers=headers(tok))
+        assert r_res.status_code == 200, (tok, r_res.text)
+        actors = [e["actor"] for e in r_res.json()["entries"]]
+        assert actors == [own_actor], (tok, actors)
 
     # Blocker 4: Delegated caller with task_actor=bot:analyst cannot read Cara's private live meeting
     assert (
@@ -535,7 +557,14 @@ def test_resource_scoping_grant_lists_pages_join_and_repos(acme):
         rec_mtg = H.new_id()
         c.execute(
             "INSERT INTO meetings(id,title,owner,metadata,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-            (rec_mtg, "Team Sync", "human:ana", json.dumps({"audience": "team"}), now, now),
+            (
+                rec_mtg,
+                "Team Sync",
+                "human:ana",
+                json.dumps({"kind": "meeting", "audience": "team", "private": False}),
+                now,
+                now,
+            ),
         )
     r_web = api.get("/api/v2/permissions/resource/tool/tool-web-slack", headers=headers("ana-test"))
     assert r_web.status_code == 200 and r_web.json()["deep_link"] == "/library/tools?tool=website:tool-web-slack"
@@ -737,3 +766,115 @@ def test_cli_and_mcp_permissions_flat_kwargs_and_discovery(acme):
         None, {"kind": "bot", "id": "x", "title": "X", "audience_mode": "private", "entries": []}
     )
     assert perm_cmd._render_check(None, chk_out).startswith("ALLOW:")
+
+
+def test_round2_recorded_meeting_bot_private_reason_and_unregistered_repo(acme):
+    """Opus Round 2 regressions: recorded-meeting bot private gate, private-task request reason redaction, unregistered bot repo gate."""
+    api, _tokens = acme
+    store = api.app.state.store
+    now = H.now()
+
+    # 1. Recorded meetings: `audience="team"` with `private=True` (bot NOT allowed) vs `private=False` (bot allowed)
+    rec_priv = H.new_id()
+    rec_pub = H.new_id()
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,metadata,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+            (
+                rec_priv,
+                "Team Private Note",
+                "ana@acme.example",
+                json.dumps({"kind": "meeting", "audience": "team", "private": True}),
+                now,
+                now,
+            ),
+        )
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,metadata,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+            (
+                rec_pub,
+                "Team Shared Meeting",
+                "ana@acme.example",
+                json.dumps({"kind": "meeting", "audience": "team", "private": False}),
+                now,
+                now,
+            ),
+        )
+
+    exp_priv = api.get(
+        "/api/v2/permissions/explain",
+        params={"actor": "bot:analyst", "kind": "meeting", "id": rec_priv, "action": "read"},
+        headers=headers("ana-test"),
+    )
+    assert exp_priv.status_code == 200, exp_priv.text
+    assert exp_priv.json()["allowed"] is False
+
+    exp_pub = api.get(
+        "/api/v2/permissions/explain",
+        params={"actor": "bot:analyst", "kind": "meeting", "id": rec_pub, "action": "read"},
+        headers=headers("ana-test"),
+    )
+    assert exp_pub.status_code == 200, exp_pub.text
+    assert exp_pub.json()["allowed"] is True
+
+    # 2. Private-task `reason` redaction in /permissions/requests:
+    # Eve owns a private task; a tool request tied to that task has a sensitive reason.
+    # Admin Ben can unblock the tool (so Ben sees the request) but is NOT a recipient/party and CANNOT read Eve's private task -> reason must be redacted to ""!
+    bot(api, "shared-helper")
+    priv_task_id = H.new_id()
+    req_id = "req-private-task-reason"
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO tools(id,name,service,base_url,auth_scheme,created_by,created_at,updated_at,kind,audience,everyone_reads) "
+            "VALUES('tool-reason','Reason Tool','svc','https://reason.example','bearer','human:ana',?,?,'api',?,0)",
+            (now, now, json.dumps({"everyone": False, "people": ["eve", "ben"], "teams": [], "bots": []})),
+        )
+        c.execute(
+            "INSERT INTO tasks(id,title,requester_id,owner_id,status,private) "
+            "VALUES(?,'Eve Secret Deal','human:eve','human:eve','open',1)",
+            (priv_task_id,),
+        )
+        c.execute(
+            "INSERT INTO access_requests(id,subject,resource_type,resource_id,resource_name,level,kind,reason,"
+            "requested_by,task_id,state,auto_approved,approvers,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                req_id,
+                "bot:shared-helper",
+                "tool",
+                "tool-reason",
+                "Reason Tool",
+                "read",
+                "api",
+                "Confidential M&A term sheet",
+                "human:eve",
+                priv_task_id,
+                "open",
+                0,
+                json.dumps(["human:ana"]),
+                now,
+            ),
+        )
+
+    ben_reqs = {
+        x["id"]: x for x in api.get("/api/v2/permissions/requests", headers=headers("ben-test")).json()["requests"]
+    }
+    assert req_id in ben_reqs
+    assert ben_reqs[req_id]["reason"] == ""
+
+    eve_reqs = {
+        x["id"]: x for x in api.get("/api/v2/permissions/requests", headers=headers("eve-test")).json()["requests"]
+    }
+    assert req_id in eve_reqs
+    assert eve_reqs[req_id]["reason"] == "Confidential M&A term sheet"
+
+    # 3. Unregistered bot repo (missing from `repositories` table) is still gated by `_caller_can_see_repo`
+    _private_bot(api, "stealth-repo-bot", owner="ana")
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET repo='acme/stealth-only' WHERE bot='stealth-repo-bot'")
+    with store.read_transaction() as c:
+        eve_ident = store.settings.test_identities["eve-test"]
+        ana_ident = store.settings.test_identities["ana-test"]
+        synthetic = {"full_name": "acme/stealth-only", "enabled": 1, "bot_repo": 1}
+        assert PV._caller_can_see_repo(c, api.app.state.auth, eve_ident, synthetic, "acme") is False
+        assert PV._caller_can_see_repo(c, api.app.state.auth, ana_ident, synthetic, "acme") is True
