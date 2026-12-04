@@ -240,7 +240,7 @@ def test_agent_ops_own_ask_is_a_plain_ask(api, agent_ops):
 
 
 def test_private_subtask_from_bot_requested_run_is_judged_on_by_default(api, agent_ops):
-    from backend.tests.test_task_creation_rule import PlainDecide
+    from backend.tests.helpers.task_creation_rule import PlainDecide
 
     model = PlainDecide(noul=0.95, reason="Bot's own work")
     api.app.state.judge = model
