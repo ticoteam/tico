@@ -197,6 +197,7 @@ def task_links(request: Request, tid: str, body: M.TaskLink, deps: Injected):
     mutate = deps.mutate
     settings = deps.settings
     mover = _services(request).mover
+    task_view = _services(request).task_view
     who = request.state.identity
 
     def work(c):
@@ -227,7 +228,11 @@ def task_links(request: Request, tid: str, body: M.TaskLink, deps: Injected):
             )
         else:
             raise Problem("kind", "Send a url to add or remove with a link id", 422)
-        return {"links": H.task_links(c, task_id)}
+        # The task as the list shows it after the change too, so a client patches its row without reading it again.
+        return {
+            "links": H.task_links(c, task_id),
+            "task": task_view(H.task(c, task_id), c, visible_sql=auth.task_sql(c, who), who=who),
+        }
 
     # A retry of a link sent before `connection_id` existed hashed the body without it.
     legacy = body.model_dump(exclude={"connection_id"}) if body.connection_id is None else None

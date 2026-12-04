@@ -8,6 +8,8 @@ push past, each snooze a bot made with no end date, and each save of the pipelin
 GET /api/v2/company/floor is the Floor, Company's first card (backend/company_floor.py).
 """
 
+import base64
+import json
 import sqlite3
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
@@ -22,7 +24,7 @@ from . import models as M
 from . import pipeline_changes
 from .store import H as _H
 from .store import Problem
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 from .deps import Injected
 
 H: Any = _H
@@ -30,6 +32,8 @@ Access: Any = _Access
 
 PERIODS = {"1d": 1, "7d": 7, "30d": 30}
 LOG_LIMIT = 100
+VISITS_MAX = 500
+VISIT_FIELDS = ("id", "task_id", "number", "stage_id", "entered_at", "entered_how", "left_at", "how", "by_id")
 # A pipeline's mark (S9): red, a bot in it can't run; amber, it needs a person.
 CANT_RUN, NEEDS_PERSON = "cant_run", "needs_person"
 
@@ -214,6 +218,50 @@ def log(c: Any, pipeline_id: str, visible_sql: str) -> list[dict[str, Any]]:
     return lines[:LOG_LIMIT]
 
 
+def _visits_token(key: list[str]) -> str:
+    return base64.urlsafe_b64encode(json.dumps(key, separators=(",", ":")).encode()).decode().rstrip("=")
+
+
+def _visits_start(token: str) -> list[str]:
+    """The (entered_at, visit id) a page's `next_after` carries, checked: 422 `after` for anything else."""
+    key: Any = None
+    if len(token) < 600:
+        try:
+            key = json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode())
+        except (ValueError, UnicodeDecodeError):
+            key = None
+    parts = cast("list[Any]", key) if isinstance(key, list) else []
+    if len(parts) != 2 or not all(isinstance(part, str) for part in parts):
+        raise Problem("after", "after is a page's next_after", 422)
+    return cast("list[str]", parts)
+
+
+def visits(
+    c: Any, pipeline_id: str, visible_sql: str, after: list[str] | None, since: str | None, limit: int
+) -> dict[str, Any]:
+    """A page of the visits to this pipeline's stages, oldest first by (entered_at, id), of the tasks the reader may
+    read: each task's stay in a stage, as stored. `next_after` is the next page's start while there is more; `cursor`
+    is where this page ended (or `after` again when nothing came after it): a client tailing the feed reads after it
+    later. A visit read while open is not sent again when it is left: the task's next visit enters as it leaves."""
+    where, args = ["s.pipeline_id=?", f"t.id IN (SELECT id FROM tasks WHERE {visible_sql})"], [pipeline_id]
+    if after is not None:
+        where.append("(v.entered_at, v.id) > (?, ?)")
+        args += after
+    if since is not None:
+        where.append("v.entered_at >= ?")
+        args.append(since)
+    rows = c.execute(
+        "SELECT v.id, v.task_id, t.number, v.stage_id, v.entered_at, v.entered_how, v.left_at, v.how, v.by_id "
+        "FROM visits v JOIN stages s ON s.id=v.stage_id JOIN tasks t ON t.id=v.task_id "
+        f"WHERE {' AND '.join(where)} ORDER BY v.entered_at, v.id LIMIT ?",
+        (*args, limit + 1),
+    ).fetchall()
+    page = [dict(zip(VISIT_FIELDS, row, strict=True)) for row in rows[:limit]]
+    last = [page[-1]["entered_at"], page[-1]["id"]] if page else after
+    cursor = _visits_token(last) if last is not None else None
+    return {"visits": page, "next_after": cursor if len(rows) > limit else None, "cursor": cursor}
+
+
 router = api_routing.router()
 
 
@@ -294,3 +342,48 @@ def pipeline_log(request: Request, pipeline_id: str, deps: Injected):
         if not c.execute("SELECT 1 FROM pipelines WHERE id=?", (pipeline_id,)).fetchone():
             raise Problem("not_found", "No such pipeline", 404)
         return {"log": log(c, pipeline_id, auth.task_sql(c, who)), "learned": []}  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql
+
+
+@router.get(
+    "/api/v2/pipelines/{pipeline_id}/visits",
+    **api_v2(
+        "Pipelines",
+        "listPipelineVisits",
+        "Each stay of a task in one of this pipeline's stages (when it came in and how, when it left and how, and "
+        "who moved it), oldest first, of the tasks the caller may read; after=<next_after> pages, after=<cursor> later "
+        "reads only what came since, since=<ISO time or 7d> starts at a time, limit 1-500 (200)",
+        "PipelineVisits",
+        parameters={
+            "after": "A page's next_after or cursor: the visits after it",
+            "since": "An ISO date/time or a duration such as 7d: only visits entered then or later",
+            "limit": "At most this many visits, 1 to 500",
+        },
+        responses={"404": error("not_found: no such pipeline")},
+    ),
+)
+def pipeline_visits(
+    request: Request,
+    pipeline_id: str,
+    deps: Injected,
+    after: str | None = None,
+    since: str | None = None,
+    limit: int = 200,
+):
+    """A pipeline's visits as a feed (`visits`), for a client that works out its own flow measures."""
+    from .views import since_time
+
+    store = deps.store
+    auth = deps.auth
+    who = request.state.identity
+    auth.domain(who)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.domain
+    if limit < 1 or limit > VISITS_MAX:
+        raise Problem("limit", f"limit is between 1 and {VISITS_MAX}", 422)
+    start = _visits_start(after) if after is not None else None
+    try:
+        at = since_time(since) if since else None
+    except Problem:
+        raise Problem("since", "since is an ISO date/time or a duration such as 7d", 422) from None
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        if not c.execute("SELECT 1 FROM pipelines WHERE id=?", (pipeline_id,)).fetchone():
+            raise Problem("not_found", "No such pipeline", 404)
+        return visits(c, pipeline_id, auth.task_sql(c, who), start, at, limit)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task_sql

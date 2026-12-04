@@ -1860,8 +1860,8 @@ async def needs(
     cursor: str | None = None,
 ):
     """Needs you (needs_items): every OK and question asked of the person, a private task they must let someone
-    see, every Paused cause they can fix and every @ of them by a person until they reply; a task that only is
-    theirs is in Tasks. `count` is the length of the list,
+    see and every Paused cause they can fix; a task that only is theirs is in Tasks. An open @ of them is not a
+    wait: it is on GET /api/v2/threads/catch-up and GET /api/v2/threads/catch-up/count. `count` is the length of the list,
     the one number on the Tasks badge. The list's `version` changes whenever an item or its place does:
     `version=<the one held>` answers `unchanged` with no items when it still holds, and `ids=a,b` sends only those
     items, with each one's place in the whole list (`positions`), to mend a held copy after a live `needs` event.
