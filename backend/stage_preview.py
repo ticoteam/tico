@@ -156,8 +156,9 @@ def preview(
     limit = max(1, min(LIMIT, int(limit)))
     stage_ids = [stage_id] + ([str(before["id"])] if before else [])
     rows: list[Row] = []
-    capped = False
-    for found in conn.execute(RECENT_SQL, (pipeline_id, H._dump(stage_ids), CANDIDATES)).fetchall():
+    recent = conn.execute(RECENT_SQL, (pipeline_id, H._dump(stage_ids), CANDIDATES)).fetchall()
+    capped = len(recent) == CANDIDATES  # older tasks the caller reads may lie past the window read
+    for found in recent:
         task = E.task(conn, str(found[0]))
         if not task or not reader.task(str(task["id"])):
             continue

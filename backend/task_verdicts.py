@@ -67,12 +67,14 @@ def rubric_of(requirement: Row) -> str:
     return str(settings.get("rubric") or "").strip()
 
 
-def rule_hash(question: str, params: Row | None = None) -> str:
+def rule_hash(question: str, params: Row | None = None, printed: str | None = None) -> str:
     """The key for what the decision model is asked: the question, the settings it is read with, and how the model
-    asks it now (pipeline_judges.fingerprint), so a verdict holds only under the question that gave it."""
+    asks it (`printed`, pipeline_judges.fingerprint read now when not given), so a verdict holds only under the
+    question that gave it."""
     from . import pipeline_judges as PJ
 
-    held = {"question": " ".join(question.split()), "params": params or {}, "questions": PJ.fingerprint(question)}
+    printed = printed if printed is not None else PJ.fingerprint(question)
+    held = {"question": " ".join(question.split()), "params": params or {}, "questions": printed}
     return hashlib.sha256(json.dumps(held, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -338,9 +340,9 @@ def job_of(conn: "sqlite3.Connection", row: Row) -> tuple[Row, Row] | None:
         if not requirement or requirement.get("withdrawn_at") or requirement.get("kind") != "check":
             return None
         key = check_key(conn, task, requirement)
-        if key is None or (key[1], key[2]) != (row["snapshot_digest"], row["rule_hash"]):
+        if key is None or key[1] != row["snapshot_digest"]:
             return None
-        name, question = R.name_of(requirement), rubric_of(requirement)
+        name, question, params = R.name_of(requirement), rubric_of(requirement), None
     else:
         rule = SR.get(conn, str(row["subject_id"]))
         nxt: Row | None = E.plain_next(conn, task)
@@ -349,17 +351,24 @@ def job_of(conn: "sqlite3.Connection", row: Row) -> tuple[Row, Row] | None:
         if not nxt or nxt["id"] not in rule["stages"]:
             return None
         found = SS.assess(conn, task, nxt, rule)
-        if found.state == SS.VETOED or (found.digest, found.key) != (row["snapshot_digest"], row["rule_hash"]):
+        if found.state == SS.VETOED or found.digest != row["snapshot_digest"]:
             return None
         name, question = f"Skip this stage when: {rule['name']}", str(rule.get("jev") or "").strip()
+        params = SS._params(rule)  # pyright: ignore[reportPrivateUsage]
+    # Read once: the row's key is checked under the questions the model is then asked with, never a later read.
+    printed = PJ.fingerprint(question)
+    if rule_hash(question, params, printed) != row["rule_hash"]:
+        return None
     snapshot: Row = json.loads(row["snapshot_json"] or "{}")
     asked, attachment = ask(task, str(row["subject_id"]), name, question, snapshot, str(row["snapshot_digest"]))
-    asked["fingerprint"] = PJ.fingerprint(question)
+    asked["fingerprint"] = printed
     return asked, attachment
 
 
 def ask(task: Row, subject_id: str, name: str, question: str, snapshot: Row, digest: str) -> tuple[Row, Row]:
     """(requirement, attachment) for judge_many: the question, and the snapshot as JSON."""
+    from . import task_snapshots as TS
+
     pipeline: Row = task.get("pipeline") or {}
     asked: Row = {
         "id": subject_id,
@@ -368,14 +377,13 @@ def ask(task: Row, subject_id: str, name: str, question: str, snapshot: Row, dig
         "goal": pipeline.get("goal") or "",
         "pipeline_id": task.get("pipeline_id"),
     }
-    untrusted: Row = snapshot.get("untrusted_content") or {}
     attachment: Row = {
         "id": f"task:{task['id']}@{digest[:16]}",
         "source": f"task:{task['id']}",
         "digest": digest,
         "text": json.dumps(snapshot, indent=1, sort_keys=True, ensure_ascii=False),
         "truncated": False,
-        "task_title": str(untrusted.get("title") or ""),
+        "task_title": TS.fence("title", task.get("title")),  # as untrusted_content.title is
         "task_spec": "",
         "task_work_version": int(task.get("version") or 0),
         "work_version": int(task.get("version") or 0),

@@ -444,11 +444,16 @@ def revoke(conn: "sqlite3.Connection", row: Row, target: Row, by: str, why: str)
     return made
 
 
-def clear(conn: "sqlite3.Connection", task_id: str) -> None:
-    """The task is done or closed: its cycle's skips and revokes are cleared, so a reopened task starts clean."""
-    conn.execute(
-        "UPDATE stage_skips SET cleared_at=? WHERE task_id=? AND cleared_at IS NULL", (_h().now(), str(task_id))
-    )
+def clear(conn: "sqlite3.Connection", task_id: str, at: str) -> None:
+    """The task is done or closed at `at` (the move's time, its visit's `left_at`): its cycle's skips and revokes are
+    cleared, so a reopened task starts clean."""
+    conn.execute("UPDATE stage_skips SET cleared_at=? WHERE task_id=? AND cleared_at IS NULL", (at, str(task_id)))
+
+
+def unclear(conn: "sqlite3.Connection", task_id: str, at: str) -> None:
+    """An Undo gave back the visit the close or Done at `at` ended: the skips and revokes that move cleared are its
+    cycle's again, so a skip still holds only while its PR does (`revalidate`)."""
+    conn.execute("UPDATE stage_skips SET cleared_at=NULL WHERE task_id=? AND cleared_at=?", (str(task_id), at))
 
 
 def _judged_trusted(conn: "sqlite3.Connection", verdict_id: object) -> bool:
@@ -467,6 +472,7 @@ def revalidate(conn: "sqlite3.Connection", row: Row) -> tuple[Row, str] | None:
     change marks them stale until they are read again), or the trusted reviewer's label the verdict saw is gone. Labels
     read again on the same commit that still hold change nothing. None when every skip holds."""
     from . import stage_rules as SR
+    from . import task_snapshots as TS
 
     E = _E()
     skipped = _rows(
@@ -479,13 +485,14 @@ def revalidate(conn: "sqlite3.Connection", row: Row) -> tuple[Row, str] | None:
     work: list[Row] = E.main_work(E.stages(conn, row["pipeline_id"]))
     place = {str(s["id"]): i for i, s in enumerate(work)}
     now_heads = heads_of(conn, row)
+    linked = bool(TS.linked_prs(conn, str(row["id"])))
     bad: list[tuple[int, Row, str]] = []
     for skip in skipped:
         if skip["stage_id"] not in place:
             continue
         pinned: dict[str, str] = json.loads(skip["heads_json"] or "{}")
-        if not pinned:
-            continue  # not code work when it was skipped: no PR to have changed
+        if not pinned and not linked:
+            continue  # no PR then or now: nothing to have changed
         rule: Row = (SR.get(conn, str(skip["rule_id"])) if skip.get("rule_id") else None) or {}
         security = security_for(conn, row, rule)
         why = ""

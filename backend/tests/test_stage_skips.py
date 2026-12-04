@@ -510,3 +510,38 @@ def test_a_skip_verdict_on_a_task_a_person_snoozed_waits_with_it(store):
         (verdict,) = c.execute("SELECT id FROM task_verdicts WHERE task_id=?", (row["id"],)).fetchone()
         saved = TV.record(c, verdict, {"verdict": "met", "reason": "yes"})
         assert TV.nudge(c, saved) == "" and E.task(c, row["id"])["stage_id"] == BUILD
+
+
+def test_a_bot_may_suggest_retiring_a_skip_rule_and_a_person_accepting_it_retires_it(store):
+    with store.transaction() as c:
+        rule = _skip_rule(c)
+        suggested = SR.retire(c, OWNER, rule["id"], "Reviews catch real bugs here")
+        assert suggested["status"] == "suggested" and suggested["then_params"]["retire"]
+        SR.accept(c, X.ANA, suggested["id"])
+        assert SR.get(c, rule["id"])["retired_at"]
+        with _refused("no setting retire"):
+            _skip_rule(c, then_params={"retire": True})
+
+
+def _live_skips(c, task_id):
+    return c.execute(
+        "SELECT count(*) FROM stage_skips WHERE task_id=? AND kind='skipped' AND cleared_at IS NULL", (task_id,)
+    ).fetchone()[0]
+
+
+def test_an_undone_close_gives_the_skip_back_with_its_visit_and_a_reopen_starts_clean(store, monkeypatch):
+    """The Undo puts back the visit the close ended, and the skip of that cycle with it, so the skip is still checked
+    before the merge queue; a plain reopen is a new cycle."""
+    row, _rule = _ready(store)
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95))
+    TV.run(store, H.shift(H.now(), seconds=1))
+    with store.transaction() as c:
+        assert E.task(c, row["id"])["stage_id"] == SHIP and _live_skips(c, row["id"]) == 1
+        E.move(c, row["id"], E.CLOSED, X.ANA, "Not needed")
+        assert _live_skips(c, row["id"]) == 0
+        version = E.task(c, row["id"])["version"]
+        E.move(c, row["id"], E.REOPEN, X.ANA, seen_version=version, undo_close=True)
+        assert E.task(c, row["id"])["stage_id"] == SHIP and _live_skips(c, row["id"]) == 1
+        E.move(c, row["id"], E.CLOSED, X.ANA, "Not needed after all")
+        E.move(c, row["id"], E.REOPEN, X.ANA, "Needed again")
+        assert _live_skips(c, row["id"]) == 0

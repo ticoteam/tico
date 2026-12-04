@@ -654,7 +654,7 @@ def _check(fields: Any, retiring: bool = False) -> dict[str, Any]:
     if out.get("then") not in THENS:
         raise _problem("validation", f"Then is one of {', '.join(THENS)}")
     if out["then"] == SKIP:
-        _skip_shape(out)
+        _skip_shape(out, retiring)
     if out["then"] == "block" and not set(events) & {"enters", "owner_changes", "bot_snoozes"}:
         raise _problem("validation", "Block needs an action to refuse: enters, owner changes or a bot snoozes")
     unknown = set(out.get("cond") or {}) - set(CONDITIONS)
@@ -668,9 +668,10 @@ def _check(fields: Any, retiring: bool = False) -> dict[str, Any]:
     return out
 
 
-def _skip_shape(out: dict[str, Any]) -> None:
+def _skip_shape(out: dict[str, Any], retiring: bool = False) -> None:
     """A Skip this stage when, as fields alone: When the task enters, on one stage of one pipeline, a plain-English
-    question for the decision model, no fixed conditions, and only the settings it reads (SKIP_PARAMS)."""
+    question for the decision model, no fixed conditions, and only the settings it reads (SKIP_PARAMS); a bot's
+    suggestion to retire one (`retiring`) also carries `retire`."""
     if [e for e in str(out.get("event") or "").split(",") if e] != ["enters"]:
         raise _problem("validation", "Skip this stage when runs as the task enters the stage: When is enters, alone")
     if not str(out.get("jev") or "").strip():
@@ -681,7 +682,8 @@ def _skip_shape(out: dict[str, Any]) -> None:
     if out.get("cond"):
         raise _problem("validation", "Skip this stage when asks its question alone: remove the fixed conditions")
     params: Any = out.get("then_params") or {}
-    extra = sorted(set(cast(dict[str, Any], params)) - set(SKIP_PARAMS)) if isinstance(params, dict) else ["?"]
+    allowed = {*SKIP_PARAMS, *(("retire",) if retiring else ())}
+    extra = sorted(set(cast(dict[str, Any], params)) - allowed) if isinstance(params, dict) else ["?"]
     if extra:
         raise _problem("validation", f"Skip this stage when has no setting {', '.join(extra)}")
     for key in SKIP_PARAMS:

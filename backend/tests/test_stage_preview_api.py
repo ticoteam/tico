@@ -251,3 +251,12 @@ def test_a_saved_rule_vetoed_for_a_task_is_shown_vetoed_without_asking(eng, monk
     (item,) = post(eng, PATH, {**SKIP, "limit": 1}, token="ben-test")["items"]
     assert item["skip_result"] == "vetoed" and "pull request" in item["veto_reason"], "the draft keeps the repo list"
     assert len(calls) == 1, "neither asked"
+
+
+def test_a_full_window_of_recent_tasks_is_marked_capped_even_when_few_are_readable(eng, monkeypatch):
+    from backend import stage_preview
+
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95))
+    monkeypatch.setattr(stage_preview, "CANDIDATES", 2)
+    got = post(eng, PATH, {**SKIP, "limit": 5}, token="ben-test")
+    assert len(got["items"]) == 2 and got["truncated_or_capped"] is True, "older tasks lie past the window read"

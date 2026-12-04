@@ -1608,7 +1608,7 @@ def move(
     if skips:
         stage_skips.record_skips(conn, row, skips, by)
     if target["kind"] in ("done", "closed"):
-        stage_skips.clear(conn, task_id)  # after any skip into Done: a reopened task starts its cycle clean
+        stage_skips.clear(conn, task_id, ts)  # after any skip into Done: a reopened task starts its cycle clean
     if kind == "closed":
         _close_under(conn, task_id, by, closed_with)
     cascaded = _cascades_since(conn, mark) if kind == "closed" else []  # what its Undo gives back with it
@@ -1650,6 +1650,8 @@ def move(
         **extra,
     )
     entered_visit = _restore_visit(conn, restored) if restored else _open_visit(conn, task_id, target["id"], how, ts)
+    if restored:
+        stage_skips.unclear(conn, task_id, str(restored["left_at"]))  # the same visit, the same cycle
     if restored and undoes_done:
         # What the Done pushed past is asked again: the push was that move, and the Undo takes it back.
         conn.execute(

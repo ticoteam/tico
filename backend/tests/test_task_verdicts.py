@@ -13,6 +13,7 @@ import pytest
 from backend import pipeline_judges as PJ
 from backend import task_engine as E
 from backend import task_requirements as R
+from backend import task_snapshots as TS
 from backend import task_verdicts as TV
 from backend.store import H
 from backend.tests.helpers import engine as X
@@ -120,8 +121,11 @@ def test_a_failed_call_is_tried_again_then_is_an_error_on_the_owner(store):
         (verdict_id,) = c.execute("SELECT id FROM task_verdicts WHERE task_id=?", (row["id"],)).fetchone()
         for n in range(TV.TRIES):
             saved = TV.record(c, verdict_id, {"failed": True, "reason": "Timed out"})
-            assert saved["verdict"] == ("error" if n == TV.TRIES - 1 else "pending")
-            assert saved["due_at"] is None or saved["due_at"] > H.now(), "tried again later, never at once"
+            if n == TV.TRIES - 1:
+                assert saved["verdict"] == "error" and saved["due_at"] is None, "never tried again"
+            else:
+                assert saved["verdict"] == "pending" and saved["due_at"] is not None
+                assert saved["due_at"] > H.now(), "tried again later, never at once"
         standing = _check(c, row)
         assert (standing.state, standing.on, standing.line) == (R.NOT_MET, OWNER, TV.COULD_NOT)
 
@@ -208,10 +212,28 @@ def test_the_model_is_told_the_questions_the_verdict_was_owed_under_and_a_moved_
 
     monkeypatch.setattr(PJ, "judge_many", moved)
     assert TV.run(store, H.shift(H.now(), seconds=1)) == 0
-    ((asked, _attachment),) = pairs
+    ((asked, attachment),) = pairs
     assert asked["fingerprint"] == PJ.fingerprint(RUBRIC)
+    assert attachment["task_title"] == TS.fence("title", "Importer for Acme invoices"), "fenced as in the snapshot"
     with store.read() as c:
         assert [r[0] for r in c.execute("SELECT verdict FROM task_verdicts")] == ["pending"]
+
+
+def test_a_verdict_owed_under_questions_that_changed_since_is_retired_unasked(store, monkeypatch):
+    """The row's key is checked under the question set read once, and that same read is what the model is told."""
+    _task(store)
+    with store.transaction() as c:
+        c.execute("UPDATE stages SET by_hand=1 WHERE id=?", (SPEC,))
+        TV.scan(c)
+    monkeypatch.setattr(PJ, "fingerprint", lambda rubric, shared=None: "another question set")
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    with store.transaction() as c:
+        (row,) = [dict(r) for r in c.execute("SELECT * FROM task_verdicts")]
+        assert TV.job_of(c, row) is None
+    TV.run(store, H.shift(H.now(), seconds=1))
+    with store.read() as c:
+        assert c.execute("SELECT count(*) FROM task_verdicts WHERE rule_hash=?", (row["rule_hash"],)).fetchone()[0] == 0
 
 
 def test_older_visits_that_owe_nothing_never_keep_a_ready_one_from_its_check(store):
@@ -306,3 +328,16 @@ def test_a_failed_check_on_a_task_a_person_owns_never_wakes_a_bot(store):
     with store.transaction() as c:
         E.reassign(c, row["id"], X.ANA, X.ANA, "Taking it")
         assert _failed(c, row, ["who"], "One") == "note" and _wakes(c, row["id"]) == 0
+
+
+def test_a_verdict_owed_on_the_task_as_it_was_is_never_asked_once_it_changed(store, monkeypatch):
+    row = _task(store)
+    _owed(store, row)
+    with store.transaction() as c:
+        c.execute("UPDATE tasks SET title=? WHERE id=?", ("Importer for every customer", row["id"]))
+        (owed,) = [dict(r) for r in c.execute("SELECT * FROM task_verdicts")]
+        assert TV.job_of(c, owed) is None
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    TV.run(store, H.shift(H.now(), seconds=1))
+    assert ["Importer for every customer" in state["attachment"]["text"] for state in calls] == [True]

@@ -231,3 +231,22 @@ def test_a_task_with_no_pr_on_a_pipeline_that_queues_prs_or_with_labels_not_read
         GF.invalidate(c, REPO, 1, "unlabeled", F.version_now())
         found = SS.assess(c, E.task(c, row["id"]), E.stage(c, REVIEW))
         assert found.state == SS.VETOED and "not read" in found.reason
+
+
+def test_a_skip_taken_with_no_pr_is_checked_again_once_the_task_links_one(store):
+    """Skipped before any PR was linked ({} pinned): a PR linked since, read or not, sends the task back."""
+    with store.transaction() as c:
+        rule = _rule(c)
+        row = X.new_task(c, OWNER, "Fix the typo", pipeline_id="eng")
+        c.execute(
+            "INSERT INTO stage_skips (id, task_id, stage_id, kind, rule_id, visit_id, heads_json, by_actor, created_at) "
+            "VALUES (?,?,?,'skipped',?,?,'{}','tico',?)",
+            (H.new_id(), row["id"], REVIEW, rule["id"], E.task(c, row["id"])["visit"]["id"], H.now()),
+        )
+        assert SS.revalidate(c, E.task(c, row["id"])) is None, "no PR then or now"
+        H.task_link(c, X.ANA, row["id"], f"https://github.com/{REPO}/pull/1")
+        stage, why = SS.revalidate(c, E.task(c, row["id"]))
+        assert stage["id"] == REVIEW and "cannot all be read" in why, "linked, not read yet"
+        facts(c, HEAD_A)
+        stage, why = SS.revalidate(c, E.task(c, row["id"]))
+        assert stage["id"] == REVIEW and "linked since" in why
