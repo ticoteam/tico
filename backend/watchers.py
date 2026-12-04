@@ -22,7 +22,7 @@ from fastapi import Request
 from pydantic import Field
 
 from clients.watchers import LIMITS, MAX_EVENTS
-from . import api_routing, rooms, run_triggers, screening
+from . import api_routing, rooms, screening
 from .models import Contract, Slug
 from .store import H, Problem
 from .deps import Injected
@@ -165,36 +165,22 @@ def remember(c, bot, key, task_id, *, help_event=False):
     )
 
 
-def _wake(c, bot, task, text, why):
-    H.say(
-        c,
-        H.TICO_ACTOR,
-        "bot:" + bot,
-        defang(text, c) or "Something changed.",
-        kind="notice",
-        conversation_id=task["conversation_id"],
-        refs=run_triggers.stamp(
-            {"task": task["id"], "wake": why}, "comment" if why == "watcher" else "status_or_relation"
-        ),
-    )
-
-
 def _note(c, task, text):
     """A note on the task that wakes nobody: for the person holding a support ticket, or a task a person snoozed."""
     H.task_comment(c, H.TICO_ACTOR, task["id"], defang(text, c) or "Something changed.", wake=False)
     return task["id"]
 
 
-def _resume(c, task):
-    """End the snooze a bot put the task under, so the wake that follows can start its run: "resumed". A person's
-    snooze, a bot's idea filed for a person (idea_checks.filed_snooze) and a customer wait stay: "kept", and the event
-    is a note on the task. "awake" when it was not snoozed."""
+def _resume(c, bot, task):
+    """End the snooze the watcher's own bot put the task under, so the wake that follows can start its run: "resumed".
+    Anyone else's snooze (a person's, another bot's), a bot's idea filed for a person (idea_checks.filed_snooze) and a
+    customer wait stay: "kept", and the event is a note on the task. "awake" when it was not snoozed."""
     from . import task_engine as E
 
     snooze = (E.task(c, task["id"]) or {}).get("snooze")
     if not snooze:
         return "awake"
-    if not H.is_bot(snooze.get("by_id")) or snooze.get("filed") or snooze.get("wait_thread_id"):
+    if snooze.get("by_id") != "bot:" + bot or snooze.get("filed") or snooze.get("wait_thread_id"):
         return "kept"
     E.unsnooze(c, task["id"], E.SYSTEM, "Something changed where it was watched", consequence="watcher")
     return "resumed"
@@ -231,14 +217,11 @@ def _turn_wake(c, bot, task_id, text, why):
 
 
 def _tell(c, bot, task, text, why):
-    """Tell the bot about its open task: a wake, after ending a bot's snooze of it; a note while a person's holds it."""
-    state = _resume(c, task)
-    if state == "kept":
+    """Tell whoever has the turn on the open task, after ending its bot's own snooze; a note while anyone else's
+    snooze holds it."""
+    if _resume(c, bot, task) == "kept":
         return _note(c, task, text)
-    if state == "resumed":
-        return _turn_wake(c, bot, task["id"], text, why)
-    _wake(c, bot, task, text, why)
-    return task["id"]
+    return _turn_wake(c, bot, task["id"], text, why)
 
 
 def _reopened(c, bot, task, text, help_key):
@@ -276,6 +259,10 @@ def _apply(c, auth, bot, event, item, task, pending, triage, *, help_event, help
     if screening.waiting(c, "watcher", bot, event.key):
         screening.later(c, "watcher", bot, event)  # a note on its task once screening opens it
         return None
+    if task and not H.task_private_readable(c, "bot:" + bot, task):
+        return None  # given away as a private task its bot may not read: the watcher neither changes nor names it
+    if event.op == "done" and not live(task):
+        return None  # it ended here too, or was replaced: nothing to tell
     if event.op != "task" and desk.held(c, bot, event.key, task):
         return _note(c, task, event.text or event.note) if task and task["status"] != "closed" else None
     if event.op == "task":
@@ -291,8 +278,6 @@ def _apply(c, auth, bot, event, item, task, pending, triage, *, help_event, help
                 return reopened
         task = _screened(c, auth, bot, event.model_copy(update={"body": event.body or event.text}), triage, help_key)
     else:
-        if not live(task):
-            return None  # it ended here too, or was replaced: nothing to tell
         return _tell(c, bot, task, event.note or "This ended where it was watched.", "watcher-done")
     if task is None:
         return None
@@ -348,12 +333,12 @@ def report(c, auth, runner, body, triage=None):
     touched = {}
     for event in body.events:
         help_event = desk.help_event(body.name, event.key)
-        # A new task is screened whether a `task` or a `comment` opens it; a new HQ ticket goes to support triage. A
-        # comment on an HQ ticket whose task closed opens its new one at once: triage reads only new tickets.
+        # A new task is screened whether a `task` or a `comment` opens it; a new HQ ticket goes to support triage, and
+        # a comment that replaces an HQ ticket's task to screening, which reads only new tickets' text.
         waits = None
         if triage and event.op == "task" and desk.applies(body.name, event):
             waits = triage
-        elif triage and (event.op == "task" or (event.op == "comment" and not help_event)):
+        elif triage and event.op in ("task", "comment"):
             waits = lambda c, e: screening.watcher_check(c, bot, e)
         touched[event.key] = deliver(c, auth, bot, event, waits, help_event=help_event) or touched.get(event.key)
     c.execute(

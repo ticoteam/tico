@@ -49,7 +49,7 @@ Lines that start with `tico-event ` and a JSON object are events. Everything els
 | op | Tico |
 |---|---|
 | `task` | Opens a task owned by the bot, once per `key` however often it is printed. |
-| `comment` | Adds a note to the key's task and wakes the bot, ending a snooze the bot set (a person's snooze, an idea filed for a person and a customer wait stay: the note waits on the task). If that task is Done, reopens it and wakes the bot once in the same session. If it is Closed, opens a new task from `title` and `body`, screened as a new `task` is. `ref` makes it idempotent. |
+| `comment` | Adds a note to the key's task and wakes whoever has its turn (the bot it was handed to, if any), in the run already queued when there is one, ending a snooze the watcher's own bot set (anyone else's snooze, an idea filed for a person and a customer wait stay: the note waits on the task). If that task is Done, reopens it and wakes the bot once in the same session. If it is Closed, or cannot be reopened, opens a new task from `title` and `body`, screened as a new `task` is. Nothing for a task given away as private to someone the bot cannot read for. `ref` makes it idempotent. |
 | `done` | Tells the bot it ended where it was watched, ending a snooze the bot set. Nothing when the task is already Done or Closed. |
 
 At most 50 events per run. Text fields have limits (title 300, body 20,000, text 8,000 characters). A path into a secrets folder

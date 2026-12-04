@@ -148,10 +148,9 @@ def test_an_ordinary_question_reaches_the_bot_as_before_with_its_kind_and_urgenc
     with api.app.state.store.read() as c:
         row = c.execute("SELECT held,detail FROM watcher_triage WHERE key='hq:TK-8'").fetchone()
     assert row["held"] == 0 and json.loads(row["detail"])["kind"] == "question"
-    # A later message wakes the bot on that task, as before.
-    woke = wakes(api)
+    # A later message wakes the bot on that task, as before: in the wake still queued, which it joins.
     report(api, r, {"op": "comment", "key": "hq:TK-8", "ref": "msg:2", "text": "Still stuck."})
-    assert wakes(api) > woke and len(tasks(api)) == 1
+    assert queued_with(api, "Still stuck.") and len(tasks(api)) == 1
 
 
 def test_the_hold_line_itself_holds_and_just_under_it_is_delivered(api, quiet):
@@ -299,11 +298,10 @@ def test_a_held_ticket_handed_to_the_bot_is_worked_as_usual(api, quiet):
     with api.app.state.store.transaction() as c:
         H.task_update(c, "human:ana", held["id"], owner="bot:ops")  # the person hands it over
     assert [t["id"] for t in tasks(api)] == [held["id"]] and wakes(api) > before
-    woke = wakes(api)
     report(
         api, r, {"op": "comment", "key": "hq:TK-7", "ref": "msg:2", "text": "Sorry, real question: how do I sign in?"}
     )
-    assert wakes(api) > woke
+    assert queued_with(api, "how do I sign in?")
 
 
 def test_a_bot_paused_during_the_call_keeps_its_ticket_waiting_and_holds_up_no_other(api, quiet):
@@ -525,3 +523,13 @@ def test_a_failed_grouped_call_opens_each_of_its_tickets_untriaged(api, quiet, m
     assert all(t["body"].startswith("Triage (support-triage) did not run (the month's spend cap)") for t in tasks(api))
     ((_, _, detail),) = calls(api)
     assert detail["error"] == "spend_cap" and detail["items"] == 10
+
+
+def queued_with(api, text):
+    """A queued run of the bot that carries `text`: a watcher's message joins the wake already queued."""
+    with api.app.state.store.read() as c:
+        return c.execute(
+            "SELECT count(*) FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.bot_id='ops' "
+            "AND j.state='queued' AND instr(m.body, ?) > 0",
+            (text,),
+        ).fetchone()[0]

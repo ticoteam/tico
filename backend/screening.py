@@ -28,6 +28,7 @@ in `screening_pending` and a thread asks the model after the commit; the schedul
 left, and anything still waiting after WAIT_HOURS goes to a person.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -591,7 +592,8 @@ def watcher_check(c, bot, event):
                 event.title or event.key,
                 event.body,
                 text,
-                cache_key=f"{bot}:{event.key}",
+                # Per text as well as per key: a key whose task closed may open another with other words.
+                cache_key=f"{bot}:{event.key}:{hashlib.sha256(text.encode()).hexdigest()[:32]}",
                 incident=event.incident,
             )
             return True
@@ -649,11 +651,11 @@ def defer(c, source, bot, key, title, body, text, *, cache_key="", actor="", per
         c.after_commit.append(lambda: kick())  # looked up when it runs, so a test can hold the thread
 
 
-def _open_task(c, auth, row, v, owner, title, body):
+def _open_task(c, auth, row, v, owner, title, body, help_key=""):
     if row["source"] == "watcher":
         from .watchers import _open
 
-        return _open(c, auth, row["bot"], title, body, owner=owner, incident=bool(row["incident"]))
+        return _open(c, auth, row["bot"], title, body, owner=owner, incident=bool(row["incident"]), help_key=help_key)
     from . import person_asks
 
     return person_asks.task_for(
@@ -684,40 +686,47 @@ def deliver(store, auth, row, v, waited=False):
             "DELETE FROM screening_pending WHERE source=? AND bot=? AND key=?", (row["source"], row["bot"], row["key"])
         )
         watcher = row["source"] == "watcher"
-        # A key whose task closed is opened again by a comment (watchers.deliver): only a task still there is kept.
+        # A comment replaces a key's Closed task, or a Done one the engine would not reopen (watchers.deliver): only an
+        # open task keeps the key.
         if (
             watcher
             and c.execute(
                 "SELECT 1 FROM watcher_items w JOIN tasks t ON t.id=w.task_id "
-                "WHERE w.bot=? AND w.key=? AND t.status!='closed'",
+                "WHERE w.bot=? AND w.key=? AND t.status='open'",
                 (row["bot"], row["key"]),
             ).fetchone()
         ):
             return None
+        help_key = ""
+        if watcher:
+            from .watchers import desk
+
+            help_key = row["key"] if desk.watched(c, row["bot"], row["key"]) else ""  # an HQ ticket's, at its HQ
         name = _name(c, row["bot"])
         handle = (H.bot(c, row["bot"]) or {}).get("slug") or row["bot"]
         hold = waited or bool(v and v["action"] == "hold")
         person = person_for(c, row["bot"], row["person"]) if hold else None
         if person:
             body = waited_body(handle, name, row["body"]) if waited else held_body(v, handle, name, row["body"])
-            task = _open_task(c, auth, row, v, person, held_title(row["title"]), body)
+            task = _open_task(c, auth, row, v, person, held_title(row["title"]), body, help_key)
         else:
             if hold and not waited:
                 log.warning(
                     "Screening found no person to hold %s's item for; it goes to the bot with a warning", row["bot"]
                 )
             first = warning_line(v) + "\n\n" if v and v["action"] != "pass" else ""
-            task = _open_task(c, auth, row, v, None, row["title"], first + row["body"])
+            task = _open_task(c, auth, row, v, None, row["title"], first + row["body"], help_key)
         if watcher:
             from .watchers import defang, remember
 
             for text in json.loads(now["later"] or "[]"):
                 H.task_comment(c, H.TICO_ACTOR, task["id"], defang(text, c), wake=False)
-            remember(c, row["bot"], row["key"], task["id"])
-            # Support triage's record of a held key: a later message on it is a note for the person, not a wake.
+            remember(c, row["bot"], row["key"], task["id"], help_event=bool(help_key))
+            # Support triage's record of a held key: a later message on it is a note for the person, not a wake. A
+            # replaced task's record says whether the new one is held; support triage's verdict stays.
             c.execute(
                 "INSERT INTO watcher_triage(bot,key,label,held,detail,created_at) VALUES(?,?,?,?,?,?) "
-                "ON CONFLICT(bot,key) DO NOTHING",
+                "ON CONFLICT(bot,key) DO UPDATE SET held=excluded.held",
                 (
                     row["bot"],
                     row["key"],
