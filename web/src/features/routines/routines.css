@@ -137,6 +137,70 @@
 .ps-moments .rule-new{margin:var(--s-1) calc(var(--s-5) + var(--s-0)) var(--s-2) calc(var(--s-4) + var(--s-0))}
 .ps-moments .rule-new-foot{display:flex;gap:var(--s-2)}
 
+/* ---------- a stage's rules as one column, in the order a task meets them: skip, hard gates, ready to leave, test ---------- */
+.sf{display:grid;gap:0;margin-top:var(--s-2)}
+.sf-step{position:relative;padding:0 0 var(--s-3) calc(var(--ctl-sm) + var(--s-2))}
+/* the line from one step's node to the next */
+.sf-step:not(:last-of-type)::before{content:"";position:absolute;left:calc(var(--ctl-sm) / 2 - .75px);top:var(--ctl-sm);bottom:0;width:1.5px;background:var(--line)}
+.sf-head{min-height:var(--ctl-sm);display:flex;align-items:center;gap:var(--s-2)}
+.sf-node{position:absolute;left:0;top:0;width:var(--ctl-sm);height:var(--ctl-sm);display:grid;place-items:center;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--line-strong);color:var(--muted)}
+.sf-node .ico{width:var(--ico-xs);height:var(--ico-xs);stroke-width:var(--ico-xs-stroke)}
+.sf-head h3{margin:0;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink-2)}
+.sf-note{font-size:var(--t-xs);color:var(--faint)}
+.sf-body{display:grid;gap:var(--s-2);min-width:0;padding-top:var(--s-1)}
+.sf-body .f{justify-items:stretch}
+.sf-body textarea{min-height:calc(var(--t-base) * 4)}
+.sf-locked{display:flex;align-items:flex-start;gap:var(--s-2);margin:0;padding:var(--s-2) var(--s-2h);border-radius:var(--r-ctl);background:var(--well);color:var(--muted);font-size:var(--t-sm)}
+.sf-locked .ico{flex:none;width:var(--ico-xs);height:var(--ico-xs);margin-top:var(--s-0)}
+.sf-also{display:grid}
+.sf-sub{height:var(--ctl-sm);display:flex;align-items:center;gap:var(--s-1h);color:var(--faint);font-size:var(--t-xs)}
+.sf-sub>.ico{width:var(--ico-xs);height:var(--ico-xs)}
+.sf-sub .ib{margin-left:auto}
+.sf-chips{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1h)}
+.sf-chip{display:inline-flex;align-items:center;gap:var(--s-1);max-width:100%;height:var(--ctl-sm);padding:0 var(--s-1) 0 var(--s-2);border-radius:var(--r-chip);box-shadow:inset 0 0 0 1px var(--line-strong);font-size:var(--t-sm);color:var(--ink-2)}
+.sf-chip:not(:has(.sf-x)){padding-right:var(--s-2)}
+.sf-chip>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sf-chip>.ico{flex:none;width:var(--ico-xs);height:var(--ico-xs);color:var(--muted)}
+.sf-x{flex:none;width:20px;height:20px;display:grid;place-items:center;padding:0;border:0;border-radius:var(--r-key);background:none;color:var(--faint);cursor:pointer}
+.sf-x:hover{background:var(--hover);color:var(--ink)}
+.sf-x:focus-visible,.sf-add:focus-visible,.sf-fold:focus-visible,.sf-try:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.sf-x .ico{width:12px;height:12px}
+.sf-none{margin:0;color:var(--faint);font-size:var(--t-sm)}
+.sf-file{max-width:280px}
+.sf-add,.sf-fold,.sf-try{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2) 0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);cursor:pointer;justify-self:start}
+.sf-add:hover,.sf-fold:hover,.sf-try:hover{background:var(--hover);color:var(--ink)}
+.sf-add .ico,.sf-fold .ico,.sf-try .ico{width:14px;height:14px}
+.sf-fold .ico{transition:transform var(--dur) var(--spring)}
+.sf-fold[aria-expanded="true"] .ico{transform:rotate(90deg)}
+.sf-disc{display:grid;gap:var(--s-1)}
+.sf-reads{padding:var(--s-2) var(--s-3);border-radius:var(--r-ctl);background:var(--well);font-size:var(--t-sm);color:var(--ink-2)}
+.sf-reads p{margin:0}
+.sf-reads ul{margin:var(--s-1) 0 var(--s-2);padding-left:var(--s-4)}
+.sf-reads ul:last-child{margin-bottom:0}
+.sf-try{margin-left:calc(var(--s-1h) * -1);padding-left:var(--s-1h);font-weight:var(--w-strong);color:var(--ink-2)}
+.sf-try .ico{transition:transform var(--dur) var(--spring)}
+.sf-try[aria-expanded="true"] .ico{transform:rotate(180deg)}
+.sf-drawer{gap:var(--s-2h)}
+/* folded: drawn as nothing, whatever display the step's body has */
+.sf-drawer[hidden]{display:none}
+.sf-warn{display:flex;align-items:flex-start;gap:var(--s-2);margin:0;padding:var(--s-2) var(--s-2h);border-radius:var(--r-ctl);box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink);font-size:var(--t-sm)}
+.sf-warn>.ico{flex:none;width:var(--ico-sm);height:var(--ico-sm);margin-top:var(--s-0)}
+.sf-warn p{margin:0}
+.sf-warn .sf-est{margin-top:var(--s-1);color:var(--muted);font-size:var(--t-xs)}
+.sf-rows{display:grid;margin:0;padding:0;list-style:none}
+.sf-row{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-3);row-gap:var(--s-0);padding:var(--s-2) 0;border-top:1px solid var(--line)}
+.sf-row:first-child{border-top:0}
+.sf-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink)}
+.sf-verdicts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s-2)}
+.sf-v{display:inline-flex;align-items:center;gap:var(--s-1)}
+.sf-was{font-size:var(--t-xs);color:var(--faint);white-space:nowrap}
+.sf-why{grid-column:1/-1;font-size:var(--t-xs);color:var(--muted);overflow-wrap:anywhere}
+.sf-again{display:flex}
+:where(html[data-layout="cards"]){
+  .sf-row{grid-template-columns:minmax(0,1fr)}
+  .sf-verdicts{justify-content:flex-start}
+}
+
 :where(html[data-layout="cards"]){
   .rr .set{min-height:var(--s-12)}
 

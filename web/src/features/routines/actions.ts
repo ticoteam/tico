@@ -777,7 +777,8 @@ const stageFields = {
   timerKind: z.optional(z.enum(['in_stage', 'quiet', 'waiting_person'] as const)),
   timerHours: z.optional(z.number().check(z.minimum(0.25), z.maximum(2000))),
   decisionModel: z.optional(z.string().check(z.maxLength(2000))),
-  then: z.enum(['block', 'tell_manager', 'tell_owner', 'move_back'] as const),
+  // skip: Skip this stage when, on enters alone, with its question in decisionModel
+  then: z.enum(['block', 'tell_manager', 'tell_owner', 'move_back', 'skip'] as const),
   reason: z.optional(z.string().check(z.maxLength(2000))),
 };
 
@@ -808,7 +809,7 @@ export const addRule = defineAction({
           timer: t.event === 'timer' ? { kind: t.timerKind ?? 'in_stage', hours: t.timerHours ?? 24 } : null,
           cond: {},
           jev: t.decisionModel ?? '',
-          then: t.event === 'timer' ? t.then : 'block',
+          then: t.event === 'timer' || t.then === 'skip' ? t.then : 'block',
           reason: t.reason ?? '',
         }),
       );
@@ -850,7 +851,7 @@ export const updateRule = defineAction({
           timer: t.event === 'timer' ? { kind: t.timerKind ?? 'in_stage', hours: t.timerHours ?? 24 } : null,
           cond: was.cond ?? {},
           jev: t.decisionModel ?? '',
-          then: t.event === 'timer' ? t.then : 'block',
+          then: t.event === 'timer' || t.then === 'skip' ? t.then : 'block',
           reason: t.reason ?? was.reason ?? '',
         }),
       );

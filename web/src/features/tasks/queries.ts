@@ -747,6 +747,11 @@ export interface StageDraft {
   owner?: string | null;
   /** At most this many tasks at once; not on the first stage or a side stage. */
   task_limit?: number | null;
+  /** What it takes to leave the stage, as the record holds them (a decision model check is `kind: 'check'`); left out,
+      the record's stay. */
+  requirements?: readonly Record<string, unknown>[];
+  /** What the stage does as a task enters: `{ act: 'github.queue' }`, `{ file_into: <pipeline> }` or nothing. */
+  on_enter?: Record<string, unknown>;
 }
 
 /** The pipeline's own facts, as the editor holds them. A field left out keeps what the record has. */
@@ -759,6 +764,10 @@ export interface PipelineFacts {
   factory_id?: string | null;
   /** One or two letters its tasks are numbered with (E-12); null for none. */
   prefix?: string | null;
+  /** How many times a bot may snooze a task in one stage; null for the server's default. */
+  max_snoozes?: number | null;
+  /** How many hours one snooze may last at most; null for no limit. */
+  max_snooze_hours?: number | null;
 }
 
 const defined = <T extends object>(o: T): Partial<T> => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
@@ -860,7 +869,7 @@ export async function renameStage(pipeline: string, stage: string, from: string,
     peChanged). */
 export function pipelineChanged(a: PipelineSettingsRecord, b: PipelineSettingsRecord): string[] {
   const out: string[] = [];
-  const facts: [string, string][] = [['name', 'Name'], ['goal', 'Goal'], ['manager_id', 'Manager'], ['factory_id', 'Factory'], ['prefix', 'Prefix'], ['private', 'Private'], ['owner_id', 'Owner']];
+  const facts: [string, string][] = [['name', 'Name'], ['goal', 'Goal'], ['manager_id', 'Manager'], ['factory_id', 'Factory'], ['prefix', 'Prefix'], ['private', 'Private'], ['owner_id', 'Owner'], ['max_snoozes', 'Max snoozes'], ['max_snooze_hours', 'Max snooze hours']];
   for (const [key, label] of facts) if (JSON.stringify(a[key] ?? null) !== JSON.stringify(b[key] ?? null)) out.push(label);
   const own = ({ pick_next: _next, ...s }: Record<string, unknown>) => JSON.stringify(s);
   const before = new Map(a.stages.map((s) => [s.id, s as unknown as Record<string, unknown>]));
