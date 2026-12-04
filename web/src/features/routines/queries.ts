@@ -652,8 +652,12 @@ export const monitorsQuery = (on: string) =>
     queryFn: ({ signal }): Promise<MonitorListing> => api.get<MonitorListing>(`/api/v2/monitors?on=${encodeURIComponent(on)}`, { signal }),
   });
 
-export async function saveMonitor(on: string, body: MonitorSaveInput): Promise<MonitorRule> {
-  const saved = await api.post<MonitorRule>(`/api/v2/monitors/${encodeURIComponent(on)}`, body);
+export async function saveMonitor(
+  on: string,
+  body: MonitorSaveInput,
+  opts?: { idempotencyKey?: string },
+): Promise<MonitorRule> {
+  const saved = await api.post<MonitorRule>(`/api/v2/monitors/${encodeURIComponent(on)}`, body, opts);
   void queryClient.invalidateQueries({ queryKey: ['monitors'] });
   void queryClient.invalidateQueries({ queryKey: ['rules', 'stage'] });
   return saved;

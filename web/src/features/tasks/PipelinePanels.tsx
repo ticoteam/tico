@@ -1151,8 +1151,8 @@ function StageEditorPanel({
   );
 
   const previewWatchRules: StagePreviewWatchRuleDraft[] = [
-    ...inheritedList.map((i) => toPreviewWatchRule(i.rule)),
     ...watches.map(toPreviewWatchRule),
+    ...inheritedList.map((i) => toPreviewWatchRule(i.rule)),
   ]
     .filter((r): r is StagePreviewWatchRuleDraft => r !== null)
     .slice(0, MAX_PREVIEW_WATCH_RULES);

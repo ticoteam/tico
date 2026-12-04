@@ -141,13 +141,17 @@ export async function syncWatchRules(
   }
   for (const cur of edits.added) {
     const autoName = cur.name && cur.name !== 'Rule' ? cur.name : whenLabel(cur);
-    await saveMonitor(on, {
-      name: autoName.slice(0, 180),
-      ask: cur.ask.trim(),
-      do: cur.do,
-      timer: { kind: cur.when.kind, hours: cur.when.hours > 0 ? cur.when.hours : 1 },
-      cond: { ...cur.cond },
-    });
+    await saveMonitor(
+      on,
+      {
+        name: autoName.slice(0, 180),
+        ask: cur.ask.trim(),
+        do: cur.do,
+        timer: { kind: cur.when.kind, hours: cur.when.hours > 0 ? cur.when.hours : 1 },
+        cond: { ...cur.cond },
+      },
+      { idempotencyKey: `monitor-add:${on}:${cur.k}` },
+    );
     onCommit((prev) => ({
       ...prev,
       added: prev.added.filter((a) => a.k !== cur.k),

@@ -154,9 +154,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
         stageCounts={stageCounts}
         fromPipeline={fromPipeline && search.panel.startsWith('stage:')}
         onOpenPipeline={() => {
-          const back = fromPipeline;
-          setFromPipeline(false);
-          if (back) router.history.back();
+          if (fromPipeline) router.history.back();
           else setPanel('pipeline');
         }}
         onOpenStage={(sid, pushed) => {
@@ -298,9 +296,7 @@ function ArchivedPage({ pipeline, p, pipes, search, head }: PageProps) {
         panel={search.panel}
         fromPipeline={fromPipeline && search.panel.startsWith('stage:')}
         onOpenPipeline={() => {
-          const back = fromPipeline;
-          setFromPipeline(false);
-          if (back) router.history.back();
+          if (fromPipeline) router.history.back();
           else setPanel('pipeline');
         }}
         onOpenStage={(sid, pushed) => {
