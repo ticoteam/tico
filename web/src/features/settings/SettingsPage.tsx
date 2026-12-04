@@ -113,7 +113,7 @@ export function hitHref(card = ''): string | null {
   const hash = hashOf(card);
   const known = CARD[cardOf(card)];
   if (known) return `/settings/${known[0]}`;
-  if (cardOf(card) === 'settings-limits') return '/company/usage?view=limits';
+  if (cardOf(card) === 'settings-limits') return '/limits';
   const tab = /^#\/settings\/([a-z-]+)/.exec(hash)?.[1];
   if (tab) return TAB[tab] ? `/settings/${TAB[tab]}` : null;
   if (/^#\/usage\b/.test(hash)) return '/company/usage';

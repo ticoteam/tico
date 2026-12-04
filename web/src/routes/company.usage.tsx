@@ -1,4 +1,4 @@
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, redirect } from '@tanstack/react-router';
 import { UsagePage } from '@/features/settings/exports';
 import { LIMIT_PERIODS, loadUsage, type LimitPeriod, type UsageSearch } from '@/features/settings/routing';
 import { pageSearch } from '@/lib';
@@ -6,8 +6,7 @@ import { pageSearch } from '@/lib';
 const RANGES = ['today', '7d', '30d', 'month'] as const;
 type Range = (typeof RANGES)[number];
 
-/* `/company/usage`: spend (the default) or `?view=limits`; `?range=`, `?by=model`, and `?open=<agent>` for the agent
-   opened in either view, with `?limit=<period>` to change that agent's limit for the period (a hold's Fix). */
+/* `/company/usage`: spend charts; legacy `?view=limits` redirects cleanly to `/limits`. */
 export const Route = createFileRoute('/company/usage')({
   validateSearch: (raw: Record<string, unknown>): UsageSearch => ({
     ...(raw.view === 'limits' ? { view: 'limits' as const } : {}),
@@ -16,9 +15,26 @@ export const Route = createFileRoute('/company/usage')({
     ...(typeof raw.open === 'string' && raw.open ? { open: raw.open } : {}),
     ...(LIMIT_PERIODS.includes(raw.limit as LimitPeriod) ? { limit: raw.limit as LimitPeriod } : {}),
   }),
+  beforeLoad: ({ search }) => {
+    if (search.view !== 'limits') return;
+    const scope = search.open
+      ? search.open === 'pool:company'
+        ? undefined
+        : search.open.startsWith('pool:')
+          ? `team:${search.open.slice(5)}`
+          : `bot:${search.open}`
+      : undefined;
+    throw redirect({
+      to: '/limits',
+      search: {
+        ...(scope ? { scope } : {}),
+        ...(search.limit ? { period: search.limit } : {}),
+      },
+      replace: true,
+    });
+  },
   loaderDeps: ({ search }) => ({ view: search.view, range: search.range, by: search.by }),
   loader: ({ deps, cause, context: { queryClient } }) => {
-    // On the open Spend page, the component knows which local filters its queries need.
     if (cause === 'stay' && deps.view !== 'limits') return;
     return loadUsage(queryClient, deps);
   },

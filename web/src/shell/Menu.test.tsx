@@ -46,7 +46,7 @@ async function show(props: Partial<MenuProps> = {}, at = '/tasks') {
 describe('Menu', () => {
   it('draws its rows as links, with no Meetings row; the head is the company and you, with no foot under the list @s1188', async () => {
     const nav = await show();
-    for (const name of ['Tasks', 'Alignment', 'Calendar', 'Company', 'Library']) expect(within(nav).getByRole('link', { name: new RegExp(`^${name}`) })).toBeTruthy();
+    for (const name of ['Tasks', 'Alignment', 'Limits', 'Calendar', 'Company', 'Library']) expect(within(nav).getByRole('link', { name: new RegExp(`^${name}`) })).toBeTruthy();
     expect(within(nav).queryByRole('link', { name: /Meetings/ })).toBeNull();
     // Threads and Updates are no rows: conversations are the area's tabs, updates cards in a team's thread
     expect(within(nav).queryByRole('link', { name: /^(Threads|Updates)/ })).toBeNull();
@@ -70,7 +70,7 @@ describe('Menu', () => {
     expect(tasks.querySelector('.nav-flow')?.textContent).toBe('8');
     expect(tasks.querySelector('.nav-chev')).toBeTruthy();
     const rows = [...nav.querySelectorAll('.nav-items > .nav-item .nav-label')].map((x) => x.textContent);
-    expect(rows).toEqual(['Tasks', 'Alignment', 'Calendar', 'Company', 'Library']);
+    expect(rows).toEqual(['Tasks', 'Alignment', 'Limits', 'Calendar', 'Company', 'Library']);
   });
 
   it('on a view of Needs you (All, Snoozed, Done) marks Tasks, where Needs you is, as the page', async () => {
@@ -385,7 +385,7 @@ describe('Menu', () => {
     fireEvent.click(within(await screen.findByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
     const card = screen.getByRole('dialog', { name: 'Menu' });
     const nav = within(card).getByRole('navigation', { name: 'Main' });
-    for (const name of ['Tasks', 'Alignment', 'Calendar', 'Company', 'Library']) expect(within(nav).getByRole('link', { name: new RegExp(`^${name}`) })).toBeTruthy();
+    for (const name of ['Tasks', 'Alignment', 'Limits', 'Calendar', 'Company', 'Library']) expect(within(nav).getByRole('link', { name: new RegExp(`^${name}`) })).toBeTruthy();
     expect(within(nav).getByRole('tab', { name: 'Threads' })).toBeTruthy();
     expect(within(card).queryByRole('button', { name: 'Search' })).toBeNull();
     const head = card.querySelector<HTMLElement>('.m-head')!;

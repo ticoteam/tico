@@ -262,6 +262,14 @@ class Mail(Protocol):
         """`raw` with the calendar invitation for `event` attached."""
         ...
 
+    def letters_cap(self, c: Any) -> dict[str, Any]:
+        """The company Letters out monthly cap and month-to-date spend in USD."""
+        ...
+
+    def set_letters_cap(self, c: Any, auth: Any, who: Any, monthly_cap_micros: int | None) -> dict[str, Any]:
+        """Owner or admin sets or clears the company Letters out monthly cap (microdollars)."""
+        ...
+
     def classify(self, app: Any, store: Any, raw: str, mailbox: str) -> dict[str, Any]:
         """How the send policy reads this raw email from `mailbox`."""
         ...

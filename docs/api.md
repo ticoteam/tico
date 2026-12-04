@@ -71,6 +71,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Goals | What every person and bot is for ([guide](goals-and-kpis.md)): goals with a colour the Strategy Owner works out from their KPIs, unless a person set one; check-ins in the owner's words; proposals the owner confirms. |
 | KPIs | Measures that stand on their own: a goal links to them and carries the target. Readings are facts with a period, evidence and a quality, never edited; a correction supersedes the old one. |
 | Usage | Estimated model spend per bot ([guide](usage.md)): tokens counted by each run's computer, priced at list price. |
+| Limits | Live operational spend caps, rate limits, active blockers, and runaway guard controls filtered to the caller's view. |
 | Health | Whether the installation is working. |
 | Live events | One server-sent event stream for a person's pages (docs/custom-frontend.md, Live events): tasks, messages, runs, bots and Needs you as they change, resumable from a change number. |
 | Tags | Tags, metadata, markdown checklists and reusable templates. |
