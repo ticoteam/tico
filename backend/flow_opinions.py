@@ -22,8 +22,8 @@ was (`ask_version`: its sentence and what it shows, at which page version); a co
 that. An opinion that could not be had (no score, a model error or a timeout) is `none` for NONE_MINUTES, then asked
 again. A row also says which instructions wrote it (`prompt_version`).
 
-The model is the server's writer (the daily-update drafts' model, backend/updates.py `writer_for`), each attempt
-metered into Decide's monthly spend as LABEL, as the drafts are (`metered`). No writer, demo mode or rehearsal: every
+The model is the server's writer (backend/updates.py `writer_for`), each attempt metered into Decide's monthly
+spend as LABEL (`metered`). No writer, demo mode or rehearsal: every
 ask is `none`. Tico only advises: nothing here answers, sends back or changes a task.
 """
 
@@ -294,9 +294,8 @@ def read(answer: Any) -> Row | None:
 
 
 def metered(store: Any, write: Writer, user: str, system: str = SYSTEM) -> Any:
-    """One paid attempt, under the team's monthly decision cap and recorded in its spend (`judge.metered`) as LABEL, as
-    the daily-update drafts are (updates._draft_call): its spend row holds the label, the model and the cost, never the
-    prompt. A writer returns no usage, so it is charged at its ceiling. Over the cap it raises `spend_cap`, uncalled."""
+    """One paid attempt, under the team's monthly decision cap and recorded in its spend (`judge.metered`) as LABEL:
+    its spend row holds the label, the model and the cost, never the prompt. A writer returns no usage, so it is charged at its ceiling. Over the cap it raises `spend_cap`, uncalled."""
     model = str(getattr(write, "model", "") or "")
 
     def call() -> Row:

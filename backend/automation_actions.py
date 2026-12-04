@@ -762,6 +762,8 @@ def _post_update(c, auto, run_id, args, values):
     author = actor_of(auto["flow"]["owner"])
     if not author:
         return _fail("a group's automation has no one to post an update as")
+    if "updates" in to and not author.startswith("bot:"):
+        return _fail("only a bot's automation posts an update: people write no updates")
     from . import updates
 
     source = {

@@ -139,13 +139,11 @@ def update_redo(api, args):
 
 @tool(
     "tico_update_list",
-    "Updates from bots and people, newest first, with your read state: what each did, does next "
-    "and needs from you. `unread` for what you have not read; `missed` lists bots that did not "
+    "The bots' updates, newest first: what each did, does next and needs from you. `missed` lists bots that did not "
     "report; `scope` direct for only your direct reports on the org chart.",
     {
-        "bot": _s("One author's updates: a bot slug or human:<id>"),
+        "bot": _s("One bot's updates: its slug"),
         "scope": _s("all (default) or direct: only your direct reports", enum=["all", "direct"]),
-        "unread": {"type": "boolean", "description": "Only what you have not read"},
         "before": _s("Older than this created time (paging)"),
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
     },
@@ -155,7 +153,6 @@ def updates_list(api, args):
         "updates",
         bot=args.get("bot"),
         scope=args.get("scope"),
-        unread=("true" if args.get("unread") else None),
         before=args.get("before"),
         limit=args.get("limit"),
     )
@@ -163,8 +160,8 @@ def updates_list(api, args):
 
 @tool(
     "tico_update_show",
-    "One update in full with its thread: your replies and the bot's answers, and in `inputs` "
-    "the reports' updates it was written from that you may read.",
+    "One update in full, and in `inputs` the reports' updates it was written from that you may read. An update takes "
+    "no replies: to talk about it, message its bot.",
     {"update": _s("Update id")},
     required=("update",),
 )
@@ -173,50 +170,25 @@ def update_show(api, args):
 
 
 @tool(
-    "tico_update_mark_read",
-    "Mark updates read (or unread again) for you.",
-    {
-        "ids": {"type": "array", "items": {"type": "string"}, "description": "Update ids"},
-        "all": {"type": "boolean", "description": "Every update of the last 30 days"},
-        "read": {"type": "boolean", "description": "false marks them unread again (default true)"},
-    },
-    writes=True,
-)
-def update_read(api, args):
-    return api.post(
-        "updates/read",
-        {"ids": args.get("ids") or [], "all": bool(args.get("all")), "read": args.get("read", True) is not False},
-        key=_key(args),
-    )
-
-
-@tool(
-    "tico_update_reply",
-    "Reply to a bot's update: it shows under the update and goes to the bot's chat "
-    "as a message, so the bot answers there.",
-    {"update": _s("Update id"), "text": _s("Your reply")},
-    required=("update", "text"),
-    writes=True,
-)
-def update_reply(api, args):
-    return api.post("updates/" + args["update"] + "/reply", {"text": args["text"]}, key=_key(args))
-
-
-@tool(
     "tico_update_settings",
-    "Set how often a bot writes its update, in days (the bot, its operator, a manager or the owner). It applies "
-    "from the next day's queue.",
+    "Set how often a bot writes its update, in hours: 1, 4, 6, 12, 24, 168 for a week, up to 720; 0 turns it off (the "
+    "bot, its operator, a manager or the owner). Its update is due once that long has passed since its last one.",
     {
         "bot": _s("Bot slug"),
-        "every_days": {"type": "integer", "minimum": 1, "maximum": 30, "description": "Days between updates, 1-30"},
+        "every_hours": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 720,
+            "description": "Hours between updates, 0 (off) to 720",
+        },
     },
     required=("bot",),
     writes=True,
 )
 def update_settings(api, args):
     body: dict[str, int] = {}
-    if args.get("every_days") is not None:
-        body["every_days"] = args["every_days"]  # a whole number (cli_spec.whole); the API refuses any other
+    if args.get("every_hours") is not None:
+        body["every_hours"] = args["every_hours"]  # a whole number (cli_spec.whole); the API refuses any other
     return api.post("bots/" + args["bot"] + "/updates", body, key=_key(args))
 
 
@@ -798,7 +770,7 @@ ASSISTANT = (
 
 # `tico update ...` and `tico changelog ...` (clients/cli_spec.py). `update create` is still built in
 # clients/hubcli.py, with its own argument list.
-UPDATE = (Group("update", "create, read and reply to the bots' and people's updates"),)
+UPDATE = (Group("update", "create and read the bots' updates"),)
 # `--kind` was the daily/weekly switch. Installed playbooks still pass it (`tico update list --kind weekly`), so it is
 # parsed, hidden and never sent: every update is one kind now.
 RETIRED_KIND = Arg("kind", flag="--kind", local=True, help=argparse.SUPPRESS)
@@ -817,26 +789,16 @@ UPDATE_AFTER_CREATE = (
     ),
     Command(
         "update list",
-        "updates from bots and people, newest first",
+        "the bots' updates, newest first",
         args=(RETIRED_KIND,),
-        example="tico update list --unread",
+        example="tico update list --scope direct",
     ),
     Command("update show", example="tico update show u1"),
     Command(
-        "update mark-read",
-        "mark updates read (--unread to mark them unread)",
-        args=(
-            Arg("ids", positional=True, nargs="*", action="store"),
-            Arg("read", flag="--unread", action="store_false"),
-        ),
-        example="tico update mark-read u1 u2",
-    ),
-    Command("update reply", example="tico update reply u1 'Thanks, ship it'"),
-    Command(
         "update settings",
-        "set how often a bot writes its update, in days",
-        args=(Arg("every_days", type=whole, action="store"),),
-        example="tico update settings builder --every-days 14",
+        "set how often a bot writes its update, in hours (0 is off)",
+        args=(Arg("every_hours", type=whole, action="store"),),
+        example="tico update settings builder --every-hours 24",
     ),
 )
 CHANGELOG = (

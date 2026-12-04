@@ -350,7 +350,11 @@ def may(c, auth, who, e, target=None):
 
         return who.role == "human" and H.can_move(c, who.actor)
     if e.who == "bot":
-        return auth.bot_manager(c, who, _bot_target(target))
+        from . import hubdb as H
+
+        bot = _bot_target(target)
+        resolved = (H.resolve_bot(c, bot) or {}).get("id", bot) if bot else ""
+        return auth.bot_manager(c, who, resolved)
     if e.who == "self":
         return who.role == "human" and (
             e.target != "person" or who.actor == "human:" + str((target or {}).get("person"))

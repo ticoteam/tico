@@ -324,8 +324,7 @@ def test_owners_admins_and_bots_read_the_metrics(tmp_path):
 
 
 def test_a_client_that_hangs_up_during_the_body_read_is_a_499_not_a_5xx(tmp_path, caplog):
-    """A caller that disconnects while request_guard reads its body (v0.3.55's seven "5xx", Dev 170) ends as 499 with no
-    traceback, and the 5xx count stays 0; a normal request is still a 200 and a handler that raises still a 500."""
+    """A disconnect during body read returns 499 without a request error or a 5xx count."""
     registry = tmp_path / "registry"
     registry.mkdir()
     (registry / "hub-access.yaml").write_text(yaml.safe_dump({"owner": "ana@acme.example"}))
@@ -382,31 +381,41 @@ def test_a_client_that_hangs_up_during_the_body_read_is_a_499_not_a_5xx(tmp_path
         async def send(message):
             sent.append(message)
 
-        await app(scope, receive, send)
-        return sent
+        request_errors = []
+        request_thread = threading.get_ident()
+
+        def observe_request_errors(record):
+            if record.name == "tico.request" and record.thread == request_thread:
+                request_errors.append(record.getMessage())
+            return True
+
+        # Request errors go straight to the ring, which also collects warnings from the rest of the server.
+        diagnostics.RING.addFilter(observe_request_errors)
+        try:
+            await app(scope, receive, send)
+        finally:
+            diagnostics.RING.removeFilter(observe_request_errors)
+        return sent, request_errors
 
     with TestClient(app, raise_server_exceptions=False) as client:
         with app.state.store.transaction() as c:
             H.sync_registry(c, {}, {"people": [{"id": "ana", "email": "ana@acme.example"}]})
-        caplog.set_level(logging.DEBUG)
+        caplog.set_level(logging.INFO, logger="tico.request")
         rec = app.state.flight
         rec.drain()
         rec.take(0)
-        failures = diagnostics.RING.total
         caplog.clear()
-        sent = client.portal.call(hang_up)
+        sent, request_errors = client.portal.call(hang_up)
         assert statuses == [("POST unmatched", 499)]
         assert [m["status"] for m in sent if m["type"] == "http.response.start"] == [499]
-        assert diagnostics.RING.total == failures
-        assert not [r for r in caplog.records if r.exc_info]
-        assert [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "tico.request"] == [
-            (logging.INFO, "POST request: the client disconnected before its body was read")
+        assert request_errors == []
+        assert [(r.levelno, r.getMessage(), r.exc_info) for r in caplog.records if r.name == "tico.request"] == [
+            (logging.INFO, "POST request: the client disconnected before its body was read", None)
         ]
         rec.drain()
         routes = {r["route"]: r for r in rec.take(0)["file"][1]["routes"]}
         assert routes["POST unmatched"]["n"] == 1 and routes["POST unmatched"]["errors"] == 0
 
-        # Unchanged: a normal request is a 200 and a handler that raises is a 500, counted as a server error.
         statuses.clear()
         assert client.get("/api/v2/health", headers={"Authorization": "Bearer ana-test"}).status_code == 200
         assert client.get("/api/v2/test-boom", headers={"Authorization": "Bearer ana-test"}).status_code == 500

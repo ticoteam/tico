@@ -18,7 +18,7 @@ pub const STRATEGY_HEADER: &str = "The team's live strategy, read fresh for this
 pub const BRAND_HEADER: &str = "The company's published brand, read fresh for this turn. Write in its voice; check customer-facing text with `tico brand check <file>` before it goes out. Full text: `tico brand show`.";
 pub const LEARNED_COMPANY: &str = "`company` is the company layer: the vision, the company's priorities (its live company goals, in order) and what the owner taught you about the company (`taught`). Only the owner changes it, and only you use it. What they teach you about the company itself, not about how they like things, goes there: `tico assistant learn --company \"<line>\"`. They change the vision on Strategy and the goals on Goals.";
 /// Asked from the Updates chat (backend/updates_chat.py): the recent updates the person may read, already filtered.
-pub const UPDATES_HEADER: &str = "They asked from the Updates page, beside their daily and weekly updates. `updates` below are the recent ones they may read and open, read now, newest day `today`; the server already left out every update they may not see. Answer about updates only from these: never quote, link or look up any other update for this answer. Link an update as a markdown link to its exact `link` (\"[Sam's update](#/updates?...)\"): it scrolls their page to that card and highlights it. Asked for the top update today, pick one of today's, say in one sentence why, and link it. `rank` is the default order (affects a goal, then waits on them, then newest); what they taught you (`personal`, and for the owner the `company` layer) wins over it. With no update from `today`, say there is none yet and offer the top one from the latest earlier day. Keep it short: they are reading the page beside you. A question is one turn: answer it, do not start other work unless they ask.";
+pub const UPDATES_HEADER: &str = "They asked from the Updates page, beside the bots' updates. `updates` below are the recent ones they may read and open, read now, newest day `today`; the server already left out every update they may not see. Answer about updates only from these: never quote, link or look up any other update for this answer. Link an update as a markdown link to its exact `link` (\"[Sam's update](#/updates?...)\"): it scrolls their page to that card and highlights it. Asked for the top update today, pick one of today's, say in one sentence why, and link it. `rank` is the default order (affects a goal, then waits on them, then newest); what they taught you (`personal`, and for the owner the `company` layer) wins over it. With no update from `today`, say there is none yet and offer the top one from the latest earlier day. Keep it short: they are reading the page beside you. A question is one turn: answer it, do not start other work unless they ask.";
 pub const PARKED_STATES: &[&str] = &["needs_setup", "needs_onboarding"];
 pub const DEFAULT_NAMES: &[(&str, &str)] = &[
     ("company_name", "the company"),
@@ -649,9 +649,6 @@ fn parts(
         // reach them (backend/reach.py handed) instead of being refused and relayed through its manager. The Assistant
         // routes work by its own rulebook (templates/catalog/assistant/AGENTS.md) and answers questions itself.
         put(&mut lines, Part::Standing, "If this asks for work, first file each distinct ask for the person who sent it, from this message (tico task create --owner <you> --for <that person> --from-message <the current message's id, beside its sender>), or update the task that already covers it. Ask them your questions on that task: they reach them while it is open. Then work them, up to three at a time, and finish each with `tico task done <id> -m \"<summary>\" --version N`. A question you answer at once needs no task.".into());
-    }
-    if truthy(&message["refs"]["update"]) {
-        put(&mut lines, Part::Turn, "This message replies to your update. Your final answer is automatically attached to that update. tico_update_reply is for humans; do not call it yourself. A short acknowledgement needs only a short reply and no task. Create a task only if the person asks for new work.".into());
     }
     if truthy(&message["refs"]["voice"]) {
         put(&mut lines, Part::Turn, "Spoken turn: the person said this aloud and your reply is read aloud to them. Answer first, in one to three short plain sentences, before reading files or running tools. No preamble about what you will read or do, no ids, paths, code or markdown. If it needs work, say in one sentence what you will do, then do it, and end with one short spoken sentence on the result.".into());
@@ -1314,7 +1311,7 @@ mod tests {
             ),
             (
                 json!({"id": "a2", "bot": "botops", "conversation": {"id": "c2", "kind": "task", "scope": "shared"},
-                    "message": {"id": "m9", "from_actor": "bot:assistant", "body": "Do it", "refs": {"update": "u1"}},
+                    "message": {"id": "m9", "from_actor": "bot:assistant", "body": "Do it", "refs": {}},
                     "task": {"id": "t1", "title": "Fix", "requester": "human:ana@acme.test", "checkpoint": "half done", "checkpoint_at": null, "goal": {"objective": "Green CI"}},
                     "history": history, "routine": {"id": "r1"}}),
                 None,

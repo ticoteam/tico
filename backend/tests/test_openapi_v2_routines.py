@@ -129,13 +129,10 @@ def test_the_maintenance_and_system_job_answers_match_the_live_ones(api, call):
 
 def test_an_update_and_a_text_answer_their_declared_shapes(api, call):
     with api.app.state.store.transaction() as c:
-        # a daily: on a Friday an update with no kind is the week in review, which needs slides
         uid = updates.post(c, H.resolve_bot(c, "ops")["id"], "- Planned the launch", day=updates.today())["id"]
     listed = call("listUpdates", "get", "/api/v2/updates")
     assert [u["id"] for u in listed["updates"]] == [uid]
     call("getUpdate", "get", f"/api/v2/updates/{uid}")
-    call("markUpdatesRead", "post", "/api/v2/updates/read", json={"ids": [uid], "read": True})
-    call("markUpdatesRead", "post", "/api/v2/updates/read", json={"all": True})
 
     seed(api).ingest(page())
     texts = call("listInboundMessages", "get", "/api/v2/inbound/messages")["messages"]

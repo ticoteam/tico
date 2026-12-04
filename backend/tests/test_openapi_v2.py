@@ -467,7 +467,6 @@ def test_the_declared_answers_match_the_live_ones(api):
     call("editTaskComment", "post", comment, json={"text": "looks good to me"})
     call("deleteTaskComment", "post", comment + "/delete", json={})
     call("listUpdates", "get", "/api/v2/updates")
-    call("countUnreadUpdates", "get", "/api/v2/updates/unread")
     call("getAssistant", "get", "/api/v2/assistant")
     call("sendAssistantMessage", "post", "/api/v2/assistant/messages", json={"text": "what's waiting on me"})
     call("getNeedsYou", "get", "/api/v2/needs-you")

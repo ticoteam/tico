@@ -1420,6 +1420,11 @@ def _falls(conn: "sqlite3.Connection", row: Row, asks: dict[str, list[Row]], vis
         return True
     if not private:
         return False
+    # A skip can only move forward. Without another work stage there is nobody to shut out.
+    stage = E.stage(conn, row["stage_id"])
+    plain = E.plain_next(conn, {**row, "stage": stage})
+    if not plain or plain["kind"] != "work":
+        return False
     full = E.task(conn, str(row["id"]))
     ahead = E.next_stage(conn, full) if full else None
     return bool(full and ahead and E.shut_out(conn, full, ahead))

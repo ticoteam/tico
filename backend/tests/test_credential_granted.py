@@ -14,11 +14,12 @@ def test_granted_matches_effective_grant_for_every_credential_and_subject():
         "CREATE TABLE credential_grants(id TEXT PRIMARY KEY, credential_id TEXT, subject TEXT, revoked_at TEXT, "
         "parent_id TEXT, access_level TEXT NOT NULL DEFAULT 'read_write')"
     )
-    c.execute("CREATE TABLE bot_config(bot TEXT PRIMARY KEY, owner_id TEXT)")
+    c.execute("CREATE TABLE bot_config(bot TEXT PRIMARY KEY, owner_id TEXT, bot_owners TEXT NOT NULL DEFAULT '[]')")
     rng = random.Random(7)
     people, bots, creds = ["ana", "ben"], ["ops", "cmo", "fin"], [f"c{i}" for i in range(12)]
     for bot in bots:
-        c.execute("INSERT INTO bot_config VALUES(?,?)", (bot, rng.choice(people)))
+        co = rng.choice(["[]", '["ben"]', '["ana","ben"]'])
+        c.execute("INSERT INTO bot_config VALUES(?,?,?)", (bot, rng.choice(people), co))
     subjects = ["human:" + p for p in people] + ["bot:" + b for b in bots] + ["computers"]
     for n in range(80):
         parent = rng.choice([None, None, f"g{rng.randrange(max(n, 1))}"])

@@ -38,7 +38,7 @@ TAGS = {
     "Conversations": "Chats with bots: send, list, and stream replies.",
     "Tasks": "Work assigned to people and bots.",
     "Pipelines": "The stages a task goes through and what it takes to leave each one.",
-    "Updates": "The updates bots and people post on their cadence.",
+    "Updates": "The updates bots post on their own cadence: static Alignment snapshots.",
     "Changelog": "Product announcements and the signed-in person's read state (docs/updates.md).",
     "Needs you": "What is waiting on the signed-in person: questions, tasks, approvals.",
     "Meetings": "Recorded meetings.",

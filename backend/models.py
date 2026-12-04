@@ -1985,13 +1985,13 @@ class HarnessActionReport(Contract):
 class UpdatePost(Contract):
     body: Annotated[str, Field(max_length=20_000)] = ""  # its bullets
     headline: Annotated[str, Field(max_length=300)] | None = None  # ignored: an update is its bullets
-    # Ignored: every update is one kind of bullets. `kind`, `slides` and `skip` are accepted so a post held under the
-    # old shapes still validates when Send anyway replays it; a skip is refused (every asked author posts).
+    # Ignored: every update is one kind of bullets. `kind`, `slides`, `skip` and `replace_draft` are accepted so a post
+    # held under the old shapes still validates when Send anyway replays it; a skip is refused (every asked bot posts).
     kind: Literal["daily", "weekly", "update"] | None = None
     slides: dict[str, Any] | None = None
     day: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")] | None = None  # only a day Tico asked to redo
     skip: bool = False
-    replace_draft: bool = False  # a person's own words over their Assistant draft
+    replace_draft: bool = False
     # What a bot's turn reports back (a learning or suggestion delivery): how many learnings it kept (at most 15),
     # the suggestions it acted on, and the delivery this post answers.
     learnings_saved: Annotated[int, Field(ge=0, le=15)] | None = None
@@ -2006,26 +2006,14 @@ class UpdateRedo(Contract):
     managers: bool = False  # also the bots above `bots`
 
 
-class UpdateRead(Contract):
-    ids: list[ID] = Field(default_factory=list, max_length=500)
-    all: bool = False
-    read: bool = True
-
-
 class UpdateArchive(Contract):
     ids: list[ID] = Field(min_length=1, max_length=500)
     archived: bool = True
 
 
-class UpdateReply(Contract):
-    text: Text
-
-
 class UpdateSettings(Contract):
-    # Retired: a write naming either is refused (422) so no caller reads a bot as turned off; every_days is the cadence.
-    daily: bool | None = None
-    weekly: bool | None = None
-    every_days: StrictInt | None = Field(default=None, ge=1, le=30)
+    every_hours: StrictInt | None = Field(default=None, ge=0, le=720)  # 0 is off
+    every_days: StrictInt | None = Field(default=None, ge=1, le=30)  # an older client's cadence, read as hours
 
 
 class PersonalTokenCreate(Contract):

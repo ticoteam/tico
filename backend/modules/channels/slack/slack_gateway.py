@@ -632,7 +632,6 @@ class Gateway:
         self._customize_warned = False
         self._names_retry = ""  # the time before which the list is not checked for channels named without an id
         self.pin_workspace = False  # tokens the owner pasted into Tico define the workspace
-        self._legacy_posts_after = ("", 0, "")
         self.heartbeat = None  # called every loop turn; the process uses it for health
         self._auth = None  # who may write to which bot (backend/bot_access.py)
         self.last_model, self.last_usage, self.last_calls = "", [], 0  # the last `ask`'s model, usage and calls
@@ -2113,7 +2112,6 @@ class Gateway:
         """Claim and send only Slack actions. Unanswered provider attempts never automatically send again."""
         from backend import outbound_jira
 
-        self._legacy_posts_after, _ = OS.adopt_pass(self.store, self._legacy_posts_after, self.clock())
         OA.recover(self.store, self.clock(), slack=True)
         results = []
         for _ in range(20):

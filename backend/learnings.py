@@ -610,8 +610,9 @@ def shared_item(c, item, bot):
 
 def _pending_since(c, bot, now):
     """An item waits for the bot's next update request: a week, or the bot's cadence when that is longer."""
-    every = c.execute("SELECT every_days FROM update_settings WHERE bot=?", (bot,)).fetchone()
-    return H.shift(now, days=-max(7, every[0] if every and every[0] else 7))
+    from .updates import settings
+
+    return H.shift(now, hours=-max(7 * 24, settings(c, bot)["every_hours"]))
 
 
 def pending(c, bot, batch_id=None):

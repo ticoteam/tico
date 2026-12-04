@@ -269,17 +269,14 @@ export function contactsOf(texts: Text[]): Text[] {
 
 export interface Update {
   id: string;
-  /** An agent's slug, or human:<id>. */
+  /** An agent's slug. */
   bot: string;
   kind: 'daily' | 'weekly' | string;
   day?: string;
   /** Its one-line summary (the body's first line, as written). */
   headline?: string;
-  /** How many replies it has. */
-  replies?: number;
   body?: string;
   slides?: { goal?: string; done?: string; focus?: string; blockers?: string } | null;
-  read?: boolean;
   archived?: boolean;
   created_at: string;
   updated_at?: string;

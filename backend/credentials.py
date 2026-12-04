@@ -160,6 +160,13 @@ def ask_admin_detail(c, admins, what):
     return f'Only a credential administrator can {what}' + ('. Ask ' + ', '.join(names[:3]) if names else '')
 
 
+# A delegated grant (`parent_id`) stays valid while its parent grant belongs to the bot's primary owner or a co-owner.
+_PARENT_OWNER_SQL = (
+    "(p.subject='human:'||bc.owner_id OR (bc.bot_owners IS NOT NULL AND json_valid(bc.bot_owners) "
+    "AND EXISTS (SELECT 1 FROM json_each(bc.bot_owners) bo WHERE p.subject='human:'||bo.value)))"
+)
+
+
 def effective_grant(c, credential, subject):
     """`subject`'s grant on the credential in force, or None. A grant a person passed on to their bot (`parent_id`)
     holds only while theirs does; its stored level is never above theirs (`set_grant_level`, `Vault.grant`)."""
@@ -168,7 +175,7 @@ def effective_grant(c, credential, subject):
         # By the bot's key, so the grant seeks its bot rather than scanning bot_config.
         "LEFT JOIN bot_config bc ON substr(g.subject,1,4)='bot:' AND bc.bot=substr(g.subject,5) "
         'WHERE g.credential_id=? AND g.subject=? AND g.revoked_at IS NULL '
-        "AND (g.parent_id IS NULL OR (p.revoked_at IS NULL AND p.id IS NOT NULL AND p.subject='human:'||bc.owner_id))",
+        f"AND (g.parent_id IS NULL OR (p.revoked_at IS NULL AND p.id IS NOT NULL AND {_PARENT_OWNER_SQL}))",
         (credential, subject),
     ).fetchone()
 
@@ -221,7 +228,7 @@ def explicitly_granted(c, subject):
             "LEFT JOIN bot_config bc ON substr(g.subject,1,4)='bot:' AND bc.bot=substr(g.subject,5) "
             'WHERE g.subject=? AND g.revoked_at IS NULL '
             "AND (g.parent_id IS NULL OR (p.revoked_at IS NULL AND p.id IS NOT NULL "
-            "AND p.subject='human:'||bc.owner_id))",
+            f"AND {_PARENT_OWNER_SQL}))",
             (subject,),
         )
     )
@@ -250,7 +257,7 @@ def prime_granted(c, subjects):
             "LEFT JOIN bot_config bc ON substr(g.subject,1,4)='bot:' AND bc.bot=substr(g.subject,5) "
             f"WHERE g.subject IN ({','.join('?' * len(part))}) AND g.revoked_at IS NULL "
             "AND (g.parent_id IS NULL OR (p.revoked_at IS NULL AND p.id IS NOT NULL "
-            "AND p.subject='human:'||bc.owner_id))",
+            f"AND {_PARENT_OWNER_SQL}))",
             part,
         ):
             found[subject].add(credential)
