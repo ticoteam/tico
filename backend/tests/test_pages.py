@@ -51,12 +51,11 @@ def test_a_published_page_is_stored_as_written_and_reads_with_its_status_fields_
     )
     assert seen["updated_by"] == "bot:ops" and seen["stale_days"] is None
     assert seen["src"] is None  # no visual address: an Open card
-    # A teammate outside the DM's snapshotted Listed audience cannot read the page; company Owner manages all pages.
-    assert read(api, fid, "cara-test").status_code == 404
-    many = api.get("/api/v2/pages", params={"ids": fid}, headers=headers("cara-test")).json()
-    assert many == {"pages": []}
-    assert "Engineering" not in api.get("/api/v2/pages", headers=headers("cara-test")).text
-    assert read(api, fid, "ana-test").status_code == 200
+    for other in ("cara-test", "ana-test"):
+        assert read(api, fid, other).status_code == 404
+        many = api.get("/api/v2/pages", params={"ids": fid}, headers=headers(other)).json()
+        assert many == {"pages": []}
+        assert "Engineering" not in api.get("/api/v2/pages", headers=headers(other)).text
     # The same bytes again are no new version; a change is.
     assert page(api, attempt).json()["page"]["version"] == 1
     assert page(api, attempt, data=HTML.replace(b"42", b"43")).json()["page"]["version"] == 2
@@ -198,15 +197,9 @@ def test_library_lists_only_what_each_person_may_see_without_totals_and_pages_on
     assert [f["library_kind"] for f in pages_only] == ["page"]
     docs = api.get("/api/v2/files?kind=document", headers=headers("ben-test")).json()["files"]
     assert len(docs) == 5
-    # Non-manager outsider sees neither the DM's documents nor its snapshotted Listed page.
-    assert api.get("/api/v2/files", headers=headers("cara-test")).json() == {
-        "files": [],
-        "has_more": False,
-        "next_cursor": None,
-    }
-    # Company Owner manages pages (own-permissions) but still sees none of the DM's non-page documents.
-    ana_docs = api.get("/api/v2/files?kind=document", headers=headers("ana-test")).json()
-    assert ana_docs == {"files": [], "has_more": False, "next_cursor": None}
+    for other in ("cara-test", "ana-test"):
+        seen = api.get("/api/v2/files", headers=headers(other))
+        assert seen.json() == {"files": [], "has_more": False, "next_cursor": None}
     assert api.get("/api/v2/files?kind=everything", headers=headers("ben-test")).status_code == 422
 
 

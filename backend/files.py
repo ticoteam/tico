@@ -506,8 +506,74 @@ def restricted_page_rows(c, ids):
     return {i: row for i, row in found.items() if page_access.is_restricted_audience(row["audience"])}
 
 
+def _origin_readable(c, auth, who, row, cache) -> bool:
+    """Whether `who` may read `row`'s origin container and versions' provenance (private task, private DM,
+    private-task run). Used both by inherited pages (`own_permissions=0`) and to ensure `pages.may_manage`
+    never lets Owner/Admin/bot-manager silently bypass a private container or private-task run on an owned
+    page whose explicit `audience` does not name them."""
+    if auth is not None:
+        if row["task_id"] and not privacy.task_readable(c, who, H.task(c, row["task_id"])):
+            return False
+        # `cache` lives for one read: a run's tasks are read once, however many files it made.
+        for version in read_cache.rows(c, VERSIONS_SQL, (row["id"],)):
+            if not privacy.blob_readable(c, privacy.actor(who), version["blob_id"], memo=cache):
+                return False
+            if version["attempt_id"] and not privacy.attempt_readable(
+                c, privacy.actor(who), version["attempt_id"], memo=cache
+            ):
+                return False
+    if who.role == "bot" and H.actor_id(who.actor) != row["bot_id"] and not row["scope"].startswith("task:"):
+        return False
+    kind, _, ident = row["scope"].partition(":")
+    if auth is None:
+        if kind == "task" and ident:
+            return privacy.task_readable(c, who, H.task(c, ident))
+        if kind == "conversation" and ident:
+            from . import threads
+
+            cid = bot_home_merge.scope_home(c, ident)
+            return bool(threads.readable(c, threads.viewer(None, who), cid))
+        return True
+    # A bot-wide file is its bot's: one cache serves files of many bots (a task's latest pages).
+    key = ("bot", row["bot_id"]) if row["scope"] == "bot" else row["scope"]
+    if key not in cache:
+        try:
+            if kind == "task":
+                auth.task(c, who, ident)
+            elif kind == "conversation":
+                auth.conversation(c, who, bot_home_merge.scope_home(c, ident))
+            elif not auth.bot_access(c, who, row["bot_id"])["read"]:
+                raise Problem("forbidden", "private", 403)
+            cache[key] = True
+        except Problem:
+            cache[key] = False
+    return cache[key]
+
+
+def _audience_allows_viewer(c, auth, viewer, row, audience, cache) -> bool:
+    """Whether `viewer` is admitted by `audience` directly, or by `pages.may_manage` when `viewer` also has
+    standing in `row`'s origin container/provenance (never bypassing a private DM/task/run)."""
+    from . import pages, teammate_access
+
+    if viewer.role == "bot" and isinstance(audience, dict) and audience.get("everyone"):
+        # `Everyone` on a page means every person in the company, its own bot, Rules Owner copies, or bots
+        # working on its task — never arbitrary unrelated bots reading another bot's company-wide page.
+        if H.actor_id(viewer.actor) == row["bot_id"]:
+            if teammate_access.in_audience(c, viewer, audience, auth):
+                return True
+        elif asked_to_read(c, viewer, row["id"], cache=cache, auth=auth):
+            return True
+        elif row["scope"].startswith("task:") and teammate_access.in_audience(c, viewer, audience, auth):
+            if _origin_readable(c, auth, viewer, row, cache):
+                return True
+    elif teammate_access.in_audience(c, viewer, audience, auth):
+        return True
+    return pages.may_manage(c, auth, viewer, row) and _origin_readable(c, auth, viewer, row, cache)
+
+
 def page_audience_visible(c, auth, who, row, cache):
-    """Check a page's stored audience (`Everyone` or `Listed`), with page managers always allowed.
+    """Check a page's stored audience (`Everyone` or `Listed`), with page managers allowed when they also
+    have standing in the page's origin container/provenance.
     Pages with `audience IS NULL` pass here and rely on live inherited checks in `file_visible`.
     Nobody (auth.NOBODY, a run whose person may no longer sign in) sees no page at all."""
     if who.role == "none":
@@ -515,29 +581,31 @@ def page_audience_visible(c, auth, who, row, cache):
     privacy.snapshot(c)
     page = page_audience_rows(c, [row["id"]]).get(row["id"])
     if page:
-        from . import pages, teammate_access
+        from . import teammate_access
 
-        cache = read_cache.value(
+        ans_cache = read_cache.value(
             c,
-            ("page_audience_answers", who.actor, who.role, getattr(who, "task_actor", ""), auth is not None),
+            (
+                "page_audience_answers",
+                who.actor,
+                who.role,
+                getattr(who, "task_actor", ""),
+                getattr(who, "attempt_id", ""),
+                auth is not None,
+            ),
             dict,
             shared=True,
         )
         key = ("page_audience", row["id"], who.actor, getattr(who, "task_actor", ""))
-        if key not in cache:
+        if key not in ans_cache:
             audience = H._json(page["audience"], {})
-            cache[key] = pages.may_manage(c, auth, who, row) or teammate_access.in_audience(c, who, audience, auth)
+            allowed = _audience_allows_viewer(c, auth, who, row, audience, cache)
             other = getattr(who, "task_actor", "")
-            if other and other != who.actor:
+            if allowed and other and other != who.actor:
                 viewer = teammate_access._viewer_for(c, other)
-                cache[key] = (
-                    cache[key]
-                    and bool(viewer)
-                    and (
-                        pages.may_manage(c, auth, viewer, row) or teammate_access.in_audience(c, viewer, audience, auth)
-                    )
-                )
-        if not cache[key]:
+                allowed = bool(viewer) and _audience_allows_viewer(c, auth, viewer, row, audience, cache)
+            ans_cache[key] = allowed
+        if not ans_cache[key]:
             return False
     return True
 
@@ -569,33 +637,7 @@ def file_visible(c, auth, who, row, cache) -> bool:
         return False
     if asked_to_read(c, who, row["id"], cache=cache, auth=auth):
         return True
-    if row["task_id"] and not privacy.task_readable(c, who, H.task(c, row["task_id"])):
-        return False
-    # `cache` lives for one read: a run's tasks are read once, however many files it made.
-    for version in read_cache.rows(c, VERSIONS_SQL, (row["id"],)):
-        if not privacy.blob_readable(c, privacy.actor(who), version["blob_id"], memo=cache):
-            return False
-        if version["attempt_id"] and not privacy.attempt_readable(
-            c, privacy.actor(who), version["attempt_id"], memo=cache
-        ):
-            return False
-    if who.role == "bot" and H.actor_id(who.actor) != row["bot_id"] and not row["scope"].startswith("task:"):
-        return False
-    # A bot-wide file is its bot's: one cache serves files of many bots (a task's latest pages).
-    key = ("bot", row["bot_id"]) if row["scope"] == "bot" else row["scope"]
-    if key not in cache:
-        kind, _, ident = row["scope"].partition(":")
-        try:
-            if kind == "task":
-                auth.task(c, who, ident)
-            elif kind == "conversation":
-                auth.conversation(c, who, bot_home_merge.scope_home(c, ident))
-            elif not auth.bot_access(c, who, row["bot_id"])["read"]:
-                raise Problem("forbidden", "private", 403)
-            cache[key] = True
-        except Problem:
-            cache[key] = False
-    return cache[key]
+    return _origin_readable(c, auth, who, row, cache)
 
 
 def page_rows(c, ids):
