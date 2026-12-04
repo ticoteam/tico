@@ -1,5 +1,5 @@
 ---- MODULE MonitorLifecycle ----
-\* Formal model of the Tico Monitors & Task Engine lifecycle (Waves 0–3).
+\* Formal model of the Tico Monitors & Task Engine lifecycle (Waves 0–4).
 \*
 \* Action -> code mapping:
 \*   BotFinishOpen / BotFinishSnooze / BotFinishDone / EndTaskDuringRun -> backend/task_engine.py
@@ -14,6 +14,9 @@
 \*   WakeMonitorEnqueue / WakeMonitorSettleNote / WakeMonitorSettleWake -> backend/rules.py
 \*   ChatMonitorEnqueue / ChatMonitorAllow / ChatMonitorHoldOrDecideDown /
 \*       HumanResolvesChatHold / ChatHoldExpiresUnsent -> backend/org_rule_check.py
+\*   MoveForwardPass / EnterGatedStage / MoveForwardSkip / MoveForwardAdvance / PersonApproveOK ->
+\*       backend/stage_skips.py (assess, resolve_next) + backend/stage_rules.py (skip_problem) +
+\*       backend/task_verdicts.py (run, nudge) + backend/task_engine.py (advance, move, _may_push_past)
 \*
 \* Left out of the model: multi-task contention, wall-clock timestamps (modeled abstractly via
 \* RateWindowAdvances / SnoozeExpires / QuietFloor), and Decide prompt payloads.
@@ -36,11 +39,16 @@ VARIABLES
   wakePending,    \* "none" | "pending" | "settled"
   decideUp,       \* TRUE | FALSE (Decide available vs down/over-cap)
   monSnapshotVer, \* -1 when idle, else version captured before async Decide sweep
-  staleActionDone \* TRUE if a monitor mutated a task with a stale snapshot (`ApplyFixes = FALSE` bug)
+  staleActionDone,\* TRUE if a monitor mutated a task with a stale snapshot (`ApplyFixes = FALSE` bug)
+  stage,          \* "before_gate" | "gated" | "past" (relative to a stage with a Person OK requirement)
+  personOk,       \* "none" | "person" | "rule" ("rule" = illegal rule-stamped OK when ApplyFixes = FALSE)
+  moveVerdict     \* "none" | "pass" (stage rule's Decide verdict for Skip or Ready-to-leave move_forward)
 
 vars == <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
           checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
-          monSnapshotVer, staleActionDone>>
+          monSnapshotVer, staleActionDone, stage, personOk, moveVerdict>>
+
+stageVars == <<stage, personOk, moveVerdict>>
 
 Init ==
   /\ taskState = "open"
@@ -58,6 +66,9 @@ Init ==
   /\ decideUp = TRUE
   /\ monSnapshotVer = -1
   /\ staleActionDone = FALSE
+  /\ stage = "before_gate"
+  /\ personOk = "none"
+  /\ moveVerdict = "none"
 
 CanBump == version < MaxVersion
 NextVer(v) == v + 1
@@ -66,7 +77,7 @@ BotFinishOpen ==
   /\ runState = "running" /\ CanBump
   /\ runState' = "idle" /\ personRun' = FALSE /\ checkedNoAct' = FALSE /\ version' = NextVer(version)
   /\ UNCHANGED <<taskState, autoRunsInWin, limitHold, deferredJob, quietFlagged,
-                 silentDropped, chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone>>
+                 silentDropped, chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone, stageVars>>
 
 \* Snoozing drops any moot deferred job (released_how='moot') because snooze end creates a fresh wake
 BotFinishSnooze ==
@@ -75,7 +86,7 @@ BotFinishSnooze ==
   /\ deferredJob' = FALSE /\ limitHold' = FALSE /\ checkedNoAct' = FALSE
   /\ quietFlagged' = FALSE /\ version' = NextVer(version)
   /\ UNCHANGED <<autoRunsInWin, silentDropped, chatHold, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 BotFinishDone ==
   /\ runState = "running" /\ taskState = "open" /\ CanBump
@@ -83,7 +94,7 @@ BotFinishDone ==
   /\ deferredJob' = FALSE /\ limitHold' = FALSE /\ checkedNoAct' = FALSE /\ quietFlagged' = FALSE
   /\ version' = NextVer(version)
   /\ UNCHANGED <<autoRunsInWin, silentDropped, chatHold, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 EndTaskDuringRun ==
   /\ runState = "running" /\ taskState = "open" /\ CanBump
@@ -91,14 +102,14 @@ EndTaskDuringRun ==
   /\ deferredJob' = FALSE /\ limitHold' = FALSE /\ checkedNoAct' = FALSE /\ quietFlagged' = FALSE
   /\ version' = NextVer(version)
   /\ UNCHANGED <<runState, personRun, autoRunsInWin, silentDropped,
-                 chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone>>
+                 chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone, stageVars>>
 
 BotCrash ==
   /\ runState = "running"
   /\ runState' = "crashed" /\ personRun' = FALSE
   /\ UNCHANGED <<taskState, version, autoRunsInWin, limitHold, deferredJob, checkedNoAct,
                  quietFlagged, silentDropped, chatHold, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 MechanicalCrashRetry ==
   /\ runState = "crashed"
@@ -111,7 +122,7 @@ MechanicalCrashRetry ==
        /\ runState' = "idle" /\ limitHold' = TRUE /\ deferredJob' = TRUE
        /\ UNCHANGED autoRunsInWin
   /\ UNCHANGED <<taskState, personRun, version, checkedNoAct, quietFlagged, silentDropped,
-                 chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone>>
+                 chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone, stageVars>>
 
 SnoozeExpires ==
   /\ taskState = "snoozed" /\ runState = "idle" /\ CanBump
@@ -123,7 +134,7 @@ SnoozeExpires ==
        /\ limitHold' = TRUE /\ deferredJob' = TRUE
        /\ UNCHANGED <<runState, autoRunsInWin>>
   /\ UNCHANGED <<personRun, silentDropped, chatHold, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 WatcherComment ==
   /\ runState = "idle" /\ CanBump
@@ -131,18 +142,18 @@ WatcherComment ==
        /\ silentDropped' = TRUE /\ version' = NextVer(version)
        /\ UNCHANGED <<taskState, runState, personRun, autoRunsInWin, limitHold, deferredJob,
                       checkedNoAct, quietFlagged, chatHold, wakePending, decideUp,
-                      monSnapshotVer, staleActionDone>>
+                      monSnapshotVer, staleActionDone, stageVars>>
      ELSE IF autoRunsInWin < MaxAutoRuns THEN
        /\ taskState' = "open" /\ runState' = "running" /\ personRun' = FALSE
        /\ autoRunsInWin' = autoRunsInWin + 1
        /\ limitHold' = FALSE /\ deferredJob' = FALSE /\ checkedNoAct' = FALSE /\ quietFlagged' = FALSE
        /\ version' = NextVer(version)
-       /\ UNCHANGED <<silentDropped, chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone>>
+       /\ UNCHANGED <<silentDropped, chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone, stageVars>>
      ELSE
        /\ taskState' = "open" /\ limitHold' = TRUE /\ deferredJob' = ApplyFixes
        /\ checkedNoAct' = FALSE /\ quietFlagged' = FALSE /\ version' = NextVer(version)
        /\ UNCHANGED <<runState, personRun, autoRunsInWin, silentDropped,
-                      chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone>>
+                      chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone, stageVars>>
 
 PersonMessage ==
   /\ runState = "idle" /\ taskState \in {"open", "snoozed", "done"} /\ CanBump
@@ -151,14 +162,14 @@ PersonMessage ==
   /\ limitHold' = FALSE /\ deferredJob' = FALSE /\ checkedNoAct' = FALSE /\ quietFlagged' = FALSE
   /\ version' = NextVer(version)
   /\ UNCHANGED <<autoRunsInWin, silentDropped, chatHold, wakePending,
-                 decideUp, monSnapshotVer, staleActionDone>>
+                 decideUp, monSnapshotVer, staleActionDone, stageVars>>
 
 RateWindowAdvances ==
   /\ autoRunsInWin > 0
   /\ autoRunsInWin' = autoRunsInWin - 1
   /\ limitHold' = IF deferredJob /\ (autoRunsInWin - 1 < MaxAutoRuns) THEN FALSE ELSE limitHold
   /\ UNCHANGED <<taskState, runState, personRun, version, deferredJob, checkedNoAct, quietFlagged,
-                 silentDropped, chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone>>
+                 silentDropped, chatHold, wakePending, decideUp, monSnapshotVer, staleActionDone, stageVars>>
 
 PacedReadmit ==
   /\ deferredJob = TRUE /\ runState = "idle" /\ taskState = "open"
@@ -166,7 +177,7 @@ PacedReadmit ==
   /\ runState' = "running" /\ personRun' = FALSE /\ autoRunsInWin' = autoRunsInWin + 1
   /\ deferredJob' = FALSE /\ limitHold' = FALSE /\ checkedNoAct' = FALSE
   /\ UNCHANGED <<taskState, version, quietFlagged, silentDropped, chatHold, wakePending,
-                 decideUp, monSnapshotVer, staleActionDone>>
+                 decideUp, monSnapshotVer, staleActionDone, stageVars>>
 
 \* Quiet floor: ignores `checkedNoAct` (leave_alone) when ApplyFixes=TRUE!
 \* When ApplyFixes=FALSE, honoring `leave_alone` breaks StuckFree!
@@ -176,14 +187,14 @@ QuietFloor ==
   /\ quietFlagged' = TRUE
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, silentDropped, chatHold, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 MonitorStartSweep ==
   /\ monSnapshotVer = -1 /\ taskState \in {"open", "snoozed"}
   /\ monSnapshotVer' = version
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending,
-                 decideUp, staleActionDone>>
+                 decideUp, staleActionDone, stageVars>>
 
 \* Monitor decides `leave_alone(recheck)`: sets checkedNoAct, changes no task state
 MonitorLeaveAlone ==
@@ -191,7 +202,7 @@ MonitorLeaveAlone ==
   /\ monSnapshotVer' = -1
   /\ checkedNoAct' = TRUE
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
-                 quietFlagged, silentDropped, chatHold, wakePending, decideUp, staleActionDone>>
+                 quietFlagged, silentDropped, chatHold, wakePending, decideUp, staleActionDone, stageVars>>
 
 MonitorApplyWake ==
   /\ monSnapshotVer # -1 /\ decideUp = TRUE
@@ -201,47 +212,47 @@ MonitorApplyWake ==
          /\ staleActionDone' = TRUE
          /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold,
                         deferredJob, checkedNoAct, quietFlagged, silentDropped, chatHold,
-                        wakePending, decideUp>>
+                        wakePending, decideUp, stageVars>>
        ELSE
          UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold,
                      deferredJob, checkedNoAct, quietFlagged, silentDropped, chatHold,
-                     wakePending, decideUp, staleActionDone>>
+                     wakePending, decideUp, staleActionDone, stageVars>>
      ELSE IF runState = "idle" /\ taskState \in {"open", "snoozed"} /\ CanBump THEN
        IF autoRunsInWin < MaxAutoRuns THEN
          /\ taskState' = "open" /\ runState' = "running" /\ personRun' = FALSE
          /\ autoRunsInWin' = autoRunsInWin + 1
          /\ limitHold' = FALSE /\ deferredJob' = FALSE /\ checkedNoAct' = FALSE /\ quietFlagged' = FALSE
          /\ version' = NextVer(version)
-         /\ UNCHANGED <<silentDropped, chatHold, wakePending, decideUp, staleActionDone>>
+         /\ UNCHANGED <<silentDropped, chatHold, wakePending, decideUp, staleActionDone, stageVars>>
        ELSE
          /\ taskState' = "open" /\ limitHold' = TRUE /\ deferredJob' = TRUE
          /\ UNCHANGED <<runState, personRun, version, autoRunsInWin, checkedNoAct,
-                        quietFlagged, silentDropped, chatHold, wakePending, decideUp, staleActionDone>>
+                        quietFlagged, silentDropped, chatHold, wakePending, decideUp, staleActionDone, stageVars>>
      ELSE
        UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold,
                    deferredJob, checkedNoAct, quietFlagged, silentDropped, chatHold,
-                   wakePending, decideUp, staleActionDone>>
+                   wakePending, decideUp, staleActionDone, stageVars>>
 
 MonitorAbortsOnDecideDown ==
   /\ monSnapshotVer # -1 /\ decideUp = FALSE
   /\ monSnapshotVer' = -1
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending,
-                 decideUp, staleActionDone>>
+                 decideUp, staleActionDone, stageVars>>
 
 WakeMonitorEnqueue ==
   /\ wakePending \in {"none", "settled"}
   /\ wakePending' = "pending"
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, chatHold, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 WakeMonitorSettleNote ==
   /\ wakePending = "pending"
   /\ wakePending' = "settled"
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, chatHold, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 WakeMonitorSettleWake ==
   /\ wakePending = "pending" /\ taskState = "open" /\ runState = "idle"
@@ -252,28 +263,28 @@ WakeMonitorSettleWake ==
      ELSE
        /\ limitHold' = TRUE /\ deferredJob' = TRUE
        /\ UNCHANGED <<runState, personRun, autoRunsInWin, checkedNoAct, quietFlagged>>
-  /\ UNCHANGED <<taskState, version, silentDropped, chatHold, decideUp, monSnapshotVer, staleActionDone>>
+  /\ UNCHANGED <<taskState, version, silentDropped, chatHold, decideUp, monSnapshotVer, staleActionDone, stageVars>>
 
 ChatMonitorEnqueue ==
   /\ chatHold \in {"none", "delivered", "canceled"}
   /\ chatHold' = "evaluating"
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 ChatMonitorAllow ==
   /\ chatHold = "evaluating" /\ decideUp = TRUE
   /\ chatHold' = "delivered"
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 ChatMonitorHoldOrDecideDown ==
   /\ chatHold = "evaluating"
   /\ chatHold' = "held_human"
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 ChatMonitorSettle == ChatMonitorAllow \/ ChatMonitorHoldOrDecideDown
 
@@ -282,20 +293,70 @@ HumanResolvesChatHold ==
   /\ chatHold' \in {"delivered", "canceled"}
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 ChatHoldExpiresUnsent ==
   /\ chatHold = "held_human"
   /\ chatHold' = "canceled"
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, wakePending, decideUp,
-                 monSnapshotVer, staleActionDone>>
+                 monSnapshotVer, staleActionDone, stageVars>>
 
 ToggleDecide ==
   /\ decideUp' = ~decideUp
   /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
                  checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending,
+                 monSnapshotVer, staleActionDone, stageVars>>
+
+\* Decide returns `pass` on a stage rule's Move forward check (Skip from before_gate, or Ready-to-leave in gated).
+MoveForwardPass ==
+  /\ taskState = "open" /\ decideUp = TRUE
+  /\ stage \in {"before_gate", "gated"} /\ moveVerdict = "none"
+  /\ moveVerdict' = "pass"
+  /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
+                 checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
+                 monSnapshotVer, staleActionDone, stage, personOk>>
+
+\* Task leaves the pre-gate stage and enters the stage that requires a Person OK (new visit clears moveVerdict).
+EnterGatedStage ==
+  /\ taskState = "open" /\ stage = "before_gate"
+  /\ stage' = "gated" /\ moveVerdict' = "none"
+  /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
+                 checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
+                 monSnapshotVer, staleActionDone, personOk>>
+
+\* Stage rule's Skip (move_forward) tries to jump past the Person OK stage from before_gate.
+\* With ApplyFixes=TRUE, skip_problem / task_engine.move vetoes skipping a people_only stage so the task enters gated.
+MoveForwardSkip ==
+  /\ taskState = "open" /\ stage = "before_gate" /\ moveVerdict = "pass"
+  /\ stage' = IF ApplyFixes THEN "gated" ELSE "past"
+  /\ moveVerdict' = "none"
+  /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
+                 checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
+                 monSnapshotVer, staleActionDone, personOk>>
+
+\* Stage rule's Ready-to-leave (move_forward) tries to advance out of the Person OK stage on a Decide pass verdict.
+\* With ApplyFixes=TRUE, task_engine.advance requires a real person's OK (personOk = "person") and never stamps one.
+MoveForwardAdvance ==
+  /\ taskState = "open" /\ stage = "gated" /\ moveVerdict = "pass"
+  /\ IF ApplyFixes THEN
+       /\ personOk = "person"
+       /\ stage' = "past" /\ moveVerdict' = "none"
+       /\ UNCHANGED personOk
+     ELSE
+       /\ stage' = "past" /\ moveVerdict' = "none"
+       /\ personOk' \in {personOk, "rule"}
+  /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
+                 checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
                  monSnapshotVer, staleActionDone>>
+
+\* A real person satisfies the stage's Person OK requirement (the only way personOk becomes "person").
+PersonApproveOK ==
+  /\ taskState = "open" /\ stage = "gated" /\ personOk = "none"
+  /\ personOk' = "person"
+  /\ UNCHANGED <<taskState, runState, personRun, version, autoRunsInWin, limitHold, deferredJob,
+                 checkedNoAct, quietFlagged, silentDropped, chatHold, wakePending, decideUp,
+                 monSnapshotVer, staleActionDone, stage, moveVerdict>>
 
 Next ==
   \/ BotFinishOpen \/ BotFinishSnooze \/ BotFinishDone \/ EndTaskDuringRun
@@ -307,6 +368,7 @@ Next ==
   \/ ChatMonitorEnqueue \/ ChatMonitorAllow \/ ChatMonitorHoldOrDecideDown
   \/ HumanResolvesChatHold \/ ChatHoldExpiresUnsent
   \/ ToggleDecide
+  \/ MoveForwardPass \/ EnterGatedStage \/ MoveForwardSkip \/ MoveForwardAdvance \/ PersonApproveOK
 
 TypeOK ==
   /\ taskState \in {"open", "snoozed", "done", "closed"}
@@ -314,10 +376,16 @@ TypeOK ==
   /\ autoRunsInWin <= MaxAutoRuns
   /\ chatHold \in {"none", "evaluating", "held_human", "delivered", "canceled"}
   /\ wakePending \in {"none", "pending", "settled"}
+  /\ stage \in {"before_gate", "gated", "past"}
+  /\ personOk \in {"none", "person", "rule"}
+  /\ moveVerdict \in {"none", "pass"}
 
 NoSilentDrop == silentDropped = FALSE
 NoStaleMonitorAction == staleActionDone = FALSE
 LimitHoldImpliesDeferred == limitHold => deferredJob
+MoveForwardNeverPassesPersonOK ==
+  /\ personOk # "rule"
+  /\ (stage = "past" => personOk = "person")
 
 Fairness ==
   /\ WF_vars(MechanicalCrashRetry)
