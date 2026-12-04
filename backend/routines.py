@@ -129,10 +129,13 @@ def create(c, actor, bot, fields, *, key=None, at=None):
     """A new routine for `bot`: an automation of its own, one turn of the bot on the routine's time, event or webhook,
     whose flow names the routine as its source. With `key`, a routine the bot has ever had under that key is never made
     again, so one a person deleted or changed stays so: its `row` is returned. `at` (a demo build's clock) is the time
-    its first run is due after."""
+    its first run is due after. As the cutover moved them (backend/redesign_migration.py `_routines`): a message bot's
+    routine starts off (the bot retires with its inbox), text past an automation's limit is cut to fit and starts off
+    for its owner to finish, and the Librarian's briefing becomes the hub's Market briefing built-in, so the two never
+    both run."""
     bot = (H.resolve_bot(c, bot) or {}).get("id", H.actor_id(bot))  # a routine names its bot by id
     entry = validate(fields)
-    from . import automations, person_only
+    from . import automation_flow as F, automations, person_only
 
     # more runs cost more: the owner's
     person_only.gate(c, actor, "cost", f"add a routine for {bot}: {entry['title']}")
@@ -141,20 +144,38 @@ def create(c, actor, bot, fields, *, key=None, at=None):
     sid = bot + ":" + (key or H.new_id()[:12])
     if key is not None and had(c, bot, key):
         return row(c, sid)
-    flow = {
-        "name": entry["title"][:120],
-        "owner": "bot:" + bot,
-        "enabled": bool(fields.get("enabled", True)),
-        "trigger": _trigger(entry),
-        "steps": [
-            {"id": "turn", "type": "bot_turn", "bot": "bot:" + bot, "prompt": entry["instructions"] or DEFAULT_TEXT}
-        ],
-        "source": {"kind": "routine", "id": sid},
-    }
-    aid = "auto_" + H.new_id()
-    automations._save(c, actor, aid, automations._checked(c, flow, wake_steps=False), None, via="routine")
-    if at is not None and flow["trigger"]["type"] == "schedule":
-        due = automations._iso(automations._due(flow["trigger"], at))
+    text = entry["instructions"] or DEFAULT_TEXT
+    enabled = bool(fields.get("enabled", True)) and bot not in {b["bot"] for b in message_bot_mailboxes(c)}
+    if len(text) > F.MAX_PROMPT:
+        text, enabled = text[: F.MAX_PROMPT], False
+    trigger = _trigger(entry)
+    source = {"kind": "routine", "id": sid}
+    briefing = {"bot": bot, "title": entry["title"], "routine_key": key, "event_name": entry["on"] or None}
+    if trigger["type"] == "schedule" and automations.is_briefing_routine(briefing):
+        aid = "auto_builtin_" + automations.BRIEFING_KEY
+        found = c.execute("SELECT * FROM automations WHERE id=?", (aid,)).fetchone()
+        if found and found["deleted_at"]:
+            c.execute("UPDATE automations SET deleted_at=NULL WHERE id=?", (aid,))
+        flow = {
+            **automations.briefing_flow(trigger["cron"], trigger["tz"], text),
+            "builtin": True,
+            "enabled": enabled,
+            "source": source,
+        }
+        before = automations.flow_of(found) if found else None
+    else:
+        aid, before = "auto_" + H.new_id(), None
+        flow = {
+            "name": entry["title"][:120],
+            "owner": "bot:" + bot,
+            "enabled": enabled,
+            "trigger": trigger,
+            "steps": [{"id": "turn", "type": "bot_turn", "bot": "bot:" + bot, "prompt": text}],
+            "source": source,
+        }
+    automations._save(c, actor, aid, automations._checked(c, flow, wake_steps=False), before, via="routine")
+    if at is not None and trigger["type"] == "schedule":
+        due = automations._iso(automations._due(trigger, at))
         c.execute("UPDATE automations SET next_due_at=? WHERE id=?", (due, aid))
     H.event(c, actor, "routine.created", sid, {"bot": bot, "cron": entry["cron"], "on": entry["on"], "automation": aid})
     return row(c, sid)

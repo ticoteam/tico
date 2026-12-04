@@ -263,6 +263,46 @@ def test_a_routine_made_after_the_cutover_is_an_automation_with_no_old_row(api):
     ]
 
 
+def test_a_routine_made_for_a_message_bot_or_with_text_past_the_limit_starts_off(api):
+    """As the cutover moved them: a message bot's routine starts off, and text an automation cannot take is cut to fit
+    and starts off for its owner to finish, never refused (a seed would stop at it)."""
+    from backend import routines
+
+    first_start(api)
+    post(api, "access/humans/ana", {"inbox_bot": "inbox", "mailbox": "ana@acme.example"})
+    with db(api).transaction() as c:
+        mailbot = routines.create(c, "human:ana", "inbox", {"title": "Morning sort", "cron": "0 8 * * *"}, key="sort")
+        long = routines.create(
+            c, "human:ana", "assistant", {"title": "Long", "cron": "0 8 * * *", "text": "x" * (F.MAX_PROMPT + 5)}
+        )
+    assert mailbot["enabled"] == 0
+    assert long["enabled"] == 0 and long["playbook"] == "x" * F.MAX_PROMPT
+
+
+def test_a_librarian_briefing_routine_made_after_the_cutover_is_the_market_briefing_builtin(api):
+    from backend import routines
+    from backend.tests.helpers.market import _librarian
+
+    _librarian(api)
+    first_start(api)
+    with db(api).transaction() as c:
+        made = routines.create(
+            c,
+            "human:ana",
+            "librarian",
+            {"title": "Market briefing", "cron": "0 7 * * 1-5", "timezone": "America/New_York", "text": "Brief us."},
+            key="market-briefing",
+        )
+    assert made["automation"] == "auto_builtin_market_briefing" and made["enabled"] == 1
+    flow = json.loads(rows(api, "SELECT flow FROM automations WHERE id=?", (made["automation"],))[0]["flow"])
+    assert flow["trigger"] == {"type": "schedule", "cron": "0 7 * * 1-5", "tz": "America/New_York"}
+    assert flow["steps"][0]["prompt"] == "Brief us." and flow["steps"][1]["do"] == "post_update"
+    assert flow["source"] == {"kind": "routine", "id": "librarian:market-briefing"}
+    assert rows(api, "SELECT count(*) AS n FROM automations WHERE name='Market briefing' AND deleted_at IS NULL") == [
+        {"n": 1}
+    ]
+
+
 def test_the_hubs_what_wakes_bots_is_adopted_not_doubled(api):
     from backend import automations
 
