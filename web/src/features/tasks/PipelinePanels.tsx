@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { reasonIn, useAction } from '@/actions';
-import { useActors } from '@/data';
+import { useIdentities } from '@/data/directory';
 import {
   leaveWords,
   lockedReq,
@@ -267,7 +267,7 @@ function PipelineEditorPanel({
   const rec = useQuery({ ...pipelineSettingsQuery(p?.id ?? ''), enabled: !!p && !fresh });
   const monitorsQ = useQuery({ ...monitorsQuery(`pipeline:${p?.id ?? ''}`), enabled: !!p && !fresh });
   const factories = useQuery(factoryChoicesQuery).data;
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const save = useAction('tasks.savePipeline');
   const create = useAction('tasks.createPipeline');
   const cards = useCards();
@@ -796,7 +796,7 @@ function StageEditorPanel({
   const rec = useQuery({ ...pipelineSettingsQuery(pipeline), enabled: !!p });
   const skipRulesQ = useQuery({ ...stageRulesQuery('active'), enabled: !!p });
   const monitorsQ = useQuery({ ...monitorsQuery(`stage:${stageId}`), enabled: !!p });
-  const actors = useActors();
+  const actors = useIdentities()?.actors ?? [];
   const save = useAction('tasks.savePipeline');
   const qc = useQueryClient();
   const cards = useCards();
