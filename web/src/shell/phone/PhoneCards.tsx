@@ -16,7 +16,7 @@ import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { DockSlot } from '@/kit/Dock';
 import { Icon } from '@/kit/Icon';
 import { setOfflineSlot } from '@/kit/OfflineBar';
-import { coldOf, KEYBOARD_CLOSED, openOf, stuckToBottom, watchKeyboard, type Keys } from '@/lib';
+import { coldOf, openOf, stuckToBottom, watchKeyboard, type Keys } from '@/lib';
 import { Dot } from '@/tico/dot';
 import { setThreadSheet, useThreadSheet } from '@/tico/threads/state';
 import { TICO_MARK } from '@/shell/layout';
@@ -314,15 +314,12 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     };
     el.addEventListener('focusin', update);
     el.addEventListener('focusout', later);
-    // the iPhone app's drag closed the keyboard: the field lost the focus with no focusout (lib/keyboard closeKeyboard)
-    window.addEventListener(KEYBOARD_CLOSED, later);
     return () => {
       stop();
       clearTimeout(blur);
       cancelAnimationFrame(frame);
       el.removeEventListener('focusin', update);
       el.removeEventListener('focusout', later);
-      window.removeEventListener(KEYBOARD_CLOSED, later);
     };
   }, []);
 

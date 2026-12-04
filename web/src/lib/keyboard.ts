@@ -34,7 +34,6 @@ export function watchKeyboard(onChange: (keys: Keys) => void): () => void {
   vv.addEventListener('scroll', apply);
   window.addEventListener('focusin', apply);
   window.addEventListener('focusout', later);
-  window.addEventListener(KEYBOARD_CLOSED, later);
   apply();
   return () => {
     cancelAnimationFrame(raf);
@@ -43,7 +42,6 @@ export function watchKeyboard(onChange: (keys: Keys) => void): () => void {
     vv.removeEventListener('scroll', apply);
     window.removeEventListener('focusin', apply);
     window.removeEventListener('focusout', later);
-    window.removeEventListener(KEYBOARD_CLOSED, later);
   };
 }
 
@@ -57,24 +55,25 @@ export function stuckToBottom(el: Element | null): HTMLElement[] {
   );
 }
 
-/** Sent on window once closeKeyboard has taken the focus from a field: what follows the keyboard (the phone bar, the
-    lift over the keys) listens for it as for a focusout, which the field's own handlers never hear. */
-export const KEYBOARD_CLOSED = 'tico:keyboard-closed';
+let closing = false;
+
+/** True while the iPhone app closes the keyboard (closeKeyboard): a field that saves when it loses focus checks this
+    and keeps its draft, unsaved, instead. Everything else a blur does (the phone bar, the composer's offline notice)
+    runs as for any blur. */
+export function closingKeyboard(): boolean {
+  return closing;
+}
 
 /** The iPhone app has no Done bar over the keyboard (ios/TicoCore KeyboardBar): a drag down the page calls this to close
-    the keyboard. The field loses focus, but the page is not told, so a field that saves when it loses focus (a goal, a
-    title) keeps its draft unsaved, open for the next tap; its own Enter or Save still saves. */
+    the keyboard. The field loses focus as usual, but a field that saves on blur does not save (closingKeyboard); its
+    own Enter or Save still saves. */
 export function closeKeyboard(): void {
   const field = document.activeElement;
   if (!(field instanceof HTMLElement) || field === document.body) return;
-  const hush = (e: Event) => e.stopImmediatePropagation();
-  window.addEventListener('focusout', hush, true);
-  window.addEventListener('blur', hush, true);
+  closing = true;
   try {
     field.blur();
   } finally {
-    window.removeEventListener('focusout', hush, true);
-    window.removeEventListener('blur', hush, true);
+    closing = false;
   }
-  window.dispatchEvent(new Event(KEYBOARD_CLOSED));
 }

@@ -3,7 +3,8 @@ import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor, type Directory } from '@/data';
-import { useOfflineSlot } from '@/kit/OfflineBar';
+import { setOfflineSlot, useOfflineSlot } from '@/kit/OfflineBar';
+import { closeKeyboard } from '@/lib/keyboard';
 import { Toasts } from '@/kit/Toast';
 import { Composer, readDraft } from './Composer';
 
@@ -37,6 +38,24 @@ function mount(props: Partial<Parameters<typeof Composer>[0]> = {}) {
 beforeEach(() => {
   queryClient.clear();
   queryClient.setQueryData<Directory>(directoryQuery.queryKey, { actors, byId: {} });
+});
+
+describe('the iPhone app closing the keyboard with a drag', () => {
+  it('hands the offline notice back to the phone bar, and the draft stays in the box, unsent', () => {
+    const bar = document.createElement('div');
+    act(() => setOfflineSlot('bar', bar));
+    onTestFinished(() => setOfflineSlot('bar', null, bar));
+    const onSend = mount();
+    const slot = renderHook(() => useOfflineSlot());
+    act(() => box().focus());
+    type('half a thought');
+    expect(slot.result.current).not.toBe(bar);
+    act(() => closeKeyboard());
+    expect(document.activeElement).not.toBe(box());
+    expect(slot.result.current).toBe(bar);
+    expect(box().value).toBe('half a thought');
+    expect(onSend).not.toHaveBeenCalled();
+  });
 });
 
 describe('names after @', () => {
