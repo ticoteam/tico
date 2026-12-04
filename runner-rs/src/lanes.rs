@@ -393,7 +393,18 @@ mod tests {
         (known.iter().map(text_of).collect(), max)
     }
 
-    /// The current server, then every kept release (contracts/runner/releases/<version>, from the supported floor).
+    /// Capabilities a kept release's server takes but no runner it serves sends: the contract's `retired` values,
+    /// which scripts/check_wire_contract.py also leaves out of each kept copy.
+    fn retired_capabilities() -> Vec<String> {
+        let wire = read(&contract().join("wire.json"));
+        wire["retired"]["heartbeat.request.capabilities[]"]["values"]
+            .as_array()
+            .map(|values| values.iter().map(text_of).collect())
+            .unwrap_or_default()
+    }
+
+    /// The current server, then every kept release (contracts/runner/releases/<version>, from the supported floor), each
+    /// kept release without the retired capabilities.
     fn servers() -> Vec<(String, Vec<String>, usize)> {
         let mut found = vec![("current".to_string(), contract().join("requests.json"))];
         let mut kept: Vec<PathBuf> = std::fs::read_dir(contract().join("releases"))
@@ -410,10 +421,14 @@ mod tests {
             let version = path.parent().unwrap().file_name().unwrap();
             found.push((version.to_string_lossy().into(), path));
         }
+        let retired = retired_capabilities();
         found
             .into_iter()
             .map(|(name, path)| {
-                let (known, max) = takes(&path);
+                let (mut known, max) = takes(&path);
+                if name != "current" {
+                    known.retain(|c| !retired.contains(c));
+                }
                 (name, known, max)
             })
             .collect()
@@ -488,38 +503,11 @@ mod tests {
         assert!(!capabilities(false).contains(&COMPUTER_LOGINS));
     }
 
-    /// The hubs between the floor and today, by what each added to the floor's Heartbeat capabilities (git tags).
-    fn releases_since_floor(floor: &[String]) -> Vec<(String, Vec<String>)> {
-        let mut known = floor.to_vec();
-        let mut found = vec![];
-        for (release, added) in [
-            ("0.6.0-rc.23", &[crate::browser::CAPABILITY][..]),
-            ("0.6.0-rc.30", &[FORK_SESSION, FRESH_SESSION][..]),
-            ("0.6.16", &[PLAN_USAGE][..]),
-            (
-                "0.6.37",
-                &[crate::claude_login::CAPABILITY, PLAN_SWITCH_RESUME][..],
-            ),
-            ("0.6.71", &[VOICE_SESSIONS][..]),
-            ("0.6.76", &[crate::fetch_fresh::PUSH_HINTS][..]),
-            // Merged after 0.6.79 and before voice_inputs_v1, which only today's hub (current) knows.
-            ("0.6.79+", &[VOICE_SESSION_RESUME][..]),
-        ] {
-            known.extend(added.iter().map(|c| c.to_string()));
-            found.push((release.to_string(), known.clone()));
-        }
-        found
-    }
-
     #[test]
     fn a_new_runner_checks_in_with_every_supported_server_and_keeps_what_it_knows() {
         let _turn = holding();
-        let mut servers = servers();
-        let floor = servers[1].1.clone(); // the oldest kept release: the supported floor
-        for (release, known) in releases_since_floor(&floor) {
-            servers.push((release, known, 32));
-        }
-        for (server, known, max) in servers {
+        // Today's server and every kept release from the supported floor on (the server pauses any older runner).
+        for (server, known, max) in servers() {
             for indexed in [true, false] {
                 release_all();
                 let (kept, tries) = negotiate(&known, max, indexed);

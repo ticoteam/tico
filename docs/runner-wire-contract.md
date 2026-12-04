@@ -52,10 +52,15 @@ and receives an attach ticket. The exit redeems its one-use ticket with its runn
 `runners/me/browser-exit/tunnels/redeem` to receive the credential. The hub returns HTTP 409 with
 `model_exit_offline` for a missing link or `model_exit_stale` for a stale binding.
 
-A runner and a server work together when each is on the current or the previous minor release, in either direction.
-The server's floor (`MIN_RUNNER_RELEASE`, 0.6.450, and the standing window below) pauses any runner below it, and it can
-still read the update feed to update; the kept release copies start at 0.6.450. `scripts/check_wire_contract.py` checks
-the current contract against each kept release copy in both directions and fails on any break.
+A runner and a server work together, in either direction, when the runner is at or above the server's floor:
+`MIN_RUNNER_RELEASE` (0.6.450) and at most `MAX_RUNNER_LAG` (15) patch releases behind the server's own release on its
+minor line (below). The server pauses any runner below it, which can still read the update feed to update.
+`scripts/check_wire_contract.py` checks the current contract, both ways, against each kept release copy inside that
+window and fails on any break.
+
+A release copy is kept as that release shipped it. When a field or enum value goes from the server, the contract lists
+it under `retired` in `wire.json`, with what in that release's runner shows it never sends or reads it; the check takes
+each copy without those entries, and fails on an entry no kept copy names any more.
 
 ## Compatibility rules
 
@@ -95,7 +100,8 @@ finishes. Replays require that person's current task access and the same compute
 they do not require a live execution lease.
 
 - **New answer field**: add it as optional. A new required field breaks the old server for a new runner.
-- **Removing or retyping an answer field**: not inside the window. Stop reading it first, and drop it two minors later.
+- **Removing or retyping an answer field**: not inside the window. Stop reading it first, and drop it once no kept
+  copy's runner reads it, listing it under `retired` while a kept copy still names it.
 - **Nullability**: making a field nullable is a retype. Readers that do not expect `null` break.
 - **New enum value in an answer**: only for a string marked `x-open-enum`, whose readers handle values they do not know
   (an unknown event-stream kind makes the runner read everything again). Any other enum is closed.
@@ -136,9 +142,9 @@ The oldest runner release the server gives work to (`floor` in `backend/runner_v
 A runner below the floor is paused: its claims answer `{"attempt": null, "paused": "<why>"}`, it logs the reason, and
 Computers shows it as incompatible. It is not refused outright, and `GET runners/desired` still gives it the release to
 update to. A runner that does not report a release (a development checkout) is never paused, and a development
-server, which has no release, applies `MIN_RUNNER_RELEASE` alone. Because no runner more than `MAX_RUNNER_LAG` releases
-behind gets work, a path kept only for older runners can go once that many releases have shipped since the runner
-stopped needing it.
+server, which has no release, applies `MIN_RUNNER_RELEASE` alone. A runner exactly `MAX_RUNNER_LAG` releases
+behind still gets work, so a path kept only for older runners can go once the server is more than `MAX_RUNNER_LAG`
+releases (16 or more) past the last release whose runner needs it.
 
 ## Changing the contract
 
@@ -150,7 +156,8 @@ stopped needing it.
 4. Run `python3 scripts/check_wire_contract.py` and `cargo test --locked wire::` in `runner-rs`.
 
 At each release cut, keep that release's copy with `python3 scripts/check_wire_contract.py --snapshot X.Y.Z`. This
-also removes copies older than the previous minor.
+also removes the copies outside the window: below `MIN_RUNNER_RELEASE`, or more than `MAX_RUNNER_LAG` patch releases
+behind the newest copy on its minor line.
 
 Make-page requests are claimed only by runners advertising `make_page`. The optional `attempt.make_page.task`
 names the target task; `task_context` remains references only. The runner uses a fresh session and disposable scratch,

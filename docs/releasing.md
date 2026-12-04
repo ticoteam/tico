@@ -266,7 +266,7 @@ What a server accepts is what the code enforces. This is the matrix the release 
 |---|---|---|
 | Database | made or upgraded by v0.6.0 (the compatibility floor) or later, up to this release's migrations | `backend/migrations` `preflight`, before the first write |
 | Runner | release `MIN_RUNNER_RELEASE` (0.6.450) and newer, and at most `MAX_RUNNER_LAG` (15) patch releases behind the server's own release on its minor line | `backend/runner_versions.py` `floor`: claims from an older runner are paused, with the reason, and it still updates |
-| Runner wire | the current and previous minor release, both directions | `scripts/check_wire_contract.py`, [runner-wire-contract.md](runner-wire-contract.md) |
+| Runner wire | the kept release copies inside the runner window (from `MIN_RUNNER_RELEASE`, at most `MAX_RUNNER_LAG` patch releases behind the newest), both directions | `scripts/check_wire_contract.py`, [runner-wire-contract.md](runner-wire-contract.md) |
 | Desktop app | the release's own version, or the previous release's files when the shell did not change | the release workflow; see [Desktop apps follow the release](#desktop-apps-follow-the-release) |
 
 A database below the floor (made by Tico 0.5 or older, or not by Tico) is refused: "This database was made by a Tico
@@ -348,7 +348,8 @@ Per install, in this order:
 5. **Let the computers follow.** Each runner sees the new server release, stops taking work and hands its turns back
    for up to `drain_timeout_seconds` (five minutes by default in `runner.json`), then updates. Its queued work resumes
    afterwards. A computer that has not yet updated keeps working while it waits, as long as its release is at least the
-   minimum in [Supported versions](#supported-versions), and the runner wire covers the current and previous minor release.
+   minimum in [Supported versions](#supported-versions) and within `MAX_RUNNER_LAG` releases of the server, which the
+   runner wire covers.
 
 Acme Team's record for the cutover is the checkpoint file, the tag `vX.Y.Z`, the old tag it left and the bot repository
 commits. Acme Ops repeats steps 1 to 5 with its own checkpoint (`pre-r1-acme-ops.sqlite`); its database is its own.

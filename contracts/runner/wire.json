@@ -75,6 +75,13 @@
     "complete.request.notes": "runner-rs/src/execute.rs serves_session: sent only when the server's features say run_notes",
     "complete.request.parent_message_id": "echoed only from the claim's message.parent_message_id, which only a server with native threads sends; an older server's claim has none, so the runner never sends it there"
   },
+  "retired": {
+    "x-note": "Fields (`fields`) and enum values (`values`) a kept release copy names that its runner never sends (requests) or reads (answers), so the server no longer has them. scripts/check_wire_contract.py takes each copy without them; an entry no kept copy names fails the check. Key: '<endpoint>.request|answer<path>', `[]` for an array's items.",
+    "heartbeat.request.capabilities[]": {"values": ["assignment_instances_v1", "assignment_cleanup_v1", "memory_tidy_packets_v1", "memory_tidy_keep_v1"], "x-note": "Not in runner-rs/src/lanes.rs CAPABILITIES at v0.6.450 (temporary assignments and the Nightly memory tidy pilot were retired before it)."},
+    "heartbeat.request.readiness": {"fields": ["appdriver"], "x-note": "The retired desktop-app driver: no runner-rs or runner_support code at v0.6.450 reports it."},
+    "heartbeat.answer": {"fields": ["assignments"], "x-note": "Always empty; runner-rs wire.rs HeartbeatAnswer at v0.6.450 has no such field (bots come from GET runners/assignments)."},
+    "claim.answer.attempt": {"fields": ["login_class", "mailboxes", "next_run"], "x-note": "runner-rs at v0.6.450 reads the attempt as JSON and never reads login_class or mailboxes; prompt.rs reads next_run only through util::truthy, where a missing field is false as [] was."}
+  },
   "$defs": {
     "BrowserCommandsAnswer": {
       "type": "object", "additionalProperties": false, "required": ["commands"],

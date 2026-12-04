@@ -3,10 +3,11 @@ snapshot it at a release, and refuse a change that breaks a runner or server ins
 
     python scripts/check_wire_contract.py                    # the check: current contract against each kept release
     python scripts/check_wire_contract.py --write-requests   # regenerate requests.json from backend/models.py
-    python scripts/check_wire_contract.py --snapshot 0.6.0   # keep the current contract as that release's copy
+    python scripts/check_wire_contract.py --snapshot 0.6.450 # keep the current contract as that release's copy
 
-The window is the current and the previous minor release, both ways: a runner of either works with a server of
-either. For every release copy inside the window (contracts/runner/releases/<version>/) the check asks four things:
+The window is the server's runner floor (backend/runner_versions.py): the release copies from MIN_RUNNER_RELEASE on and
+at most MAX_RUNNER_LAG patch releases behind the newest copy, on its minor line. For every release copy inside the
+window (contracts/runner/releases/<version>/) the check asks four things, both ways:
 
 1. old runner, new server, requests: does the current server take everything that release's runner may send?
 2. old runner, new server, answers: does that release's runner read everything the current server sends?
@@ -17,6 +18,10 @@ either. For every release copy inside the window (contracts/runner/releases/<ver
 A runner reads an answer leniently (unknown fields are ignored; an `x-open-enum` string takes values it does not
 know); a server reads a request strictly (backend/models_base.py Contract forbids unknown fields). Exit status: 0 when
 compatible, 1 with the breaks listed, 2 when the contract cannot be read.
+
+A release copy is kept as that release shipped it, and checked as its runner behaves: without what the current
+contract lists under `retired`, the fields and values the copy names but its runner never sends or reads. An entry that
+names nothing in any kept copy fails the check, so the list only lives as long as the copies that need it.
 """
 
 import argparse
@@ -98,10 +103,108 @@ def releases(directory=RELEASES):
 
 
 def window(kept):
-    """The copies inside the window: the newest two minor releases kept (the code here ships as the next release of
-    one of them, and runs with the other)."""
-    minors = sorted({version[:2] for version, _ in kept})[-2:]
-    return [(version, path) for version, path in kept if version[:2] in minors]
+    """The copies inside the window: from the runner floor (MIN_RUNNER_RELEASE) on, and at most MAX_RUNNER_LAG patch
+    releases behind the newest copy on its minor line. The code here ships after the newest copy, and its server pauses
+    any runner further behind (backend/runner_versions.py incompatible)."""
+    sys.path.insert(0, str(ROOT))
+    from backend import runner_versions
+
+    if not kept:
+        return []
+    major, minor, patch = kept[-1][0]
+    floor = max(
+        tuple(int(p) for p in runner_versions.MIN_RUNNER_RELEASE.split("-")[0].split(".")),
+        (major, minor, max(0, patch - runner_versions.MAX_RUNNER_LAG)),
+    )
+    return [(version, path) for version, path in kept if version >= floor]
+
+
+# --- what a kept release's runner never sends or reads -------------------------------------------------------------
+
+
+def _steps(key):
+    """'heartbeat.request.capabilities[]' -> ('heartbeat', 'request', ['capabilities', '[]'])."""
+    endpoint, side, *rest = key.split(".")
+    steps = []
+    for part in rest:
+        name = part.removesuffix("[]")
+        steps += ([name] if name else []) + (["[]"] if part.endswith("[]") else [])
+    return endpoint, side, steps
+
+
+def _targets(schema, root, steps):
+    """Every schema at `steps` below `schema`, through $ref and anyOf/oneOf/allOf options, as the objects in `root`
+    themselves, so changing one changes the copy."""
+    schema = resolve(schema, root)
+    if not isinstance(schema, dict):
+        return []
+    found = [t for key in ("anyOf", "oneOf", "allOf") for o in schema.get(key, []) for t in _targets(o, root, steps)]
+    if not steps:
+        return found + [schema]
+    step, rest = steps[0], steps[1:]
+    if step == "[]" and "items" in schema:
+        found += _targets(schema["items"], root, rest)
+    elif step in schema.get("properties", {}):
+        found += _targets(schema["properties"][step], root, rest)
+    return found
+
+
+def retire(copy, retired):
+    """(`copy` as its runner behaves, the (key, name) pairs of `retired` it held): a kept release's contract without
+    the fields (`fields`) and enum values (`values`) the current contract lists under `retired`."""
+    copy, held = json.loads(json.dumps(copy)), set()
+    for key, entry in retired.items():
+        if key.startswith("x-"):
+            continue
+        endpoint, side, steps = _steps(key)
+        end = copy["wire"]["endpoints"].get(endpoint, {})
+        if side not in end:
+            continue
+        root = copy["requests"] if side == "request" else copy["wire"]
+        for target in _targets(ref(end[side]), root, steps):
+            for name in entry.get("values", []):
+                if name in target.get("enum", []):
+                    target["enum"] = [v for v in target["enum"] if v != name]
+                    held.add((key, name))
+            for name in entry.get("fields", []):
+                if name in target.get("properties", {}):
+                    del target["properties"][name]
+                    target["required"] = [r for r in target.get("required", []) if r != name]
+                    held.add((key, name))
+    return copy, held
+
+
+def sent(endpoint, request, retired):
+    """A request a kept release recorded for `endpoint`, as its runner sends it: without what `retired` lists."""
+    request = json.loads(json.dumps(request))
+    for key, entry in retired.items():
+        found, side, steps = _steps(key) if not key.startswith("x-") else ("", "", [])
+        if (found, side) != (endpoint, "request"):
+            continue
+        nodes = [request]
+        for step in steps:
+            if step == "[]":
+                nodes = [node for node in nodes if isinstance(node, list)]
+            else:
+                nodes = [node[step] for node in nodes if isinstance(node, dict) and step in node]
+        for node in nodes:
+            if isinstance(node, list):
+                node[:] = [v for v in node if v not in entry.get("values", [])]
+            elif isinstance(node, dict):
+                for name in entry.get("fields", []):
+                    node.pop(name, None)
+    return request
+
+
+def stale(retired, held):
+    """The (key, name) pairs of `retired` that no kept copy holds: entries to delete."""
+    listed = {
+        (key, name)
+        for key, entry in retired.items()
+        if not key.startswith("x-")
+        for name in entry.get("values", []) + entry.get("fields", [])
+    }
+    return listed - held
 
 
 # --- validating a value --------------------------------------------------------------------------------------------
@@ -444,6 +547,7 @@ def ref(name):
 def breaks(new, old, old_name="the previous release"):
     """Every incompatibility between the contract `new` and a release copy `old`, in both directions."""
     found = []
+    old = retire(old, new["wire"].get("retired", {}))[0]
     new_wire, old_wire = new["wire"], old["wire"]
     gated = {k for k in new_wire.get("gated", {}) if not k.startswith("x-")}
     for name, old_end in old_wire["endpoints"].items():
@@ -544,14 +648,20 @@ def main(argv=None):
     if not kept:
         print("No release copy to compare with under", RELEASES.relative_to(ROOT))
         return 2
-    failed = False
+    failed, held = False, set()
+    retired = current["wire"].get("retired", {})
     for version, path in kept:
         name = ".".join(map(str, version))
-        found = breaks(current, load(path), name)
+        copy = load(path)
+        held |= retire(copy, retired)[1]
+        found = breaks(current, copy, name)
         print("%s: %s" % (name, "compatible both ways" if not found else "%d break(s)" % len(found)))
         for line in found:
             print("  " + line)
         failed = failed or bool(found)
+    for key, name in sorted(stale(retired, held)):
+        print("retired: %s %s names nothing in a kept release copy: delete it" % (key, name))
+        failed = True
     return 1 if failed else 0
 
 

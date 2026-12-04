@@ -10,7 +10,6 @@
    "config": {
     "compact_at": 250000,
     "harness": "hermes",
-    "max_run_minutes": 1440,
     "model": "hermes-profile",
     "name": "ops",
     "repo_access_mode": "own",
@@ -87,7 +86,6 @@
      "revision": 0,
      "sender_id": "human:ana",
      "seq": 1,
-     "session_agent_id": null,
      "source_message_id": null,
      "superseded_at": null,
      "to_actor": "bot:ops",
@@ -97,13 +95,13 @@
    "id": "00000000-0000-4000-8000-000000000001",
    "job_id": "00000000-0000-4000-8000-000000000002",
    "lane": "main",
-   "learned": {
-    "strategy": "No strategy saved yet.\n\nRules you always follow:\n- A bot's ask or task for a person is in plain words, says in one line why it matters, and uses no Markdown or file paths. Choices are optional."
-   },
+   "learned": null,
    "lease_seconds": 90,
    "lease_until": "2026-01-01T00:00:00.000000Z",
    "local_model_keys_only": true,
+   "login_class": "other",
    "mailbox_levels": {},
+   "mailboxes": [],
    "message": {
     "answered_by": null,
     "answered_by_id": null,
@@ -137,12 +135,12 @@
     "revision": 0,
     "sender_id": "human:ana",
     "seq": 1,
-    "session_agent_id": null,
     "source_message_id": null,
     "superseded_at": null,
     "to_actor": "bot:ops",
     "wait_s": null
    },
+   "next_run": [],
    "notes": [],
    "onboarding": "",
    "principal": "human:ana",

@@ -16,7 +16,7 @@ import uuid
 import pytest
 
 from backend import models as M
-from backend import releases, runner_versions
+from backend import runner_versions
 from backend import task_privacy as privacy
 from backend.store import H
 from backend.tests.helpers.api import assign, headers, post, runner  # noqa: F401  (the api fixture)
@@ -647,15 +647,31 @@ def test_the_committed_requests_are_the_servers_models():
 
 
 def kept():
-    # A copy below the minimum runner release is not served any more (runner_versions.MIN_RUNNER_RELEASE).
-    floor = releases.parse(runner_versions.MIN_RUNNER_RELEASE)[:3]
-    return [path for version, path in W.window(W.releases()) if version >= floor]
+    return [path for _, path in W.window(W.releases())]
+
+
+RETIRED = WIRE.get("retired", {})
 
 
 def test_the_contract_is_compatible_both_ways_with_every_release_in_the_window():
     assert kept(), "seed a release copy: python scripts/check_wire_contract.py --snapshot <version>"
+    held = set()
     for path in kept():
         assert W.breaks(CONTRACT, W.load(path), path.name) == [], path.name
+        held |= W.retire(W.load(path), RETIRED)[1]
+    assert W.stale(RETIRED, held) == set(), "a retired entry no kept copy names: delete it from wire.json"
+
+
+def test_a_retired_field_excuses_only_itself_and_only_while_a_kept_copy_names_it():
+    """`retired` lets a kept copy (as its release shipped it) stand for what its runner really does. Each entry is
+    the only thing between the copy and a break, and an entry that names nothing is reported, never kept silently."""
+    copy = W.load(kept()[0])
+    for key in [k for k in RETIRED if not k.startswith("x-")]:
+        without = json.loads(json.dumps(CONTRACT))
+        del without["wire"]["retired"][key]
+        assert W.breaks(without, copy), key
+    named = {**RETIRED, "heartbeat.answer": {"fields": [*RETIRED["heartbeat.answer"]["fields"], "never_sent"]}}
+    assert W.stale(named, W.retire(copy, named)[1]) == {("heartbeat.answer", "never_sent")}
 
 
 # The recorded requests of one turn, in the order a runner sends them.
@@ -674,7 +690,7 @@ def test_an_old_runners_requests_still_drive_this_server(api):
     """Old runner, new server: each kept release's recorded requests, replayed in turn order, are still taken, and
     what this server answers satisfies that release's contract as its runner reads it."""
     for path in kept():
-        old = W.load(path)["wire"]
+        old = W.retire(W.load(path), RETIRED)[0]["wire"]  # the copy as its runner reads answers
         computer = runner(api, label="Runner " + path.name)
         assign(api, computer, "ops", generation=current_generation(api, "ops"))
         # The computer reports its release first, as every runner does: a computer that never did is not served.
@@ -682,7 +698,7 @@ def test_an_old_runners_requests_still_drive_this_server(api):
         aid = ""
         for name, case in TURN:
             recorded = json.loads((path / W.FIXTURES / ("%s.%s.json" % (name, case))).read_text())
-            request = recorded["request"]
+            request = W.sent(name, recorded["request"], RETIRED)
             if name == "heartbeat":
                 # The runner the copy stands for reports that release, whatever its recorded heartbeat said.
                 request = {**request, "release": path.name}

@@ -1,5 +1,6 @@
 {
  "answer": {
+  "assignments": [],
   "browser_exit": false,
   "browser_exit_bots": [],
   "performance": true,
@@ -7,7 +8,6 @@
   "server_time": "2026-01-01T00:00:00.000000Z",
   "start_places": true,
   "subscription_accounts": true,
-  "subscription_usage_models": true,
   "subscription_usage_sources": true,
   "turns_at_once": null,
   "worktree_actions": [],
@@ -31,9 +31,12 @@
    "turns_at_once_v1",
    "private_lanes_v1",
    "model_subscriptions_v1",
+   "attempt_credentials_v1",
    "model_subscription_activation_v1",
    "browser_exit_v1",
+   "memory_tidy_packets_v1",
    "threads_v1",
+   "memory_tidy_keep_v1",
    "harness_allocation_v1",
    "make_page"
   ],
@@ -62,7 +65,7 @@
    "schema_version": 1,
    "worktrees": true
   },
-  "release": "0.6.450",
+  "release": "0.6.0",
   "update": {
    "error": "",
    "state": "idle",

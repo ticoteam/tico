@@ -581,8 +581,9 @@ floor gets no work, but still reads the release to update to.
 ## For maintainers
 
 Bump `MIN_RUNNER_RELEASE` in the release that changes the runner/server contract, and say so in the changelog. The
-standing window keeps every computer within `MAX_RUNNER_LAG` releases of the server, so a compatibility path for older
-runners can be deleted once that many releases have shipped past the runner that last needed it.
+standing window gives work only to computers at most `MAX_RUNNER_LAG` (15) releases behind the server, so a
+compatibility path for older runners can be deleted once the server is more than 15 releases (16 or more) past the
+last release whose runner needed it.
 Ship the server and runner image for that release together, and expect computers to move within a few minutes of
 the server's restart.
 
