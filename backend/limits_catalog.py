@@ -1558,6 +1558,8 @@ def patch_limits(request: Request, body: LimitPatch, deps: Injected) -> LimitsCa
 
     def work(c: Any) -> dict[str, Any]:
         fresh = deps.auth.fresh_identity(c, who)
+        if body.target == "alerts_company" and deps.auth.company_role(fresh) not in ("owner", "admin"):
+            raise Problem("forbidden", "Only an owner or admin changes the company alert cap", 403)
         _validate_scope(c, deps.auth, fresh, body.scope)
         _apply_patch(c, request, deps, fresh, body, via=fresh.via or None)
         return {"ok": True, "target": body.target}
