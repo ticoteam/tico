@@ -499,7 +499,7 @@ class JudgeThatNarrowsAccess(Judge):
 
     def __call__(self, state, questions, label=None):
         answer = super().__call__(state, questions, label)
-        if not str(label or "").startswith("rule-part@") and self.then:
+        if self.then:
             then, self.then = self.then, None
             then()
         return answer

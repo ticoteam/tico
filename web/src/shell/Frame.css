@@ -111,5 +111,3 @@ body.is-dragging .shell-place{pointer-events:none}
 .shell-trail>[aria-current]{color:var(--ink-2)}
 .shell-trail>.ico{flex:none;width:12px;height:12px;stroke-width:2;color:var(--faint)}
 /* the Agent bar's one line to a question with no task that waits on you outside its chat (routes/__root.tsx OwnerBar) */
-.bar-ask{display:block;padding:var(--s-2) var(--s-4);border-bottom:1px solid var(--line);font-size:var(--t-sm);color:var(--ink);text-decoration:none}
-.bar-ask:hover{text-decoration:underline}

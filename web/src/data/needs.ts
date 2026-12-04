@@ -6,8 +6,22 @@ import { queryClient } from './query-client';
 const PAGE = 200;
 const PAGES = 50;
 
+/** Each wait a Needs-you row stands for: a task's row lists every wait on it in `children` (backend/views_needs.py
+    group_tasks), each without the task, which is the row's; any other row is its one wait. Every id, OK binding and
+    ❓ in them is the server's own, so each wait is answered, snoozed and gone by its own id. */
+export const needsWaits = (it: NeedsYouItem): NeedsYouItem[] =>
+  it.children?.length ? it.children.map((w) => (w.task === undefined && it.task !== undefined ? { ...w, task: it.task } : w)) : [it];
+
+/** The kinds a task's row holds every wait of (backend/views_needs.py GROUPED_KINDS). */
+const GROUPED = new Set<NeedsYouItem['kind']>(['ask', 'question', 'task']);
+
+/** An item's place in Tico's saved order (backend/needs_order.py row_key): every wait on one task is that task's row,
+    `task:<id>`, so answering the wait that leads it keeps the row's place; any other item is its own id. */
+export const needsRowKey = (it: Pick<NeedsYouItem, 'id' | 'kind' | 'task_id'>): string =>
+  it.task_id && GROUPED.has(it.kind) ? `task:${it.task_id}` : it.id;
+
 /**
- * Every item of the Needs you list (GET /api/v2/needs-you), page after page: a page names the next with `next`. A
+ * Every item of the Needs you list (GET /api/v2/needs-you), page after page, each task's waits one by one (needsWaits): a page names the next with `next`. A
  * cursor from a list that moved meanwhile starts again from the top (`restart`), so what was read before it is dropped.
  */
 export async function needsYouItems(signal?: AbortSignal): Promise<NeedsYouItem[]> {
@@ -36,7 +50,7 @@ export async function needsYouRead(
       break;
     }
     if (r.restart) items.length = 0;
-    for (const it of r.items) items.push(it);
+    for (const it of r.items) for (const w of needsWaits(it)) items.push(w);
     if (!cursor || r.restart) {
       sorting = !!r.sorting;
       sortingUntil = r.sorting_until ?? null;

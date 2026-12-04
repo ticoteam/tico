@@ -9,7 +9,7 @@ why, served to the bot doing the work in its first turn there (runner-rs/src/pro
   reason the proposer receives, and nobody decides their own proposal. A proposed or retired note reaches no turn.
 - When: the claim hands the task's two lists (`for_task`) as text; the runner sends each once per session, again when
   its text changes or the session is new, and never in the system prompt, so the cached prefix stays the same.
-- Guards: a note may name a guard (`GUARDS`). That guard's refusal then quotes the note's why (`guard_why`).
+- Guards: a note may name a guard (`GUARDS`), kept with it; no write refuses on a guard now.
 """
 
 import json
@@ -369,7 +369,7 @@ def _active(c: Any, pipeline_id: str, stage_id: str | None) -> list[Row]:
 def _bullet(note: Row) -> str:
     evidence = f" ({note['evidence']})" if note["evidence"] else ""
     out = f"- {note['note']} Why: {note['why'].rstrip('.')}. Since {note['since']}{evidence}."
-    return out + " A guard refuses it." if note["guard"] else out
+    return out
 
 
 def render(title: str, notes: list[Row], propose: str) -> str:
@@ -412,22 +412,3 @@ def for_task(c: Any, task: Row) -> Row:
             if listed:
                 out["stage"] = listed
     return out
-
-
-def guard_why(c: Any, task: Row | None, guard: str) -> str:
-    """The why a guard's refusal adds: the active note that names it in the task's stage or pipeline (the stage's
-    first), else the guard's own why. Empty for a guard with neither."""
-    default = GUARDS.get(guard, "")
-    if task and task.get("pipeline_id"):
-        row = c.execute(
-            "SELECT n.*, s.name AS stage_name, p.name AS pipeline_name FROM pipeline_notes n "
-            "JOIN pipelines p ON p.id = n.pipeline_id LEFT JOIN stages s ON s.id = n.stage_id "
-            "WHERE n.pipeline_id=? AND n.guard=? AND n.state='active' AND (n.stage_id IS NULL OR n.stage_id=?) "
-            "ORDER BY n.stage_id IS NULL, n.position LIMIT 1",
-            (task["pipeline_id"], guard, task.get("stage_id")),
-        ).fetchone()
-        if row:
-            where = row["stage_name"] or row["pipeline_name"]
-            evidence = f", {row['evidence']}" if row["evidence"] else ""
-            return f"Why: {row['why'].rstrip('.')}. {where} note {row['id']} ({row['since']}{evidence})."
-    return f"Why: {default}" if default else ""

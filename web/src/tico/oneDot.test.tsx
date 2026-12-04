@@ -52,8 +52,9 @@ const NEEDS = [
   { id: 'q1', kind: 'question', task_id: 'a3', from_id: 'bot:qa', line: 'Which bundle?', since: '2026-11-20T09:02:00Z', task: brief(TASKS[2]!) },
   { id: 'access:x1', kind: 'access', from_id: 'bot:qa', line: 'Read TIDYAPP/web', since: '2026-11-20T09:03:00Z' },
 ];
-// GET /needs-you?count=true: `count` is every item, as For you draws one row each; `flow_count` (one per task) is not
-// what the menu shows
+// GET /needs-you?count=true: `count` is the rows, one per task with each wait in it, as For you draws them (these items
+// are listed ungrouped, as before the server grouped them); `flow_count` is not what the menu shows
+const ROWS = 3;
 const FLOW_COUNT = 3;
 const ENG = {
   id: 'eng',
@@ -86,7 +87,7 @@ beforeEach(() => {
     const body =
       u.pathname === '/api/v2/needs-you'
         ? u.searchParams.get('count')
-          ? { actor: ME, count: NEEDS.length, flow_count: FLOW_COUNT }
+          ? { actor: ME, count: ROWS, flow_count: FLOW_COUNT }
           : { actor: ME, items: NEEDS, next: null }
         : u.pathname === '/api/v2/tasks'
           ? // what Maya asked for: open, or finished (none)
@@ -122,10 +123,9 @@ it('the menu’s count, the board’s Dots and Tico’s status dots agree on wha
   const columns = [...document.querySelectorAll('.col-flow b')].map((b) => Number(b.textContent));
   expect(columns.reduce((a, b) => a + b, 0)).toBe(2);
 
-  // the menu: For you's rows, one per item (a3's OK and its ❓ are two), plus the request, which is no task; the Dots
-  // stay one per task
+  // the menu: For you's rows, one per task (a3's OK and its ❓ are one), plus the request, which is no task
   const tasks = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: /^Tasks/ });
-  await waitFor(() => expect(tasks.querySelector('.nav-flow')?.textContent).toBe(String(NEEDS.length)));
+  await waitFor(() => expect(tasks.querySelector('.nav-flow')?.textContent).toBe(String(NEEDS.length - 1)));
 
   // Tico's dots: of the tasks she asked for that someone else holds, only the same two, amber
   expect(await screen.findByRole('button', { name: '2 tasks wait on you' })).toBeTruthy();

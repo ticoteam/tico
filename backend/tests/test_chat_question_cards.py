@@ -3,7 +3,6 @@ ride on its message to the readers of that message, and a tap is a post in that 
 (POST /api/v2/threads/{id}/messages with `ask`), which answers it once. Synthetic rows only: the fictional company's
 people and bots."""
 
-from backend import org_rule_check
 from backend import question_marks as Q
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.org_rule_check import COLOR, NEEDLE, ruled, sql, task_for_ops  # noqa: F401 - fixtures
@@ -140,7 +139,6 @@ def test_send_anyway_of_a_held_answer_checks_again_that_the_question_is_open(rul
     )
     r = tap(api, mark, f"Yes, and our {NEEDLE} teal")
     assert r.status_code == 200 and "held" in r.json(), r.text
-    org_rule_check.settle_parts()
     assert cleared(api, mark) is None  # held: nothing sent, still open
     assert tap(api, mark, "Next week").status_code == 200
     held = r.json()["held"]

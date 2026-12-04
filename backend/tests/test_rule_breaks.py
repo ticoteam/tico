@@ -223,16 +223,13 @@ def test_switched_off_no_break_is_saved(ruled, monkeypatch):
     )
 
 
-def test_a_late_checked_comment_saves_its_break_on_the_comment_and_sends_the_bot_no_note(ruled):
-    """Spec v2: the person's answer replaces the note the late check sent the bot, so it hears once per break."""
-    from backend import org_rule_check as K
-
+def test_a_warned_comment_saves_its_break_on_the_comment_and_sends_the_bot_no_note(ruled):
+    """Spec v2: the person's answer replaces a note to the bot, so it hears once per break."""
     api, _ = ruled
     color_rule(api, if_broken="warn")
     task = task_for_ops(api)
     r = api.post(f"/api/v2/tasks/{task['id']}/comments", json={"text": COLORED}, headers=headers("ops-test"))
     assert r.status_code == 200, r.text
-    K.drain_late(api.app.state.store, api.app.state.judge)
     [b] = breaks(api)
     assert (b["message_id"], b["task_id"]) == (r.json()["comment"]["id"], task["id"])
     assert sql(api, "SELECT count(*) AS n FROM notes WHERE to_actor='bot:ops'")[0]["n"] == 0
@@ -367,24 +364,6 @@ def test_an_answered_break_stays_on_the_rule_but_leaves_an_edited_message(ruled)
     [kept] = breaks(api)
     assert (kept["id"], kept["answer"], kept["message_id"], kept["retired"]) == (first["id"], "pass", posted["id"], 1)
     assert get(api, f"rules/{made['id']}/breaks")["tally"] == {"breaks": 1, "block": 0, "pass": 1, "open": 0}
-
-
-def test_a_late_result_for_a_comment_edited_since_saves_no_break(ruled, monkeypatch):
-    from backend import org_rule_check as K
-
-    api, judge = ruled
-    color_rule(api, if_broken="warn")
-    task = task_for_ops(api)
-    monkeypatch.setattr(K, "_ask", lambda *a, **k: (None, "busy"))  # the late check waits for a slot
-    r = api.post(f"/api/v2/tasks/{task['id']}/comments", json={"text": COLORED}, headers=headers("ops-test"))
-    assert r.status_code == 200, r.text
-    with api.app.state.store.transaction() as c:  # edited before the late check came back
-        c.execute("UPDATE messages SET edited_at=? WHERE id=?", (H.now(), r.json()["comment"]["id"]))
-    monkeypatch.undo()
-    api.app.state.judge = judge
-    K.drain_late(api.app.state.store, judge)
-    assert sql(api, "SELECT count(*) AS n FROM org_rule_late")[0]["n"] == 0, "the late check ran"
-    assert breaks(api) == []
 
 
 def private_break(api, rule_id, line=COLORED, note="Leave it out"):

@@ -156,10 +156,10 @@ def check_as(
     store: Any, primary: Any, principal: str, sender: str, via: str, link: str, operation: str, output: str
 ) -> Found:
     """An agent's write on `link`, checked before it is made and never inside a transaction: what `record` writes. One
-    call at most and no part call (`CALLS`). A fault of the check itself is recorded as unchecked; the write goes on."""
+    call at most (`CALLS`). A fault of the check itself is recorded as unchecked; the write goes on."""
     try:
         verdict: Any = ORC.check_as(
-            store, primary, principal, sender, via, operation, output, most_calls=CALLS, parts=False, first_only=True
+            store, primary, principal, sender, via, operation, output, most_calls=CALLS, first_only=True
         )
     except Problem:
         verdict = {"outcome": "unchecked", "error": "check_failed", "rules": []}

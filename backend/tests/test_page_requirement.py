@@ -416,8 +416,7 @@ def test_the_stage_waits_only_on_its_page_ok_when_the_bot_also_asks_the_person(c
     fid, _ = _page(c, store)
     _say(c, _attach(c, row, "page:" + fid, by=po), "met")
     assert (_standing(c, row).state, _standing(c, row).on) == (R.WAITING, BEN)
-    with _refused('already has "Spec page" to approve on this task'):
-        Q.ask(c, po, row["id"], BEN, "Please OK the attached spec.")
+    Q.ask(c, po, row["id"], BEN, "Please OK the attached spec.")
     assert [s.requirement["id"] for s in R.unmet(c, E.task(c, row["id"]))] == [rid], "one thing waits: the page OK"
     assert A.answer(c, row["id"], rid, BEN, "ok")["stage"]["name"] != "Spec", "the page OK alone moves it"
 
@@ -441,10 +440,9 @@ def test_a_bots_question_of_a_person_no_stage_ok_waits_on_still_works(c, store):
     assert Q.ask(c, po, row["id"], BEN, "Should negate accept strings?")["person_id"] == BEN
 
 
-def test_a_bots_question_to_the_person_a_people_only_page_waits_on_is_refused_whatever_it_says(c, store):
-    """Tico Team (Nov 18): QA waited on Chris's OK of the QA report, and the Engineering Manager also asked him "Please
-    move this task on past QA yourself" as a ❓ that named no page. Two waits on one person, and only the approval card
-    had a button. Approvals win over questions: one card per person per task. Someone else is still the bot's to ask."""
+def test_a_bots_question_to_the_person_a_people_only_page_waits_on_is_asked_beside_the_approval(c, store):
+    """Needs you lists one row per task with each wait inside it, so a ❓ beside the person's approval of the page is a
+    second wait on the same row, not a second card: asked, and the approval still waits."""
     from backend import waiting_on as W
 
     po = "bot:product-owner"
@@ -455,42 +453,29 @@ def test_a_bots_question_to_the_person_a_people_only_page_waits_on_is_refused_wh
     _say(c, _attach(c, row, "page:" + fid, by=po), "met")
     (card,) = [w for w in W.waiting_on(c, row["id"]) if w.requirement_id == rid]
     assert (card.state, card.ask) == (W.PERSON, True)
-    holder = card.who
-    other = BEN if holder != BEN else ANA
-    with _refused(r"that approval is your ask\. .*\nWhy: one card per person per task"):
-        Q.ask(c, po, row["id"], holder, "Please move this task on past QA yourself.")
-    assert not Q.on_task(c, row["id"]), "a refused ❓ leaves nothing"
-    # A stage note that names the guard: the refusal quotes its why and points at it.
-    c.execute(
-        "INSERT INTO pipeline_notes (id, pipeline_id, stage_id, note, why, since, evidence, guard, state, created_by, "
-        "created_at, updated_at) VALUES ('n_qa1', ?, ?, 'A pending approval is the ask.', 'Approvers got two cards.', "
-        "'2026-11-18', '#4237', 'approval_first', 'active', 'human:ana', '', '')",
-        (row["pipeline_id"], row["stage_id"]),
-    )
-    with _refused(
-        r"that approval is your ask\. .*\nWhy: Approvers got two cards\. .* note n_qa1 \(2026-11-18, #4237\)\."
-    ):
-        Q.ask(c, po, row["id"], holder, "Please move this task on past QA yourself.")
-    assert Q.ask(c, po, row["id"], other, "Which importer first?")["person_id"] == other
+    asked = Q.ask(c, po, row["id"], card.who, "Should the importer skip blank rows?")
+    assert asked["person_id"] == card.who and [m["id"] for m in Q.on_task(c, row["id"])] == [asked["id"]]
+    assert rid in [w.requirement_id for w in W.waiting_on(c, row["id"]) if w.ask and w.who == card.who]
 
 
-def test_answering_the_page_approval_clears_the_bots_question_to_that_person(c, store):
-    """The safety net: a ❓ asked before the page waited on the person (allowed then) clears when they answer the
-    approval, OK or send back, so their Needs you never keeps a second card for the same task."""
+@pytest.mark.parametrize("value", ["ok", "no"])
+def test_answering_the_page_approval_leaves_a_separate_question_to_that_person_open(c, store, value):
+    """Needs you lists the approval and a ❓ on one row, each answered on its own: OK'ing or sending back the page
+    settles the approval alone, and the ❓ waits for its own reply while the task stays open."""
     po = "bot:product-owner"
     X.bot(c, "product-owner")
-    rid = _pipeline(c, person=BEN)
+    build = {"name": "Build", "owner": "assignee", "requirements": [{"kind": "owner_done"}]}
+    made = X.pipeline(c, "product", "Product", (*_stages(person=BEN), build), manager="bot:manager")
+    rid = made["requirements"]["Spec"][0]
     row = _owned(c, po)
     asked = Q.ask(c, po, row["id"], BEN, "Should negate accept strings?")
     fid, _ = _page(c, store)
     _say(c, _attach(c, row, "page:" + fid, by=po), "met")
     assert (_standing(c, row).state, _standing(c, row).on) == (R.WAITING, BEN)
-    assert [m["id"] for m in Q.on_task(c, row["id"])] == [asked["id"]]
-    A.answer(c, row["id"], rid, BEN, "no", "Strings too, please")
-    assert not Q.on_task(c, row["id"]), "the approval was the ask: the ❓ cleared with it"
-    cleared = Q.get(c, asked["id"])
-    assert (cleared["cleared_reason"], cleared["cleared_by_id"]) == ("approval", BEN)
-    assert not cleared["cleared_message_id"], "not counted as a reply"
+    A.answer(c, row["id"], rid, BEN, value, "Strings too, please")
+    assert H.task(c, row["id"])["status"] == "open"
+    assert [m["id"] for m in Q.on_task(c, row["id"])] == [asked["id"]], "the ❓ is not the approval"
+    assert not Q.get(c, asked["id"])["cleared_at"]
 
 
 def test_after_a_send_back_a_met_page_a_person_oks_is_asked_of_the_same_person(c, store):

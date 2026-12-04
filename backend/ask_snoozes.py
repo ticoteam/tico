@@ -168,10 +168,13 @@ def _ask(c: Any, auth: Any, who: Any, ask_id: str) -> dict[str, Any]:
     found = _task_ask(c, auth, who, ask_id)
     if found is not None:
         return found
-    for item in _needs(c, auth, who, count_only=True, snoozed="keep"):
-        # a ❓ too (backend/question_marks.py), and a row without a task (TASKLESS)
-        if item["kind"] in SNOOZABLE and str(item["id"]) == ask_id:
-            return item
+    from . import views
+
+    for row in _needs(c, auth, who, count_only=True, snoozed="keep"):
+        # a ❓ too (backend/question_marks.py), and a row without a task (TASKLESS); a task's row, each of its waits
+        for item in cast(Callable[[Item], list[Item]], views.needs_waits)(row):
+            if item["kind"] in SNOOZABLE and str(item["id"]) == ask_id:
+                return item
     raise Problem("not_found", "No such ask waits on you", 404)
 
 
@@ -311,5 +314,8 @@ def needs_snoozed(request: Request, deps: Injected) -> dict[str, Any]:
         items = _needs(c, auth, who, snoozed="only")
         # From the asks listed: a snooze whose ask moved on (a new page version, new words) is still stored, but
         # nothing it held comes back. A Confirm card leaves this list at its end, if that comes before its snooze's.
-        first = earliest(end for i in items for end in (i["snoozed_until"], i.get("expires_at")))
+        from . import views
+
+        waits = [w for i in items for w in cast(Callable[[Item], list[Item]], views.needs_waits)(i)]
+        first = earliest(end for w in waits for end in (w.get("snoozed_until"), w.get("expires_at")))
         return {"items": items, "count": len(items), "next": first}

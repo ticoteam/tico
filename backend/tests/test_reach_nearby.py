@@ -1042,3 +1042,22 @@ def test_a_tasks_assignee_is_not_asked_once_it_ends_or_by_another_bot(api):
     with api.app.state.store.read() as c:
         with pytest.raises(reach.Refused):
             reach.check(c, Identity("bot:ops", "bot", agent="test"), "human:ben", "task", task_id=own["id"], ask=True)
+
+
+def test_a_question_in_the_dm_a_person_wrote_in_is_asked_on_its_private_task(api):
+    """Ben wrote to product-design in their DM, so a reply there reaches him though he is out of its reach: its ❓ there
+    is asked as in that chat, and its private task only holds the wait."""
+    chart(api)
+    message(api, "pd-test", "human:ben", "Status?", expected=409)
+    dm = api.get("/api/v2/threads/dm", params={"with": "bot:product-design"}, headers=headers("ben-test")).json()["id"]
+    r = api.post(
+        f"/api/v2/threads/{dm}/messages", json={"text": "How is the launch note going?"}, headers=headers("ben-test")
+    )
+    assert r.status_code == 200, r.text
+    r = api.post(
+        "/api/v2/questions", json={"to": "human:ben", "text": "Should it go out Friday?"}, headers=headers("pd-test")
+    )
+    assert r.status_code == 200, r.text
+    asked = r.json()
+    assert asked["conversation_id"] == dm
+    assert asked["task_id"] and asked["question"]["task_id"] == asked["task_id"]

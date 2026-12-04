@@ -61,9 +61,9 @@ def ask(api, title, due=None):
 
 
 def read(api, token="ben-test"):
-    """The page opens: the list (its task ids), then its ask to sort with the ids it shows; whether Tico sorts it."""
+    """The page opens: the list (its task ids), then its ask to sort with the rows it shows; whether Tico sorts it."""
     found = get(api, "needs-you", token=token)
-    asked = post(api, "needs-you/sort", {"ids": [i["id"] for i in found["items"]]}, token=token)
+    asked = post(api, "needs-you/sort", {"ids": [N.row_key(i) for i in found["items"]]}, token=token)
     return [i["task_id"] for i in found["items"]], asked["sorting"]
 
 
@@ -451,3 +451,45 @@ def test_a_new_order_has_open_pages_read_the_list_whole(api, started):
     assert entry["moved"] is True, "no ids say a place changed: read it whole"
     new = [x["id"] for x in get(api, "needs-you", token="ben-test")["items"] if x["task_id"] == fresh]
     assert entry["changed"] == new and entry["removed"] == [], "the new ask is still named, for its notice"
+
+
+def test_a_tasks_row_keeps_its_place_when_the_wait_that_leads_it_is_answered(api):
+    """One row per task (an OK and a bot's ❓ on it): the saved order holds the task's row, so answering the wait that
+    leads it leaves the row where it was rather than placing it as new."""
+    from backend import answers as A
+    from backend import question_marks as Q
+
+    with api.app.state.store.transaction() as c:
+        first = H.task_create(c, ANA, "the launch note", "Body.", "bot:ops", lint=False)["id"]
+        H.task_ask(c, ANA, first, BEN, "OK the launch note?", kind="ok", seen_version=H.task(c, first)["version"])
+        Q.ask(c, "bot:ops", first, BEN, "Which font should it use?", checked=False)
+    second = ask(api, "the price list")
+    items = get(api, "needs-you", token="ben-test")["items"]
+    [lead] = [i for i in items if i["task_id"] == first]
+    assert len(lead["children"]) == 2 and [i["task_id"] for i in items] == [first, second]
+    now = H.now()
+    with api.app.state.store.transaction() as c:  # Tico's saved order: the task's row first
+        c.execute(
+            "INSERT INTO needs_you_orders (person_id, item_ids, sorted_at, created_at, updated_at) VALUES (?,?,?,?,?)",
+            (BEN, json.dumps([N.row_key(i) for i in items]), now, now, now),
+        )
+        if lead["kind"] == "question":
+            Q.take_back(c, Q.mark_id(lead["id"]), "bot:ops")
+        else:
+            A.answer(c, first, lead["ask"]["requirement_id"], BEN, "ok")
+    shown = get(api, "needs-you", token="ben-test")["items"]
+    assert shown[0]["id"] != lead["id"], "the row is led by its other wait now"
+    assert [i["task_id"] for i in shown] == [first, second], "not placed below the saved rows as new"
+    assert N.row_key(shown[0]) == "task:" + first
+
+
+def test_an_order_saved_by_wait_ids_still_places_its_rows(api):
+    a, b = ask(api, "the launch note"), ask(api, "the price list")
+    ids = {i["task_id"]: i["id"] for i in get(api, "needs-you", token="ben-test")["items"]}
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO needs_you_orders (person_id, item_ids, sorted_at, created_at, updated_at) VALUES (?,?,?,?,?)",
+            (BEN, json.dumps([ids[b], ids[a]]), now, now, now),
+        )
+    assert [i["task_id"] for i in get(api, "needs-you", token="ben-test")["items"]] == [b, a]

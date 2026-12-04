@@ -14,7 +14,7 @@ import type {
   Tag,
   TagDetail,
 } from '@/api/schema';
-import { invalidateOnScreen, keys, needsYouRead, queryClient, quietRoot, write } from '@/data';
+import { invalidateOnScreen, keys, needsRowKey, needsYouRead, queryClient, quietRoot, write } from '@/data';
 import { refuseCachedRead } from '@/data/query-client';
 import { faultHides } from '@/data/readFault';
 import { toast } from '@/kit/Toast';
@@ -1189,6 +1189,9 @@ export interface Flow {
   sortingUntil?: string | null;
   /** Every Needs-you item's id, a task's second ask and a question with no task included. */
   itemIds?: string[];
+  /** Every row's place in Tico's saved order (needsRowKey: a task's row once, `task:<id>`), which the page's ask to
+      sort names. */
+  rowIds?: string[];
   /** The Confirm cards and spending holds that wait on the person (FlowTaskless), in Tico's order. */
   taskless?: FlowTaskless[];
   /** For you's rows in the server's order, item by item (a task's second ask in its own place, not beside its first):
@@ -1218,7 +1221,7 @@ const needsYouSortQuery = (set: string) => queryOptions({
     (`sortingUntil`). One timer at that moment shows the list live again and reads it again: a sort whose server went
     away ends there, with no `needs` event to say so, whether or not that read comes back. */
 export function useNeedsYouSort(flow: Flow | undefined): boolean {
-  const set = flow ? [...(flow.itemIds ?? flow.order ?? [])].sort().join(',') : '';
+  const set = flow ? [...(flow.rowIds ?? flow.itemIds ?? flow.order ?? [])].sort().join(',') : '';
   useQuery({ ...needsYouSortQuery(set), enabled: set.includes(',') }); // one item has one order: nothing to ask
   const [over, end] = useState<string | null>(null);
   const until = flow?.sorting ? flow.sortingUntil ?? null : null;
@@ -1395,7 +1398,7 @@ export const flowQuery = queryOptions({
       items.push(flowItemOf(it, t, wait));
       order.push(t.id);
     }
-    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, version, itemIds: needs.map((it) => it.id), itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
+    return { count: items.length + requests.length, items, requests, task_ids: [...named], waits, approvals: [...approvals.values()], asks, order, sorting, sortingUntil, version, itemIds: needs.map((it) => it.id), rowIds: [...new Set(needs.map(needsRowKey))], itemOrder, nextWake, ...(taskless.length ? { taskless } : {}) };
   },
 });
 

@@ -177,7 +177,7 @@ it('finishes the route’s Needs you read when the shell unsubscribes', async ()
   const stop = new QueryObserver(queryClient, flowQuery).subscribe(() => {});
   stop();
   respond({ status: 200, body: { items: [] } });
-  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, version: null, itemIds: [], itemOrder: [], nextWake: null });
+  await expect(loaded).resolves.toEqual({ count: 0, items: [], requests: [], task_ids: [], waits: {}, approvals: [], asks: [], order: [], sorting: false, sortingUntil: null, version: null, itemIds: [], rowIds: [], itemOrder: [], nextWake: null });
 });
 
 it('keeps the Reconcile summary on a Needs you row that folds several items of one task', async () => {
@@ -1015,7 +1015,7 @@ describe('Needs you @s5 @s112', () => {
     }
   });
 
-  it('asks Tico to sort again when a task already on the list asks a second thing', async () => {
+  it("asks Tico to sort again when a new task joins the list, never for a second thing on a task's row", async () => {
     const urls: string[] = [];
     const ask = (n: number, id = `v:t${n}`) => ({ kind: 'ask', id, task_id: `t${n}`, requirement_id: id, line: '', since: ago(60 - n),
       task: { id: `t${n}`, number: n, title: `Task ${n}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null } });
@@ -1028,7 +1028,10 @@ describe('Needs you @s5 @s112', () => {
     show(<NeedsYouPage />, '/needs-you');
     expect(await screen.findByTitle('Task 2')).toBeTruthy();
     await waitFor(() => expect(sorts()).toBe(1));
-    items = [ask(1), ask(1, 'v:t1:second'), ask(2)]; // the same two rows, three things asked
+    items = [ask(1), ask(1, 'v:t1:second'), ask(2)]; // the same two rows, three things asked: Tico's order is the same
+    await act(() => queryClient.refetchQueries({ queryKey: ['flow'] }));
+    expect(sorts()).toBe(1);
+    items = [...items, ask(3)];
     await act(() => queryClient.refetchQueries({ queryKey: ['flow'] }));
     await waitFor(() => expect(sorts()).toBe(2));
   });
@@ -1186,7 +1189,7 @@ describe('Needs you @s5 @s112', () => {
     expect(virtual.measure.every((m) => m === true)).toBe(true); // a computer as a phone: no fixed 34 px rows
   });
 
-  it("two asks on one task are two rows in the server's order, each saying its own line, never another ask's about", async () => {
+  it("two asks on one task are one card at the first one's place, each its own line, never another ask's about", async () => {
     const dana = { id: 't1', number: 7, title: 'Reply to Dana', pipeline_id: 'eng', stage_id: 's2', owner_id: 'bot:so' };
     const lease = { id: 't2', number: 8, title: 'Renew the lease', pipeline_id: 'eng', stage_id: 's2', owner_id: 'bot:so' };
     // A1, B1, A2: the email OK on Dana's task, an ask on the lease, then a ❓ on Dana's task
@@ -1198,20 +1201,22 @@ describe('Needs you @s5 @s112', () => {
     show(<NeedsYouPage />, '/needs-you');
     await screen.findByTitle('Renew for a year?');
     const rows = [...document.querySelectorAll('.flow-item')];
-    expect(rows.map((r) => r.querySelector('.task')?.getAttribute('title'))).toEqual(['Send this email?', 'Renew for a year?', 'Cc the landlord too?']);
-    expect(rows.map((r) => r.querySelector('.task')?.getAttribute('href'))).toEqual(['/task/7', '/task/8', '/task/7']);
-    // the email's about is its own row's, beside its line; the ❓ on the same task never takes it
-    expect(within(rows[0] as HTMLElement).getByText('Email to Dana Price')).toBeTruthy();
-    expect(within(rows[2] as HTMLElement).queryByText('Email to Dana Price')).toBeNull();
-    // its card answers it under the row that says it, without saying it again
-    const card = within(rows[2] as HTMLElement).getByRole('region', { name: 'Question' });
+    const said = (r: Element, attr: string) => [...r.querySelectorAll('.task')].map((t) => t.getAttribute(attr));
+    expect(rows.map((r) => said(r, 'title'))).toEqual([['Send this email?', 'Cc the landlord too?'], ['Renew for a year?']]);
+    expect(rows.map((r) => said(r, 'href'))).toEqual([['/task/7', '/task/7'], ['/task/8']]);
+    // the email's about is its own line's; the ❓ on the same task never takes it
+    const [mail, cc] = [...rows[0]!.querySelectorAll<HTMLElement>('.flow-wait-line')];
+    expect(within(mail!).getByText('Email to Dana Price')).toBeTruthy();
+    expect(within(cc!).queryByText('Email to Dana Price')).toBeNull();
+    // its card answers it under the line that says it, without saying it again
+    const card = within(cc!).getByRole('region', { name: 'Question' });
     expect(within(card).getByRole('button', { name: 'Yes' })).toBeTruthy();
     expect(card.textContent).not.toContain('Cc the landlord too?');
   });
 
-  it('two asks on one task past the long-list cap are drawn under keys of their own', async () => {
+  it('tasks with two asks each past the long-list cap are drawn under keys of their own, one card per task', async () => {
     virtual.keys.length = 0;
-    const needs = Array.from({ length: 60 }, (_, n) => {
+    const needs = Array.from({ length: 120 }, (_, n) => {
       const t = { id: `t${n}`, number: n + 1, title: `Task ${n + 1}`, pipeline_id: 'eng', stage_id: 's2', owner_id: null };
       return [
         { kind: 'ask', id: `a:${n}:1`, task_id: t.id, requirement_id: `r${n}a`, line: `First ask ${n + 1}`, since: ago(9), task: t },
@@ -1225,7 +1230,7 @@ describe('Needs you @s5 @s112', () => {
     const keys = virtual.keys.at(-1)!;
     expect(keys).toHaveLength(120);
     expect(new Set(keys).size).toBe(120);
-    expect(keys.slice(0, 2)).toEqual(['a:0:1', 'a:0:2']);
+    expect(keys.slice(0, 2)).toEqual(['task:t0', 'task:t1']);
   });
 
   it('All (its link picks it) lists claimable work and explains a row on demand; no tabs, no archive of its own', async () => {
@@ -2051,12 +2056,12 @@ describe("a pipeline's pills", () => {
 
   it('are All · For you · stages with tasks · Done, each counting the rows of its own list; Snoozed and Closed only when they hold one', async () => {
     open({ view: 'list' });
-    await waitFor(() => expect(pills()).toEqual([['All', '2'], ['For you', '2'], ['Inbox', '2'], ['Done', '3']]));
+    await waitFor(() => expect(pills()).toEqual([['All', '2'], ['For you', '1'], ['Inbox', '2'], ['Done', '3']]));
     cleanup();
     totals = { snoozed: 1, done: 3, closed: 4 };
     queryClient.removeQueries({ queryKey: ['tasks'] });
     open({ view: 'list' });
-    await waitFor(() => expect(pills()).toEqual([['All', '2'], ['For you', '2'], ['Inbox', '2'], ['Snoozed', '1'], ['Done', '3'], ['Closed', '4']]));
+    await waitFor(() => expect(pills()).toEqual([['All', '2'], ['For you', '1'], ['Inbox', '2'], ['Snoozed', '1'], ['Done', '3'], ['Closed', '4']]));
     // the pipeline's Snoozed is its snoozed tasks, never the asks the person snoozed
     expect(asked.some((u) => u.includes('/needs-you/snoozed'))).toBe(false);
   });
@@ -2071,11 +2076,13 @@ describe("a pipeline's pills", () => {
     await waitFor(() => expect(pills().some(([name]) => name === 'Closed')).toBe(false));
   });
 
-  it("For you lists this pipeline's asks, one row each, saying what each asks: as many rows as its pill counts", async () => {
+  it("For you lists this pipeline's asks, a card per task with a line saying what each asks: as many cards as its pill counts", async () => {
     open({ view: 'board', pill: 'for-you' });
     const rows = () => [...document.querySelectorAll('.ny-list .flow-item .task')].map((r) => r.getAttribute('title'));
     await waitFor(() => expect(rows()).toEqual(['Approve the release copy', 'OK the new price']));
-    expect(pills().find(([name]) => name === 'For you')).toEqual(['For you', String(rows().length)]);
+    const cards = document.querySelectorAll('.ny-list .flow-item').length;
+    expect(cards).toBe(1);
+    expect(pills().find(([name]) => name === 'For you')).toEqual(['For you', String(cards)]);
     // a pill is a list whatever All's view: no board under it
     expect(screen.queryByRole('region', { name: 'Stages' })).toBeNull();
   });
@@ -2106,7 +2113,7 @@ describe("a pipeline's pills", () => {
     cleanup();
     queryClient.setQueryData(keys.tasks.list(listParams('eng', { owner: 'bot:qa' })), { tasks: [], cursor: 'c1' });
     open({ view: 'list', pill: 'for-you', owner: 'bot:qa' });
-    await waitFor(() => expect(document.querySelectorAll('.ny-list .flow-item')).toHaveLength(2));
+    await waitFor(() => expect(document.querySelectorAll('.ny-list .flow-item .task')).toHaveLength(2));
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     expect(await screen.findByRole('menuitem', { name: 'Archived' })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: 'Filter' })).toBeNull();

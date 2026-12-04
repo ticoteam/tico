@@ -3185,12 +3185,11 @@ def _write_ask(
     return out
 
 
-def people_page(conn: "sqlite3.Connection", row: Row, shows: object, *, question: bool = False) -> str | None:
-    """The name of the stage's people-only page requirement a bot's ask would duplicate, or None: an OK that shows that
-    page or shows nothing, or a ❓ (`question`) whose message names that page, while the stage has one; any OK at all
-    while the stage names a document for a person to approve (its name, task_requirements.APPROVED). A person OKs that
-    page already, every version, so the bot's ask adds a second one and nothing passes on it. A ❓ that names no page is
-    a plain question (a Spec stage's clarifying question) and is allowed."""
+def people_page(conn: "sqlite3.Connection", row: Row, shows: object) -> str | None:
+    """The name of the stage's people-only page requirement a bot's OK would duplicate, or None: an OK that shows that
+    page or shows nothing, while the stage has one; any OK at all while the stage names a document for a person to
+    approve (its name, task_requirements.APPROVED). A person OKs that page already, every version, so the bot's OK adds a
+    second one and nothing passes on it."""
     from . import task_pages as P
 
     refs = [str(ref) for ref in cast("list[object]", shows)] if isinstance(shows, list) else []
@@ -3199,13 +3198,13 @@ def people_page(conn: "sqlite3.Connection", row: Row, shows: object, *, question
         if requirement["kind"] != "page" or not requirement.get("stage_id") or not signoff:
             continue
         document = R.document_of(requirement)
-        if document and not question:
+        if document:
             return document
         if not R.people_only(requirement):
             continue
         attached = P.current(conn, row["visit"]["id"], requirement["id"])
         named = bool(attached) and any(str(attached["file_id"]) in ref for ref in refs)
-        if named or (not question and not refs):
+        if named or not refs:
             return R.name_of(requirement)
     return None
 

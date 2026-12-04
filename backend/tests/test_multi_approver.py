@@ -170,7 +170,7 @@ def test_a_second_approver_answers_through_the_task_api(api):
         (entry,) = [e for e in read.json()["task"]["to_leave"] if e["requirement_id"] == rid]
         assert sorted(entry["may"]) == ["no", "ok"], token
         needs = api.get("/api/v2/needs-you", headers=headers(token)).json()
-        (item,) = [i for i in needs["items"] if i.get("requirement_id") == rid]
+        (item,) = [i for i in needs["items"] if any(w.get("requirement_id") == rid for w in (i.get("children") or [i]))]
         assert item["task"]["turn"]["who"] == me, f"{token}: the ask's card in Needs you is theirs"
     ok = api.post(
         f"/api/v2/tasks/{row['id']}/asks/{rid}/answer",

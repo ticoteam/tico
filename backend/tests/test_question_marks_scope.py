@@ -5,7 +5,6 @@ company's people and bots."""
 
 import pytest
 
-from backend import org_rule_check
 from backend import question_marks as Q
 from backend import threads
 from backend.store import H
@@ -106,7 +105,6 @@ def test_a_held_reply_to_a_question_keeps_the_question_it_answers_for_send_anywa
     )
     r = _comment(api, task, text=f"Friday, in our {NEEDLE} teal", in_reply_to=ops["message_id"])
     assert r.status_code == 200 and "held" in r.json(), r.text
-    org_rule_check.settle_parts()
     assert _cleared(api, ops, finance) == (None, None)
     held = r.json()["held"]
     view = get(api, f"rule-holds/{held['id']}", token="ben-test")

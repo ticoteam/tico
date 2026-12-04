@@ -7,7 +7,7 @@ import { useOpenTasks } from '@/conversation/StatusDots';
 import { ageOf } from '@/conversation/taskDots';
 import { useActor } from '@/data';
 import { questionLine } from '@/features/task/exports';
-import { flowQuery, forYouRows, loadSwipe, snoozableRow, type Flow, type ForYouRow } from '@/features/tasks/routing';
+import { flowQuery, forYouItems, forYouRows, loadSwipe, snoozableRow, type Flow, type ForYouRow } from '@/features/tasks/routing';
 import { Avatar } from '@/kit/Avatar';
 import { Link } from '@/kit/Link';
 import { toast } from '@/kit/Toast';
@@ -64,7 +64,8 @@ export interface AskLine {
 /** For you's rows, then the ❓s, Confirm cards and holds with no task, all in the server's order (`itemIds`). `room` is
     Tico's own chat: an item waiting there jumps to its message in place, with no address to go to. */
 export function askLines(flow: Flow, room?: string | null): AskLine[] {
-  const lines: AskLine[] = forYouRows(flow).map((row): AskLine => {
+  // each item its own line, a task's too: Tomorrow snoozes that item alone
+  const lines: AskLine[] = forYouItems(forYouRows(flow)).map((row): AskLine => {
     if (row.request) {
       const it = row.request;
       // an ask with no task opens its sheet over For you (`?ask=`, features/tasks/AskSheet.tsx)

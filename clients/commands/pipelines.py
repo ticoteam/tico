@@ -1171,7 +1171,7 @@ NOTE_TEXT = _s("The note: what to do or not do, in one or two sentences")
 NOTE_WHY = _s("Why we have it: what went wrong or what it saves")
 NOTE_SINCE = _s("Since when: YYYY-MM-DD; today when left out")
 NOTE_EVIDENCE = _s("What showed it: a task, a pull request or a run (#4232)")
-NOTE_GUARD = _s("The guard whose refusal quotes this note (approval_first)")
+NOTE_GUARD = _s("A guard this note names (approval_first); kept with the note")
 NOTE_LINE = _s("One line on what changed and why, kept under the note")
 NOTE_REASON = _s("Why, in one line; the proposer receives it")
 

@@ -150,8 +150,6 @@ def held_locally(verdict: Row | None) -> Row | None:
     cause kept (`local`), so `org_rule_check.apply` holds it or warns that it went unchecked."""
     if not verdict or "refused" in verdict or "applied" in verdict:
         return verdict
-    if verdict.get("late"):
-        return {**verdict, "day_cap_line": True}  # its check, run after the write, finds the cap there (`run_late`)
     if verdict.get("check") == "structured":
         judged: Row | None = verdict.get("judged")
         return {**verdict, "judged": held_locally(judged)} if judged else verdict
@@ -319,12 +317,9 @@ class TaskRules:
         to: str | None = None,
         also: Callable[[Any], Any] | None = None,
         hands_over: bool = False,
-        late: bool = False,
         ask: bool = False,
     ) -> Any:
-        """The verdict for one task write by `who`, outside the write, or None (nothing to check). `late`: when every
-        rule it meets only warns, the check runs right after the write (org_rule_check `check_as`); never for a bot's
-        ask (`ask`), checked before it is asked so the bot's answer carries any warning. `said` is the
+        """The verdict for one task write by `who`, outside the write, or None (nothing to check). `said` is the
         write's (label, text) pairs; `to` who it reaches besides the task's people, `also(c)` anyone else; `hands_over`
         that it gives the task to `to`. The write's place is its task's thread (`place`). A task the caller may not
         read is `org_rule_check.refused`. Any other error is a refusal too: the write never goes unchecked because
@@ -333,7 +328,6 @@ class TaskRules:
             author = org_rule_check.author_of(who, self.auth.settings.assistant_bot)
             if not author:
                 return None
-            late = late and not (ask and H.is_bot(author))
             if not any(value for _, value in said) and not hands_over:
                 return None
             with self.store.read() as c:
@@ -368,7 +362,6 @@ class TaskRules:
                     context={"task": row["title"]},
                     place=self.place(row, ask),
                     track_route=True,  # the audience is kept even when no rule matches: apply compares it
-                    **({"late": True} if late else {}),
                 )
             )
         except Exception:  # fail closed: the write is refused, never sent unchecked
@@ -435,12 +428,13 @@ class TaskRules:
     @staticmethod
     def _refused(c: Any, who: Any, verdict: Row, ask: bool) -> None:
         """What stops a write before the gate: a cause here (`LOCAL`) refuses a bot's ask and makes any write wait out
-        a busy check; a bot's ask a rule covers is refused with the rule's words. A bot's ask that only Warn rules meet
-        is never refused here: it is asked, with its warning."""
+        a busy check; a bot's ask a rule covers is refused with the rule's words. A write that only Warn rules meet (a
+        bot's ask, a done note, a person's ask) is never refused here, busy or not: it is saved, with its warning when
+        one was found (org_rule_check.apply lets an unchecked Warn-only write through)."""
+        if only_warns(verdict):
+            return
         cause = local_cause(verdict)
         bot_ask = ask and H.is_bot(str(verdict.get("author") or ""))
-        if bot_ask and only_warns(verdict):
-            return
         if bot_ask and cause:
             raise Problem("task_rule_unchecked", NOT_ASKED_LOCAL[cause], 503, retryable=True)
         if cause == "busy":

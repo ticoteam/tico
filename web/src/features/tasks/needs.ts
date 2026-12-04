@@ -66,11 +66,17 @@ export const yoursFirst = <T extends { id: string }>(list: readonly T[], needs: 
   ...list.filter((t) => !waitsOnMe(t, needs)),
 ];
 
-/** One row of For you: a request's card, or one item that waits on the person on a task (its entry). `key` is the
-    item's own id; `id` is the row's place in Tico's order (the request's id, the task's). */
+/** One row of For you: a request's card, or a task with every item that waits on the person there (`entries`, in
+    order; `entry` the first, which places the row). `key` is that first item's own id; `id` is the row's place in
+    Tico's order (the request's id, the task's). */
 export type ForYouRow =
-  | { key: string; id: string; request: FlowRequest; task?: undefined; entry?: undefined }
-  | { key: string; id: string; task: FlowItem; entry: FlowEntry; request?: undefined };
+  | { key: string; id: string; request: FlowRequest; task?: undefined; entry?: undefined; entries?: undefined }
+  | { key: string; id: string; task: FlowItem; entry: FlowEntry; entries: FlowEntry[]; request?: undefined };
+
+/** A row's React key: a request's own, a task's row by its task (`task:<id>`), so answering or snoozing the item that
+    leads it never draws the row anew (an answer typed in its ❓ card stays). Each item keeps its own id for its
+    actions (`entry.id`). */
+export const rowKeyOf = (row: ForYouRow): string => (row.task ? `task:${row.task.id}` : row.key);
 
 /** A task row read before its entries were kept stands for one item: the one its line names. */
 const entriesOf = (t: FlowItem): FlowEntry[] => t.entries ?? [{ id: t.id, wait: t.id, line: t.reason ?? '', ...(t.about && { about: t.about }), ...(t.questions?.[0] && { question: t.questions[0] }) }];
@@ -85,7 +91,7 @@ type ForYouRead = Pick<Flow, 'items' | 'requests' | 'order' | 'itemOrder'>;
 function rowsByKey(flow: ForYouRead): Map<string, ForYouRow> {
   const rows = new Map<string, ForYouRow>();
   for (const request of flow.requests ?? []) rows.set(request.id, { key: request.id, id: request.id, request });
-  for (const task of flow.items) for (const entry of entriesOf(task)) rows.set(entry.id, { key: entry.id, id: task.id, task, entry });
+  for (const task of flow.items) for (const entry of entriesOf(task)) rows.set(entry.id, { key: entry.id, id: task.id, task, entry, entries: [entry] });
   return rows;
 }
 
@@ -100,20 +106,41 @@ export function forYouKeys(flow: ForYouRead): string[] {
   return [...listed, ...latestOf(flow).flatMap((id) => byPlace.get(id) ?? [])];
 }
 
-/** For you's rows in `keys` (forYouKeys, or the order drawn, useForYouDrawn): a request is one row, a task one row for
-    each item that waits on the person there. `pipeline` keeps the tasks on that one. Every For you count is this
-    list's length, so a count never disagrees with the rows it stands for. */
-/** The person may snooze this For you row for themselves (an ask or ❓, or a row the server says may be). */
+/** The person may snooze this For you row for themselves (an ask or ❓, or a row the server says may be). A task's
+    row is snoozed item by item (`entry`: the one its swipe or button is on). */
 export const snoozableRow = (row: ForYouRow): boolean => (row.request ? snoozableOf(row.request) : row.entry.snoozable === true);
 
+/** For you's rows in `keys` (forYouKeys, or the order drawn, useForYouDrawn): a request is one row, a task one row,
+    at its first item's place, with each item that waits on the person there in `entries`, each answered and snoozed
+    on its own (as the server lists one row per task, backend/views_needs.py group_tasks). `pipeline` keeps the tasks
+    on that one. Every For you count is this list's length, so a count never disagrees with the rows it stands for. */
 export function forYouRows(flow: ForYouRead, keys: readonly string[] = forYouKeys(flow), pipeline?: string): ForYouRow[] {
   const rows = rowsByKey(flow);
-  return keys.flatMap((key): ForYouRow[] => {
+  const out: ForYouRow[] = [];
+  const byTask = new Map<string, number>();
+  for (const key of keys) {
     const row = rows.get(key);
-    if (!row || (pipeline !== undefined && row.task?.pipeline_id !== pipeline)) return [];
-    return [row];
-  });
+    if (!row || (pipeline !== undefined && row.task?.pipeline_id !== pipeline)) continue;
+    if (!row.task) {
+      out.push(row);
+      continue;
+    }
+    const at = byTask.get(row.task.id);
+    const first = at === undefined ? undefined : out[at];
+    if (first?.task) {
+      out[at!] = { ...first, entries: [...first.entries, row.entry] };
+      continue;
+    }
+    byTask.set(row.task.id, out.length);
+    out.push(row);
+  }
+  return out;
 }
+
+/** Each item For you's rows stand for, one by one: a request, and each item on a task as a row of its own (`entry`).
+    The Agent bar lists each. */
+export const forYouItems = (rows: readonly ForYouRow[]): ForYouRow[] =>
+  rows.flatMap<ForYouRow>((row) => (row.task ? row.entries.map((entry) => ({ ...row, key: entry.id, entry, entries: [entry] })) : [row]));
 
 /** How many rows For you draws, on one pipeline when `pipeline` is named. */
 export const forYouCount = (flow: ForYouRead, pipeline?: string): number => forYouRows(flow, undefined, pipeline).length;
@@ -275,7 +302,7 @@ export function settleRequestGone(id: string): void {
   queryClient.setQueryData(flowQuery.queryKey, (f: Flow | undefined) => {
     if (!f?.requests?.some((r) => r.id === id)) return f;
     const out = (ids: string[] | undefined) => ids?.filter((x) => x !== id);
-    return { ...f, requests: f.requests.filter((r) => r.id !== id), count: Math.max(0, f.count - 1), order: out(f.order), itemOrder: out(f.itemOrder), itemIds: out(f.itemIds) };
+    return { ...f, requests: f.requests.filter((r) => r.id !== id), count: Math.max(0, f.count - 1), order: out(f.order), itemOrder: out(f.itemOrder), itemIds: out(f.itemIds), rowIds: out(f.rowIds) };
   });
   settleNeedsYou();
 }

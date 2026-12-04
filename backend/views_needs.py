@@ -27,6 +27,9 @@ __all__ = [
     "_hide_help_links",
     "needs_items",
     "_needs_items",
+    "GROUPED_KINDS",
+    "group_tasks",
+    "needs_waits",
     "REQUEST_KINDS",
     "request_items",
     "TASKLESS_KINDS",
@@ -293,7 +296,11 @@ def needs_items(
     once; a Confirm card of theirs still in its day (`tico_ok`, tico_items), unless it only settles asks they have here
     already; and a bot of theirs held by its own spending limit (`notice`, notice_items). A person snoozes the requests,
     goal decisions and cards for themselves as they do an ask (backend/ask_snoozes.py, TASKLESS). Every row says whether
-    the caller may snooze it (`snoozable`)."""
+    the caller may snooze it (`snoozable`).
+
+    Last, one row per task (`group_tasks`): every ask, ❓ and task wait on one task this caller may read, in this list
+    (active, or snoozed with `snoozed` "only"), is one row with each wait in `children`. Counts, marks and pages count
+    rows, so a task is one row however many waits it has."""
     V = _V()
     from . import ask_snoozes, needs_cache, needs_share, waiting_on
 
@@ -327,10 +334,55 @@ def needs_items(
         taskless.append({**it, "snoozed_until": until} if until else it)
     may = ask_snoozes.may_snooze(who)
     # Sorted again with the rows without a task in: the same order as one sort over the whole list (a stable sort).
-    out = sorted(items + taskless, key=V.needs_key)
-    for it in out:
-        it["snoozable"] = may and it["kind"] in ask_snoozes.SNOOZABLE
+    # Copies: a shared build's rows are other callers' too (needs_share).
+    out = [
+        {**it, "snoozable": may and it["kind"] in ask_snoozes.SNOOZABLE}
+        for it in sorted(items + taskless, key=V.needs_key)
+    ]
+    return V.group_tasks(out)
+
+
+# The waits on one task listed as one row (`group_tasks`): an ask, a ❓ and a task the person must let someone see. A
+# row without a task, a goal's decision (its own row in place of its Strategy Owner task's ask) and a Paused cause
+# (many tasks) never are.
+GROUPED_KINDS = ("ask", "question", "task")
+
+
+def group_tasks(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`items` (in needs_key order, already only what the caller may read) with every wait on one task as one row, at
+    its first wait's place: that wait's fields, and `children`, every wait on the task in order, each without the task
+    (the row's `task` is theirs). A task with one wait is that wait's row as it was."""
+    V = _V()
+    waits: dict[str, list[dict[str, Any]]] = {}
+    places: list[str | dict[str, Any]] = []
+    for it in items:
+        tid = it.get("task_id") if it.get("kind") in V.GROUPED_KINDS else None
+        if not tid:
+            places.append(it)
+            continue
+        if str(tid) not in waits:
+            waits[str(tid)] = []
+            places.append(str(tid))
+        waits[str(tid)].append(it)
+    out: list[dict[str, Any]] = []
+    for place in places:
+        if not isinstance(place, str):
+            out.append(place)
+            continue
+        group = waits[place]
+        if len(group) == 1:
+            out.append(group[0])
+            continue
+        out.append({**group[0], "children": [{k: v for k, v in w.items() if k != "task"} for w in group]})
     return out
+
+
+def needs_waits(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each wait a Needs-you row stands for (`group_tasks`): its `children`, each with the row's task, or the row."""
+    children = cast("list[dict[str, Any]] | None", item.get("children"))
+    if not children:
+        return [item]
+    return [{**w, "task": item.get("task")} if "task" in item else w for w in children]
 
 
 def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> list[dict[str, Any]]:
@@ -766,15 +818,27 @@ def needs_lines(c: Any, auth: Any, who: Any, items: Any) -> list[dict[str, Any]]
     V = _V()
     from .files import readable_titles  # pyright: ignore[reportUnknownVariableType] - files is partly untyped: readable_titles
 
-    pages = [V._asked_page(item) for item in items]  # pyright: ignore[reportPrivateUsage] - views' own _asked_page, read through V so a patch of views reaches it
+    flat = [w for item in items for w in cast("list[dict[str, Any]]", item.get("children") or [item])]
+    pages = [V._asked_page(item) for item in flat]  # pyright: ignore[reportPrivateUsage] - views' own _asked_page, read through V so a patch of views reaches it
     titles = cast(
         "dict[tuple[str, int], str]",
         readable_titles(c, auth, who, [(p["file_id"], p["version"]) for p in pages if p]),
     )
-    out: list[dict[str, Any]] = []
-    for item, page in zip(items, pages, strict=True):
+
+    def lined(item: dict[str, Any]) -> dict[str, Any]:
+        page = V._asked_page(item)  # pyright: ignore[reportPrivateUsage] - views' own _asked_page
         title = V._clip(titles.get((page["file_id"], int(page["version"])), ""), 120) if page else ""  # pyright: ignore[reportPrivateUsage] - views' own _clip, read through V so a patch of views reaches it
-        out.append({**item, "about": title, "line": title} if title else item)
+        return {**item, "about": title, "line": title} if title else item
+
+    out: list[dict[str, Any]] = []
+    for item in items:
+        children = cast("list[dict[str, Any]] | None", item.get("children"))
+        if not children:
+            out.append(lined(item))
+            continue
+        shown = [lined(w) for w in children]
+        # the row is its first wait: its line and about as that wait is served
+        out.append({**lined(item), "children": shown})
     return out
 
 
@@ -795,6 +859,7 @@ def needs_still_shown(c: Any, auth: Any, who: Any, items: Any) -> bool:
     from . import task_asks, task_reads
     from .files import readable_titles  # pyright: ignore[reportUnknownVariableType] - files is partly untyped: readable_titles
 
+    items = [w for item in items for w in V.needs_waits(item)]
     linked: dict[str, Any] = {
         task["id"]: task["entity_id"] for item in items if (task := item.get("task")) and task.get("entity_id")
     }

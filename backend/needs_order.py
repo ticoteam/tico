@@ -119,6 +119,26 @@ def _due_at(item: Row) -> str:
     return str(task.get("due_at") or "")
 
 
+TASK_ROW = "task:"  # a task's row in the saved order (`row_key`): "task:<task id>"
+
+
+def row_key(item: Row) -> str:
+    """An item's place in the saved order: a task's row, `task:<id>`, for every wait on one task (a row of its own,
+    views_needs.group_tasks), so answering or snoozing the wait that leads it keeps the row where it was; any other item
+    by its own id."""
+    from .views_needs import GROUPED_KINDS
+
+    tid = item.get("task_id") if item.get("kind") in GROUPED_KINDS else None
+    return TASK_ROW + str(tid) if tid else str(item["id"])
+
+
+def _places(item: Row) -> list[str]:
+    """The ids a saved order may hold an item by: its row's (`row_key`), then, from an order saved before rows were
+    keyed by task, its own and each of its waits'."""
+    children: list[Row] = item.get("children") or []
+    return [row_key(item), str(item["id"]), *(str(w["id"]) for w in children)]
+
+
 def _tasks_of(item: Row) -> list[str]:
     """The tasks an item stands for: its own, or a paused cause's `task_ids`."""
     found: list[Any] = item.get("task_ids") or ([item["task_id"]] if item.get("task_id") else [])
@@ -139,7 +159,7 @@ def blocking(c: Any, auth: Any, who: Any, items: list[Row]) -> dict[str, int]:
     for x in items:
         held = {d for t in _tasks_of(x) for d, _n, _s in found.get(t, []) if d in readable}
         if held:
-            out[str(x["id"])] = len(held)
+            out[row_key(x)] = len(held)
     return out
 
 
@@ -149,15 +169,16 @@ def arrange(c: Any, auth: Any, who: Any, items: list[Row], row: Any = ...) -> li
     if row is ...:
         row = saved(c, who) if items else None
     rank = {i: n for n, i in enumerate(ids_of(row))}
-    placed = sorted((x for x in items if str(x["id"]) in rank), key=lambda x: rank[str(x["id"])])
-    new = [x for x in items if str(x["id"]) not in rank]
+    at = {id(x): min((rank[k] for k in _places(x) if k in rank), default=None) for x in items}
+    placed = sorted((x for x in items if at[id(x)] is not None), key=lambda x: cast(int, at[id(x)]))
+    new = [x for x in items if at[id(x)] is None]
     if not new:
         return placed
     soon = H.shift(H.now(), hours=DUE_SOON_HOURS)
     due = sorted((x for x in new if _due_at(x) and _due_at(x) <= soon), key=_due_at)
     first = {id(x) for x in due}
     holds = blocking(c, auth, who, [x for x in new if id(x) not in first])
-    held = [x for x in new if id(x) not in first and str(x["id"]) in holds]
+    held = [x for x in new if id(x) not in first and row_key(x) in holds]
     first |= {id(x) for x in held}
     older = sorted((x for x in new if id(x) not in first), key=lambda x: str(x.get("since") or ""))
     return due + held + placed + older
@@ -224,7 +245,7 @@ def prompt(c: Any, items: list[Row], holds: dict[str, int], now: str) -> str:
         asked = _one_line(item.get("line"))
         since = str(item.get("since") or "")[:10] or "unknown"
         due = _due_at(item)[:10]
-        held = holds.get(str(item["id"]), 0)
+        held = holds.get(row_key(item), 0)
         lines.append(
             f"{n}. {title}"
             + (f" | ask: {asked}" if asked and asked != title else "")
@@ -280,7 +301,7 @@ def _ask(
             except Problem:
                 return None, [], [], ""
             items: list[Row] = views.needs_shown(c, auth, who)
-            ids = [str(x["id"]) for x in items]
+            ids = [row_key(x) for x in items]
             if not due(before, ids, now):
                 return None, [], [], ""
             write = writer(c, store)
@@ -363,11 +384,13 @@ def _claim(store: Any, person: str, ids: list[str], now: str) -> tuple[Any, bool
 
 def _snoozed(c: Any, person: str, hidden: list[str]) -> set[str]:
     """The ids of `hidden` the person has snoozed now: an ask they snoozed (`ask_snoozes`), or an item of a task a person
-    snoozed (the task's own id, or an ask on one of its visits, `<visit>:<requirement>`), which comes back with it."""
+    snoozed (the task's own id or row, `task:<id>`, or an ask on one of its visits, `<visit>:<requirement>`), which
+    comes back with it."""
     found = {str(ask) for _who, ask in waiting_on.ask_snoozes(c, person)}
     rows = c.execute(
         "SELECT k.value FROM json_each(?) k LEFT JOIN visits v ON v.id = substr(k.value, 1, instr(k.value, ':') - 1) "
-        "JOIN snoozes s ON s.task_id = COALESCE(v.task_id, k.value) AND s.ended_at IS NULL AND s.by_id NOT LIKE 'bot:%'",
+        "JOIN snoozes s ON s.task_id = COALESCE(v.task_id, CASE WHEN k.value LIKE 'task:%' THEN substr(k.value, 6) "
+        "ELSE k.value END) AND s.ended_at IS NULL AND s.by_id NOT LIKE 'bot:%'",
         (json.dumps(hidden),),
     ).fetchall()
     return found | {str(r[0]) for r in rows}

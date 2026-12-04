@@ -142,30 +142,10 @@ def _marks(c, row):
     return c.execute("SELECT id FROM question_marks WHERE task_id=?", (row["id"],)).fetchall()
 
 
-def test_a_bots_question_to_a_person_in_validate_is_refused_as_its_own_task_or_an_ok_of_the_page(c):
-    row = _in_validate(c)
-    said = c.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
-    # No passed page: a check or a decision, never a question to the person.
-    with pytest.raises(H.Refused, match=re.escape(f"{G.FIRST} {G.OWN_TASK}")):
-        Q.ask(c, PM, row["id"], ANA, "Is the row 40 px on your phone?")
-    row = _jev(c, _attach(c, row), "not_met")
-    with pytest.raises(H.Refused, match=re.escape(G.OWN_TASK)):
-        Q.ask(c, PM, row["id"], ANA, "Which host should we pay for?")
-    # Passed: the person OKs the page, on its card.
-    row = _jev(c, row)
-    with pytest.raises(H.Refused, match=re.escape(G.ASK_OK)):
-        Q.ask(c, PM, row["id"], ANA, "Does the row look right to you?")
-    assert _marks(c, row) == [] and c.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == said
-
-
-def test_a_question_validate_does_not_cover_is_let_through(c):
-    row = _in_validate(c)
-    # Only a bot's question to a person on a task in Validate: a person's, one to a bot, or another stage is not its.
-    for by, person, stage in ((ANA, BEN, G.STAGE), (PM, "bot:engineer", G.STAGE), (PM, ANA, "product-spec")):
-        assert not G.applies({**row, "stage_id": stage}, by, person)
-        G.check_question(c, {**row, "stage_id": stage}, by, person)
-    row = E.move(c, row["id"], G.BACK_TO, ANA, "Back for this test")
-    mark = Q.ask(c, row["owner_id"], row["id"], ANA, "Is the row 40 px on your phone?")
+def test_a_bots_clarifying_question_in_validate_reaches_the_person(c):
+    """A ❓ is not an OK: Validate holds a bot's OK behind its page, never a question to a person."""
+    row = _jev(c, _attach(c, _in_validate(c)), "not_met")
+    mark = Q.ask(c, PM, row["id"], ANA, "Which host should we pay for?")
     assert mark["person_id"] == ANA and _marks(c, row)
 
 

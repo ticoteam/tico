@@ -152,7 +152,7 @@ describe('Tasks', () => {
     expect(router.state.location.pathname).toBe('/tasks');
   });
 
-  it('a task with two open asks is two For you rows, each saying what it asks, and the pill counts exactly those rows', async () => {
+  it('a task with two open asks is one For you card with a line saying what each asks, and the pill counts the cards', async () => {
     const task = brief('t7', 7, 'Ship the export', 'eng');
     const ok = (id: string, line: string) => ({
       ...ask(task),
@@ -166,8 +166,8 @@ describe('Tasks', () => {
     await waitFor(() => expect(forYou()).toEqual(['Approve the release copy', 'OK the new price']));
     // both open the one task
     expect([...document.querySelectorAll('.ny-list .flow-item .task')].map((r) => r.getAttribute('href'))).toEqual(['/task/7', '/task/7']);
-    expect((await pills())[0]).toEqual(['For you', String(forYou().length), '/tasks']);
-    expect(forYou()).toHaveLength(2);
+    expect(document.querySelectorAll('.ny-list .flow-item')).toHaveLength(1);
+    expect((await pills())[0]).toEqual(['For you', '1', '/tasks']);
   });
 
   it('an approval stays a row that opens its task: no decision box, and no read of its preview or its task', async () => {
@@ -223,6 +223,26 @@ describe('Tasks', () => {
     show('/tasks');
     await waitFor(async () => expect((await pills()).map(([name]) => name)).toEqual(['For you', 'Snoozed', 'Engineering', 'Ops']));
     expect((await pills()).some(([name]) => name === 'Done')).toBe(false);
+  });
+
+  it("Snoozed gives each snoozed item on one task's row its own Unsnooze, by its own id", async () => {
+    const t = brief('t9', 9, 'Pay the plumber', 'eng');
+    const until = '2099-01-01T00:00:00Z';
+    snoozedAsks = [{
+      ...SNOOZED_ASK,
+      children: [
+        { id: 'v1:t9', kind: 'ask', task_id: 't9', line: 'Approve the transfer', since: '2026-11-20T09:00:00Z', snoozed_until: until },
+        { id: 'qmark:m9', kind: 'question', task_id: 't9', line: 'Which account?', since: '2026-11-21T09:00:00Z', snoozed_until: until, href: '/threads/c9' },
+      ],
+      task: t,
+    }];
+    show('/tasks?pill=snoozed');
+    expect(await screen.findByTitle('Which account?')).toBeTruthy();
+    expect(screen.getByTitle('Approve the transfer')).toBeTruthy();
+    const buttons = screen.getAllByRole('button', { name: 'Unsnooze' });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1]!);
+    await waitFor(() => expect(posts.filter((p) => p.url === '/api/v2/needs-you/unsnooze')).toEqual([{ url: '/api/v2/needs-you/unsnooze', body: { id: 'qmark:m9' } }]));
   });
 
   it('with nothing waiting on you, For you says so and its pill has no count', async () => {

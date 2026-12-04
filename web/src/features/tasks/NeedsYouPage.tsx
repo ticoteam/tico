@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useLocation } from '@tanstack/react-router';
 import { useEffect, useRef, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react';
+import { needsWaits } from '@/data';
 import { hearPlaces, heldRow, holdRow } from '@/lib';
 import { QuestionCard, questionLine } from '@/features/task/exports';
 import { Button, FillContext } from '@/kit/Button';
@@ -13,7 +14,7 @@ import { useFollow } from '@/live/follow';
 import { faultHides, List, ReadFault, Section } from '@/pagekinds';
 import { AskRow } from './AskSheet';
 import { Capped, LIST_CAP, LIST_SHOW, PHONE_ROW_H, RowMore, ROW_H } from './capped';
-import { forYouRows, useForYouDrawn, useNeedsYouDrawn, type ForYouRow } from './needs';
+import { forYouRows, rowKeyOf, useForYouDrawn, useNeedsYouDrawn, type ForYouRow } from './needs';
 import { Blocks, Face } from './parts';
 import { snoozeSide, unsnoozeAskSide } from './swipe';
 import { flowListParams, flowListQuery, flowOriginQuery, flowQuery, flowSnoozedAsksQuery, flowTask, useContactNames, useNeedsYouSort, type Flow, type FlowEntry, type FlowItem, type FlowQuestion } from './queries';
@@ -26,7 +27,8 @@ const LIVE = 5;
     they pick another, click or focus anything outside the rows (a row's own popover is inside it, as React passes its
     events up), or it leaves the list; the task open from it, beside it (the shell). The order is useNeedsYouDrawn's,
     the same the list beside a task draws and an answer goes on down; each place in it (a request, a task) draws as
-    For you's rows (forYouRows: one per item that waits), `pipeline`'s alone when named. `on(id)` goes on each row. */
+    For you's rows (forYouRows: one per task, with each item that waits there), `pipeline`'s alone when named. `on(id)`
+    goes on each row. */
 function useTicoOrder(flow: Flow, pipeline?: string) {
   const held = useSyncExternalStore(hearPlaces, heldRow);
   const inside = useRef<Event | null>(null);
@@ -74,7 +76,7 @@ function OriginDetails({ it, reason }: { it: FlowItem; reason: string | undefine
 /** Whether a row is answered in place, by a card under it: a ❓'s. A request is answered in its sheet (AskSheet), and
     an approval on its task: what it approves (a page, a file, an email, a payment) is shown there, where Approve opens
     the next one. */
-const answersHere = (row: ForYouRow): boolean => !!row.entry?.question;
+const answersHere = (row: ForYouRow): boolean => !!row.entries?.some((e) => e.question);
 
 /** The card under a ❓'s row: the row's title is its question, so the card (slim) holds the rest: its numbered
     lines, the answers the agent offers and a reply box. Answered, its row leaves For you; the
@@ -189,12 +191,13 @@ function SnoozedAsks({ bare = false }: { bare?: boolean }) {
         <ReadFault what="Asks" reads={[read]} inline />
       </p>
     );
-  const items = read.data?.items ?? [];
+  // a task's row holds each snoozed item on it (`children`): each has its own row and Unsnooze, by its own id
+  const items = (read.data?.items ?? []).flatMap((row) => needsWaits(row).map((it) => ({ ...it, until: it.snoozed_until ?? row.snoozed_until })));
   if (!items.length) return bare ? <p className="flow-shelf-state">Nothing snoozed</p> : null;
   const rows = items.map((it) => (
     <SnoozedAsk key={it.id} id={it.id} title={it.about || it.line || it.task?.title || 'Ask'}
       href={it.href ?? (it.task ? `/task/${it.task.number ?? encodeURIComponent(it.task.id)}` : undefined)}
-      until={it.snoozed_until} />
+      until={it.until} />
   ));
   if (bare) return rows;
   return (
@@ -205,7 +208,8 @@ function SnoozedAsks({ bare = false }: { bare?: boolean }) {
 }
 
 /** What waits on you, as one list in Tico's order: a row for each request, which opens its sheet (AskSheet), and one
-    for each item that waits on a task (forYouRows), each with its relationship's name, and under a ❓'s row its card.
+    card for each task (forYouRows), with a line for each item that waits on the person there, each snoozed on its own,
+    with its relationship's name, and under a ❓'s line its card.
     The first card has the filled button. While Tico sorts it, rows past the top LIVE wait, dimmed. `pipeline`: that
     pipeline's rows alone (its For you pill), with `none` drawn when it has none. */
 interface MineProps {
@@ -234,21 +238,23 @@ function MineRows({ flow, sorting, bare = false, pipeline, none }: MineProps & {
   const heldAt = held ? rows.findLastIndex((row) => row.id === held) : -1;
   const shownTo = heldAt + 1; // the rows down to the one the person is on stay drawn
   const draw = (row: ForYouRow) => (
-    <div key={row.key} className={sorting && places.length > LIVE && (at.get(row.id) ?? 0) >= LIVE ? 'flow-item flow-wait' : 'flow-item'}
+    <div key={rowKeyOf(row)} className={sorting && places.length > LIVE && (at.get(row.id) ?? 0) >= LIVE ? 'flow-item flow-wait' : 'flow-item'}
       onPointerDownCapture={on(row.id)} onFocusCapture={on(row.id)}>
       <FillContext value={row.key === firstCard}>
         {row.request
           ? <AskRow it={row.request} snooze={swipes ? snoozeSide(row) : undefined} />
-          : <>
-            <FlowRow it={row.task} entry={row.entry} contact={row.task.entity_id ? names.get(row.task.entity_id) : undefined} snooze={swipes ? snoozeSide(row) : undefined} />
-            {row.entry.question && <div className="flow-card"><RowCard it={row.task} q={row.entry.question} /></div>}
-          </>}
+          : row.entries.map((entry) => (
+            <div key={entry.id} className={row.entries.length > 1 ? 'flow-wait-line' : undefined}>
+              <FlowRow it={row.task} entry={entry} contact={row.task.entity_id ? names.get(row.task.entity_id) : undefined} snooze={swipes ? snoozeSide({ ...row, entry }) : undefined} />
+              {entry.question && <div className="flow-card"><RowCard it={row.task} q={entry.question} /></div>}
+            </div>
+          ))}
       </FillContext>
     </div>
   );
   // `bare`: inside a list of its own (Tasks' For you pill), its count in the pill
   const list = (
-    <Capped list={rows} keyOf={(row) => row.key} cap={Math.max(LIST_CAP, shownTo)} show={Math.max(LIST_SHOW, shownTo)} height={cards ? PHONE_ROW_H : ROW_H} measure more={undefined} draw={draw}
+    <Capped list={rows} keyOf={rowKeyOf} cap={Math.max(LIST_CAP, shownTo)} show={Math.max(LIST_SHOW, shownTo)} height={cards ? PHONE_ROW_H : ROW_H} measure more={undefined} draw={draw}
       moreRow={(n, open) => <RowMore key="more" n={n} onClick={open} />} />
   );
   if (!rows.length && none) return none;

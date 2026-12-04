@@ -414,7 +414,7 @@ def opinions(store: Any, auth: Any, who: Any, ids: list[str]) -> Row:
     out = {i: _answer(i) for i in wanted}
     with store.read_transaction() as c:
         listed: list[Row] = views.needs_items(c, auth, who)
-        items = {str(x["id"]): x for x in listed}
+        items = {str(w["id"]): w for x in listed for w in views.needs_waits(x)}
         found = [job_for(c, auth, who, items[i]) for i in wanted if i in items]
         jobs = [job for job in found if job is not None]
         write = writer(c, store) if jobs else None
