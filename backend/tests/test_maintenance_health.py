@@ -24,6 +24,7 @@ from backend import (
     health,
     hosted_updates,
     invariants,
+    limits,
     maintenance as M,
     maintenance_health as MH,
     maintenance_limits as L,
@@ -356,6 +357,11 @@ def set_last_seen(api, runner, minutes_ago):
         )
 
 
+# Health tasks are titled with their check's fixed words; which computer has it is in the task's body.
+SILENT = "Health: " + MH.MEANING["computer_silent"]
+WAITING, COMPUTERS = "Health: Health page check: waiting", "Health: Health page check: computers"
+
+
 def test_a_silent_computer_with_queued_work_is_one_agent_ops_task(environment):
     # Health's "Bots waiting" and "Computers" checks say the same outage as computer_silent. Each filed its own task.
     api, runner = built(environment)
@@ -363,8 +369,11 @@ def test_a_silent_computer_with_queued_work_is_one_agent_ops_task(environment):
     run(api)
     run(api)  # a noisy check files on its second run
     titles = [t["title"] for t in agent_ops_tasks(api)]
-    assert [t for t in titles if "not checked in" in t] == [f"Health: {CANARY} has not checked in for 15 minutes"]
-    assert "Health: Bots waiting" not in titles and "Health: Computers" not in titles
+    assert [t for t in titles if "not checked in" in t] == [SILENT]
+    assert WAITING not in titles and COMPUTERS not in titles
+    (silent,) = [t for t in agent_ops_tasks(api) if t["title"] == SILENT]
+    with api.app.state.store.read() as c:
+        assert f"{CANARY} has not checked in for 15 minutes" in H.task_words(c, silent["id"])
 
 
 def test_an_offline_computer_that_is_not_silent_yet_still_files_bots_waiting(environment):
@@ -374,7 +383,7 @@ def test_an_offline_computer_that_is_not_silent_yet_still_files_bots_waiting(env
     run(api)
     run(api)
     titles = [t["title"] for t in agent_ops_tasks(api)]
-    assert "Health: Bots waiting" in titles
+    assert WAITING in titles
     assert not [t for t in titles if "not checked in" in t]
 
 
@@ -392,10 +401,10 @@ def test_an_offline_computer_still_files_when_another_computer_is_silent(environ
     assert CANARY not in finding(api, "page:computers")["detail"]
     tasks = agent_ops_tasks(api)
     titles = [t["title"] for t in tasks]
-    assert "Health: Bots waiting" in titles and "Health: Computers" in titles
-    assert [t for t in titles if "not checked in" in t] == [f"Health: {CANARY} has not checked in for 15 minutes"]
+    assert WAITING in titles and COMPUTERS in titles
+    assert [t for t in titles if "not checked in" in t] == [SILENT]
     for task in tasks:
-        if task["title"] in ("Health: Bots waiting", "Health: Computers"):
+        if task["title"] in (WAITING, COMPUTERS):
             assert said(api, task["id"], "Cleared at") == []
 
 
@@ -406,15 +415,13 @@ def test_an_offline_computer_that_goes_silent_holds_its_checks_then_they_clear_w
     queued_for_helper(api, runner, 5)
     run(api)
     run(api)
-    tasks = {
-        t["title"]: t["id"] for t in agent_ops_tasks(api) if t["title"] in ("Health: Bots waiting", "Health: Computers")
-    }
-    assert set(tasks) == {"Health: Bots waiting", "Health: Computers"}
+    tasks = {t["title"]: t["id"] for t in agent_ops_tasks(api) if t["title"] in (WAITING, COMPUTERS)}
+    assert set(tasks) == {WAITING, COMPUTERS}
     set_last_seen(api, runner, 15)
     run(api)
     run(api)
     assert finding(api, "page:waiting")["present"] == 1 and finding(api, "page:computers")["present"] == 1
-    assert f"Health: {CANARY} has not checked in for 15 minutes" in [t["title"] for t in agent_ops_tasks(api)]
+    assert SILENT in [t["title"] for t in agent_ops_tasks(api)]
     for task_id in tasks.values():
         assert said(api, task_id, "Cleared at") == []
     set_last_seen(api, runner, 0)
@@ -643,6 +650,18 @@ def three_new_problems(code_findings):
     ]
 
 
+def a_day_on(api):
+    """The Health limits' hits and deferrals moved a day back: what a day's wait leaves."""
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE limit_hits SET at=at-86400001 WHERE action LIKE 'health.%'")
+        row = c.execute("SELECT value FROM registry_metadata WHERE key='health-deferred'").fetchone()
+        if row:
+            waiting = {
+                sig: {**d, "retry_after": H.shift(d["retry_after"], days=-1)} for sig, d in json.loads(row[0]).items()
+            }
+            c.execute("UPDATE registry_metadata SET value=? WHERE key='health-deferred'", (json.dumps(waiting),))
+
+
 def wake_marker(api):
     with api.app.state.store.read() as c:
         row = c.execute("SELECT value FROM registry_metadata WHERE key=?", ("health-wake:pending",)).fetchone()
@@ -692,7 +711,7 @@ def _part_urgent(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     result = run(api)
     assert result["details"]["filed"] == [key] and result["woke"] == 1
     (task,) = agent_ops_tasks(api)
-    assert task["title"] == "Health: The event stream drops" and task["owner_id"] == "bot:botops"
+    assert task["title"] == "Health: " + MH.MEANING["event_stream"] and task["owner_id"] == "bot:botops"
     assert [job["task"] for job in wake_jobs(api)] == [task["id"]]
     assert finding(api, key)["pending"] == 0
 
@@ -725,11 +744,11 @@ def _part_repeat(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     (task,) = agent_ops_tasks(api)
     run(api, now + timedelta(minutes=1))
     assert finding(api, "event_stream:R1")["occurrences"] == 2 and registry(api, "event_stream")["count"] == 2
-    assert said(api, task["id"], "Still there") == []  # a repeat within the day adds to the count only
-    run(api, now + timedelta(hours=25))
-    (comment,) = said(api, task["id"], "Still there")  # a day on: one comment, and no wake
-    assert "seen 3 times" in comment and registry(api, "event_stream")["count"] == 3
-    assert len(agent_ops_tasks(api)) == 1
+    assert said(api, task["id"], "Still there") == []  # a repeat adds to the count only
+    later = run(api, now + timedelta(hours=25))
+    # A day on, nothing changed: no "Still there" comment and no wake, only the count.
+    assert said(api, task["id"], "Still there") == [] and later["woke"] == 0
+    assert registry(api, "event_stream")["count"] == 3 and len(agent_ops_tasks(api)) == 1
 
 
 def _part_two_computers(api, runner, monkeypatch, hq=None, comments=None, clock=None):
@@ -777,12 +796,14 @@ def _part_clears(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     cleared = run(api)
     assert cleared["details"]["cleared"] == ["push_stuck:A"] and cleared["woke"] == 0
     (cleared_note,) = said(api, task["id"], "Cleared at")
-    assert "Pushes are stuck passes now." in cleared_note
+    assert "the check passes now. " + MH.MEANING["push_stuck"] in cleared_note
     assert agent_ops_tasks(api)[0]["status"] == "closed" and registry(api, "push_stuck")["cleared"] is True
     assert agent_ops_jobs(api) == jobs and not open_question(api, mark)
     assert run(api)["woke"] == 0 and len(said(api, task["id"], "Cleared at")) == 1  # cleared once
-    # The problem coming back opens a new task: the closed one stays closed.
+    # The problem coming back opens a new task, the next day (one a signature a day): the closed one stays closed.
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
+    assert run(api)["details"]["deferred"] and len(agent_ops_tasks(api)) == 1
+    a_day_on(api)
     back = run(api)
     (first, new) = agent_ops_tasks(api)
     assert back["woke"] == 1 and first["id"] == task["id"] and first["status"] == "closed"
@@ -812,13 +833,15 @@ def _part_person_wrote(api, runner, monkeypatch, hq=None, comments=None, clock=N
 
 
 def _part_reopens(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    # A task Agent Ops finished while the problem still shows: the next run opens a new one.
+    # A task Agent Ops finished while the problem still shows: a new one opens once the signature's day has passed.
     code_findings = _code_findings(monkeypatch)
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
     run(api)
     (first,) = agent_ops_tasks(api)
     with api.app.state.store.transaction() as c:
         TE.move(c, first["id"], TE.DONE, H.TICO_ACTOR, "fixed")
+    assert run(api)["details"]["deferred"] and len(agent_ops_tasks(api)) == 1
+    a_day_on(api)
     run(api)
     tasks = agent_ops_tasks(api)
     assert len(tasks) == 2 and tasks[0]["id"] == first["id"]
@@ -896,6 +919,9 @@ def _part_person_owned(api, runner, monkeypatch, hq=None, comments=None, clock=N
     cleared = run(api)
     assert cleared["woke"] == 0 and [row for row in comments[before:] if row[0] == first["id"]] == []
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
+    same_day = run(api)  # one new task a signature a day: it waits for the limit
+    assert [d["signature"] for d in same_day["details"]["deferred"]] == [MH.signature("push_stuck")]
+    a_day_on(api)
     back = run(api)
     assert back["woke"] == 1 and said(api, first["id"], "Back:") == []
     (new,) = [t for t in agent_ops_tasks(api) if t["id"] != first["id"]]
@@ -922,17 +948,14 @@ def _part_one_ticket(api, runner, monkeypatch, hq=None, comments=None, clock=Non
 def _part_five_a_day(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     code_findings = _code_findings(monkeypatch)
     store, sig = api.app.state.store, MH.signature("push_stuck")
-    with store.transaction() as c:
-        for i in range(5):
-            c.execute(
-                "INSERT INTO health_reports(signature,ticket_id,created_at,reported_occurrences) VALUES(?,?,?,1)",
-                (f"hm-filed{i}", f"ticket-{i}", H.now()),
-            )
+    with store.transaction() as c:  # the day's five Health reports, already sent
+        for i in range(limits.CEILINGS[MH.REPORT_LIMIT]["day"]):
+            limits.record(c, f"health.report:hm-filed{i}", {MH.REPORT_SCOPE: MH.REPORT_LIMIT})
     code_findings[:] = [item("push_stuck", key="push_stuck:A", kind=MH.BUG, title="Pushes are stuck")]
     busy = file_due(api, run(api))[sig]
     assert busy["deferred"] == "support_busy" and hq.tickets == {} and hq.seen == []
-    with store.transaction() as c:  # the five were filed more than a day ago
-        c.execute("UPDATE health_reports SET created_at=?", (H.shift(H.now(), hours=-25),))
+    with store.transaction() as c:  # the five were sent more than a day ago
+        c.execute("UPDATE limit_hits SET at=at-? WHERE action=?", (25 * 3600 * 1000, MH.REPORT_LIMIT))
     filed = file_due(api, run(api))[sig]
     assert filed["ticket"] and len(hq.tickets) == 1
 
@@ -1085,15 +1108,12 @@ def _part_approved_cap(api, runner, monkeypatch, hq=None, comments=None, clock=N
         item("worktree_error", key="worktree_error:A", kind=MH.BUG),
     ]
     approvals = file_due(api, run(api))
-    clock.at += timedelta(hours=25)  # requests from yesterday still count when sent today
+    clock.at += timedelta(hours=25)  # asked yesterday, sent today: each takes today's room when it is sent
     for answer in approvals.values():
         answer_report(api, answer["approval"])
-    with store.transaction() as c:
-        for i in range(MH.REPORTS_PER_DAY - 1):
-            c.execute(
-                "INSERT INTO health_reports(signature,ticket_id,created_at,reported_occurrences) VALUES(?,?,?,1)",
-                (f"hm-filed{i}", f"ticket-{i}", H.now()),
-            )
+    with store.transaction() as c:  # today's Health reports already sent, but one
+        for i in range(limits.CEILINGS[MH.REPORT_LIMIT]["day"] - 1):
+            limits.record(c, f"health.report:hm-filed{i}", {MH.REPORT_SCOPE: MH.REPORT_LIMIT})
     real = support.file_approved
 
     def send(who, approval_id):
@@ -1115,6 +1135,18 @@ def _part_approved_cap(api, runner, monkeypatch, hq=None, comments=None, clock=N
     assert MH.file_reports(store, auth, store.settings, support, []) == {
         waiting: {"signature": waiting, "deferred": "support_busy"}
     }
+    # `tico support send --ok` reaches Support's delivery itself: the same cap holds there, and a room this OK took
+    # more than a day ago does not pass a full day.
+    with store.transaction() as c:
+        rid = c.execute("SELECT approval_id FROM health_reports WHERE signature=?", (waiting,)).fetchone()[0]
+        asker = task_asks.grant(c, rid)["asked_by_id"]
+        c.execute(
+            "INSERT INTO limit_hits(action_id, scope, action, at) VALUES (?,?,?,?)",
+            (MH.report_action(rid), MH.REPORT_SCOPE, MH.REPORT_LIMIT, limits.clock_ms() - 25 * 3600 * 1000),
+        )
+    with pytest.raises(Problem) as refused:
+        support.file_approved(SimpleNamespace(actor=asker), rid)
+    assert refused.value.code == "support_busy" and refused.value.status == 429
     assert len(hq.tickets) == 1
     clock.at += timedelta(hours=25)
     sent = MH.file_reports(store, auth, store.settings, support, [])
@@ -1429,7 +1461,7 @@ def _part_warning(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     run(api)
     (task,) = agent_ops_tasks(api)
     with api.app.state.store.read() as c:
-        assert task["title"] == "Health: Disk space" and "Free space" in H.task_words(c, task["id"])
+        assert task["title"] == "Health: Health page check: disk" and "Free space" in H.task_words(c, task["id"])
         rows = c.execute(
             "SELECT key FROM health_findings WHERE present=1 AND pending=0 AND key LIKE 'page:%'"
         ).fetchall()
@@ -1519,6 +1551,8 @@ def _part_reset(api, runner, monkeypatch, *, reset_minutes, raised, hq=None, com
     assert bool(found) is raised, found
     if reset_minutes == 60:
         assert "resets at " + reset[:16].replace("T", " ") + " UTC" in next(iter(found.values()))["detail"]
+    if reset_minutes == -1:
+        assert "has passed" in next(iter(found.values()))["detail"]
 
 
 def _part_older(api, runner, monkeypatch, hq=None, comments=None, clock=None):
@@ -1560,8 +1594,8 @@ def _part_own_key(api, runner, monkeypatch, hq=None, comments=None, clock=None):
 
 # ------------------------------------------------------------------------------------- the stories
 def _fresh(api, hq=None, comments=None):
-    """What a section of a story leaves behind, wiped: findings, reports, OKs, wakes and Health tasks (kept, renamed
-    and closed), so the next section starts as on a new install. Agent Ops is active again, the team rule back to its default."""
+    """What a section of a story leaves behind, wiped: findings, reports, OKs, wakes, Health tasks (kept, renamed
+    and closed) and the Health limits' hits, so the next section starts as on a new install. Agent Ops is active again, the team rule back to its default."""
     with api.app.state.store.transaction() as c:
         for (tid,) in c.execute("SELECT id FROM tasks WHERE title LIKE 'Health:%' AND status='open'").fetchall():
             H.task_close(c, H.TICO_ACTOR, tid, "A new section of the story.")
@@ -1570,7 +1604,10 @@ def _fresh(api, hq=None, comments=None):
         for table in ("health_findings", "health_reports", "invariant_state", "support_tickets"):
             c.execute(f"DELETE FROM {table}")
         c.execute("DELETE FROM ok_grants WHERE subject LIKE 'support:%'")
-        c.execute("DELETE FROM registry_metadata WHERE key LIKE 'health-%'")
+        c.execute(
+            "DELETE FROM registry_metadata WHERE key LIKE 'health-%' OR key LIKE 'health\\_monitor:%' ESCAPE '\\'"
+        )
+        c.execute("DELETE FROM limit_hits WHERE action LIKE 'health.%'")  # a new install has filed nothing today
         c.execute("DELETE FROM events WHERE action IN (?,?)", (L.BOT_ACTION, L.TASK_ACTION))
         c.execute("UPDATE bots SET state='active' WHERE id='botops'")
     set_rule(api, True)
@@ -1806,13 +1843,13 @@ def test_no_repository_in_use_is_one_agent_ops_task_that_hears_the_new_fix_and_m
     before = to_people()
     for _ in range(3):
         run(api)
-    (task,) = [t for t in agent_ops_tasks(api) if "GitHub" in t["title"]]
+    (task,) = [t for t in agent_ops_tasks(api) if "check: github" in t["title"]]
     assert said(api, task["id"], "Now:") == []
     app["installation_id"] = 7  # installed on "All repositories": nothing In use
     for _ in range(2):
         run(api)
     assert finding(api, "page:github")["severity"] == "warn"
-    assert [t["id"] for t in agent_ops_tasks(api) if "GitHub" in t["title"]] == [task["id"]]
+    assert [t["id"] for t in agent_ops_tasks(api) if "check: github" in t["title"]] == [task["id"]]
     (now,) = said(api, task["id"], "Now:")
     assert "no repository is in use" in now and "Choose a repository" in now
     assert task["owner_id"] == "bot:botops" and to_people() == before
@@ -1824,7 +1861,7 @@ def test_a_default_login_limit_is_a_finding_until_a_turn_or_the_reset_clears_it(
         _part_quota,
         (_part_reset, {"reset_minutes": None, "raised": True}),
         (_part_reset, {"reset_minutes": 60, "raised": True}),
-        (_part_reset, {"reset_minutes": -1, "raised": False}),
+        (_part_reset, {"reset_minutes": -1, "raised": True}),  # past its reset with no turn since: still reported
         _part_older,
         _part_failed,
         _part_own_key,

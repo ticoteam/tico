@@ -944,6 +944,21 @@ class Support:
             return {"ticket": view(ruled), "approval": rid, "filed_as": ruled["actor"], "again": True}
         if found["used_by_id"] != who.actor:
             raise Problem("approval", f"This OK was already used at {found['used_at']}.", 409)
+        if health:
+            # A Health Monitor report takes its room on `health.report` right before it is sent, however it is sent
+            # (Maintenance, `tico support send --ok`, this route): over the day's cap it waits. A ticket already kept
+            # answered above, and any other report is outside the Health cap.
+            from backend import maintenance_health
+
+            with self.store.transaction() as c:
+                limited = maintenance_health.reserve_report(c, rid)
+            if limited is not None:
+                raise Problem(
+                    "support_busy",
+                    f"The Health Monitor's new reports for the day are used up: room at {limited.until}.",
+                    429,
+                    retryable=True,
+                )
 
         def before_send():
             """Claimed, with no ticket yet: the first send, or a retry after a crash or HQ out of reach, under the same
@@ -968,17 +983,25 @@ class Support:
         # Checked as whoever asked for the OK when that is an agent (the grant keeps it), an approval from before too;
         # else as the person's Assistant or Agent Ops sending it now.
         asker = self._approval_asker(found, who)
-        ticket = self._send(
-            person,
-            payload,
-            source,
-            key,
-            on_filed=settle,
-            idem="tico-support:" + rid,
-            asker=asker,
-            before_send=before_send,
-            checked=checked,
-        )
+        try:
+            ticket = self._send(
+                person,
+                payload,
+                source,
+                key,
+                on_filed=settle,
+                idem="tico-support:" + rid,
+                asker=asker,
+                before_send=before_send,
+                checked=checked,
+            )
+        except BaseException:
+            if health:
+                from backend import maintenance_health
+
+                with self.store.transaction() as c:
+                    maintenance_health.release_report(c, rid)
+            raise
         return {"ticket": ticket, "approval": rid, "filed_as": person.actor, "again": False}
 
     def _send(self, person, payload, source, key, on_filed=None, idem="", asker=None, before_send=None, checked=None):

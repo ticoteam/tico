@@ -69,7 +69,7 @@ def test_the_stage_panel_lists_every_rule_that_applies_grouped_most_specific_fir
     got = get(api, "stage-rules?pipeline=eng&stage=" + BUILD, token="cara-test")
     ids = [r["id"] for r in got["items"]]
     # The one default rule that is the company's is the Stuck check, a Monitor (Snooze only for a real wait and Quiet
-    # bot tasks are retired).
+    # bot tasks are retired); the built-in Health Monitor watches the install, not a stage, and is not listed.
     assert ids == [build["id"], whole["id"], STUCK_CHECK, company["id"]]
     assert other_stage["id"] not in ids and other_pipeline["id"] not in ids
     assert [r["scope"] for r in got["items"]] == ["stage", "pipeline", "company", "company"]
