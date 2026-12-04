@@ -89,7 +89,7 @@ SCHEMAS.update(
                         "kpi_target",
                         "flag",
                         "goal_why",
-                        "recovery",
+                        "recovery",  # retired: older rows keep the kind, nothing files one now
                         "strategy_draft",
                         "strategy_realign",
                         "brand_draft",
@@ -197,86 +197,7 @@ SCHEMAS.update(
             },
             required=["goals", "owners", "unaligned", "other_kpis", "proposals"],
         ),
-        "StrategyBotView": obj(
-            {
-                "name": "s",
-                "regular_checks": {
-                    "type": "boolean",
-                    "description": "Whether the KPI pass and the automatic goal colours run",
-                },
-                "level": {"type": "integer", "enum": [1, 2, 3]},
-                "level_chosen": {
-                    "type": "boolean",
-                    "description": "Whether the owner chose the level; if not, it is the default",
-                },
-                "levels": items(
-                    obj(
-                        {"level": "i", "name": "s", "sentence": "s", "ready": "b"},
-                        required=["level", "name", "sentence", "ready"],
-                    )
-                ),
-                "level_changed_by": "s",
-                "level_changed_by_name": "s",
-                "level_changed_at": "s",
-                "level_history": items(
-                    obj(
-                        {"level": "i", "was": "i", "by": "s", "by_name": "s", "at": "s"},
-                        required=["level", "was", "by", "at"],
-                    )
-                ),
-                "asked_today": {
-                    "type": "object",
-                    "additionalProperties": {"type": "integer"},
-                    "description": "{person actor: items the Strategy Owner put in their Needs you today (UTC)}",
-                },
-                "level3_offer": ref("StrategyBotLevel3Offer"),
-            },
-            required=["name", "regular_checks", "level", "levels"],
-        ),
-        "StrategyBotLogEntry": obj(
-            {
-                "id": "s",
-                "created_at": "s",
-                "kind": {
-                    "type": "string",
-                    "enum": [
-                        "decision",
-                        "cost",
-                        "publish",
-                        "send",
-                        "bots",
-                        "target",
-                        "vision",
-                        "instructions",
-                        "person_task",
-                    ],
-                },
-                "reason": "s",
-                "goal_id": "s",
-                "state": {"type": "string", "enum": ["done", "proposed", "undone"]},
-                "proposal_task": {"type": "string", "description": "The owner's Needs you item, when filed"},
-                "note": "s",
-                "done": items({"type": "object", "additionalProperties": True}),
-                "left": items({"type": "object", "additionalProperties": True}),
-                "undoable": "b",
-                "undone_at": "s",
-                "undone_by": "s",
-                "undo": {
-                    "type": "object",
-                    "additionalProperties": True,
-                    "description": "What Undo restored and what it kept: {restored, kept, text}",
-                },
-            },
-            required=["id", "created_at", "kind", "state", "done", "left", "undoable"],
-        ),
-        "StrategyBotLog": obj(
-            {"items": items(ref("StrategyBotLogEntry")), "next_before": "s", "can_undo": "b"},
-            required=["items", "can_undo"],
-        ),
-        "StrategyBotLevel3Offer": obj(
-            {"streak": "i", "needed": "i", "due": "b", "last_offered_at": "s"}, required=["streak", "needed", "due"]
-        ),
-        "StrategyBotLevel3OfferResult": obj({"level3_offer": ref("StrategyBotLevel3Offer")}),
+        "StrategyBotView": obj({"name": "s"}, required=["name"]),
         "GoalsNeedsYou": obj(
             {
                 "actor": "s",
@@ -305,14 +226,8 @@ SCHEMAS.update(
                                 "description": "The writes that settle it: "
                                 + "; ".join(f"`{k}` {v}" for k, v in needs_shape.ACTIONS.items())
                             },
-                            "kind": {"enum": ["vision", "kpi_red", "recovery", "why", "proposal", "kpi_stale"]},
+                            "kind": {"enum": ["vision", "why", "proposal", "kpi_stale"]},
                             "goal_id": {"type": "string"},
-                            "options": {
-                                "type": "array",
-                                "description": "kind recovery: each option in plain words, "
-                                "{label, pick, actions: [{text, note}]}",
-                                "items": {"type": "object"},
-                            },
                             "goals": {
                                 "type": "array",
                                 "description": "kind why: the goals whose proposed Why lines wait on you",

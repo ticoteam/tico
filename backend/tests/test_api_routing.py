@@ -407,7 +407,6 @@ MOVED += (
     "judge",
     "learned",
     "learnings",
-    "lenses",
     "librarian",
     "librarian_setup",
     "listening",

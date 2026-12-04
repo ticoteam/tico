@@ -10,8 +10,7 @@ Read this before you draft a strategy, judge a bet, file a goal proposal, or rea
 - A bet is `proposed`, `active` or `retired`. Three to five bets (at most seven active). Every active bet has a `rules_out` and a
   `wrong_if`: a KPI with a threshold, a market entity, or a sentence with a check-by date.
 - Goals carry the bet they serve (`--bet` on `tico goal create|update`). Drafting is `playbooks/draft-the-strategy.md`; a bet whose
-  wrong-if trips is `playbooks/bet-tripped.md`. A lens (`tico lens list`) is a set of questions run against the live strategy;
-  `playbooks/run-a-lens.md`.
+  wrong-if trips is `playbooks/bet-tripped.md`.
 
 ## Goals
 - Humans and bots set goals; a goal takes no KPIs. A bet's health is the worst colour of its live goals.
@@ -31,15 +30,15 @@ Read this before you draft a strategy, judge a bet, file a goal proposal, or rea
   colours are `playbooks/status-pass.md`.
 
 ## Talking to Tico: the commands
-Read with `tico strategy show`, `tico strategy versions`, `tico strategy diff --from <n> --to <n>`, `tico lens list`, `tico lens show`,
+Read with `tico strategy show`, `tico strategy versions`, `tico strategy diff --from <n> --to <n>`,
 `tico goal list`, `tico goal show`, `tico kpi list`, `tico kpi show`, `tico goal checkin-list`, the market with `tico doc search --market`,
 `tico market show <id>` and `tico market delta`, customers with `tico growth numbers` and `tico meeting search`, and the bots' state
 with `tico health check`.
-Write with `tico kpi log`, `tico goal refresh`, `tico goal checkin`, `tico proposal create` and `tico lens run`. Nothing else changes a
+Write with `tico kpi log`, `tico goal refresh`, `tico goal checkin`, `tico proposal create`. Nothing else changes a
 goal, a KPI or the strategy. An org change the owner asked for through their Assistant is `tico group update|delete` or
-`tico org reports-to`, where the server lets you. At level 3 only, `tico goal strategy-bot-decide` changes bot tasks. `tico strategy draft`
+`tico org reports-to`, where the server lets you. `tico strategy draft`
 and `tico strategy bet` are the owner's, never yours (except their own words: `playbooks/owner-chat.md`). The MCP tools have the same names (`tico_strategy_show`,
-`tico_lens_run`...).
+`tico_proposal_create`...).
 Ask a human a question with `tico task create --owner <person>`, another bot with `tico message send <bot> "<question>" --needs-action`; answer a bot's question with
 `tico message send <bot> "<answer>"`. A source you need and do not have is one task for the owner, at most once per source: look for an open task
 first.

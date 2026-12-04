@@ -1264,11 +1264,8 @@ def test_company_import_listening_librarian_and_inbound_import_no_finance_or_mar
 
 
 def test_only_the_composition_root_imports_an_app_area():
-    """Every other Core file reaches Finance, the Finance Owner, Market and the lenses through backend/area_hooks.py
-    (C-5e): backend/app.py, which builds and starts the app, is the only Core file left that core-imports-app counts,
-    and only for its two lenses imports: app.py's three Finance route imports moved under backend/modules/finance/
-    (A-4) and its four Market route imports under backend/modules/market/ (M-2), where a registrar's import is not
-    counted, and backend/store.py's start reaches Market through its hook (M-1)."""
+    """Every Core file reaches Finance, the Finance Owner and Market through backend/area_hooks.py (C-5e) or each
+    module's own registrar (A-4, M-2); with Lenses removed, no Core file imports an app area."""
     root = Path(__file__).resolve().parents[2]
     hits = {}
     for file in sorted((root / "backend").rglob("*.py")):
@@ -1277,7 +1274,7 @@ def test_only_the_composition_root_imports_an_app_area():
             continue
         if found := landmines.core_imports_app(path, file.read_text(encoding="utf-8")):
             hits[path] = len(found)
-    assert hits == {"backend/app.py": 2}
+    assert hits == {}
 
 
 # The three state-race rules: each was a bug a model checker found (docs/formal-verification.md).

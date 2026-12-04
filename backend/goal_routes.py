@@ -10,15 +10,14 @@ person confirms.
 """
 
 import json
-import re
+from dataclasses import replace
 
 from fastapi import Request
 
 from . import api_routing
 from . import botkpis
-from . import strategy_acts as CA
+from . import person_only as PO
 from . import strategy_bot
-from . import strategy_suggest as CS
 from . import company as C
 from . import goal_asks as GA
 from . import goal_read_back as GR
@@ -26,21 +25,14 @@ from . import goals as G
 from . import kpis as K
 from . import models as M
 from . import names as N
-from . import org_rule_check
 from . import strategy as S
-from . import task_rule_gate
 from . import views
 from .store import H, Problem
 from .api_contract import api_v2
-from .auth import Auth
 from .deps import Deps, Injected
 
 
 DRAFT_PAGE_KINDS = ("brand_draft",)
-
-
-# The words a Strategy Owner decision change writes, as the rule check reads them: (field, label).
-DECISION_SAYS = (("title", "New task"), ("body", "Task"), ("note", "Note"))
 
 
 def company_editor(who, tap=False):
@@ -149,28 +141,10 @@ def _mutate(request, deps: Deps, body, work):
     """Every goals write, then the Strategy Owner's asks brought up to date in the same transaction: a reading
     logged or a proposal decided closes its task at once, not at the next hourly pass."""
     auth = deps.auth
-    settings = deps.settings
     write = deps.mutate
 
     def work_then_ask(c):
-        # A save the owner agreed to in words (backend/goal_read_back.py): checked again inside this write, so two
-        # saves of one step never both land, and recorded with the history rows it wrote.
-        claim = GR.active() and _agreed_save(c, request, auth)
-        mark = c.execute("SELECT coalesce(max(rowid), 0) FROM history_events").fetchone()[0] if claim else 0
         out = work(c)
-        if claim:
-            gid = GR.record(c, request.state.identity.actor, claim, mark, out) or claim.get("goal_id")
-            if isinstance(out, dict):
-                out = {
-                    **out,
-                    "read_back": {
-                        "change": claim["change"],
-                        "step": claim["step"] + 1,
-                        "steps": claim["steps"],
-                        "saved": True,
-                        "link": gid and _goal_link(settings, gid),
-                    },
-                }
         try:
             GA.sync(c, auth.owner_id(c), reads=GA.readers(c, auth))
         except Exception as exc:  # the person's write stands; the hourly pass asks instead
@@ -299,10 +273,10 @@ def _kpi_or_404(c, auth, who, kpi_id):
 
 def _refuse_manager(c, who, what, gated=""):
     """`gated` says what was tried when it changes a goal or a target: the Strategy Owner's try becomes the owner's
-    proposal (backend/strategy_acts.py)."""
+    proposal (backend/person_only.py)."""
     if is_manager(who):
         if gated:
-            CA.gate(c, who.actor, "target", gated)
+            PO.gate(c, who.actor, "target", gated)
         raise Problem(
             "forbidden",
             f"The {strategy_bot.name(c)} proposes {what}; the owner confirms it (POST /api/v2/proposals)",
@@ -336,15 +310,10 @@ def _owner_names(c, settings, rows):
     return names
 
 
-def _in_words(who):
-    """The owner's yes to a goal read-back, saved by their Assistant in their chat (backend/goal_read_back.py)."""
-    return who.role == "owner" and who.via == "assistant" and bool(GR.active())
-
-
 def _decider(c, auth, who, item, turn=False):
-    """Whether this person may confirm the proposal: a person's own decision, by whoever owns what changes (or the
-    owner's yes to its read-back, or `turn`: their own "no" in their Assistant chat)."""
-    if who.role not in ("owner", "human") or (who.via and not turn and not _in_words(who)):
+    """Whether this person may confirm the proposal: a person's own decision, by whoever owns what changes (or `turn`:
+    their own "no" in their Assistant chat)."""
+    if who.role not in ("owner", "human") or (who.via and not turn):
         return False
     if item["kind"] in ("strategy_draft", "strategy_realign"):  # the strategy is the owner's (backend/strategy.py)
         return company_editor(who)
@@ -496,7 +465,7 @@ def _goal_view(c, auth, who, row, *visible):
 
 
 def _refuse_bot_why(who):
-    if who.role not in ("owner", "human") or (who.via and not _in_words(who)):
+    if who.role not in ("owner", "human") or who.via:
         raise Problem(
             "forbidden",
             "A person sets a goal's Why on their own click; a bot proposes one (POST /api/v2/proposals, kind goal_why)",
@@ -552,7 +521,7 @@ def company_update(request: Request, body: M.CompanyUpdate, deps: Injected):
     def work(c):
         auth.domain(who)
         asked = body.model_dump(exclude_none=True)
-        CA.gate(
+        PO.gate(
             c,
             who.actor,
             "vision",
@@ -572,223 +541,6 @@ def company_update(request: Request, body: M.CompanyUpdate, deps: Injected):
         if body.description is not None:
             C.update(c, who.actor, description=body.description)
         return _company_view(c, who)
-
-    return _mutate(request, deps, body, work)
-
-
-# ------------------------------------------------------------------ how much the Strategy Owner does
-@router.post(
-    "/api/v2/strategy-bot/level",
-    **api_v2(
-        "Goals",
-        "setStrategyBotLevel",
-        "Settings > Strategy Owner, \"How much your Strategy Owner does\": the owner picks Passive (1), Suggests actions (2) or Acts on its own (3) on their own click, logged with who and when. No admin or bot may, the Strategy Owner included",
-        "StrategyBotView",
-    ),
-)
-def strategy_bot_level(request: Request, body: M.StrategyBotLevel, deps: Injected):
-    """Settings > Strategy Owner, "How much your Strategy Owner does": the owner picks Passive (1), Suggests actions (2)
-    or Acts on its own (3) on their own click or their tap on a Confirm card; each change is kept with who and when. An admin or a member never
-    does, nor a bot, the Strategy Owner included, nor the Assistant acting for the owner."""
-    auth = deps.auth
-    who = request.state.identity
-
-    def work(c):
-        auth.domain(who)
-        if not company_editor(who, tap=True):
-            raise Problem(
-                "forbidden",
-                f"Only the owner chooses how much the {strategy_bot.name(c)} does, on their own "
-                "click or Confirm-card tap; no admin or bot changes it, the Strategy Owner included",
-                403,
-            )
-        strategy_bot.set_level(c, who.actor, body.level)
-        return strategy_bot.named(c, strategy_bot.view(c))
-
-    return _mutate(request, deps, body, work)
-
-
-@router.post(
-    "/api/v2/strategy-bot/checks",
-    **api_v2(
-        "Goals",
-        "setStrategyBotChecks",
-        "Settings > Strategy Owner, \"Regular checks\": the owner turns the KPI pass and the automatic goal colours on or off, on their own click. Off, neither runs until they are turned back on. No admin or bot may",
-        "StrategyBotView",
-    ),
-)
-def strategy_bot_checks(request: Request, body: M.StrategyBotChecks, deps: Injected):
-    """Settings > Strategy Owner, "Regular checks": the owner turns the KPI pass and the automatic goal colours on or
-    off, on their own click. Off, neither runs until they turn them back on; their chat with the Strategy Owner still
-    works."""
-    auth = deps.auth
-    who = request.state.identity
-
-    def work(c):
-        auth.domain(who)
-        if not company_editor(who, tap=True):
-            raise Problem(
-                "forbidden",
-                f"Only the owner turns the {strategy_bot.name(c)}'s regular checks on or off, "
-                "on their own click or Confirm-card tap",
-                403,
-            )
-        strategy_bot.set_checks(c, who.actor, body.on)
-        return strategy_bot.named(c, strategy_bot.view(c))
-
-    return _mutate(request, deps, body, work)
-
-
-def _strategy_itself(c, who, what):
-    if who.actor != "bot:" + strategy_bot.SLUG or who.via:
-        raise Problem("forbidden", f"Only the {strategy_bot.name(c)} {what}", 403)
-
-
-@router.post(
-    "/api/v2/strategy-bot/level3-offer",
-    **api_v2(
-        "Goals",
-        "recordStrategyBotLevel3Offer",
-        "The Strategy Owner only: record that its Monday note offered level 3. Refused (422) unless level3_offer.due: 10 recoveries approved in a row with its pick unchanged, and no offer in 30 days. It never raises its own level",
-        "StrategyBotLevel3OfferResult",
-    ),
-)
-def strategy_bot_level3_offer(request: Request, body: M.Empty, deps: Injected):
-    """The Strategy Owner records that its Monday note offered level 3: refused unless 10 approvals in a row at level
-    2 make it due, and never more often than every 30 days. Offering never changes the level."""
-    auth = deps.auth
-    who = request.state.identity
-
-    def work(c):
-        auth.domain(who)
-        _strategy_itself(c, who, "offers level 3, in its Monday note")
-        return {"level3_offer": CS.offer_made(c, who.actor)}
-
-    return _mutate(request, deps, body, work)
-
-
-# ------------------------------------------------------------------ what the Strategy Owner does alone (level 3)
-@router.post(
-    "/api/v2/strategy-bot/decisions",
-    **api_v2(
-        "Goals",
-        "makeStrategyBotDecision",
-        "The Strategy Owner only, at level 3: one decision made alone, with its reason: bot tasks created, moved to the top of their queue, given to another bot or closed, under one action id in the Strategy Owner log. A person's task, a bot offline or a refusal becomes one proposal in the owner's Needs you instead, never dropped",
-        "StrategyBotLogEntry",
-    ),
-)
-def strategy_bot_decide(request: Request, body: M.StrategyBotDecision, deps: Injected):
-    """The Strategy Owner only, at level 3: one decision made alone, with its reason: bot tasks created, moved to the
-    top of their queue, given to another bot or closed, all under one action id in the Strategy Owner log. What it may
-    not do alone (a person's task, a bot offline, a refusal) becomes one proposal in the owner's Needs you, never
-    dropped."""
-    auth = deps.auth
-    who = request.state.identity
-    # What the decision writes (its reason, a new task's title and body, a close's note) is checked like any task
-    # write of the Strategy Owner (backend/task_rule_gate.py); held, nothing changes. Warned, the line goes first on
-    # each text it writes.
-    rules = request.app.state.task_rules
-    changes = [x.model_dump(exclude_none=True) for x in body.changes]
-    said = [("Reason", body.reason)] + [(label, change.get(key)) for change in changes for key, label in DECISION_SAYS]
-
-    def reach(c):
-        # The tasks' people only where the Strategy Owner may read the task: a decision on one it cannot read is
-        # refused in the write, and its check names nobody from it.
-        out = [rules.rule_target(c, who, x["owner"]) for x in changes if x.get("owner")]
-        for x in changes:
-            row = H.task(c, x["task_id"]) if x.get("task_id") else None
-            if row and H.task_private_readable(c, who.actor, row):
-                out += [row["owner_id"], row["requester_id"]]
-        return [a for a in dict.fromkeys(out) if a]
-
-    verdict = rules.check_words(who, "strategy_decision", said, reach)
-
-    def work(c):
-        auth.domain(who)
-        _strategy_itself(c, who, "decides alone, at level 3")
-        gate = rules.apply_words(c, who, verdict, said, reach)
-        if task_rule_gate.held(gate):
-            return org_rule_check.answer(gate)
-        reason, made_changes = body.reason, changes
-        if gate and gate.get("warn"):
-            reason = task_rule_gate.warn_on(gate, reason)
-            made_changes = [
-                {k: task_rule_gate.warn_on(gate, v) if k in ("body", "note") and v else v for k, v in x.items()}
-                for x in changes
-            ]
-
-        def give(owner, task_id):
-            # The checks a task create or reassign by this caller passes (POST /api/v2/tasks, /tasks/{id}).
-            try:
-                auth.require_bot_contact(c, who, auth.target(c, who, owner, need="write"), task_id=task_id, kind="task")
-            except Problem as exc:
-                return exc.detail
-            return None
-
-        made = CA.decide(
-            c,
-            who.actor,
-            reason,
-            made_changes,
-            body.goal_id or None,
-            visible=auth.task_sql(c, who),
-            give=give,
-            sees=lambda owner: auth.bot_access(c, who, H.actor_id(owner))["see"],
-        )
-        return {**CA.receipt(CA.entry(c, made, auth.task_sql(c, who))), **org_rule_check.answer(gate)}
-
-    return _mutate(request, deps, body, work)
-
-
-@router.get(
-    "/api/v2/strategy-bot/log",
-    **api_v2(
-        "Goals",
-        "listStrategyBotLog",
-        "The Strategy Owner log, newest first: each decision it made alone and each thing it proposed because it stays the owner's (cost, publishing, outside sends, adding or removing bots, goal and KPI targets, the vision, a bot's instructions, a person's task), with the reason. The owner only; anyone else is refused (403)",
-        "StrategyBotLog",
-    ),
-)
-def strategy_bot_log(request: Request, deps: Injected, before: str | None = None, limit: int = CA.LOG_PAGE):
-    """The Strategy Owner log, newest first: each decision it made alone with its reason and what it changed, and each
-    thing it proposed instead because it stays the owner's. The owner reads it, who decides on its proposals and
-    undoes its decisions: an entry shows bot task activity (owners, status, queue places) that a person or bot may
-    not be allowed to read, so nobody else does."""
-    auth = deps.auth
-    store = deps.store
-    who = request.state.identity
-    auth.domain(who)
-    with store.read() as c:
-        if who.role != "owner":
-            raise Problem("forbidden", f"Only the owner reads the {strategy_bot.name(c)} log", 403)
-        out = CA.log(c, auth.task_sql(c, who), before, limit)
-        out["can_undo"] = company_editor(who)
-        return out
-
-
-@router.post(
-    "/api/v2/strategy-bot/log/{action_id}/undo",
-    **api_v2(
-        "Goals",
-        "undoStrategyBotDecision",
-        "The owner, on their own click, undoes one decision the Strategy Owner made alone: each task goes back where nobody changed it since, a later change is kept and named, a task it made is closed, and each bot is told",
-        "StrategyBotLogEntry",
-    ),
-)
-def strategy_bot_undo(request: Request, action_id: str, body: M.Empty, deps: Injected):
-    """The owner, on their own click, undoes one decision the Strategy Owner made alone: the tasks it changed go back
-    unless anything happened to them since (those stay as they are and are named), and each bot whose task changed
-    is told."""
-    auth = deps.auth
-    who = request.state.identity
-
-    def work(c):
-        auth.domain(who)
-        if not company_editor(who):
-            raise Problem(
-                "forbidden", f"Only the owner undoes what the {strategy_bot.name(c)} did, on their own click", 403
-            )
-        return CA.entry(c, CA.undo(c, who.actor, action_id), auth.task_sql(c, who))
 
     return _mutate(request, deps, body, work)
 
@@ -968,8 +720,8 @@ def goals_needs_you(request: Request, deps: Injected):
         asked = {i["ref"]: i for i in wanted if i["kind"] == "proposal"}
         hidden, editor = _hidden_owners(c, auth, who), company_editor(who)
         for p in G.proposals(c, "pending"):
-            # A Why waits on its goal, not here: the Strategy Owner asks for them as one item, above Passive.
-            if p["kind"] not in ("goal_why", "recovery") and _decider(c, auth, who, p):
+            # A Why waits on its goal, not here: the Strategy Owner asks for them as one item.
+            if p["kind"] != "goal_why" and _decider(c, auth, who, p):
                 goal = G.goal(c, p["goal_id"]) if p["goal_id"] else None
                 record = K.kpi(c, p["kpi_id"]) if p["kpi_id"] else None
                 # Deciding for a visible KPI does not make a hidden goal's target proposal or title visible.
@@ -988,38 +740,9 @@ def goals_needs_you(request: Request, deps: Injected):
         return {"actor": who.actor, "items": GA.for_person(c, who.actor, items)}
 
 
-# ------------------------------------------------------------------ goals agreed in words (backend/goal_read_back.py)
+# ------------------------------------------------------------------ goals read back, saved on a Confirm tap
 def _goal_link(settings, gid):
     return settings.public_url.rstrip("/") + "/#/goals/" + gid
-
-
-def _agreed_save(c, request, auth: Auth):
-    """The read-back save the middleware let through (backend/app.py), checked again in this write."""
-    who, record = request.state.identity, GR.active()
-    claim = GR.agreement(
-        c,
-        who,
-        record["cited"],
-        request.method,
-        request.url.path,
-        getattr(request, "_body", b"") or b"{}",
-        auth=auth,
-    )
-    if (
-        claim["goal_read_back"] != record["goal_read_back"]
-        or claim["change"] != record["change"]
-        or claim["step"] != record["step"]
-    ):
-        raise GR.not_agreed("The read-back changed while this was saved")
-    m = _re_goal.fullmatch(request.url.path)
-    if m:
-        claim["goal_id"] = m.group(1)
-    elif request.url.path.endswith("/decide"):
-        claim["goal_id"] = (G.proposal(c, request.url.path.split("/")[-2]) or {}).get("goal_id")
-    return claim
-
-
-_re_goal = re.compile(r"/api/v2/goals/([^/]+)(?:/.*)?")
 
 
 def _plain(value):
@@ -1077,16 +800,14 @@ def _suggestion_words(c, p):
 
 
 def _read_back_plan(c, auth, settings, who, n, raw):
-    """One change as the saves it stands for and the line the owner reads; 403 when it stays a click."""
+    """One change as the saves it stands for and the line the owner reads."""
     if not isinstance(raw, dict):
         raise Problem("validation", f"Change {n} is not an object", 422)
-    if why := GR.click_reason(raw):
-        raise Problem("stays_a_click", why, 403)
     read_owners = GR.read_back_access(c, auth, raw)
     kind = raw.get("kind")
     if kind not in GR.KINDS:
-        raise Problem("validation", f"Change {n}: kind is one of {', '.join(GR.KINDS)}", 422)
-    steps, watch = [], []
+        raise Problem("stays_a_click", GR.NOT_READ_BACK, 403)
+    steps, watch, kpis = [], [], []
     step = lambda path, body: steps.append({"method": "POST", "path": path, "body": body})
     if kind == "goal_create":
         _fields_of(n, raw, GR.GOAL_FIELDS)
@@ -1165,8 +886,7 @@ def _read_back_plan(c, auth, settings, who, n, raw):
         if not p:
             raise Problem("not_found", f"Change {n}: no such suggestion", 404)
         if p["kind"] not in GR.SUGGESTIONS:
-            said = {"recovery": "recovery", "goal_kpi": "kpi", "kpi_target": "kpi"}.get(p["kind"], "strategy")
-            raise Problem("stays_a_click", GR.CLICK[said], 403)
+            raise Problem("stays_a_click", GR.STAYS_A_CLICK, 403)
         if p["status"] != "pending":
             raise Problem("conflict", f"Change {n}: that suggestion was {p['status']} already", 409)
         if raw.get("decision") not in ("confirm", "reject"):
@@ -1174,6 +894,9 @@ def _read_back_plan(c, auth, settings, who, n, raw):
         row = G.goal(c, p["goal_id"]) if p["goal_id"] else None
         if row:
             watch.append(row["id"])
+        if p["kind"] == "kpi_definition" and (measure := K.kpi(c, p["kpi_id"]) if p.get("kpi_id") else None):
+            # The definition the card shows, linked to a goal or not: the save refuses if it changed since.
+            kpis.append(GR.kpi_snapshot(measure))
         # rc.1 clients reject any other spelling in a read-back step (their goal save whitelist accepts only
         # goal-proposals/.../decide, kept below as an alias): keep this one until the floor moves past rc.1.
         step(f"/api/v2/goal-proposals/{p['id']}/decide", {"decision": raw["decision"]})
@@ -1183,10 +906,34 @@ def _read_back_plan(c, auth, settings, who, n, raw):
             + f" the suggestion on {about}: "
             + _suggestion_words(c, p)
         )
-    return {"n": n, "kind": kind, "text": text, "steps": steps, "watch": watch, "read_owners": read_owners}
+    return {
+        "n": n,
+        "kind": kind,
+        "text": text,
+        "steps": steps,
+        "watch": watch,
+        "kpis": kpis,
+        "read_owners": read_owners,
+    }
 
 
-def _read_back_trial(c, who, changes):
+def _run_step(c, auth, who, path, body):
+    """One stored read-back step, through the checks its route makes, as `who`."""
+    if path == "/api/v2/goals":
+        return _create_goal(c, auth, who, M.GoalCreate(**body))
+    if path.endswith("/why"):
+        return _set_why(c, auth, who, path.split("/")[-2], M.GoalWhy(**body))
+    if path.endswith("/decide"):
+        return _decide_proposal(c, auth, who, path.split("/")[-2], M.GoalProposalDecision(**body))
+    return _update_goal(c, auth, who, path.split("/")[-1], M.GoalUpdate(**body))
+
+
+def _as_click(who):
+    """The owner as their own click makes a change: the read-back's trial, and their tap on its Confirm card."""
+    return replace(who, via="", confirmed=False)
+
+
+def _read_back_trial(c, auth, who, changes):
     """Every change made as the owner's own click would make it, in order, then rolled back: what could not be
     saved is refused now, before the owner reads it."""
     c.execute("SAVEPOINT goal_read_back")
@@ -1194,18 +941,9 @@ def _read_back_trial(c, who, changes):
         for change in changes:
             made = None
             for st in change["steps"]:
-                path, body = st["path"].replace(GR.NEW, made or GR.NEW), st["body"]
                 try:
-                    if path == "/api/v2/goals":
-                        made = G.create(
-                            c, who.actor, body["title"], body["owner"], body["parent_id"], bet_id=body["bet_id"]
-                        )["id"]
-                    elif path.endswith("/why"):
-                        C.set_why(c, who.actor, path.split("/")[-2], body["why"])
-                    elif path.endswith("/decide"):
-                        G.decide(c, who.actor, path.split("/")[-2], body["decision"])
-                    else:
-                        G.update(c, who.actor, path.split("/")[-1], **body)
+                    out = _run_step(c, auth, _as_click(who), st["path"].replace(GR.NEW, made or GR.NEW), st["body"])
+                    made = made or ((out or {}).get("goal") or {}).get("id")
                 except (Problem, H.Refused) as exc:
                     # A rule's refusal (backend/hubdb.py refuse) is rolled back with the trial: it is not the owner's.
                     status = getattr(exc, "status", 422)
@@ -1224,12 +962,13 @@ def _read_back_trial(c, who, changes):
     **api_v2(
         "Goals",
         "readBackGoalChanges",
-        "The Strategy Owner only, in the owner's own chat: Tico writes the read-back of the whole plan (up to 500 changes to goals, measures and suggestions) as its reply and stores the exact saves. The owner's reply agreeing to the newest read-back (in any words, or a yes to some by number) lets exactly those saves through (each step's method, path and body, sent as it is), cited with X-Tico-On-Behalf-Of, until a newer read-back replaces it or the owner says stop; anything else is 403 not_agreed. A colour, done or dropped, archiving, a reading or the Vision is refused here: it stays a click",
+        "The owner's Assistant only, in their own chat: Tico writes the read-back of the whole plan (up to 500 changes to goals and suggestions) as its reply, stores the exact saves and puts a Confirm card under it. The owner's tap on that card saves exactly those steps, once (POST /api/v2/goals/read-back/{mid}/save); nothing else saves them",
     ),
 )
 def goal_read_back(request: Request, body: M.GoalReadBack, deps: Injected):
-    """The owner's Assistant, in their own chat: Tico writes the read-back of the whole plan as its reply and
-    stores the exact saves; the owner's yes to it is what lets them through (backend/goal_read_back.py)."""
+    """The owner's Assistant, in their own chat: Tico writes the read-back of the whole plan as its reply, stores the
+    exact saves and puts a Confirm card under it; the owner's tap on the card is what saves them
+    (backend/goal_read_back.py)."""
     auth = deps.auth
     settings = deps.settings
     write = deps.mutate
@@ -1250,7 +989,7 @@ def goal_read_back(request: Request, body: M.GoalReadBack, deps: Injected):
             if signature in seen:
                 raise Problem("validation", "A change is repeated; include each change only once", 422)
             seen.add(signature)
-        _read_back_trial(c, who, changes)
+        _read_back_trial(c, auth, who, changes)
         text = GR.text(changes)
         # The turn's reply: its closing text is not posted after it (backend/execution.py), so the owner's next
         # message answers this and nothing else.
@@ -1269,9 +1008,28 @@ def goal_read_back(request: Request, body: M.GoalReadBack, deps: Injected):
             None,
             delivered_at=H.now(),
         )
-        H.event(c, who.actor, GR.EVENT, msg["id"], {"changes": changes})
+        # The older read-backs' cards could only refuse now (`replaced`): withdrawn in this write, before the new card
+        # is counted against the pending cap.
+        GR.retire_replaced(c, who.actor, room["id"])
+        card = assistant.create_proposal(
+            c,
+            settings,
+            who,
+            room,
+            "assistant",
+            GR.CARD_SUMMARY if len(changes) == 1 else f"{GR.CARD_SUMMARY_MANY} ({len(changes)})",
+            "POST",
+            GR.save_path(msg["id"]),
+            {},
+            what=text,
+            shown=[{"field": f"{ch['n']}.", "new": ch["text"]} for ch in changes],
+            read_back=True,
+        )
+        # Bound to its own card: only that card's verified tap saves it (GR.tapped).
+        H.event(c, who.actor, GR.EVENT, msg["id"], {"changes": changes, "action_id": card["action"]["id"]})
         return {
             "message_id": msg["id"],
+            "action": card["action"]["id"],
             "text": text,
             "changes": [
                 {
@@ -1292,12 +1050,12 @@ def goal_read_back(request: Request, body: M.GoalReadBack, deps: Injected):
     **api_v2(
         "Goals",
         "getGoalReadBack",
-        "One goal read-back: each change with its exact saves, whether it is saved and, in the turn the owner's reply started, whether that reply says yes to it and why not",
+        "One goal read-back: each change with its exact saves, whether it is saved, and what changed since that keeps it from being saved",
     ),
 )
 def goal_read_back_show(request: Request, mid: str, deps: Injected):
-    """One read-back as it stands: each change, its saves (the exact calls), whether it is saved, and, in the turn
-    the owner's reply started, whether their reply says yes to it and why not."""
+    """One read-back as it stands: each change, its saves (the exact calls), whether it is saved, and what someone
+    changed since that keeps it from being saved."""
     auth = deps.auth
     settings = deps.settings
     store = deps.store
@@ -1305,22 +1063,9 @@ def goal_read_back_show(request: Request, mid: str, deps: Injected):
     if not (GR.strategy_turn(who) or company_editor(who)):
         raise Problem("forbidden", "The owner or their Assistant in their chat reads a goal read-back", 403)
     with store.read() as c:
-        back = GR.stored(c, mid)
-        if not back or (H.conversation(c, back["conversation_id"]) or {}).get("owner_id") != who.actor:
-            raise Problem("not_found", "No such read-back", 404)
+        back = _own_read_back(c, who, mid)
         done = GR.saves(c, mid)
         GR.read_back_access_stored(c, auth, back["changes"], done)
-        yes, why_not = None, ""
-        if GR.strategy_turn(who):
-            turn = c.execute(
-                "SELECT j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (who.attempt_id,)
-            ).fetchone()
-            try:
-                answered, yes, _ = GR.answered(c, who, turn["message_id"] if turn else "")
-                if answered["id"] != mid:
-                    yes, why_not = None, "The owner's reply answers a later read-back"
-            except Problem as exc:
-                why_not = exc.detail.split("; nothing was saved")[0]
         out = []
         for ch in back["changes"]:
             saved = all((ch["n"], i) in done for i in range(len(ch["steps"])))
@@ -1328,14 +1073,6 @@ def goal_read_back_show(request: Request, mid: str, deps: Injected):
                 (d.get("goal_id") for (n, _), d in sorted(done.items()) if n == ch["n"] and d.get("goal_id")), None
             ) or (ch["watch"][0] if ch.get("watch") else None)
             said = [] if saved else GR.changed_since(c, back, ch, done)
-            if saved:
-                reason = ""
-            elif said:
-                reason = "Since the read-back " + "; ".join(said)
-            elif yes is not None:
-                reason = "" if ch["n"] in yes else "The owner did not say yes to it"
-            else:
-                reason = why_not
             out.append(
                 {
                     "n": ch["n"],
@@ -1346,12 +1083,73 @@ def goal_read_back_show(request: Request, mid: str, deps: Injected):
                         for i, st in enumerate(ch["steps"])
                     ],
                     "saved": saved,
-                    "agreed": None if yes is None else ch["n"] in yes,
-                    "reason": reason,
+                    "reason": "Since the read-back " + "; ".join(said) if said else "",
                     "link": gid and _goal_link(settings, gid),
                 }
             )
         return {"message_id": mid, "created_at": back["created_at"], "changes": out}
+
+
+def _own_read_back(c, who, mid):
+    """The read-back stored with this message in the caller's own chat, or 404."""
+    back = GR.stored(c, mid)
+    if not back or (H.conversation(c, back["conversation_id"]) or {}).get("owner_id") != who.actor:
+        raise Problem("not_found", "No such read-back", 404)
+    return back
+
+
+@router.post(
+    "/api/v2/goals/read-back/{mid}/save",
+    **api_v2(
+        "Goals",
+        "saveGoalReadBack",
+        "The owner's tap on the read-back's own Confirm card, and nothing else: saves exactly the steps Tico stored with it, in order, once, as the owner. 403 not_agreed for any other caller (the Assistant's own turn, a personal token, the owner's own call, another card); 403 not_agreed when a newer read-back replaced it; 409 when it was saved already or a goal or measure it changes was changed by someone since",
+    ),
+)
+def goal_read_back_save(request: Request, mid: str, body: M.Empty, deps: Injected):
+    """The owner's Confirm-card tap saves the plan their Assistant read back: every stored step, as stored, through
+    the checks its own route makes, all in this one write or none (backend/goal_read_back.py)."""
+    auth = deps.auth
+    settings = deps.settings
+    who = request.state.identity
+
+    def work(c):
+        auth.domain(who)
+        if not (company_editor(who, tap=True) and who.confirmed and who.action_id):
+            raise GR.not_agreed("A goal read-back is saved only by the owner's tap on its Confirm card")
+        back = _own_read_back(c, who, mid)
+        # Its own card's verified tap, before anything is looked up or saved: a card canceled or expired, a personal
+        # token, the owner's own call or another card naming this save never saves it.
+        if not GR.tapped(who, back):
+            raise GR.not_agreed("A goal read-back is saved only by the owner's tap on its own Confirm card")
+        if GR.replaced(c, back):
+            raise GR.not_agreed("A newer read-back replaced this one")
+        done = GR.saves(c, mid)
+        GR.read_back_access_stored(c, auth, back["changes"], done)
+        if done:
+            raise Problem("conflict", "This read-back is saved already", 409)
+        for ch in back["changes"]:
+            if said := GR.changed_since(c, back, ch, done):
+                raise Problem(
+                    "goal_changed",
+                    f"Change {ch['n']} was not saved: since the read-back "
+                    + "; ".join(said)
+                    + ". Nothing was saved; ask your Assistant to read it back again",
+                    409,
+                )
+        saved = []
+        for ch in back["changes"]:
+            for i, st in enumerate(ch["steps"]):
+                mark = c.execute("SELECT coalesce(max(rowid), 0) FROM history_events").fetchone()[0]
+                out = _run_step(c, auth, _as_click(who), GR.step_path(st, ch, done), st["body"])
+                gid = GR.record(c, who.actor, mid, ch["n"], i, mark, out)
+                done[(ch["n"], i)] = {"goal_id": gid}
+            gid = next((d["goal_id"] for (n, _), d in sorted(done.items()) if n == ch["n"] and d["goal_id"]), None)
+            gid = gid or (ch["watch"][0] if ch.get("watch") else None)
+            saved.append({"n": ch["n"], "text": ch["text"], "link": gid and _goal_link(settings, gid)})
+        return {"message_id": mid, "saved": saved}
+
+    return _mutate(request, deps, body, work)
 
 
 @router.post(
@@ -1402,6 +1200,22 @@ def goal_show(request: Request, gid: str, deps: Injected):
     return out
 
 
+def _create_goal(c, auth, who, body):
+    """`POST /api/v2/goals` as `who` makes it: the route's and a read-back's save (`_run_step`)."""
+    owner = _goal_owner(c, auth, who, body.owner)
+    parent = _goal_or_404(c, body.parent_id) if body.parent_id else None
+    # A goal needs no parent: a person or a bot may set their own, and it is simply unlinked.
+    if who.role != "owner":
+        if not (owner == who.actor or (parent and parent["owner_id"] == who.actor) or stands_above(c, who, owner)):
+            raise Problem(
+                "forbidden",
+                "You can set a goal for yourself, under a goal you own, or for someone below you on the org chart",
+                403,
+            )
+    row = G.create(c, who.actor, body.title, owner, body.parent_id, body.body, top=body.top, bet_id=body.bet_id)
+    return {"goal": _goal_view(c, auth, who, row)}
+
+
 @router.post(
     "/api/v2/goals",
     **api_v2(
@@ -1416,18 +1230,7 @@ def goal_create(request: Request, body: M.GoalCreate, deps: Injected):
     who = request.state.identity
 
     def work(c):
-        owner = _goal_owner(c, auth, who, body.owner)
-        parent = _goal_or_404(c, body.parent_id) if body.parent_id else None
-        # A goal needs no parent: a person or a bot may set their own, and it is simply unlinked.
-        if who.role != "owner":
-            if not (owner == who.actor or (parent and parent["owner_id"] == who.actor) or stands_above(c, who, owner)):
-                raise Problem(
-                    "forbidden",
-                    "You can set a goal for yourself, under a goal you own, or for someone below you on the org chart",
-                    403,
-                )
-        row = G.create(c, who.actor, body.title, owner, body.parent_id, body.body, top=body.top, bet_id=body.bet_id)
-        return {"goal": _goal_view(c, auth, who, row)}
+        return _create_goal(c, auth, who, body)
 
     return _mutate(request, deps, body, work)
 
@@ -1519,6 +1322,62 @@ def goal_status_auto(request: Request, gid: str, body: M.Empty, deps: Injected):
     return _mutate(request, deps, body, work)
 
 
+def _update_goal(c, auth, who, gid, body):
+    """`POST /api/v2/goals/{gid}` as `who` makes it: the route's and a read-back's save (`_run_step`)."""
+    auth.domain(who)
+    row = _goal_or_404(c, gid)
+    _refuse_manager(
+        c,
+        who,
+        "clearer wording or a change of goal",
+        gated=f"change the goal \"{row['title']}\""
+        + (f" to \"{body.title}\"" if body.title and body.title != row["title"] else ""),
+    )
+    # Handing a goal to someone else is for whoever sits above; linking it to the goal it
+    # supports is also its owner's (the link icon on the Goals page), and the new goal's owner
+    # sees it there.
+    if body.owner is not None and not (who.actor == _parent_owner(c, row) or stands_above(c, who, row["owner_id"])):
+        raise Problem(
+            "forbidden", "Moving a goal is for the owner of the goal it serves or someone above its owner", 403
+        )
+    structural = body.parent_id is not None or body.owner is not None
+    # Linking it to the goal it serves, or to the strategy bet it serves, is the same right.
+    if (body.parent_id is not None or body.bet_id is not None) and not _may_colour(c, who, row):
+        raise Problem(
+            "forbidden",
+            "Linking a goal is for its owner, the owner of the goal it serves, or someone above its owner",
+            403,
+        )
+    if not structural and not _may_colour(c, who, row):
+        raise Problem("forbidden", "You cannot edit this goal", 403)
+    owner = _goal_owner(c, auth, who, body.owner) if body.owner else None
+    if owner and owner != row["owner_id"]:
+        # Its KPIs go with it: a bot's KPI moves only to an owner whose goal its own readers alone read.
+        for link in K.links_of(c, goal_id=gid):
+            record = K.kpi(c, link["kpi_id"])
+            if record:
+                _refuse_exposed(c, auth, {**row, "owner_id": owner}, record["owner_id"])
+    ranks = _order_ranks(c, auth, who, gid, owner or row["owner_id"], body.order) if body.order else {}
+    rank = ranks.pop(gid, body.rank)
+    if body.order and rank == row["rank"] and (owner or row["owner_id"]) == row["owner_id"]:
+        rank = None  # its own place stays: no change written
+    moved = G.update(
+        c,
+        who.actor,
+        gid,
+        title=body.title,
+        body=body.body,
+        parent_id=body.parent_id,
+        owner=owner,
+        rank=rank,
+        top=body.top and not body.order,
+        bet_id=body.bet_id,
+    )
+    for other, rank in ranks.items():
+        G.update(c, who.actor, other, rank=rank)
+    return {"goal": _goal_view(c, auth, who, moved)}
+
+
 @router.post(
     "/api/v2/goals/{gid}",
     **api_v2(
@@ -1533,60 +1392,24 @@ def goal_update(request: Request, gid: str, body: M.GoalUpdate, deps: Injected):
     who = request.state.identity
 
     def work(c):
-        auth.domain(who)
-        row = _goal_or_404(c, gid)
-        _refuse_manager(
-            c,
-            who,
-            "clearer wording or a change of goal",
-            gated=f"change the goal \"{row['title']}\""
-            + (f" to \"{body.title}\"" if body.title and body.title != row["title"] else ""),
-        )
-        # Handing a goal to someone else is for whoever sits above; linking it to the goal it
-        # supports is also its owner's (the link icon on the Goals page), and the new goal's owner
-        # sees it there.
-        if body.owner is not None and not (who.actor == _parent_owner(c, row) or stands_above(c, who, row["owner_id"])):
-            raise Problem(
-                "forbidden", "Moving a goal is for the owner of the goal it serves or someone above its owner", 403
-            )
-        structural = body.parent_id is not None or body.owner is not None
-        # Linking it to the goal it serves, or to the strategy bet it serves, is the same right.
-        if (body.parent_id is not None or body.bet_id is not None) and not _may_colour(c, who, row):
-            raise Problem(
-                "forbidden",
-                "Linking a goal is for its owner, the owner of the goal it serves, or someone above its owner",
-                403,
-            )
-        if not structural and not _may_colour(c, who, row):
-            raise Problem("forbidden", "You cannot edit this goal", 403)
-        owner = _goal_owner(c, auth, who, body.owner) if body.owner else None
-        if owner and owner != row["owner_id"]:
-            # Its KPIs go with it: a bot's KPI moves only to an owner whose goal its own readers alone read.
-            for link in K.links_of(c, goal_id=gid):
-                record = K.kpi(c, link["kpi_id"])
-                if record:
-                    _refuse_exposed(c, auth, {**row, "owner_id": owner}, record["owner_id"])
-        ranks = _order_ranks(c, auth, who, gid, owner or row["owner_id"], body.order) if body.order else {}
-        rank = ranks.pop(gid, body.rank)
-        if body.order and rank == row["rank"] and (owner or row["owner_id"]) == row["owner_id"]:
-            rank = None  # its own place stays: no change written
-        moved = G.update(
-            c,
-            who.actor,
-            gid,
-            title=body.title,
-            body=body.body,
-            parent_id=body.parent_id,
-            owner=owner,
-            rank=rank,
-            top=body.top and not body.order,
-            bet_id=body.bet_id,
-        )
-        for other, rank in ranks.items():
-            G.update(c, who.actor, other, rank=rank)
-        return {"goal": _goal_view(c, auth, who, moved)}
+        return _update_goal(c, auth, who, gid, body)
 
     return _mutate(request, deps, body, work)
+
+
+def _set_why(c, auth, who, gid, body):
+    """`POST /api/v2/goals/{gid}/why` as `who` makes it: the route's and a read-back's save (`_run_step`)."""
+    auth.domain(who)
+    row = _goal_or_404(c, gid)
+    _refuse_bot_why(who)
+    if not _may_colour(c, who, row):
+        raise Problem(
+            "forbidden",
+            "The goal's owner, the owner of the goal it serves, or someone above them sets its Why",
+            403,
+        )
+    C.set_why(c, who.actor, gid, body.why)
+    return {"goal": _goal_view(c, auth, who, G.goal(c, gid), auth.task_sql(c, who))}
 
 
 @router.post(
@@ -1604,17 +1427,7 @@ def goal_why(request: Request, gid: str, body: M.GoalWhy, deps: Injected):
     who = request.state.identity
 
     def work(c):
-        auth.domain(who)
-        row = _goal_or_404(c, gid)
-        _refuse_bot_why(who)
-        if not _may_colour(c, who, row):
-            raise Problem(
-                "forbidden",
-                "The goal's owner, the owner of the goal it serves, or someone above them sets its Why",
-                403,
-            )
-        C.set_why(c, who.actor, gid, body.why)
-        return {"goal": _goal_view(c, auth, who, G.goal(c, gid), auth.task_sql(c, who))}
+        return _set_why(c, auth, who, gid, body)
 
     return _mutate(request, deps, body, work)
 
@@ -1673,7 +1486,7 @@ def _refuse_assistant_link(c, who):
     """Goals take no KPIs: the Assistant never links, retargets or unlinks one, for anyone, nor names a goal on a KPI it
     makes. Growth's own KPI routes (create without a goal, log, read) stay open to it."""
     if who.via == "assistant" or H.assistant_actor(c) in (who.actor, who.task_actor):
-        raise Problem("forbidden", GR.CLICK["kpi"], 403)
+        raise Problem("forbidden", "Goals take no KPIs: a measure and its target are set on Growth", 403)
 
 
 @router.post(
@@ -2144,7 +1957,7 @@ def proposal_list(
     **api_v2(
         "Goals",
         "createGoalProposal",
-        "Propose a change the caller may not make: goal wording, a KPI for a goal, a definition, a target, or a flag; the Strategy Owner at level 2 or 3, a recovery for a red or stalled goal (evidence, options of bot-task changes, its pick)",
+        "Propose a change the caller may not make: goal wording, a KPI for a goal, a definition, a target, or a flag",
         "GoalProposalResult",
     ),
 )
@@ -2166,12 +1979,63 @@ def proposal_create(request: Request, body: M.GoalProposal, deps: Injected):
     return _mutate(request, deps, body, work)
 
 
+def _decide_proposal(c, auth, who, pid, body):
+    """`POST /api/v2/proposals/{pid}/decide` as `who` makes it: the route's and a read-back's save (`_run_step`)."""
+    auth.domain(who)
+    item = G.proposal(c, pid)
+    if not item:
+        raise Problem("not_found", "Unknown proposal", 404)
+    if not _decider(c, auth, who, item):
+        raise Problem(
+            "forbidden", "Whoever owns the goal or the KPI decides, and only a person, on their own click", 403
+        )
+    reused = (item.get("payload") or {}).get("kpi_id") if item["kind"] == "goal_kpi" else None
+    record = K.kpi(c, reused) if reused and body.decision == "confirm" else None
+    if record and record["owner_id"] in _hidden_owners(c, auth, who):
+        # As linking it by hand is (kpi_or_404): no one puts a measure they may not read on a goal.
+        raise Problem(
+            "forbidden",
+            "That measure is one you may not read, so you cannot add it; leave it, or someone who may read it adds it",
+            403,
+        )
+    if (
+        item["kind"] == "kpi_target"
+        and body.decision == "confirm"
+        and item["goal_id"]
+        and item["kpi_id"]
+        and not K.link(c, item["goal_id"], item["kpi_id"])
+    ):
+        # A target for a KPI the goal does not use yet links it (backend/goals.py decide): the same rule.
+        target_kpi = K.kpi(c, item["kpi_id"])
+        if target_kpi:
+            _refuse_exposed(c, auth, _goal_or_404(c, item["goal_id"]), target_kpi["owner_id"])
+    if item["kind"] == "goal_kpi" and body.decision == "confirm":
+        goal = _goal_or_404(c, item["goal_id"])
+        if record:
+            _refuse_exposed(c, auth, goal, record["owner_id"])
+        elif not reused:
+            named = (item.get("payload") or {}).get("owner_id")
+            named = (G.COMPANY if named == G.COMPANY else H.resolve_actor(c, named)) if named else None
+            _refuse_exposed(c, auth, goal, named or goal["owner_id"])
+    done = G.decide(
+        c,
+        who.actor,
+        pid,
+        body.decision,
+        body.note,
+        why=body.why,
+        moves=body.moves,
+        target=body.target.model_dump() if body.target else None,
+    )
+    return {"proposal": _reason_view(c, who, done, _hidden_owners(c, auth, who))}
+
+
 @router.post(
     "/api/v2/proposals/{pid}/decide",
     **api_v2(
         "Goals",
         "decideGoalProposal",
-        "A person's own decision, made by whoever owns the goal or KPI: confirm makes the change as them, reject drops it. An Add a KPI suggestion may be confirmed with a `target` for the link (as a goal's KPI target), used in place of its own. A recovery applies exactly the chosen option (`option`, else the Strategy Owner's pick) in the Strategy Owner's name; what can't be done comes back as a new recovery saying why",
+        "A person's own decision, made by whoever owns the goal or KPI: confirm makes the change as them, reject drops it. An Add a KPI suggestion may be confirmed with a `target` for the link (as a goal's KPI target), used in place of its own.",
         "GoalProposalResult",
     ),
 )
@@ -2182,55 +2046,7 @@ def proposal_decide(request: Request, pid: str, body: M.GoalProposalDecision, de
     who = request.state.identity
 
     def work(c):
-        auth.domain(who)
-        item = G.proposal(c, pid)
-        if not item:
-            raise Problem("not_found", "Unknown proposal", 404)
-        if not _decider(c, auth, who, item):
-            raise Problem(
-                "forbidden", "Whoever owns the goal or the KPI decides, and only a person, on their own click", 403
-            )
-        reused = (item.get("payload") or {}).get("kpi_id") if item["kind"] == "goal_kpi" else None
-        record = K.kpi(c, reused) if reused and body.decision == "confirm" else None
-        if record and record["owner_id"] in _hidden_owners(c, auth, who):
-            # As linking it by hand is (kpi_or_404): no one puts a measure they may not read on a goal.
-            raise Problem(
-                "forbidden",
-                "That measure is one you may not read, so you cannot add it; leave it, "
-                "or someone who may read it adds it",
-                403,
-            )
-        if (
-            item["kind"] == "kpi_target"
-            and body.decision == "confirm"
-            and item["goal_id"]
-            and item["kpi_id"]
-            and not K.link(c, item["goal_id"], item["kpi_id"])
-        ):
-            # A target for a KPI the goal does not use yet links it (backend/goals.py decide): the same rule.
-            target_kpi = K.kpi(c, item["kpi_id"])
-            if target_kpi:
-                _refuse_exposed(c, auth, _goal_or_404(c, item["goal_id"]), target_kpi["owner_id"])
-        if item["kind"] == "goal_kpi" and body.decision == "confirm":
-            goal = _goal_or_404(c, item["goal_id"])
-            if record:
-                _refuse_exposed(c, auth, goal, record["owner_id"])
-            elif not reused:
-                named = (item.get("payload") or {}).get("owner_id")
-                named = (G.COMPANY if named == G.COMPANY else H.resolve_actor(c, named)) if named else None
-                _refuse_exposed(c, auth, goal, named or goal["owner_id"])
-        done = G.decide(
-            c,
-            who.actor,
-            pid,
-            body.decision,
-            body.note,
-            why=body.why,
-            option=body.option,
-            moves=body.moves,
-            target=body.target.model_dump() if body.target else None,
-        )
-        return {"proposal": _reason_view(c, who, done, _hidden_owners(c, auth, who))}
+        return _decide_proposal(c, auth, who, pid, body)
 
     return _mutate(request, deps, body, work)
 
@@ -2240,7 +2056,8 @@ def proposal_decide(request: Request, pid: str, body: M.GoalProposalDecision, de
 def proposal_turned_down(request: Request, body: M.GoalProposal, deps: Injected):
     """The owner's "no" in their Assistant chat to a suggestion the Strategy Owner would make (a number or a date, a
     measure, new words, a flag): stored in this one call as a turned-down suggestion on the goal, with the owner's
-    words as its reason. It cites their message (`--on-behalf-of turn`): no read-back and no second yes."""
+    message as its reason. It cites their message (`--on-behalf-of turn`): no read-back and no Confirm card, since a
+    "no" changes nothing."""
     auth = deps.auth
     who = request.state.identity
 
@@ -2254,8 +2071,9 @@ def proposal_turned_down(request: Request, body: M.GoalProposal, deps: Injected)
                 "Only the owner's Assistant turns a suggestion down in chat, for a goal, measure, wording, flag or Why",
                 403,
             )
-        cited = assistant_mod.instruction(c, who, "turn")["cited"]
-        note = GR.turned_down_words(c, cited)
+        # Their words, as they wrote them: the Assistant judged them a no, and a no changes nothing but this record.
+        cited = assistant_mod.cited_message(c, assistant_mod.instruction(c, who, "turn")["cited"]) or {}
+        note = " ".join(str(cited.get("body") or "").split())[:1000]
         goal = _goal_or_404(c, body.goal_id) if body.goal_id else None
         if body.kpi_id:
             _kpi_or_404(c, auth, who, body.kpi_id)

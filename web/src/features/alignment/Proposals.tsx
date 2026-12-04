@@ -2,18 +2,16 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { Button } from '@/kit/Button';
 import { FlowMark } from '@/kit/FlowMark';
-import { Pill } from '@/kit/Pill';
 import { SidePanel } from '@/pagekinds';
-import { Face, goalNeedsQuery, NameOf, type GoalNeed, type RecoveryOption } from '@/features/company/exports';
+import { Face, goalNeedsQuery, NameOf, type GoalNeed } from '@/features/company/exports';
 import { usePress } from './parts';
 
-/* What waits on the reader about goals, beside the chart (`?panel=proposals`): suggestions and recoveries are answered
-   in place; a KPI to read opens on Growth, a goal without a why on its row here. */
+/* What waits on the reader about goals, beside the chart (`?panel=proposals`): suggestions are answered in place; a
+   KPI to read opens on Growth, a goal without a why on its row here. */
 
 /** What a need says on its own: the server's line, or for a suggestion, what it suggests. */
 export function needSays(n: GoalNeed): string {
   const p = (n.proposal ?? {}) as { kind?: string; payload?: { bets?: { id?: string }[] } };
-  if (n.kind === 'recovery') return `A recovery for ${n.goal_title || 'a goal'}`;
   if (n.kind !== 'proposal') return n.title;
   const bets = p.payload?.bets ?? [];
   if (p.kind === 'strategy_draft') return bets.length === 1 && !bets[0]?.id ? 'A new bet for the strategy' : 'A change to the strategy';
@@ -44,42 +42,8 @@ const growthKpi = (kpi: string) => ({ to: '/company/growth', search: { panel: `k
 
 function NeedItem({ n }: { n: GoalNeed }) {
   const press = usePress();
-  const p = (n.proposal ?? {}) as { id?: string; reason?: string; proposed_by?: string; payload?: Record<string, unknown> };
-  const say = (decision: 'confirm' | 'reject', option?: number) => p.id && void press('goals.answer', { proposal: p.id, decision, ...(option != null && { option }) });
-  if (n.kind === 'recovery') {
-    const options = (n.options ?? []) as unknown as RecoveryOption[];
-    return (
-      <section className="answer is-ask kp-ask" aria-label={needSays(n)} data-target={`proposal:${p.id}`}>
-        <p className="an-q">
-          <FlowMark />
-          <span>{needSays(n)}</span>
-        </p>
-        {str(p.payload?.evidence) && <p className="kp-why">{str(p.payload?.evidence)}</p>}
-        {p.reason && <p className="kp-why">{p.reason}</p>}
-        {options.map((o, i) => (
-          <div key={i} className="rec-opt">
-            <p>
-              <b>{o.label}</b>
-              {o.pick && <span className="al-none"> Recommended</span>}
-            </p>
-            {(o.actions ?? []).length > 0 && (
-              <ul>
-                {(o.actions ?? []).map((a, j) => (
-                  <li key={j}>{a.note ? `${a.text}: ${a.note}` : a.text}</li>
-                ))}
-              </ul>
-            )}
-            <Button onClick={() => say('confirm', i)}>{options.length > 1 ? `Approve ${i + 1}` : 'Approve'}</Button>
-          </div>
-        ))}
-        <div className="an-row">
-          <Button variant="quiet" onClick={() => say('reject')}>
-            Reject
-          </Button>
-        </div>
-      </section>
-    );
-  }
+  const p = (n.proposal ?? {}) as { id?: string; reason?: string; proposed_by?: string };
+  const say = (decision: 'confirm' | 'reject') => p.id && void press('goals.answer', { proposal: p.id, decision });
   if (n.kind === 'proposal') {
     const kind = str((n.proposal as { kind?: unknown } | undefined)?.kind);
     const open = kind === 'brand_draft' ? { to: '/company/strategy/brand', search: { edit: true } } : kind.startsWith('strategy') ? { to: '/company/strategy', search: {} } : null;
@@ -136,11 +100,7 @@ function NeedItem({ n }: { n: GoalNeed }) {
     <>
       {kpis.map((k) => (
         <Link key={k.kpi_id} {...growthKpi(k.kpi_id)} className="row need-row" data-target={`kpi:${k.kpi_id}`}>
-          <span className="row-title">
-            {k.kpi_name}
-            {n.kind === 'kpi_red' && n.goal_title ? ` on ${n.goal_title}` : ''}
-          </span>
-          {n.kind === 'kpi_red' && <Pill flag>Behind</Pill>}
+          <span className="row-title">{k.kpi_name}</span>
           {k.reason && <span className="row-age">{k.reason}</span>}
         </Link>
       ))}

@@ -18,7 +18,6 @@ PROPOSAL_KINDS = (
     "kpi_target",
     "flag",
     "goal_why",
-    "recovery",
     "strategy_draft",
     "brand_draft",
 )

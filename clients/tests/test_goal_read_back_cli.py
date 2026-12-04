@@ -1,4 +1,4 @@
-"""CLI/MCP parity for server-written drafts and cited goal saves; no live team state."""
+"""CLI/MCP parity for server-written read-backs and the cited turned-down save; no live team state."""
 
 import json
 
@@ -16,7 +16,7 @@ class Api:
         self.calls.append(('POST', path, body, key, False))
         return {
             'message_id': 'draft',
-            'text': 'Server draft.\nReply yes to save exactly this; any other reply saves nothing.',
+            'text': 'Server draft.\nTap Confirm below to save it; nothing is saved until you do.',
             'changes': [],
         }
 
@@ -51,37 +51,15 @@ def test_read_back_cli_mcp_same_arguments_response_and_key(api):
         api.calls[0] == api.calls[1] == ('POST', 'goals/read-back', {'changes': changes}, 'synthetic-operation', False)
     )
     assert result['message_id'] == 'draft'
-    assert result['text'].endswith('Reply yes to save exactly this; any other reply saves nothing.')
+    assert result['text'].endswith('Tap Confirm below to save it; nothing is saved until you do.')
 
 
-def test_exact_save_cli_mcp_and_new_goal_substitution(api):
-    body = '{"why":"The owner’s words"}'
-    cli = [
-        'goal',
-        'save',
-        'POST',
-        '/api/v2/goals/{new}/why',
-        body,
-        '--created-goal',
-        'new-goal',
-        '--on-behalf-of',
-        'turn',
-    ]
-    result = remotecli.run(hubcli.parser().parse_args(cli))
-    assert result == hubtools.goal_save(
-        api,
-        {
-            'method': 'POST',
-            'path': '/api/v2/goals/{new}/why',
-            'body': body,
-            'created_goal': 'new-goal',
-            'on_behalf_of': 'turn',
-            'operation_id': 'synthetic-operation',
-        },
-    )
-    assert (
-        api.calls[0] == api.calls[1] == ('POST', 'goals/new-goal/why', json.loads(body), 'synthetic-operation', 'turn')
-    )
+@pytest.mark.parametrize('path', ['/api/v2/goals', '/api/v2/goals/{new}/why', '/api/v2/goals/g/kpis'])
+def test_goal_save_sends_no_goal_change(api, path):
+    """A goal change is saved by the owner's tap on its read-back's Confirm card, never by a cited save."""
+    with pytest.raises(ValueError, match='turned-down'):
+        hubtools.goal_save(api, {'method': 'POST', 'path': path, 'body': '{}', 'on_behalf_of': 'turn'})
+    assert not api.calls
 
 
 @pytest.mark.parametrize(
@@ -148,19 +126,10 @@ def test_mcp_discovery_call_refusal_and_missing_command(api):
     result = request(
         'tools/call',
         name='tico_goal_save',
-        arguments={'method': 'POST', 'path': '/api/v2/goals', 'body': '{}', 'on_behalf_of': 'turn'},
+        arguments={'method': 'POST', 'path': '/api/v2/proposals/turned-down', 'body': '{}', 'on_behalf_of': 'turn'},
     )['result']
     assert result['isError'] and result['structuredContent']['error'] == 'not_agreed'
     assert result['structuredContent']['detail'] == 'The owner did not say yes; nothing was saved.'
-
-
-@pytest.mark.parametrize('extra', [{}, {'created_goal': '../wrong'}])
-def test_save_requires_created_goal_before_substitution(api, extra):
-    with pytest.raises(ValueError, match='created_goal'):
-        hubtools.goal_save(
-            api, {'method': 'POST', 'path': '/api/v2/goals/{new}/why', 'body': '{}', 'on_behalf_of': 'turn', **extra}
-        )
-    assert not api.calls
 
 
 def test_a_turned_down_suggestion_saves_through_the_same_cited_save(api):

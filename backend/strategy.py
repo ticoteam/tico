@@ -14,8 +14,7 @@ watched against the numbers and the market.
   market ids it rests on (`cites`), and a status (proposed, active, retired). `rules_out` and `wrong_if` are optional
   (the fit check watches a bet only when it has a `wrong_if`), and at most 7 are active. Goals and groups link to a bet (`goals.bet_id`, a group's `bet_id`); a retired
   bet keeps its goals.
-- The default guide (`strategy_guides/default.yaml`) is the questions the Strategy Owner drafts a first strategy with. The
-  exercises run against a strategy are lenses (backend/lenses.py).
+- The default guide (`strategy_guides/default.yaml`) is the questions the Strategy Owner drafts a first strategy with.
 - Every change is a `history_events` row (subject_type `strategy`, its values in `data`), like the market's changes.
 - Each new version emits `strategy.published`, is in every run's context (`/strategy/summary`) from the next run
   (backend/learned.py `for_turn`, runner-rs/src/prompt.rs), and files one Decide card for the owner when a bet with
@@ -45,7 +44,6 @@ import yaml
 from fastapi import Request
 from fastapi.responses import PlainTextResponse
 
-from . import area_hooks
 from . import hubdb as H
 from . import api_routing
 from . import models as M
@@ -94,9 +92,8 @@ SNAPSHOT = ("id", "statement", "why", "rules_out", "wrong_if", "cites", "status"
 EVENT = "strategy.published"
 REALIGN = "strategy_realign"
 TRIPPED = "bet_tripped"
-LENS = "lens"
 BRIEFING = "briefing"
-SOURCES = (TRIPPED, LENS, BRIEFING)  # what may prompt a strategy_draft proposal
+SOURCES = (TRIPPED, BRIEFING)  # what may prompt a strategy_draft proposal
 PLAYBOOK = "playbooks/bet-tripped.md"
 GUIDES_DIR = Path(__file__).resolve().parent / "strategy_guides"
 
@@ -786,22 +783,18 @@ def update_bet(
 def proposal_error(c, payload):
     """What is wrong with a `strategy_draft` goal proposal (backend/goals.py), in a sentence, or None. The payload is
     partial: {summary?, vision?, sections?, bets?: [{id?, statement, why?, rules_out?, wrong_if?, cites?, status?}],
-    source?, lens?}. A bet with an id is a partial change to it, so a retire is {id, status: retired}; a bet without
-    one is new and needs its statement. `source` says what prompted it (bet_tripped: a wrong-if tripped; lens: a lens
-    run, named by `lens`; briefing: the week's market briefing touched the bet)."""
+    source?}. A bet with an id is a partial change to it, so a retire is {id, status: retired}; a bet without one is
+    new and needs its statement. `source` says what prompted it (bet_tripped: a wrong-if tripped; briefing: the week's
+    market briefing touched the bet)."""
     if not isinstance(payload, dict) or not any(
         payload.get(k) not in (None, "", [], {}) for k in ("summary", "vision", "sections", "bets")
     ):
         return "propose a summary, a vision, sections or bets"
-    unknown = set(payload) - {"summary", "vision", "sections", "bets", "source", "lens"}
+    unknown = set(payload) - {"summary", "vision", "sections", "bets", "source"}
     if unknown:
-        return f"a strategy proposal has summary, vision, sections, bets, source and lens, not {', '.join(sorted(unknown))}"
+        return f"a strategy proposal has summary, vision, sections, bets and source, not {', '.join(sorted(unknown))}"
     if payload.get("source") is not None and payload["source"] not in SOURCES:
         return f"a source is {', '.join(SOURCES)}"
-    if payload.get("lens") and (
-        payload.get("source") != LENS or not isinstance(payload["lens"], str) or len(payload["lens"]) > 60
-    ):
-        return "lens is the id of the lens a proposal came from (source lens)"
     if len(" ".join(str(payload.get("summary") or "").split())) > SUMMARY_MAX:
         return f"keep the summary under {SUMMARY_MAX} characters"
     if len(" ".join(str(payload.get("vision") or "").split())) > VISION_MAX:
@@ -1161,12 +1154,10 @@ def _from_note(c, note, words):
 
 
 def card_view(c, proposal):
-    """What a strategy card shows beyond its payload: a lens proposal's lens by name (`lens_name`), and a realign
-    card's goals finished, dropped or deleted since it was filed (`closed_goals`), which it lists with no choice."""
+    """What a strategy card shows beyond its payload: a realign card's goals finished, dropped or deleted since it was
+    filed (`closed_goals`), which it lists with no choice."""
     payload = proposal.get("payload") or {}
-    if proposal.get("kind") == "strategy_draft" and payload.get("source") == LENS and payload.get("lens"):
-        proposal["lens_name"] = area_hooks.lenses().name(payload["lens"])
-    elif proposal.get("kind") == REALIGN:
+    if proposal.get("kind") == REALIGN:
         ids = [g.get("goal_id") for g in payload.get("goals") or [] if isinstance(g, dict) and g.get("goal_id")]
         live = (
             {
@@ -1304,10 +1295,9 @@ def local_day():
 def watch(c, kpi_id=None, market_id=None, today=None):
     """The fit check: each active bet of the live version against its wrong-if. `kpi_id` or `market_id` limits
     it to the bets that name that id (a reading, a market write); neither checks every bet (the KPI status pass).
-    A trip is one `bet_tripped` event and one task for the Strategy Owner per bet per wrong-if, whatever its level (every
-    save is a version, so a version is no longer the unit: a bet kept with a new wrong-if is watched again); nothing
-    while the owner has its regular checks off or there is no Strategy Owner. Returns the tripped bet ids."""
-    from . import strategy_bot
+    A trip is one `bet_tripped` event and one task for the Strategy Owner per bet per wrong-if (every save is a version,
+    so a version is no longer the unit: a bet kept with a new wrong-if is watched again); nothing while there is no
+    Strategy Owner. Returns the tripped bet ids."""
     from . import goal_asks as GA
     from . import goals as G
     from .batch_work import isolated
@@ -1319,7 +1309,7 @@ def watch(c, kpi_id=None, market_id=None, today=None):
     if scope and f'"{scope}"' not in row["bets"]:  # most writes name nothing a bet cites: skip the parse
         return []
     active = [b for b in loads(row["bets"], []) if b.get("status") == "active" and b.get("wrong_if")]
-    if not active or not strategy_bot.checks(c) or not GA.manager_ready(c):
+    if not active or not GA.manager_ready(c):
         return []
     # (bet id, its wrong-if as tripped); a trip recorded before the wrong-if was kept holds for its version only.
     done = {
@@ -1439,6 +1429,19 @@ def strategy_draft(request: Request, body: M.StrategyDraft, deps: Injected):
 
     def work(c):
         words = _editor(auth, c, who, body.task)
+        cur = draft(c) or {}
+        norm = lambda v: " ".join(str(v or "").split())
+        old_eff = norm(cur.get("vision")) or norm(cur.get("summary"))
+        next_vis = norm(cur.get("vision") if body.vision is None else body.vision)
+        next_sum = norm(cur.get("summary") if body.summary is None else body.summary)
+        new_eff = next_vis or next_sum
+        if new_eff != old_eff:
+            # Changing the effective vision (explicit vision or summary fallback when vision is blank) stays the owner's
+            # (backend/person_only.py): the Strategy Owner citing any task of its own proposes it instead. Its one way
+            # to save a vision is the owner's own words on its vision question (POST /api/v2/strategy/vision).
+            from . import person_only
+
+            person_only.gate(c, who.actor, "vision", f"change the vision to \u201c{new_eff[:200]}\u201d")
         return {
             "draft": update_draft(
                 c, who.actor, body.revision, body.guide, body.summary, body.vision, body.sections, words=words
@@ -1643,8 +1646,7 @@ def strategy_summary(request: Request, deps: Injected):
     **api_v2("Strategy", "listStrategyGuides", "The question guides the Strategy Owner drafts with"),
 )
 def strategy_guides(request: Request, deps: Injected):
-    """Deprecated: the Strategy Owner's drafting questions, the default guide only. The exercises run against a
-    strategy are lenses (GET /lenses)."""
+    """Deprecated: the Strategy Owner's drafting questions, the default guide only."""
     auth = deps.auth
     _reader(auth, request.state.identity)
     return listed_guides()

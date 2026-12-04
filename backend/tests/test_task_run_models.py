@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from backend import strategy_acts, providers, task_run_models
+from backend import person_only, providers, task_run_models
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, runner  # noqa: F401  (api is a fixture)
 from backend.tests.helpers.check_models import finish, heartbeat
@@ -235,9 +235,9 @@ def test_a_routine_step_model_is_not_run_by_hand_by_someone_who_may_not_set_it_b
 
 @contextlib.contextmanager
 def acting_as_strategy_bot():
-    """Requests made inside it name the Strategy Owner as the bot acting (`H.VIA`, which `strategy_acts.is_strategy_bot`
+    """Requests made inside it name the Strategy Owner as the bot acting (`H.VIA`, which `person_only.is_strategy_bot`
     reads)."""
-    token = H.VIA.set(strategy_acts.STRATEGY_BOT)
+    token = H.VIA.set(person_only.STRATEGY_BOT)
     try:
         yield
     finally:

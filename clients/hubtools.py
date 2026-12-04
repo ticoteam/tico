@@ -44,7 +44,6 @@ from clients.commands.tasks import (
     task_text,
 )
 from clients.commands.goals import goal_read_back, goal_save
-from clients.commands.strategy import LENS_WAIT_MAX, lens_list, lens_run, lens_runs, lens_show
 from clients.commands.market import market_day, market_define, market_size_add, market_size_decide
 from clients.commands.tools import query_search, repo_list, repo_review, repo_update
 from clients.commands._requester import (
@@ -115,7 +114,6 @@ __all__ = [
     "FIN_OTHER",
     "IMAGE_REF_BYTES",
     "KINDS",
-    "LENS_WAIT_MAX",
     "PEOPLE",
     "PROTOCOL_VERSIONS",
     "Protocol",
@@ -156,10 +154,6 @@ __all__ = [
     "image_outputs",
     "image_type",
     "kind_of",
-    "lens_list",
-    "lens_run",
-    "lens_runs",
-    "lens_show",
     "listing",
     "market_day",
     "market_define",

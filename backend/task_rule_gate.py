@@ -53,7 +53,6 @@ org_rule_check.OPERATIONS.setdefault("task_withdraw_ask", "an ask taken back")
 org_rule_check.OPERATIONS.setdefault("task_ask_answer", "an answer on a task")
 org_rule_check.OPERATIONS.setdefault("task_ok_ask", "an ask for an OK")
 org_rule_check.OPERATIONS.setdefault("task_ok_use", "an OK used")
-org_rule_check.OPERATIONS.setdefault("strategy_decision", "a decision made alone")
 org_rule_check.OPERATIONS.setdefault("batch_note", "a note to a bot on its item")
 org_rule_check.OPERATIONS.setdefault("task_bulk", "a change to many tasks")
 

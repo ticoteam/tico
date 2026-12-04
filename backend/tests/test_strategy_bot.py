@@ -3,9 +3,7 @@ that was the Goal Manager is named the Strategy Owner everywhere and heads the o
 and the bots that report to no one under it. There is no switch a person sees. Only the chart moves: every stored
 `reports_to` stays as it was, and so does who may do what. Only the owner renames it."""
 
-import json
-
-from backend import strategy_bot, strategy_suggest
+from backend import strategy_bot
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.goal_manager import BASE, with_goal_manager
@@ -201,17 +199,12 @@ def drawn(api, headers):
     }
 
 
-def test_the_strategy_bot_heads_the_chart_gains_no_access_and_answers_to_its_old_paths(environment):
+def test_the_strategy_bot_heads_the_chart_and_gains_no_access(environment):
     api = company(environment)
     # every install has the strategy bot at the top of the chart
     reports_before = stored(api)[0]
     shown = api.get("/api/v2/strategy-bot", headers=signed_in()).json()
-    assert (
-        "on" not in shown
-        and shown["name"] == "Strategy Owner"
-        and shown["level"] == 2
-        and shown["regular_checks"] is True
-    )
+    assert shown == {"name": "Strategy Owner"}
     assert "strategy_bot" not in api.get("/api/v2/config", headers=signed_in()).json()
     flip = api.post("/api/v2/strategy-bot", json={"on": False}, headers=signed_in())
     assert flip.status_code == 405, flip.text  # nobody turns it off, the owner included
@@ -247,10 +240,6 @@ def test_the_strategy_bot_heads_the_chart_gains_no_access_and_answers_to_its_old
     names = labels(api)
     access = {names.get(b["id"], b["id"]): b["access"] for b in after["bots"]}
     assert access["eng-lead"]["write"] is False and access["eng-lead"]["read"] is False
-    changed = api.post("/api/v2/strategy-bot/level", json={"level": 2}, headers=signed_in())
-    assert changed.status_code == 200 and changed.json()["level"] == 2
-    assert api.get("/api/v2/strategy-bot", headers=signed_in()).json()["level"] == 2
-    assert api.get("/api/v2/strategy-bot/log", headers=signed_in()).status_code == 200
     paths = api.get("/api/v2/openapi.json", headers=signed_in()).json()["paths"]
     assert "/api/v2/strategy-bot" in paths and not [p for p in paths if "ceo-bot" in p]
 
@@ -282,7 +271,7 @@ def test_the_name_sticks_and_only_the_owner_renames_it(environment):
     for headers in (as_person(api, "riley"), as_person(api, "quinn"), as_bot(api, "botops")):
         refused = definition(api, {"display_name": "Atlas"}, headers)
         assert refused.status_code == 403, refused.text
-    # The Strategy Owner itself is refused too, and its try becomes a proposal to the owner (backend/strategy_acts.py
+    # The Strategy Owner itself is refused too, and its try becomes a proposal to the owner (backend/person_only.py
     # `gate`).
     refused = definition(api, {"display_name": "Atlas"}, as_bot(api, "strategy-owner"))
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "proposed", refused.text
@@ -400,14 +389,14 @@ def test_a_person_hides_the_strategy_bot_from_their_own_chart_and_only_with_a_ye
     assert not rows(api, signed_in("riley-token"))["strategy-owner"].get("chart_hidden")
 
 
-def test_an_upgrade_names_it_moves_its_settings_and_leaves_an_older_release_its_keys(environment):
+def test_an_upgrade_names_it_once_and_keeps_a_name_the_owner_chose(environment):
     api = company(environment)
     # an install from before becomes the strategy bot once at upgrade
     with api.app.state.store.transaction() as c:
         c.execute(
             "UPDATE bots SET display_name='Goal Manager' WHERE slug='strategy-owner'"
         )  # as an older release left it
-        c.execute("DELETE FROM registry_metadata WHERE key IN (?,?)", (strategy_bot.KEY, strategy_bot.OLD_KEY))
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (strategy_bot.KEY,))
     from backend.app import create_app
     from fastapi.testclient import TestClient
 
@@ -418,107 +407,9 @@ def test_an_upgrade_names_it_moves_its_settings_and_leaves_an_older_release_its_
         assert strategy_bot._record(c)["on"] is True
         assert strategy_bot.migrate(c) is False  # once
         c.execute("UPDATE bots SET display_name='Chief' WHERE slug='strategy-owner'")
-        c.execute("DELETE FROM registry_metadata WHERE key IN (?,?)", (strategy_bot.KEY, strategy_bot.OLD_KEY))
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (strategy_bot.KEY,))
         assert strategy_bot.migrate(c) is True
     assert stored(api)[1]["strategy-owner"] == "Chief"  # a person's name is theirs
-    # the settings an install from before stored under old keys move to the new ones
-    with api.app.state.store.transaction() as c:
-        c.execute("DELETE FROM registry_metadata WHERE key=?", (strategy_bot.KEY,))
-        c.execute(
-            "INSERT OR REPLACE INTO registry_metadata(key,value) VALUES(?,?)",
-            (strategy_bot.OLD_KEY, '{"migrated_at":"2026-01-01T00:00:00Z","on":true}'),
-        )
-        for person in ("human:ana", "human:ben"):
-            c.execute(
-                "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,'true',?)",
-                (person, strategy_bot.OLD_HIDE_PREF, H.now()),
-            )
-        c.execute(
-            "INSERT INTO preferences(actor,key,value,updated_at) VALUES('human:ben',?,'false',?)",
-            (strategy_bot.HIDE_PREF, H.shift(H.now(), minutes=1)),
-        )
-        # Cara chose under the new key, then an older release ran and she chose again under the old one.
-        c.execute(
-            "INSERT INTO preferences(actor,key,value,updated_at) VALUES('human:cara',?,'true',?)",
-            (strategy_bot.HIDE_PREF, H.shift(H.now(), minutes=-5)),
-        )
-        c.execute(
-            "INSERT INTO preferences(actor,key,value,updated_at) VALUES('human:cara',?,'false',?)",
-            (strategy_bot.OLD_HIDE_PREF, H.now()),
-        )
-    with api.app.state.store.transaction() as c:
-        assert strategy_bot.migrate(c) is False  # the moved record says it has run
-        record = json.loads(
-            c.execute("SELECT value FROM registry_metadata WHERE key=?", (strategy_bot.KEY,)).fetchone()[0]
-        )
-        old_rows = c.execute("SELECT COUNT(*) FROM registry_metadata WHERE key=?", (strategy_bot.OLD_KEY,)).fetchone()[
-            0
-        ]
-        hidden = {
-            r[0]: r[1] for r in c.execute("SELECT actor, value FROM preferences WHERE key=?", (strategy_bot.HIDE_PREF,))
-        }
-        left = {
-            r[0]: r[1]
-            for r in c.execute("SELECT actor, value FROM preferences WHERE key=?", (strategy_bot.OLD_HIDE_PREF,))
-        }
-    assert record["migrated_at"] == "2026-01-01T00:00:00Z" and old_rows == 1
-    assert hidden == {"human:ana": "true", "human:ben": "false", "human:cara": "false"} and left == hidden
-    # a level and checks chosen while an older release ran win over the record
-    with api.app.state.store.transaction() as c:
-        strategy_bot._save(c, {**strategy_bot._record(c), "level": 3, "checks": True, "review_settled": True})
-        c.execute(
-            "INSERT OR REPLACE INTO registry_metadata(key,value) VALUES(?,?)",
-            (strategy_bot.OLD_KEY, '{"on":true,"level":1,"checks":false}'),
-        )
-    with api.app.state.store.transaction() as c:
-        strategy_bot.migrate(c)
-        record = strategy_bot._record(c)
-        old = json.loads(
-            c.execute("SELECT value FROM registry_metadata WHERE key=?", (strategy_bot.OLD_KEY,)).fetchone()[0]
-        )
-    assert (record["level"], record["checks"], record.get("review_settled")) == (1, False, True)
-    assert old == record
-    # an older release after a rollback reads the owners settings and hide choice
-    with api.app.state.store.transaction() as c:
-        strategy_bot._save(c, {**strategy_bot._record(c), "level": 1, "checks": False})
-    with api.app.state.store.transaction() as c:
-        c.execute("DELETE FROM preferences WHERE key IN (?,?)", (strategy_bot.HIDE_PREF, strategy_bot.OLD_HIDE_PREF))
-    r = api.post("/api/v2/preferences/" + strategy_bot.HIDE_PREF, json={"value": True}, headers=signed_in())
-    assert r.status_code == 200, r.text
-    with api.app.state.store.transaction() as c:
-        old = json.loads(
-            c.execute("SELECT value FROM registry_metadata WHERE key=?", (strategy_bot.OLD_KEY,)).fetchone()[0]
-        )
-        hide = c.execute("SELECT value FROM preferences WHERE key=?", (strategy_bot.OLD_HIDE_PREF,)).fetchall()
-        assert (old["level"], old["checks"]) == (1, False) and [tuple(h) for h in hide] == [("true",)]
-        # A second start with nothing changed under the old keys leaves the record as it is.
-        before = strategy_bot._record(c)
-        strategy_bot.migrate(c)
-        assert strategy_bot._record(c) == before
-    # a withdrawn recovery reads the current note and another note is kept
-    rows = (
-        ("old-passive", strategy_bot.OLD_WITHDRAWN[0]),
-        ("old-level-1", strategy_bot.OLD_WITHDRAWN[1]),
-        ("declined", "Declined: not this quarter"),
-    )
-    with api.app.state.store.transaction() as c:
-        for pid, note in rows:
-            c.execute(
-                "INSERT INTO goal_proposals(id,kind,proposed_by,proposed_at,status,decided_by,decided_at,"
-                "decision_note) VALUES(?,'recovery','bot:strategy-owner',?,'rejected','human:ana',?,?)",
-                (pid, H.now(), H.now(), note),
-            )
-    with api.app.state.store.transaction() as c:
-        strategy_bot.migrate(c)
-        notes = {
-            r[0]: (r[1], r[2])
-            for r in c.execute("SELECT id, decision_note, decided_by FROM goal_proposals WHERE kind='recovery'")
-        }
-    assert notes == {
-        "old-passive": (strategy_suggest.WITHDRAWN, H.TICO_ACTOR),
-        "old-level-1": (strategy_suggest.WITHDRAWN, H.TICO_ACTOR),
-        "declined": ("Declined: not this quarter", "human:ana"),
-    }
     # the name an older release gave it becomes the strategy bot
     for old in strategy_bot.OLD_NAMES:
         with api.app.state.store.transaction() as c:

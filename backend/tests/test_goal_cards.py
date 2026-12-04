@@ -21,7 +21,7 @@ def links(api, goal_id):
 
 
 def test_an_add_a_kpi_card_names_the_measure_says_what_it_counts_and_that_it_has_no_target_or_source(api):
-    goal_manager(api, level=2)  # above Passive, so Needs you lists suggestions not yet asked
+    goal_manager(api)
     goal, activation = goal_with_kpi(api)
     new = propose(api, "goal_kpi", {"kpi": {"name": "Weekly demos", "definition": "Demos held, per week"}}, goal["id"])
     card = tree_card(api, new["id"])
@@ -125,7 +125,7 @@ def test_a_flag_confirmed_changes_nothing_else(api):
 
 
 def test_the_strategy_bots_task_uses_the_cards_words_and_an_old_one_is_reworded_once(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     goal, kpi = goal_with_kpi(api)
     other = post(api, "goals", {"title": "Keep customers", "owner": "ana"})["goal"]
     made = {
@@ -214,7 +214,7 @@ def test_a_suggestion_about_a_hidden_bots_measure_or_goal_shows_none_of_it(api):
 
 
 def test_needs_you_does_not_name_a_hidden_goal_when_the_reader_can_edit_its_kpi(api):
-    goal_manager(api, level=2)  # Above Passive, where unfiled proposals are shown in Needs you.
+    goal_manager(api)
     visible, kpi = goal_with_kpi(api, owner="cara", token="cara-test")
     hidden = post(api, "goals", {"title": "Close all NDAs by Q4", "owner": "bot:inbox", "top": True})["goal"]
     post(api, f"goals/{hidden['id']}/kpis", {"kpi_id": kpi["id"], "kind": "maintain", "min": 30})
@@ -228,7 +228,7 @@ def test_needs_you_does_not_name_a_hidden_goal_when_the_reader_can_edit_its_kpi(
 
 
 def test_task_filing_skips_a_hidden_goal_when_its_decider_cannot_read_the_owner_bot(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     hidden = post(api, "goals", {"title": "Close all NDAs by Q4", "owner": "bot:cpo", "top": True})["goal"]
     proposal = propose(api, "goal_wording", {"title": "Close all NDAs this month"}, hidden["id"])
     # CPO's nearest person is Ben. He is a regular member and cannot read CPO's records.
@@ -253,7 +253,7 @@ def sync_reading(api):
 
 
 def test_reusing_a_hidden_bots_measure_on_her_goal_neither_names_nor_describes_it(api):
-    goal_manager(api, level=2)
+    goal_manager(api)
     _, secret = inbox_measure(api)
     hers = post(api, "goals", {"title": "Keep customers", "owner": "cara"}, token="cara-test")["goal"]
     reuse = propose(api, "goal_kpi", {"kpi_id": secret["id"], "target": {"kind": "maintain", "max": 3}}, hers["id"])
@@ -275,7 +275,7 @@ def test_reusing_a_hidden_bots_measure_on_her_goal_neither_names_nor_describes_i
 
 
 def test_a_hidden_bots_measure_suggested_for_her_goal_stays_hidden_however_it_is_decided(api):
-    goal_manager(api, level=2)  # Needs you lists suggestions and the Strategy Owner's tasks
+    goal_manager(api)  # Needs you lists suggestions and the Strategy Owner's tasks
     hidden, secret = inbox_measure(api)
     post(api, f"goals/{hidden['id']}/kpis/{secret['id']}", {"kind": "maintain", "max": 3})
     hers = post(api, "goals", {"title": "Keep customers", "owner": "cara"}, token="cara-test")["goal"]

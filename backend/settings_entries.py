@@ -28,7 +28,7 @@ HOOKS_IN, HOOKS_OUT, HOOKS_GW = (
     PROVIDERS + " > Tico Gateway > Webhooks",
 )
 HOOKS_IN_CARD, HOOKS_OUT_CARD = "#/automations/webhooks", "#/tools/webhooks"
-INBOXES, STRATEGY = "Tools", "Strategy bot > Settings"
+INBOXES = "Tools"
 # System's other cards moved to the built-in bots' own Settings and to Settings > Security. Releases is on whichever bot
 # is the Release Owner: its address reads the schedule and opens that bot (ui/app/settings.ts settingsMovedOut).
 RELEASES, GENERAL_MANAGER, SECURITY = (
@@ -1136,30 +1136,6 @@ ENTRIES = TEAM_RULES + [
         why="A Run workflows or Edit workflow files tick (a kept one coming back too), turning Create product "
         "repositories back on (the owner only), or taking access away needs a Confirm card: running or editing "
         "workflows starts CI, which uses the repository's secrets",
-    ),
-    # Strategy bot
-    S(
-        "strategy.checks",
-        "Strategy bot regular checks",
-        STRATEGY,
-        "owner",
-        "confirm",
-        "POST",
-        "strategy-bot/checks",
-        "on",
-        card="#/bot/strategy-owner/settings",
-    ),
-    S(
-        "strategy.level",
-        "How much the Strategy bot does",
-        STRATEGY,
-        "owner",
-        "confirm",
-        "POST",
-        "strategy-bot/level",
-        "level",
-        "int",
-        "#/bot/strategy-owner/settings",
     ),
     # Repositories
     S(

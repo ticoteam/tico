@@ -38,7 +38,7 @@ Three activities make one loop:
 Results close the loop: a goal links to a bet, and the bet's health is the colour of its KPI-backed goals and nothing
 else. A goal opens to the reason it exists: "bet 2, which cites this market entity and is wrong if churn passes 4%".
 
-This page is the shape, lenses, who may do what, setup, versions, the fit check, what bots see, and the API.
+This page is the shape, who may do what, setup, versions, the fit check, what bots see, and the API.
 
 ## The page
 
@@ -134,21 +134,15 @@ arithmetic, never a goal's lifecycle status. A bet whose goals have no KPI shows
 pricing page" says nothing about whether a pricing bet is right. Linking a goal to a bet is optional; the page offers
 "not tied to a bet" as a filter, never as a nag.
 
-## Lenses
-
-A **lens** is a set of questions from a known framework, run once against the live strategy (or your draft, if
-you are the owner) or the market. The result is a summary, sections, a chart, findings about your bets and changes you
-may add to the strategy one at a time; nothing is written by itself. The listed lenses are Playing to Win,
-Blue Ocean, Scenarios, Seven Powers, Good Strategy, Startup idea check, Pre-mortem and Positioning for the strategy, and Where to Play and
-Five Forces for the market. They are in [Lenses](lenses.md).
+## Guides
 
 The Strategy Owner's setup questions are the **Default** guide, in the style of the YC application and a16z's go-to-market
 writing. Twelve questions: what you make; how badly customers need it and what they use today; the wedge you enter
 through; how you know they want it; why now; why this team; what you understand that others don't; who you fear and
 what stops a bigger company copying you; how you make money, and the price that breaks; where the next hundred
 customers come from; the bet most people would call wrong; what you won't do, and the request you turned down. Each is
-asked as a claim to confirm or strike. It is "in the style of", not theirs. The other guides
-became lenses; `GET /api/v2/strategy/guides` is deprecated and lists the Default guide only.
+asked as a claim to confirm or strike. It is "in the style of", not theirs.
+`GET /api/v2/strategy/guides` is deprecated and lists the Default guide only.
 
 ## Who may do what
 
@@ -167,9 +161,9 @@ on the owner's words, the draft's history keeps whose words and which task, and 
 If you see **Changed elsewhere, reloaded**, review the refreshed draft and reapply your edit.
 A failed bet move also reloads the list; check the order before trying again.
 
-The Strategy Owner proposes at every level, Passive included (in chat when asked). A `strategy_draft` proposal is partial:
-any of the summary, the vision, sections and bets. Confirming it writes those as the owner, live at once as one version. The
-owner's level choice for the Strategy Owner is on [Your Strategy Owner](strategy-bot.md#the-three-levels).
+The Strategy Owner proposes (in chat when asked). A `strategy_draft` proposal is partial:
+any of the summary, the vision, sections and bets. Confirming it writes those as the owner, live at once as one version
+([Your Strategy Owner](strategy-bot.md)).
 
 ## What the Strategy Owner does with it
 
@@ -275,8 +269,7 @@ trips, once per bet per wrong-if, it files a task for the Strategy Owner, "Bet N
 
 The Strategy Owner's `bet-tripped.md` playbook reads the bet, the evidence, the readings or `tico market show <id>`, and the
 goals linked to the bet, and writes **one proposal** for the owner to decide: a `strategy_draft` that retires the bet,
-rewrites it, or keeps it with a new wrong-if, with its pick and why in a few lines. It never edits goals. This
-runs at every level: at Passive the server still files the task, and the Strategy Owner only writes the proposal.
+rewrites it, or keeps it with a new wrong-if, with its pick and why in a few lines. It never edits goals.
 
 The Librarian's [weekly briefing](market-briefing.md) feeds the same check from the other side: when it touches an active
 bet, the Strategy Owner weighs that bet and, only when it is no longer right, files one proposal marked as from the briefing. The
@@ -305,7 +298,6 @@ tico strategy bet add --statement S [--why W] [--rules-out R] [--wrong-if-kpi ID
     --wrong-if-threshold N | --wrong-if-thesis MARKET_ID | --wrong-if-text TEXT] [--check-by DATE] [--cite MARKET_ID ...]
     [--status proposed|active] [--rank N]
 tico strategy bet update <id> [the same flags]      tico strategy bet retire <id>      (owner only)
-tico lens list|run|show|runs            see Lenses (lenses.md)
 tico goal create ... --bet <id>          tico goal update <id> --bet <id>
 ```
 
@@ -328,11 +320,10 @@ Every command has an MCP tool of the same name and arguments (`tico_strategy_sho
 | `GET /strategy/summary` | any bot or human | plain text: the summary, one line per active bet with its wrong-if, "version N" |
 | `POST /strategy/draft-from`, `GET /strategy/draft-from/{job}` | the owner | setup research from `{url?, text?}`: fills the empty sections the pages support, marked unconfirmed, and proposes bets; gives up, reporting what it found, if the owner wrote the draft meanwhile. States are in [Setup](#setup); 422 for a missing or internal address |
 | `GET /strategy/guides` | any reader | deprecated: the Default guide only |
-| `/lenses/...` | see [Lenses](lenses.md#hub-and-the-api) | list, run, read, add a change to the draft, sharpen |
 
 A bet's `wrong_if` is `{kind: kpi|thesis|text, kpi_id?, direction?, threshold?, market_id?, text?, check_by}`. The
 `strategy_draft` proposal's payload is partial `{summary?, vision?, sections?, bets?: [{id?, statement, why?,
-rules_out?, wrong_if?, cites?, status?}], source?, lens?}` (the server sets `source: "lens"` and `lens` for a lens run). Goals take `bet_id` on `POST /goals` and `POST /goals/{id}` and return
+rules_out?, wrong_if?, cites?, status?}], source?}` (`source`: `bet_tripped` or `briefing`). Goals take `bet_id` on `POST /goals` and `POST /goals/{id}` and return
 it in `GET /goals` and `/goals/tree` ([Goals and KPIs](goals-and-kpis.md#hub-and-the-api)); goal proposals carry it
 too. Every change is a `history_events` row (`subject_type` `strategy`), as the market's are.
 

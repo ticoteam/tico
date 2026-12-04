@@ -533,14 +533,7 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
                 strategy_setup.stop_running(c)
         except Exception as exc:
             telemetry.capture("strategy_setup", exc)
-        # A lens run the last process was making has no thread now: it fails, and the run page says so.
-        try:
-            from . import lenses
 
-            with store.transaction() as c:
-                lenses.stop_running(c)
-        except Exception as exc:
-            telemetry.capture("lenses", exc)
         # An assistant still named after the company becomes "Assistant" (idempotent).
         try:
             with store.transaction() as c:
@@ -1427,11 +1420,17 @@ def _install_request_guard(
                     setting = request.state.identity.via == "assistant" and assistant_mod.catalogue_setting(
                         request.method, request.url.path, raw
                     )
-                    # The owner's yes to a goal read-back in their own Assistant chat (backend/goal_read_back.py): the
-                    # goal, measure and suggestion routes save exactly what it read back, or nothing (`not_agreed`).
-                    goal_yes = goal_read_back.strategy_turn(request.state.identity) and goal_read_back.saving(
-                        request.method, request.url.path
-                    )
+                    # A goal change the owner's Assistant makes is saved only by their tap on its read-back's Confirm
+                    # card (backend/goal_read_back.py): no unconfirmed turn of it (a cited chat turn, a Make Page turn,
+                    # direct actions on or off) writes a goal or settles a suggestion, and a colour, done, dropped or
+                    # reopened stays the owner's own click.
+                    if goal_read_back.assistant_turn(request.state.identity):
+                        if goal_read_back.saving(request.method, request.url.path):
+                            raise goal_read_back.not_agreed(
+                                "A goal change is saved only by the owner's tap on its read-back's Confirm card"
+                            )
+                        if goal_read_back.click_only(request.method, request.url.path):
+                            raise Problem("stays_a_click", goal_read_back.NOT_READ_BACK, 403)
                     # The owner's "no" to a suggestion in their chat (backend/goal_read_back.py `turns_down`): admitted on
                     # their cited turn, and not on the autonomous-action setting, which only gates the other writes.
                     goal_no = (
@@ -1439,11 +1438,6 @@ def _install_request_guard(
                         and request.state.identity.via == "assistant"
                         and goal_read_back.turns_down(request.method, request.url.path)
                     )
-                    if goal_yes and not header:
-                        raise goal_read_back.not_agreed(
-                            "A goal change is saved only on the owner's yes to its "
-                            "read-back, citing it (`--on-behalf-of turn`)"
-                        )
                     # Every write the turn makes runs on its cited words as the person, except a send or a spend (a
                     # Confirm card) and what only the person signed in does (backend/assistant.py `allowed`).
                     verdict = (
@@ -1451,42 +1445,18 @@ def _install_request_guard(
                         if request.state.identity.via == "assistant"
                         else assistant_mod.CARD_VERDICT
                     )
-                    if not goal_yes and not goal_no and verdict == assistant_mod.PERSON_VERDICT:
+                    if not goal_no and verdict == assistant_mod.PERSON_VERDICT:
                         raise Problem("person_only", assistant_mod.PERSON_ONLY_HINT, 403)
                     # The switch "Assistant acts without asking" holds back writes. The HTTP MCP envelope makes no product
                     # change itself (only its usage event), and each tool call in it meets this guard as its own request.
-                    if (
-                        not goal_yes
-                        and not goal_no
-                        and (
-                            verdict != assistant_mod.RUN
-                            or not (assistant_direct() or assistant_mod.relays_calls(request.method, request.url.path))
-                        )
+                    if not goal_no and (
+                        verdict != assistant_mod.RUN
+                        or not (assistant_direct() or assistant_mod.relays_calls(request.method, request.url.path))
                     ):
                         raise Problem("confirm_required", assistant_confirm_hint(), 403)
 
                     def cited():
                         with store.read() as c:
-                            if goal_yes:
-                                try:
-                                    record = assistant_instruction(c, request.state.identity, asked)
-                                except Problem as exc:
-                                    raise goal_read_back.not_agreed(exc.detail.split(";")[0]) from None
-                                # Recorded on every save as the owner, via their Assistant, citing their yes and the
-                                # read-back it answered.
-                                return {
-                                    **record,
-                                    "assistant": request.state.identity.task_actor,
-                                    **goal_read_back.agreement(
-                                        c,
-                                        request.state.identity,
-                                        record["cited"],
-                                        request.method,
-                                        request.url.path,
-                                        raw,
-                                        auth=auth,
-                                    ),
-                                }
                             try:
                                 record = assistant_instruction(c, request.state.identity, asked)
                             except Problem:
@@ -2396,9 +2366,7 @@ def _install_features(
     from . import strategy_setup
 
     api_routing.include(app, strategy_setup.router)
-    from . import lenses
 
-    api_routing.include(app, lenses.router)
     from . import listening
 
     api_routing.include(app, listening.router)

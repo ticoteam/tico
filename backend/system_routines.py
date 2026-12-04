@@ -243,10 +243,6 @@ ACTIONS = {
         "unsent the held writes nobody decided",
         ("webhooks", "computers", "support", "screening", "deadline"),
     ),
-    "start_strategy_note": (
-        "start or pause the Strategy Owner's Monday note to match its level",
-        ("strategy", "note", "monday"),
-    ),
     "read_cloud_access": (
         "read Tico Cloud access from HQ and renew file hosting keys",
         ("cloud", "access", "storage", "hq"),
@@ -345,13 +341,6 @@ def _release_manager(c, settings):
     from . import release_schedule_routes
 
     return release_schedule_routes.release_manager(c) is not None
-
-
-def _strategy_bot(c, settings):
-    from . import strategy_bot
-
-    row = H.bot(c, strategy_bot.SLUG)
-    return bool(row) and row["state"] != "archived"
 
 
 def _skills_proposed(c, settings):
@@ -704,16 +693,6 @@ JOBS = [
         "Hourly",
         3600,
         then=("deadline_sweeps",),
-    ),
-    Job(
-        "strategy_note",
-        "Strategy note check",
-        "Starts the Strategy Owner's Monday note once its level is above Passive, and pauses it at Passive.",
-        CHECKS,
-        "Hourly",
-        3600,
-        then=("start_strategy_note",),
-        applies=_strategy_bot,
     ),
     Job(
         "cloud_access",

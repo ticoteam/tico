@@ -4,10 +4,9 @@ labels: [owner:strategy-owner]
 reads: []                        # other bot repositories this one may clone read-only
 
 # The first two routines are declared paused (`enabled: false`), like a starter bot's first routine. The server
-# arms `kpi-pass` itself once a KPI exists (it skips its runs while the owner has regular checks off), and starts
-# `goals-review`, the Monday note, while the Strategy Owner is above Passive. Every install starts at level 2
-# (backend/strategy_bot.py). The server seeds them once, when the Strategy Owner is built in; from then on Tico's rows are
-# the routines (docs/routines.md). Set the timezone to the team's own.
+# arms `kpi-pass` itself once a KPI exists; `goals-review`, the Monday note, stays paused until the owner starts it in
+# Routines. The server seeds them once, when the Strategy Owner is built in; from then on Tico's rows are the routines
+# (docs/routines.md). Set the timezone to the team's own.
 routines:
   - id: kpi-pass
     title: KPI pass

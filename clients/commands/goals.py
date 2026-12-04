@@ -15,17 +15,15 @@ from clients.tico import APIError
 
 
 # ----------------------------------------------------------------------------- goals
-GOAL_YES = _s(
-    "The owner's agreement to a goal read-back: turn or its message id. On not_agreed read back again, never retry the save."
-)
+GOAL_YES = _s("The person's message this write answers: turn or its message id.")
 
 
 @tool(
     "tico_goal_read_back",
-    "Tico writes and stores the read-back in the owner's Strategy Owner chat. Saves nothing until "
-    "the owner agrees. Read back the whole plan at once. Returns message_id, text and exact "
-    "method/path/body steps; save agreed steps with tico_goal_save. Kinds: goal_create, "
-    "goal_update, suggestion.",
+    "Tico writes and stores the read-back in the owner's chat, with a Confirm card under it. Saves "
+    "nothing until the owner taps Confirm, which saves exactly the steps read back, once. Read back the whole "
+    "plan at once. Returns message_id, text, the exact method/path/body steps and the card (action). Kinds: "
+    "goal_create, goal_update, suggestion.",
     {
         "changes": {
             "type": "array",
@@ -53,16 +51,13 @@ def goal_read_back(api, args):
 
 @tool(
     "tico_goal_save",
-    "Save one exact method/path/body step from tico_goal_read_back, after the owner agrees. For "
-    "later steps of a new goal, created_goal is the id from its first save. On not_agreed, read "
-    "back again; do not retry. Also records the owner's \"no\" to a suggestion you made in chat "
-    "(path /api/v2/proposals/turned-down, with kind, goal_id, kpi_id, payload and the "
-    "owner's words as reason).",
+    "Record the owner's \"no\" to a suggestion you made in chat (path /api/v2/proposals/turned-down, with kind, "
+    "goal_id, kpi_id, payload and the owner's words as reason), citing their message. A goal change is never "
+    "saved here: read it back (tico_goal_read_back) and the owner's tap on its Confirm card saves it.",
     {
         "method": {"type": "string", "enum": ["POST"]},
-        "path": _s("The step's /api/v2 path"),
-        "body": _s("The step's exact body string, unchanged"),
-        "created_goal": _s("First save's goal id for {new}"),
+        "path": _s("/api/v2/proposals/turned-down"),
+        "body": _s("The JSON body: kind, goal_id, kpi_id, payload and reason"),
         "on_behalf_of": GOAL_YES,
     },
     required=("method", "path", "body", "on_behalf_of"),
@@ -70,19 +65,10 @@ def goal_read_back(api, args):
 )
 def goal_save(api, args):
     path = args["path"]
-    if "{new}" in path:
-        created = args.get("created_goal")
-        if not created or not re.fullmatch(r"[A-Za-z0-9_-]+", created):
-            raise ValueError("created_goal must be the goal id from the first save")
-        path = path.replace("{new}", created)
-    # This helper only replays goal read-back writes; the server checks the cited yes and exact body.
-    if args["method"] != "POST" or not re.fullmatch(
-        r"/api/v2/(?:goals(?:/[^/]+(?:/why)?)?|(?:goal-)?proposals/(?:[^/]+/decide|turned-down))",
-        path,
-    ):
-        raise ValueError("path must be a goal read-back save step")
+    if args["method"] != "POST" or not re.fullmatch(r"/api/v2/(?:goal-)?proposals/turned-down", path):
+        raise ValueError("path must be /api/v2/proposals/turned-down")
     if not args.get("on_behalf_of"):
-        raise ValueError("cite the owner's yes with on_behalf_of")
+        raise ValueError("cite the owner's message with on_behalf_of")
     try:
         body = json.loads(args["body"])
     except ValueError:
@@ -241,86 +227,11 @@ def goal_company(api, args):
 
 @tool(
     "tico_goal_strategy_bot",
-    "The Strategy Owner's name, how much it does (level 1 Passive, 2 suggests actions, 3 acts on "
-    "its own; only the owner changes it), whether its regular checks run, and how many items it "
-    "put in each person's Needs you today against its cap of 5.",
+    "The Strategy Owner's name.",
     {},
 )
 def goal_strategy_bot(api, args):
     return api.get("strategy-bot")
-
-
-@tool(
-    "tico_goal_strategy_bot_level3_offer",
-    "The Strategy Owner only: record that its Monday note offered level 3, once "
-    "`level3_offer.due` in tico_goal_strategy_bot is true (10 recoveries approved in a row "
-    "unchanged, none offered in 30 "
-    "days). Only a person raises the level.",
-    {},
-    writes=True,
-)
-def goal_strategy_bot_level3_offer(api, args):
-    return api.post("strategy-bot/level3-offer", {}, key=_key(args))
-
-
-@tool(
-    "tico_goal_strategy_bot_decide",
-    "The Strategy Owner only, at level 3: "
-    "make one decision alone, with its reason: 1 to 10 "
-    "changes to bot tasks (create a task for a bot, reorder one to the top of its queue, reassign one to another "
-    "bot, close one), logged under one action id with an Undo for the owner. A task for a person, spending, "
-    "publishing, outside sends, bots, goals, targets, the vision and instructions stay the owner's: those parts, and "
-    "any a bot offline can't take, become one proposal in their Needs you.",
-    {
-        "reason": _s("Why, in one sentence the owner reads in the log"),
-        "changes": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "do": {"type": "string", "enum": ["create", "reorder", "reassign", "close"]},
-                    "task_id": _s("The bot task to reorder, reassign or close"),
-                    "owner": _s("The bot for a new or reassigned task"),
-                    "title": _s("A new task's title"),
-                    "body": _s("A new task's first message"),
-                    "note": _s("Why a task closes"),
-                },
-                "required": ["do"],
-            },
-            "description": "1 to 10 changes (on a command line, as JSON): {\"do\": \"create\", \"owner\": \"<bot>\", "
-            '"title": "..."}, {"do": "reorder" or "close", "task_id": "..."}, {"do": "reassign", "task_id": "...", '
-            '"owner": "<bot>"}',
-        },
-        "goal_id": _s("The goal this serves, if any"),
-    },
-    required=("reason", "changes"),
-    writes=True,
-)
-def goal_strategy_bot_decide(api, args):
-    changes = args["changes"]
-    if isinstance(changes, str):  # the CLI passes the list as JSON
-        try:
-            changes = json.loads(changes)
-        except ValueError as exc:
-            raise ValueError(f"changes is a JSON list of changes: {exc}") from None
-    body = {"reason": args["reason"], "changes": list(changes)}
-    if args.get("goal_id"):
-        body["goal_id"] = args["goal_id"]
-    return api.post("strategy-bot/decisions", body, key=_key(args))
-
-
-@tool(
-    "tico_goal_strategy_bot_log",
-    "The Strategy Owner log, newest first: each decision it made alone and each thing it proposed "
-    "instead because it stays the owner's, with the reason and what Undo restored. The owner "
-    "only: anyone else, the Strategy Owner included, is refused.",
-    {
-        "before": _s("next_before from the previous page"),
-        "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Entries in this page (50 at most)"},
-    },
-)
-def goal_strategy_bot_log(api, args):
-    return api.get("strategy-bot/log", before=args.get("before"), limit=args.get("limit"))
 
 
 @tool(
@@ -628,9 +539,7 @@ def kpi_log(api, args):
     "flag (flag: payload issue vague|duplicate), or, where the Strategy Owner "
     "is on, a goal's Why (goal_why: "
     "payload why, one line tying the goal to the company's vision), or, "
-    "from the Strategy Owner at level 2 or 3, a red or "
-    "stalled goal's recovery (recovery: payload evidence, options [{label, actions}], pick; actions create, "
-    "reorder or settle), or, from any bot at any level, a change to the strategy draft (strategy_draft: payload "
+    "from any bot, a change to the strategy draft (strategy_draft: payload "
     "summary, vision, sections {serve, sell, proof, now, know, how, not, extra: {key: {title, body}}}, bets [{id?, "
     "statement, why, rules_out, wrong_if, cites, status}], each optional; a bet with an id changes only the fields sent, one "
     "without is new; source bet_tripped when a tripped bet prompted it; confirmed, the owner's draft and bets "
@@ -688,7 +597,6 @@ def proposal_list(api, args):
         "id": _s("Proposal id"),
         "decision": {"type": "string", "enum": ["confirm", "reject"]},
         "note": _s("Why, optionally"),
-        "option": {"type": "integer", "description": "A recovery: approve this option (0 is the first), not the pick"},
         "on_behalf_of": GOAL_YES,
     },
     required=("id", "decision"),
@@ -696,8 +604,6 @@ def proposal_list(api, args):
 )
 def proposal_decide(api, args):
     body = {"decision": args["decision"], "note": args.get("note") or ""}
-    if args.get("option") is not None:
-        body["option"] = int(args["option"])
     # The rc.1 spelling for an on-behalf-of decide (the frozen fixture pins it); the server serves both.
     path = "goal-proposals" if args.get("on_behalf_of") else "proposals"
     return _asked(api, args).post(f"{path}/{args['id']}/decide", body, key=_key(args))["proposal"]
@@ -714,17 +620,16 @@ GOAL = (
     Group("goal", "goals: list, read-back, create and edit"),
     Command(
         "goal read-back",
-        "Saves nothing until the owner agrees: posts the whole plan (1 to 500 changes) as Tico's read-back in the "
-        "owner's chat, with the exact method, path and body of each step to `goal save` after their yes. On not_agreed "
-        "read back again; never retry the save.",
+        "Saves nothing until the owner taps Confirm: posts the whole plan (1 to 500 changes) as Tico's read-back in "
+        "the owner's chat with a Confirm card, which saves exactly those steps, once.",
         args=(Arg("changes", action="store"),),
         example="""tico goal read-back '[{"kind": "goal_create", "owner": "me", "title": "Ship 0.6"}]'""",
     ),
     Command(
         "goal save",
-        "save one exact read-back step after the owner agrees, citing their reply with --on-behalf-of",
+        "record the owner's no to a suggestion, citing their reply with --on-behalf-of",
         args=(Arg("on_behalf_of", "--on-behalf-of"),),
-        example="tico goal save POST goals '{\"title\": \"Ship 0.6\"}' --on-behalf-of turn",
+        example="tico goal save POST /api/v2/proposals/turned-down '{\"kind\": \"flag\"}' --on-behalf-of turn",
     ),
     Command(
         "goal list",
@@ -765,30 +670,14 @@ GOAL = (
     Command("goal checkin-list", "a goal's check-ins, newest first", example="tico goal checkin-list g_1"),
     Command(
         "goal needs-you",
-        "red KPIs on your goals, stale KPIs you own, proposals to confirm",
+        "stale KPIs you own, proposals to confirm",
         example="tico goal needs-you",
     ),
     Command("goal company", "the company's Vision and Description (read-only)", example="tico goal company"),
     Command(
         "goal strategy-bot",
-        "the Strategy Owner: its level, regular checks and today's Needs you count per person",
+        "the Strategy Owner's name",
         example="tico goal strategy-bot",
-    ),
-    Command(
-        "goal strategy-bot-level3-offer",
-        "the Strategy Owner: record the level-3 offer its Monday note made",
-        example="tico goal strategy-bot-level3-offer",
-    ),
-    Command(
-        "goal strategy-bot-decide",
-        "the Strategy Owner at level 3: one decision alone on bot tasks, with Undo",
-        args=(Arg("changes", action="store"), Arg("goal_id", "--goal-id")),
-        example="""tico goal strategy-bot-decide 'stale' '[{"do": "close", "task_id": "t_1"}]'""",
-    ),
-    Command(
-        "goal strategy-bot-log",
-        "the Strategy Owner log (the owner only): what it decided alone and what it proposed instead",
-        example="tico goal strategy-bot-log --limit 20",
     ),
 )
 

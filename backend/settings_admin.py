@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from clients.catalog import free_slug, slug_from_name
 
 from . import access as Access
-from . import strategy_acts as CA
+from . import person_only as CA
 from . import strategy_bot
 from . import bot_access as BA
 from . import models as M

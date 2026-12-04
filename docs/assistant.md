@@ -37,8 +37,8 @@ to you are never added to the chat: they wait in Needs you. You can answer one b
 records it as your answer. It answers only when your words give what the ask needs, such as a price, a pick, a yes or
 no, or a date. Words that give none of that, such as "just add it like the others" when Agent Ops asked for a price, answer
 nothing: the ask stays open, and the Assistant may comment on the task, or ask you one short question if it cannot tell
-which one you meant. A Confirm card needs your own tap. A goal suggestion can also be confirmed by a yes in your chat
-([below](#goals-agreed-in-words)).
+which one you meant. A Confirm card needs your own tap. A goal suggestion can also be confirmed from a read-back in your chat
+([below](#goals-read-back)).
 
 ## Helpers through the Assistant
 
@@ -56,7 +56,7 @@ The task opens with your words quoted.
 For the Strategy Owner and the Librarian the event `assistant.asked_helper` records it (with `helper`, `for` and
 `cited`). Each helper runs its own turn with its own rights, and only Agent Ops borrows yours (below). So a strategy change
 stays the owner's: the Strategy Owner proposes it on a Confirm card, and only the owner can confirm. The Strategy Owner's goal
-suggestions are agreed the way your own goal changes are: a yes in your chat confirms one ([below](#goals-agreed-in-words)).
+suggestions are confirmed the way your own goal changes are: from a read-back and its Confirm card ([below](#goals-read-back)).
 A task for any other bot is filed as you, with your words in its body; a citation on it lends nothing and is dropped.
 A person's post to the Strategy Owner's DM (`POST /api/v2/chat/strategy-owner`) lands in their
 Assistant DM instead.
@@ -66,43 +66,31 @@ The owner used to message the Strategy Owner itself (`room_key: ceo`). That DM s
 On the first start after the update, Confirm cards still waiting there move to the owner's Assistant DM, once
 (event `assistant.strategy_cards_moved`). A card runs only on its owner's own tap, so moving it is safe.
 
-### Goals, agreed in words
+### Goals, read back
 
-For your own goals, measures and targets, and for the Strategy Owner's goal suggestions, the Assistant saves nothing on the first ask. It writes the change back to you
-in your chat as one numbered read-back of the whole plan, however many changes it has, with the exact steps. One yes
-saves all of it:
+For your own goals, measures and targets, and for the Strategy Owner's goal suggestions, the Assistant saves nothing on
+the first ask. It writes the change back to you in your chat as one numbered read-back of the whole plan, however many
+changes it has, with the exact steps, and a **Confirm** card under it. Your tap on **Confirm** saves every change in it,
+exactly as read back, once; nothing your Assistant writes in chat saves a goal change. Only that card's tap saves it:
+not a personal token, not a call to the save route, and not any other card.
 
-- A reply that agrees, in your own words, such as **yes** or **sure, go for it**, saves every change in it. The Assistant
-  judges your words, and asks once when a reply might not be a yes.
-- **Yes to 1 and 3** saves only changes 1 and 3.
-- **Yes except 2** saves every change but number 2.
+A question or a "thanks" keeps the plan: the Assistant answers, and the card stays. Asking for a change makes a new
+read-back, which replaces the old one and withdraws its card. If a goal, or a measure's definition it shows, changed
+after the read-back, the tap saves nothing and says so, and the Assistant reads back what is left. A card nobody taps for
+a day expires; ask again for a new read-back.
 
-After a yes to some, the Assistant reads back what is left before it saves any more of it. A reply that stops or changes
-the plan, such as "wait" or "no, make it 50", is never taken as the yes.
-
-A question or a "thanks" before your yes keeps the plan: the Assistant answers, and your later yes saves it without
-reading it back again. Asking for a change makes a new read-back, which replaces the old one; nothing is saved until you
-agree to the changed plan. The plan does not expire. Once you agree, everything agreed is saved and the Assistant replies
-once with links. A "thanks" while it saves changes nothing; **stop** (or wait, or no) halts the saves not yet made, and the
-Assistant says what was and wasn't saved. Tico saves only the exact changes the read-back showed, and only after a reply
-from you.
-
-Colour, done or dropped and archive are not agreed in words. They stay your click on the Goals page. If a read-back would
+Colour, done or dropped and archive are not read back. They stay your click on the Goals page. If a read-back would
 include one, Tico refuses the whole read-back and saves nothing, and the Assistant says why in one sentence and leaves
-that change for your click. A KPI reading, the company Vision, strategy drafts and bets, and recovery suggestions stay
-clicks too, and are refused the same way.
+that change for your click. A KPI reading, the company Vision, and strategy drafts and bets stay clicks too, and are
+refused the same way.
 
-A suggestion the Strategy Owner made that you confirm with a yes leaves **Needs you**, as it does when you confirm its
-card. A message from you that opens with a no, such as "no" or "no, too high", turns down the waiting Strategy Owner
-suggestion at once. It turns down only a card of the same kind, on the same goal, for the same KPI or measure. A wording
-card names neither, so any other waiting wording card on the same goal counts as the same kind. The kinds are a goal's
-wording, a KPI added to a goal, a KPI's definition, a KPI target or a flag. It needs no read-back and no second yes. Your
-message is kept as the reason, unless it is only a no. Another measure's card on the same goal stays waiting. If two
-waiting cards of the same kind are about the same measure on the same goal, nothing is turned down, and the Assistant
-asks which one you mean. With no waiting card, the no is still stored as a turned-down suggestion. A reply that opens
-with "no" but means yes, such as "No problem", is not a no and turns nothing down, unless it goes on to say to leave it,
-skip it, not or don't: "No problem, just leave it" is a no. "No problem, save it" agrees to a read-back. A "no" to a Why line stays a click on its card. Only the owner's Assistant agrees goal changes
-in chat, so nobody else's yes or no in chat counts.
+A suggestion the Strategy Owner made that you confirm from a read-back leaves **Needs you**, as it does when you confirm
+its card. When you tell your Assistant no to a waiting Strategy Owner suggestion, it turns that suggestion down at once,
+with your words as the reason: only a card of the same kind, on the same goal, for the same KPI or measure. It needs no
+read-back. If two waiting cards of the same kind are about the same measure on the same goal, nothing is turned down,
+and the Assistant asks which one you mean. With no waiting card, the no is still stored as a turned-down suggestion. A
+"no" to a Why line stays a click on its card. Only the owner's Assistant reads goal changes back and turns suggestions
+down in chat.
 
 ### Agent Ops
 

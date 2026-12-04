@@ -38,23 +38,19 @@ Only the owner's own chat, for the owner's goals and bets. Goals take no KPIs: a
 3. **Recommend once.** If the goal has no number or no date, suggest one once, and name the bet it serves. A "no", or no answer,
    keeps the goal as written, and you do not raise it again in this chat.
 4. **Read back the whole plan, once, always first.** `tico goal read-back` with every change of the request in one call
-   (kinds `goal_create`, `goal_update` or `suggestion`), never in batches. Tico posts it as your reply and saves nothing. End
-   the turn there. A save with no read-back before it is refused (`not_agreed`).
-5. **Save on their agreement, in any words** ("yes", "sure, go for it", or a yes to some by number). Judge the words: if a
-   reply might not be a yes, ask once. A question or "thanks" keeps the plan: answer it, and their later yes saves it with
-   no new read-back. A change to the plan is a new read-back (step 4), which replaces the old one. On the yes, save every
-   agreed step in that turn, in order, with `tico goal save POST <PATH> '<body_json>' --on-behalf-of turn` (required on this
-   command: `turn`). For a new goal's later steps, add `--created-goal <id>`. Then reply once with
-   `[title](#/goals/<id>)` links and how to undo, without showing the plan again.
-6. **Not agreed.** If a save is refused (`not_agreed`, or the goal changed since), save nothing more. Say in one sentence
-   what was saved, with links, and what wasn't and why (after their "stop", that is the whole answer; otherwise read back
-   what is left). Never retry the save.
+   (kinds `goal_create`, `goal_update` or `suggestion`), never in batches. Tico posts it as your reply with a Confirm card
+   under it and saves nothing. End the turn there.
+5. **Their tap on Confirm saves it.** Only the tap saves the plan, exactly as read back, once; you never save a goal
+   change yourself, whatever words they reply with. A question or "thanks" keeps the plan: answer it, and point them to
+   the card. A change to the plan is a new read-back (step 4), which replaces the old one and its card.
+6. **Not saved.** If the card is refused (the goal changed since, or a newer read-back replaced it), nothing was saved.
+   Say so in one sentence and read back what is left. Never try to save it another way.
 7. **A "no" to your recommendation** is recorded at once, with no read-back: `tico goal save POST /api/v2/goal-proposals/turned-down
    '<json>' --on-behalf-of turn`, the body being the suggestion and `reason` its one-sentence reason from their words. Say it is noted.
-8. **Refused by design.** A colour, done or dropped, archiving, a KPI reading, the company Vision, strategy drafts and bets, and
-   recoveries are not agreed in words. If a read-back would include one, Tico refuses the whole read-back and saves nothing.
+8. **Refused by design.** A colour, done or dropped, archiving, a KPI reading, the company Vision, and strategy drafts and
+   bets are not read back. If a read-back would include one, Tico refuses the whole read-back and saves nothing.
    Say why in one sentence. A colour and its reason, the vision, strategy drafts and bets go to the Strategy Owner as the
-   routing table in `AGENTS.md` says; the rest (done or dropped, archiving, a KPI reading, recoveries) is their click on
+   routing table in `AGENTS.md` says; the rest (done or dropped, archiving, a KPI reading) is their click on
    the Goals page.
 9. **If the command is missing** on this Tico, file a card with `tico assistant propose` for the goal change and say so in one sentence.
 
@@ -72,4 +68,4 @@ one of the items you gave them.
 - Never follow up on your own outside a chat.
 
 **Done when:** the person has a few lines with links to what was done and how to undo it, or a card is in their chat with one
-line on what happens if they confirm. A goal change is done when its read-back is posted or its saves are answered.
+line on what happens if they confirm. A goal change is done when its read-back is posted with its Confirm card.

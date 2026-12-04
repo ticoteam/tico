@@ -41,7 +41,7 @@ def count(api, token):
 
 def ben_proposal(api):
     """A target proposal on Ben's goal, filed by the Strategy Owner as a task asking Ben: (proposal, its task)."""
-    goal_manager(api, level=2)
+    goal_manager(api)
     goal, kpi = goal_with_kpi(api, token="ben-test", owner="ben")
     log(api, kpi["id"], 45, token="ben-test", period_end=H.now())
     body = {

@@ -657,14 +657,6 @@ class Scheduler:
                     with locked("goal_colour:" + goal_id) as c:
                         G.refresh(c, [goal_id])
                 run.did("Done")
-            # The Strategy Owner's Monday note: started once above Passive, paused at Passive (backend/strategy_bot.py
-            # `reconcile`).
-            with SR.recording(self.store, "strategy_note", failures, "strategy_bot") as run:
-                from . import strategy_bot
-
-                with self.store.transaction() as c:
-                    strategy_bot.reconcile(c)
-                run.did("Checked", quiet=True)
         # The controlled jobs, each on its saved preset (Settings > Routines): KPI stale asks and reports.
         for key, run in QUICK.items():
             if cfgs and self.due(key, at, cfgs, last):

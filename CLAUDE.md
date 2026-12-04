@@ -142,7 +142,7 @@ flight file, not the database.
 - `runner_support/` is frozen: no new file in it outside its tests, and no new import of it from `backend/` or
   `clients/`. Prefer `runner-rs`.
 - Core never imports a Non-Core module (Finance, Growth, Market, Calendar, Calls, Meetings, Mail, Letters, Slack,
-  Granola, lenses), `finance.actions` included. Finance, the Finance Owner, Market and the lenses, still at
+  Granola), `finance.actions` included. Finance, the Finance Owner and Market, still at
   the top of `backend/`, register what Core calls of them in `backend/area_hooks.py`; only `backend/app.py` and
   `backend/store.py`, which build and start the app, still import them.
 - New and moved Non-Core modules live in `backend/modules/<area>/` (Support, Feedback, Demo, Growth, Market and the

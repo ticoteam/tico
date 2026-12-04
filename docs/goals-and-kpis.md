@@ -105,7 +105,7 @@ whenever the Strategy Owner runs its status pass, and once an hour, because data
 A sub-goal, a goal that supports another goal, is coloured in exactly the same way as a goal with no parent: from its own
 KPIs, check-ins and tasks. Its parent does not decide or hold back its colour. A sub-goal with data gets its colour on the
 next status pass, including one that had no colour before; a sub-goal with no data stays uncoloured. A colour a person set
-stays, and the Strategy Owner only suggests a different one. Turning the regular checks off changes nothing, as for any goal.
+stays, and the Strategy Owner only suggests a different one.
 
 ### A human can override
 
@@ -126,13 +126,12 @@ It appears in **Settings** as **Built-in** and in its panel beside the Strategy 
 built-ins it is not on the [team chart](org-chart.md); nobody archives it, and only the team owner edits it. A team from before it existed gets it on update once a
 computer and a model exist. Its template is `templates/catalog/strategy-owner/`; its playbooks are the product.
 
-There is no On/Off switch. How much it does is the [level](strategy-bot.md) the owner picks, and a new install starts at
-**Suggests actions**. Its first job is the team's [strategy](strategy.md): it proposes the Strategy page to the owner and, when a
+There is no On/Off switch. Its first job is the team's [strategy](strategy.md): it proposes the Strategy page to the owner and, when a
 bet's wrong-if trips, puts one proposal in front of them; the owner writes it, never the bot.
 On goals and KPIs it does five things:
 
 1. **Goals make sense.** It flags vague or duplicate goals and may suggest a measure once or clearer wording, as proposals on
-   the goal. At Passive it does this when you ask it. It prefers goals that serve a strategy bet and have a KPI, and
+   the goal. It prefers goals that serve a strategy bet and have a KPI, and
    suggests one or two per active bet that no KPI-backed goal serves.
 2. **KPIs.** It is the steward of every KPI. Each has a folder in its repository, `kpis/<slug>/`, with `definition.md`,
    `sources.md`, the query or script (`tico sql`, PostHog or another API through a tool the team declared), a
@@ -141,10 +140,9 @@ On goals and KPIs it does five things:
    reports it.
 3. **Status.** After the readings it runs the status pass, which sets the automatic colours and never overwrites a human's.
 4. **Check-ins.** When a KPI slips it asks the goal's owner what is happening and records the answer as a check-in on the goal.
-   The readings are facts and the check-in is the owner's interpretation; they are kept apart. This starts at
-   **Suggests actions**.
+   The readings are facts and the check-in is the owner's interpretation; they are kept apart.
 5. **Guardrails.** A change to a definition or a target is a *proposal* that the goal's or KPI's owner confirms. It cannot
-   change a target it is judged against: the API answers `403`. At **Suggests actions** and above, a short weekly goals
+   change a target it is judged against: the API answers `403`. Once the owner starts it in Routines, a short weekly goals
    review (the Monday note) goes to the team owner (and the Chief of Staff, if there is one).
 
 Its routines start paused, like a starter bot's first routine. Because it is built in, Tico starts its daily KPI pass once
@@ -156,38 +154,12 @@ On the chart and in the Goals tree it sits under the owner, with the Heads (in t
 that report to no one under it ([Team chart](org-chart.md)). Only the picture moves. Nobody's `reports_to` changes and the
 Strategy Owner gets no new access: it does the five things above and proposes each goal's [Why](#a-goals-why), nothing more.
 
-Its name is **Strategy Owner** unless the owner gives it another in **Settings > Bots**. `GET /api/v2/strategy-bot` shows the name,
-the level and whether the regular checks are on. Each goal gets a [Why line](#a-goals-why).
+Its name is **Strategy Owner** unless the owner gives it another in **Settings > Bots**. `GET /api/v2/strategy-bot` shows the name. Each goal gets a [Why line](#a-goals-why).
 
-### How much your Strategy Owner does
+### What stays yours
 
-**Settings > Strategy Owner** has the **Regular checks** toggle and three levels: **Passive**, **Suggests actions** (where
-every company starts) and **Acts on its own**. At **Acts on its own** it also decides on bots' tasks itself, each
-decision with an Undo ([Your Strategy Owner](strategy-bot.md#the-strategy-bot-log)).
-
-- **Passive** keeps the regular checks (KPI readings and automatic goal colours) and otherwise acts only when you talk to
-  it. It suggests KPIs, goals and Why lines when asked and changes nothing until accepted. There is no vision ask, no Why
-  bundle, no ask to goal owners and no Monday note.
-- **Regular checks** off stops the KPI pass and the automatic colours until the owner turns them back on.
-- Only the owner changes the level, the regular checks, the Strategy Owner's name and the strategy's vision. An admin cannot.
-- The Strategy Owner puts at most 5 items a day in one person's **Needs you**.
-
-The levels, who changes them and what stays yours are on [Your Strategy Owner](strategy-bot.md).
-
-#### Recoveries
-
-At **Suggests actions**, a red or stalled goal gets a **recovery** in its owner's Needs you, in place of "check why it is off
-track": the evidence, up to 4 options and the Strategy Owner's pick. Each option is a few changes to bots' tasks only: a new
-task for a bot, a bot's task moved to the top of its queue, or a clash between two bots' tasks settled. **Approve** on
-an option applies exactly that option, in the Strategy Owner's name; **Reject** drops them all. Where part of an option
-can't be done (a bot is paused, a task finished meanwhile, or you may not reorder bots' queues), it says why in plain
-words, and what wasn't done comes back as a new recovery. Nothing is dropped. Going down to **Passive** withdraws
-the recoveries waiting. At **Acts on its own**, the Strategy Owner makes the changes itself as a decision, in place of a
-recovery, and posts a comment on the goal saying what it did and why; you undo a decision in the Strategy Owner log. A change
-you undid is never made alone again: tried again, it becomes an item in your Needs you.
-
-After 10 recoveries in a row approved with its pick unchanged, the Monday note offers **Acts on its own** once, and at most once
-a month (`level3_offer` in `GET /api/v2/strategy-bot`). The Strategy Owner never raises its own level.
+Only the owner changes the Strategy Owner's name and the strategy's vision. An admin cannot. Its routines are paused or
+started in Routines like any bot's. What it may never do, whoever asks, is on [Your Strategy Owner](strategy-bot.md).
 
 ### The Company section
 
@@ -198,9 +170,9 @@ description became the *What we sell* section of the first draft. The top of Goa
 The vision is still what a goal's [Why](#a-goals-why) ties to.
 
 Only the owner writes the vision and the strategy; each save is live. An admin cannot. No bot writes them on its own
-reading, the Strategy Owner included: it proposes, at every level ([Strategy](strategy.md#who-may-do-what)).
+reading, the Strategy Owner included: it proposes ([Strategy](strategy.md#who-may-do-what)).
 One exception: while the team has no vision, the Strategy Owner asks the owner "What is this team for?" as a question
-in their Needs you (above Passive), on a task it holds. When they reply with a vision, it saves their words as the
+in their Needs you, on a task it holds. When they reply with a vision, it saves their words as the
 vision (`tico strategy vision`, which refuses any text they did not write there, and any write once there is a vision)
 and the question closes; when they reply with a question, it answers and the question stays open.
 `GET /api/v2/company` answers the strategy's vision, and `POST /api/v2/company` with a vision writes it into the
@@ -214,7 +186,7 @@ It is the live version's vision. Each save and server startup bring the SQL valu
 Each goal in its owner's panel has a **Why** line: one sentence, up to 200 characters, on
 how the goal serves the vision. Hover a goal in the tree to see its Why in the tooltip.
 
-The Strategy Owner proposes a Why when you ask it, and at **Suggests actions** or above without being asked. It shows under the goal as "Strategy Owner proposes" with the line and its reason. A person
+The Strategy Owner proposes a Why when you ask it, and without being asked. It shows under the goal as "Strategy Owner proposes" with the line and its reason. A person
 who may change the goal (see [Permissions](#permissions)) then chooses:
 
 - **Accept**: the line becomes the goal's Why.
@@ -239,8 +211,8 @@ a Why line", never one per goal. It closes by itself once every one is settled.
 
 A proposal is what a caller makes when they may not make the change themselves. The owner confirms it or rejects it on
 its card. For a goal's wording, a KPI added to a goal, a KPI's definition or target, a flag or a Why line, the owner can
-also agree it in their [Assistant](assistant.md#goals-agreed-in-words) chat: a yes confirms it, and a no turns it down,
-except for a Why line, whose no stays a click on its card. A recovery or a strategy draft is decided only on its card.
+also confirm it from their [Assistant](assistant.md#goals-read-back) chat: it is read back with a Confirm card, and the
+tap confirms it. A strategy draft is decided only on its card.
 Only a human can; confirming makes the change as that human.
 
 | Kind | Payload | Confirmed by |
@@ -252,7 +224,6 @@ Only a human can; confirming makes the change as that human.
 | `flag` | `issue`: `vague` or `duplicate`, and a `note` | the goal's owner |
 | `goal_why` | `why`: one line, up to 200 characters ([A goal's Why](#a-goals-why)); never for a goal tied to a bet | whoever may change the goal |
 | `strategy_draft` | partial `summary`, `vision`, `sections`, `bets` ([Strategy](strategy.md#who-may-do-what)); confirming writes it, live at once as one version | the team owner |
-| `recovery` | `evidence`, 1 to 4 `options` (`label`, 1 to 6 `actions`: `create`, `reorder` or `settle` on bots' tasks), `pick`; only the Strategy Owner at **Suggests actions** or **Acts on its own** ([Recoveries](#recoveries)) | the goal's owner; `{"decision": "confirm", "option": n}` approves another option than the pick |
 
 Pending proposals appear under **Needs you** on the Goals page for the human who decides them, except a Why, which
 waits on its goal. To confirm a Why with your own words, send `why` with the decision:
@@ -268,18 +239,17 @@ Tasks and Decide (backend/goal_asks.py):
 
 | Kind | Asked of | Closes by itself when |
 |---|---|---|
-| `kpi_red`: a KPI off track on a goal | the goal's owner | the KPI is back on track, or no longer on that goal |
 | `kpi_stale`: the measures whose reading is out of date or missing, listed together | the measures' owner | every one of them has a current reading |
 | `proposal`: a change to confirm or reject | the goal's owner (the KPI's for a definition) | it is decided |
 
 A company goal or KPI is asked of the owner of the environment; a proposal about a bot's goal or KPI goes to the
 nearest person above the bot on the org chart. A bot's own red or stale KPI files no task: it is the bot's work.
-There is one task per KPI off track or per proposal, kind and person, never two. A person's out-of-date measures are one
+There is one task per proposal, kind and person, never two. A person's out-of-date measures are one
 task that names each of them, so it never piles up one task per measure. Tico brings them up to date after every goals
 write and once an hour, when time passing makes data stale. When what it was about becomes someone else's, the
 first task closes and the new owner gets one. A task the person closes or declines while its cause stands is
 not asked again until the cause clears and comes back; one they mark done while it stands is accepted and asked
-again. A proposal still shows on the Goals page to everyone who may decide it; the task is only the asker's. At **Passive** nothing new is filed (a task filed before stays until it is settled), and nothing is filed while the Strategy Owner is not set up;
+again. A proposal still shows on the Goals page to everyone who may decide it; the task is only the asker's. Nothing is filed while the Strategy Owner is not set up;
 the Goals page still lists what waits.
 
 ## Automatic bot KPIs
@@ -305,8 +275,8 @@ edited or logged to.
 The goals tree is the main column; the Strategy Owner has the right rail (below the tree on narrow windows): one line on what it does (keeps KPIs current and each goal green, yellow or
 red; humans set the goals), its routines as the server has them (when each runs and when it next does, or paused), and its
 last run with the first line of its result. Nobody chats with the Strategy Owner directly, the owner included. To change one of your goals, ask your
-[Assistant](assistant.md#goals-agreed-in-words): it writes the change back to you in your chat and saves only on your yes, plain or by number. Colour, done or dropped and archive stay clicks on this page, not agreed in chat. The Strategy Owner's own
-suggestions come to you as proposals under **Needs you**. You confirm or reject each one on its card. For a wording, KPI, KPI definition, target, flag or Why suggestion, you can also agree it in your [Assistant](assistant.md#goals-agreed-in-words) chat: your yes confirms it, and it leaves **Needs you**. A no in that chat turns it down, unless it is a Why line. The tree is drawn again when a change is saved. **Open bot** goes to its page. With no computer or model yet, the panel says so.
+[Assistant](assistant.md#goals-read-back): it writes the change back to you in your chat and saves only on your tap on its Confirm card. Colour, done or dropped and archive stay clicks on this page, not read back. The Strategy Owner's own
+suggestions come to you as proposals under **Needs you**. You confirm or reject each one on its card. For a wording, KPI, KPI definition, target, flag or Why suggestion, you can also confirm it from a read-back in your [Assistant](assistant.md#goals-read-back) chat, and it leaves **Needs you**. A no in that chat turns it down, unless it is a Why line. The tree is drawn again when a change is saved. **Open bot** goes to its page. With no computer or model yet, the panel says so.
 
 One tree, built like the team chart: the team on top, then each group and every human and every bot that is not archived.
 A group sits under whoever runs it, and each person or bot under whoever they report to, whether or not they have a goal. Each is one line: the avatar and name, then the goal's
@@ -332,7 +302,7 @@ evidence), its definition and version, its owner, its targets and the Strategy O
 **Add goal** and **Add KPI** (a KPI no goal uses yet) are at the bottom, owned by whoever was tapped, and the KPIs no goal uses are listed there too.
 Someone with no goal opens on a new one; the team line opens the team goal. Each goal in a panel shows its
 [Why](#a-goals-why), and the goal editor's **Bet** picker links it to a strategy bet. **Needs you** is one quiet line at the
-top, shown only when something waits. Its items include Strategy Owner suggestions and recoveries, waiting Why lines, red KPIs,
+top, shown only when something waits. Its items include Strategy Owner suggestions, waiting Why lines,
 stale KPI readings, and definitions and targets awaiting confirmation. **Review** opens them in a sheet, where each is answered as it would be in the Ask panel or the Needs you queue. Initial page load makes two requests, the tree and Needs you; the Strategy Owner panel and
 the historical KPI view load only when opened.
 People who may edit an owner's KPIs can open **Archived KPIs** in that owner's panel. The historical list is separate
@@ -395,7 +365,7 @@ The stable v2 routes are in [the v2 spec](api.md#the-contract):
 | `POST /api/v2/goals/{id}/status/auto` | hand the colour back to the Strategy Owner |
 | `POST /api/v2/goals/refresh` | the status pass (the Strategy Owner or the owner) |
 | `GET/POST /api/v2/goals/{id}/checkins` | the owner's words on how it is going |
-| `GET /api/v2/goals/needs-you` | red KPIs, stale KPIs and proposals that need the caller |
+| `GET /api/v2/goals/needs-you` | stale KPIs and proposals that need the caller |
 | `POST /api/v2/goals/{id}/kpis` | link a KPI (`kpi_id`) or make one and link it (`name`), with the target |
 | `POST /api/v2/goals/{id}/kpis/{kpi}` and `/unlink` | change the target on a link; remove the link |
 | `GET/POST /api/v2/kpis`, `GET/POST /api/v2/kpis/{id}` | list, create, read (with its links, readings, definition history and check-ins) and edit |

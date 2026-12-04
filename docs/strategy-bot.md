@@ -3,63 +3,19 @@
 Every Tico install has a **Strategy Owner**, beside the Strategy tabs; like the other built-ins it is not on the
 [team chart](org-chart.md). Its slug is `strategy-owner`, which keeps its KPI readings, goal history and old messages its own.
 It owns three things, in this order: the team's [strategy](strategy.md), the org changes that follow from it (suggested in its chat, made when you say so),
-and the [goals and KPIs](goals-and-kpis.md) that say whether it is working. This page says how much it does, who
-changes that, and what stays yours. There is no On/Off switch: you choose how much it does, from **Passive** up.
+and the [goals and KPIs](goals-and-kpis.md) that say whether it is working. This page says what it does on its own and
+what stays yours. There is no On/Off switch.
 
-## The three levels
+## Its name
 
-**Settings > Strategy Owner** shows the regular checks, then three levels. Each level has one sentence on what the Strategy Owner will
-and won't do. Every company starts at **Suggests actions** until its owner chooses another level. Until then the
-owner can also confirm Suggests actions as their own choice, so a later change to where companies start never moves it.
-
-| Level | Name | What the Strategy Owner does |
-|---|---|---|
-| 1 | **Passive** | Keeps the regular checks running (KPI readings and the automatic goal colours) and otherwise acts only when asked through your Assistant. It proposes a strategy draft when you ask, writes the proposal when a bet's wrong-if trips, suggests KPIs, goals and Why lines when you ask, and changes nothing until you accept. |
-| 2 | **Suggests actions** (default) | Also takes "Draft the strategy" tasks, asks you for the vision, proposes Why lines, sends a Monday note, asks a goal's owner what is happening, and suggests how your bots could recover a goal that falls behind, as items in **Needs you** that you approve one by one. |
-| 3 | **Acts on its own** | Also decides on its own: makes, reorders, reassigns and closes bot tasks itself to recover a goal, each decision with an Undo. |
-
-At level 3 the Strategy Owner also decides on its own. One decision has a reason and up to 10 changes to bot tasks: a new task
-for a bot, a bot's task moved to the top of its queue, a bot's task given to another bot, or a bot's task closed. Each
-decision is an entry in the [Strategy Owner log](#the-strategy-bot-log) with an Undo. It never acts alone on a private task, or
-gives a task to a bot that keeps its tasks private. It touches only tasks it may read and gives work only to bots it may
-write to, as its own API calls would: a task hidden from it by a bot's access is refused as not found. A change it can't make alone, such as a person's task or a bot that
-is offline, becomes an item in your **Needs you** instead. Everything that
-[stays yours](#what-stays-yours) stays yours at level 3 too.
-
-An install whose owner chose the old level 1, **Goals and tracking**, is **Passive** after the upgrade.
-
-## Regular checks
-
-**Regular checks** is a toggle at the top of **Settings > Strategy Owner**. It is on by default. It covers the Strategy Owner's KPI
-pass (it computes each KPI and posts the reading) and the automatic goal colours.
-
-Turn it off and neither runs until you turn it back on. You can still talk to the Strategy Owner. Turn it on again and every
-goal's automatic colour is worked out at once. A colour a person set by hand stays as it is either way.
-
-## Change the level
-
-1. Open **Settings > Strategy Owner**. Only the owner sees this tab.
-2. Click a level. Its sentence shows again with **Confirm** and **Cancel**.
-3. Click **Confirm**. A "Saved" notice appears and the level shows **Now**.
-
-**Changes** at the bottom lists each change with who made it, when, and the level before and after.
-
-Only the owner changes the level, the regular checks and the Strategy Owner's name, and only by their own click. An
-admin cannot. A bot cannot, the Strategy Owner included, and neither can your Assistant acting for the owner. The
-[strategy](strategy.md#who-may-do-what) is written by the owner, or by the Strategy Owner on the owner's own
-words (on a task it names); each save is live. Choosing the level you are already on changes
-nothing and logs nothing.
-
-To rename the Strategy Owner, the owner changes its **Name** in **Settings > Bots**. Without a name of your own it is called
-**Strategy Owner**.
-
-Over the API, `GET /api/v2/strategy-bot` shows `name`, `regular_checks`, `level` and `level_history`;
-`POST /api/v2/strategy-bot/level` with `{"level": 2}` changes the level and `POST /api/v2/strategy-bot/checks` with
-`{"on": false}` the regular checks. `tico goal strategy-bot` reads them and each person's count for today.
+Only the owner renames the Strategy Owner, by changing its **Name** in **Settings > Bots**, and only by their own click.
+Without a name of your own it is called **Strategy Owner**. `GET /api/v2/strategy-bot` shows the name, and
+`tico goal strategy-bot` reads it. The [strategy](strategy.md#who-may-do-what) is written by the owner, or by the
+Strategy Owner on the owner's own words (on a task it names); each save is live.
 
 ## Strategy
 
-The [Strategy](strategy.md) page is the Strategy Owner's first job. At every level it **proposes**; you write the strategy and
+The [Strategy](strategy.md) page is the Strategy Owner's first job. It **proposes**; you write the strategy and
 the bets, and each save is live. The one exception is your own words: when you tell it what the strategy should say (answering
 its question or commenting on its task; a task's first message never counts, since a bot can write it), it updates the sections and bets your words are about, live at once, with the
 history and the version's note saying they were your words. It notes your answer in its memory too, but the strategy is
@@ -70,7 +26,6 @@ where it lands.
   site implies you compete on price; that rules out white-glove service"), at most eight. It proposes three to five
   bets, each with why, what it rules out and what would prove it wrong, and the seven sections, and never invents a
   number. The result is one `strategy_draft` proposal in your **Needs you**; confirming writes it into your draft.
-  This is the same at every level.
 - **Keeping proof current.** *How we know they want it* is evidence: Growth numbers and KPIs, what customers told
   your support and sales bots, team meetings, Listening. Its `keep-proof-current` playbook gathers that, writes each
   line with its source and period, and proposes it as one `strategy_draft`. It never invents a number. The Monday note
@@ -79,59 +34,28 @@ where it lands.
   On its own reading it cannot write the strategy: the server refuses every bot.
 - **When a bet may be wrong.** When a bet's wrong-if trips (a KPI crosses its threshold, a cited market entity
   changes, a check-by date passes), the server files a task and the Strategy Owner writes one proposal: retire the bet,
-  rewrite it, or keep it with a new wrong-if, with its pick. This happens at every level, Passive included.
+  rewrite it, or keep it with a new wrong-if, with its pick.
 - **Goals from the strategy.** When you ask for goals, or after the bets change, it suggests one or two per active bet,
   each tied to its bet with a KPI, and the Monday note names each active bet with no KPI-backed goal or with gray
   health. A goal tied to a bet needs no Why line.
 
-## What the Strategy Owner does at Passive
+## What it does on its own
 
-- **Runs the regular checks.** It posts KPI readings and keeps each goal's automatic colour. Nothing else happens on its
-  own.
-- **Answers when asked.** Ask your Assistant for the strategy, a KPI, a goal or a Why line and it suggests one. It changes nothing until
-  you accept ([A goal's Why](goals-and-kpis.md#a-goals-why), [Strategy](#strategy)).
-- **Asks for nothing.** There is no vision ask, no Why bundle in **Needs you**, no ask to a goal's owner and no Monday
-  note. Those start at **Suggests actions**. An ask filed earlier stays until it is settled. The one exception is a
-  bet whose wrong-if trips: the server detects it, so its proposal still reaches you.
-- **Changes no tasks.** It creates, reorders, reassigns and closes nothing of anyone's. Going down to Passive withdraws
-  the recoveries still waiting, and pauses a Monday note the server started (when the level went above Passive, or on
-  an install that never chose a level).
-
-## What the Strategy Owner does at Suggests actions
-
-Everything at Passive, plus these. Going up from Passive starts the Monday note, and so does an install that never
-chose a level, since it starts here, unless a person already started or paused the note themselves.
+- **Runs the regular checks.** Its KPI pass posts KPI readings, and the status pass keeps each goal's automatic colour.
+  Pause or start its routines in Routines, like any bot's.
+- **Answers when asked.** Ask your Assistant for the strategy, a KPI, a goal or a Why line and it suggests one. It changes
+  nothing until you accept ([A goal's Why](goals-and-kpis.md#a-goals-why), [Strategy](#strategy)).
 - **Takes "Draft the strategy" tasks.** A drafting run ends in a `strategy_draft` proposal you confirm
-  ([Strategy](#strategy)), as at every level; it writes nothing to the page itself.
+  ([Strategy](#strategy)); it writes nothing to the page itself.
 - **Asks you for the vision.** While the team's vision is empty, the first item in the owner's **Needs you** is "Tell
   your Strategy Owner what this company is for". Writing the vision on the [Strategy](strategy.md) page closes it.
-- **Proposes a Why for each goal that has none and is not tied to a bet**, as one **Needs you** item for each person who decides them, never one
-  per goal. You accept, edit or replace each on its goal.
-- **Sends a Monday note** in the owner's DM: a short weekly goals review with a line on the strategy (or that there is
-  none, or that *How we know they want it* is empty or more than 30 days old), how many goals still have no bet and no Why, and each active bet with no KPI-backed goal or gray health.
-  A person who pauses it stays paused.
-- **Asks a goal's owner what is happening** when a goal is red or stalled, as a **Needs you** item for that owner. The
-  ask closes by itself when the cause clears.
-- **Suggests a recovery** when a goal is red or stalled, as one **Needs you** item for the goal's owner in place of
-  "check why it is off track". It shows the evidence, up to 4 options and the Strategy Owner's pick. Each option is a few
-  changes to bots' tasks: a new task for a bot, a bot's task moved to the top of its queue, or a clash between two
-  bots' tasks settled. A person's tasks are never in it.
-- **Changes nothing without your yes.** **Approve** on an option applies exactly that option, in the Strategy Owner's name.
-  **Reject** drops them all. Where part of an option can't be done (a bot is paused, a task finished meanwhile, or you
-  may not reorder bots' queues), it says why in plain words and comes back to you as a new recovery. Nothing is
-  dropped. Going down to Passive withdraws the recoveries waiting.
-- **Makes the same question one item.** When several bots ask you the same thing, you see one item instead of each.
-  Your one answer goes to every bot that asked. If the item ends without an answer, their asks come back as they were.
-- **Offers level 3 once you trust it.** After 10 recoveries in a row approved with its pick unchanged, the Monday note
-  offers level 3, at most once a month. It never raises its own level; only you do, in Settings.
-
-More on recoveries: [Goals and KPIs](goals-and-kpis.md#recoveries).
-
-### At most 5 items a day
-
-At every level, the Strategy Owner puts at most 5 items a day in one person's **Needs you**. The day runs on UTC, and the
-count includes the asks Tico files in its name, recoveries and merged items. The most important come first, with the vision before everything else;
-the rest wait for the next day. The server refuses a sixth.
+- **Proposes a Why for each goal that has none and is not tied to a bet**, as one **Needs you** item for each person who
+  decides them, never one per goal. You accept, edit or replace each on its goal.
+- **Sends a Monday note** in the owner's DM once the owner starts its weekly goals review in Routines: a short review
+  with a line on the strategy (or that there is none, or that *How we know they want it* is empty or more than 30 days
+  old), how many goals still have no bet and no Why, and each active bet with no KPI-backed goal or gray health.
+- **Asks a goal's owner what is happening** when a goal turns yellow or red, and records their answer as a check-in.
+- **Changes no tasks.** It creates, reorders, reassigns and closes nothing of anyone's.
 
 ## Asking it through your Assistant
 
@@ -139,7 +63,7 @@ Nobody messages the Strategy Owner directly, the owner included: everyone's one 
 [Assistant](assistant.md#helpers-through-the-assistant). Ask it for strategy advice and it files the
 Strategy Owner a task citing your words. The Strategy Owner works that task in its own turn with its own rights, so a change
 that stays yours (below) comes back to you as a proposal or an ask to OK. Your own goal changes do not go to it that way:
-the Assistant reads each one back in your chat, and only your yes saves it ([Goals, agreed in words](assistant.md#goals-agreed-in-words)). The Strategy Owner's goal suggestions are read back the same way: a yes in your chat confirms one, and it leaves **Needs you**.
+the Assistant reads each one back in your chat, and only your tap on its Confirm card saves it ([Goals, read back](assistant.md#goals-read-back)). The Strategy Owner's goal suggestions are read back the same way: the tap confirms one, and it leaves **Needs you**.
 Bots still message it, in its goals session.
 
 An earlier DM with the Strategy Owner stays yours as read-only history under **Earlier chats** on your Assistant page.
@@ -162,7 +86,7 @@ reply on.
 
 ## What stays yours
 
-At every level, these stay yours, and the server refuses the Strategy Owner each one:
+These stay yours, and the server refuses the Strategy Owner each one:
 - anything that raises cost: a new routine or a routine that runs more often, a bot's model, fallback or wake settings;
 - publishing a task's public text without your approval, and writing the strategy on its own reading;
 - sending anything outside the company, such as a calendar invitation to someone outside it;
@@ -173,37 +97,9 @@ At every level, these stay yours, and the server refuses the Strategy Owner each
 - giving a task to a person.
 
 When it tries one, nothing changes. It becomes an item in your **Needs you** saying what it wanted, why, and that the
-change is yours to make. It also shows in the [Strategy Owner log](#the-strategy-bot-log). It counts toward the 5 a day. When the 5
-are used, it waits in the log and says so. It is not counted as one of the bot's mistakes.
+change is yours to make. It is not counted as one of the bot's mistakes.
 
 The Strategy Owner can propose a goal's Why, wording or target. It cannot accept one. Nobody's `reports_to` changes and it
 gets no access it did not have before it was the Strategy Owner.
-
-## The Strategy Owner log
-
-The Strategy Owner's page shows its log on the **Info** tab, newest first. The log is visible to the owner only: it shows
-what happened to bots' tasks, which other people may not be allowed to see. Nobody else sees the section, and the API
-refuses them. A task the owner can't open, such as a private task they are not part of, shows as "a task you can't
-open", without its words. It lists:
-- each decision it made on its own at **Acts on its own**, with its reason and the bot tasks it created, moved up,
-  gave to another bot or closed;
-- each thing it proposed to you instead, because it stays yours or because a bot was offline.
-
-One decision is one entry. Every change in it carries the same action id in each task's history.
-
-Only the owner sees **Undo**, and it asks once before it acts. Undo puts each task back as it was before the
-decision: its owner, its status and stage, its place in the queue, its note and who follows it, and every task a close
-ended under it opens again. A task the decision created is closed. Undo never makes a task private: a task that would
-turn private going back to a bot that now keeps its tasks private stays where it is.
-Each bot whose task changed is told, including a bot that loses a task it was given. If anything happened to a task
-after the decision (someone changed it, asked or answered on it, snoozed it or filed a task under it), Undo leaves it as
-it is, and a task the decision created stays open. If Tico can't put one task back, the others are still put back.
-The entry then says, in plain words, what could not be restored. An entry is undone once. Your Undo stands: the
-Strategy Owner never makes a change you undid alone again (the same new task for the same bot, or the same reorder, reassign or
-close of a task); tried again, it becomes an item in your **Needs you**.
-
-Over the API, the owner reads the log with `GET /api/v2/strategy-bot/log` (`tico goal strategy-bot-log`) and undoes an entry
-with `POST /api/v2/strategy-bot/log/{id}/undo`. The Strategy Owner decides with `POST /api/v2/strategy-bot/decisions`
-(`tico goal strategy-bot-decide`), at level 3 only.
 
 Related: [Strategy](strategy.md), [Goals and KPIs](goals-and-kpis.md), [Team chart](org-chart.md).

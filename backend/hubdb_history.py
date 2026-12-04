@@ -25,7 +25,6 @@ __all__ = [
     "TASK_EVENT_COLUMNS",
     "history_event",
     "_task_event",
-    "_strategy_changed",
     "task_history",
 ]
 
@@ -110,9 +109,6 @@ def _task_event(
 ):
     """One row of a task's history; returns its id."""
     H = _H()
-    # A Strategy Owner decision (or its Undo) stamps each change it makes with its action id (backend/strategy_acts.py).
-    from .strategy_acts import ACTION
-
     return history_event(
         conn,
         "task",
@@ -122,22 +118,9 @@ def _task_event(
         old,
         new,
         note,
-        action_id=ACTION.get() or None,
         via=H.VIA.get() or None,
         data=data,
         event_id=event_id,
-    )
-
-
-def _strategy_changed(conn: Any, task_id: Any):
-    """Whether a Strategy Owner decision (or its Undo) is writing this task now or has changed it before."""
-    from .strategy_acts import ACTION
-
-    return bool(ACTION.get()) or bool(
-        conn.execute(
-            "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id=? AND action_id IS NOT NULL LIMIT 1",
-            (task_id,),
-        ).fetchone()
     )
 
 

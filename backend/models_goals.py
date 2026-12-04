@@ -3,7 +3,7 @@ proposals, the market and the strategy."""
 
 # pyright: strict
 
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -130,7 +130,6 @@ class GoalProposalCreate(Contract):
         "kpi_target",
         "flag",
         "goal_why",
-        "recovery",
         "strategy_draft",
         "brand_draft",
     ]
@@ -147,7 +146,7 @@ class GoalProposalDecision(Contract):
     decision: Literal["confirm", "reject"]
     note: str = Field(default="", max_length=1000)
     why: str | None = Field(default=None, max_length=1000)  # a Why proposal confirmed as edited
-    option: int | None = Field(default=None, ge=0, le=9)  # the option a recovery is confirmed with (its pick if none)
+
     # A strategy realignment, per goal on the card: keep (the default), retire, or the id of the bet it moves to.
     moves: dict[str, str] | None = Field(default=None, max_length=200)
     target: KpiTarget | None = None  # an Add a KPI suggestion confirmed with the person's own target on the link
@@ -219,20 +218,6 @@ class StrategyDraftFrom(Contract):
 
     url: str = Field(default="", max_length=2000)
     text: str = Field(default="", max_length=4000)
-
-
-class LensRun(Contract):
-    """Start a lens run (backend/lenses.py): the answers by step key, on the published version or the owner's draft."""
-
-    answers: dict[str, Any] = Field(default_factory=dict)
-    on: Literal["published", "draft"] = "published"
-
-
-class LensApply(Contract):
-    """Add one change of a lens run to the draft, against the draft revision the page showed."""
-
-    index: Annotated[int, Field(strict=True, ge=0, le=100)]
-    revision: Annotated[int, Field(strict=True, ge=0)]
 
 
 class StrategyBetCreate(Contract):

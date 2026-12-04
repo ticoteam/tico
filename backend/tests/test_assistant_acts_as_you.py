@@ -789,7 +789,6 @@ REVIEWED = {
     "POST /api/v2/grokbot/sync": "syncs a bot's state from its provider; writes no credential",
     "POST /api/v2/bots/{bot}/model": "a bot's model choice; a computer's sign-in is NEVER",
     "POST /api/v2/bots/{bot}/limit/retry": "retries a bot's limit; writes no sign-in",
-    "POST /api/v2/lenses/{lens_id}/runs": "runs a lens on the model provider the company already set",
     "POST /api/v2/files/links": "a file link; 'provider' names the file's host",
     "POST /api/v2/calendar/appointments": "books a calendar event; its invites go out through the calendar (see the report)",
     "POST /api/v2/imports/transcripts": "imports a transcript; 'provider' is its source field",

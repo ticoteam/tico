@@ -2,7 +2,7 @@
 
 A task titled "Bet N: may be wrong". The server files it when an active bet's wrong-if trips: a KPI crossed its
 threshold, a market entity the bet cites changed, or a sentence bet's check-by date passed. It files one per bet per
-wrong-if, at every level, Passive included: the server detected the trip, so your only job is the words.
+wrong-if: the server detected the trip, so your only job is the words.
 The outcome is one proposal for the owner that says what happened and what you would do. Budget 15 minutes.
 
 Inputs: the trip task (the bet id, the wrong-if that tripped and the evidence), `tico strategy show`, and the reading or market item it cites.
@@ -40,12 +40,7 @@ One `strategy_draft` proposal that does one of three things to this bet:
     tico proposal create --kind strategy_draft --payload-file bet.json --reason "<the evidence in one line, then your pick and why>"
 
 The reason is a few lines at most: what tripped, with its date and source; which of the three you recommend; and
-why, in one sentence. Pick one; do not leave it as a menu. A trip proposal does not count toward the five a day: a
-wrong bet should not wait until tomorrow.
-
-If the evidence is thin or the bet is one the owner may want to stress-test before deciding, say in the reason that
-the Scenarios or Pre-mortem lens (`playbooks/run-a-lens.md`) on this bet would help; do not run it as part of this
-task.
+why, in one sentence. Pick one; do not leave it as a menu.
 
 ## 3. Finish
 
