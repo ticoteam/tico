@@ -135,10 +135,12 @@ def floor(server=None):
 
 def incompatible(release, server=None):
     """Whether this server pauses a runner on `release`: below MIN_RUNNER_RELEASE (its candidates included), or below
-    the window by release number. The window compares major, minor and patch alone, so a release candidate server takes
-    a runner on its own candidate. Never a runner on no release."""
+    the window by release number. A server always takes a runner on its own release, even a candidate of the floor
+    release, and the window compares major, minor and patch alone. Never a runner on no release."""
     have = releases.parse(release)
     if not have:
+        return False
+    if have == releases.parse(releases.version() if server is None else server):
         return False
     window = _window(server)
     return have < releases.parse(MIN_RUNNER_RELEASE) or bool(window and have[:3] < window)

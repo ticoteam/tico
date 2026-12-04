@@ -59,6 +59,8 @@ def test_a_runner_more_than_the_window_behind_the_server_is_paused_until_it_upda
     assert incompatible("0.5.999", "0.6.3") and incompatible("0.6.999", "1.0.0")  # an older minor or major line
     assert floor("0.6.452") == "0.6.450" and incompatible("0.6.449", "0.6.452")  # the fixed floor is later
     assert incompatible("0.6.450-rc.1", "dev") and not incompatible("0.6.450", "dev")  # a dev server: the floor alone
+    # A candidate of the floor release is below the floor, but a server on that candidate takes its own runner.
+    assert not incompatible("0.6.450-rc.1", "0.6.450-rc.1") and incompatible("0.6.450-rc.1", "0.6.450-rc.2")
     assert not incompatible("", server) and not incompatible("dev", server)  # a runner on no release
     # A release candidate server takes a runner on its own candidate, and the window ignores candidates' order.
     assert not incompatible("0.7.0-rc.1", "0.7.0-rc.1") and not incompatible("0.7.0-rc.2", "0.7.0")
