@@ -1,15 +1,16 @@
 # pyright: strict
-"""Page own-permissions: container snapshots, labels, and maintainer-only sharing (Wave 1b).
+"""Page own-permissions: container snapshots, labels, provenance checks, and maintainer-only sharing (Wave 1b).
 
-Pre-migration pages (`pages.audience IS NULL`) keep live inherited container checks and show as
-`Same as <container>` with a one-click Convert action. New pages own their own explicit permissions
-(`Everyone` or `Listed [...]`), snapshotted from their container when created in a private task,
-private thread/DM, private meeting, or restricted bot.
+Pre-migration pages (`pages.own_permissions = 0`, whether `audience IS NULL` or legacy container-bounded
+Listed) keep live inherited container checks and show as `Same as <container>` with a one-click Convert
+action. New, converted, and explicitly saved/shared pages set `own_permissions = 1` and own their own
+explicit permissions (`Everyone` or `Listed [...]`), snapshotted from their container and run provenance.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any, Literal, cast
 
 from .store import H as _H
@@ -26,15 +27,17 @@ EMPTY_LISTED_AUDIENCE: dict[str, Any] = {"everyone": False, "people": [], "teams
 
 
 def parse_stored_audience(raw: Any) -> dict[str, Any] | None:
-    """Parse a stored `pages.audience` JSON text or dict; None means pre-migration inherited access."""
+    """Parse a stored `pages.audience` JSON text or dict; None means no explicit audience stored."""
     if raw is None:
         return None
     parsed = H._json(raw, None) if isinstance(raw, str) else raw
     return parsed if isinstance(parsed, dict) else None
 
 
-def audience_mode(raw: Any) -> AudienceMode:
-    """Return 'inherit' (NULL), 'everyone' (everyone=true), or 'listed' (explicit allow-list)."""
+def audience_mode(raw: Any, own_permissions: Any = True) -> AudienceMode:
+    """Return 'inherit' (pre-migration / own_permissions=0 / NULL), 'everyone', or 'listed'."""
+    if not own_permissions:
+        return "inherit"
     parsed = parse_stored_audience(raw)
     if parsed is None:
         return "inherit"
@@ -42,8 +45,9 @@ def audience_mode(raw: Any) -> AudienceMode:
 
 
 def is_restricted_audience(raw: Any) -> bool:
-    """True only for an explicit Listed audience (not NULL inherit, not explicit Everyone)."""
-    return audience_mode(raw) == "listed"
+    """True for any explicit Listed audience (`everyone` is false), whether own_permissions is 0 or 1."""
+    parsed = parse_stored_audience(raw)
+    return parsed is not None and not bool(parsed.get("everyone"))
 
 
 def can_human_share(c: Any, auth: Any, who: Any, row: Any) -> bool:
@@ -120,26 +124,52 @@ def _emails_to_human_actors(c: Any, emails: set[str]) -> set[str]:
     return out
 
 
-def _intersect(c: Any, left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
+def intersect_audiences(c: Any, left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
+    """Return the narrowest audience permitted by both `left` and `right`."""
     from . import teammate_access
 
     return cast(dict[str, Any], teammate_access._narrowest(c, left, right))
 
 
-def _task_audience(c: Any, task_id: str) -> dict[str, Any]:
-    task = H.task(c, task_id)
-    if not task:
-        return dict(EMPTY_LISTED_AUDIENCE)
-    if not H.task_private(c, task):
-        return dict(EVERYONE_AUDIENCE)
+def _task_parties(task: Any) -> set[str]:
+    """Task parties who always see the task (`auth.py:1650-1655`, `hubdb_task_access.py:190-195`):
+    owner, requester, and a human assignee (never a bot assignee)."""
     actors: set[str] = set()
-    for col in ("owner_id", "requester_id", "assignee_id"):
+    for col in ("owner_id", "requester_id"):
         val = task.get(col)
         if val:
             actors.add(str(val))
-    for reader in H.task_readers(task):
-        actors.add(str(reader))
-    return _actors_to_audience(c, actors)
+    assignee = task.get("assignee_id")
+    if assignee and H.is_human(str(assignee)):
+        actors.add(str(assignee))
+    return actors
+
+
+def _task_audience(c: Any, task_id: str) -> dict[str, Any]:
+    """Effective readers of a task matching `Auth.task_row` and `H.task_private_readable`."""
+    task = H.task(c, task_id)
+    if not task:
+        return dict(EMPTY_LISTED_AUDIENCE)
+    parties = _task_parties(task)
+    if H.task_private(c, task):
+        actors = set(parties)
+        for reader in H.task_readers(task):
+            actors.add(str(reader))
+        return _actors_to_audience(c, actors)
+    # Open task: anyone who is not a party or human assignee needs Read on every bot involved (auth.py:1661-1668).
+    result: dict[str, Any] = dict(EVERYONE_AUDIENCE)
+    involved_bots = [
+        H.actor_id(str(a)) for a in (task.get("owner_id"), task.get("requester_id")) if a and str(a).startswith("bot:")
+    ]
+    for slug in dict.fromkeys(involved_bots):
+        result = intersect_audiences(c, result, bot_audience(c, slug))
+    if result.get("everyone"):
+        return result
+    party_aud = _actors_to_audience(c, parties)
+    merged, _ = merge_audience(
+        result, {"people": party_aud["people"], "teams": party_aud["teams"], "bots": party_aud["bots"]}
+    )
+    return merged
 
 
 def _live_meeting_audience(c: Any, meeting_id: str) -> dict[str, Any]:
@@ -234,7 +264,6 @@ def _conversation_audience(c: Any, cid: str) -> dict[str, Any]:
                     actors.add(str(actor))
             result = _actors_to_audience(c, actors)
     else:
-        # entity or unrecognized audience: fail closed to participants/members
         actors = set()
         if root.get("owner_id"):
             actors.add(str(root["owner_id"]))
@@ -246,16 +275,64 @@ def _conversation_audience(c: Any, cid: str) -> dict[str, Any]:
     # Intersect with any live meeting bound to this conversation.
     meeting_ids = live_privacy.sources(c).conversation(conv["id"])
     for mid in sorted(meeting_ids):
-        result = _intersect(c, result, _live_meeting_audience(c, str(mid)))
+        result = intersect_audiences(c, result, _live_meeting_audience(c, str(mid)))
     if task_id and aud not in ("task", ""):
-        result = _intersect(c, result, _task_audience(c, str(task_id)))
+        result = intersect_audiences(c, result, _task_audience(c, str(task_id)))
     return result
 
 
-def container_info(c: Any, row: Any) -> dict[str, str]:
+def prime_containers(c: Any, rows: Iterable[Any]) -> None:
+    """Batch-load task, conversation, and home-owner labels for inherited pages so listing N pages is O(1)."""
+    from . import bot_home_merge, names, read_cache
+
+    if read_cache.cache(c) is None:
+        return
+    task_ids: set[str] = set()
+    conv_ids: set[str] = set()
+    for row in rows:
+        scope = str(row["scope"] or "")
+        kind, _, ident = scope.partition(":")
+        if kind == "task" and ident:
+            task_ids.add(ident)
+        elif row["task_id"] and scope != "bot":
+            task_ids.add(str(row["task_id"]))
+        elif kind == "conversation" and ident:
+            conv_ids.add(ident)
+            resolved = bot_home_merge.scope_home(c, ident)
+            if resolved:
+                conv_ids.add(str(resolved))
+    if task_ids:
+        H.prime_tasks(c, task_ids)
+    if conv_ids:
+        H.prime_conversations(c, conv_ids)
+        home_owners: set[str] = set()
+        for cid in conv_ids:
+            conv = H.conversation(c, cid)
+            if (
+                conv
+                and not str(conv.get("subject") or "").strip()
+                and conv.get("audience") == "home"
+                and conv.get("owner_id")
+            ):
+                home_owners.add(str(conv["owner_id"]))
+        if home_owners:
+            known: dict[str, str] = cast(dict[str, str], names.lookup(c, home_owners))
+            read_cache.value(c, ("page_container_names",), dict, shared=True).update(known)
+
+
+def container_info(c: Any, row: Any, *, bot_name: str = "") -> dict[str, str]:
     """Identify a page's origin container for the `Same as <container>` badge and Convert audit trail."""
+    from . import read_cache
+
     scope = str(row["scope"] or "")
     kind, _, ident = scope.partition(":")
+    if scope == "bot":
+        bot_id = str(row["bot_id"] or "")
+        label = bot_name
+        if not label:
+            bot = H.bot(c, bot_id)
+            label = str((bot.get("display_name") or bot.get("slug")) if bot else bot_id) or "Agent"
+        return {"kind": "bot", "id": bot_id, "label": label}
     if kind == "task" and ident:
         task = H.task(c, ident)
         label = str(task["title"]) if task and task.get("title") else "Task"
@@ -274,23 +351,56 @@ def container_info(c: Any, row: Any) -> dict[str, str]:
         if conv:
             label = str(conv.get("subject") or "").strip()
             if not label and conv.get("audience") == "home" and conv.get("owner_id"):
-                label = str(H.actor_name(c, conv["owner_id"]) or "")
+                owner_id = str(conv["owner_id"])
+                cached_names = (read_cache.cache(c) or {}).get(("page_container_names",)) or {}
+                label = str(cached_names.get(owner_id) or H.actor_name(c, owner_id) or "")
         if not label:
             label = "Private chat"
         return {"kind": "conversation", "id": ident, "label": label}
     bot_id = str(row["bot_id"] or "")
-    bot = H.bot(c, bot_id)
-    label = str((bot.get("display_name") or bot.get("slug")) if bot else bot_id) or "Agent"
+    label = bot_name
+    if not label:
+        bot = H.bot(c, bot_id)
+        label = str((bot.get("display_name") or bot.get("slug")) if bot else bot_id) or "Agent"
     return {"kind": "bot", "id": bot_id, "label": label}
 
 
-def container_audience(c: Any, row: Any, *, attempt_id: str = "") -> dict[str, Any]:
-    """Snapshot the current readers of a page's container into explicit `Everyone` or `Listed [...]`.
+def version_attempt_ids(c: Any, file_id: str) -> list[str]:
+    """Every distinct run attempt id that wrote a stored version of `file_id`."""
+    return [
+        str(r[0])
+        for r in c.execute(
+            "SELECT DISTINCT attempt_id FROM bot_file_versions "
+            "WHERE file_id=? AND attempt_id IS NOT NULL AND attempt_id<>''",
+            (file_id,),
+        )
+    ]
 
-    When `attempt_id` is supplied (new page creation during a run), also intersects with any private
-    task or private live meeting in that attempt's provenance so a run on private material never
-    defaults a new page to Everyone.
+
+def provenance_audience(c: Any, *, attempt_ids: Iterable[str] = ()) -> dict[str, Any]:
+    """Intersection of readers across every private task and private live meeting in `attempt_ids`.
+
+    Returns `EVERYONE_AUDIENCE` when no attempt touched any private task or private live meeting.
     """
+    ids = sorted({str(a) for a in attempt_ids if a})
+    if not ids:
+        return dict(EVERYONE_AUDIENCE)
+    from . import live_privacy, task_privacy
+
+    result: dict[str, Any] = dict(EVERYONE_AUDIENCE)
+    live_sources = live_privacy.sources(c)
+    for aid in ids:
+        for tid in sorted(task_privacy.attempt_tasks(c, aid)):
+            task = H.task(c, tid)
+            if task and H.task_private(c, task):
+                result = intersect_audiences(c, result, _task_audience(c, tid))
+        for mid in sorted(live_sources.attempt(aid)):
+            result = intersect_audiences(c, result, _live_meeting_audience(c, str(mid)))
+    return result
+
+
+def container_audience(c: Any, row: Any, *, attempt_id: str = "") -> dict[str, Any]:
+    """Snapshot the current readers of a page's container (and optional `attempt_id` provenance)."""
     scope = str(row["scope"] or "")
     kind, _, ident = scope.partition(":")
     if scope == "bot":
@@ -307,15 +417,22 @@ def container_audience(c: Any, row: Any, *, attempt_id: str = "") -> dict[str, A
         result = bot_audience(c, str(row["bot_id"]))
 
     if attempt_id:
-        from . import live_privacy, task_privacy
+        result = intersect_audiences(c, result, provenance_audience(c, attempt_ids=(attempt_id,)))
+    return result
 
-        for tid in sorted(task_privacy.attempt_tasks(c, attempt_id)):
-            task = H.task(c, tid)
-            if task and H.task_private(c, task):
-                result = _intersect(c, result, _task_audience(c, tid))
-        for mid in sorted(live_privacy.sources(c).attempt(attempt_id)):
-            result = _intersect(c, result, _live_meeting_audience(c, str(mid)))
 
+def effective_container_audience(
+    c: Any, row: Any, *, attempt_ids: Iterable[str] = (), include_versions: bool = True
+) -> dict[str, Any]:
+    """Snapshot of `row`'s container readers intersected with all private-task and private-live-meeting
+    provenance from `attempt_ids` and (by default) `row`'s stored versions."""
+    result = container_audience(c, row)
+    all_attempts: set[str] = {str(a) for a in attempt_ids if a}
+    fid = row["id"] if "id" in row.keys() else None
+    if include_versions and fid:
+        all_attempts.update(version_attempt_ids(c, str(fid)))
+    if all_attempts:
+        result = intersect_audiences(c, result, provenance_audience(c, attempt_ids=sorted(all_attempts)))
     return result
 
 
@@ -331,24 +448,53 @@ def _expanded_actors(c: Any, level: dict[str, Any]) -> set[str]:
     return out
 
 
-def is_widening_beyond_container(c: Any, row: Any, value: str | None) -> bool:
-    """True when `value` would let in actors outside a private container's current readers."""
-    if value is None:
+def is_widening_beyond_audience(c: Any, baseline: dict[str, Any], value: Any) -> bool:
+    """True when `value` (JSON text or dict) lets in any actor outside `baseline`."""
+    if value is None or baseline.get("everyone"):
         return False
     after = parse_stored_audience(value)
     if after is None:
         return False
-    container = container_audience(c, row)
-    if container.get("everyone"):
-        return False
     if after.get("everyone"):
         return True
-    return not (_expanded_actors(c, after) <= _expanded_actors(c, container))
+    return not (_expanded_actors(c, after) <= _expanded_actors(c, baseline))
+
+
+def is_widening_beyond_container(
+    c: Any, row: Any, value: str | None, *, attempt_ids: Iterable[str] = (), include_versions: bool = True
+) -> bool:
+    """True when `value` would let in actors outside `row`'s container or private-run provenance."""
+    if value is None:
+        return False
+    baseline = effective_container_audience(c, row, attempt_ids=attempt_ids, include_versions=include_versions)
+    return is_widening_beyond_audience(c, baseline, value)
+
+
+def _current_readers_only(c: Any, candidates: set[str], can_read: Any) -> set[str]:
+    """Filter candidate actor strings to those whose current viewer actually passes `can_read(viewer)`."""
+    from . import teammate_access
+
+    allowed: set[str] = set()
+    for actor in candidates:
+        if actor.startswith("group:"):
+            allowed.add(actor)
+            continue
+        viewer = teammate_access._viewer_for(c, actor)
+        if not viewer:
+            continue
+        try:
+            if can_read(viewer):
+                allowed.add(actor)
+        except Problem as exc:
+            if exc.status not in (403, 404):
+                raise
+    return allowed
 
 
 def target_participants(c: Any, auth: Any, who: Any, target: str) -> tuple[str, dict[str, list[str]]]:
     """Resolve a share target (`task:`, `thread:`, `conversation:`, `meeting:`), check that `who`
-    may read it, and return `(canonical_target, {people, teams, bots})` of its current participants.
+    may read it, and return `(canonical_target, {people, teams, bots})` of its CURRENT participants
+    with standing (never historical senders who have lost access).
     """
     kind, sep, ident = str(target or "").strip().partition(":")
     ident = ident.strip()
@@ -360,51 +506,39 @@ def target_participants(c: Any, auth: Any, who: Any, target: str) -> tuple[str, 
     if kind == "task":
         tid = auth.resolve_task(c, who, ident)
         task = auth.task(c, who, tid)
-        actors: set[str] = set()
-        for col in ("owner_id", "requester_id", "assignee_id"):
-            if task.get(col):
-                actors.add(str(task[col]))
+        candidates: set[str] = set(_task_parties(task))
         for reader in H.task_readers(task):
-            actors.add(str(reader))
+            candidates.add(str(reader))
         conv_id = task.get("conversation_id")
         if conv_id:
-            for (sender,) in c.execute(
-                "SELECT DISTINCT sender_id FROM messages WHERE conversation_id=? AND deleted_at IS NULL AND sender_id IS NOT NULL",
-                (conv_id,),
-            ):
-                if sender:
-                    actors.add(str(sender))
             for (member,) in c.execute("SELECT actor FROM thread_members WHERE thread_id=?", (conv_id,)):
                 if member:
-                    actors.add(str(member))
-        aud = _actors_to_audience(c, actors)
+                    candidates.add(str(member))
+        current = _current_readers_only(c, candidates, lambda viewer: bool(auth.task(c, viewer, tid, tags=False)))
+        aud = _actors_to_audience(c, current)
         return "task:" + str(tid), {"people": aud["people"], "teams": aud["teams"], "bots": aud["bots"]}
 
     if kind in ("thread", "conversation"):
         conv = auth.conversation(c, who, ident)
-        root_id = str(conv.get("root_id") or conv["id"])
+        cid = str(conv["id"])
+        root_id = str(conv.get("root_id") or cid)
         root = H.conversation(c, root_id) or conv
-        actors = set()
+        candidates = set()
         teams: set[str] = set()
         if root.get("audience") == "team" and root.get("audience_group_id"):
             teams.add(str(root["audience_group_id"]))
         for r in (conv, root):
             if r.get("owner_id"):
-                actors.add(str(r["owner_id"]))
+                candidates.add(str(r["owner_id"]))
             for p in H._json(r.get("participants"), []) or []:
                 if isinstance(p, str) and p:
-                    actors.add(p)
+                    candidates.add(p)
         for (member,) in c.execute("SELECT actor FROM thread_members WHERE thread_id=?", (root["id"],)):
             if member:
-                actors.add(str(member))
-        for (sender,) in c.execute(
-            "SELECT DISTINCT sender_id FROM messages WHERE conversation_id=? AND deleted_at IS NULL AND sender_id IS NOT NULL",
-            (conv["id"],),
-        ):
-            if sender:
-                actors.add(str(sender))
-        aud = _actors_to_audience(c, actors, teams=teams)
-        return "thread:" + str(conv["id"]), {"people": aud["people"], "teams": aud["teams"], "bots": aud["bots"]}
+                candidates.add(str(member))
+        current = _current_readers_only(c, candidates, lambda viewer: bool(auth.conversation(c, viewer, cid)))
+        aud = _actors_to_audience(c, current, teams=teams)
+        return "thread:" + cid, {"people": aud["people"], "teams": aud["teams"], "bots": aud["bots"]}
 
     # meeting:<mid> — recorded meeting in `meetings` or live meeting in `live_meetings`.
     from . import live_privacy, media
@@ -413,43 +547,51 @@ def target_participants(c: Any, auth: Any, who: Any, target: str) -> tuple[str, 
     if recorded:
         record = media.authorized(c, who, ident)
         meta = record["metadata"]
+        eff = media.effective_audience(meta)
         emails: set[str] = set()
         if record.get("owner"):
             emails.add(str(record["owner"]))
-        for e in meta.get("audience_emails") or []:
-            if isinstance(e, str):
-                emails.add(e)
-        for e in (meta.get("calendar") or {}).get("attendees") or []:
-            if isinstance(e, str):
-                emails.add(e)
-        for p in meta.get("participants") or []:
-            if isinstance(p, dict) and p.get("email"):
-                emails.add(str(p["email"]))
-        aud = _actors_to_audience(c, _emails_to_human_actors(c, emails))
+        if eff == "participants":
+            for e in meta.get("audience_emails") or []:
+                if isinstance(e, str):
+                    emails.add(e)
+        else:
+            for e in (meta.get("calendar") or {}).get("attendees") or []:
+                if isinstance(e, str):
+                    emails.add(e)
+            for p in meta.get("participants") or []:
+                if isinstance(p, dict) and p.get("email"):
+                    emails.add(str(p["email"]))
+        candidates = _emails_to_human_actors(c, emails)
+        current = _current_readers_only(c, candidates, lambda viewer: bool(media.authorized(c, viewer, ident)))
+        aud = _actors_to_audience(c, current)
         return "meeting:" + ident, {"people": aud["people"], "teams": aud["teams"], "bots": aud["bots"]}
 
     live = c.execute("SELECT * FROM live_meetings WHERE id=?", (ident,)).fetchone()
     if live:
         if not live_privacy.member(c, who.actor, live):
             raise Problem("not_found", "Meeting not found", 404)
-        aud = _live_meeting_audience(c, ident)
-        if aud.get("everyone"):
-            # For an open live meeting, collect explicit participants (owner + access + attached bots).
-            actors = {str(live["owner_actor"])} if live["owner_actor"] else set()
-            for (actor,) in c.execute("SELECT actor FROM live_meeting_access WHERE meeting_id=?", (ident,)):
-                actors.add(str(actor))
-            for (bot,) in c.execute("SELECT bot FROM live_meeting_bots WHERE meeting_id=?", (ident,)):
-                actors.add("bot:" + str(bot))
-            aud = _actors_to_audience(c, actors)
+        if live["thread_id"]:
+            _, parts = target_participants(c, auth, who, "thread:" + str(live["thread_id"]))
+            return "meeting:" + ident, parts
+        candidates = {str(live["owner_actor"])} if live["owner_actor"] else set()
+        for (actor,) in c.execute("SELECT actor FROM live_meeting_access WHERE meeting_id=?", (ident,)):
+            if actor:
+                candidates.add(str(actor))
+        for (bot,) in c.execute("SELECT bot FROM live_meeting_bots WHERE meeting_id=?", (ident,)):
+            if bot:
+                candidates.add("bot:" + str(bot))
+        current = {a for a in candidates if live_privacy.member(c, a, live)}
+        aud = _actors_to_audience(c, current)
         return "meeting:" + ident, {"people": aud["people"], "teams": aud["teams"], "bots": aud["bots"]}
 
     raise Problem("not_found", "Meeting not found", 404)
 
 
 def target_references_page(c: Any, auth: Any, who: Any, target: str, fid: str) -> str | None:
-    """Verify `who` reads `target` AND `fid` is linked/referenced on `target`.
+    """Verify `who` reads `target` AND `fid` is linked or parsed-referenced in a message `who` can read.
 
-    Returns canonical target when verified, else None (never reveals existence of unlinked pages).
+    Returns canonical target when verified, else None (never acts as an existence oracle on hidden messages).
     """
     kind, sep, ident = str(target or "").strip().partition(":")
     ident = ident.strip()
@@ -467,15 +609,36 @@ def target_references_page(c: Any, auth: Any, who: Any, target: str, fid: str) -
             ).fetchone()
             return "task:" + str(tid) if found else None
         if kind in ("thread", "conversation"):
+            from . import files, task_privacy
+
             conv = auth.conversation(c, who, ident)
             cid = str(conv["id"])
-            found = c.execute(
-                "SELECT 1 FROM bot_files WHERE id=? AND (conversation_id=? OR scope=?) "
-                "UNION SELECT 1 FROM messages WHERE conversation_id=? AND deleted_at IS NULL "
-                "AND (instr(coalesce(body,''), ?) > 0 OR instr(coalesce(refs,''), ?) > 0)",
-                (fid, cid, "conversation:" + cid, cid, fid, fid),
-            ).fetchone()
-            return "thread:" + cid if found else None
+            if c.execute(
+                "SELECT 1 FROM bot_files WHERE id=? AND (conversation_id=? OR scope=?)",
+                (fid, cid, "conversation:" + cid),
+            ).fetchone():
+                return "thread:" + cid
+            principals = task_privacy.actor(who)
+            messages = [
+                dict(m)
+                for m in c.execute(
+                    "SELECT * FROM messages WHERE conversation_id=? AND deleted_at IS NULL",
+                    (cid,),
+                )
+            ]
+            if messages:
+                task_privacy.prime_messages(c, messages)
+            for msg in messages:
+                if not task_privacy.message_readable(c, principals, msg, current=True):
+                    continue
+                refs = H._json(msg.get("refs"), {}) or {}
+                candidates = [refs]
+                body = str(msg.get("body") or "")
+                if fid in body:
+                    candidates.extend(token.strip("()[]<>.,;:\"'") for token in body.split())
+                if fid in files.page_references(candidates, c):
+                    return "thread:" + cid
+            return None
         if kind == "meeting":
             from . import live_privacy, media
 

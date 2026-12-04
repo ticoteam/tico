@@ -179,6 +179,7 @@ def prime_views(c, rows):
     if read_cache.cache(c) is None or not rows:
         return
     page_links.prime(c, rows)
+    page_access.prime_containers(c, rows)
     current = {row["id"]: row["current_version"] for row in rows}
     found = {}
     for part in H.chunks(sorted(current)):
@@ -305,8 +306,10 @@ class Pages:
                 replaced = None  # a replacement the reader may not see is not named
         by = v["actor"] if v else None
         manager = self.may_manage(c, who, row)
-        mode = page_access.audience_mode(page["audience"])
+        own_perm = bool(page["own_permissions"]) if "own_permissions" in page.keys() else True
+        mode = page_access.audience_mode(page["audience"], own_perm)
         names_ = names_ if names_ is not None else names.lookup(c, {"bot:" + row["bot_id"], *([by] if by else [])})
+        bot_name = names_.get("bot:" + row["bot_id"], row["bot_id"])
         return {
             "links": page_links.links_of(c, self.auth, who, row["id"]),
             "writers": page_links.writers_of(c, row["id"]),
@@ -314,7 +317,7 @@ class Pages:
             "file_id": row["id"],
             "title": row["title"],
             "bot_id": row["bot_id"],
-            "bot_name": names_.get("bot:" + row["bot_id"], row["bot_id"]),
+            "bot_name": bot_name,
             "version": row["current_version"],
             "updated_at": updated,
             "updated_by": by,
@@ -330,9 +333,13 @@ class Pages:
             else None,
             "src": self.src(c, who, row, row["current_version"]) if v else None,
             "audience_mode": mode,
-            **({"audience_container": page_access.container_info(c, row)} if mode == "inherit" else {}),
+            **(
+                {"audience_container": page_access.container_info(c, row, bot_name=bot_name)}
+                if mode == "inherit"
+                else {}
+            ),
             **({"app": page_apps.declared(v["app"])} if v and v["app"] else {}),
-            **({"restricted": mode == "listed"} if manager else {}),
+            **({"restricted": page_access.is_restricted_audience(page["audience"])} if manager else {}),
             **({"audience": H._json(page["audience"], None)} if manager and include_audience else {}),
         }
 
@@ -341,7 +348,7 @@ class Pages:
         for part in H.chunks(ids):
             marks = ",".join("?" * len(part))
             for r in c.execute(
-                f"SELECT f.*,p.cadence,p.as_of,p.replaced_by_id,p.audience,p.archived AS page_archived "
+                f"SELECT f.*,p.cadence,p.as_of,p.replaced_by_id,p.audience,p.own_permissions,p.archived AS page_archived "
                 f"FROM pages p JOIN bot_files f ON f.id=p.file_id WHERE p.file_id IN ({marks}) "
                 f"AND f.state<>'deleted'",
                 part,
@@ -357,6 +364,7 @@ class Pages:
             "replaced_by_id": r["replaced_by_id"],
             "archived": r["page_archived"],
             "audience": r["audience"],
+            "own_permissions": bool(r["own_permissions"]),
         }
 
     def read(self, who, fid):
@@ -365,7 +373,7 @@ class Pages:
             if not r or not self.files.visible(c, who, r, {}):
                 raise Problem("not_found", "Page not found", 404)
             # What the full view offers this reader: Archive for its managers, Delete for the owner.
-            mode = page_access.audience_mode(r["audience"])
+            mode = page_access.audience_mode(r["audience"], r["own_permissions"])
             can_share = page_access.can_human_share(c, self.auth, who, r)
             return {
                 "page": self.view(c, who, r, self.page_of(r), {}, include_audience=True),
@@ -373,7 +381,7 @@ class Pages:
                 "can_delete": who.role == "owner",
                 "can_share": can_share,
                 "can_convert": can_share and mode == "inherit",
-                "can_request_access": not can_share and mode == "listed",
+                "can_request_access": not can_share and page_access.is_restricted_audience(r["audience"]),
                 "pinned": cards.pinned_places(cards.Ctx(c, self.auth, who, self.store.settings), fid),
             }
 
@@ -452,7 +460,7 @@ class Pages:
             with page_links.visible_filters(c, self.auth, who, linked, role, writer) as (sql, args):
                 found, nxt = scan(
                     c,
-                    "SELECT f.*,p.cadence,p.as_of,p.replaced_by_id,p.audience,p.archived AS page_archived "
+                    "SELECT f.*,p.cadence,p.as_of,p.replaced_by_id,p.audience,p.own_permissions,p.archived AS page_archived "
                     "FROM pages p JOIN bot_files f ON f.id=p.file_id",
                     [*where, *sql],
                     [*params, *args],
@@ -526,22 +534,28 @@ class Pages:
 
         def extra(c, row, changed, editor, linked_task):
             now = H.now()
-            was = c.execute("SELECT archived,audience FROM pages WHERE file_id=?", (row["id"],)).fetchone()
+            was = c.execute(
+                "SELECT archived,audience,own_permissions FROM pages WHERE file_id=?", (row["id"],)
+            ).fetchone()
+            ver = c.execute(
+                "SELECT attempt_id FROM bot_file_versions WHERE file_id=? AND version=?",
+                (row["id"], row["current_version"]),
+            ).fetchone()
+            attempt_id = str(ver["attempt_id"] or "") if ver else ""
             default_audience = None
-            if was is None and not audience_set:
-                ver = c.execute(
-                    "SELECT attempt_id FROM bot_file_versions WHERE file_id=? AND version=?",
-                    (row["id"], row["current_version"]),
-                ).fetchone()
-                attempt_id = str(ver["attempt_id"] or "") if ver else ""
+            default_own = 0
+            if was is None:
                 default_audience = json.dumps(
-                    page_access.container_audience(c, row, attempt_id=attempt_id),
+                    page_access.effective_container_audience(
+                        c, row, attempt_ids=(attempt_id,) if attempt_id else (), include_versions=True
+                    ),
                     sort_keys=True,
                     separators=(",", ":"),
                 )
+                default_own = 1
             c.execute(
-                "INSERT INTO pages(file_id,cadence,as_of,audience,created_at,updated_at,spec,live,live_version) "
-                "VALUES(?,?,?,?,?,?,?,?,?) "
+                "INSERT INTO pages(file_id,cadence,as_of,audience,own_permissions,created_at,updated_at,spec,live,live_version) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(file_id) DO UPDATE SET cadence=COALESCE(?,cadence),as_of=?,updated_at=?,"
                 "spec=COALESCE(?,spec),archived=CASE WHEN ? THEN 0 ELSE archived END,live=excluded.live,"
                 "live_version=excluded.live_version",
@@ -550,6 +564,7 @@ class Pages:
                     cadence or "none",
                     as_of,
                     default_audience,
+                    default_own,
                     now,
                     now,
                     visual_specs.CARD if spec else None,
@@ -591,7 +606,13 @@ class Pages:
 
             task_pages.submit_linked(c, row["id"], row["current_version"], actor)
             if audience_set:
-                self.set_audience(c, editor, row, checked_audience(c, audience))
+                self.set_audience(
+                    c,
+                    editor,
+                    row,
+                    checked_audience(c, audience),
+                    attempt_ids=(attempt_id,) if attempt_id else (),
+                )
             if replaces:
                 old = c.execute(
                     "SELECT f.* FROM pages p JOIN bot_files f ON f.id=p.file_id WHERE p.file_id=?", (replaces,)
@@ -663,11 +684,26 @@ class Pages:
             bot = H.bot(c, source["bot_id"])
             if not bot or bot["state"] == "archived":
                 raise Problem("conflict", "This page's agent is archived", 409)
-            if who.attempt_id and any(
-                H.task_private(c, H.task(c, task)) and source["scope"] != "task:" + task
-                for task in task_privacy.attempt_tasks(c, who.attempt_id)
-            ):
-                raise Problem("privacy", "Private task files stay on their task", 403)
+            if who.attempt_id:
+                dup_prov = page_access.provenance_audience(c, attempt_ids=(who.attempt_id,))
+                if not dup_prov.get("everyone"):
+                    src_effective = (
+                        page_access.parse_stored_audience(source["audience"])
+                        if source["own_permissions"] and source["audience"] is not None
+                        else page_access.effective_container_audience(c, source, include_versions=True)
+                    )
+                    if src_effective is not None and page_access.is_widening_beyond_audience(
+                        c, dup_prov, src_effective
+                    ):
+                        msg = (
+                            "Private task files stay on their task"
+                            if any(
+                                H.task_private(c, H.task(c, tid))
+                                for tid in task_privacy.attempt_tasks(c, who.attempt_id)
+                            )
+                            else "Private run files stay within their provenance"
+                        )
+                        raise Problem("privacy", msg, 403)
             H._writer(c, who.actor, task_id=source["task_id"], attempt_id=who.attempt_id)
             # A separate blob row lets the source and the copy keep their own access, while storage shares the bytes.
             blob = register(
@@ -699,12 +735,23 @@ class Pages:
                 **app,
             )
             now = H.now()
-            src_aud = source["audience"]
-            if src_aud is None:
-                src_aud = json.dumps(page_access.container_audience(c, row), sort_keys=True, separators=(",", ":"))
+            if source["own_permissions"] and source["audience"] is not None:
+                src_aud = source["audience"]
+            else:
+                snap = page_access.effective_container_audience(
+                    c,
+                    source,
+                    attempt_ids=(str(original["attempt_id"]),) if original["attempt_id"] else (),
+                    include_versions=True,
+                )
+                if source["audience"] is not None:
+                    legacy = page_access.parse_stored_audience(source["audience"])
+                    if legacy is not None:
+                        snap = page_access.intersect_audiences(c, snap, legacy)
+                src_aud = json.dumps(snap, sort_keys=True, separators=(",", ":"))
             c.execute(
-                "INSERT INTO pages(file_id,cadence,as_of,created_at,updated_at,audience,live,live_version)"
-                " SELECT ?,cadence,as_of,?,?,?,live,CASE WHEN live_version=? THEN 1 END FROM pages WHERE file_id=?",
+                "INSERT INTO pages(file_id,cadence,as_of,created_at,updated_at,audience,own_permissions,live,live_version)"
+                " SELECT ?,cadence,as_of,?,?,?,1,live,CASE WHEN live_version=? THEN 1 END FROM pages WHERE file_id=?",
                 (row["id"], now, now, src_aud, original["version"], fid),
             )
             file_details.set_parent(c, self.auth, who, row, fid)
@@ -798,7 +845,8 @@ class Pages:
                 c, who.actor, "page.unlink" if remove else "page.link", fid, {"target": selected, "role": chosen_role}
             )
             share_offer = None
-            if not remove and kind == "task" and page_access.audience_mode(row["audience"]) == "listed":
+            mode = page_access.audience_mode(row["audience"], row["own_permissions"])
+            if not remove and kind == "task" and page_access.is_restricted_audience(row["audience"]):
                 aud = page_access.parse_stored_audience(row["audience"]) or {}
                 canonical, participants = page_access.target_participants(c, self.auth, who, selected)
                 missing = page_access.missing_participants(c, self.auth, row, aud, participants)
@@ -812,13 +860,12 @@ class Pages:
                         "can_request_access": not can_share,
                     }
             can_share = page_access.can_human_share(c, self.auth, who, row)
-            mode = page_access.audience_mode(row["audience"])
             return {
                 "page": self.view(c, who, row, self.page_of(row), {}, include_audience=True),
                 "can_manage": self.may_manage(c, who, row),
                 "can_share": can_share,
                 "can_convert": can_share and mode == "inherit",
-                "can_request_access": not can_share and mode == "listed",
+                "can_request_access": not can_share and page_access.is_restricted_audience(row["audience"]),
                 **({"share_offer": share_offer} if share_offer is not None else {}),
             }
 
@@ -831,13 +878,13 @@ class Pages:
             if not row or not self.files.visible(c, who, row, {}):
                 raise Problem("not_found", "Page not found", 404)
             can_share = page_access.can_human_share(c, self.auth, who, row)
-            mode = page_access.audience_mode(row["audience"])
+            mode = page_access.audience_mode(row["audience"], row["own_permissions"])
             return {
                 "page": self.view(c, who, row, self.page_of(row), {}, include_audience=True),
                 "can_manage": self.may_manage(c, who, row),
                 "can_share": can_share,
                 "can_convert": can_share and mode == "inherit",
-                "can_request_access": not can_share and mode == "listed",
+                "can_request_access": not can_share and page_access.is_restricted_audience(row["audience"]),
                 **({"share_offer": result["share_offer"]} if "share_offer" in result else {}),
             }
 
@@ -902,22 +949,31 @@ class Pages:
     def may_manage(self, c, who, row):
         return may_manage(c, self.auth, who, row)
 
-    def set_audience(self, c, who, row, value):
+    def set_audience(self, c, who, row, value, *, attempt_ids=()):
         if not self.may_manage(c, who, row):
             raise Problem("forbidden", "Only page managers change access", 403)
         if auth_mod.not_in_person(who, tap=True):
             raise Problem("forbidden", "Changing page access requires confirmation", 403)
-        if who.role == "bot" and page_access.is_widening_beyond_container(c, row, value):
-            raise Problem("forbidden", "A bot cannot widen a private page beyond its container", 403)
-        before = c.execute("SELECT audience FROM pages WHERE file_id=?", (row["id"],)).fetchone()[0]
-        if before == value:
+        if who.role == "bot":
+            all_attempts = {*(str(a) for a in attempt_ids if a)}
+            if getattr(who, "attempt_id", ""):
+                all_attempts.add(str(who.attempt_id))
+            if page_access.is_widening_beyond_container(c, row, value, attempt_ids=all_attempts, include_versions=True):
+                raise Problem("forbidden", "A bot cannot widen a private page beyond its container", 403)
+        stored = c.execute("SELECT audience,own_permissions FROM pages WHERE file_id=?", (row["id"],)).fetchone()
+        before, before_own = stored["audience"], int(stored["own_permissions"])
+        next_own = 0 if value is None else (1 if who.role in ("owner", "human") else before_own)
+        if before == value and before_own == next_own:
             return
         if page_access.is_restricted_audience(value) and self.memory_of(c, row["id"]):
             raise Problem(
                 "conflict", "It's an entity's memory page, read by everyone who sees it; unlink it first", 409
             )
         now = H.now()
-        c.execute("UPDATE pages SET audience=?,updated_at=? WHERE file_id=?", (value, now, row["id"]))
+        c.execute(
+            "UPDATE pages SET audience=?,own_permissions=?,updated_at=? WHERE file_id=?",
+            (value, next_own, now, row["id"]),
+        )
         from . import counsel
 
         counsel.revoke_page_copies(c, self.auth, row["id"])
@@ -930,8 +986,9 @@ class Pages:
         access_reset(c)
 
     def convert(self, request, fid):
-        """One-click Convert for a pre-migration inherited page (`audience IS NULL`): snapshots the
-        container's current readers into explicit `Everyone` or `Listed [...]`."""
+        """One-click Convert for a pre-migration inherited page (`own_permissions=0`): snapshots the
+        container's current readers (and stored versions' private provenance, intersected with any
+        legacy Listed audience) into independent `Everyone` or `Listed [...]` permissions."""
         who = request.state.identity
 
         def work(c):
@@ -943,7 +1000,7 @@ class Pages:
             if not self.may_manage(c, who, r):
                 raise Problem("forbidden", "Only page maintainers can convert access", 403)
             H._writer(c, who.actor, task_id=r["task_id"])
-            if page_access.audience_mode(r["audience"]) != "inherit":
+            if page_access.audience_mode(r["audience"], r["own_permissions"]) != "inherit":
                 return {
                     "page": self.view(c, who, r, self.page_of(r), {}, include_audience=True),
                     "converted": False,
@@ -953,7 +1010,11 @@ class Pages:
                     "can_request_access": False,
                 }
             container = page_access.container_info(c, r)
-            snapshot = page_access.container_audience(c, r)
+            snapshot = page_access.effective_container_audience(c, r, include_versions=True)
+            if r["audience"] is not None:
+                legacy = page_access.parse_stored_audience(r["audience"])
+                if legacy is not None:
+                    snapshot = page_access.intersect_audiences(c, snapshot, legacy)
             self.set_audience(c, who, r, checked_audience(c, snapshot))
             H.event(c, who.actor, "page.converted", fid, {"container": container, "after": snapshot})
             r = self.rows(c, [fid])[fid]
@@ -992,12 +1053,15 @@ class Pages:
                 )
             H._writer(c, who.actor, task_id=r["task_id"])
             canonical, participants = page_access.target_participants(c, self.auth, who, body.target)
-            mode = page_access.audience_mode(r["audience"])
-            base = (
-                page_access.container_audience(c, r)
-                if mode == "inherit"
-                else (page_access.parse_stored_audience(r["audience"]) or dict(page_access.EVERYONE_AUDIENCE))
-            )
+            mode = page_access.audience_mode(r["audience"], r["own_permissions"])
+            if mode == "inherit":
+                base = page_access.effective_container_audience(c, r, include_versions=True)
+                if r["audience"] is not None:
+                    legacy = page_access.parse_stored_audience(r["audience"])
+                    if legacy is not None:
+                        base = page_access.intersect_audiences(c, base, legacy)
+            else:
+                base = page_access.parse_stored_audience(r["audience"]) or dict(page_access.EVERYONE_AUDIENCE)
             updated, added = page_access.merge_audience(base, participants)
             self.set_audience(c, who, r, checked_audience(c, updated))
             now = H.now()

@@ -89,6 +89,22 @@ MASKED = {
         "WHEN source.claim_task IN (SELECT id FROM tasks) THEN source.claim_task "
         "ELSE '' END"
     },
+    "bot_files": {
+        "task_id": "CASE WHEN source.task_id IS NULL THEN NULL "
+        "WHEN source.task_id IN (SELECT id FROM tasks) THEN source.task_id "
+        "ELSE NULL END",
+        "conversation_id": "CASE WHEN source.conversation_id IS NULL THEN NULL "
+        "WHEN source.conversation_id IN (SELECT id FROM conversations) THEN source.conversation_id "
+        "ELSE NULL END",
+        "scope": "CASE WHEN source.scope LIKE 'task:%' AND substr(source.scope,6) NOT IN (SELECT id FROM tasks) THEN 'page' "
+        "WHEN source.scope LIKE 'conversation:%' AND substr(source.scope,14) NOT IN (SELECT id FROM conversations) THEN 'page' "
+        "ELSE source.scope END",
+    },
+    "bot_file_versions": {
+        "attempt_id": "CASE WHEN source.attempt_id IS NULL THEN NULL "
+        "WHEN source.attempt_id IN (SELECT id FROM attempts) THEN source.attempt_id "
+        "ELSE NULL END",
+    },
 }
 # changes()/total_changes()/last_insert_rowid() report a pooled connection's earlier work: another caller's visibility
 # sets, whose sizes count rows this caller may not see.
@@ -1261,6 +1277,40 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
     # A person reads a room's messages through its timeline: the ones with a seq (task_privacy.page, threads.timeline).
     # Tico's notices to a bot have none; they are the bot's run input (H.run_notice), so only a bot's view holds them.
     timeline = "1" if bot else "seq IS NOT NULL"
+    has_own_perm = (
+        "own_permissions" in columns.get("pages", ())
+        if columns is not None
+        else any(r[1] == "own_permissions" for r in c.execute('PRAGMA table_info("pages")'))
+    )
+    own_pages_sql = (
+        f"SELECT file_id FROM {inner('pages')} WHERE own_permissions=1 AND audience IS NOT NULL"
+        if has_own_perm
+        else f"SELECT file_id FROM {inner('pages')} WHERE 0"
+    )
+    has_blob_media = (
+        bool(columns.get("blob_media", ()))
+        if columns is not None
+        else bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='blob_media'").fetchone())
+    )
+    bm = inner("blob_media")
+    derivative_any_sql = (
+        f"SELECT poster_blob_id FROM {bm} WHERE poster_blob_id IS NOT NULL "
+        f"UNION ALL SELECT thumb_blob_id FROM {bm} WHERE thumb_blob_id IS NOT NULL "
+        f"UNION ALL SELECT preview_html_blob_id FROM {bm} WHERE preview_html_blob_id IS NOT NULL"
+        if has_blob_media
+        else "SELECT NULL WHERE 0"
+    )
+    parent_readable_sql = (
+        "(blob_id IN (SELECT blob_id FROM message_assets) OR blob_id IN (SELECT blob_id FROM task_assets) "
+        "OR blob_id IN (SELECT blob_id FROM media_assets))"
+    )
+    derivative_readable_sql = (
+        f" OR id IN (SELECT poster_blob_id FROM {bm} WHERE poster_blob_id IS NOT NULL AND {parent_readable_sql} "
+        f"UNION ALL SELECT thumb_blob_id FROM {bm} WHERE thumb_blob_id IS NOT NULL AND {parent_readable_sql} "
+        f"UNION ALL SELECT preview_html_blob_id FROM {bm} WHERE preview_html_blob_id IS NOT NULL AND {parent_readable_sql})"
+        if has_blob_media
+        else ""
+    )
     rules = {
         "conversations": conversations,
         # The message rule itself, read by name below; connect builds it as a hidden view, never a table.
@@ -1408,10 +1458,10 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "doc_versions": "doc_id IN (SELECT id FROM docs)",
         "linked_docs": "id IS NOT NULL",
         "bot_files": (
-            f"CASE WHEN id IN (SELECT file_id FROM {inner('pages')} WHERE audience IS NOT NULL) "
-            "THEN "
+            f"CASE WHEN id IN ({own_pages_sql}) THEN " + function("file") + "(id) ELSE ("
+            f"CASE WHEN id IN (SELECT file_id FROM {inner('pages')} WHERE audience IS NOT NULL) THEN "
             + function("file")
-            + "(id) ELSE ("
+            + "(id) ELSE 1 END AND "
             + file_gate
             + " AND "
             + (f"bot_id={q(H.actor_id(who.actor))} AND " if bot else "")
@@ -1424,7 +1474,8 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         "(action NOT IN ('page.access_changed','page.converted','page.shared','page.access_requested') OR "
         + function("page_manager")
         + "(file_id))",
-        # Container-bound raw attachments inherit container visibility via reference rows; unattached blobs keep uploader access.
+        # Container-bound raw attachments and their blob_media derivatives inherit container visibility via
+        # reference rows; unattached blobs keep uploader access.
         "blobs": blob_gate
         + " AND ("
         + (
@@ -1433,11 +1484,14 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
             else (
                 f"(owner={me} AND id NOT IN (SELECT blob_id FROM {inner('message_assets')}) "
                 f"AND id NOT IN (SELECT blob_id FROM {inner('task_assets')}) "
-                f"AND id NOT IN (SELECT blob_id FROM {inner('media_assets')})) OR "
+                f"AND id NOT IN (SELECT blob_id FROM {inner('media_assets')}) "
+                f"AND id NOT IN ({derivative_any_sql})) OR "
             )
         )
         + "id IN (SELECT blob_id FROM message_assets) OR id IN (SELECT blob_id FROM task_assets) "
-        "OR id IN (SELECT blob_id FROM media_assets))",
+        + "OR id IN (SELECT blob_id FROM media_assets)"
+        + derivative_readable_sql
+        + ")",
         "archives": "1" if owner else "0" if bot else f"owner={me}",
         "service_jobs": "1" if owner else "0" if bot else f"requested_by={me}",
         "outbound_actions": f"channel='slack' AND id IN (SELECT id FROM {inner(READABLE_MESSAGES)})" if owner else "0",
@@ -1469,7 +1523,7 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
     rules["bot_file_activity"] += (
         " AND (task_id IS NULL OR " + by_task + ") AND (attempt_id IS NULL OR " + by_attempt + ")"
     )
-    rules["bot_file_versions"] += " AND (attempt_id IS NULL OR " + by_attempt + ")"
+    rules["bot_file_versions"] += f" AND (attempt_id IS NULL OR {by_attempt} OR file_id IN ({own_pages_sql}))"
     if only is not None:
         rules = {table: rule for table, rule in rules.items() if table in only}
     hidden = {table: set(HIDDEN.get(table, ())) for table in rules}
@@ -1824,7 +1878,7 @@ def connect(
     inner = lambda table: f'"{prefix}{table}"'
     function = lambda name: f'"{fn_prefix}privacy_{name}"'
     private = lambda name: prefix + name
-    private_views = {"pages", "read_deps"}
+    private_views = {"pages", "read_deps", "blob_media"}
     conn.read_cache, conn.private_prefix = {}, prefix
     if trace:
         conn.set_trace_callback(trace)
@@ -2039,7 +2093,7 @@ def connect(
                     from . import relationship_runs
                     from .files import (
                         file_visible,
-                        owned_pages,
+                        page_audience_pages,
                         page_audience_visible,
                         page_blob_visible,
                         page_event_readable,
@@ -2052,7 +2106,7 @@ def connect(
                     effective_viewer = auth.run_viewer(source, who) if auth else who
 
                     def visible_file(fid):
-                        row = owned_pages(source).get(fid)
+                        row = page_audience_pages(source).get(fid)
                         if not row:
                             return True
                         if who.actor == relationship_runs.ACTOR:
@@ -2115,9 +2169,19 @@ def connect(
             conn.execute(f'CREATE TEMP VIEW {inner(table)} AS SELECT {names_sql} FROM main."{table}"')
         built_private_views = inner_refs & private_views
         if "pages" in built_private_views:
-            conn.execute(f'CREATE TEMP VIEW {inner("pages")} AS SELECT file_id,audience FROM main.pages')
+            page_cols = (
+                "file_id,audience,own_permissions"
+                if "own_permissions" in columns.get("pages", ())
+                else "file_id,audience"
+            )
+            conn.execute(f'CREATE TEMP VIEW {inner("pages")} AS SELECT {page_cols} FROM main.pages')
         if "read_deps" in built_private_views:
             conn.execute(f'CREATE TEMP VIEW {inner("read_deps")} AS SELECT dep,key FROM main.read_deps')
+        if "blob_media" in built_private_views:
+            conn.execute(
+                f'CREATE TEMP VIEW {inner("blob_media")} AS '
+                "SELECT blob_id,poster_blob_id,thumb_blob_id,preview_html_blob_id FROM main.blob_media"
+            )
         in_time()
         if "tasks" in tables or "conversations" in tables or readable is not None or "attempts" in tables:
             mat_input = {**tables, READABLE_MESSAGES: readable} if readable is not None else dict(tables)
