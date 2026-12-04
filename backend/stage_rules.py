@@ -55,6 +55,8 @@ THENS = ("block", "tell_manager", "tell_owner", "move_back", "skip", "monitor")
 SKIP = "skip"
 MONITOR = "monitor"
 ON_KINDS = ("company", "pipeline", "stage", "task", "system")
+SYSTEM = "system"  # a Monitor of the install itself (backend/health_monitor.py), changed in code only
+BUILT_IN_SYSTEM = "A system Monitor is built in: it is changed in code, not here"
 EVERY_MINUTES = (5, 1440, 30)  # a Monitor looks every this many minutes: at least, at most, by default
 RECHECK_MINUTES = (5, 10080)  # and again at a task it left alone, at least and at most
 NO_QUESTIONS = "A Monitor asks Decide at least one question"
@@ -313,6 +315,8 @@ def applying(
     out: list[dict[str, Any]] = []
     for row in rows:
         rule = view(row)
+        if rule.get("on_kind") == SYSTEM:
+            continue  # watches the install (the Health Monitor), never a task
         if rule["stages"] and stage_id not in rule["stages"]:
             continue
         if event is not None and event not in rule["events"]:
@@ -322,15 +326,23 @@ def applying(
 
 
 def listed(
-    conn: Any, pipeline_id: Any = None, stage_id: Any = None, status: Any = None, retired: bool = False
+    conn: Any,
+    pipeline_id: Any = None,
+    stage_id: Any = None,
+    status: Any = None,
+    retired: bool = False,
+    system: bool = False,
 ) -> list[dict[str, Any]]:
-    """Every rule, for the Rules page and the stage panel: on `pipeline_id` (and the company's), on `stage_id`."""
+    """Every rule, for the Rules page and the stage panel: on `pipeline_id` (and the company's), on `stage_id`. A
+    system Monitor (on_kind `system`, the Health Monitor) only with `system`: it watches no task, stage or pipeline."""
     if not has_table(conn):
         return []
     rows = conn.execute("SELECT * FROM stage_rules ORDER BY pipeline_id, created_at, id").fetchall()
     out: list[dict[str, Any]] = []
     for row in rows:
         rule = view(row)
+        if (rule.get("on_kind") == SYSTEM) != system:
+            continue
         if not retired and rule.get("retired_at"):
             continue
         if status and rule["status"] != status:
@@ -915,6 +927,8 @@ def edit(conn: Any, by: str, rule_id: str, fields: Any, revision: int | None = N
     rule = get(conn, rule_id)
     if not rule or rule.get("retired_at"):
         raise _problem("not_found", "No such rule", 404)
+    if rule.get("on_kind") == SYSTEM:
+        raise _problem("forbidden", BUILT_IN_SYSTEM, 403)
     if revision is not None and int(revision) != int(rule["revision"]):
         raise _problem("rule_changed", "The rule changed since you read it. Read it again.", 409)
     data = _check({**_fields(rule), **fields})
@@ -936,6 +950,8 @@ def retire(conn: Any, by: str, rule_id: str, why: str = "") -> dict[str, Any]:
     rule = get(conn, rule_id)
     if not rule or rule.get("retired_at"):
         raise _problem("not_found", "No such rule", 404)
+    if rule.get("on_kind") == SYSTEM:
+        raise _problem("forbidden", BUILT_IN_SYSTEM, 403)
     if not _core.is_human(by):
         fields = _fields(rule)
         return add(

@@ -53,7 +53,7 @@ Check health runs the plain-code checks below and the Health page's own checks: 
 work, mail asks, bot history, computers offline, and the rest. Each check is tagged **urgent** or **noisy**:
 
 - **Urgent** checks file on the run that first finds the problem: `push_stuck`, `worktree_error`, the database and
-  backup checks, and auth.
+  backup checks, and auth. So does any problem Health calls bad, and every production check.
 - **Noisy** checks file only if the problem is still there on the next run, so a blip that clears first files nothing:
   `runner_outdated`, `slow` and `quota`.
 
@@ -80,13 +80,37 @@ Runner checks read the error lines each runner already sends with its heartbeat 
 (runner only). A process or Docker container is filed only when it is busy in two samples in a row. The model CLIs
 that run turns are left out.
 
+## The Health Monitor
+
+Check health's findings are one list of signals, one per problem however many places have it. The built-in **Health**
+Monitor (`GET /api/v2/monitors?on=system:health`; every teammate reads it, it is changed in code) decides which of
+them gets an Agent Ops task:
+
+- **Resting**: a bot a person paused, a snoozed task, a limit's wait or a login's usage-limit hold still ahead, or a
+  usage limit whose provider reset is still ahead. It is listed and never files or wakes anyone. Once the reset passes,
+  or turns keep stopping on the limit after an earlier reset, it is a problem again.
+- **Always filed**: a bad problem, a production check and an urgent check, whatever Decide says, even when Decide is
+  down.
+- **Asked**: any other warning, on its second run, is put to Decide: file it now, or wait for the next run. Decide
+  is asked only when that problem changed since it last answered, or a day later; a run where nothing changed asks
+  nothing. When Decide is down or unsure, it files.
+- **Limits**: at most one new task a problem a day and ten a day in all (`health.file`). A problem over either waits
+  for its next room and files then, even if nothing else changed; Agent Ops's wake says how many wait ("2 more
+  findings waiting for tomorrow's limit"). A dead background worker (`worker_died`) files at once, outside these
+  limits.
+
+The owner and Admins can preview the Monitor on its last ten snapshots (`POST /api/v2/monitors/system:health/preview`):
+each holds only the signals' fixed meanings, counts and times, never a finding's own text.
+
 ## Findings and tasks
 
-- Each problem is one Agent Ops task. A repeat adds to the task's count and moves its last-seen time; it does not open a
-  second task.
+- Each problem is one Agent Ops task, and never a second one while one is open. A repeat adds to the task's count and
+  moves its last-seen time, with no comment. More places, a rise to bad, a changed fix or a cleared problem coming
+  back say so on the task.
 - When the problem clears, Tico closes the task with a "Cleared at" note, waking nobody; its open questions leave
-  people's Needs you. A task a person wrote on is theirs to settle: it gets the cleared comment, stays open, and Agent
-  Ops is woken for it. A problem that comes back after its task closed opens a new task.
+  people's Needs you. A check that could not be read, or an offline computer that is still silent, never clears one.
+  A task a person wrote on is theirs to settle: it gets the cleared comment, stays open, and Agent Ops is woken for it.
+  A problem that comes back after its task closed opens a new task, the next day at the earliest.
 - A finding with no Agent Ops bot is logged on the step result. No person gets a task from a health check.
 - Agent Ops gets one grouped wake for changed health tasks, subject to Maintenance's shared wake limits. A refused wake
   waits for the next allowed run.

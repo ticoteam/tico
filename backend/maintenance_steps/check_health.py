@@ -7,13 +7,21 @@ Three readers feed it, each one read in the run's snapshot:
     Health page's state for them and files no task: every finding goes through this step's lifecycle, as `inv:<check id>`;
   - the Health page's own checks (backend/health.py `view`), warn and bad ones, read as the owner (a read, no write).
 
+The Health System Monitor (backend/health_monitor.py) decides which signature may get a new Agent Ops task: never a
+resting one (a pause or a wait with an end ahead), always a bad one, a production check or an urgent check (the floor),
+and a plain warning unless Decide, asked outside every transaction, left it alone. Each new task takes the `health.file`
+limits (one a signature a day, ten a day in all); a signature they defer waits, with its `retry_after`, for a later run.
+
 Lifecycle, per finding (its local key) and per signature (what it is, never where):
-  - an urgent check files on the first run that finds it; a noisy check files on the second run (`pending` holds the first);
-  - a setup finding files one Agent Ops task per signature. A repeat adds to the task's count (a comment once a day), a new
-    computer with the same problem comments once, and a problem that clears closes its task as Tico, waking nobody (its open
-    questions clear with it). A task a person wrote on gets a "cleared" comment instead and stays open for them. A closed task
-    is not opened again: a new one opens the next time the problem shows. A task a person was given since is not Agent
-    Ops's any more: nothing is written to it, and a new Agent Ops task opens when the problem shows;
+  - an urgent, bad or production check files on the first run that finds it; any other files on the second run (`pending`
+    holds the first);
+  - a setup finding files one Agent Ops task per signature, and never a second while one is open (an open Agent Ops task
+    whose body names the signature is taken back into the registry). A repeat adds to the task's count, a new computer
+    with the same problem comments once, a rise to bad comments and wakes, and a problem that clears closes its task as
+    Tico, waking nobody (its open questions clear with it). A task a person wrote on gets a "cleared" comment instead and
+    stays open for them. A closed task is not opened again: a new one opens the next time the problem shows. A task a
+    person was given since is not Agent Ops's any more: nothing is written to it, and a new Agent Ops task opens when the
+    problem shows;
   - Agent Ops is woken once per run, not once per task: a new task, a back, or a cleared one adds to the run's wake, and the
     wake is one comment, on one of those tasks, that lists them (`_wake`). The gate `_wake_allowed` may refuse it, or
     only a task at its daily cap: refused tasks wait in the marker `health-wake:pending` for the next allowed run. Every other comment is quiet;
@@ -33,6 +41,7 @@ import logging
 from datetime import datetime, timezone
 
 from .. import health, hosted_updates, invariants, maintenance_limits, providers, replication, runner_versions
+from .. import health_monitor as HM
 from .. import maintenance_health as MH
 from .. import run_triggers as RT
 from .. import sources as SRC
@@ -41,10 +50,9 @@ from ..store import H
 log = logging.getLogger("tico.maintenance.check_health")
 
 AGENT_OPS = MH.AGENT_OPS
-REGISTRY_PREFIX = "health-task:"  # registry_metadata key per signature: {task, keys, count, last_comment, cleared}
+REGISTRY_PREFIX = HM.TASK_PREFIX  # registry_metadata key per signature: {task, keys, count, cleared, severity, action}
 BUSY_FRESH_HOURS = 2  # a busy process not posted this long clears: its computer stopped sampling
 REREPORT_HOURS = 24  # a Tico bug already reported is reported again (a comment) at most this often
-COMMENT_HOURS = 24  # a repeat adds to an Agent Ops task's count at most this often
 WAKE_KEY = "health-wake:pending"  # registry_metadata: the task ids whose Agent Ops wake waits (the gate refused it, or a comment failed)
 WAKE_LIST = 20  # the wake comment names this many tasks; the rest are counted
 
@@ -162,10 +170,15 @@ def run(c, ctx):
     c.execute("BEGIN")
     try:
         checked, found, notes = gather(c, ctx)
+        asked, quiet = HM.to_ask(c, found, _now(ctx))
     finally:
         c.rollback()
+    # Decide is asked with no transaction held, and only about plain warnings whose signal moved since it last answered:
+    # a quiet run (the watermark unchanged, nothing deferred due) asks nothing.
+    fresh = HM.ask(store, asked)
     with store.transaction() as w:
-        result = apply(w, ctx, checked, found, notes)
+        result = apply(w, ctx, checked, found, notes, fresh=fresh, record=True)
+    result["details"]["asked"], result["details"]["quiet"] = len(asked), quiet
     support = getattr(store, "report_support", None)  # support.py sets it on the app's store; none without an app
     # Always called: it sends the reports a person approved since the last run, and the due ones (none, if nothing is due).
     result["details"]["reports"] = MH.file_reports(
@@ -177,8 +190,9 @@ def run(c, ctx):
 def file_check_now(store, check_id):
     """One production check read and filed now, outside the Maintenance run, for a check whose cause can stop that run
     itself: a dead scheduler (`worker_died`, filed by backend/lifespan_workers.py when a worker dies). Every other
-    reader counts as unread, so nothing else is filed, pended or cleared. Returns the step result, or None on a rehearsal
-    or demo copy."""
+    reader counts as unread, so nothing else is filed, pended or cleared. It takes no `health.file` limit and asks no
+    Decide: a dead worker files even when the day's Health tasks are used up. Returns the step result, or None on a
+    rehearsal or demo copy."""
     settings = store.settings
     if settings.rehearsal or settings.demo:
         return None
@@ -187,7 +201,7 @@ def file_check_now(store, check_id):
     notes = {"unread": ["code", "busy", "page", "inv"]}
     with store.transaction() as c:
         _, found = _invariant_findings(c, _now(ctx), _at(ctx), notes, checks=[check])
-        return apply(c, ctx, 1, found, notes)
+        return apply(c, ctx, 1, found, notes, limit=False)
 
 
 def run_once(store, auth, settings):
@@ -197,7 +211,7 @@ def run_once(store, auth, settings):
     with store.read_transaction() as r:
         checked, found, notes = gather(r, ctx)
     with store.transaction() as c:
-        return apply(c, ctx, checked, found, notes)
+        return apply(c, ctx, checked, found, notes, record=True)
 
 
 def context(auth, settings, store=None):
@@ -391,9 +405,11 @@ def _row_item(row):
 
 
 # ------------------------------------------------------------------------------------------------------------- lifecycle
-def apply(c, ctx, checked, found, notes):
-    """Records what the readers found, files it as the tags say, and writes the tasks and comments. Returns the
-    step result."""
+def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True):
+    """Records what the readers found, files it as the tags and the Health Monitor say, and writes the tasks and
+    comments. `fresh`: Decide's verdicts this run ({signature: file | leave_alone}); `record`: a real pass, which writes
+    the watermark and the snapshot; `limit`: whether a new task takes the `health.file` limits. Returns the step
+    result."""
     now, agent_ops = _now(ctx), _agent_ops_active(c)
     details = {
         "notes": notes,
@@ -404,6 +420,9 @@ def apply(c, ctx, checked, found, notes):
         "tasks": {},
         "unrouted": [],
         "reports_due": [],
+        "resting": [],
+        "left_alone": [],
+        "deferred": [],
     }
     seen = {item["key"]: item for item in found}
     wakes = []  # Agent Ops tasks whose change wakes Agent Ops this run: new, back, cleared
@@ -436,9 +455,9 @@ def apply(c, ctx, checked, found, notes):
     for key, item in seen.items():
         row = c.execute("SELECT * FROM health_findings WHERE key=?", (key,)).fetchone()
         was_present = bool(row and row["present"])
-        urgent = tag_of(item["check_id"]) == "urgent"
-        # Urgent files now. A noisy check files on its second run (its row was pending), and a repeat of a filed one counts.
-        filed = was_present or urgent
+        # Urgent, bad and production checks file now. Any other files on its second run (its row was pending), and a
+        # repeat of a filed one counts.
+        filed = was_present or HM.immediate(item)
         pending = 0 if filed else 1
         first_seen = row["first_seen_at"] if was_present else now
         # A busy process keeps the sample time its computer posted (MH.record_idle): a run does not refresh it, so the process
@@ -483,6 +502,10 @@ def apply(c, ctx, checked, found, notes):
     # rows were lost) clears too, so Agent Ops is never left a task that nothing will ever close. Skipped on a run where a
     # reader failed: its rows are unread, not gone.
     registered = set() if unread else _registered_signatures(c)
+    current = HM.signals(c, found, now)
+    if fresh is not None:
+        HM.keep_verdicts(c, fresh, current, now, complete=not unread)
+    gate = {"current": current, "fresh": fresh or {}, "limit": limit, "waiting": set(HM.deferred(c))}
     for sig in sorted(filed_sigs | gone_sigs | registered):
         rows = _filed_rows(c, sig)
         if not rows:  # nothing filed is left for this signature: it cleared
@@ -497,10 +520,12 @@ def apply(c, ctx, checked, found, notes):
         if not agent_ops:
             details["unrouted"].append({"signature": sig, "titles": [r["title"] for r in rows]})
             continue
-        _task_for(c, sig, rows, now, details, wakes, seen)
+        _task_for(c, sig, rows, now, details, wakes, seen, gate)
 
     details["open"] = c.execute("SELECT count(*) FROM health_findings WHERE present=1 AND pending=0").fetchone()[0]
-    woke = _wake(c, wakes, details)
+    deferred = details["deferred"]
+    woke = _wake(c, wakes, details, HM.overflow_notice(len(deferred)), any(d["new"] for d in deferred))
+    details.update(HM.finish(c, found, now, record=record, complete=not unread))
     return {
         "status": "ran",
         "reason": "",
@@ -517,27 +542,38 @@ def _action(seen, rows):
     return (seen.get(rows[0]["key"]) or {}).get("action")
 
 
-def _task_for(c, sig, rows, now, details, wakes, seen):
-    """Opens or updates the Agent Ops task of a setup signature with its filed rows. A task that is new, comes back, or clears
-    is added to `wakes` (one Agent Ops wake per run, `_wake`). A comment moves its marker only when it is written: a comment
-    that fails is tried again on the next run."""
+def _task_for(c, sig, rows, now, details, wakes, seen, gate):
+    """Opens or updates the Agent Ops task of a setup signature with its filed rows. A task that is new, comes back, gets
+    worse or clears is added to `wakes` (one Agent Ops wake per run, `_wake`). A comment moves its marker only when it is
+    written: a comment that fails is tried again on the next run. A new task needs the Health Monitor's yes (`_may_open`)."""
     reg = _reg_get(c, _reg_key(sig))
     task = _open(c, reg.get("task"))
+    signal = gate["current"].get(sig) or {}
     total = sum(r["occurrences"] for r in rows)
     places = len(rows)
+    if task is None and (adopted := _adopt(c, sig)):
+        # One open Agent Ops task a signature: one the registry lost (or never had) is taken back, not filed again.
+        task = adopted
+        reg = {"task": adopted["id"], "keys": places, "count": total, "cleared": False}
     if task is None:
+        action_id = _may_open(c, sig, signal, now, details, gate)
+        if action_id is False:
+            return
         body = _task_body(sig, rows, total, now)
         made = _task_create(c, rows[0]["title"], body)
         if made is None:
+            if action_id:
+                HM.give_back(c, action_id)
             details["unrouted"].append({"signature": sig, "titles": [r["title"] for r in rows], "refused": True})
             return
-        reg = {"task": made["id"], "keys": places, "count": total, "last_comment": now, "cleared": False}
+        reg = {"task": made["id"], "keys": places, "count": total, "cleared": False, "severity": _severity(rows)}
         if action := _action(seen, rows):
             reg["action"] = action
         _reg_set(c, _reg_key(sig), reg)
         details["tasks"][sig] = made["id"]
         wakes.append(made["id"])
         return
+    resting = bool(signal.get("resting"))
     # A finding whose way out changed (a stuck update's turns stopped moving, say): the same task hears the new fix,
     # then the marker moves, and Agent Ops wakes. A finding that comes back says its current fix too.
     action, row = _action(seen, rows), rows[0]
@@ -547,8 +583,10 @@ def _task_for(c, sig, rows, now, details, wakes, seen):
             wakes.append(task["id"])
     elif action and not reg.get("cleared"):
         reg["action"] = action
+    severity = _severity(rows)
     if reg.get("cleared"):
-        if _comment(
+        # A problem back while it rests (a pause, a wait with an end) wakes nobody: the task hears it once it needs a hand.
+        if not resting and _comment(
             c,
             task["id"],
             f"Back: {rows[0]['title']} (seen {total} times, last at {now[:16]} UTC). "
@@ -556,25 +594,59 @@ def _task_for(c, sig, rows, now, details, wakes, seen):
             wake=False,
         ):
             reg["cleared"] = False
+            reg["severity"] = severity
             if action:
                 reg["action"] = action
+            wakes.append(task["id"])
+    elif severity == MH.BAD and reg.get("severity") == MH.WARN and not resting:
+        if _comment(c, task["id"], f"Worse: {row['title']} is bad now (last seen {now[:16]} UTC).", wake=False):
+            reg["severity"] = severity
             wakes.append(task["id"])
     elif places > reg.get("keys", 1):
         if _comment(
             c, task["id"], f"Also on {places} places now (last seen {now[:16]} UTC): {rows[0]['title']}.", wake=False
         ):
             reg["keys"] = places
-    elif _elapsed(reg.get("last_comment"), now, COMMENT_HOURS):
-        if _comment(
-            c,
-            task["id"],
-            f"Still there: seen {total} times since {rows[0]['first_seen_at'][:16]} UTC, last at {now[:16]} UTC.",
-            wake=False,
-        ):
-            reg["last_comment"] = now
+    reg.setdefault("severity", severity)
     reg["count"] = total
     _reg_set(c, _reg_key(sig), reg)
     details["tasks"][sig] = task["id"]
+
+
+def _severity(rows):
+    return MH.BAD if any(r["severity"] == MH.BAD for r in rows) else MH.WARN
+
+
+def _may_open(c, sig, signal, now, details, gate):
+    """Whether a new Agent Ops task may open for `sig` now: not while it rests, not when Decide left a plain warning
+    alone, and only within the `health.file` limits (unless `gate["limit"]` is off). Returns the limit's action id
+    (None when no limit was taken) or False when it may not; a deferred signature is listed in `details.deferred`."""
+    if signal.get("resting"):
+        details["resting"].append(sig)
+        return False
+    if signal and HM.left_alone(c, signal, gate["fresh"], now):
+        details["left_alone"].append(sig)
+        return False
+    if not gate["limit"]:
+        return None
+    action_id, limited = HM.take(c, sig, now)
+    if limited is not None:
+        details["deferred"].append({"signature": sig, "retry_after": limited.until, "new": sig not in gate["waiting"]})
+        return False
+    return action_id
+
+
+def _adopt(c, sig):
+    """An open Agent Ops task this step filed for `sig` that the registry does not name, or None. The task body names
+    the signature; Tico's words to a bot are its instructions, a message on the task (task_wakes.instructions)."""
+    said = f"Signature: {sig}\n"
+    row = c.execute(
+        "SELECT t.id FROM tasks t WHERE t.owner_id=? AND t.status='open' AND t.title LIKE 'Health:%' AND "
+        "(instr(coalesce(t.body,''), ?)>0 OR EXISTS (SELECT 1 FROM messages m WHERE json_extract(m.refs,'$.task')=+t.id "
+        "AND m.sender_id=? AND m.deleted_at IS NULL AND instr(m.body, ?)>0)) ORDER BY t.created_at, t.id LIMIT 1",
+        ("bot:" + AGENT_OPS, said, H.TICO_ACTOR, said),
+    ).fetchone()
+    return _open(c, row["id"]) if row else None
 
 
 def _cleared_comment(c, sig, now, wakes):
@@ -704,22 +776,29 @@ def _comment(c, task_id, text, wake):
         return False
 
 
-def _wake(c, wakes, details):
+def _wake(c, wakes, details, notice="", overflowed=False):
     """Agent Ops is woken once per run, however many of its tasks changed: one comment, on one of those tasks, that lists them.
-    The tasks the gate refused (or whose comment failed) wait in the marker for the next run. Returns 1 when the wake went
-    out, else 0."""
+    The tasks the gate refused (or whose comment failed) wait in the marker for the next run. `notice` (how many
+    signatures the `health.file` limits deferred) ends the wake; when nothing else changed but a signature was newly
+    deferred (`overflowed`), the wake goes on the newest open Health task for the notice alone. Returns 1 when the wake
+    went out, else 0."""
     waiting = _wake_waiting(c)
     ids = []
     for task_id in waiting + wakes:
         if task_id not in ids and _open(c, task_id):
             ids.append(task_id)
+    if not ids and notice and overflowed and (newest := _newest_open(c)):
+        ids.append(newest)
+    if ids and notice:
+        details["overflow"] = notice
     if not ids:
         if waiting:
             c.execute("DELETE FROM registry_metadata WHERE key=?", (WAKE_KEY,))
         return 0
     allowed = _wake_allowed(c, ids)
     held = [task_id for task_id in ids if task_id not in allowed]
-    if allowed and _comment(c, allowed[0], _wake_text(c, allowed), wake=True):
+    text = _wake_text(c, allowed) + (f" {notice}" if notice else "")
+    if allowed and _comment(c, allowed[0], text, wake=True):
         maintenance_limits.record(c, AGENT_OPS, allowed)
         if held:
             _reg_set(c, WAKE_KEY, held)
@@ -740,8 +819,23 @@ def _wake_allowed(c, ids):
 
 
 def _wake_waiting(c):
+    """The task ids whose wake waits. A marker that is not a list of ids (an older or damaged one) waits for nothing."""
     row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (WAKE_KEY,)).fetchone()
-    return json.loads(row["value"]) if row else []
+    try:
+        found = json.loads(row["value"]) if row else []
+    except ValueError:
+        return []
+    return [str(t) for t in found if isinstance(t, str) and t] if isinstance(found, list) else []
+
+
+def _newest_open(c):
+    """The newest open Agent Ops task this step registered, or None."""
+    newest = None
+    for sig in _registered_signatures(c):
+        task = _open(c, _reg_get(c, _reg_key(sig)).get("task"))
+        if task and (newest is None or (task["created_at"], task["id"]) > (newest["created_at"], newest["id"])):
+            newest = task
+    return newest["id"] if newest else None
 
 
 def _wake_text(c, ids):
@@ -787,7 +881,11 @@ def _registered_signatures(c):
 
 def _reg_get(c, key):
     row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
-    return json.loads(row["value"]) if row else {}
+    try:
+        found = json.loads(row["value"]) if row else {}
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def _reg_set(c, key, value):

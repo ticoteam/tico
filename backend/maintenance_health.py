@@ -25,6 +25,7 @@ from pydantic import Field
 from . import (
     api_routing,
     diagnostics,
+    limits,
     login_holds,
     models_preset,
     providers,
@@ -434,6 +435,7 @@ def out_of_quota_logins(c, settings=None):
                 "since": "",
                 "resets_at": None,
                 "open": True,
+                "hits": [],
             },
         )
         if not login["open"]:
@@ -445,6 +447,7 @@ def out_of_quota_logins(c, settings=None):
                 login["resets_at"] = result.get("limit_resets_at")  # the latest limit's reset is the one that counts
             login["limits"] += 1
             login["since"] = r["finished_at"]
+            login["hits"].append((r["finished_at"], result.get("limit_resets_at")))
         elif r["state"] == "completed":
             login["open"] = False  # it worked after its last limit
     for login in seen.values():
@@ -455,9 +458,25 @@ def out_of_quota_logins(c, settings=None):
                 {
                     **{k: login[k] for k in ("runner_id", "runtime", "limits", "since")},
                     "resets_at": reset.strftime("%Y-%m-%dT%H:%M:%SZ") if reset else None,
+                    "outlived": _outlived(login["hits"]),
                 }
             )
     return out
+
+
+def _outlived(hits):
+    """How many of a login's usage-limit stops came after an earlier stop's reset had passed: the limit outlived the
+    time its provider gave, so waiting for the next reset is no plan. `hits`: (finished_at, resets_at), newest first."""
+    earliest, count = None, 0
+    for finished, resets in reversed(hits):
+        at = H.parse_ts(finished)
+        if earliest is not None and at is not None and at > earliest:
+            count += 1
+        reset = H.parse_ts(resets) if resets else None
+        if reset is not None:
+            reset = reset.replace(tzinfo=timezone.utc) if not reset.tzinfo else reset
+            earliest = reset if earliest is None else min(earliest, reset)
+    return count
 
 
 def _login_checks(c, settings):
@@ -495,6 +514,7 @@ def _login_checks(c, settings):
                     f"{label}'s {login} login is used up. Bots are on Tico Gateway until it resets.",
                     f"Sign in another {login} login on {label} in Settings > Computers, or wait for it to reset.",
                 )
+                | _rest(x)
             )
             continue
         name = providers.RUNTIME_LABELS.get(x["runtime"], x["runtime"])
@@ -517,8 +537,15 @@ def _login_checks(c, settings):
                 "its plan or billing; or give the bots there a subscription with quota (Settings > AI "
                 "providers > Subscriptions).",
             )
+            | _rest(x)
         )
     return out
+
+
+def _rest(login):
+    """A usage-limit finding's wait, for the Health Monitor's resting rule (health_monitor.resting): the provider's
+    reset, and how many stops outlived an earlier reset. None of it is stored or reported."""
+    return {"until_at": login["resets_at"], "outlived": login["outlived"]} if login.get("resets_at") else {}
 
 
 def _check_hold_checks(c):
@@ -1190,17 +1217,31 @@ def report(c_factory, support, auth, settings, who, key):
         return {"signature": row["signature"], "approval": approval_id}
     if today >= REPORTS_PER_DAY:
         raise Problem("support_busy", f"The Health Monitor files at most {REPORTS_PER_DAY} new reports a day.", 429)
-    bundle = diagnostics.build(store, settings, auth, owner, support.census)
-    attachment = support.previews.keep(owner.actor, bundle)
+    # A new ticket takes the `health.report` limit (REPORTS_PER_DAY a day on system:health); a person's own report
+    # always passes and still counts. A ticket that is not sent gives its room back.
+    action_id = f"health.report:{row['signature']}:{H.new_id()}"
+    with store.transaction() as c:
+        taken = limits.take(c, action_id, {"system:health": "health.report"}, person=H.is_human(who.actor))
+    if isinstance(taken, limits.Limited):
+        raise Problem("support_busy", f"The Health Monitor files at most {REPORTS_PER_DAY} new reports a day.", 429)
     from . import rule_links
 
-    ticket = support.file(
-        owner,
-        support.ticket(message=message, include_ids=True, diagnostics=attachment),
-        "health:" + row["signature"],
-        source="health_monitor",
-        asker=rule_links.agent_of(store, who),  # Agent Ops's own report: checked on the support link at its delivery
-    )
+    try:
+        bundle = diagnostics.build(store, settings, auth, owner, support.census)
+        attachment = support.previews.keep(owner.actor, bundle)
+        ticket = support.file(
+            owner,
+            support.ticket(message=message, include_ids=True, diagnostics=attachment),
+            "health:" + row["signature"],
+            source="health_monitor",
+            asker=rule_links.agent_of(
+                store, who
+            ),  # Agent Ops's own report: checked on the support link at its delivery
+        )
+    except BaseException:
+        with store.transaction() as c:
+            limits.release_action(c, action_id)
+        raise
     now = H.now()
     with store.transaction() as c:
         c.execute(

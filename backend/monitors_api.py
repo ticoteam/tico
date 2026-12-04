@@ -5,11 +5,16 @@
   `questions`, and facts-only timers), grouped by where it comes from, narrowest first: the task's own, its stage's,
   its pipeline's, the company's. Every teammate reads them; `on=task:<id>` needs the task to be readable. Only this
   listing is in the stable v2 API: previewing and saving are internal routes the web app calls.
+  `on=system:health` is the built-in Health System Monitor (backend/health_monitor.py): every teammate reads it, only
+  the company's owner and Admins may change it (`can_edit`), and it is changed in code.
 - `POST /api/v2/monitors/{kind}:{id}/preview`: a saved Monitor of that place (`monitor_id`), a draft, or a draft of a
   change to a saved one (both) asked about a few open tasks it would watch, with nothing done: no action, no check
   written. It needs both the right to change the Monitor's rules (stage_rules_api.may_change) and the right to read
   each task. Charged to the caller's `monitor.preview` limit and written as one `monitor.preview` event with the
   place and the digest (monitor_core.preview_digest); a preview whose every answer failed writes none.
+- `POST /api/v2/monitors/system:health/preview`: the Health Monitor asked about the signals of its newest allowlisted
+  snapshots (`limit`, at most 10), with nothing done. Only the company's owner and Admins; charged and recorded as any
+  preview.
 - `POST /api/v2/monitors/{kind}:{id}`: a person saves a sweep Monitor there (new, or `monitor_id` at its `revision`,
   which must be a Monitor of that same place). Refused (422 `disabled`) while it carries typed questions, as every
   Monitor does: `save` is the write itself. A Monitor that can change a task (anything but leave_alone,
@@ -22,7 +27,7 @@ from typing import TYPE_CHECKING, Any, cast
 from fastapi import Request
 from pydantic import Field
 
-from . import api_routing
+from . import api_routing, health_monitor
 from . import hubdb as _hubdb
 from . import monitor_actions, monitor_core
 from . import stage_rules as _stage_rules
@@ -40,8 +45,11 @@ H: Any = _hubdb
 SR: Any = _stage_rules
 Row = dict[str, Any]
 
-KINDS = ("task", "stage", "pipeline", "company")
+KINDS = ("task", "stage", "pipeline", "company", "system")
+SYSTEMS = (health_monitor.TARGET,)  # the system Monitors there are: `system:health`
 PREVIEW_TASKS = 5  # open tasks a preview asks about, at most
+PREVIEW_SNAPSHOTS = health_monitor.SNAPSHOTS  # Health snapshots a system preview asks about, at most
+PREVIEW_SIGNALS = 10  # signals of those snapshots a system preview asks Decide about, at most
 LISTED = 200  # rules one listing returns, at most
 
 
@@ -61,7 +69,12 @@ class MonitorDraft(Contract):
 class MonitorPreview(Contract):
     monitor_id: str | None = Field(default=None, max_length=100, description="A saved Monitor to preview")
     draft: MonitorDraft | None = Field(default=None, description="Or a draft, as it would be saved")
-    limit: int = Field(default=3, ge=1, le=PREVIEW_TASKS, description="Open tasks to ask about, at most 5")
+    limit: int = Field(
+        default=3,
+        ge=1,
+        le=PREVIEW_SNAPSHOTS,
+        description="Open tasks to ask about, at most 5; for system:health, Health snapshots, at most 10",
+    )
 
 
 class MonitorSave(MonitorDraft):
@@ -75,6 +88,10 @@ def _on(c: Any, auth: Any, who: Any, on: str) -> Row:
     kind, _, ident = on.partition(":")
     if kind not in KINDS or (kind != "company" and not ident):
         raise Problem("validation", f"on is one of {', '.join(k + ':<id>' for k in KINDS)}", 422)
+    if kind == "system":
+        if ident not in SYSTEMS:
+            raise Problem("not_found", "No such system Monitor", 404)
+        return {"kind": kind, "id": ident, "pipeline_id": None, "stage_id": None}
     if kind == "task":
         row: Row = auth.task(c, who, ident, tags=False)
         if not row.get("pipeline_id"):
@@ -93,6 +110,8 @@ def _on(c: Any, auth: Any, who: Any, on: str) -> Row:
 
 
 def _level(rule: Row) -> str:
+    if rule.get("on_kind") == SR.SYSTEM:
+        return "system"
     if rule.get("target_id"):
         return "task"
     return "stage" if rule.get("stages") else ("pipeline" if rule.get("pipeline_id") else "company")
@@ -100,6 +119,8 @@ def _level(rule: Row) -> str:
 
 def _applies(rule: Row, place: Row) -> bool:
     level = _level(rule)
+    if level == "system" or place["kind"] == "system":
+        return level == place["kind"] and rule["target_id"] == place["id"]
     if level == "task":
         return place["kind"] == "task" and rule["target_id"] == place["id"]
     if level == "company":
@@ -137,9 +158,10 @@ def _view(rule: Row, may: bool) -> Row:
 
 def listing(c: Any, actor: str, place: Row) -> Row:
     """The sweep rules that watch `place`, grouped narrowest first."""
-    groups: dict[str, list[Row]] = {level: [] for level in ("task", "stage", "pipeline", "company")}
+    groups: dict[str, list[Row]] = {level: [] for level in ("task", "stage", "pipeline", "company", "system")}
     count = 0
-    for rule in SR.listed(c, place["pipeline_id"] or None):
+    system = place["kind"] == "system"
+    for rule in SR.listed(c, place["pipeline_id"] or None, system=system):
         if "timer" not in rule["events"] or not _applies(rule, place) or count >= LISTED:
             continue
         groups[_level(rule)].append(_view(rule, stage_rules_api.may_change(c, actor, rule["pipeline_id"] or None)))
@@ -194,7 +216,7 @@ router = api_routing.router()
         "Rules",
         "listMonitors",
         "The sweep Monitors and timers that watch a task, stage, pipeline or the company, grouped narrowest first",
-        parameters={"on": "task:<id>, stage:<id>, pipeline:<id> or company:"},
+        parameters={"on": "task:<id>, stage:<id>, pipeline:<id>, company: or system:health"},
     ),
 )
 def monitors_list(request: Request, deps: Injected, on: str = "company:") -> Row:
@@ -251,6 +273,8 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
     store = deps.store
     who: Any = request.state.identity
     deps.auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    if on.partition(":")[0] == "system":
+        return _system_preview(store, deps.auth, who, on, body)
     with _read(store) as c:
         place = _on(c, deps.auth, who, on)
         if not H.is_human(who.actor) or not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
@@ -272,7 +296,7 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
             monitor = _draft_monitor(shape)
         else:
             raise Problem("validation", "Preview a monitor_id or a draft", 422)
-        checks = _preview_tasks(c, deps.auth, who, place, body.limit, shape.get("cond"))
+        checks = _preview_tasks(c, deps.auth, who, place, min(body.limit, PREVIEW_TASKS), shape.get("cond"))
         items = [timers._item(c, check) for check in checks]
     engine = timers._engine(store)
     if engine is None:
@@ -315,6 +339,8 @@ def save(c: Any, auth: Any, who: Any, on: str, fields: Row) -> Row:
     """Save the Monitor `fields` (MonitorSave's shape) where `on` says, as `who`: new, or `monitor_id` at its
     `revision`. One that can change a task needs a preview of the same draft by the same person within the hour."""
     place = _on(c, auth, who, on)
+    if place["kind"] == "system":
+        raise Problem("forbidden", SR.BUILT_IN_SYSTEM, 403)
     if not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
         raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Monitors.", 403)
     monitor = _draft_monitor(fields)
@@ -352,6 +378,57 @@ def save(c: Any, auth: Any, who: Any, on: str, fields: Row) -> Row:
     if fields.get("monitor_id"):
         return {"id": SR.edit(c, who.actor, fields["monitor_id"], data, fields.get("revision"))["id"]}
     return {"id": SR.add(c, who.actor, data)["id"]}
+
+
+def _system_preview(store: Any, auth: Any, who: Any, on: str, body: MonitorPreview) -> Row:
+    """The Health Monitor asked about the signals of its newest allowlisted snapshots, with nothing done: only the
+    company's owner and Admins, never a draft (it is changed in code). One `monitor.preview` event, as any preview."""
+    with _read(store) as c:
+        place = _on(c, auth, who, on)
+        if not H.is_human(who.actor) or not stage_rules_api.may_change(c, who.actor, None):
+            raise Problem("forbidden", "Only the company's owner and Admins preview the Health Monitor.", 403)
+        if body.draft is not None or (body.monitor_id and body.monitor_id != health_monitor.HEALTH_ID):
+            raise Problem("validation", "The Health Monitor is built in: preview it as it is, with no draft", 422)
+        monitor = health_monitor.monitor(c)
+        snaps = health_monitor.snapshots(c, body.limit)
+    if monitor is None:
+        raise Problem("not_found", "The Health Monitor is off", 404)
+    pairs = health_monitor.preview_targets(snaps, PREVIEW_SIGNALS)
+    engine = health_monitor.engine(store)
+    if engine is None:
+        raise Problem("decide_unconfigured", "Decide is not configured: a Monitor cannot be previewed.", 409)
+    targets = [health_monitor.SignalTarget(signal) for _, signal in pairs]
+    asked = monitor_core.ask(store, engine, monitor, targets, preview=True, scope=f"person:{H.actor_id(who.actor)}")
+    results: list[Row] = []
+    for (snap, signal), answer in zip(pairs, asked.answers, strict=True):
+        found: Row = {"at": snap.get("at"), "signature": signal.get("signature"), "title": signal.get("title")}
+        if isinstance(answer, monitor_core.Limited):
+            raise Problem("limited", f"Too many previews: room again at {answer.until}", 429)
+        if isinstance(answer, BaseException):
+            results.append({**found, "error": str(getattr(answer, "code", "") or "failed")})
+            continue
+        verdict = monitor_core.decide(monitor, answer)
+        results.append({**found, "action": verdict["action"], "rule": verdict["rule"], "words": verdict["words"]})
+    where = _place_on(place)
+    shape: Row = {k: monitor.get(k) for k in monitor_core.DIGESTED}
+    sealed = monitor_core.preview_digest(shape, on=where, monitor_id=health_monitor.HEALTH_ID)
+    if results and all("error" in r for r in results):
+        return {"results": results, "snapshots": len(snaps), "event": None, "digest": sealed}
+    with store.transaction() as c:
+        event = H.event(
+            c,
+            who.actor,
+            "monitor.preview",
+            health_monitor.HEALTH_ID,
+            {
+                "on": where,
+                "digest": sealed,
+                "snapshots": len(snaps),
+                "signals": len(results),
+                "calls": len(asked.calls),
+            },
+        )
+    return {"results": results, "snapshots": len(snaps), "event": event["id"], "digest": sealed}
 
 
 @router.post("/api/v2/monitors/{on}")

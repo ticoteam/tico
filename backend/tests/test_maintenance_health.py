@@ -643,6 +643,18 @@ def three_new_problems(code_findings):
     ]
 
 
+def a_day_on(api):
+    """The Health limits' hits and deferrals moved a day back: what a day's wait leaves."""
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE limit_hits SET at=at-86400001 WHERE action LIKE 'health.%'")
+        row = c.execute("SELECT value FROM registry_metadata WHERE key='health-deferred'").fetchone()
+        if row:
+            waiting = {
+                sig: {**d, "retry_after": H.shift(d["retry_after"], days=-1)} for sig, d in json.loads(row[0]).items()
+            }
+            c.execute("UPDATE registry_metadata SET value=? WHERE key='health-deferred'", (json.dumps(waiting),))
+
+
 def wake_marker(api):
     with api.app.state.store.read() as c:
         row = c.execute("SELECT value FROM registry_metadata WHERE key=?", ("health-wake:pending",)).fetchone()
@@ -725,11 +737,11 @@ def _part_repeat(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     (task,) = agent_ops_tasks(api)
     run(api, now + timedelta(minutes=1))
     assert finding(api, "event_stream:R1")["occurrences"] == 2 and registry(api, "event_stream")["count"] == 2
-    assert said(api, task["id"], "Still there") == []  # a repeat within the day adds to the count only
-    run(api, now + timedelta(hours=25))
-    (comment,) = said(api, task["id"], "Still there")  # a day on: one comment, and no wake
-    assert "seen 3 times" in comment and registry(api, "event_stream")["count"] == 3
-    assert len(agent_ops_tasks(api)) == 1
+    assert said(api, task["id"], "Still there") == []  # a repeat adds to the count only
+    later = run(api, now + timedelta(hours=25))
+    # A day on, nothing changed: no "Still there" comment and no wake, only the count.
+    assert said(api, task["id"], "Still there") == [] and later["woke"] == 0
+    assert registry(api, "event_stream")["count"] == 3 and len(agent_ops_tasks(api)) == 1
 
 
 def _part_two_computers(api, runner, monkeypatch, hq=None, comments=None, clock=None):
@@ -781,8 +793,10 @@ def _part_clears(api, runner, monkeypatch, hq=None, comments=None, clock=None):
     assert agent_ops_tasks(api)[0]["status"] == "closed" and registry(api, "push_stuck")["cleared"] is True
     assert agent_ops_jobs(api) == jobs and not open_question(api, mark)
     assert run(api)["woke"] == 0 and len(said(api, task["id"], "Cleared at")) == 1  # cleared once
-    # The problem coming back opens a new task: the closed one stays closed.
+    # The problem coming back opens a new task, the next day (one a signature a day): the closed one stays closed.
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
+    assert run(api)["details"]["deferred"] and len(agent_ops_tasks(api)) == 1
+    a_day_on(api)
     back = run(api)
     (first, new) = agent_ops_tasks(api)
     assert back["woke"] == 1 and first["id"] == task["id"] and first["status"] == "closed"
@@ -812,13 +826,15 @@ def _part_person_wrote(api, runner, monkeypatch, hq=None, comments=None, clock=N
 
 
 def _part_reopens(api, runner, monkeypatch, hq=None, comments=None, clock=None):
-    # A task Agent Ops finished while the problem still shows: the next run opens a new one.
+    # A task Agent Ops finished while the problem still shows: a new one opens once the signature's day has passed.
     code_findings = _code_findings(monkeypatch)
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
     run(api)
     (first,) = agent_ops_tasks(api)
     with api.app.state.store.transaction() as c:
         TE.move(c, first["id"], TE.DONE, H.TICO_ACTOR, "fixed")
+    assert run(api)["details"]["deferred"] and len(agent_ops_tasks(api)) == 1
+    a_day_on(api)
     run(api)
     tasks = agent_ops_tasks(api)
     assert len(tasks) == 2 and tasks[0]["id"] == first["id"]
@@ -896,6 +912,9 @@ def _part_person_owned(api, runner, monkeypatch, hq=None, comments=None, clock=N
     cleared = run(api)
     assert cleared["woke"] == 0 and [row for row in comments[before:] if row[0] == first["id"]] == []
     code_findings[:] = [item("push_stuck", key="push_stuck:A", title="Pushes are stuck")]
+    same_day = run(api)  # one new task a signature a day: it waits for the limit
+    assert [d["signature"] for d in same_day["details"]["deferred"]] == [MH.signature("push_stuck")]
+    a_day_on(api)
     back = run(api)
     assert back["woke"] == 1 and said(api, first["id"], "Back:") == []
     (new,) = [t for t in agent_ops_tasks(api) if t["id"] != first["id"]]
@@ -1560,8 +1579,8 @@ def _part_own_key(api, runner, monkeypatch, hq=None, comments=None, clock=None):
 
 # ------------------------------------------------------------------------------------- the stories
 def _fresh(api, hq=None, comments=None):
-    """What a section of a story leaves behind, wiped: findings, reports, OKs, wakes and Health tasks (kept, renamed
-    and closed), so the next section starts as on a new install. Agent Ops is active again, the team rule back to its default."""
+    """What a section of a story leaves behind, wiped: findings, reports, OKs, wakes, Health tasks (kept, renamed
+    and closed) and the Health limits' hits, so the next section starts as on a new install. Agent Ops is active again, the team rule back to its default."""
     with api.app.state.store.transaction() as c:
         for (tid,) in c.execute("SELECT id FROM tasks WHERE title LIKE 'Health:%' AND status='open'").fetchall():
             H.task_close(c, H.TICO_ACTOR, tid, "A new section of the story.")
@@ -1570,7 +1589,10 @@ def _fresh(api, hq=None, comments=None):
         for table in ("health_findings", "health_reports", "invariant_state", "support_tickets"):
             c.execute(f"DELETE FROM {table}")
         c.execute("DELETE FROM ok_grants WHERE subject LIKE 'support:%'")
-        c.execute("DELETE FROM registry_metadata WHERE key LIKE 'health-%'")
+        c.execute(
+            "DELETE FROM registry_metadata WHERE key LIKE 'health-%' OR key LIKE 'health\\_monitor:%' ESCAPE '\\'"
+        )
+        c.execute("DELETE FROM limit_hits WHERE action LIKE 'health.%'")  # a new install has filed nothing today
         c.execute("DELETE FROM events WHERE action IN (?,?)", (L.BOT_ACTION, L.TASK_ACTION))
         c.execute("UPDATE bots SET state='active' WHERE id='botops'")
     set_rule(api, True)
