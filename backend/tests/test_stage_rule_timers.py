@@ -452,6 +452,35 @@ def test_an_edited_late_rule_wakes_the_owner_once_naming_the_rule(c, time_machin
     assert len(_owner_told(c, task_id, "Late")) == 1  # once per visit
 
 
+def test_a_persons_answer_restarts_an_in_stage_monitors_clock(c, time_machine):
+    monitor = SR.add(
+        c,
+        ANA,
+        {
+            "name": "Slow build",
+            "pipeline_id": "eng",
+            "event": "timer",
+            "timer": {"kind": "in_stage", "hours": 2},
+            "then": SR.MONITOR,
+            "questions": [{"id": "stuck", "type": "yes_no", "ask": "Is the build stuck?"}],
+            "then_map": {"rules": [{"if": {"stuck": "yes"}, "do": "wake_owner"}], "else": "leave_alone"},
+        },
+    )
+    building = _task(c, "eng", "Build", "bot:builder", "Build with a question")
+    X.settled(c)
+
+    def caught():
+        found = [r for r in T.monitor_rules(c) if r["id"] == monitor["id"]]
+        return [task["id"] for _rule, task in T._candidates(c, found, H.now())]
+
+    time_machine.shift(timedelta(hours=1, minutes=30))
+    _answer(c, building)
+    time_machine.shift(timedelta(hours=1))
+    assert caught() == []  # 2.5 h in Build, but 1 h since the answer
+    time_machine.shift(timedelta(hours=1))
+    assert caught() == [building]
+
+
 def test_a_persons_answer_restarts_the_late_clock_and_a_persons_turn_is_never_late(c, time_machine):
     _late(c, minutes=120)
     _late(c, stage="Review", minutes=120)
@@ -792,3 +821,59 @@ def test_an_urgent_match_judged_in_an_earlier_write_of_the_pass_still_wakes_its_
     T.sweep(c, only=set())  # the last write of the redo: no timer of its own, the wakes
     told = _told(c)
     assert len(told) == 1 and told[0][0] == "bot:lead" and _title(c, urgent) in told[0][1], told
+
+
+def test_a_managers_urgent_wakes_stop_at_their_limit_and_the_match_waits(c, time_machine):
+    from backend import limits
+
+    _rule(
+        c,
+        id=SR.URGENT_SUPPORT,
+        name="Urgent support waits",
+        pipeline_id="eng",
+        timer={"kind": "quiet", "hours": 1},
+        then="tell_manager",
+    )
+    urgent = _task(c, "eng", "Build", "bot:builder", "Urgent")
+    visit = c.execute("SELECT id FROM visits WHERE task_id=? AND left_at IS NULL", (urgent,)).fetchone()[0]
+    c.execute(
+        "INSERT INTO stage_rule_marks(rule_id,task_id,mark,outcome,manager_id,matched_at) "
+        "VALUES(?,?,?,'pending','bot:lead',?)",
+        (SR.URGENT_SUPPORT, urgent, f"{visit}@{H.now()}", H.now()),
+    )
+    limits.take(c, "an-earlier-urgent-wake", {"bot:lead": T.URGENT_TELL})
+    # Its routine hour is spent too: only the urgent limit could wake it now.
+    c.execute(
+        "INSERT INTO stage_rule_marks(rule_id,task_id,mark,outcome,manager_id,matched_at,told_at) "
+        "VALUES('sr_routine',?,'earlier','told','bot:lead',?,?)",
+        (urgent, H.now(), H.now()),
+    )
+    T.sweep(c, only=set())
+    assert _told(c) == []
+    assert c.execute("SELECT outcome FROM stage_rule_marks WHERE mark<>'earlier'").fetchone()[0] == "pending"
+    time_machine.shift(timedelta(minutes=1, seconds=1))
+    T.sweep(c, only=set())
+    assert len(_told(c)) == 1
+
+
+def test_a_manager_whose_urgent_limit_is_spent_still_gets_its_routine_hourly_wake(c):
+    from backend import limits
+
+    _rule(
+        c,
+        id=SR.URGENT_SUPPORT,
+        name="Urgent support waits",
+        pipeline_id="eng",
+        timer={"kind": "quiet", "hours": 1},
+        then="tell_manager",
+    )
+    urgent = _task(c, "eng", "Build", "bot:builder", "Urgent")
+    visit = c.execute("SELECT id FROM visits WHERE task_id=? AND left_at IS NULL", (urgent,)).fetchone()[0]
+    c.execute(
+        "INSERT INTO stage_rule_marks(rule_id,task_id,mark,outcome,manager_id,matched_at) "
+        "VALUES(?,?,?,'pending','bot:lead',?)",
+        (SR.URGENT_SUPPORT, urgent, f"{visit}@{H.now()}", H.now()),
+    )
+    limits.take(c, "an-earlier-urgent-wake", {"bot:lead": T.URGENT_TELL})
+    T.sweep(c, only=set())
+    assert [who for who, _ in _told(c)] == ["bot:lead"]

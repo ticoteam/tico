@@ -73,6 +73,8 @@ CUTOVER_PREREQUISITES = {
         "20261117061834_holds_runaway.sql",
         "20261121121953_job_card_slots.sql",
     ),
+    # `org_rules.exact_check` exists before monitors_and_engine_cutover appends `org_rules.questions`.
+    "20261204085648_monitors_and_engine_cutover": ("20261121123745_org_rules_exact_check.sql",),
     # An index on outbound_actions: on a company at the floor, run newest first, the table is made first.
     "20261201155301_undo_botstatus_perf_indexes": ("20261122001930_outbound_actions.sql",),
     # Retires the per-stage Late rules late_stage_rules makes: on a company at the floor, run newest first, they are

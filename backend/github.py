@@ -174,7 +174,7 @@ def end_own_snooze(c, task_id, why):
         return True
     if E._turn_of(c, {**row, "snooze": None})[0] != row["owner_id"]:
         return False
-    E.unsnooze(c, task_id, E.SYSTEM, why)
+    E.unsnooze(c, task_id, E.SYSTEM, why, consequence="checks_done")  # `pr_checks_done` is its wake
     return True
 
 

@@ -3,7 +3,7 @@ people that act when the engine gives them a turn, and faults on.
 
 Faults: webhooks lost, repeated or late; GitHub down for a while; checks failing; the merge queue dropping a PR; Jev
 unsure, or its call failing; a bot's run crashing with nothing done. Bots act only on a wake the engine queued for them
-(the real wakes and ladder), people only when the task waits on them, and the daily release hour publishes what merged.
+(the real wakes, the Quiet floor), people only when the task waits on them, and the daily release hour publishes what merged.
 
 What must hold, every step: the never-stuck check and the rig's checks (no open task waits on nothing). At the end: both
 tasks Done within a week of simulated time, no task used more than 7 bot runs in a row without a change, and each task's
@@ -196,7 +196,9 @@ class SoftwareSim:
                 "SELECT 1 FROM requirements WHERE stage_id=? AND kind='page' AND withdrawn_at IS NULL", (stage,)
             ).fetchone()
         )
-        if (r.visit(task).get("level") or "owner") == "person":
+        from backend import question_marks as Q
+
+        if r.w.read(lambda c: bool(Q.on_task(c, task))):  # a ❓ asks them what to do: they say try again
             self._act(who, "person says try again", lambda c: E.try_again(c, task, who))
         elif has_page:
             self._act(who, "person OKs the page", lambda c: _ok(r, c, task, who))

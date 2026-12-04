@@ -3306,10 +3306,10 @@
    "pr_queue_removed"
   ]
  },
- "dropped from the queue, 3rd: the manager": {
+ "dropped from the queue, 3rd": {
   "stage": "Merge",
   "status": "open",
-  "level": "manager",
+  "level": "owner",
   "requirements": [
    {
     "kind": "pr_merged",
@@ -3352,11 +3352,11 @@
   "waiting": [
    [
     "bot",
-    "bot:eng-manager",
+    "bot:release",
     "Dropped from the merge queue: The merge group's checks failed (e2e)"
    ]
   ],
-  "turn": "bot:eng-manager",
+  "turn": "bot:release",
   "prs": [
    {
     "ref": "acme/app#1",
@@ -3441,8 +3441,8 @@
     "bot:builder"
    ],
    [
-    "<task>:<visit2>:manager:1:<ts>",
-    "bot:eng-manager"
+    "<task>:<visit2>:queue_removed:acme/app#1:<ts>",
+    "bot:release"
    ],
    [
     "<task>:<visit2>:queue_removed:acme/app#1:<ts>",
@@ -3465,10 +3465,10 @@
    "pr_queue_removed"
   ]
  },
- "dropped from the queue, 4th: a person": {
+ "dropped from the queue, 4th": {
   "stage": "Merge",
   "status": "open",
-  "level": "person",
+  "level": "owner",
   "requirements": [
    {
     "kind": "pr_merged",
@@ -3510,12 +3510,12 @@
   ],
   "waiting": [
    [
-    "person",
-    "human:ana",
-    "I'm stuck on Merge: I stopped 3 times without finishing. Can you help or tell me what to do?"
+    "bot",
+    "bot:release",
+    "Dropped from the merge queue: The merge group's checks failed (e2e)"
    ]
   ],
-  "turn": null,
+  "turn": "bot:release",
   "prs": [
    {
     "ref": "acme/app#1",
@@ -3611,8 +3611,12 @@
     "bot:builder"
    ],
    [
-    "<task>:<visit2>:manager:1:<ts>",
-    "bot:eng-manager"
+    "<task>:<visit2>:queue_removed:acme/app#1:<ts>",
+    "bot:release"
+   ],
+   [
+    "<task>:<visit2>:queue_removed:acme/app#1:<ts>",
+    "bot:release"
    ],
    [
     "<task>:<visit2>:queue_removed:acme/app#1:<ts>",

@@ -1110,6 +1110,7 @@ def add_rule(c, auth, who, body):
         "if_broken": _if_broken(body.get("if_broken") or "block"),
         "reviewer": _reviewer(c, body.get("reviewer")),
         "exact_check": _exact_json(body.get("exact_check")),
+        "questions": _questions_json(body.get("questions")),
         "status": status,
         "suggested_by": who.actor,
         "decided_by": who.actor if status == "active" else None,
@@ -1121,9 +1122,10 @@ def add_rule(c, auth, who, body):
     }
     c.execute(
         "INSERT INTO org_rules (id, kind, text, description, source_entity_id, cite, who, with_scope, "
-        "where_terms, toward_scope, applies_when, if_broken, reviewer, exact_check, status, suggested_by, decided_by, "
-        "decided_at, via, version, created_at, updated_at) VALUES (:id, :kind, :text, :description, :source_id, :cite, "
-        ":who, :with_scope, :where_terms, :toward_scope, :applies_when, :if_broken, :reviewer, :exact_check, :status, "
+        "where_terms, toward_scope, applies_when, if_broken, reviewer, exact_check, questions, status, suggested_by, "
+        "decided_by, decided_at, via, version, created_at, updated_at) VALUES (:id, :kind, :text, :description, "
+        ":source_id, :cite, :who, :with_scope, :where_terms, :toward_scope, :applies_when, :if_broken, :reviewer, "
+        ":exact_check, :questions, :status, "
         ":suggested_by, "
         ":decided_by, :decided_at, :via, :version, :created_at, :updated_at)",
         row,
@@ -1163,6 +1165,8 @@ def edit_rule(c, auth, who, rule_id, body):
         changes["with_scope"] = _json(scope_in(c, body["with"], flags=False))
     if body.get("if_broken") is not None:
         changes["if_broken"] = _if_broken(body["if_broken"])
+    if body.get("questions") is not None:
+        changes["questions"] = _questions_json(body["questions"])
     if body.get("reviewer") is not None:
         changes["reviewer"] = _reviewer(c, body["reviewer"])
     if body.get("where") is not None:
@@ -1187,9 +1191,11 @@ def edit_rule(c, auth, who, rule_id, body):
     return view(c, auth, who, stored, ctx, quote=False)
 
 
-def decide_rule(c, auth, who, rule_id, body, action, by_ok=False):
+def decide_rule(c, auth, who, rule_id, body, action, by_ok=False, decide=None):
     """accept | skip | retire. Accept and skip act on a suggestion; retire on a rule in force. A clerk's draft bound to
-    its task is accepted only by its OK there (`by_ok`, ok_given): what was shown is what is added."""
+    its task is accepted only by its OK there (`by_ok`, ok_given): what was shown is what is added. An accepted Block or
+    Escalate rule with questions needs Decide, as on create and edit (`needs_decide`); `decide` is (settings, the
+    decision model) as the route has them, else the server's own."""
     row = _get(c, rule_id)
     if who.role == "bot":
         raise Problem("forbidden", "A bot suggests a rule; a person accepts, skips or retires it", 403)
@@ -1212,6 +1218,11 @@ def decide_rule(c, auth, who, rule_id, body, action, by_ok=False):
         _check_manage(c, auth, who, scope, ctx)
         _exact_fits(row["toward_scope"], row["exact_check"])  # the check it is accepted with
         _check_version(row, body.get("version"))
+        if decide is None:
+            from . import judge as B
+
+            decide = (auth.settings, B.primary_engine(auth.settings))
+        needs_decide(c, decide[0], decide[1], row.get("questions"), row.get("if_broken"))
         before = _core(row)
         extra = {"decided_by": who.actor, "decided_at": H.now()}
         if scope != row["who"]:
@@ -2178,6 +2189,41 @@ EXACT_FIELD = (
 )
 
 
+# Typed questions are not a stable API: a rule's create takes none, and its edit only takes off the ones it has, so the
+# v2 document and the MCP tool table never write them.
+QUESTIONS_FIELD = "Only [], which takes off the typed Decide questions a rule already has; new ones are not taken here"
+
+
+def _questions_json(value):
+    """A gate's typed questions as stored, refused with a plain reason when they cannot be asked."""
+    from . import monitor_core
+    from .org_rule_check import GATE_ACTIONS
+
+    if value in (None, [], {}):
+        return "[]"
+    try:
+        monitor_core.from_stored("rule", "rule", value, GATE_ACTIONS, "hold", "pass")
+    except ValueError as exc:
+        raise Problem("validation", str(exc), 422) from None
+    return json.dumps(value, sort_keys=True)
+
+
+def needs_decide(c, settings, primary, questions, if_broken):
+    """Refuse turning on an enforcing gate (Block or Escalate) with typed questions while Decide is not configured: it
+    could never be checked, so it would hold every write it covers."""
+    from . import judge as B
+
+    if questions in (None, "[]") or (if_broken or "block") == "warn":
+        return
+    if not B.live(primary, c, settings):
+        raise Problem(
+            "decide_unconfigured",
+            "Decide is not configured, so a Block or Escalate rule with questions could never be checked. Set up Decide "
+            "first, or make the rule Warn.",
+            409,
+        )
+
+
 class RuleCreate(Contract):
     kind: Literal["internal", "external"]
     text: str = Field(min_length=1, max_length=TEXT_MAX)
@@ -2205,6 +2251,7 @@ class RuleEdit(Contract):
     reviewer: str | None = Field(default=None, max_length=200)
     where: list[str] | None = Field(default=None, max_length=WHERE_MAX)
     exact_check: dict | None = Field(default=None, description=EXACT_FIELD + "; {} takes it off")
+    questions: list[dict] | None = Field(default=None, max_length=0, description=QUESTIONS_FIELD)
 
 
 class RuleOk(Contract):
@@ -2494,6 +2541,12 @@ def rules_edit(request: Request, rule_id: str, body: RuleEdit, deps: Injected):
     data = _with_scopes(body, "who", "with")
 
     def work(c):
+        row = _get(c, rule_id)
+        questions = _questions_json(data["questions"]) if data.get("questions") is not None else row.get("questions")
+        if row["status"] == "active":
+            needs_decide(
+                c, store.settings, request.app.state.judge, questions, data.get("if_broken") or row["if_broken"]
+            )
         return edit_rule(c, auth, who, rule_id, data)
 
     mutate(request, body, work)
@@ -2550,7 +2603,7 @@ def rules_accept(request: Request, rule_id: str, body: RuleDecide, deps: Injecte
     data = {"version": body.version, "who": None if body.who is None else body.who.model_dump()}
 
     def work(c):
-        return decide_rule(c, auth, who, rule_id, data, "accept")
+        return decide_rule(c, auth, who, rule_id, data, "accept", decide=(store.settings, request.app.state.judge))
 
     result = mutate(request, body, work)
     return {"rule": _fresh(store, auth, who, rule_id), "due": result["due"]}

@@ -70,6 +70,7 @@ FAIL_OPEN = "fail_open"
 DEFAULT_NOTE = "default_note"
 QUIET = "caller_quiet"
 NO_RUN = "no_run"
+MONITOR_WAKE = "monitor_wake"  # a wake Monitor's settled wake (`settle_monitored`)
 BOT_TO_BOT = "bot_to_bot"
 # What a code action can do, for `action` rows (system_routines' THEN names). The task actions need a task; the event
 # actions (`wake_bot`, `send_webhook`) do not, so they also run from events without one (judge_event).
@@ -269,6 +270,9 @@ class Decision(NamedTuple):
     reason: Optional[str] = None  # the held_by mark when the message is written quiet here
     params: Optional[dict] = None
     by: Optional[str] = None  # task action's effective writer; event actions retain the row's creator
+    # (source kind, rule id, revision) of a wake rule with Decide questions: the message is written as a quiet note
+    # and kept in `monitor_pending` until the Monitor pass settles it (`settle_monitored`).
+    monitor: Optional[tuple] = None
 
 
 # A notice marked to run without its task. Nothing marks one now (the task it waited behind is gone with blocked_by);
@@ -566,6 +570,12 @@ def _row_decision(row, actor):
         if outcome == ACTION and params.get("action") in TASK_ACTIONS:
             by = dict(row).get("action_by") or (by if row["revision"] == 1 else None)
         return Decision(outcome, row["id"], None, params, by)
+    found = dict(row)
+    if H._json(found.get("questions"), []):
+        # A wake rule with Decide questions: no model call on this path. The message waits as a note until the
+        # Monitor pass judges it (`settle_monitored`); with Decide down the deterministic floor still wakes.
+        monitor = ("rules", str(row["id"]), int(found.get("revision") or 1))
+        return Decision(NOTE, row["id"], HOLD_ROW, params, None, monitor)
     return Decision(WAKE, row["id"], None, params)
 
 
@@ -666,6 +676,10 @@ def _judge(conn, actor, target, kind, refs, body, conv, in_reply_to, decided=Non
         return Decision(IGNORE, QUIET)
     if not wake_rules._would_queue(conn, actor, target, refs):
         return Decision(IGNORE, NO_RUN)
+    if actor == H.TICO_ACTOR and refs.get("monitor") and refs.get("monitor_action") == "wake":
+        # A wake Monitor's settled wake (`settle_monitored`): it was judged already, so no rule judges it again and no
+        # Monitor sets itself off.
+        return Decision(WAKE, MONITOR_WAKE)
     cause = wake_rules.CAUSE.get()
     floor = wake_rules.always_wakes(conn, actor, target, kind, refs, body, cause, in_reply_to)
     if _quiet(conn, target, floor):
@@ -679,6 +693,15 @@ def _judge(conn, actor, target, kind, refs, body, conv, in_reply_to, decided=Non
     if row is not None:
         if row.outcome in (WAKE, IGNORE):
             return row
+        if row.monitor:
+            # An awaited answer wakes before a Monitor holds it: Decide may only add wakes to the deterministic ones.
+            key = wake_rules.awaited(refs)
+            if key:
+                return (
+                    Decision(NOTE, MANAGER_NOTE, HOLD_ROW)
+                    if _quiet(conn, target, key)
+                    else Decision(WAKE, "awaited_" + key)
+                )
         urgent = urgent_rule(conn, actor, target, refs, conv, event)
         if urgent and not _quiet(conn, target, urgent):
             return Decision(WAKE, urgent)
@@ -750,6 +773,10 @@ def thread_wake(conn, message, bot, thread, mode="queue"):
         return "digest", rule
     if found.outcome == WAKE and not found.reason:
         return mode, rule
+    if found.monitor and message.get("id") and message.get("created_at"):
+        # The deferred delivery is held for the wake Monitor as a direct message is (H._write_message), so its pass
+        # may still wake the bot.
+        keep_monitored(conn, found, {**message, "recipient_id": bot})
     return "defer", rule
 
 
@@ -1670,3 +1697,211 @@ def event_types(request: Request, deps: Injected, group: str | None = None):
     auth = deps.auth
     auth.domain(request.state.identity)
     return {"items": CAT.listing(group)}
+
+
+# ----------------------------------------------------------------------------- wake Monitors
+PENDING_LEASE = 50  # messages one Monitor pass settles, at most
+PENDING_LEASE_S = 300
+PENDING_RETRY_S = 300  # a message Decide could not judge is asked again after this
+PENDING_GIVE_UP_S = (
+    1800  # and after this long it stays the note it is (the deterministic floor already woke what it must)
+)
+WAKE_ACTIONS = ("wake", "note")
+MONITOR_LEAD = "A message here needs you"
+
+
+def monitored(conn, rule_id):
+    """The wake rule as a Monitor reads it: its id, name, questions and what the answers do. `questions` holds a list
+    (wake when every yes/no question is answered yes) or {"questions": [...], "then_map": {...}} over WAKE_ACTIONS."""
+    from . import monitor_core
+
+    from . import redesign_migration
+
+    row = conn.execute("SELECT * FROM rules WHERE id=?", (rule_id,)).fetchone()
+    # A rule the redesign moved into a "What wakes" automation is read back from it, as `_table_decision` reads it.
+    found = dict(row) if row else next((r for r in redesign_migration.wake_rows(conn) if r["id"] == rule_id), None)
+    if not found:
+        return None
+    monitor = monitor_core.from_stored(
+        str(found["id"]), str(found.get("note") or found["id"]), found.get("questions"), WAKE_ACTIONS, "wake", "note"
+    )
+    if monitor is None:
+        return None
+    return {**monitor, "revision": int(found.get("revision") or 1), "enabled": bool(found.get("enabled"))}
+
+
+def keep_monitored(conn, decision, message):
+    """The message a wake Monitor holds, written as a note: one `monitor_pending` row per delivery, in the writer's
+    transaction, so it is settled after the commit (`settle_monitored`)."""
+    source, rule_id, revision = decision.monitor
+    conn.execute(
+        "INSERT OR IGNORE INTO monitor_pending (message_id, recipient_id, source_kind, rule_id, rule_revision, "
+        "created_at) VALUES (?,?,?,?,?,?)",
+        (message["id"], message["recipient_id"], source, rule_id, revision, message["created_at"]),
+    )
+
+
+def settle_monitored(store, at=None, *, engine=...):
+    """The Monitor pass over held messages: lease them (a short write), check each still stands and its recipient
+    may still read it, ask Decide with no transaction held, then settle each in its own short write, fenced on its
+    lease and its rule's revision: `enqueued` (a Tico notice carrying it wakes the bot), `kept_note`, `superseded` (the
+    message or the rule changed) or `failed_floor` (Decide could not judge it in time: it stays the note it is).
+    `engine` is a test's fake; by default judge.server_engine."""
+    from . import judge as decide
+    from . import monitor_core
+
+    at = str(at or H.now())
+    done = {"settled": 0}
+    token = H.new_id()
+    with store.transaction() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM monitor_pending WHERE state='pending' AND (lease_until IS NULL OR lease_until <= ?) "
+                "ORDER BY created_at LIMIT ?",
+                (at, PENDING_LEASE),
+            ).fetchall()
+        ]
+        for row in rows:
+            conn.execute(
+                "UPDATE monitor_pending SET lease_token=?, lease_until=? WHERE message_id=? AND recipient_id=?",
+                (token, H.shift(at, seconds=PENDING_LEASE_S), row["message_id"], row["recipient_id"]),
+            )
+    if not rows:
+        return done
+    if engine is ...:
+        with store.read() as c:
+            engine = decide.server_engine(store, c, decide.primary_engine(store.settings, store))
+    by_rule = {}
+    for row in rows:
+        by_rule.setdefault(row["rule_id"], []).append(row)
+    for rule_id, held in by_rule.items():
+        with store.read() as c:
+            try:
+                monitor = monitored(c, rule_id)
+            except ValueError:
+                monitor = False
+            items, asked_rows, gone = [], [], []
+            for row in held:
+                item = _pending_item(c, row, monitor)
+                if item is None:
+                    gone.append(row)
+                else:
+                    items.append(item)
+                    asked_rows.append(row)
+        if monitor is False:
+            # A stored rule whose questions no longer read as a Monitor cannot be judged: its messages stay the notes
+            # they are, and the other rules' messages are still settled.
+            for row in held:
+                _settle_pending(store, token, row, "failed_floor", at)
+                done["settled"] += 1
+            continue
+        for row in gone:
+            _settle_pending(store, token, row, "superseded", at)
+            done["settled"] += 1
+        if not items:
+            continue
+        asked = monitor_core.ask(store, engine, monitor, items)
+        for row, answer in zip(asked_rows, asked.answers, strict=True):
+            if isinstance(answer, BaseException):
+                late = row["created_at"] < H.shift(at, seconds=-PENDING_GIVE_UP_S)
+                if late or getattr(answer, "code", "") == "unconfigured":
+                    _settle_pending(store, token, row, "failed_floor", at)
+                    done["settled"] += 1
+                else:
+                    _retry_pending(store, token, row, at)
+                continue
+            verdict = monitor_core.decide(monitor, answer)
+            _settle_pending(store, token, row, "enqueued" if verdict["action"] == "wake" else "kept_note", at, monitor)
+            done["settled"] += 1
+    return done
+
+
+def _standing(conn, row, *, open_task=False):
+    """(message, task) while the held message still stands for its recipient, else None: not deleted or edited, and
+    readable by them as a run of theirs would read it at its claim (execution.start_claimed: the message, and the
+    thread still addressing them), its task too: a row marked `restricted` is read message by message, as the claim
+    reads it, never let through on its thread alone. `open_task`: its task, if any, is still open."""
+    message = H.message(conn, row["message_id"])
+    if not message or message.get("deleted_at") or message.get("edited_at"):
+        return None
+    recipient = str(row["recipient_id"])
+    conv = H.conversation(conn, message["conversation_id"])
+    task = H.task(conn, conv["task_id"]) if conv and conv.get("task_id") else None
+    if task and (not H.task_private_readable(conn, recipient, task) or (open_task and task["status"] != "open")):
+        return None
+    if H.is_bot(recipient):
+        from . import execution, threads
+
+        if not execution.job_message_readable(conn, H.actor_id(recipient), dict(message)):
+            return None
+        if not threads.still_addressed(conn, dict(message), recipient):
+            return None
+    return message, task
+
+
+def _pending_item(conn, row, monitor):
+    """The held message as a Monitor target, or None when it no longer stands: the rule is gone, off or changed, the
+    message was deleted or edited, or its recipient may no longer read it (`_standing`). Checked before any of it is
+    sent to Decide."""
+    from . import monitor_core
+
+    if not monitor or not monitor["enabled"] or monitor["revision"] != int(row["rule_revision"] or 1):
+        return None
+    found = _standing(conn, row)
+    if found is None:
+        return None
+    message, task = found
+    private = bool(task and H.task_private(conn, task))
+    sender = str(message["sender_id"] or "")
+    by = "bot" if H.is_bot(sender) else "person" if H.is_human(sender) else "tico"
+    return monitor_core.Item(
+        id=str(message["id"]),
+        target={"kind": "message", "to": "you", "in": "a task" if task else "a chat"},
+        facts={"from": by, "kind": str(message["kind"] or "")},
+        evidence=[{"by": by, "at": str(message["created_at"] or ""), "text": str(message["body"] or "")}],
+        private=private,
+        reader_key=f"recipient:{row['recipient_id']}",
+        mark=str(message["id"]),
+    )
+
+
+def _retry_pending(store, token, row, at):
+    with store.transaction() as conn:
+        conn.execute(
+            "UPDATE monitor_pending SET lease_token=NULL, lease_until=? WHERE message_id=? AND recipient_id=? "
+            "AND lease_token=?",
+            (H.shift(at, seconds=PENDING_RETRY_S), row["message_id"], row["recipient_id"], token),
+        )
+
+
+def _settle_pending(store, token, row, state, at, monitor=None):
+    """One held message settled, if this pass still holds it. `enqueued` writes Tico's notice that carries it to the
+    recipient (refs.carries), which wakes the bot through the rules untouched (`_judge`, MONITOR_WAKE)."""
+    with store.transaction() as conn:
+        held = conn.execute(
+            "SELECT 1 FROM monitor_pending WHERE message_id=? AND recipient_id=? AND lease_token=? AND state='pending'",
+            (row["message_id"], row["recipient_id"], token),
+        ).fetchone()
+        if not held:
+            return
+        if state == "enqueued":
+            # Fenced again in this write: the rule still on at its revision, the message still readable by its
+            # recipient and still addressed to them, its task still open. Anything else is superseded.
+            current = monitored(conn, row["rule_id"])
+            found = _standing(conn, row, open_task=True)
+            stands = bool(current and current["enabled"] and current["revision"] == int(row["rule_revision"] or 1))
+            if not stands or found is None:
+                state = "superseded"
+            else:
+                message = found[0]
+                conv = H.conversation(conn, message["conversation_id"])
+                refs = {"monitor": row["rule_id"], "monitor_action": "wake", "carries": row["message_id"]}
+                name = (monitor or current)["name"]
+                lead = f"{MONITOR_LEAD} (Monitor {name})."
+                H._write_message(conn, H.TICO_ACTOR, row["recipient_id"], lead, conv, "notice", refs, None, None)
+        conn.execute(
+            "UPDATE monitor_pending SET state=?, settled_at=?, lease_token=NULL, lease_until=NULL "
+            "WHERE message_id=? AND recipient_id=?",
+            (state, at, row["message_id"], row["recipient_id"]),
+        )

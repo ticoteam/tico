@@ -325,17 +325,23 @@ class Rig:
                 total[k] = total.get(k, 0) + n
         return total
 
-    def ladder(
-        self, task: str, during: Callable[[str], None] | None = None, hours: float = 12
+    def asked(self, task: str) -> list[tuple[str, str]]:
+        """(person, bot) of each open ❓ on the task."""
+        from backend import question_marks as Q
+
+        return self.w.read(lambda c: [(str(m["person_id"]), str(m["bot_id"])) for m in Q.on_task(c, task)])
+
+    def stall(
+        self, task: str, during: Callable[[str], None] | None = None, hours: float = 80
     ) -> list[tuple[str, float, str]]:
-        """Every bot run on this task ends at once with nothing changed, until a person has it. Returns each run as
-        (bot, seconds since the run before it ended, wake), and checks a pass every 10 seconds around each due time."""
-        H = _h()
+        """Every bot run on this task ends at once with nothing changed, until a person is asked (a ❓ on it). Returns
+        each run as (bot, seconds since the run before it ended, wake). Between runs the clock moves an hour at a time,
+        with a pass after each."""
         out: list[tuple[str, float, str]] = []
         last = Wd.parse(self.w.now())
         limit = last.timestamp() + hours * 3600
         while Wd.parse(self.w.now()).timestamp() < limit:
-            if (self.visit(task).get("level") or "owner") == "person":
+            if self.asked(task):
                 return out
             ran = False
             for bot in Wd.BOTS:
@@ -349,14 +355,8 @@ class Rig:
             if ran:
                 self.check()
                 continue
-            due = self.visit(task).get("next_try_at")
-            if due and due > self.w.now():
-                gap = (Wd.parse(due) - Wd.parse(self.w.now())).total_seconds()
-                if gap > 10:
-                    self.w.shift(gap - 10)
-                    self.check()  # one pass just before it is due: nothing goes out early
+            self.w.shift(3590)
             self.later(10)
-        del H
         return out
 
 
@@ -460,37 +460,24 @@ def run(case: Scenario, seed: int = 1) -> None:
         case.run(r)
 
 
-# ----------------------------------------------------------------------------- the ladder
-# backend/never_stuck.py GAPS after a run that finished: no wake 2 minutes on, the third within the prompt cache's
-# hour. A run cut off (a crash, a limit) is retried after 2 minutes instead.
-LADDER_GAPS = [900, 900, 3000]
-
-
-def _check_ladder(r: Rig, task: str, runs: list[tuple[str, float, str]], owner: str) -> None:
-    """Scenario 1's shape: one start and 3 tries for the owner, 3 for the manager bot, then the ladder rests and nothing
-    more is woken for it. No quiet timer reaches a manager (Quiet bot tasks is retired), so the bot that stalled asks a
-    person who reads it, with a ❓ in that person's Needs you alone (never_stuck.ask_person)."""
-    expect(len(runs) == 7, f"{len(runs)} runs, not 7: {runs}")
-    expect([b for b, _, _ in runs] == [owner] * 4 + [MANAGER] * 3, f"who ran: {runs}")
-    gaps = [g for _, g, _ in runs[1:4]]
-    expect(
-        all(want <= got <= want + 10 for want, got in zip(LADDER_GAPS, gaps, strict=True)),
-        f"the owner was woken {gaps} seconds after each stop, not 15 min, 15 min and 50 min",
-    )
-    expect(r.visit(task).get("level") == "person", "the ladder did not rest")
-    expect(r.waits(task)[:1] == [("person", ANA)], f"the stalled bot did not ask Ana: {r.waits(task)}")
+# ----------------------------------------------------------------------------- a bot that stops early
+def _check_stall(r: Rig, task: str, runs: list[tuple[str, float, str]], owner: str) -> None:
+    """Scenario 1's shape: the owner's start is its only run. The pass wakes no bot again for a run that finished:
+    whether it stalled is its Monitors' to judge (none here, with no Decide), and under them the Quiet floor asks a
+    person who reads it after three quiet days, with a ❓ in that person's Needs you alone (never_stuck.quiet_floor)."""
+    expect([b for b, _, _ in runs] == [owner], f"who ran: {runs}")
+    expect(r.asked(task) == [(ANA, owner)], f"the Quiet floor asked {r.asked(task)}, not Ana for {owner}")
     listed = [p for p in Wd.PEOPLE if any(t == task for _, t in r.needs_tasks(p))]
     expect(listed == [ANA], f"the task is in {listed}'s Needs you, not Ana's alone")
-    expect(r.runs(task) == 7, f"{r.runs(task)} runs in all")
     before = r.runs(task)
     r.later(hours=5)
-    expect(r.queued(task) == 0 and r.runs(task) == before, "a bot was woken after the ladder rested")
+    expect(r.queued(task) == 0 and r.runs(task) == before, "a bot was woken after a person was asked")
 
 
 @scenario(1, "A bot stops early with nothing changed")
 def s01(r: Rig) -> None:
     task = r.task(ANA, "Write the launch note", assignee=BUILDER)
-    _check_ladder(r, task, r.ladder(task), BUILDER)
+    _check_stall(r, task, r.stall(task), BUILDER)
 
 
 @scenario(2, "A bot comments 'working on it' and stops")
@@ -501,7 +488,7 @@ def s02(r: Rig) -> None:
     def comment(bot: str) -> None:
         r.ok(bot, lambda c: H.task_comment(c, bot, task, "Working on it."), "the bot comments")
 
-    _check_ladder(r, task, r.ladder(task, comment), BUILDER)
+    _check_stall(r, task, r.stall(task, comment), BUILDER)
 
 
 @scenario(42, "A bot @s a person in the conversation and stops")
@@ -514,10 +501,10 @@ def s42(r: Rig) -> None:
         r.ok(bot, lambda c: H.task_comment(c, bot, task, "@ben can you look at the intro?"), "the bot @s Ben")
         turns.append(r.waits(task))
 
-    runs = r.ladder(task, mention)
+    runs = r.stall(task, mention)
     expect(turns and turns[0] == [("bot", BUILDER)], f"after the @ the task waits on {turns[:1]}")
     expect(not any(n.get("task_id") == task for n in r.needs(BEN)), "a bot's @ put the task in Ben's Needs you")
-    _check_ladder(r, task, runs, BUILDER)
+    _check_stall(r, task, runs, BUILDER)
 
 
 @scenario(3, "A wake is lost")
@@ -538,7 +525,6 @@ def s03(r: Rig) -> None:
             break
     back = r.wakes(task, BUILDER)[-1]
     expect(passes == 1, f"the wake came back {10 * passes} seconds later, not on the next pass, as {back[2]!r}")
-    expect(r.visit(task).get("tries") == 0, "the lost wake was counted as a try")
 
 
 @scenario(4, "A crash at any point inside a move")
@@ -632,10 +618,8 @@ def s07(r: Rig) -> None:
     rows = [n for p in Wd.PEOPLE for n in r.needs(p) if n["kind"] == "paused"]
     expect(len(rows) == 1 and sorted(rows[0]["tasks"]) == sorted(tasks), f"paused rows: {rows}")
     queued = sum(r.queued(t) for t in tasks)
-    for t in tasks:
-        r.end(r.start(t, BUILDER))
-    r.later(hours=3)
-    expect(sum(r.queued(t) for t in tasks) == 0, f"a bot out of credit was woken ({queued} queued before)")
+    r.later(hours=3)  # its wakes wait for it: nothing more is written while it cannot run
+    expect(sum(r.queued(t) for t in tasks) == queued, f"a bot out of credit was woken ({queued} queued before)")
     r.raw(lambda c: c.execute("DELETE FROM registry_metadata WHERE key='cloud-access'"))
     r.later(minutes=5)
     expect(all(r.waits(t) == [("bot", BUILDER)] for t in tasks), "the tasks did not carry on")
@@ -702,27 +686,28 @@ def s09(r: Rig) -> None:
 @scenario(10, "A bot snoozes with no end date")
 def s10(r: Rig) -> None:
     from backend import task_engine as E
+    from backend import waiting_on as W
+    from backend.store import H
 
     task = r.task(ANA, "Plant the bulbs", assignee=BUILDER)
     r.ran(task, BUILDER)
     version = r.row(task)["version"]
     r.ok(BUILDER, lambda c: E.snooze(c, task, BUILDER, "Parked until spring", None, version), "the bot snoozes")
     expect(r.waits(task)[0] == ("snoozed", BUILDER), f"waits {r.waits(task)}")
-    from backend import waiting_on as W
-
     head = r.w.read(lambda c: W.waiting_on(c, task))[0]
-    expect(head.until is None and head.line == "Parked until spring", f"not On ice: {head}")  # On ice: no end date
-    told = [w for w in r.wakes(task, MANAGER) if w[0].startswith("on_ice")]
-    expect(len(told) == 1, f"the manager bot was told {len(told)} times")
-    expect(r.queued(task, MANAGER) == 0, "telling the manager bot started a run")
-    r.later(days=10)
-    expect(len([w for w in r.wakes(task, MANAGER) if w[0].startswith("on_ice")]) == 1, "told again")
-    expect(r.queued(task) == 0, "something woke for a task on ice")
+    week = H.shift(r.w.now(), days=E.BOT_SNOOZE_DEFAULT_DAYS)
+    expect(head.until is not None and head.until[:13] == week[:13], f"not snoozed for a week: {head}")
+    r.later(days=6)
+    expect(r.queued(task) == 0, "something woke for a snoozed task")
+    r.later(days=1, minutes=5)
+    expect(not r.row(task).get("snooze"), "the snooze did not end after a week")
+    expect(r.queued(task, BUILDER) == 1, "its end did not wake the bot once")
 
 
 @scenario(11, "A snoozed task in a full stage")
 def s11(r: Rig) -> None:
     from backend import task_engine as E
+    from backend.store import H
 
     tasks = []
     for n in range(4):
@@ -735,9 +720,7 @@ def s11(r: Rig) -> None:
     version = r.row(tasks[0])["version"]
     r.ok(
         WRITER,
-        lambda c: E.snooze(
-            c, tasks[0], WRITER, "Waiting on the printer", r.w.now()[:4] + "-12-31T00:00:00.000000Z", version
-        ),
+        lambda c: E.snooze(c, tasks[0], WRITER, "Waiting on the printer", H.shift(r.w.now(), days=20), version),
         "the writer snoozes one",
     )
     r.check()
@@ -1040,8 +1023,11 @@ def s36(r: Rig) -> None:
 def s37(r: Rig) -> None:
     from backend import task_engine as E
 
+    from backend import limits
+
     task = r.task(ANA, "Renew the domain", assignee=BUILDER)
-    for n in range(3):
+    most = limits.CEILINGS[E.SNOOZE_LIMIT]["day"]
+    for n in range(most):
         version = r.row(task)["version"]
         until = _h().shift(r.w.now(), seconds=600)
         r.ok(
@@ -1054,16 +1040,14 @@ def s37(r: Rig) -> None:
         r.later(minutes=11)
         expect(not r.row(task).get("snooze"), "the snooze did not end")
     version = r.row(task)["version"]
-    level = r.visit(task).get("level")
     refused = r.refused(
         BUILDER,
         lambda c: E.snooze(c, task, BUILDER, "Still down", _h().shift(r.w.now(), seconds=600), version),
         "task_snooze_limit",
-        "snooze 4",
+        f"snooze {most + 1}",
     )
     expect("depends_on" in str(refused), f"the refusal says {refused}")
-    expect(not r.row(task).get("snooze"), "the fourth snooze was taken")
-    expect(r.visit(task).get("level") == level, f"level {r.visit(task).get('level')}, not {level}")
+    expect(not r.row(task).get("snooze"), "the snooze past the limit was taken")
     r.later(10)
     expect(r.queued(task, MANAGER) == 0, "the manager bot was handed a snooze the pipeline refused")
 
@@ -1241,7 +1225,7 @@ def c_file_into(r: Rig) -> None:
 
 
 # ----------------------------------------------------------------------------- extra checks
-@extra("clock-back", "The clock goes back a little: nothing breaks and the ladder still ends at a person")
+@extra("clock-back", "The clock goes back a little: nothing breaks and the Quiet floor still asks a person")
 def c_clock_back(r: Rig) -> None:
     task = r.task(ANA, "Water the plants", assignee=BUILDER)
     for back in (5, 30, 90):
@@ -1249,8 +1233,8 @@ def c_clock_back(r: Rig) -> None:
         r.later(minutes=3)
         r.w.shift(-back)
         r.check()
-    runs = r.ladder(task, hours=24)
-    expect(r.visit(task).get("level") == "person", f"after the clock went back the ladder did not end: {runs}")
+    runs = r.stall(task)
+    expect(r.asked(task) == [(ANA, BUILDER)], f"after the clock went back nobody was asked: {runs}")
     expect(r.runs(task) <= 7, f"{r.runs(task)} runs")
 
 

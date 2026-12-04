@@ -70,12 +70,11 @@ def _park(c, task, thread, sent):
     )
 
 
-def test_reply_wakes_the_turn_once_without_spending_a_try(c):
+def test_reply_wakes_the_turn_once(c):
     task = X.new_task(c, OWNER, "Check with customer")
     tid = task["id"]
     thread = _thread(c)
     sent = _message(c, thread, OWNER)
-    c.execute("UPDATE visits SET tries=3,level='manager' WHERE id=?", (task["visit"]["id"],))
     parked = _park(c, task, thread, sent)
     assert not task_wakes.queued(c, tid, OWNER)
 
@@ -84,7 +83,6 @@ def test_reply_wakes_the_turn_once_without_spending_a_try(c):
 
     fresh = E.task(c, tid)
     assert fresh["snooze"] is None
-    assert (fresh["visit"]["tries"], fresh["visit"]["level"]) == (0, "owner")
     assert task_wakes.queued(c, tid, OWNER)
     wakes = c.execute("SELECT body FROM messages WHERE wake_key LIKE ?", (f"{tid}:%:reply:%",)).fetchall()
     assert len(wakes) == 1 and "A customer replied" in wakes[0][0]

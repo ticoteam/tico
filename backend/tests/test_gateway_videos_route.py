@@ -745,19 +745,18 @@ def needs_told(store, write):
         return {r[0] for r in c.execute("SELECT subject_id FROM changes WHERE topic='needs' AND seq>?", (mark,))}
 
 
-def test_a_reassignment_that_resets_the_ladder_moves_both_needs_you(api, monkeypatch):
+def test_a_reassignment_to_nobody_moves_both_needs_you(api, monkeypatch):
     from backend import task_engine as E
 
     connect(api)
     task, token = turn(api)
     unknown_now(api, token, "Kettle wide", monkeypatch)
     store = api.app.state.store
-    with store.transaction() as c:  # the ladder brought the card to cara: its shots wait on her; ben owns the pipeline
+    with store.transaction() as c:  # cara owns the card: its shots wait on her; ben owns the pipeline
         c.execute("UPDATE pipelines SET owner_id='human:ben' WHERE id=?", (task["pipeline_id"],))
-        sql = "UPDATE visits SET level='person', person_id='human:cara' WHERE task_id=? AND left_at IS NULL"
-        c.execute(sql, (task["id"],))
+        E.reassign(c, task["id"], "human:cara", "human:ana")
         assert paid_renders.holder(c, task["id"]) == "human:cara"
-    # Nobody has it now, and the ladder starts again: its shots wait on the pipeline's owner, whom no task write names.
+    # Nobody has it now: its shots wait on the pipeline's owner, whom no task write names.
     told = needs_told(store, lambda c: E.reassign(c, task["id"], None, "human:ana"))
     with store.read() as c:
         assert paid_renders.holder(c, task["id"]) == "human:ben"

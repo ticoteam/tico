@@ -10,7 +10,7 @@ to an unrelated person here (`unrelated_task_managers`), so no org-chart line le
 
 import pytest
 
-from backend import never_stuck, pipeline_settings as PS, private_pipelines as PP
+from backend import pipeline_settings as PS, private_pipelines as PP
 from backend import bot_settings as BS
 from backend import task_engine as E
 from backend import waiting_on as W
@@ -269,11 +269,12 @@ def test_an_automation_hears_of_it_only_when_its_owner_reads_it(c, monkeypatch):
 
 
 # ----------------------------------------------------------------------------- never stuck
-def test_the_ladder_stays_with_people_who_read_it(c):
-    """The manager bot takes it (it reads it); a person after that is one who reads it: never Ben, the Admin."""
+def test_the_person_a_stalled_task_falls_to_reads_it(c):
+    """The person a Monitor's ask or the Quiet floor puts the task to (`person_for`) is one who reads it: never Ben,
+    the Admin."""
     made = H.task_create(c, "bot:ops", "Trademark search", "For the new name.", "bot:ops", pipeline="legal", lint=False)
     row = E.task(c, made["id"])
-    assert never_stuck._manager(c, row, {}) == LEGAL_BOT
+    assert H.task_private_readable(c, LEGAL_BOT, row)  # the manager bot reads it
     # Bots here report to an unrelated person, who reads their tasks as a bot party's manager: still a reader.
     first = W.person_for(c, row)
     assert first != BEN and H.task_private_readable(c, first, row)

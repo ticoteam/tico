@@ -224,7 +224,7 @@ def test_a_repo_whose_releases_a_person_cuts_waits_for_the_next_one_and_nobody_i
         assert [w.state for w in W.of(c, E.task(c, task_id))] == [W.SOURCE]
         for days in (0.1, 1, 3, 9):  # past the timer's day, and well past it
             done = NS.check(c, H.shift(H.now(), hours=days * 24))
-            assert (done["woken"], done["to_manager"], done["to_person"]) == (0, 0, 0)
+            assert not done["woken"] and not done["flagged"], done
         assert line(c, task_id) == waiting
         assert wakes(c, task_id) == [] and wakes(c, task_id, EM) == []  # neither the Release Owner nor the manager
         assert "stage_rule" not in X.events(c, task_id)  # the timer is on the bot's turn only

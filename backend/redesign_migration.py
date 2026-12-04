@@ -278,7 +278,7 @@ def _rule_step(n, row):
             conds.append({"field": "task." + str(key), "op": "is", "value": value})
     rule = {
         k: row[k]
-        for k in ("id", "scope_kind", "scope_id", "event", "position", "note", "created_by", "revision")
+        for k in ("id", "scope_kind", "scope_id", "event", "position", "note", "created_by", "revision", "questions")
         if k in row.keys()
     }
     # Saved inside the automation's flow under these keys since the cutover; the columns are created_at and updated_at.
@@ -1420,9 +1420,18 @@ def wake_rules_of(aid, flow):
                     "updated_at": source.get("updated") or "",
                     "revision": source.get("revision") or 1,
                     "action_by": source.get("action_by"),
+                    # A wake Monitor's Decide questions: without them the converted rule would wake on every match.
+                    "questions": _questions((source or {}).get("questions")),
                 }
             )
     return out
+
+
+def _questions(saved):
+    """A rule's Decide questions as the rules table holds them: JSON text, or None for none."""
+    if isinstance(saved, str):
+        return saved or None
+    return json.dumps(saved) if saved else None
 
 
 def _stages_of(c, pipeline_id):

@@ -550,9 +550,8 @@ def test_reopen_needs_a_note_and_goes_back_to_the_stage_the_task_left(c, build):
     assert again["version"] == closed["version"] + 1
 
 
-def test_reassign_is_a_move_it_resets_the_tries_and_drops_the_old_owners_wakes(c, general):
+def test_reassign_is_a_move_and_drops_the_old_owners_wakes(c, general):
     row = X.new_task(c, ANA, "Write the launch note", assignee="bot:builder")
-    c.execute("UPDATE visits SET tries=2, level='manager' WHERE id=?", (row["visit"]["id"],))
     moved = E.reassign(c, row["id"], "bot:reviewer", ANA, "Reviewer knows the product")
     assert (moved["owner_id"], moved["assignee_id"], moved["version"]) == (
         "bot:reviewer",
@@ -564,7 +563,7 @@ def test_reassign_is_a_move_it_resets_the_tries_and_drops_the_old_owners_wakes(c
         (row["id"],),
     ).fetchone()
     assert tuple(change) == ("bot:builder", "bot:reviewer")
-    assert (moved["visit"]["id"], moved["visit"]["tries"], moved["visit"]["level"]) == (row["visit"]["id"], 0, "owner")
+    assert moved["visit"]["id"] == row["visit"]["id"]
     states = dict(
         c.execute(
             "SELECT m.recipient_id, j.state FROM jobs j JOIN messages m ON m.id = j.message_id WHERE m.wake_key LIKE ?",
@@ -574,21 +573,23 @@ def test_reassign_is_a_move_it_resets_the_tries_and_drops_the_old_owners_wakes(c
     assert states == {"bot:builder": "canceled", "bot:reviewer": "queued"}
 
 
-def test_snooze_a_bot_says_why_and_its_fourth_in_one_stage_is_refused(c, general):
+def test_snooze_a_bot_says_why_and_one_past_the_tasks_snooze_limit_is_refused(c, general):
+    from backend import limits
+
     row = X.new_task(c, ANA, "Chase the vendor", assignee="bot:builder")
     seen = row["version"]  # a snooze is not a move: the version stays
     with _refused("task_changed"):
         E.snooze(c, row["id"], "bot:builder", "Vendor replies later", "2026-11-14T00:00:00.000000Z")
     with _refused("task_why"):
         E.snooze(c, row["id"], "bot:builder", until="2026-11-14T00:00:00.000000Z", seen_version=seen)
-    for n in range(E.MAX_SNOOZES):
+    for n in range(limits.CEILINGS[E.SNOOZE_LIMIT]["day"]):
         out = E.snooze(c, row["id"], "bot:builder", f"Vendor replies later ({n})", "2026-11-14T00:00:00.000000Z", seen)
         assert out["snooze"]["why"].startswith("Vendor replies later")
         E.unsnooze(c, row["id"], ANA)
     with _refused("task_snooze_limit"):
         E.snooze(c, row["id"], "bot:builder", "Still waiting", "2026-11-20T00:00:00.000000Z", seen)
     out = E.task(c, row["id"])
-    assert out["snooze"] is None and out["visit"]["level"] == "owner"  # refused: nobody else has it
+    assert out["snooze"] is None  # refused, never shortened
     assert E.snooze(c, row["id"], ANA)["snooze"]["until_at"] is None  # a person needs no reason and no date
 
 

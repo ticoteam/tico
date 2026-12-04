@@ -265,7 +265,9 @@ def test_a_running_experiment_snoozed_to_its_end_date_wakes_then_and_is_not_late
         assert later(days=1) == {}
     assert not E.task(c, row["id"]).get("late") and X.wakes(c, row["id"]) == before
     assert later(days=1) == {"snoozes_ended": 1}
-    assert later(seconds=10) == {"woken": 1}
+    # Ending the snooze wakes the owner directly; a later beat writes no second wake.
+    assert later(seconds=10) == {}
+    assert len(X.wakes(c, row["id"])) == len(before) + 1
     assert X.wakes(c, row["id"])[-1][1] == OWNER
     assert not E.task(c, row["id"]).get("late")
 

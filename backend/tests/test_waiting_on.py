@@ -94,19 +94,6 @@ def test_a_task_waiting_for_a_worktree_is_paused_and_nobody_is_woken_for_it(c, g
     assert W.headline(c, row["id"]).state == "bot"
 
 
-def test_the_ladder_hands_the_turn_to_the_manager_bot_and_then_rests_with_the_bot(c, general):
-    row = X.new_task(c, ANA, "Write the launch note", assignee="bot:builder")
-    c.execute("UPDATE visits SET level='manager' WHERE id=?", (row["visit"]["id"],))
-    assert _states(c, row["id"]) == [("bot", "bot:manager")]
-    c.execute("UPDATE visits SET level='person' WHERE id=?", (row["visit"]["id"],))
-    # The ladder rests: the task stays with its bot, which nothing wakes now, and it is in no person's list.
-    waits = W.waiting_on(c, row["id"])
-    assert [(w.state, w.who, w.line) for w in waits] == [("bot", "bot:builder", "Say when the work is done")]
-    assert W.turn(c, E.task(c, row["id"]), waits) is None
-    assert W.turn(c, E.task(c, row["id"]), waits, resting=True) == "bot:builder"
-    assert W.needs(c, ANA) == []
-
-
 def test_snoozed_is_the_headline_and_the_rest_is_still_listed(c, general):
     row = X.new_task(c, ANA, "Chase the vendor", assignee="bot:builder")
     E.snooze(c, row["id"], "bot:builder", "Vendor replies by Nov 14", "2026-11-14T00:00:00.000000Z", row["version"])

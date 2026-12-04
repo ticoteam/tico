@@ -488,6 +488,8 @@ def _write_message(
         ":restricted, :legacy_audience, :channel, :direction, :connection_id, :source_message_id, :session_agent_id)",
         row,
     )
+    if decision is not None and getattr(decision, "monitor", None):
+        cast(Any, wake_rule_engine).keep_monitored(conn, decision, row)
     H.bump_task(conn, actor, conv, row, refs)  # a message that shows on an open task is an update to it
     if outside:
         conn.execute("UPDATE conversations SET last_message_at=? WHERE id=?", (row["created_at"], conv["id"]))

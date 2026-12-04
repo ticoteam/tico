@@ -304,6 +304,31 @@ def test_people_have_their_own_daily_call_cap(ruled):
     assert len(judge.calls) == 1
 
 
+def test_a_persons_own_write_is_checked_and_passes_when_the_bots_enforcing_room_is_spent(ruled, monkeypatch):
+    from backend import limits
+
+    api, judge = ruled
+    made = block_everyone(api)
+    monkeypatch.setitem(limits.CEILINGS, K.GATE_CALL, {"day": 1})
+    monkeypatch.setitem(limits.CEILINGS, K.GATE_HOLD, {"day": 1})
+    with api.app.state.store.transaction() as c:
+        limits.record(c, "flood", {K.GATE_COMPANY: K.GATE_CALL, f"rule:{made['id']}": K.GATE_HOLD})
+    assert "held" not in write(api, "cara-test", "The deploy is green.") and len(judge.calls) == 1
+    # Put on the hold path because the day's calls were spent, with no hold room left: unchecked, never held or refused.
+    spent = {
+        "author": "human:cara",
+        "operation": "message",
+        "outcome": "too_large",
+        "local": "day_cap",
+        "broken": [made["id"]],
+        "rules": [{"id": made["id"], "version": made["version"], "if_broken": "block", "text": COLOR}],
+    }
+    with api.app.state.store.transaction() as c:
+        got = K._fail_closed(c, spent)
+    assert (got["outcome"], got["broken"]) == ("unchecked", [])
+    assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["day_cap"]
+
+
 def test_people_calls_and_spend_are_counted_apart_from_the_bots(ruled):
     api, _ = ruled
     with api.app.state.store.transaction() as c:

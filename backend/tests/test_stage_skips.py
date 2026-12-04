@@ -324,7 +324,7 @@ def test_a_ready_task_snoozed_by_its_own_bot_still_gets_its_verdict_and_moves_on
     with store.transaction() as c:
         _skip_rule(c)
         row = X.new_task(c, OWNER, "Fix the typo", pipeline_id="flow")
-        E.snooze(c, row["id"], OWNER, "until checks pass", "2099-01-01T00:00:00Z", seen_version=row["version"])
+        E.snooze(c, row["id"], OWNER, "until checks pass", H.shift(H.now(), days=7), seen_version=row["version"])
         X.say_done(c, E.task(c, row["id"]))
         assert not E.move_on_past_own_snooze(c, row["id"], "Everything this stage asks is met")
         assert E.task(c, row["id"])["snooze"], "held for the verdict, still snoozed"

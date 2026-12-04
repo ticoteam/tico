@@ -348,6 +348,6 @@ def test_a_wake_to_a_bot_no_party_of_a_sent_back_ok_never_carries_its_line_or_no
     )
     H.task_answer(c, ANA, asked["task_id"], asked["requirement_id"], "no", "INV-7731-ACME is the wrong amount")
     row = E.task(c, asked["task_id"])
-    managers = task_wakes.body(c, row, f"Escalated. {N.MANAGER_HAS_IT}", to=OTHER)
+    managers = task_wakes.body(c, row, "Escalated to the manager.", to=OTHER)
     assert "INV-7731-ACME" not in managers and K.PRIVATE_LINE in managers
     assert "INV-7731-ACME" in task_wakes.body(c, row, to=SENDER)
