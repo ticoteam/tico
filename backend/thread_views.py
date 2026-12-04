@@ -495,7 +495,7 @@ def reply_excerpt(body: Any):
     return cut.rstrip(" ,.;:-") + "…"
 
 
-PERSONAL_AUDIENCES = ("personal", "participants", "home")
+PERSONAL_AUDIENCES = ("personal", "participants", "home", "shared")
 
 
 def reply_quotes(c: Any, v: Any, items: Any) -> dict[Any, Any]:
@@ -512,9 +512,7 @@ def reply_quotes(c: Any, v: Any, items: Any) -> dict[Any, Any]:
     places = {i.get("thread_id") or i.get("conversation_id") for i in items} - {None}
     threads_of = T._rows_by_id(
         c,
-        "SELECT x.id, x.parent_message_id, COALESCE(r.audience, "
-        + T._derived_audience("r").replace("%", "%%")
-        + ") AS audience FROM conversations x "
+        "SELECT x.id, x.parent_message_id, COALESCE(r.audience,'participants') AS audience FROM conversations x "
         "JOIN conversations r ON r.id=COALESCE(x.root_id, x.id) WHERE x.id IN (%s)",
         places,
     )
@@ -1083,8 +1081,7 @@ def _one_dm_pairs(c: Any, v: Any) -> dict[Any, Any]:
         for r in c.execute(
             "SELECT cv.id FROM thread_followers f JOIN conversations cv ON cv.id=f.thread_id WHERE f.actor=? "
             "AND f.following=1 AND f.notify<>'muted' AND cv.parent_id IS NULL AND cv.closed_at IS NULL "
-            f"AND cv.archived_at IS NULL AND (CASE WHEN COALESCE(cv.audience,'')='' THEN {T._derived_audience('cv')} "
-            "ELSE cv.audience END) IN ('personal','participants')",
+            "AND cv.archived_at IS NULL AND COALESCE(cv.audience,'participants') IN ('personal','participants')",
             (v.actor,),
         )
     ]
@@ -1365,7 +1362,7 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
     # A task's thread lists only while it has unread for the viewer, or an open @ of them (read or not, until they reply:
     # Needs you lists no @, #4762): its parties (maker, requester, owner) and anyone who posted in it are no reason on
     # their own. The full Threads page, the Tasks page and search still show it.
-    is_task = f"COALESCE(r.audience,{T._derived_audience('r')})='task'"
+    is_task = "COALESCE(r.audience,'participants')='task'"
     is_mentioned = "r.id IN (SELECT value FROM json_each(:mentioned))"
     where = [
         "r.parent_id IS NULL",
@@ -1382,7 +1379,7 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
     if sort == "important":
         where.append(f"({is_needing} OR {importance}>{thread_rank.NOISE})")
     positions = T._sidebar_positions(cursor)
-    is_dm = f"COALESCE(r.audience,{T._derived_audience('r')}) IN ('personal','participants')"
+    is_dm = "COALESCE(r.audience,'participants') IN ('personal','participants')"
 
     def section(test: Any, position: Any) -> tuple[list[Any], bool]:
         """One list's rows, ranked and paged by its own position, and whether more follow."""

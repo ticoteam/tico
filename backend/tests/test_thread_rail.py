@@ -678,8 +678,12 @@ def test_one_person_dms_never_read_the_rooms_of_the_tasks_one_follows(api):
         room = c.execute(
             "SELECT id FROM conversations WHERE task_id=? AND parent_id IS NULL", (task["id"],)
         ).fetchone()[0]
-        # As a task's room written before threads stored an audience is (most of TIDY's 19k rooms, Nov 19).
+        # Simulate a pre-migration NULL-audience task room, then run the Wave 1a-2 backfill migration.
         c.execute("UPDATE conversations SET audience=NULL, kind='task' WHERE id=?", (room,))
+        import importlib
+
+        importlib.import_module("backend.migrations.20261204210000_backfill_null_thread_audiences").up(c)
+        assert c.execute("SELECT audience FROM conversations WHERE id=?", (room,)).fetchone()[0] == "task"
         c.execute(
             "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
             "VALUES(?,?,'human:ben',1,'live','manual',?,?)",

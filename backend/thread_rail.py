@@ -40,13 +40,13 @@ CATCH_UP_BATCH = 100  # roots read and checked together
 CATCH_UP_SHOWN = 99  # `count` stops here (the sidebar badge), and the rail's `unread` with it
 ATTENTION_SCAN = 500  # open mentions and asks read for one Catch up
 DONE = 0  # a rail cursor's list that has no more rows
-EVERYONE_REFUSED = ("home", "task", "meeting")
+EVERYONE_REFUSED = ("home", "shared", "task", "meeting")
 log = logging.getLogger(__name__)
 
 
 # ----------------------------------------------------------------------------- shared SQL
 def _audience():
-    return f"COALESCE(r.audience,{T._derived_audience('r')})"
+    return "COALESCE(r.audience,'participants')"
 
 
 def _is_dm():
@@ -638,7 +638,7 @@ def _bot_home(cv):
     """SQL: the root of thread `cv` is a bot's Home that is not the reader's (`:me` or the first `?` it is given)."""
     return (
         f"EXISTS (SELECT 1 FROM conversations hr WHERE hr.id=COALESCE({cv}.root_id,{cv}.id) "
-        f"AND COALESCE(hr.audience,{T._derived_audience('hr')})='home' AND hr.owner_id LIKE 'bot:%')"
+        f"AND hr.audience IN ('home','shared') AND hr.owner_id LIKE 'bot:%')"
     )
 
 
@@ -1061,8 +1061,7 @@ def human_dm_asks(c, v):
         for r in c.execute(
             "SELECT cv.id FROM thread_followers f JOIN conversations cv ON cv.id=f.thread_id WHERE f.actor=? "
             "AND f.following=1 AND cv.parent_id IS NULL AND cv.closed_at IS NULL AND cv.archived_at IS NULL "
-            f"AND (CASE WHEN COALESCE(cv.audience,'')='' THEN {T._derived_audience('cv')} ELSE cv.audience END)"
-            "='personal' ORDER BY cv.id",
+            "AND COALESCE(cv.audience,'participants')='personal' ORDER BY cv.id",
             (v.actor,),
         )
     ]

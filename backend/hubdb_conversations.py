@@ -80,6 +80,18 @@ def open_conversation(
             H.refuse(conn, actor, "scope", "a personal conversation needs one participant owner and a room key")
     if scope == "shared" and not room_key:
         H.refuse(conn, actor, "scope", "a shared conversation needs a room key")
+    if str(room_key or "").startswith("live-meeting:"):
+        audience = "meeting"
+    elif kind == "task" and (task_id or scope == "task"):
+        audience = "task"
+    elif scope == "personal":
+        audience = "personal"
+    elif scope == "shared":
+        audience = "shared"
+        if not owner_actor and room_key:
+            owner_actor = "bot:" + str(room_key).split(":", 1)[0]
+    else:
+        audience = "participants"
     row = {
         "id": H.new_id(),
         "kind": kind,
@@ -89,15 +101,16 @@ def open_conversation(
         "scope": scope,
         "owner_id": owner_actor,
         "room_key": room_key,
+        "audience": audience,
         "created_at": H.now(),
         "last_message_at": None,
         "closed_at": None,
     }
     conn.execute(
         "INSERT INTO conversations (id, kind, subject, task_id, participants, "
-        "scope, owner_id, room_key, created_at, last_message_at, closed_at) "
+        "scope, owner_id, room_key, audience, created_at, last_message_at, closed_at) "
         "VALUES (:id, :kind, :subject, :task_id, :participants, :scope, :owner_id, "
-        ":room_key, :created_at, :last_message_at, :closed_at)",
+        ":room_key, :audience, :created_at, :last_message_at, :closed_at)",
         row,
     )
     H.event(conn, actor, "conversation.open", row["id"], {"kind": kind, "scope": scope, "participants": people})
