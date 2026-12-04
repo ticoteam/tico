@@ -413,21 +413,28 @@ def test_replaced_help_task_keeps_company_history_and_visibility(api, flow, monk
 
 
 def test_needs_you_rechecks_help_company_visibility_on_held_pages(api, flow, monkeypatch):
-    _, _, _, _, intake, _ = flow
+    hq, _, _, _, intake, _ = flow
     monkeypatch.setenv("TICO_GATEWAY_KEY", GATEWAY)
     monkeypatch.setenv("TICO_GATEWAY_URL", URL)
-    task = intake(decide=False)
-    entity = get(api, f"tasks/{task}")["task"]["entity_id"]
-    for line in ("Check the answer", "Check the timing"):
-        post(api, f"tasks/{task}/asks", {"to": "cara", "line": line, "kind": "ok"})
+    first = intake(decide=False)
+    hq.next_ticket = "TK-BCDEFGHJ"
+    second = intake(decide=False)
+    entity = get(api, f"tasks/{first}")["task"]["entity_id"]
+    assert entity
+    for task in (first, second):
+        post(api, f"tasks/{task}/asks", {"to": "cara", "line": "Check the answer", "kind": "ok"})
     page = get(api, "needs-you?limit=1", token="cara-test")
     assert page["next"] and page["items"][0]["task"]["entity_id"] == entity
+    later = get(api, f"needs-you?limit=1&cursor={page['next']}", token="cara-test")
+    assert later["items"][0]["task"]["entity_id"] == entity
+    assert {page["items"][0]["task"]["id"], later["items"][0]["task"]["id"]} == {first, second}
     with api.app.state.store.transaction() as c:
         entities.add_source(c, H.TICO_ACTOR, entity, "finance_book", "private-book", visibility="restricted")
     held = get(api, f"needs-you?limit=1&cursor={page['next']}", token="cara-test")
     assert held["restart"] and "entity_id" not in held["items"][0]["task"]
     fresh = get(api, "needs-you", token="cara-test")
-    assert len(fresh["items"]) == 2 and all("entity_id" not in item["task"] for item in fresh["items"])
+    assert {item["task"]["id"] for item in fresh["items"]} == {first, second}
+    assert all("entity_id" not in item["task"] for item in fresh["items"])
 
 
 @pytest.mark.parametrize("failure", ["timeout", 429])
