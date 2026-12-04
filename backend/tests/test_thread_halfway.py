@@ -228,7 +228,8 @@ def record_refusal(c, machine, reason):
 @pytest.mark.parametrize(
     ("reason", "label", "href"),
     [
-        ("budget", "Open Finance", "/company/finance?tab=budgets"),
+        ("limit", "Open Finance", "/company/finance?tab=budgets"),
+        ("runaway", "Open Limits", "/limits?scope=bot:ops"),
         ("draining", "Fix", "/team/ops?tab=settings"),
         ("scoped", "Open bot settings", "/team/ops?tab=settings"),
         ("uncertain", "Open Runs", "/settings/history"),

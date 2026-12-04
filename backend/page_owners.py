@@ -53,6 +53,7 @@ PAGES: dict[str, dict[str, str]] = {
     "strategy": {"name": "Strategy", "default": "strategy-owner"},  # Strategy's other tabs: Market, Org, Brand
     # /alignment: goals and updates by the org chart (and old /updates)
     "goals": {"name": "Alignment", "default": "strategy-owner"},
+    "limits": {"name": "Limits", "default": "botops"},
     "products": {"name": "Products", "default": "product-lead"},
     "finance": {"name": "Finance", "default": "finance-owner"},  # with Bills (Payables)
     "growth": {"name": "Growth", "default": "growth-manager"},
