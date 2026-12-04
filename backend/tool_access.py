@@ -256,7 +256,13 @@ def decide(
         return _revoke(c, who, resource, is_admin, admins, auth)
     if action == STORE:
         return _store(c, who, resource, subject, is_admin, admins, auth)
-    if action in (CREATE, EDIT, DELETE) and resource.kind == ACCOUNT:
+    if action == DELETE and resource.kind == ACCOUNT:
+        creator = str(resource.row["created_by"] or "") if resource.row is not None else ""
+        added = bool(creator) and role in ("owner", "human") and creator == str(getattr(who, "actor", ""))
+        return Decision(
+            is_admin or added, "Ask a credential administrator or the person who added this login to remove it."
+        )
+    if action in (CREATE, EDIT) and resource.kind == ACCOUNT:
         holder = str(resource.row["holder"] or "") if resource.row is not None else ""
         own = bool(holder) and role in ("owner", "human") and (holder == who.actor or manages(c, who, holder, auth))
         return Decision(is_admin or own, "Ask a credential administrator or the account's holder to change this login.")

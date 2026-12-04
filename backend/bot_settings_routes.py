@@ -773,6 +773,9 @@ def control(request: Request, bot: str, body: M.BotControl, deps: Injected):
             # Only a paused (or otherwise inactive) bot is activated again. An active bot that was only drained
             # just takes work again: its computer may not have reported its repository yet (a bot moved to a new
             # cloud machine), and refusing would leave it drained with nothing to wake that machine.
+            from . import bot_access as BA
+
+            BA.check_live_leaf_invariant(c, bot)
             settings_admin.ensure_activation(c, who, bot)
         c.execute(
             "INSERT INTO bot_control(bot,draining) VALUES(?,?) "

@@ -63,8 +63,7 @@ def test_a_zero_cap_blocks_the_pair_and_names_the_manager_to_go_through_while_ow
     org(api)
     put_cap(api, {"sender": "bot:ops", "receiver": "person:ana", "per_day": 0})
     refused = task(api, "ops-test", "Straight to Ana", owner="ana", expected=409)
-    err = refused["error"]
-    assert err["code"] == "reach_line" and err["via"] == "bot:assistant"
+    assert refused["cap"] == 0 and refused["via"] == "bot:assistant"
     task(api, "ops-test", "Ops's own work", owner="ops")  # creator is the owner
 
 

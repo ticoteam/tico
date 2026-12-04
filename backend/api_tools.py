@@ -1799,6 +1799,7 @@ def add_key(c, who, vault, tool_id, body):
     )
     H.event(c, who.actor, "tool.key_added", tool_id, {"credential": brief["id"], "access_level": body.access_level})
     access_requests.settled(c, who, resource_type="tool", resource_id=tool_id)  # a Read key may make Read default
+    access_requests.tool_keys_changed(c, tool_id)
     return _key_view(c, who, vault.row(c, brief["id"]), True, vault.admins)
 
 
@@ -1973,6 +1974,7 @@ def update_key(c, who, vault, tool_id, key_id, body):
         reconnect_tasks.replaced(c, tool_id)  # its Reconnect task, if one is open, is done
     elif body.expires_on is not None:
         reconnect_tasks.redated(c, tool_id)  # a Renew task ends once no key's end date is near
+    access_requests.tool_keys_changed(c, tool_id)
     return _key_view(c, who, vault.row(c, key_id), True, vault.admins)
 
 
@@ -1984,6 +1986,7 @@ def delete_key(c, who, vault, tool_id, key_id):
     TA.person_only(c, who, TA.tool(tool_id=tool_id))
     _drop_key(c, who, key["id"])
     reconnect_tasks.redated(c, tool_id)  # the key it renewed is gone
+    access_requests.tool_keys_changed(c, tool_id)
     return {"deleted": True, "id": key_id}
 
 

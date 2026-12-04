@@ -8,7 +8,6 @@
       },
       "agent": null,
       "assignment": null,
-      "bot_contact": "open",
       "bot_owners": [
         {
           "id": "ana",
@@ -110,7 +109,6 @@
       },
       "agent": null,
       "assignment": null,
-      "bot_contact": "open",
       "bot_owners": [
         {
           "id": "ben",
@@ -217,7 +215,6 @@
       },
       "agent": null,
       "assignment": null,
-      "bot_contact": "open",
       "bot_owners": [
         {
           "id": "ana",
@@ -319,7 +316,6 @@
       },
       "agent": null,
       "assignment": null,
-      "bot_contact": "open",
       "bot_owners": [
         {
           "id": "ana",
@@ -421,7 +417,6 @@
       },
       "agent": null,
       "assignment": null,
-      "bot_contact": "open",
       "bot_owners": [
         {
           "id": "ana",
@@ -531,7 +526,6 @@
         "revoked_at": null,
         "runner_id": "<id1>"
       },
-      "bot_contact": "open",
       "bot_owners": [
         {
           "id": "ana",
@@ -650,7 +644,6 @@
       },
       "agent": null,
       "assignment": null,
-      "bot_contact": "open",
       "bot_owners": [
         {
           "id": "ben",

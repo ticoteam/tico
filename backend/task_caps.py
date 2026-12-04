@@ -202,11 +202,21 @@ def _payload(c, sender, receiver, cap, today):
     return payload
 
 
+def _blocked_line(c, sender, receiver):
+    return c.execute(
+        "SELECT id, per_day, org_rule_id, updated_at, updated_by_id FROM reach_lines "
+        "WHERE sender_id=? AND receiver_id=? AND blocked=1 LIMIT 1",
+        (sender, receiver),
+    ).fetchone()
+
+
 def check(c, sender, owner):
-    """Refuse the send `sender` makes `owner` when that pair's cap is used up: raises Capped (a 409) and writes nothing.
-    Own work and a pair with no cap row pass."""
+    """Refuse the send `sender` makes `owner` when that pair's cap is used up or blocked: raises Capped (a 409) and
+    writes nothing. Own work and a pair with no cap or block pass."""
     if not sender or not owner or sender == owner:
         return
+    if _blocked_line(c, sender, owner):
+        raise Capped(_payload(c, sender, owner, 0, counted(c, sender, owner)))
     row = c.execute("SELECT per_day FROM task_caps WHERE sender=? AND receiver=?", (sender, owner)).fetchone()
     if not row or row["per_day"] is None:
         return
@@ -219,27 +229,45 @@ def check(c, sender, owner):
 # ---------------------------------------------------------------------------------------------------- the caps
 def current(c, sender, receiver):
     row = c.execute("SELECT per_day FROM task_caps WHERE sender=? AND receiver=?", (sender, receiver)).fetchone()
-    return row["per_day"] if row else None
+    if row:
+        return row["per_day"]
+    return 0 if _blocked_line(c, sender, receiver) else None
 
 
 def _cap(sender, receiver, per_day):
     return {"sender": ref(sender), "receiver": ref(receiver), "per_day": per_day}
 
 
+def _clear_block(c, actor_, sender, receiver):
+    blocked = _blocked_line(c, sender, receiver)
+    if not blocked:
+        return
+    if blocked["per_day"] is not None or blocked["org_rule_id"] is not None:
+        c.execute(
+            "UPDATE reach_lines SET blocked=0, updated_at=?, updated_by_id=? WHERE id=?",
+            (H.now(), actor_, blocked["id"]),
+        )
+    else:
+        c.execute("DELETE FROM reach_lines WHERE id=?", (blocked["id"],))
+
+
 def apply(c, actor_, sender, receiver, per_day, via=None):
     """Save a cap (or remove it, with None) and audit the change: the whole cap before and after, null where there was none
-    or it is removed. `per_day == 0` synchronously becomes a blocked reach line (`reach_lines.blocked = 1`).
-    `via` names the approval a bot's change came through."""
+    or it is removed. `per_day == 0` synchronously becomes a blocked reach line (`reach_lines.blocked = 1`), preserving
+    any independently configured positive `reach_lines.per_day`. `via` names the approval a bot's change came through."""
     before = current(c, sender, receiver)
     if per_day == 0:
+        if before == 0:
+            return
         now = H.now()
         c.execute("DELETE FROM task_caps WHERE sender=? AND receiver=?", (sender, receiver))
         existing = c.execute(
             "SELECT id, per_day, blocked FROM reach_lines WHERE sender_id=? AND receiver_id=?", (sender, receiver)
         ).fetchone()
         if existing:
+            # Preserve any independently configured positive reach_lines.per_day (> 0).
             c.execute(
-                "UPDATE reach_lines SET blocked=1, per_day=NULL, updated_at=?, updated_by_id=? WHERE id=?",
+                "UPDATE reach_lines SET blocked=1, updated_at=?, updated_by_id=? WHERE id=?",
                 (now, actor_, existing["id"]),
             )
         else:
@@ -259,6 +287,7 @@ def apply(c, actor_, sender, receiver, per_day, via=None):
         return
     if before == per_day:
         return
+    _clear_block(c, actor_, sender, receiver)
     if per_day is None:
         c.execute("DELETE FROM task_caps WHERE sender=? AND receiver=?", (sender, receiver))
     else:
@@ -308,6 +337,12 @@ def forget(c, teammate):
         "SELECT sender, receiver FROM task_caps WHERE sender=? OR receiver=?", (teammate, teammate)
     ).fetchall():
         apply(c, H.TICO_ACTOR, row["sender"], row["receiver"], None, via="group move")
+    for row in c.execute(
+        "SELECT sender_id, receiver_id FROM reach_lines WHERE blocked=1 AND (sender_id=? OR receiver_id=?)",
+        (teammate, teammate),
+    ).fetchall():
+        if row["sender_id"].startswith(("bot:", "human:")) and row["receiver_id"].startswith(("bot:", "human:")):
+            apply(c, H.TICO_ACTOR, row["sender_id"], row["receiver_id"], None, via="group move")
     named = ref(teammate)
     for found, change in proposals.waiting(c, "task_cap"):
         if named in (change.get("sender"), change.get("receiver")):
@@ -357,7 +392,9 @@ def tally(c, sender, receiver):
 
 def _listing(c, auth, who):
     caps = []
+    seen = set()
     for r in c.execute("SELECT * FROM task_caps ORDER BY sender, receiver"):
+        seen.add((r["sender"], r["receiver"]))
         count, closed = tally(c, r["sender"], r["receiver"])
         caps.append(
             {
@@ -370,6 +407,28 @@ def _listing(c, auth, who):
                 "updated_by": ref(r["updated_by"]),
             }
         )
+    for r in c.execute(
+        "SELECT sender_id, receiver_id, updated_at, updated_by_id FROM reach_lines "
+        "WHERE blocked=1 ORDER BY sender_id, receiver_id"
+    ):
+        pair = (r["sender_id"], r["receiver_id"])
+        if pair in seen or not (pair[0].startswith(("bot:", "human:")) and pair[1].startswith(("bot:", "human:"))):
+            continue
+        if pair[1] not in above(c, pair[0]):
+            continue
+        count, closed = tally(c, pair[0], pair[1])
+        caps.append(
+            {
+                "sender": ref(pair[0]),
+                "receiver": ref(pair[1]),
+                "per_day": 0,
+                "count": count,
+                "closed": closed,
+                "updated_at": r["updated_at"],
+                "updated_by": ref(r["updated_by_id"]),
+            }
+        )
+    caps.sort(key=lambda item: (item["sender"], item["receiver"]))
     proposals = _proposals(c) if (who.role == "owner" or auth.bot_admin(who)) else []
     return {"caps": caps, "proposals": proposals}
 

@@ -221,6 +221,12 @@ def _bot_view(
         row["owners"] = [P.brief(owner) for owner in owner_rows if owner]
     if needs("bot_owners"):
         row["bot_owners"] = settings_admin.owner_rows(c, bot["id"], config, registry_roster) if config else []
+    if (
+        row.get("reports_to")
+        and not str(row["reports_to"]).startswith("human:")
+        and not access.get(row["reports_to"], auth.FULL)["see"]
+    ):
+        row["reports_to"] = ""  # defense-in-depth: a bot this caller may not see is never named to them
     if not level["read"]:
         return {k: v for k, v in row.items() if k in SEE_ONLY}
     if not activity:
@@ -549,12 +555,23 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
                 "access": level,
                 "onboarding_state": configs.get(row["id"], {}).get("onboarding_state") or "",
             }
-            # When the viewer hid the Strategy Owner, those under it hang from the next thing up.
+            # A bot the caller may not see (or a hidden Strategy Owner) is not in the chart, so those under it hang
+            # from the nearest thing above it that is: another bot, else its person or department.
             parent, seen = row["org_parent"], set()
             while parent.startswith("b:") and parent[2:] in by_id and parent not in seen and not drawn(parent[2:]):
                 seen.add(parent)
                 parent = by_id[parent[2:]]["org_parent"]
             shown["org_parent"] = parent
+            if (
+                row["reports_to"]
+                and not row["reports_to"].startswith("human:")
+                and not access.get(row["reports_to"], auth.FULL)["see"]
+            ):
+                shown["reports_to"] = (
+                    parent[2:]
+                    if parent.startswith("b:")
+                    else ("human:" + parent[2:] if parent.startswith("p:") else "")
+                )
             bots.append(shown)
         # Recruiting seats hang where a bot in that place would; one under a bot the caller may not see hangs from
         # the nearest thing above it that they may, like that bot's own reports.

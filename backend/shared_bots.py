@@ -338,11 +338,15 @@ def cascade_archive(c, actor, source):
 
 
 def cascade_restore(c, actor, source):
+    from . import bot_access as BA
+
     for slug in copies(c, source):
         config = declared(c, slug)
         previous = config.pop("branch_previous_status", None)
         if not previous:
             continue
+        if previous != "archived":
+            BA.check_live_leaf_invariant(c, slug)
         config["status"] = previous
         c.execute("UPDATE bots SET state=? WHERE id=?", (previous, slug))
         if previous == "paused":

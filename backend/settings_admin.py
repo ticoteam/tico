@@ -1046,6 +1046,7 @@ class SettingsAdmin:
 
     def _restored(self, c, who, bot, status):
         """The restore once its status is chosen: the bot's status back, its shared room and the event."""
+        BA.check_live_leaf_invariant(c, bot)
         self.update_bot(
             c, who, bot, M.BotDefinitionUpdate(status=status, expected_revision=self._config(c, bot)["revision"])
         )
@@ -1075,6 +1076,7 @@ class SettingsAdmin:
         )
 
     def ensure_activation(self, c, who, bot):
+        BA.check_live_leaf_invariant(c, bot)
         previous = H.bot(c, bot)["state"]
         c.execute("UPDATE bots SET state='active' WHERE id=?", (bot,))
         try:
@@ -2327,6 +2329,18 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
         raise Problem("not_found", "Bot not found", 404)
     if successor and (successor == bot or not H.bot(c, successor) or H.bot(c, successor).get("state") == "archived"):
         raise Problem("not_found", "Successor bot not found", 404)
+    moving_reports = [
+        r["bot"]
+        for r in c.execute(
+            "SELECT bc.bot FROM bot_config bc JOIN bots b ON b.id=bc.bot "
+            "WHERE b.state<>'archived' AND (bc.reports_to=? OR bc.reports_to=?)",
+            (bot, "bot:" + bot),
+        ).fetchall()
+    ]
+    if successor and BA.is_private_bot(c, successor) and (moving_reports or BA.has_reports(c, bot)):
+        raise Problem(
+            "private_manager", "A Private bot cannot have direct reports; choose a non-Private successor", 422
+        )
     shared_bots.cascade_archive(c, actor, bot)
     ts, parent = H.now(), config["reports_to"]
     previous = H.bot(c, bot)["state"]
@@ -2384,9 +2398,29 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
                 p[key] = None
     if (rooted and successor) or cleared:
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode(roster),))
-    for row in c.execute("SELECT bot FROM bot_config WHERE reports_to=?", (bot,)).fetchall():
+    fallback_parent = parent
+    if not successor and BA.is_private_bot(c, fallback_parent):
+        seen = {bot}
+        cur = str(fallback_parent or "").strip()
+        fallback_parent = None
+        while cur:
+            if cur.startswith("human:"):
+                fallback_parent = cur
+                break
+            ref = cur[4:] if cur.startswith("bot:") else cur
+            if ref in seen:
+                break
+            seen.add(ref)
+            if not BA.is_private_bot(c, ref):
+                fallback_parent = ref
+                break
+            nxt = c.execute("SELECT reports_to FROM bot_config WHERE bot=?", (ref,)).fetchone()
+            cur = str((nxt["reports_to"] if nxt else "") or "").strip()
+    for row in c.execute(
+        "SELECT bot FROM bot_config WHERE reports_to=? OR reports_to=?", (bot, "bot:" + bot)
+    ).fetchall():
         if row["bot"] != successor or not rooted:
-            _set_parent(c, actor, row["bot"], successor or parent, ts)
+            _set_parent(c, actor, row["bot"], successor or fallback_parent, ts)
 
     heir = "bot:" + successor if successor else H.human_actor(config["owner_id"])
     gone = "bot:" + bot
@@ -2459,6 +2493,8 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
 
 
 def _set_parent(c, actor, bot, parent, ts):
+    if BA.is_private_bot(c, parent):
+        raise Problem("private_manager", "A Private bot cannot have direct reports", 422)
     row = BS.one(c, bot)
     declared = _json(row["config"], {}) or {}
     declared["reports_to"] = parent

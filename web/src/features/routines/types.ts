@@ -379,9 +379,10 @@ export interface ReachValues {
   book?: ReachBook | null;
   chats_per_day?: number | null;
   tasks_per_day?: number | null;
+  replies_only?: boolean | null;
 }
 export interface Reach {
-  defaults: Required<ReachValues>;
+  defaults: Required<Omit<ReachValues, 'replies_only'>> & { replies_only?: boolean | null };
   settings: (ReachValues & { party: string })[];
   effective: Record<string, ReachValues & { from?: Record<string, string | null> }>;
   may_edit: string[];

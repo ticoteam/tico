@@ -214,6 +214,37 @@ def access_reset(c):
     c.execute("INSERT INTO changes(topic,kind,ref,created_at) VALUES('tasks','bulk','page_access',?)", (H.now(),))
 
 
+def apply_audience(c, auth, who, row, value, *, files_svc=None, settle=True):
+    """Canonical page-audience write: enforces entity-memory guard, updates pages.audience, revokes copied page
+    counsel copies synchronously, logs page.access_changed, touches linked task, resets access cache, and settles
+    matching open page access requests when `settle` is True."""
+    before = c.execute("SELECT audience FROM pages WHERE file_id=?", (row["id"],)).fetchone()[0]
+    if before == value:
+        return
+    if (
+        value is not None
+        and c.execute("SELECT 1 FROM page_links WHERE page_id=? AND role='memory' LIMIT 1", (row["id"],)).fetchone()
+    ):
+        raise Problem("conflict", "It's an entity's memory page, read by everyone who sees it; unlink it first", 409)
+    now = H.now()
+    c.execute("UPDATE pages SET audience=?,updated_at=? WHERE file_id=?", (value, now, row["id"]))
+    from . import counsel
+
+    counsel.revoke_page_copies(c, auth, row["id"])
+    detail = {"before": H._json(before, None), "after": H._json(value, None)}
+    if files_svc is not None:
+        files_svc.activity(c, row["id"], who.actor, "page.access_changed", now=now, detail=detail)
+    H.event(c, who.actor, "page.access_changed", row["id"], detail)
+    # Task readers receive refreshed files; all open surfaces receive the existing reset invalidation.
+    if row["task_id"]:
+        c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now, row["task_id"]))
+    access_reset(c)
+    if settle:
+        from . import access_requests
+
+        access_requests.settled(c, who, resource_type="page", resource_id=row["id"], auth=auth)
+
+
 def group_access_changed(c):
     from . import files, counsel
 
@@ -836,28 +867,7 @@ class Pages:
     def set_audience(self, c, who, row, value):
         if not self.may_manage(c, who, row):
             raise Problem("forbidden", "Only page managers change access", 403)
-        before = c.execute("SELECT audience FROM pages WHERE file_id=?", (row["id"],)).fetchone()[0]
-        if before == value:
-            return
-        if value is not None and self.memory_of(c, row["id"]):
-            raise Problem(
-                "conflict", "It's an entity's memory page, read by everyone who sees it; unlink it first", 409
-            )
-        now = H.now()
-        c.execute("UPDATE pages SET audience=?,updated_at=? WHERE file_id=?", (value, now, row["id"]))
-        from . import counsel
-
-        counsel.revoke_page_copies(c, self.auth, row["id"])
-        detail = {"before": H._json(before, None), "after": H._json(value, None)}
-        self.files.activity(c, row["id"], who.actor, "page.access_changed", now=now, detail=detail)
-        H.event(c, who.actor, "page.access_changed", row["id"], detail)
-        # Task readers receive refreshed files; all open surfaces receive the existing reset invalidation.
-        if row["task_id"]:
-            c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now, row["task_id"]))
-        access_reset(c)
-        from . import access_requests
-
-        access_requests.settled(c, who, resource_type="page", resource_id=row["id"])
+        apply_audience(c, self.auth, who, row, value, files_svc=self.files, settle=True)
 
     def edit(self, request, fid, body):
         who = request.state.identity
@@ -913,7 +923,7 @@ class Pages:
                     if fields["archived"] == 1:
                         from . import access_requests
 
-                        access_requests.settled(c, who, resource_type="page", resource_id=fid)
+                        access_requests.settled(c, who, resource_type="page", resource_id=fid, auth=self.auth)
             r = self.rows(c, [fid])[fid]
             return {"page": self.view(c, who, r, self.page_of(r), {}, include_audience=True)}
 

@@ -138,6 +138,12 @@ def per_bot_view(c, settings, auth, bot, level, access, registry_roster, registr
     )
     row["owners"] = [P.brief(owner) for owner in owner_rows if owner]
     row["bot_owners"] = SettingsAdmin.owner_rows(SettingsAdmin, c, bot["slug"]) if config else []
+    if (
+        row.get("reports_to")
+        and not str(row["reports_to"]).startswith("human:")
+        and not access.get(row["reports_to"], auth.FULL)["see"]
+    ):
+        row["reports_to"] = ""
     if not level["read"]:
         return {k: v for k, v in row.items() if k in SEE_ONLY}
     tasks = H._rows(c.execute("SELECT * FROM tasks WHERE owner_id=? AND status='open'", ("bot:" + bot["slug"],)))

@@ -1,21 +1,22 @@
 """Permissions Simplification — Wave 3a one-shot migration:
 
 1. Company credentials vault `parent_id` sunset:
-   - Revoke dead child grants whose parent is missing/revoked or whose parent holder is not in
-     `owner_id ∪ bot_owners` of the child grant's bot.
+   - Revoke dead child grants whose parent is missing/revoked or whose parent holder is not the child bot's
+     current `owner_id` (matching pre-upgrade runtime `effective_grant` so cutover never activates inactive grants).
    - Flatten live child grants to direct grants (clamping `access_level` to parent's `read` if needed).
    - Rebuild `credential_grants` without `parent_id`.
 2. Merge duplicate repo-creation grant maps (`product-repository-creation-grants` into `repository-creation-grants`).
-3. Private bot leaf-only reparenting:
-   - Reparent any direct reports (bots, open seats, people/groups) of existing Private bots up to the nearest
-     non-Private manager (or owner if root).
-4. Retire `bot_contact` and add `reach_settings.replies_only`:
-   - `bot_contact = 'tasks'` -> bot access `Requests only` (narrowing `read` to non-everyone without widening).
+3. Retire `bot_contact` and add `reach_settings.replies_only` (runs BEFORE Private-bot reparenting):
+   - `bot_contact = 'tasks'` -> bot access `Requests only` (narrowing `read` to non-everyone without widening)
+     plus `reach_settings.replies_only = 1` so peer-bot notes/chat are not widened on cutover.
    - `bot_contact = 'replies'` -> `reach_settings.replies_only = 1` for that bot.
    - Drop `bot_settings.bot_contact` (updating `changes_runner_bot_settings_update` trigger).
+4. Private bot leaf-only reparenting:
+   - Reparent any direct reports (bots, open seats including seats beneath closed seats, people/groups) of
+     existing Private bots up to the nearest acyclic non-Private manager (or owner if root/cyclic).
 5. Migrate `reach_lines.per_day = 0` and `task_caps.per_day = 0` -> synchronous `reach_lines.blocked = 1`
    (preserving all positive `per_day > 0` and `reach_settings.{tasks_per_day,chats_per_day}`).
-6. Allow `'page'` in `access_requests.resource_type` CHECK constraint.
+6. Allow `'page'` in `access_requests.resource_type` CHECK constraint and add `grant_detail TEXT`.
 
 Idempotent: running again changes nothing.
 """
@@ -52,6 +53,7 @@ CREATE TABLE access_requests_new (
   repeats INTEGER NOT NULL DEFAULT 0,
   resolved_by TEXT,
   resolved_via TEXT,
+  grant_detail TEXT,
   created_at TEXT NOT NULL,
   resolved_at TEXT
 )
@@ -78,16 +80,6 @@ def _json_obj(raw, default):
     except (TypeError, ValueError):
         return default
     return value if isinstance(value, type(default)) else default
-
-
-def _owner_ids(raw):
-    items = _json_obj(raw, [])
-    out = []
-    for item in items:
-        clean = str(item or "").strip().removeprefix("human:")
-        if clean and clean not in out:
-            out.append(clean)
-    return out
 
 
 def _rebuild_table(conn, table, new_ddl):
@@ -124,18 +116,14 @@ def _sunset_parent_id(conn, tables, ts):
     cols = _columns(conn, "credential_grants")
     if "parent_id" not in cols:
         return
-    bot_owners = {}
+    bot_owner = {}
     if "bot_config" in tables:
         bc_cols = _columns(conn, "bot_config")
-        if "bot_owners" in bc_cols:
-            for bot, owner_id, extra in conn.execute("SELECT bot, owner_id, bot_owners FROM bot_config"):
-                ids = set(_owner_ids(extra))
-                if owner_id:
-                    ids.add(str(owner_id).strip().removeprefix("human:"))
-                bot_owners[str(bot)] = ids
-        elif "owner_id" in bc_cols:
+        if "owner_id" in bc_cols:
             for bot, owner_id in conn.execute("SELECT bot, owner_id FROM bot_config"):
-                bot_owners[str(bot)] = {str(owner_id).strip().removeprefix("human:")} if owner_id else set()
+                clean = str(owner_id or "").strip().removeprefix("human:")
+                if clean:
+                    bot_owner[str(bot)] = clean
     grants = {
         str(r[0]): {
             "id": str(r[0]),
@@ -158,7 +146,8 @@ def _sunset_parent_id(conn, tables, ts):
             if subj.startswith("bot:") and psubj.startswith("human:"):
                 bot_id = subj[4:]
                 holder = psubj[6:]
-                if holder in bot_owners.get(bot_id, set()):
+                # Match pre-upgrade effective_grant: parent holder must be the bot's current owner_id (not merely co-owner).
+                if holder and holder == bot_owner.get(bot_id):
                     live = True
         if not live:
             conn.execute(
@@ -267,8 +256,24 @@ def _reparent_private_bot_reports(conn, tables, ts):
             text = text[4:]
         return text if text and not text.startswith(("human:", "person:", "seat:")) else ""
 
-    def _safe_parent(private_bot):
+    def _has_cycle_or_hits(start_bot, forbidden):
+        seen_chain = set()
+        node = start_bot
+        while node:
+            if node in forbidden or node in seen_chain:
+                return True
+            seen_chain.add(node)
+            nxt = str((rows.get(node) or {}).get("reports_to") or "").strip()
+            if not nxt or nxt.startswith(("human:", "person:")):
+                return False
+            node = nxt[4:] if nxt.startswith("bot:") else nxt
+            if node not in rows:
+                return False
+        return False
+
+    def _safe_parent(private_bot, for_bot=None):
         seen = {private_bot}
+        forbidden = {b for b in (for_bot, private_bot) if b}
         cur = str((rows.get(private_bot) or {}).get("reports_to") or "").strip()
         while cur:
             if cur.startswith("human:"):
@@ -281,7 +286,7 @@ def _reparent_private_bot_reports(conn, tables, ts):
             seen.add(bot_ref)
             if bot_ref not in rows:
                 return cur
-            if bot_ref not in private_bots and bot_ref not in archived:
+            if bot_ref not in private_bots and bot_ref not in archived and not _has_cycle_or_hits(bot_ref, forbidden):
                 return bot_ref
             cur = str(rows[bot_ref]["reports_to"] or "").strip()
         owner_id = str((rows.get(private_bot) or {}).get("owner_id") or "").strip() or default_owner
@@ -292,17 +297,34 @@ def _reparent_private_bot_reports(conn, tables, ts):
             continue
         parent_bot = _norm_bot(info["reports_to"])
         if parent_bot in private_bots:
-            new_parent = _safe_parent(parent_bot)
+            new_parent = _safe_parent(parent_bot, for_bot=bid)
             if new_parent == bid:
                 new_parent = None
+            rows[bid]["reports_to"] = new_parent or ""
             conn.execute(
                 "UPDATE bot_config SET reports_to=?, revision=revision+1 WHERE bot=?",
                 (new_parent, bid),
             )
 
     if "seats" in tables:
-        for sid, rep in conn.execute("SELECT id, reports_to FROM seats WHERE closed_at IS NULL").fetchall():
-            parent_bot = _norm_bot(rep)
+        all_seats = {
+            str(sid): (str(rep or "").strip(), closed_at)
+            for sid, rep, closed_at in conn.execute("SELECT id, reports_to, closed_at FROM seats").fetchall()
+        }
+        for sid, (rep, closed_at) in all_seats.items():
+            if closed_at is not None:
+                continue
+            # Walk through closed intermediate seats, matching lifecycle.org_parent.
+            cur, seen_seats = rep, {sid}
+            while cur.startswith("seat:"):
+                pid = cur[5:]
+                parent_seat = all_seats.get(pid)
+                if not parent_seat or pid in seen_seats or parent_seat[1] is None:
+                    cur = ""
+                    break
+                seen_seats.add(pid)
+                cur = parent_seat[0]
+            parent_bot = _norm_bot(cur)
             if parent_bot in private_bots:
                 new_parent = _safe_parent(parent_bot) or ""
                 conn.execute("UPDATE seats SET reports_to=?, updated_at=? WHERE id=?", (new_parent, ts, sid))
@@ -372,7 +394,7 @@ def _retire_bot_contact(conn, tables, ts):
                             "UPDATE bot_config SET access=?, revision=revision+1 WHERE bot=?",
                             (json.dumps(doc, sort_keys=True, separators=(",", ":")), bot_id),
                         )
-            elif mode == "replies" and "reach_settings" in tables:
+            if mode in ("tasks", "replies") and "reach_settings" in tables:
                 party = "bot:" + str(bot_id)
                 existing = conn.execute("SELECT id FROM reach_settings WHERE party_id=?", (party,)).fetchone()
                 if existing:
@@ -422,8 +444,9 @@ def _migrate_zero_blocks(conn, tables, ts):
                     "SELECT id FROM reach_lines WHERE sender_id=? AND receiver_id=?", (sender, receiver)
                 ).fetchone()
                 if existing:
+                    # Preserve any independently configured positive reach_lines.per_day (> 0) when adding a block.
                     conn.execute(
-                        "UPDATE reach_lines SET blocked=1, per_day=NULL, updated_at=?, updated_by_id=? WHERE id=?",
+                        "UPDATE reach_lines SET blocked=1, updated_at=?, updated_by_id=? WHERE id=?",
                         (at, by, existing[0]),
                     )
                 else:
@@ -440,7 +463,8 @@ def _allow_page_access_requests(conn, tables):
     if "access_requests" not in tables:
         return
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='access_requests'").fetchone()
-    if not row or not row[0] or "'page'" in row[0]:
+    cols = _columns(conn, "access_requests")
+    if row and row[0] and "'page'" in row[0] and "grant_detail" in cols:
         return
     _rebuild_table(conn, "access_requests", ACCESS_REQUESTS_DDL)
 
@@ -450,7 +474,9 @@ def up(conn):
     ts = _now()
     _sunset_parent_id(conn, tables, ts)
     _merge_repo_creation_grants(conn, tables)
-    _reparent_private_bot_reports(conn, tables, ts)
+    # Retire bot_contact BEFORE Private-bot reparenting so any bot narrowed to Private by tasks migration
+    # has its reports reparented in the same pass (idempotent on re-run).
     _retire_bot_contact(conn, tables, ts)
+    _reparent_private_bot_reports(conn, tables, ts)
     _migrate_zero_blocks(conn, tables, ts)
     _allow_page_access_requests(conn, tables)

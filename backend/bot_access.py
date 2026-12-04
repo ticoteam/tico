@@ -72,8 +72,30 @@ def is_private_raw(raw):
     return bool(raw) and is_private(document(raw))
 
 
+def is_private_bot(c, ref):
+    """Whether `ref` names a bot whose stored access policy is Private."""
+    text = str(ref or "").strip()
+    if not text or text.startswith(("human:", "person:", "seat:")):
+        return False
+    bot = text[4:] if text.startswith("bot:") else text
+    row = c.execute("SELECT access FROM bot_config WHERE bot=?", (bot,)).fetchone()
+    return bool(row and is_private_raw(row["access"]))
+
+
+def check_live_leaf_invariant(c, bot):
+    """Refuse activating/restoring `bot` if it reports to a Private bot or is itself Private with live reports."""
+    cfg = c.execute("SELECT reports_to, access FROM bot_config WHERE bot=?", (bot,)).fetchone()
+    if not cfg:
+        return
+    if is_private_bot(c, cfg["reports_to"]):
+        raise Problem("private_manager", "A Private bot cannot have direct reports; change its manager first", 422)
+    if is_private_raw(cfg["access"]) and has_reports(c, bot):
+        raise Problem("private_has_reports", "A Private bot cannot have direct reports; move its reports first", 422)
+
+
 def has_reports(c, bot):
-    """Whether `bot` has any direct reports (non-archived bots, open seats, or visible people/groups)."""
+    """Whether `bot` has any direct reports (non-archived bots, open seats including seats under closed intermediate
+    seats matching lifecycle.org_parent, or visible people/groups)."""
     bot_actor = "bot:" + bot
     if c.execute(
         "SELECT 1 FROM bot_config bc JOIN bots b ON b.id=bc.bot WHERE b.state<>'archived' "
@@ -81,11 +103,24 @@ def has_reports(c, bot):
         (bot, bot_actor),
     ).fetchone():
         return True
-    if c.execute(
-        "SELECT 1 FROM seats WHERE closed_at IS NULL AND (reports_to=? OR reports_to=?) LIMIT 1",
-        (bot, bot_actor),
-    ).fetchone():
-        return True
+    seats = {
+        str(r["id"]): (str(r["reports_to"] or "").strip(), r["closed_at"])
+        for r in c.execute("SELECT id, reports_to, closed_at FROM seats").fetchall()
+    }
+    for sid, (rep, closed_at) in seats.items():
+        if closed_at is not None:
+            continue
+        cur, seen = rep, {sid}
+        while cur.startswith("seat:"):
+            pid = cur[5:]
+            parent = seats.get(pid)
+            if not parent or pid in seen or parent[1] is None:
+                cur = ""
+                break
+            seen.add(pid)
+            cur = parent[0]
+        if cur in (bot, bot_actor):
+            return True
     row = c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()
     if row and row[0]:
         try:

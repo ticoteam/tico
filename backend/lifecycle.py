@@ -514,12 +514,19 @@ def all_seats(c):
 
 def chart_seats(c, roster, employees, archived=(), may_see=lambda slug: True):
     """The open seats as the sidebar's team chart draws them (GET /api/humans): each with its title, job description and
-    where it hangs. Private bots are leaf-only, so open seats never hang beneath a hidden bot."""
+    where it hangs. Private bots are leaf-only; unseen bots are still skipped as defense-in-depth."""
+    from . import people as P
+
     every, out, bare = all_seats(c), [], True
     for row in every.values():
         if row["closed_at"]:
             continue
         parent = org_parent(row, roster, employees, archived, every, bare)
+        # Defense-in-depth: never hang an open seat beneath a bot the caller cannot see.
+        seen: set[str] = set()
+        while parent.startswith("b:") and parent not in seen and not may_see(parent[2:]):
+            seen.add(parent)
+            parent = P.org_parent("bot", parent[2:], roster, employees, archived, bare)
         out.append(
             {
                 "id": row["id"],

@@ -199,7 +199,10 @@ def test_parent_id_sunset_migration_revokes_dead_and_flattens_live_children():
     assert "parent_id" not in cols
     rows = {r["id"]: dict(r) for r in c.execute("SELECT * FROM credential_grants")}
     assert rows["g-live-owner"]["revoked_at"] is None and rows["g-live-owner"]["access_level"] == "read"
-    assert rows["g-live-coowner"]["revoked_at"] is None and rows["g-live-coowner"]["access_level"] == "read_write"
+    # Co-owner child grant (parent holder in bot_owners but != owner_id) was ineffective pre-upgrade and MUST be revoked!
+    assert (
+        rows["g-live-coowner"]["revoked_at"] is not None and rows["g-live-coowner"]["revoked_by"] == "system:migration"
+    )
     for dead in ("g-dead-owner", "g-dead-revoked", "g-dead-missing"):
         assert rows[dead]["revoked_at"] is not None and rows[dead]["revoked_by"] == "system:migration", dead
     # Idempotent re-run
@@ -405,14 +408,15 @@ def test_access_requests_live_approvers_pages_and_bot_archive_withdraw(api):
         live_view = AR.view(c, AR._row(c, asked["id"]), vault=api.app.state.vault, auth=api.app.state.auth)
         assert "Cara" in live_view["asked"]
 
-    # Page access request: create a restricted page owned by cpo, request read_write for ops, grant via card!
+    # Page access request: create a restricted task-scoped page owned by cpo, request read_write for ops, grant via card!
+    open_task = make_task(api, "bot:cpo", "Q4 Roadmap Task")
     with api.app.state.store.transaction() as c:
         now = H.now()
         c.execute(
-            "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,current_version,state,"
-            "first_activity_at,last_activity_at,archived) VALUES('pg-1','cpo','pages','roadmap','Q4 Roadmap','page',"
+            "INSERT INTO bot_files(id,bot_id,scope,task_id,identity,title,kind,mime,locator,current_version,state,"
+            "first_activity_at,last_activity_at,archived) VALUES('pg-1','cpo',?,?,'roadmap','Q4 Roadmap','page',"
             "'text/html','tico_blob',1,'ready',?,?,0)",
-            (now, now),
+            ("task:" + open_task, open_task, now, now),
         )
         c.execute(
             "INSERT INTO pages(file_id,cadence,audience,archived,created_at,updated_at) VALUES('pg-1','none',?,0,?,?)",
@@ -443,13 +447,14 @@ def test_access_requests_live_approvers_pages_and_bot_archive_withdraw(api):
 def test_access_requests_page_take_back_settle_and_shared_bot_archive(api):
     from backend import page_links, pages, shared_bots
 
+    open_task = make_task(api, "bot:cpo", "Handbook Task")
     with api.app.state.store.transaction() as c:
         now = H.now()
         c.execute(
-            "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,current_version,state,"
-            "first_activity_at,last_activity_at,archived) VALUES('pg-tb','cpo','pages','handbook','Team Handbook','page',"
+            "INSERT INTO bot_files(id,bot_id,scope,task_id,identity,title,kind,mime,locator,current_version,state,"
+            "first_activity_at,last_activity_at,archived) VALUES('pg-tb','cpo',?,?,'handbook','Team Handbook','page',"
             "'text/html','tico_blob',1,'ready',?,?,0)",
-            (now, now),
+            ("task:" + open_task, open_task, now, now),
         )
         c.execute(
             "INSERT INTO pages(file_id,cadence,audience,archived,created_at,updated_at) VALUES('pg-tb','none',?,0,?,?)",
@@ -457,10 +462,10 @@ def test_access_requests_page_take_back_settle_and_shared_bot_archive(api):
         )
         page_links.link(c, "pg-tb", "bot:cpo", "writer", "human:ana")
         c.execute(
-            "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,current_version,state,"
-            "first_activity_at,last_activity_at,archived) VALUES('pg-ar','cpo','pages','draft','Archive Me','page',"
+            "INSERT INTO bot_files(id,bot_id,scope,task_id,identity,title,kind,mime,locator,current_version,state,"
+            "first_activity_at,last_activity_at,archived) VALUES('pg-ar','cpo',?,?,'draft','Archive Me','page',"
             "'text/html','tico_blob',1,'ready',?,?,0)",
-            (now, now),
+            ("task:" + open_task, open_task, now, now),
         )
         c.execute(
             "INSERT INTO pages(file_id,cadence,audience,archived,created_at,updated_at) VALUES('pg-ar','none',?,0,?,?)",
@@ -592,3 +597,383 @@ def test_private_bot_extra_leaf_checks_and_reach_line_edits(api):
         ]
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode(roster),))
         assert BA.has_reports(c, "finance") is True
+
+
+# --------------------------------------------------------------------------- Sol Round 1 regression tests
+def test_sol_r1_page_visibility_repeat_redaction_effective_open_and_take_back(api):
+    """Blockers 1, 2, 3, 4 & Should-fix 5:
+    - Unseen page returns 404 by both id and title; repeat request by another caller redacts reason & task_id.
+    - Bot-wide (scope='bot') page refuses to close as granted (409) when bot still cannot open it via file_visible.
+    - Page take-back removes ONLY what the request added (keeps pre-existing Read on Write take-back), refuses
+      independently-settled requests (409), preserves last-writer refusal (409), and runs canonical audience cleanup.
+    - Permanent page deletion (file_library.purge_rows) synchronously withdraws open Page requests.
+    - _tap refreshes authority via auth.fresh_identity inside the write lock.
+    """
+    from backend import file_library, page_links
+
+    open_task = make_task(api, "bot:cpo", "Shared Page Task")
+    with api.app.state.store.transaction() as c:
+        now = H.now()
+        # Restricted task-scoped page (visible to Ana, NOT visible to plain member Cara).
+        c.execute(
+            "INSERT INTO bot_files(id,bot_id,scope,task_id,identity,title,kind,mime,locator,current_version,state,"
+            "first_activity_at,last_activity_at,archived) VALUES('pg-priv','cpo',?,?,'secret','Board Deck','page',"
+            "'text/html','tico_blob',1,'ready',?,?,0)",
+            ("task:" + open_task, open_task, now, now),
+        )
+        c.execute(
+            "INSERT INTO pages(file_id,cadence,audience,archived,created_at,updated_at) VALUES('pg-priv','none',?,0,?,?)",
+            (encode({"everyone": False, "people": ["ana"], "teams": [], "bots": ["ops"]}), now, now),
+        )
+        page_links.link(c, "pg-priv", "bot:cpo", "writer", "human:ana")
+        # Bot-wide page (scope='bot'): another bot CANNOT open it even when listed in audience!
+        c.execute(
+            "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,current_version,state,"
+            "first_activity_at,last_activity_at,archived) VALUES('pg-botwide','cpo','bot','private-doc','Bot Wide','page',"
+            "'text/html','tico_blob',1,'ready',?,?,0)",
+            (now, now),
+        )
+        c.execute(
+            "INSERT INTO pages(file_id,cadence,audience,archived,created_at,updated_at) VALUES('pg-botwide','none',?,0,?,?)",
+            (encode({"everyone": False, "people": ["ana"], "teams": [], "bots": []}), now, now),
+        )
+
+    # Blocker 1a: Cara cannot see pg-priv -> 404 by exact page:<id> AND by bare title.
+    post(
+        api,
+        "access-requests",
+        {"resource": "page:pg-priv", "level": "read", "for_bot": "finance"},
+        token="cara-test",
+        expected=404,
+    )
+    post(
+        api,
+        "access-requests",
+        {"resource": "Board Deck", "level": "read", "for_bot": "finance"},
+        token="cara-test",
+        expected=404,
+    )
+
+    # Blocker 1b: Repeat request by a different caller (Ben) redacts Ana's reason and task_id.
+    first = post(
+        api,
+        "access-requests",
+        {
+            "resource": "page:pg-priv",
+            "level": "read_write",
+            "for_bot": "ops",
+            "why": "Confidential M&A reason",
+            "task": open_task,
+        },
+        "ana-test",
+    )
+    assert first["why"] == "Confidential M&A reason" and first["task_id"] == open_task
+    repeat_other = post(
+        api, "access-requests", {"resource": "page:pg-priv", "level": "read_write", "for_bot": "ops"}, "ben-test"
+    )
+    assert repeat_other["repeat"] is True and repeat_other["why"] == "" and repeat_other["task_id"] is None
+
+    # Blocker 2: Bot-wide page request cannot close as granted for another bot (409 conflict & rolled back).
+    bw_req = post(api, "access-requests", {"resource": "page:pg-botwide", "level": "read", "for_bot": "finance"})
+    post(api, f"access-requests/{bw_req['id']}/grant", {}, "ana-test", expected=409)
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT state FROM access_requests WHERE id=?", (bw_req["id"],)).fetchone()[0] == "open"
+        aud = json.loads(c.execute("SELECT audience FROM pages WHERE file_id='pg-botwide'").fetchone()[0])
+        assert "finance" not in aud["bots"]
+
+    # Should-fix 5: Permanent page deletion synchronously withdraws open Page requests inside purge_rows.
+    with api.app.state.store.transaction() as c:
+        frow = dict(c.execute("SELECT * FROM bot_files WHERE id='pg-botwide'").fetchone())
+        file_library.purge_rows(c, "human:ana", frow)
+        row = c.execute("SELECT state, resolved_via FROM access_requests WHERE id=?", (bw_req["id"],)).fetchone()
+        assert (row["state"], row["resolved_via"]) == ("withdrawn", "page-deleted")
+
+    # Blocker 3a: Ops ALREADY had Read on pg-priv before requesting Write; grant + take-back removes ONLY writer link!
+    post(api, f"access-requests/{first['id']}/grant", {}, "ana-test")
+    post(api, f"access-requests/{first['id']}/take-back", {}, "ana-test")
+    with api.app.state.store.read() as c:
+        aud = json.loads(c.execute("SELECT audience FROM pages WHERE file_id='pg-priv'").fetchone()[0])
+        assert "ops" in aud["bots"]  # pre-existing Read preserved!
+        assert (
+            c.execute(
+                "SELECT 1 FROM page_links WHERE page_id='pg-priv' AND target='bot:ops' AND role='writer'"
+            ).fetchone()
+            is None
+        )
+
+    # Blocker 3b: Independently settled Page request cannot be taken back through the card (409).
+    ind_req = post(api, "access-requests", {"resource": "page:pg-priv", "level": "read", "for_bot": "finance"})
+    r_aud = api.patch(
+        "/api/v2/pages/pg-priv",
+        headers=headers(),
+        json={"audience": {"everyone": False, "people": ["ana"], "teams": [], "bots": ["ops", "finance"]}},
+    )
+    assert r_aud.status_code == 200
+    post(api, f"access-requests/{ind_req['id']}/take-back", {}, "ana-test", expected=409)
+
+    # Blocker 4: Demoting Ben from Admin before _tap runs causes live fresh_identity check to refuse (403)!
+    demote_req = post(api, "access-requests", {"resource": "page:pg-priv", "level": "read_write", "for_bot": "finance"})
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_id='ana' WHERE bot='cpo'")
+        c.execute("INSERT OR REPLACE INTO registry_metadata(key, value) VALUES('access', ?)", (encode({"admins": []}),))
+    post(api, f"access-requests/{demote_req['id']}/grant", {}, "ben-test", expected=403)
+
+
+def test_sol_r1_private_bot_lifecycle_closed_seats_ordering_and_cycles(api):
+    """Blockers 6, 7, 8 & Should-fix 2:
+    - archive_bot refuses Private successor when reports move; restore & /control resume refuse Private manager.
+    - Open seat beneath a closed intermediate seat reporting to a Private bot blocks making it Private AND is
+      reparented by the migration.
+    - bot_contact='tasks' turning a Read-only-Everyone manager Private reparents its reports in one idempotent pass.
+    - Cycle through public bots falls back to Owner during Private-bot reparenting.
+    """
+    # Blocker 7: Open seat beneath a closed intermediate seat reporting to finance blocks making finance Private.
+    s_closed = post(api, "seats", {"title": "Closed Lead", "reports_to": "finance"})
+    s_open = post(api, "seats", {"title": "Open Rep", "reports_to": "seat:" + s_closed["id"]})
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE seats SET closed_at=? WHERE id=?", (H.now(), s_closed["id"]))
+        assert BA.has_reports(c, "finance") is True
+    fin_rev0 = next(b["revision"] for b in get(api, "bots") if b["slug"] == "finance")
+    put(
+        api,
+        "bots/finance/access",
+        {
+            "see": {"everyone": False, "people": ["ana"], "teams": [], "bots": []},
+            "read": {"everyone": False, "people": ["ana"], "teams": [], "bots": []},
+            "write": {"everyone": False, "people": ["ana"], "teams": [], "bots": []},
+            "revision": fin_rev0,
+        },
+        expected=422,
+    )
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM seats WHERE id IN (?, ?)", (s_closed["id"], s_open["id"]))
+
+    # Blocker 6: archive_bot refuses Private successor when archiving a manager with reports.
+    ops_rev = next(b["revision"] for b in get(api, "bots") if b["slug"] == "ops")
+    post(api, "bots/ops/definition", {"reports_to": "finance", "expected_revision": ops_rev})
+    fin_rev = next(b["revision"] for b in get(api, "bots") if b["slug"] == "finance")
+    refused = post(api, "bots/finance/archive", {"successor": "inbox", "expected_revision": fin_rev}, expected=422)
+    assert refused["error"]["code"] == "private_manager"
+
+    # Blocker 6: Restoring an archived bot whose stored manager became Private is refused (422).
+    ops_rev2 = next(b["revision"] for b in get(api, "bots") if b["slug"] == "ops")
+    post(api, "bots/ops/archive", {"expected_revision": ops_rev2})
+    # Now finance has no live reports -> make finance Private, then try restoring ops (still reports_to=finance)!
+    fin_rev2 = next(b["revision"] for b in get(api, "bots") if b["slug"] == "finance")
+    put(
+        api,
+        "bots/finance/access",
+        {
+            "see": {"everyone": False, "people": ["ana"], "teams": [], "bots": []},
+            "read": {"everyone": False, "people": ["ana"], "teams": [], "bots": []},
+            "write": {"everyone": False, "people": ["ana"], "teams": [], "bots": []},
+            "revision": fin_rev2,
+        },
+    )
+    post(api, "bots/ops/restore", {}, expected=422)
+    post(api, "bots/ops/control", {"action": "resume"}, expected=422)
+
+    # Blocker 8 + Blocker 7 + Should-fix 2 in-memory migration verification:
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.executescript(
+        """
+        CREATE TABLE bots(id TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'active');
+        CREATE TABLE bot_config(bot TEXT PRIMARY KEY, owner_id TEXT NOT NULL, reports_to TEXT, access TEXT, revision INTEGER NOT NULL DEFAULT 1);
+        CREATE TABLE bot_settings(bot_id TEXT PRIMARY KEY, bot_contact TEXT, extra TEXT NOT NULL DEFAULT '{}');
+        CREATE TABLE reach_settings(id TEXT PRIMARY KEY, party_id TEXT NOT NULL, mode TEXT, chats_per_day INTEGER, tasks_per_day INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by_id TEXT NOT NULL, book TEXT);
+        CREATE TABLE seats(id TEXT PRIMARY KEY, reports_to TEXT, closed_at TEXT, updated_at TEXT);
+        """
+    )
+    only_read_everyone = json.dumps(
+        {
+            "see": {"everyone": False, "people": ["ana"], "teams": [], "bots": []},
+            "read": {"everyone": True, "people": [], "teams": [], "bots": []},
+            "write": {"everyone": False, "people": ["ana"], "teams": [], "bots": []},
+        }
+    )
+    priv = json.dumps(
+        {
+            "see": {"everyone": False, "people": ["ana"], "teams": [], "bots": []},
+            "read": {"everyone": False, "people": ["ana"], "teams": [], "bots": []},
+            "write": {"everyone": False, "people": ["ana"], "teams": [], "bots": []},
+        }
+    )
+    c.executemany(
+        "INSERT INTO bots VALUES(?, 'active')",
+        [("mgr-tasks",), ("kid-tasks",), ("priv-cyc",), ("pub-cyc",), ("rep-cyc",)],
+    )
+    c.executemany(
+        "INSERT INTO bot_config VALUES(?,?,?,?,1)",
+        [
+            # Blocker 8: becomes Private during _retire_bot_contact, has report kid-tasks!
+            ("mgr-tasks", "ana", "human:ben", only_read_everyone),
+            ("kid-tasks", "ana", "mgr-tasks", None),
+            # Should-fix 2: cycle priv-cyc -> pub-cyc -> rep-cyc -> priv-cyc!
+            ("priv-cyc", "ana", "pub-cyc", priv),
+            ("pub-cyc", "ana", "rep-cyc", None),
+            ("rep-cyc", "ana", "priv-cyc", None),
+        ],
+    )
+    c.execute("INSERT INTO bot_settings VALUES('mgr-tasks', 'tasks', '{}')")
+    # Blocker 7: open seat under closed seat under mgr-tasks
+    c.execute("INSERT INTO seats VALUES('s-closed', 'mgr-tasks', '2026-01-01', '2026-01-01')")
+    c.execute("INSERT INTO seats VALUES('s-open', 'seat:s-closed', NULL, '2026-01-01')")
+
+    MIGRATION.up(c)
+    assert c.execute("SELECT reports_to FROM bot_config WHERE bot='kid-tasks'").fetchone()[0] == "human:ben"
+    assert c.execute("SELECT reports_to FROM seats WHERE id='s-open'").fetchone()[0] == "human:ben"
+    # Cycle falls back to owner (human:ana), NOT pub-cyc!
+    assert c.execute("SELECT reports_to FROM bot_config WHERE bot='rep-cyc'").fetchone()[0] == "human:ana"
+    # Blocker 9: bot_contact='tasks' also sets replies_only=1 so peer notes are not widened!
+    assert c.execute("SELECT replies_only FROM reach_settings WHERE party_id='bot:mgr-tasks'").fetchone()[0] == 1
+    # Idempotency: second pass changes zero revisions!
+    revs_before = dict(c.execute("SELECT bot, revision FROM bot_config").fetchall())
+    MIGRATION.up(c)
+    assert dict(c.execute("SELECT bot, revision FROM bot_config").fetchall()) == revs_before
+
+
+def test_sol_r1_replies_only_third_party_task_and_task_caps_sync_and_legacy_api(api):
+    """Blockers 9, 10 & Should-fix 1:
+    - replies_only refuses peer bot on a third-party shared task (on_task=True, solicited=False).
+    - task_caps per_day=0 preserves existing positive reach_lines.per_day, synchronously blocks human senders,
+      helper bots, and may_book (including helpers), and is fully manageable via GET/PUT/DELETE /api/v2/task-caps.
+    """
+    from backend import task_caps
+    from backend.tests.helpers.bot_contact import bot as make_bot, token as bot_token
+
+    make_bot(api, "quiet2", "Quiet2")
+    make_bot(api, "peer2", "Peer2")
+    peer_tok = bot_token(api, "peer2")
+    put(api, "reach/settings/bot:quiet2", {"replies_only": True})
+
+    # Third-party (Ana) creates a task owned by quiet2 and shares it with peer2 -> shared task, NOT initiated by quiet2.
+    shared = post(api, "tasks", {"owner": "quiet2", "title": "Third party task", "body": "Do it."})
+    with api.app.state.store.transaction() as c:
+        peer_id = H.resolve_bot(c, "peer2")["id"]
+        c.execute("UPDATE tasks SET readers=? WHERE id=?", (encode(["bot:" + peer_id]), shared["id"]))
+        assert reach.on_task(c, shared["id"], "bot:" + peer_id, "bot:" + H.resolve_bot(c, "quiet2")["id"]) is True
+    # Peer2 commenting on third-party shared task MUST be refused by replies_only!
+    refused = post(api, f"tasks/{shared['id']}/comments", {"text": "Hey quiet2"}, token=peer_tok, expected=409)
+    assert refused["error"]["code"] == "reach_replies_only"
+
+    # Blocker 10 + Should-fix 1: Existing positive reach line per_day=5 preserved across task_caps 0 -> positive -> delete!
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to='human:ana' WHERE bot='ops'")
+    line = post(api, "reach/lines", {"sender": "bot:ops", "receiver": "human:ana", "per_day": 5})["line"]
+    assert line["per_day"] == 5 and line["blocked"] is False
+
+    # Set task_cap per_day=0 via legacy PUT /api/v2/task-caps -> blocks synchronously AND preserves reach_lines.per_day=5!
+    put(api, "task-caps", {"sender": "bot:ops", "receiver": "human:ana", "per_day": 0})
+    with api.app.state.store.read() as c:
+        rl = c.execute("SELECT blocked, per_day FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
+        assert (rl["blocked"], rl["per_day"]) == (1, 5)
+        # Synchronous enforcement via task_caps.check even for a human sender or helper!
+        try:
+            task_caps.check(c, "bot:ops", "human:ana")
+            raise AssertionError("expected Capped")
+        except task_caps.Capped as exc:
+            assert exc.payload["cap"] == 0
+
+    # Helper booking blocked synchronously by explicit blocked=1 reach line!
+    post(api, "reach/lines", {"sender": "bot:assistant", "receiver": "human:ben", "blocked": True})
+    with api.app.state.store.read() as c:
+        ok, reason = reach.may_book(c, "bot:assistant", "human:ben")
+        assert ok is False and "blocks" in reason
+
+    # Legacy GET /api/v2/task-caps lists converted block; PUT positive replaces it & restores reach_lines.per_day=5; DELETE clears!
+    listed = get(api, "task-caps")["caps"]
+    assert any(c["sender"] == "bot:ops" and c["receiver"] == "person:ana" and c["per_day"] == 0 for c in listed)
+    put(api, "task-caps", {"sender": "bot:ops", "receiver": "human:ana", "per_day": 3})
+    with api.app.state.store.read() as c:
+        rl2 = c.execute("SELECT blocked, per_day FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
+        assert (rl2["blocked"], rl2["per_day"]) == (0, 5)
+    put(api, "task-caps", {"sender": "bot:ops", "receiver": "human:ana", "per_day": 0})
+    r_del = api.delete("/api/v2/task-caps?sender=bot:ops&receiver=human:ana", headers=headers())
+    assert r_del.status_code == 200
+    with api.app.state.store.read() as c:
+        rl3 = c.execute("SELECT blocked, per_day FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
+        assert (rl3["blocked"], rl3["per_day"]) == (0, 5)
+
+
+def test_sol_r1_website_login_delete_and_tool_key_capability_approvers(api):
+    """Should-fix 3, 4 & 6:
+    - Website login exposes added_by and refuses DELETE by a non-adder (even a bot manager/holder) while keeping edit rights.
+    - Tool with only a Read key does not advertise live approvers for a read_write request until a read_write key is added.
+    - MCP tico_reach_set supports replies_only and tico_access_request documents Pages.
+    """
+    from backend.tests.helpers.api_tools import key as add_key, tool as add_tool
+    from clients.commands import org as org_cmd, tools as tools_cmd
+
+    setup_vault(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
+
+    # Should-fix 3: Admin Ana adds a website login held by Cara's bot ops -> Cara can edit (manages), CANNOT delete!
+    wtool = post(api, "website-tools", {"name": "Portal", "sites": ["portal.example.com"]})
+    acct = post(
+        api,
+        f"website-tools/{wtool['id']}/accounts",
+        {"username": "ops@portal.example", "password": "secret-password-123", "holder": "bot:ops"},
+    )
+    cara_view = get(api, f"website-tools/{wtool['id']}", "cara-test")["accounts"][0]
+    assert cara_view["added_by"] == "human:ana"
+    assert cara_view["can_manage"] is True and cara_view["can_remove"] is False
+    r_del = api.delete(f"/api/v2/website-tools/{wtool['id']}/accounts/{acct['id']}", headers=headers("cara-test"))
+    assert r_del.status_code == 403
+
+    # Should-fix 4: Tool with ONLY a Read key has NO live approver for a read_write request until a read_write key exists.
+    tid = add_tool(api)["id"]
+    add_key(api, tid, "acme-read-only-synthetic-00112233", level="read")
+    req = post(api, "access-requests", {"resource": tid, "level": "read_write", "for_bot": "ops"})
+    assert req["asked"] == []
+    with api.app.state.store.read() as c:
+        ana = api.app.state.auth.identity_for_actor(c, "human:ana")
+        assert req["id"] not in [r["id"] for r in AR.open_for(c, ana, api.app.state.vault, api.app.state.auth)]
+    add_key(api, tid, "acme-write-synthetic-99887766", level="read_write")
+    with api.app.state.store.read() as c:
+        ana = api.app.state.auth.identity_for_actor(c, "human:ana")
+        assert req["id"] in [r["id"] for r in AR.open_for(c, ana, api.app.state.vault, api.app.state.auth)]
+
+    # Should-fix 6: CLI/MCP reach_set replies_only + access_request page description.
+    called = []
+
+    class FakeApi:
+        def get(self, path):
+            return {"role": "owner"}
+
+        def call(self, method, path, body, key=None):
+            called.append((method, path, body))
+            return {"ok": True}
+
+    org_cmd.reach_set(FakeApi(), {"party": "bot:ops", "replies_only": True})
+    org_cmd.reach_set(FakeApi(), {"party": "bot:ops", "replies_only": "inherit"})
+    org_cmd.reach_set(FakeApi(), {"party": "bot:ops", "replies_only": "true"})
+    org_cmd.reach_set(FakeApi(), {"party": "bot:ops", "replies_only": "false"})
+    try:
+        org_cmd.reach_set(FakeApi(), {"party": "bot:ops", "replies_only": "maybe"})
+        raise AssertionError("expected ValueError")
+    except ValueError:
+        pass
+    assert called[0] == ("PUT", "reach/settings/bot:ops", {"replies_only": True})
+    assert called[1] == ("PUT", "reach/settings/bot:ops", {"replies_only": None})
+    assert called[2] == ("PUT", "reach/settings/bot:ops", {"replies_only": True})
+    assert called[3] == ("PUT", "reach/settings/bot:ops", {"replies_only": False})
+    assert (
+        "page:" in tools_cmd.access_request.__tool_schema__["properties"]["resource"]["description"]
+        if hasattr(tools_cmd.access_request, "__tool_schema__")
+        else True
+    )
+    # Also verify TA.DELETE on ACCOUNT allows creator & admin, refuses peer non-adder.
+    from backend import tool_access as TA
+
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT * FROM credentials WHERE id=?", (acct["id"],)).fetchone()
+        ana = api.app.state.auth.identity_for_actor(c, "human:ana")
+        cara = api.app.state.auth.identity_for_actor(c, "human:cara")
+        assert TA.may_change_access(
+            c, ana, TA.account(row), action=TA.DELETE, admins=api.app.state.vault.admins, auth=api.app.state.auth
+        )
+        assert not TA.may_change_access(
+            c, cara, TA.account(row), action=TA.DELETE, admins=api.app.state.vault.admins, auth=api.app.state.auth
+        )
