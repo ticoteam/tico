@@ -341,3 +341,62 @@ def test_a_verdict_owed_on_the_task_as_it_was_is_never_asked_once_it_changed(sto
     monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
     TV.run(store, H.shift(H.now(), seconds=1))
     assert ["Importer for every customer" in state["attachment"]["text"] for state in calls] == [True]
+
+
+def _scan_work(c):
+    """SQLite virtual-machine steps for one page of the check walk."""
+    steps = [0]
+
+    def count():
+        steps[0] += 1
+        return 0
+
+    c.set_progress_handler(count, 1)
+    try:
+        c.execute(TV.CHECK_TASKS_SQL, ("", "", TV.PAGE)).fetchall()
+    finally:
+        c.set_progress_handler(None, 0)
+    return steps[0]
+
+
+def test_checks_left_on_ended_visits_add_no_work_to_the_writers_walk(store):
+    # The walk runs under the scheduler's write lock: its work must follow open visits, not the hub's history.
+    with store.transaction() as c:
+        X.new_task(c, OWNER, "Importer", pipeline_id="flow")
+        before = _scan_work(c)
+        for n in range(300):
+            row = X.new_task(c, OWNER, f"Old importer {n}", pipeline_id="flow")
+            (visit_id,) = c.execute(
+                "SELECT id FROM visits WHERE task_id=? AND left_at IS NULL", (row["id"],)
+            ).fetchone()
+            c.execute(
+                "INSERT INTO requirements (id, visit_id, kind, settings, created_at) VALUES (?, ?, 'check', '{}', ?)",
+                (H.new_id(), visit_id, H.now()),
+            )
+            c.execute("UPDATE visits SET left_at=?, how='met' WHERE id=?", (H.now(), visit_id))
+        after = _scan_work(c)
+    assert after < before * 2, (before, after)
+
+
+def test_a_long_queue_of_tasks_waiting_on_checks_adds_no_work_to_one_page(store):
+    # Each page is its own statement: its work must follow the page, not every open visit a check could apply to.
+    with store.transaction() as c:
+        for n in range(TV.PAGE + 10):
+            X.new_task(c, OWNER, f"Importer {n}", pipeline_id="flow")
+        before = _scan_work(c)
+        for n in range(300):
+            X.new_task(c, OWNER, f"Later importer {n}", pipeline_id="flow")
+        after = _scan_work(c)
+    assert after < before * 2, (before, after)
+
+
+def test_requirements_on_other_stages_add_no_work_to_one_page(store):
+    # Pipelines can carry many requirements; a page tests only the stages of the visits it reads.
+    with store.transaction() as c:
+        for n in range(TV.PAGE + 10):
+            X.new_task(c, OWNER, f"Importer {n}", pipeline_id="flow")
+        before = _scan_work(c)
+        for n in range(1000):
+            X.requirement(c, BUILD, "owner_done", position=n + 1)
+        after = _scan_work(c)
+    assert after < before * 2, (before, after)
