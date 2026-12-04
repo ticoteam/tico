@@ -301,6 +301,7 @@ class Viewer:
         self.role = str(getattr(who, "role", "") or "")
         self._chain = self._hidden = self._shared = self._admin = self._tasks = self._standing = self._known = None
         self._vis = None
+        self._open_groups = None
         self._backfill = self._many_deliveries = None
         self._threads = {}
         self._legacy = {}
@@ -348,6 +349,14 @@ class Viewer:
                 own = ""
             self._chain = list(P.group_chain(own, roster) or ([own] if own else []))
         return self._chain
+
+    def open_groups(self, c):
+        """Groups whose Read visibility is `Everyone` (aligned with `team` threads)."""
+        if self._open_groups is None:
+            from . import teammate_access
+
+            self._open_groups = teammate_access.open_group_ids(c)
+        return self._open_groups
 
     def member_names(self, c):
         """The `thread_members.actor` values that name this viewer: itself and its groups."""
@@ -598,7 +607,8 @@ def denial(c: Any, v: Any, row: Any):
     if audience in ("meeting", "company"):
         return None
     if audience == "team":
-        return None if v.role == "owner" or root.get("audience_group_id") in v.chain(c) else _MISSING
+        gid = root.get("audience_group_id")
+        return None if v.role == "owner" or gid in v.chain(c) or (gid and gid in v.open_groups(c)) else _MISSING
     from . import visibility
 
     if audience == "members":
@@ -619,14 +629,11 @@ def denial(c: Any, v: Any, row: Any):
         if normal and not _strategy_refused(v, root):
             return None
         return None if visibility.thread_chain_readable(c, v.vis(c), root) else _MISSING
-    # participants
+    # participants: Guard S4 — never admit bare `role == "owner"` without `direct_human=True`;
+    # untainted chain reads (including Owner/Admin browser sessions) go through `thread_chain_readable`.
     if root.get("personal_tainted"):
         return None if _participates(v.actor, root) else _MISSING
-    return (
-        None
-        if v.role == "owner" or _participates(v.actor, root) or visibility.thread_chain_readable(c, v.vis(c), root)
-        else _MISSING
-    )
+    return None if _participates(v.actor, root) or visibility.thread_chain_readable(c, v.vis(c), root) else _MISSING
 
 
 def _bot_denial(c, v, row, root, audience):
@@ -948,6 +955,9 @@ def can_post(c: Any, v: Any, thread: Any):
             return False
     if audience_of(root) == "meeting":
         return False
+    # Guard S4/S11: org-chart / Owner / Admin chain-only access is strictly READ-ONLY.
+    if chain_only(c, v, root):
+        return False
     if audience_of(root) == "personal" and root.get("room_key") and v.is_person and v.actor != personal_owner(root):
         return False
     return True
@@ -959,6 +969,9 @@ def can_manage(c, v, thread):
     if row is None or denial(c, v, row) is not None:
         return False
     root = root_of(c, row) or row  # a thread's root is never None
+    # Guard S4/S11: org-chart / Owner / Admin chain-only access is strictly READ-ONLY (never grants manage/audience mutations).
+    if chain_only(c, v, root):
+        return False
     if v.is_person and v.admin(c):
         return True
     if root.get("owner_id") == v.actor and audience_of(root) not in HOME_AUDIENCES:
@@ -1151,7 +1164,6 @@ def readable_sql(
     member = _member_sql_term(t, r, names)
     meeting_term = meeting(f"{r}.id") if meeting else "0"
     entity_term = entity_scope(c, v, r, t) if entity else "0"
-    participant = "1" if owner else _participant_sql(r, me)
     strategy = _strategy_sql(r, owner)
     shared = sorted(v.shared_slugs(c, [b["id"] for b in H.bot_roster(c)])) if person and shared_needed else []
     first_human = _FIRST_HUMAN.format(r=r)
@@ -1160,10 +1172,12 @@ def readable_sql(
 
     chain_sql = visibility.thread_chain_sql(c, v.vis(c), r, t)
     direct_participant = _participant_sql(r, me)
+    open_groups = _qlist(sorted(v.open_groups(c))) if person else "()"
+    team_term = "1" if owner else f"({r}.audience_group_id IN {chain} OR {r}.audience_group_id IN {open_groups})"
     root = (
         f"CASE COALESCE({r}.audience,'participants') "
         f"WHEN 'company' THEN {1 if person else 0} "
-        f"WHEN 'team' THEN {'1' if owner else (f'{r}.audience_group_id IN ' + chain)} "
+        f"WHEN 'team' THEN {team_term} "
         f"WHEN 'members' THEN ({member} OR {chain_sql}) "
         f"WHEN 'task' THEN {task_root} "
         f"WHEN 'home' THEN {home} "
@@ -1171,7 +1185,7 @@ def readable_sql(
         f"WHEN 'personal' THEN (((CASE WHEN COALESCE({r}.room_key,'')<>'' THEN COALESCE({r}.owner_id,{first_human})={me} "
         f"ELSE {member} END) AND {strategy}) OR {chain_sql}) "
         f"WHEN 'participants' THEN (CASE WHEN COALESCE({r}.personal_tainted,0)<>0 THEN {direct_participant} "
-        f"ELSE ({participant} OR {chain_sql}) END) "
+        f"ELSE ({direct_participant} OR {chain_sql}) END) "
         f"WHEN 'meeting' THEN {meeting_term} "
         f"WHEN 'entity' THEN ({entity_term}) ELSE 0 END"
     )

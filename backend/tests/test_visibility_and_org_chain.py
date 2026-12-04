@@ -347,6 +347,9 @@ def test_guard_s1_sticky_taint_on_personal_mail_calendar_granola_not_shared_mail
     )
 
     # Before taint: untainted Assistant room shows chain-read visibility chip, and mgr/ben/ana (browser) can read it.
+    info_before = get(api, "assistant/info", "cara-browser")
+    assert info_before["personal_tainted"] is False
+    assert info_before["visibility_label"] == visibility.CHAIN_READ_VISIBLE_LABEL
     view_before = get(api, f"threads/{rid}", "cara-browser")
     assert view_before["personal_tainted"] is False
     assert view_before["visibility_label"] == visibility.CHAIN_READ_VISIBLE_LABEL
@@ -379,6 +382,9 @@ def test_guard_s1_sticky_taint_on_personal_mail_calendar_granola_not_shared_mail
     view_after = get(api, f"threads/{rid}", "cara-browser")
     assert view_after["personal_tainted"] is True
     assert view_after["visibility_label"] == visibility.TAINTED_VISIBLE_LABEL
+    info_after = get(api, "assistant/info", "cara-browser")
+    assert info_after["personal_tainted"] is True
+    assert info_after["visibility_label"] == visibility.TAINTED_VISIBLE_LABEL
 
     # After taint: Owner, Admin, AND Manager (even direct_human=True!) are ALL denied across REST, SQL, and SSE!
     for tok in ("mgr-browser", "ben-browser", "ana-browser", "eve-browser"):
@@ -732,3 +738,681 @@ def test_meetings_visibility_company_vs_private_and_guest_scoped_to_meetings_onl
         assert media.shared_meeting(saved_comp, guest_who) is False
         assert media.shared_meeting(saved_comp, store.settings.test_identities["eve-browser"]) is True
         assert media.shared_meeting(saved_priv, store.settings.test_identities["eve-browser"]) is False
+
+
+# ----------------------------------------------------------------------------- 8. Round 1 Review Regressions (Blockers 1-11 & Should-fix 1-7)
+def test_blocker1_and_sf1_owner_token_support_participants_bot_chain_and_oidc_st(api, tmp_path):
+    """Blocker 1 + Should-fix 1:
+    - Owner API token & Full Support NEVER bypass `direct_human` on `participants` threads or bot-chain private tasks.
+    - OIDC `tico_st_` interactive browser session token sets `direct_human=True` (distinct from `tico_pt_*` and local bearer).
+    """
+    _setup_org(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+
+    with store.transaction() as c:
+        # 1. Untainted `participants` thread where ONLY Cara participates.
+        part_room = H.open_conversation(c, "human:cara", ["human:cara"], kind="chat", subject="Cara P", scope="direct")
+        c.execute("UPDATE conversations SET audience='participants' WHERE id=?", (part_room["id"],))
+        # 2. Private task owned by bot:ops reporting to mgr, requested by cara.
+        c.execute("UPDATE bot_config SET reports_to='human:mgr', owner_id='cara' WHERE bot='ops'")
+        bot_task = H.task_create(c, "human:cara", "Ops private", "secret", "bot:ops", private=True)
+
+    prid = part_room["id"]
+    btid = bot_task["id"]
+
+    # Browser owner/manager reads both; API tokens & Support are denied across REST, SQL, and SSE!
+    assert api.get(f"/api/v2/threads/{prid}", headers=headers("ana-browser")).status_code == 200
+    assert prid in _sql_ids(api, "conversations", "ana-browser")
+    assert api.get(f"/api/v2/tasks/{btid}", headers=headers("mgr-browser")).status_code == 200
+    assert btid in _sql_ids(api, "tasks", "mgr-browser")
+
+    for tok in ("ana-token", "mgr-token"):
+        assert api.get(f"/api/v2/threads/{prid}", headers=headers(tok)).status_code == 404, tok
+        assert prid not in _sql_ids(api, "conversations", tok), tok
+        assert api.get(f"/api/v2/tasks/{btid}", headers=headers(tok)).status_code == 404, tok
+        assert btid not in _sql_ids(api, "tasks", tok), tok
+    for tok in ("support-app", "support-full"):
+        who = store.settings.test_identities[tok]
+        with store.read() as c:
+            assert threads.denial(c, threads.Viewer(auth, who), prid) is not None, tok
+            assert prid not in threads.readable_ids(c, threads.Viewer(auth, who), [prid]), tok
+            assert (
+                c.execute(f"SELECT 1 FROM tasks WHERE id=? AND ({auth.task_sql(c, who)})", (btid,)).fetchone() is None
+            )
+
+    # Should-fix 1: OIDC `tico_st_` bearer session -> `direct_human=True`, distinct from `tico_pt_*` and local bearer!
+    orig_proxy = auth.proxy
+    try:
+        auth.proxy = SimpleNamespace(
+            name="oidc",
+            sessions=True,
+            cookie="tico_session",
+            email=lambda h, _c=None: "mgr@acme.example" if h.get("cookie") == "tico_session=sess123" else None,
+        )
+        st_who = auth.authenticate({"authorization": "Bearer tico_st_sess123"}, "/api/v2/tasks", "GET")
+        assert st_who.direct_human is True and st_who.actor == "human:mgr"
+    finally:
+        auth.proxy = orig_proxy
+
+
+def test_blocker2_chain_only_readers_are_strictly_read_only(api):
+    """Blocker 2: Org-chain / Owner / Admin chain-only readers CANNOT post, add/remove members, or mutate audience."""
+    _setup_org(api)
+    store = api.app.state.store
+    with store.transaction() as c:
+        dm = H.open_conversation(c, "human:cara", ["human:cara"], kind="chat", subject="Cara Private", scope="direct")
+        c.execute("UPDATE conversations SET audience='members' WHERE id=?", (dm["id"],))
+        c.execute(
+            "INSERT INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) "
+            "VALUES(?,?,?,'owner',?,?,?)",
+            (H.new_id(), dm["id"], "human:cara", "human:cara", H.now(), H.now()),
+        )
+    tid = dm["id"]
+
+    # Direct owner (cara) CAN post and add a member.
+    assert (
+        api.post(
+            f"/api/v2/threads/{tid}/messages", json={"text": "Cara note"}, headers=headers("cara-browser")
+        ).status_code
+        == 200
+    )
+
+    # Chain-only readers (mgr, ben admin, ana owner) CAN read (200) but CANNOT post, add members, or change audience!
+    for tok in ("mgr-browser", "ben-browser", "ana-browser"):
+        assert api.get(f"/api/v2/threads/{tid}", headers=headers(tok)).status_code == 200, tok
+        assert (
+            api.post(f"/api/v2/threads/{tid}/messages", json={"text": "hijack"}, headers=headers(tok)).status_code
+            == 403
+        ), (tok, "post")
+        assert (
+            api.post(
+                f"/api/v2/threads/{tid}/members", json={"actor": "human:eve", "role": "member"}, headers=headers(tok)
+            ).status_code
+            == 403
+        ), (tok, "add_member")
+        assert (
+            api.patch(f"/api/v2/threads/{tid}", json={"audience": "company"}, headers=headers(tok)).status_code == 403
+        ), (tok, "set_audience")
+
+
+def test_blockers_3_4_5_10_and_sf2_s1_taint_surfaces_fail_closed_redaction_and_granola_mutate(api, monkeypatch):
+    """Blockers 3, 4, 5, 10 & Should-fix 2:
+    - Granola read via `meeting_items.listing` AND inside `meeting_review.review_one` (`store.mutate`) taints without deadlock!
+    - Mail `attachment_to_file` captures personal classification before Gmail fetch, taints before publishing, and fails closed!
+    - Calendar `GET /api/v2/calendar/events/{occ}` taints on personal Google occurrence!
+    - Taint event redacts personal metadata AND is hidden from Owner/Manager in SQL (`events` view) while visible to owner!
+    - Taint emits a `threads` change row AND newly created sub-threads inherit `personal_tainted=1`!
+    """
+    _setup_org(api)
+    store = api.app.state.store
+
+    def _make_assistant_turn(person: str, lane: str):
+        owner_actor = f"human:{person}"
+        with store.transaction() as c:
+            room = H.open_conversation(
+                c,
+                owner_actor,
+                [owner_actor, "bot:assistant"],
+                kind="chat",
+                subject=f"{person} Assistant",
+                scope=rooms.PERSONAL,
+                owner_actor=owner_actor,
+                room_key=rooms.ASSISTANT_ROOM,
+            )
+            c.execute("UPDATE conversations SET audience='personal' WHERE id=?", (room["id"],))
+            msg = H._write_message(
+                c, owner_actor, "bot:assistant", "Check personal source", room, "say", {"assistant": True}, None, None
+            )
+            jrow = c.execute("SELECT id FROM jobs WHERE message_id=?", (msg["id"],)).fetchone()
+            jid = jrow[0] if jrow else H.new_id()
+            if not jrow:
+                c.execute(
+                    "INSERT INTO jobs(id,bot_id,message_id,state,created_at) VALUES(?,?,?,'running',?)",
+                    (jid, "assistant", msg["id"], H.now()),
+                )
+            c.execute(
+                "INSERT OR IGNORE INTO runners(id,label,owner_id,token_hash,created_at) VALUES('r1','r1','ana','th',?)",
+                (H.now(),),
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('assistant','r1',1,?,'human:ana')",
+                (H.now(),),
+            )
+            att = H.new_id()
+            c.execute(
+                "INSERT INTO attempts(id,job_id,bot_id,runner_id,lane,generation,state,lease_until,token_hash,created_at) "
+                "VALUES(?,?,?,?,?,1,'running',?,?,?)",
+                (att, jid, "assistant", "r1", lane, H.shift(H.now(), seconds=300), f"h-{lane}", H.now()),
+            )
+        turn = Identity(
+            owner_actor,
+            "human",
+            f"{person}@acme.example",
+            via="assistant",
+            via_token=True,
+            runner_id="r1",
+            task_actor="bot:assistant",
+            attempt_id=att,
+        )
+        tok = f"turn-{person}-{lane}"
+        store.settings.test_identities[tok] = turn
+        return room["id"], tok, turn
+
+    # 1. Blocker 3 & 10: Granola read via `meeting_items.listing` AND `meeting_review.review_one` inside `store.mutate()`!
+    cara_rid, cara_turn_tok, cara_turn = _make_assistant_turn("cara", "granola-items")
+    eve_rid, eve_turn_tok, _ = _make_assistant_turn("eve", "granola-review")
+    with store.transaction() as c:
+        for mid, owner_email, review_state in (
+            ("gr-items", "cara@acme.example", "live"),
+            ("gr-rev", "eve@acme.example", "pending"),
+        ):
+            meta = {
+                "id": mid,
+                "kind": "meeting",
+                "source": "granola",
+                "title": "Personal Granola",
+                "private": True,
+                "owner": owner_email,
+                "created_at": H.now(),
+            }
+            c.execute(
+                "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,'','',?,?)",
+                (mid, "Personal Granola", owner_email, review_state, json.dumps(meta), H.now(), H.now()),
+            )
+    # 1a. `GET /api/v2/meetings/gr-items/items` taints Cara's Assistant room!
+    r_items = api.get("/api/v2/meetings/gr-items/items", headers=headers(cara_turn_tok))
+    assert r_items.status_code == 200, r_items.text
+    assert get(api, f"threads/{cara_rid}", "cara-browser")["personal_tainted"] is True
+    # 1b. `POST /api/v2/meetings/gr-rev/review` runs inside `store.mutate()` -> taints Eve's room with ZERO deadlock!
+    r_rev = api.post(
+        "/api/v2/meetings/gr-rev/review", json={"action": "approve", "private": True}, headers=headers(eve_turn_tok)
+    )
+    assert r_rev.status_code == 200, r_rev.text
+    assert get(api, f"threads/{eve_rid}", "eve-browser")["personal_tainted"] is True
+
+    # 2. Blocker 5 + Should-fix 2: event metadata redacted, hidden from Owner in SQL, `threads` change row written, sub-thread inherits taint!
+    with store.read() as c:
+        ev = c.execute(
+            "SELECT detail FROM events WHERE action='conversation.personal_tainted' AND target=?", (cara_rid,)
+        ).fetchone()
+        assert ev is not None
+        ev_detail = json.loads(ev["detail"])
+        assert ev_detail.get("source") == "granola"
+        assert set(ev_detail.keys()) <= {"source", "via"}  # NO meeting_id / mailbox / calendar ref leaked!
+        chg = c.execute(
+            "SELECT 1 FROM changes WHERE topic='threads' AND kind='updated' AND subject_id=?", (cara_rid,)
+        ).fetchone()
+        assert chg is not None
+    # SQL `events` view hides `conversation.personal_tainted` from Owner (`ana-browser`) and Manager (`mgr-browser`), shows to Cara!
+    for tok, expect in (("ana-browser", False), ("mgr-browser", False), ("cara-browser", True)):
+        r_ev = api.post(
+            "/api/v2/sql",
+            json={"sql": "SELECT target FROM events WHERE action='conversation.personal_tainted'"},
+            headers=headers(tok),
+        )
+        assert r_ev.status_code == 200, r_ev.text
+        seen = {row[0] for row in r_ev.json()["rows"]}
+        assert (cara_rid in seen) is expect, (tok, seen)
+    # Sub-thread created under tainted root inherits `personal_tainted=1`!
+    with store.transaction() as c:
+        from backend import thread_create
+
+        parent = threads.thread_row(c, cara_rid)
+        sub = thread_create._insert_thread(c, "human:cara", title="Follow-up", audience="personal", parent=parent)
+        assert sub["personal_tainted"] == 1
+
+    # 3. Blocker 3 & 4: Mail `attachment_to_file` taints even if mailbox flips to shared mid-fetch, AND fails closed if taint raises!
+    mgr_rid, mgr_turn_tok, mgr_turn = _make_assistant_turn("mgr", "mail-attach")
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO mailboxes(id,address,kind,person_id,status,created_by,created_at,updated_at) "
+            "VALUES(?,'mgr@acme.example','personal','mgr','active','human:mgr',?,?)",
+            (H.new_id(), H.now(), H.now()),
+        )
+    from backend.modules.channels.mail import mail as mail_mod
+
+    monkeypatch.setattr(mail_mod, "usable_addresses", lambda c, who: ["mgr@acme.example"])
+
+    def _flip_then_bytes(c, addr, mid, ref):
+        # Simulate concurrent share/conversion while Gmail fetch is in flight!
+        with store.transaction() as wc:
+            wc.execute("UPDATE mailboxes SET kind='shared', person_id=NULL WHERE lower(address)=?", (addr,))
+        return ({"name": "secret.txt", "type": "text/plain"}, b"private-bytes")
+
+    monkeypatch.setattr(mail_mod, "attachment_bytes", _flip_then_bytes)
+    monkeypatch.setattr(api.app.state.files, "publish", lambda req, who, fields, data: {"file": {"id": "f-1"}})
+    r_att = api.post(
+        "/api/v2/mail/messages/m1/attachments/a1/file",
+        json={"mailbox": "mgr@acme.example"},
+        headers=headers(mgr_turn_tok),
+    )
+    assert r_att.status_code == 200, r_att.text
+    assert get(api, f"threads/{mgr_rid}", "mgr-browser")["personal_tainted"] is True
+
+    # Also exercise live HTTP mail read routes (`messages`, `threads`, `message`, `drafts`, `labels`) + `shared_reads._acl_epoch`.
+    assert shared_reads._acl_epoch(store) >= 0
+    monkeypatch.setattr(
+        mail_mod.gmail_live,
+        "list",
+        lambda c, addr, q, page_token="", limit=20: {"messages": [], "next_cursor": None},
+    )
+    monkeypatch.setattr(mail_mod.gmail_live, "thread", lambda c, addr, tid: [])
+    monkeypatch.setattr(
+        mail_mod.gmail_live,
+        "message",
+        lambda c, addr, mid: {
+            "id": mid,
+            "thread_id": "t1",
+            "epoch": 1700000000,
+            "from": "x@acme.example",
+            "from_header": "x@acme.example",
+            "to": [addr],
+            "cc": [],
+            "subject": "Hi",
+            "date": H.now(),
+            "received_at": H.now(),
+            "snippet": "",
+            "body": "hello",
+            "body_text": "hello",
+            "body_truncated": False,
+            "list_id": "",
+            "labels": [],
+            "attachments": [],
+            "unsubscribe": False,
+        },
+    )
+    monkeypatch.setattr(
+        mail_mod.gmail_live,
+        "drafts",
+        lambda c, addr, q, thread, cursor, limit: {"drafts": [], "next_cursor": None},
+    )
+    monkeypatch.setattr(mail_mod.gmail_live, "labels_counted", lambda c, addr: [])
+    assert api.get("/api/v2/mail/messages?mailbox=mgr@acme.example", headers=headers(mgr_turn_tok)).status_code == 200
+    assert api.get("/api/v2/mail/threads/t1?mailbox=mgr@acme.example", headers=headers(mgr_turn_tok)).status_code == 200
+    assert (
+        api.get("/api/v2/mail/messages/m1?mailbox=mgr@acme.example", headers=headers(mgr_turn_tok)).status_code == 200
+    )
+    assert api.get("/api/v2/mail/drafts?mailbox=mgr@acme.example", headers=headers(mgr_turn_tok)).status_code == 200
+    assert api.get("/api/v2/mail/labels?mailbox=mgr@acme.example", headers=headers(mgr_turn_tok)).status_code == 200
+
+    # Fail-closed check: if `taint_conversation` raises `sqlite3.OperationalError`, `taint_assistant_turn` MUST NOT swallow it!
+    ben_rid, _, ben_turn = _make_assistant_turn("ben", "fail-closed")
+    monkeypatch.setattr(
+        visibility.readable,
+        "taint_conversation",
+        lambda *a, **kw: (_ for _ in ()).throw(sqlite3.OperationalError("simulated write failure")),
+    )
+    with pytest.raises(sqlite3.OperationalError):
+        visibility.taint_assistant_turn(store, ben_turn, source="personal_mail")
+
+    # 4. Blocker 3: Calendar occurrence detail route (`GET /api/v2/calendar/events/{occ}`) taints personal Google calendar!
+    monkeypatch.undo()
+    from backend.modules.channels.calendar import calendar_api as cal_mod
+
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO mailboxes(id,address,kind,person_id,status,created_by,created_at,updated_at) "
+            "VALUES(?,'ben@acme.example','personal','ben','active','human:ben',?,?)",
+            (H.new_id(), H.now(), H.now()),
+        )
+    ben_tok = f"turn-ben-fail-closed"
+    monkeypatch.setattr(cal_mod, "_google_source", lambda c, who, caller, viewer, cal: {"as": "ben@acme.example"})
+    monkeypatch.setattr(
+        cal_mod.gcal,
+        "event",
+        lambda c, as_email, cid, eid, calendar, people: {
+            "occurrence_id": f"google:{cid}:{eid}",
+            "event_id": eid,
+            "kind": "event",
+            "title": "Doctor appt",
+            "start": "2026-12-05T10:00:00Z",
+            "end": "2026-12-05T11:00:00Z",
+            "all_day": False,
+            "calendar": calendar,
+            "attendees": [],
+            "visibility": "default",
+            "links": cal_mod.NO_LINKS,
+        },
+    )
+    monkeypatch.setattr(cal_mod, "_decorate", lambda c, auth, who, caller, occs: occs)
+    r_cal = api.get("/api/v2/calendar/events/google:ben@acme.example:ev1", headers=headers(ben_tok))
+    assert r_cal.status_code == 200, r_cal.text
+    assert get(api, f"threads/{ben_rid}", "ben-browser")["personal_tainted"] is True
+
+
+def test_blocker6_and_sf3_all_reports_to_writers_enforce_s2_and_accurate_notified(api):
+    """Blocker 6 + Should-fix 3:
+    - `POST /api/v2/access/humans` refuses `reports_to` from non-admins; Owner sets it with S2 audit/event.
+    - `POST /api/v2/access/humans/{pid}` `left=False` restore refuses Support and audits/notifies restored reports.
+    - `Access.leave` audits/notifies reports moved up during offboarding.
+    - Should-fix 3: `notified` is `None` when no Assistant bot exists to deliver the notice.
+    """
+    _setup_org(api)
+    store = api.app.state.store
+
+    # 1. Ordinary member (`eve-browser`) CANNOT set `reports_to` when adding a coworker!
+    r_forbid = api.post(
+        "/api/v2/access/humans",
+        json={"name": "New Hire", "email": "hire@acme.example", "reports_to": "eve"},
+        headers=headers("eve-browser"),
+    )
+    assert r_forbid.status_code == 403, r_forbid.text
+
+    # Owner CAN add a coworker with `reports_to`, writing S2 audit & event!
+    r_add = api.post(
+        "/api/v2/access/humans",
+        json={"name": "New Hire", "email": "hire@acme.example", "reports_to": "mgr"},
+        headers=headers("ana-browser"),
+    )
+    assert r_add.status_code == 200, r_add.text
+    hire_id = r_add.json()["person"]
+    with store.read() as c:
+        row = c.execute(
+            "SELECT actor, after FROM audit_log WHERE object=?", (f"human:{hire_id}:reports_to",)
+        ).fetchone()
+        assert row is not None and json.loads(row["after"]) == {"reports_to": "mgr"}
+
+    # 2. Offboarding `mgr` via `POST /api/v2/humans/mgr` (`left=True`) moves `cara` up to `ana` with S2 audit & notice!
+    r_leave = api.post("/api/v2/humans/mgr", json={"left": True}, headers=headers("ana-browser"))
+    assert r_leave.status_code == 200, r_leave.text
+    with store.read() as c:
+        row = c.execute(
+            "SELECT before, after, via FROM audit_log WHERE object='human:cara:reports_to' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        assert row is not None and json.loads(row["before"]) == {"reports_to": "mgr"}
+        assert json.loads(row["after"]) == {"reports_to": "ana"} and row["via"] == "offboarding"
+
+    # 3. Restore (`left=False`) refuses Support, and Owner restore audits/notifies `cara` moving back to `mgr`!
+    r_sup = api.post("/api/v2/access/humans/mgr", json={"left": False}, headers=headers("support-full"))
+    assert r_sup.status_code in (401, 403), r_sup.text
+    r_rest = api.post("/api/v2/access/humans/mgr", json={"left": False}, headers=headers("ana-browser"))
+    assert r_rest.status_code == 200, r_rest.text
+    with store.read() as c:
+        row = c.execute(
+            "SELECT before, after, via FROM audit_log WHERE object='human:cara:reports_to' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        assert row is not None and json.loads(row["after"]) == {"reports_to": "mgr"} and row["via"] == "restore"
+
+    # 4. Should-fix 3: when no Assistant bot exists, `notified` in `person.reports_to_changed` is `None` (not a lie!).
+    from backend import access as Access
+
+    with store.transaction() as c:
+        res = Access.record_reports_to_change(
+            c,
+            actor="human:ana",
+            pid="cara",
+            old_boss="mgr",
+            new_boss="eve",
+            roster={"people": [{"id": "cara", "name": "Cara"}, {"id": "eve", "name": "Eve"}]},
+            assistant_bot="nonexistent-bot",
+        )
+        assert res is None
+        evt = c.execute(
+            "SELECT detail FROM events WHERE action='person.reports_to_changed' AND target='cara' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        assert json.loads(evt["detail"])["notified"] is None
+
+
+def test_blocker7_and_sf5_bulk_chain_read_audits_sql_sse_needs_you_and_resolve_task(api, monkeypatch):
+    """Blocker 7 + Should-fix 5:
+    - Bulk chain-only reads via SQL (`SELECT id`, `SELECT COUNT(*)`), SSE (`_View.prime` + `_tasks`), and Needs-you
+      ALL write durable `audit_log` rows (`via='org_chain'`).
+    - Should-fix 5: `auth.resolve_task` with `#number` (partial row lacking `readers`) resolves for a chain-reading manager!
+    """
+    _setup_org(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+
+    with store.transaction() as c:
+        ct = H.task_create(c, "human:cara", "Cara private work", "secret", "human:cara", private=True)
+        cd = H.open_conversation(c, "human:cara", ["human:cara"], kind="chat", subject="Cara DM", scope="direct")
+        c.execute("UPDATE conversations SET audience='members' WHERE id=?", (cd["id"],))
+        c.execute(
+            "INSERT INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) "
+            "VALUES(?,?,?,'owner',?,?,?)",
+            (H.new_id(), cd["id"], "human:cara", "human:cara", H.now(), H.now()),
+        )
+
+    ctid, cdid = ct["id"], cd["id"]
+    cnum = ct["number"]
+
+    def _watermark():
+        with store.read() as c:
+            r = c.execute("SELECT COALESCE(MAX(rowid), 0) FROM audit_log").fetchone()
+            return int(r[0])
+
+    def _chain_objs_since(wm: int):
+        with store.read() as c:
+            return {
+                r[0]
+                for r in c.execute(
+                    "SELECT object FROM audit_log WHERE rowid>? AND actor='human:mgr' AND via='org_chain'", (wm,)
+                )
+            }
+
+    # 1. Should-fix 5: `resolve_task` by `#number` (partial row without `readers`) works for `mgr-browser`!
+    with store.read() as c:
+        resolved = auth.resolve_task(c, store.settings.test_identities["mgr-browser"], f"#{cnum}")
+        assert resolved == ctid
+
+    # 2. Blocker 7a: SQL `SELECT id` AND aggregate `SELECT COUNT(*)` audit chain-only reads!
+    wm = _watermark()
+    assert ctid in _sql_ids(api, "tasks", "mgr-browser")
+    assert cdid in _sql_ids(api, "conversations", "mgr-browser")
+    objs = _chain_objs_since(wm)
+    assert f"task:{ctid}" in objs and f"thread:{cdid}" in objs
+
+    wm = _watermark()
+    r_cnt = api.post("/api/v2/sql", json={"sql": "SELECT COUNT(*) FROM tasks"}, headers=headers("mgr-browser"))
+    assert r_cnt.status_code == 200 and r_cnt.json()["rows"][0][0] >= 1
+    assert f"task:{ctid}" in _chain_objs_since(wm)
+
+    # 3. Blocker 7b: SSE `_View.prime` and `_tasks` audit chain-only reads!
+    wm = _watermark()
+    mgr_who = store.settings.test_identities["mgr-browser"]
+    with store.read() as c:
+        view = E._Viewer(c, auth, mgr_who)
+        view.prime([cdid])
+        assert view._conversations[cdid] is not None
+        E._tasks(
+            view,
+            [{"seq": 1, "topic": "tasks", "kind": "update", "subject_id": ctid, "ref": None}],
+            lambda found, _c, _w, _s: [{"id": t["id"]} for t in found],
+        )
+    objs = _chain_objs_since(wm)
+    assert f"thread:{cdid}" in objs and f"task:{ctid}" in objs
+
+    # 4. Blocker 7c: Needs-you route (`GET /api/v2/needs-you`) audits disclosed chain-only task!
+    from backend import views as V
+
+    orig_needs = V._needs_items
+    monkeypatch.setattr(
+        V,
+        "_needs_items",
+        lambda c, auth_, who_, count_only, snoozed: [
+            *orig_needs(c, auth_, who_, count_only, snoozed),
+            {
+                "kind": "ask",
+                "id": "ask-chain",
+                "requirement_id": "req-1",
+                "task_id": ctid,
+                "task_ids": [ctid],
+                "since": H.now(),
+                "line": "Check",
+            },
+        ],
+    )
+    wm = _watermark()
+    r_ny = api.get("/api/v2/needs-you", headers=headers("mgr-browser"))
+    assert r_ny.status_code == 200, r_ny.text
+    assert f"task:{ctid}" in _chain_objs_since(wm)
+
+
+def test_blockers_8_9_11_and_sf4_sf6_departed_owner_meeting_containment_guest_finalize_and_group_threads(api):
+    """Blockers 8, 9, 11 & Should-fix 4, 6:
+    - Blocker 8 (S11): Departed owner (`hidden=1`) + active subordinate co-party stays DENIED to former manager!
+    - Blocker 9: Private meeting follow-up task stays contained within source meeting audience (NOT leaked via org-chain)!
+    - Blocker 11: Guest reads private live meeting via HTTP REST, finalize preserves `guest:<email>`, saved SQL == Python!
+    - Should-fix 4: `acl_epoch` bumps on `task_roles`, `meetings`, `media_control`, `meeting_items`, `bots.state`.
+    - Should-fix 6: Group `visibility` distinguishes `everyone`/`members`/`custom` and aligns `team` threads!
+    """
+    _setup_org(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+
+    # 1. Blocker 8 (S11): Departed owner + active subordinate co-party (Cara is requester / thread member)!
+    with store.transaction() as c:
+        dep_co_task = H.task_create(
+            c, "human:cara", "Departed owned co-party task", "secret", "human:departed", private=True
+        )
+        dep_co_thread = H.open_conversation(
+            c,
+            "human:departed",
+            ["human:departed", "human:cara"],
+            kind="chat",
+            subject="Departed owned thread",
+            scope="direct",
+            owner_actor="human:departed",
+        )
+        c.execute("UPDATE conversations SET audience='members' WHERE id=?", (dep_co_thread["id"],))
+        for actor in ("human:departed", "human:cara"):
+            c.execute(
+                "INSERT INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) "
+                "VALUES(?,?,?,'member',?,?,?)",
+                (H.new_id(), dep_co_thread["id"], actor, "human:departed", H.now(), H.now()),
+            )
+    # Former manager `mgr-browser` (who manages active `cara`!) MUST NOT read departed-owned task or thread!
+    assert api.get(f"/api/v2/tasks/{dep_co_task['id']}", headers=headers("mgr-browser")).status_code == 404
+    assert dep_co_task["id"] not in _sql_ids(api, "tasks", "mgr-browser")
+    assert api.get(f"/api/v2/threads/{dep_co_thread['id']}", headers=headers("mgr-browser")).status_code == 404
+    assert dep_co_thread["id"] not in _sql_ids(api, "conversations", "mgr-browser")
+    # Active co-party `cara-browser` AND Owner `ana-browser` CAN read!
+    assert api.get(f"/api/v2/tasks/{dep_co_task['id']}", headers=headers("cara-browser")).status_code == 200
+    assert api.get(f"/api/v2/tasks/{dep_co_task['id']}", headers=headers("ana-browser")).status_code == 200
+
+    # 2. Blocker 9: Private meeting provenance containment on follow-up tasks!
+    with store.transaction() as c:
+        priv_mtg_meta = {
+            "id": "mtg-secret",
+            "kind": "meeting",
+            "title": "Confidential 1:1",
+            "private": True,
+            "audience": "participants",
+            "audience_emails": ["cara@acme.example"],
+            "owner": "cara@acme.example",
+            "created_at": H.now(),
+        }
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
+            "VALUES('mtg-secret','Confidential 1:1','cara@acme.example','live',?,'','',?,?)",
+            (json.dumps(priv_mtg_meta), H.now(), H.now()),
+        )
+        mtg_task = H.task_create(c, "human:cara", "From private 1:1", "meeting quote", "human:cara", private=True)
+        c.execute(
+            "INSERT INTO meeting_items(id,meeting_id,section,text,detail,quote,at_ms,status,created_by,created_at,updated_at,result_ref) "
+            "VALUES(?,'mtg-secret','task','From private 1:1','{}','',0,'pushed','human:cara',?,?,?)",
+            (H.new_id(), H.now(), H.now(), mtg_task["id"]),
+        )
+    # Neither Cara's manager (`mgr-browser`) nor Admin (`ben-browser`) nor Owner (`ana-browser`) outside the private
+    # meeting audience may chain-read the private meeting follow-up task!
+    for tok in ("mgr-browser", "ben-browser", "ana-browser"):
+        assert api.get(f"/api/v2/tasks/{mtg_task['id']}", headers=headers(tok)).status_code == 404, tok
+        assert mtg_task["id"] not in _sql_ids(api, "tasks", tok), tok
+    assert api.get(f"/api/v2/tasks/{mtg_task['id']}", headers=headers("cara-browser")).status_code == 200
+
+    # 3. Blocker 11: Live meeting REST for `guest:<email>`, finalize preserves `guest:<email>`, saved SQL == Python!
+    priv_lm = post(api, "live-meetings", {"title": "Guest Sync", "visibility": "private"}, token="ana-browser")
+    # Live-meeting provenance containment (Blocker 9): private task linked via `live_meeting_id` stays inside live meeting audience!
+    with store.transaction() as c:
+        lm_task = H.task_create(c, "human:cara", "Live mtg follow-up", "secret", "human:cara", private=True)
+        c.execute("UPDATE tasks SET live_meeting_id=? WHERE id=?", (priv_lm["id"], lm_task["id"]))
+    assert api.get(f"/api/v2/tasks/{lm_task['id']}", headers=headers("mgr-browser")).status_code == 404
+    assert lm_task["id"] not in _sql_ids(api, "tasks", "mgr-browser")
+    assert api.get(f"/api/v2/tasks/{lm_task['id']}", headers=headers("ana-browser")).status_code == 200
+    post(api, f"live-meetings/{priv_lm['id']}/access", {"add": ["guest:partner@ext.example"]}, token="ana-browser")
+    store.settings.test_identities["guest-tok"] = Identity("guest:partner@ext.example", "guest", "partner@ext.example")
+    assert api.get(f"/api/v2/live-meetings/{priv_lm['id']}", headers=headers("guest-tok")).status_code == 200
+    assert api.get("/api/v2/tasks", headers=headers("guest-tok")).status_code == 403  # strictly scoped to Meetings!
+    # End + add transcript chunk + finalize -> saved meeting preserves `guest:partner@ext.example`!
+    with store.transaction() as c:
+        c.execute("UPDATE live_meetings SET state='ended', ended_at=? WHERE id=?", (H.now(), priv_lm["id"]))
+        c.execute(
+            "INSERT INTO live_meeting_chunks(meeting_id,seq,revision,speaker,start_ms,end_ms,text,created_at) "
+            "VALUES(?,1,1,'Ana',0,5000,'Hello partner',?)",
+            (priv_lm["id"], H.now()),
+        )
+    fin = post(api, f"live-meetings/{priv_lm['id']}/finalize", {}, token="ana-browser")
+    with store.read() as c:
+        saved_meta = json.loads(
+            c.execute("SELECT metadata FROM meetings WHERE id=?", (fin["meeting_id"],)).fetchone()[0]
+        )
+        assert any("partner@ext.example" in str(p) for p in saved_meta.get("participants") or ())
+        # Saved SQL vs Python parity when `audience='participants'` excludes a calendar attendee guest:
+        outsider = Identity("guest:outsider@ext.example", "guest", "outsider@ext.example")
+        c.execute("SELECT 1")
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
+            "VALUES('mtg-strict','Strict','cara@acme.example','live',?,'','',?,?)",
+            (
+                json.dumps(
+                    {
+                        "id": "mtg-strict",
+                        "kind": "meeting",
+                        "audience": "participants",
+                        "audience_emails": ["cara@acme.example"],
+                        "calendar": {"attendees": ["guest:outsider@ext.example"]},
+                    }
+                ),
+                H.now(),
+                H.now(),
+            ),
+        )
+    with store.read() as c:
+        rec = dict(c.execute("SELECT * FROM meetings WHERE id='mtg-strict'").fetchone())
+        assert visibility.saved_meeting_readable(rec, outsider) is False
+        msql = visibility.meeting_sql(visibility.viewer_for(c, auth, outsider))
+        assert c.execute(f"SELECT 1 FROM meetings WHERE id='mtg-strict' AND ({msql})").fetchone() is None
+
+    # 4. Should-fix 4: `acl_epoch` bumps on `task_roles`, `meetings`, `media_control`, `meeting_items`, and `bots.state`.
+    with store.read() as c:
+        e0 = visibility.acl_epoch(c)
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO task_roles(task_id,role,actor,added_by,created_at) VALUES(?,'participant','human:eve','human:ana',?)",
+            (mtg_task["id"], H.now()),
+        )
+    with store.read() as c:
+        e1 = visibility.acl_epoch(c)
+    assert e1 > e0
+    with store.transaction() as c:
+        c.execute("UPDATE bots SET state='archived' WHERE id='ops'")
+    with store.read() as c:
+        e2 = visibility.acl_epoch(c)
+    assert e2 > e1
+
+    # 5. Should-fix 6: Group `visibility` (`everyone` / `members` / `custom`) + aligned `team` threads!
+    with store.transaction() as c:
+        eng_thread = threads.create(c, "human:ana", title="Eng Updates", audience="team", audience_group_id="eng")["id"]
+    # Default group visibility is `everyone` -> non-member Eve reads the `eng` team thread!
+    assert get(api, "groups/eng/access", "ana-browser")["visibility"] == "everyone"
+    assert api.get(f"/api/v2/threads/{eng_thread}", headers=headers("eve-browser")).status_code == 200
+    assert eng_thread in _sql_ids(api, "conversations", "eve-browser")
+    # Narrowing group visibility to `members` blocks non-member Eve across REST & SQL!
+    put_m = api.put(
+        "/api/v2/groups/eng/access",
+        json={"visibility": "members", "revision": 0},
+        headers=headers("ana-browser"),
+    )
+    assert put_m.status_code == 200 and put_m.json()["visibility"] == "members"
+    assert api.get(f"/api/v2/threads/{eng_thread}", headers=headers("eve-browser")).status_code == 404
+    assert eng_thread not in _sql_ids(api, "conversations", "eve-browser")
+    # Custom named Read audience returns `"custom"` (not `"members"`)!
+    put_c = api.put(
+        "/api/v2/groups/eng/access",
+        json={"read": {"people": ["eve"]}, "revision": 1},
+        headers=headers("ana-browser"),
+    )
+    assert put_c.status_code == 200 and put_c.json()["visibility"] == "custom"

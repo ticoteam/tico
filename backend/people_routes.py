@@ -232,44 +232,17 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
                 },
             )
             if changing_boss:
-                from . import assistant as _assistant
-                from . import audit_log
-
                 new_boss = body.reports_to.strip() if body.reports_to is not None else ""
-                audit_log.write(
+                Access.record_reports_to_change(
                     c,
-                    who.actor,
-                    f"human:{pid}:reports_to",
-                    {"reports_to": old_boss},
-                    {"reports_to": new_boss},
-                    who.via or None,
+                    actor=who.actor,
+                    pid=pid,
+                    old_boss=old_boss,
+                    new_boss=new_boss,
+                    roster=roster,
+                    via=who.via or None,
+                    assistant_bot=deps.settings.assistant_bot,
                 )
-                H.event(
-                    c,
-                    who.actor,
-                    "person.reports_to_changed",
-                    pid,
-                    {"from": old_boss, "to": new_boss, "target": "human:" + pid, "notified": "human:" + pid},
-                )
-                # Guard S2: notify the moved person in their Assistant room when available.
-                if H.human(c, pid) and H.bot(c, deps.settings.assistant_bot):
-                    boss_name = (
-                        ((P.person(new_boss, roster) or {}).get("name") or new_boss)
-                        if new_boss
-                        else "the top of the org chart"
-                    )
-                    room = _assistant.ensure_room(c, "human:" + pid, deps.settings.assistant_bot, allow_held=True)
-                    H._write_message(
-                        c,
-                        H.TICO_ACTOR,
-                        "human:" + pid,
-                        f"Your manager on the org chart was updated to {boss_name}.",
-                        room,
-                        "notice",
-                        {"reports_to_changed": {"from": old_boss, "to": new_boss, "by": who.actor}},
-                        None,
-                        None,
-                    )
             if body.on_behalf_of:  # a delegated edit (fresh_identity rebuilds even a direct caller)
                 H.event(
                     c,

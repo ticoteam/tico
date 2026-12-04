@@ -74,12 +74,24 @@ def up(conn):
             ),
         ]
 
+    if "bots" in tables:
+        bot_cols = {r[1] for r in conn.execute("PRAGMA table_info(bots)")}
+        trigger_specs += [
+            ("acl_epoch_bots_insert", "AFTER INSERT ON bots"),
+            ("acl_epoch_bots_delete", "AFTER DELETE ON bots"),
+        ]
+        if "state" in bot_cols:
+            trigger_specs.append(
+                ("acl_epoch_bots_update", "AFTER UPDATE OF state ON bots WHEN OLD.state IS NOT NEW.state")
+            )
+
     if "thread_members" in tables:
         for op in ("INSERT", "UPDATE", "DELETE"):
             trigger_specs.append((f"acl_epoch_thread_members_{op.lower()}", f"AFTER {op} ON thread_members"))
 
     if "conversations" in tables:
         trigger_specs += [
+            ("acl_epoch_conversations_insert", "AFTER INSERT ON conversations"),
             ("acl_epoch_conversations_delete", "AFTER DELETE ON conversations"),
             (
                 "acl_epoch_conversations_update",
@@ -92,27 +104,45 @@ def up(conn):
         ]
 
     if "tasks" in tables:
-        trigger_specs += [
-            ("acl_epoch_tasks_delete", "AFTER DELETE ON tasks"),
-            (
-                "acl_epoch_tasks_update",
-                "AFTER UPDATE OF private, owner_id, requester_id, assignee_id, readers ON tasks "
-                "WHEN OLD.private IS NOT NEW.private OR OLD.owner_id IS NOT NEW.owner_id "
-                "OR OLD.requester_id IS NOT NEW.requester_id OR OLD.assignee_id IS NOT NEW.assignee_id "
-                "OR OLD.readers IS NOT NEW.readers",
-            ),
+        task_cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+        upd_cols = [
+            col
+            for col in ("private", "owner_id", "requester_id", "assignee_id", "readers", "live_meeting_id")
+            if col in task_cols
         ]
+        trigger_specs += [
+            ("acl_epoch_tasks_insert", "AFTER INSERT ON tasks"),
+            ("acl_epoch_tasks_delete", "AFTER DELETE ON tasks"),
+        ]
+        if upd_cols:
+            when_cond = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in upd_cols)
+            trigger_specs.append(
+                ("acl_epoch_tasks_update", f"AFTER UPDATE OF {', '.join(upd_cols)} ON tasks WHEN {when_cond}")
+            )
+
+    if "task_roles" in tables:
+        for op in ("INSERT", "UPDATE", "DELETE"):
+            trigger_specs.append((f"acl_epoch_task_roles_{op.lower()}", f"AFTER {op} ON task_roles"))
 
     if "live_meetings" in tables:
-        trigger_specs += [
-            ("acl_epoch_live_meetings_delete", "AFTER DELETE ON live_meetings"),
-            (
-                "acl_epoch_live_meetings_update",
-                "AFTER UPDATE OF visibility, owner_actor, discarded_at ON live_meetings "
-                "WHEN OLD.visibility IS NOT NEW.visibility OR OLD.owner_actor IS NOT NEW.owner_actor "
-                "OR OLD.discarded_at IS NOT NEW.discarded_at",
-            ),
+        lm_cols = {r[1] for r in conn.execute("PRAGMA table_info(live_meetings)")}
+        lm_upd = [
+            col
+            for col in ("visibility", "owner_actor", "thread_id", "imported_meeting_id", "discarded_at")
+            if col in lm_cols
         ]
+        trigger_specs += [
+            ("acl_epoch_live_meetings_insert", "AFTER INSERT ON live_meetings"),
+            ("acl_epoch_live_meetings_delete", "AFTER DELETE ON live_meetings"),
+        ]
+        if lm_upd:
+            when_cond = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in lm_upd)
+            trigger_specs.append(
+                (
+                    "acl_epoch_live_meetings_update",
+                    f"AFTER UPDATE OF {', '.join(lm_upd)} ON live_meetings WHEN {when_cond}",
+                )
+            )
 
     if "live_meeting_access" in tables:
         for op in ("INSERT", "UPDATE", "DELETE"):
@@ -122,12 +152,51 @@ def up(conn):
         for op in ("INSERT", "UPDATE", "DELETE"):
             trigger_specs.append((f"acl_epoch_live_meeting_bots_{op.lower()}", f"AFTER {op} ON live_meeting_bots"))
 
+    if "meetings" in tables:
+        mtg_cols = {r[1] for r in conn.execute("PRAGMA table_info(meetings)")}
+        mtg_upd = [col for col in ("review_state", "owner", "metadata") if col in mtg_cols]
+        trigger_specs += [
+            ("acl_epoch_meetings_insert", "AFTER INSERT ON meetings"),
+            ("acl_epoch_meetings_delete", "AFTER DELETE ON meetings"),
+        ]
+        if mtg_upd:
+            when_cond = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in mtg_upd)
+            trigger_specs.append(
+                ("acl_epoch_meetings_update", f"AFTER UPDATE OF {', '.join(mtg_upd)} ON meetings WHEN {when_cond}")
+            )
+
+    if "media_control" in tables:
+        for op in ("INSERT", "UPDATE", "DELETE"):
+            trigger_specs.append((f"acl_epoch_media_control_{op.lower()}", f"AFTER {op} ON media_control"))
+
+    if "meeting_items" in tables:
+        mi_cols = {r[1] for r in conn.execute("PRAGMA table_info(meeting_items)")}
+        mi_upd = [col for col in ("status", "result_ref") if col in mi_cols]
+        trigger_specs += [
+            ("acl_epoch_meeting_items_insert", "AFTER INSERT ON meeting_items"),
+            ("acl_epoch_meeting_items_delete", "AFTER DELETE ON meeting_items"),
+        ]
+        if mi_upd:
+            when_cond = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in mi_upd)
+            trigger_specs.append(
+                (
+                    "acl_epoch_meeting_items_update",
+                    f"AFTER UPDATE OF {', '.join(mi_upd)} ON meeting_items WHEN {when_cond}",
+                )
+            )
+
     if "humans" in tables:
+        hum_cols = {r[1] for r in conn.execute("PRAGMA table_info(humans)")}
+        hum_upd = [col for col in ("email", "hidden", "teams") if col in hum_cols]
         trigger_specs += [
             ("acl_epoch_humans_insert", "AFTER INSERT ON humans"),
             ("acl_epoch_humans_delete", "AFTER DELETE ON humans"),
-            ("acl_epoch_humans_update", "AFTER UPDATE OF email ON humans WHEN OLD.email IS NOT NEW.email"),
         ]
+        if hum_upd:
+            when_cond = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in hum_upd)
+            trigger_specs.append(
+                ("acl_epoch_humans_update", f"AFTER UPDATE OF {', '.join(hum_upd)} ON humans WHEN {when_cond}")
+            )
 
     for name, when in trigger_specs:
         conn.execute(f"DROP TRIGGER IF EXISTS {name}")

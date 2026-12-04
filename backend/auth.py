@@ -309,6 +309,12 @@ def validate_identity(c, who):
         if barred == "off" and not (who.role == "owner" and _still_owner(c, who)):
             raise Problem("identity", "Sign-in is off for this account. Ask an admin to turn it on", 403)
         return
+    if who.role == "guest":
+        from . import visibility
+
+        if not visibility.guest_email(who.actor):
+            raise Problem("identity", "Invalid guest principal", 401)
+        return
     if who.role == "bot" and who.agent:
         record = c.execute("SELECT revoked_at FROM agents WHERE bot=?", (H.actor_id(who.actor),)).fetchone()
         if not record or record["revoked_at"]:
@@ -832,7 +838,11 @@ class Auth:
         token = bearer[7:] if bearer.startswith("Bearer ") else ""
         action = headers.get("x-tico-assistant-action", "")
         if token.startswith("tico_st_") and getattr(self.proxy, "sessions", False):
-            # A frontend's bearer session (backend/oidc.py): looked up like the browser's cookie.
+            # Guard S4 session policy: `tico_st_` is an interactive OIDC browser session token backed by the
+            # `oidc_sessions` cookie table (backend/oidc.py), used by the frontend SPA when cross-origin fetch
+            # cannot attach SameSite cookies. It is intentionally treated identically to a live browser session
+            # (`direct_human=True`), strictly distinct from personal CLI/API tokens (`tico_pt_*`, `direct_human=False`)
+            # and local owner bearer tokens (`direct_human=False`).
             headers = {"cookie": self.proxy.cookie + "=" + token[len("tico_st_") :]}
             token = ""
         with self.store.read() as c:
@@ -936,6 +946,8 @@ class Auth:
                 relationship_runs.gate(c, self, who, path, method)
             if who.support:
                 _support_sessions.gate(who, path, method)
+            if who.role == "guest" and path and not path.startswith(("/api/v2/live-meetings", "/api/v2/meetings")):
+                raise Problem("forbidden", "Guest access is scoped strictly to Meetings", 403)
             if action:
                 # The person's own click on something the Assistant proposed (backend/assistant.py
                 # confirm), and only that: never the Assistant's own identity or a token credential, and
@@ -1255,9 +1267,11 @@ class Auth:
             if hidden
             else "1"
         )
-        from .task_rights import subjects, private_subjects
+        from .task_rights import subjects
 
-        inherited_private = A.qlist(sorted(private_subjects(c, who.actor)))
+        # Guard S4: non-direct-human credentials never receive reporting-line chain inheritance on private tasks.
+        # Full org-chain access (human & bot reports + Owner/Admin) flows exclusively through `task_chain_sql`.
+        inherited_private = A.qlist([who.actor])
         parties = A.qlist(sorted(subjects(c, who.actor)))
         me = A.q(who.actor)
         from . import channel_hooks
@@ -1306,7 +1320,7 @@ class Auth:
             audience = f"(coalesce(private,1)=0 AND {audience})"
         elif who.task_actor:
             actor = A.q(who.task_actor)
-            carried = A.qlist(sorted(private_subjects(c, who.task_actor)))
+            carried = A.qlist([who.task_actor])
             from .task_asks import FILED_FOR_SQL, assistant_for
 
             # The person's own Assistant also reads the tasks filed for the OKs asked of her (task_asks.assistant_reads_own_ok).

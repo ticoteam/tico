@@ -49,6 +49,7 @@ from typing import Any, overload
 
 from . import bot_access as A
 from . import people as P
+from . import read_cache
 from . import sources
 from .store import H, Problem
 
@@ -794,6 +795,36 @@ def save(c, who, target, body, auth=None, via=None):
     return view(c, who, target, auth)
 
 
+def group_visibility(doc, ident):
+    """Map a group's Read audience onto `'everyone'`, `'members'`, or `'custom'`."""
+    read = doc.get("read") or {}
+    if read.get("everyone"):
+        return "everyone"
+    if not read.get("people") and not read.get("bots") and list(read.get("teams") or []) == [ident]:
+        return "members"
+    return "custom"
+
+
+def open_group_ids(c):
+    """Active group IDs whose Read visibility is `Everyone` (aligned with `team` threads)."""
+    from . import views
+
+    def build():
+        groups = set((views.roster(c, shared=True).get("org_groups") or {}).keys())
+        if not groups:
+            return frozenset()
+        rows = stored_rows(c, "group")
+        open_ids = set()
+        for gid in groups:
+            row = rows.get(("group", gid))
+            doc = _complete(row["access"] if row else None, "group", gid)
+            if doc["read"]["everyone"]:
+                open_ids.add(gid)
+        return frozenset(open_ids)
+
+    return read_cache.value(c, ("teammate_open_groups",), build, shared=True)
+
+
 def view(c, who, target, auth=None):
     """What the Access editor reads: the three audiences, the revision, what the viewer holds, and the groups an
     audience can name. For whoever manages the teammate."""
@@ -807,7 +838,7 @@ def view(c, who, target, auth=None):
     return {
         "target": f"{kind}:{ident}",
         **doc,
-        "visibility": ("everyone" if doc["read"]["everyone"] else "members") if kind == "group" else None,
+        "visibility": group_visibility(doc, ident) if kind == "group" else None,
         "default": default_document(kind, ident),
         "revision": revision(c, target),
         "you": levels_for(c, who, target, auth),

@@ -42,6 +42,14 @@ onRefetch<{ bot?: string; status?: { bot_state?: string | null } | null }>('bots
     : [ticoPowerQuery.queryKey, ticoRoomQuery.queryKey];
 });
 
+// Guard S1/S3: when the open Assistant room changes (e.g. becomes personal_tainted), refresh the visibility chip live.
+onRefetch<{ thread_id?: string; id?: string }>('threads', (e) => {
+  const roomId = queryClient.getQueryData(ticoRoomQuery.queryKey);
+  const tid = e.thread_id ?? e.id;
+  if (!roomId || !tid || tid !== roomId) return [];
+  return [ticoPowerQuery.queryKey, ticoRoomQuery.queryKey];
+});
+
 /** Turns Tico on; resolves with its state ('active', or 'planned' when it still needs a computer). */
 export async function turnOnTico(): Promise<string> {
   const answer = await write({

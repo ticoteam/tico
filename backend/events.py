@@ -952,8 +952,22 @@ class _Viewer:
             self._decided.update((cid, cid in found) for cid in unknown)
         readable = {cid for cid in wanted if self._decided[cid]}
         H.prime_conversations(self.c, readable)
+        chain_entries = []
         for cid in wanted:
-            self._conversations[cid] = H.conversation(self.c, cid) if cid in readable else None
+            row = H.conversation(self.c, cid) if cid in readable else None
+            self._conversations[cid] = row
+            if row is not None and self.who.direct_human and threads.chain_only(self.c, self.reader, row):
+                root = threads.root_of(self.c, row) or row
+                chain_entries.append(("thread:" + cid, root.get("owner_id")))
+        if chain_entries:
+            from . import visibility
+
+            visibility.record_chain_reads(
+                getattr(self.auth, "store", None),
+                self.c,
+                visibility.viewer_for(self.c, self.auth, self.who),
+                chain_entries,
+            )
 
     def conversation(self, cid):
         if cid not in self._conversations:
@@ -1026,6 +1040,18 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
         last = {task_id: row for task_id, row in last.items() if wanted(task_id, by_id.get(task_id))}
         found = [task for task in found if task["id"] in last]
     views = {item["id"]: item for item in task_views(found, c, who, visible_sql)}
+    if who.direct_human and found:
+        from . import visibility
+
+        chain_tasks = [
+            ("task:" + task["id"], task.get("owner_id") or task.get("requester_id"))
+            for task in found
+            if visibility.task_chain_only(c, view.auth, who, task)
+        ]
+        if chain_tasks:
+            visibility.record_chain_reads(
+                getattr(view.auth, "store", None), c, visibility.viewer_for(c, view.auth, who), chain_tasks
+            )
     present = {r[0] for r in c.execute(f"SELECT id FROM tasks WHERE id IN ({marks})", ids)}
     visible = {task["id"] for task in found}
     for task_id, row in last.items():

@@ -536,7 +536,8 @@ ROOMS = {
 # Each room holds one message whose first word, unique in the world, is what search looks it up by.
 ROOM_WORDS = {label: "zqroom" + str(i) for i, label in enumerate(ROOMS)}
 ROOMS_READ = {
-    "ana": {"ana_strategy", "people", "people_legacy"},
+    # Guard S4: bare `role == "owner"` without `direct_human=True` does NOT read `participants` rooms it is not in.
+    "ana": {"ana_strategy"},
     "ben": set(),
     "cara": {"cara_notes", "people", "people_legacy"},
     "ops": {"people", "people_legacy"},

@@ -377,26 +377,29 @@ def authorized(c, who, rid, *, include_deleted=False, write=False):
         raise Problem("not_found", "Note or meeting not found", 404)
     if record.get("review_state", "live") != "live" and not calls().filed_for(record, who):
         raise Problem("not_found", "Note or meeting not found", 404)
+
+    def _grant(rec):
+        # Guard S1 + Blocker 3/10: centrally taint Assistant turns on ANY Granola read path (`media.view`,
+        # `meeting_items.listing`, `meeting_review._apply`, etc.). Passing `c` directly avoids deadlocking
+        # when called inside `store.mutate()`.
+        if not write and rec["metadata"].get("source") == "granola" and getattr(who, "attempt_id", ""):
+            visibility.taint_assistant_turn(c, who, source="granola")
+        return rec
+
     if may_write(who, record):
-        return record
+        return _grant(record)
     if (
         not write
         and (who.role in ("human", "owner", "guest") or visibility.is_guest_actor(who.actor))
         and shared_meeting(record, who)
     ):
-        return record
+        return _grant(record)
     raise Problem("forbidden", "This source belongs to another person", 403)
 
 
 def view(c, who, rid, *, auth, include_transcripts=False):
     record = authorized(c, who, rid)
     meta = record["metadata"]
-    if meta.get("source") == "granola" and getattr(who, "attempt_id", ""):
-        from . import visibility
-
-        visibility.taint_assistant_turn(
-            getattr(auth, "store", None) or c, who, source="granola", detail={"meeting_id": rid}
-        )
     state = c.execute("SELECT * FROM media_control WHERE meeting_id=?", (rid,)).fetchone()
     delivery = record["delivery"]
     if delivery and delivery["task_id"]:

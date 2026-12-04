@@ -887,7 +887,7 @@ def _taint_personal_calendar(store: Any, who: Any, refs: list[str]) -> None:
         return
     from backend import visibility
 
-    visibility.taint_assistant_turn(store, who, source="personal_calendar", detail={"calendars": refs})
+    visibility.taint_assistant_turn(store, who, source="personal_calendar")
 
 
 # ----------------------------------------------------------------------------- the read
@@ -1651,9 +1651,19 @@ def _one_occurrence(c: Any, auth: Any, who: Any, occurrence_id: str) -> Row:
             raise gone
         return _decorate(c, auth, who, caller, [occ])[0]
     cal = _google(parsed["calendar_id"])
-    source = _google_source(c, who, caller, _viewer_google(c, caller), cal)
+    viewer = _viewer_google(c, caller)
+    source = _google_source(c, who, caller, viewer, cal)
     if "error" in source:
         raise gone
+    # Guard S1 + Blocker 3: taint Assistant turn before returning a personal Google calendar occurrence.
+    if getattr(who, "attempt_id", ""):
+        from backend import visibility
+
+        personal_refs = _personal_calendar_refs(c, [cal], viewer)
+        if not personal_refs and visibility.mailbox_is_personal(c, str(source.get("as") or "")):
+            personal_refs = [str(cal.get("ref") or cal.get("id") or "")]
+        if personal_refs:
+            visibility.taint_assistant_turn(c, who, source="personal_calendar")
     try:
         occ = cast(
             Row,

@@ -1365,6 +1365,7 @@ class Store:
         c.roster_rows = self.roster_rows
         c.row_cache = self.row_cache
         c.write_transaction = False
+        c._store_ref = self  # pyright: ignore[reportAttributeAccessIssue] - allows read helpers to open a short write tx safely without re-entering the writer lock
         c.plan_exit_policy = policy  # pyright: ignore[reportAttributeAccessIssue]
         c.after_commit = []
         # Relays owed before this write commits (backend/assistant_relay.py).

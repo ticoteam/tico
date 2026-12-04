@@ -125,16 +125,32 @@ def require_mailbox(c, who, mailbox):
     return addr, allowed
 
 
-def _taint_if_personal(store, who, addr):
-    """Guard S1: reading any `kind=personal` mailbox during an Assistant turn permanently taints that conversation."""
+def _is_personal_read(c, who, addr):
+    """Capture personal-mailbox classification at authorization time (BEFORE fetching Gmail bytes — Blocker 4)."""
+    if not getattr(who, "attempt_id", ""):
+        return False
+    from backend import visibility
+
+    return bool(visibility.is_assistant_turn(c, who) and visibility.mailbox_is_personal(c, addr))
+
+
+def _taint_if_personal(store, who, addr, *, personal=None):
+    """Guard S1: reading any `kind=personal` mailbox during an Assistant turn permanently taints that conversation.
+
+    When `personal` was already captured at authorization time (before fetching Gmail), uses that snapshot so a
+    concurrent share/conversion cannot race the taint. Fails CLOSED if tainting fails.
+    """
     if not getattr(who, "attempt_id", ""):
         return
     from backend import visibility
 
-    with store.read() as c:
-        if not (visibility.is_assistant_turn(c, who) and visibility.mailbox_is_personal(c, addr)):
-            return
-    visibility.taint_assistant_turn(store, who, source="personal_mail", detail={"mailbox": addr})
+    if personal is False:
+        return
+    if personal is None:
+        with store.read() as c:
+            if not _is_personal_read(c, who, addr):
+                return
+    visibility.taint_assistant_turn(store, who, source="personal_mail")
 
 
 def epoch_bound(value, name):
@@ -949,12 +965,13 @@ def messages(
                 return {"messages": [], "next_cursor": None, "q": q}
             raise Problem("mailbox", "Choose a mailbox to read live from Gmail", 422)
         addr, _ = require_mailbox(c, who, mailbox)
+        was_personal = _is_personal_read(c, who, addr)
         query = gmail_query(q, label, since_epoch, until_epoch, has_attachment)
         page = gmail_live.list(c, addr, query, page_token=cursor, limit=min(cap, gmail_live.LIMIT_MAX))
         domains = mailbox_access.company_domains(c)
         listed = [live_message_public(addr, item, domains) for item in page["messages"]]
         out = {**page, "messages": with_draft_ids(c, addr, listed)}
-    _taint_if_personal(store, who, addr)
+    _taint_if_personal(store, who, addr, personal=was_personal)
     return out
 
 
@@ -970,12 +987,16 @@ def thread(request: Request, thread_id: str, deps: Injected, mailbox: str = ""):
     # anything is returned.
     with store.read() as c:
         addr, _ = require_mailbox(c, who, mailbox)
+        was_personal = _is_personal_read(c, who, addr)
         domains = mailbox_access.company_domains(c)
         items = [live_message_public(addr, item, domains, body=True) for item in gmail_live.thread(c, addr, tid)]
         out = {"mailbox": addr, "thread_id": tid, "messages": with_draft_ids(c, addr, items)}
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", tid, {"mailbox": addr, "kind": "thread", "messages": len(items)})
-    _taint_if_personal(store, who, addr)
+        if was_personal:
+            from backend import visibility
+
+            visibility.taint_assistant_turn(c, who, source="personal_mail")
     return out
 
 
@@ -990,6 +1011,7 @@ def message(request: Request, msg_id: str, deps: Injected, mailbox: str = ""):
         raise Problem("message", "msg_id is required", 422)
     with store.read() as c:
         addr, _ = require_mailbox(c, who, mailbox)
+        was_personal = _is_personal_read(c, who, addr)
         domains = mailbox_access.company_domains(c)
         if DRAFT_ID.fullmatch(mid):
             out = draft_public(addr, read_draft(c, addr, mid), domains, body=True)
@@ -999,7 +1021,10 @@ def message(request: Request, msg_id: str, deps: Injected, mailbox: str = ""):
             ]
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", mid, {"mailbox": addr, "kind": "message", "thread_id": out["thread_id"]})
-    _taint_if_personal(store, who, addr)
+        if was_personal:
+            from backend import visibility
+
+            visibility.taint_assistant_turn(c, who, source="personal_mail")
     return out
 
 
@@ -1021,6 +1046,7 @@ def drafts(
     reader(who)
     with store.read() as c:
         addr, _ = require_mailbox(c, who, mailbox)
+        was_personal = _is_personal_read(c, who, addr)
         page = gmail_live.drafts(
             c,
             addr,
@@ -1031,7 +1057,7 @@ def drafts(
         )
         domains = mailbox_access.company_domains(c)
         out = {**page, "mailbox": addr, "drafts": [draft_public(addr, d, domains) for d in page["drafts"]]}
-    _taint_if_personal(store, who, addr)
+    _taint_if_personal(store, who, addr, personal=was_personal)
     return out
 
 
@@ -1044,10 +1070,14 @@ def draft_read(request: Request, draft_id: str, deps: Injected, mailbox: str = "
     did = str(draft_id or "").strip()
     with store.read() as c:
         addr, _ = require_mailbox(c, who, mailbox)
+        was_personal = _is_personal_read(c, who, addr)
         out = draft_public(addr, read_draft(c, addr, did), mailbox_access.company_domains(c), body=True)
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", out["msg_id"], {"mailbox": addr, "kind": "draft", "draft": out["draft_id"]})
-    _taint_if_personal(store, who, addr)
+        if was_personal:
+            from backend import visibility
+
+            visibility.taint_assistant_turn(c, who, source="personal_mail")
     return out
 
 
@@ -1341,13 +1371,17 @@ def attachments(request: Request, msg_id: str, deps: Injected, mailbox: str = ""
     mid = str(msg_id or "").strip()
     with store.read() as c:
         addr, _ = require_mailbox(c, who, mailbox)
+        was_personal = _is_personal_read(c, who, addr)
         found = [
             {k: item[k] for k in ("ref", "name", "type", "size", "part_id", "attachment_id")}
             for item in _attachments(c, addr, mid)
         ]
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", mid, {"mailbox": addr, "kind": "attachments", "count": len(found)})
-    _taint_if_personal(store, who, addr)
+        if was_personal:
+            from backend import visibility
+
+            visibility.taint_assistant_turn(c, who, source="personal_mail")
     return {"mailbox": addr, "message_id": mid, "attachments": found}
 
 
@@ -1361,6 +1395,7 @@ def attachment(request: Request, msg_id: str, ref: str, deps: Injected, mailbox:
     mid = str(msg_id or "").strip()
     with store.read() as c:
         addr, _ = require_mailbox(c, who, mailbox)
+        was_personal = _is_personal_read(c, who, addr)
         item, data = attachment_bytes(c, addr, mid, ref)
     with store.transaction() as c:
         H.event(
@@ -1370,7 +1405,10 @@ def attachment(request: Request, msg_id: str, ref: str, deps: Injected, mailbox:
             mid,
             {"mailbox": addr, "kind": "attachment", "ref": ref, "bytes": len(data)},
         )
-    _taint_if_personal(store, who, addr)
+        if was_personal:
+            from backend import visibility
+
+            visibility.taint_assistant_turn(c, who, source="personal_mail")
     return {
         "mailbox": addr,
         "message_id": mid,
@@ -1392,7 +1430,10 @@ def attachment_to_file(request: Request, msg_id: str, ref: str, body: Attachment
     mid = str(msg_id or "").strip()
     with store.read() as c:
         addr, _ = require_mailbox(c, who, body.mailbox)
+        was_personal = _is_personal_read(c, who, addr)
         item, data = attachment_bytes(c, addr, mid, ref)
+    # Guard S1 + Blocker 3/4: commit taint BEFORE publishing personal attachment bytes into Tico Files!
+    _taint_if_personal(store, who, addr, personal=was_personal)
     fields = {k: v for k, v in {"title": body.title, "task": body.task, "scope": body.scope}.items() if v}
     made = request.app.state.files.publish(request, who, {**fields, "name": body.name or item["name"]}, data)
     with store.transaction() as c:
@@ -1435,6 +1476,7 @@ def original(request: Request, msg_id: str, deps: Injected, mailbox: str = "", r
     mid = str(msg_id or "").strip()
     with store.read() as c:
         addr, _ = require_mailbox(c, who, mailbox)
+        was_personal = _is_personal_read(c, who, addr)
         data = gmail_live.raw_message(c, addr, mid)
     if raw and len(data) > gmail_live.ATTACHMENT_MAX_BYTES:
         raise Problem("too_large", "This message is over 6 MB; open its original in Gmail", 413)
@@ -1448,7 +1490,10 @@ def original(request: Request, msg_id: str, deps: Injected, mailbox: str = "", r
     }
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", mid, {"mailbox": addr, "kind": "original", "raw": raw})
-    _taint_if_personal(store, who, addr)
+        if was_personal:
+            from backend import visibility
+
+            visibility.taint_assistant_turn(c, who, source="personal_mail")
     return out
 
 
@@ -1468,8 +1513,9 @@ def mail_labels(request: Request, deps: Injected, mailbox: str = ""):
     reader(who)
     with store.read() as c:
         addr, _ = require_mailbox(c, who, mailbox)
+        was_personal = _is_personal_read(c, who, addr)
         out = {"mailbox": addr, "labels": gmail_live.labels_counted(c, addr)}
-    _taint_if_personal(store, who, addr)
+    _taint_if_personal(store, who, addr, personal=was_personal)
     return out
 
 

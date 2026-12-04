@@ -77,14 +77,16 @@ def _insert_thread(
         audience, audience_group_id, task_id = root.get("audience"), root.get("audience_group_id"), root.get("task_id")
         path = (parent.get("path") or f"/{parent['id']}/") + tid + "/"
         root_id = root["id"]
+        personal_tainted = int(bool(root.get("personal_tainted")))
     else:
         path, root_id = f"/{tid}/", tid
+        personal_tainted = 0
     people = list(dict.fromkeys([actor] + [p for p in participants if p != actor])) if participants else [actor]
     c.execute(
         "INSERT INTO conversations(id,kind,subject,task_id,participants,created_at,last_message_at,closed_at,"
         "scope,owner_id,room_key,audience,audience_group_id,parent_id,parent_message_id,root_id,path,"
-        "last_seq,last_unread_seq,archived_at,updated_at,entity_id,connection_id) VALUES(?,?,?,?,?,?,NULL,NULL,?,?,NULL,"
-        "?,?,?,?,?,?,0,0,NULL,?,?,?)",
+        "last_seq,last_unread_seq,archived_at,updated_at,entity_id,connection_id,personal_tainted) "
+        "VALUES(?,?,?,?,?,?,NULL,NULL,?,?,NULL,?,?,?,?,?,?,0,0,NULL,?,?,?,?)",
         # The legacy scope as hubdb writes it (scope is NOT NULL). Who reads a thread is its root's audience.
         (
             tid,
@@ -104,6 +106,7 @@ def _insert_thread(
             now,
             entity_id,
             connection_id,
+            personal_tainted,
         ),
     )
     return T.thread_row(c, tid)

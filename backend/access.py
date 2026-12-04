@@ -501,6 +501,67 @@ def check_may_add(c, settings, who_person, role, email, domains_):
         )
 
 
+def record_reports_to_change(
+    c,
+    *,
+    actor,
+    pid,
+    old_boss,
+    new_boss,
+    roster,
+    via=None,
+    assistant_bot=None,
+):
+    """Guard S2 unified audit + event + notification for EVERY human `reports_to` change (Blocker 6 + Should-fix 3).
+
+    Returns the notified actor string (`human:<pid>`) when a notice message was actually written, else `None`.
+    """
+    from . import assistant as _assistant
+    from . import audit_log
+
+    old_boss = str(old_boss or "").strip()
+    new_boss = str(new_boss or "").strip()
+    if old_boss == new_boss:
+        return None
+    if H._has_table(c, "audit_log"):
+        audit_log.write(
+            c,
+            actor,
+            f"human:{pid}:reports_to",
+            {"reports_to": old_boss},
+            {"reports_to": new_boss},
+            via or None,
+        )
+    bot_slug = assistant_bot or getattr(getattr(c, "settings", None), "assistant_bot", None) or "assistant"
+    notified = None
+    person_row = P.person(pid, roster) if isinstance(roster, dict) else None
+    if H.human(c, pid) and not (person_row and person_row.get("hidden")) and H.bot(c, bot_slug):
+        boss_name = (
+            ((P.person(new_boss, roster) or {}).get("name") or new_boss) if new_boss else "the top of the org chart"
+        )
+        room = _assistant.ensure_room(c, "human:" + pid, bot_slug, allow_held=True)
+        H._write_message(
+            c,
+            H.TICO_ACTOR,
+            "human:" + pid,
+            f"Your manager on the org chart was updated to {boss_name}.",
+            room,
+            "notice",
+            {"reports_to_changed": {"from": old_boss, "to": new_boss, "by": actor}},
+            None,
+            None,
+        )
+        notified = "human:" + pid
+    H.event(
+        c,
+        actor,
+        "person.reports_to_changed",
+        pid,
+        {"from": old_boss, "to": new_boss, "target": "human:" + pid, "notified": notified},
+    )
+    return notified
+
+
 def leave(c, people, row, *, actor=H.TICO_ACTOR, settings=None):
     """Take one person off the chart: end their tokens, sessions and providers and move their reports up.
     Mutates `people` (the caller's list) and returns the person's new row."""
@@ -523,9 +584,25 @@ def leave(c, people, row, *, actor=H.TICO_ACTOR, settings=None):
 
     issue_sync.owner_gone(c, H.human_actor(row["id"]))  # a sync they answered for passes to someone still here
     # Their reports move up to their manager rather than falling off the chart.
+    moved_reports = []
+    new_boss = row.get("reports_to") or ""
     for j, other in enumerate(people):
         if other.get("reports_to") == row["id"]:
-            people[j] = {**other, "reports_to": row.get("reports_to") or ""}
+            people[j] = {**other, "reports_to": new_boss}
+            moved_reports.append(other["id"])
+    roster_snapshot = {"people": people}
+    bot_slug = getattr(settings, "assistant_bot", None)
+    for rid in moved_reports:
+        record_reports_to_change(
+            c,
+            actor=actor,
+            pid=rid,
+            old_boss=row["id"],
+            new_boss=new_boss,
+            roster=roster_snapshot,
+            via="offboarding",
+            assistant_bot=bot_slug,
+        )
     H.event(c, actor, leaving.LEFT, row["id"], kept)
     return row
 
@@ -604,7 +681,7 @@ def edit_person(c, actor, roster, pid, body, access, owner_email):
 
         row["hidden"], changed["restored"] = False, True
         # Their reports come back, except those moved by hand since; the plans that went are named, not restored.
-        changed["back"] = leaving.restore(c, people, pid)
+        changed["back"] = leaving.restore(c, people, pid, actor=actor, roster=roster, via="restore")
     if body.sign_in is not None:
         if row["email"] and row["email"] == owner_email:
             raise Problem("owner", "The owner can always sign in", 409)

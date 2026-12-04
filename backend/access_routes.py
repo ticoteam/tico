@@ -325,7 +325,19 @@ def access_person_add(request: Request, body: M.AccessPersonAdd, deps: Injected)
         Access.check_may_add(
             c, settings, P.person(H.actor_id(who.actor), roster), auth.company_role(who), email, domains_
         )
-        _, row = Access.add_person(
+        # Guard S2 + Blocker 6: setting `reports_to` on coworker creation grants org-chain authority, so it requires
+        # Owner/Admin (non-Support), and bots/delegated callers require a Confirm card.
+        reports_to = str(body.reports_to or "").strip()
+        if reports_to:
+            if not ((who.role == "owner" or auth.bot_admin(who)) and not who.support):
+                raise Problem("forbidden", "Only the owner or an Admin can set who a person reports to", 403)
+            if caller.role == "bot" or (who.via and not who.confirmed):
+                raise Problem(
+                    "forbidden",
+                    "Setting who a person reports to requires a Confirm card from an owner or Admin",
+                    403,
+                )
+        updated_roster, row = Access.add_person(
             c,
             who.actor,
             roster,
@@ -336,6 +348,17 @@ def access_person_add(request: Request, body: M.AccessPersonAdd, deps: Injected)
             reports_to=body.reports_to,
         )
         assert row is not None  # add_person returns the person it added
+        if reports_to:
+            Access.record_reports_to_change(
+                c,
+                actor=who.actor,
+                pid=row["id"],
+                old_boss="",
+                new_boss=reports_to,
+                roster=updated_roster,
+                via=who.via or None,
+                assistant_bot=settings.assistant_bot,
+            )
         return {"person": row["id"], "email": email, "name": row["name"]}
 
     result = mutate(request, body, work)
@@ -441,6 +464,8 @@ def access_person_edit(request: Request, pid: str, body: M.AccessPersonEdit, dep
         admin_only(who, "edits people here")
         if body.left:
             raise Problem("forbidden", "Mark someone as left from their profile, which also ends their tokens", 422)
+        if body.left is False and who.support:
+            raise Problem("forbidden", "Support sessions cannot restore reporting lines", 403)
         roles = body.role is not None or body.bot_admin is not None
         if roles and who.role != "owner":
             raise Problem("forbidden", "Only an owner makes or removes admins", 403)
@@ -450,12 +475,13 @@ def access_person_edit(request: Request, pid: str, body: M.AccessPersonEdit, dep
             target = H.human(c, pid) or {}
             if who.role != "owner" and str(target.get("email") or "").lower() in auth.bot_admins:
                 raise Problem("forbidden", "Only an owner turns an admin's sign-in on or off", 403)
-        # A role, add_people, sign-in or a message bot (it opens a mailbox) is authority; an email rewrites who is an Admin, and a team is an access
-        # audience: each needs the requester's own click through Agent Ops.
+        # A role, add_people, sign-in, restore (`left=False`, which moves reports back), or a message bot is authority;
+        # an email rewrites who is an Admin, and a team is an access audience: each needs the requester's own click through Agent Ops.
         if (
             roles
             or any(
-                getattr(body, k) is not None for k in ("add_people", "sign_in", "email", "team", "inbox_bot", "mailbox")
+                getattr(body, k) is not None
+                for k in ("add_people", "sign_in", "email", "team", "inbox_bot", "mailbox", "left")
             )
         ) and risky(who):
             changes = body.model_dump(exclude_none=True, exclude={"on_behalf_of"})

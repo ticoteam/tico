@@ -193,18 +193,16 @@ def task_private_readable(conn: Any, actor: Any, row: Any):
         actor == row["assignee_id"] if "assignee_id" in row else row["id"] in H.assigned_tasks(conn, actor)
     ):
         return True  # a person assignee reads it as its requester does; an agent assignee or a manager gains nothing
-    from .task_rights import private_subjects  # pyright: ignore[reportUnknownVariableType]
-
-    inherited = cast("set[Any]", private_subjects(conn, actor))
-    if any(row[k] in inherited for k in ("owner_id", "requester_id")):
-        return True
+    # Guard S4: non-direct-human credentials never receive reporting-line chain inheritance on private tasks.
+    # Full org-chain access (human & bot reports + Owner/Admin) requires `direct_human=True` below.
     from .channel_hooks import calls
 
     if row['id'] in calls().participant_tasks(conn, actor):
         return True
     task_id = row["id"]
     if "readers" not in row:
-        row = H._one(conn, "SELECT readers FROM tasks WHERE id=?", (task_id,)) or {}
+        extra = H._one(conn, "SELECT readers, assignee_id FROM tasks WHERE id=?", (task_id,)) or {}
+        row = {**row, **extra}
     if H.task_reader(conn, actor, row):
         return True
     if calls().follow_up_reader(conn, actor, task_id):

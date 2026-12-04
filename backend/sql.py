@@ -1211,6 +1211,11 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         )
     # Imported drafts do not enter company search, exports or the audit feed.
     events = f"({events}) AND target NOT IN (SELECT id FROM {inner('meetings')} WHERE review_state<>'live')"
+    # Guard S1 + Blocker 5: taint events belong strictly to the tainted Assistant room's owner (even Owner cannot read another person's taint event).
+    events = (
+        f"({events}) AND (action<>'conversation.personal_tainted' OR EXISTS ("
+        f"SELECT 1 FROM {inner('conversations')} tc WHERE tc.id=source.target AND tc.owner_id={me}))"
+    )
     # A person reads a room's messages through its timeline: the ones with a seq (task_privacy.page, threads.timeline).
     # Tico's notices to a bot have none; they are the bot's run input (H.run_notice), so only a bot's view holds them.
     timeline = "1" if bot else "seq IS NOT NULL"
@@ -2364,12 +2369,88 @@ def query(request: Request, body: Query, deps: Injected):
             try:
                 result = run(conn, body.sql, body.params, cap, seconds)
                 detail.update(rows=result["row_count"], ms=result["ms"])
-                return result
             finally:
                 conn.close()
+            if principal.direct_human and result["row_count"] > 0:
+                _audit_sql_chain_reads(store, c, auth, principal, body.sql, result)
+            return result
     except Problem as exc:
         detail["error"] = exc.code
         raise
     finally:
         if audited:
             audit.record(who.actor, detail)
+
+
+def _audit_sql_chain_reads(store, c, auth, principal, statement: str, result: dict) -> None:
+    """Guard S3 + Blocker 7: audit any private tasks or threads disclosed to a `direct_human` caller via `tico sql`."""
+    from . import threads, visibility
+
+    touched = referenced_names(statement)
+    task_tables = {"tasks", "task_roles", "task_assets", "task_relations", "task_tags", "history_events"}
+    conv_tables = {"conversations", "messages", "thread_members", "thread_followers"}
+    wants_tasks = bool(touched & task_tables)
+    wants_convs = bool(touched & conv_tables)
+    if not (wants_tasks or wants_convs):
+        return
+
+    cols = [str(col).lower() for col in result.get("columns") or ()]
+    rows = result.get("rows") or ()
+    entries: list[tuple[str, str | None]] = []
+    v = visibility.viewer_for(c, auth, principal)
+
+    if wants_tasks:
+        id_col = (
+            cols.index("task_id")
+            if "task_id" in cols
+            else (cols.index("id") if "id" in cols and "tasks" in touched else None)
+        )
+        if id_col is not None:
+            cand_ids = list(dict.fromkeys(str(r[id_col]) for r in rows if r[id_col]))
+            for tid in cand_ids:
+                trow = H.task_untagged(c, tid)
+                if trow and visibility.task_chain_only(c, auth, principal, trow):
+                    entries.append(("task:" + tid, trow.get("owner_id") or trow.get("requester_id")))
+        else:
+            # Aggregate or non-id projection over tasks: audit chain-only tasks visible to this caller.
+            chain_sql = visibility.task_chain_sql(c, v)
+            if chain_sql != "0":
+                for trow in H._rows(
+                    c.execute(
+                        f"SELECT id, private, owner_id, requester_id, assignee_id, readers, live_meeting_id FROM tasks WHERE coalesce(private,1)<>0 AND ({chain_sql}) LIMIT 200"
+                    )
+                ):
+                    if visibility.task_chain_only(c, auth, principal, trow):
+                        entries.append(("task:" + trow["id"], trow.get("owner_id") or trow.get("requester_id")))
+
+    if wants_convs:
+        tv = threads.Viewer(auth, principal)
+        cid_col = (
+            cols.index("conversation_id")
+            if "conversation_id" in cols
+            else (
+                cols.index("thread_id")
+                if "thread_id" in cols
+                else (cols.index("id") if "id" in cols and "conversations" in touched else None)
+            )
+        )
+        if cid_col is not None:
+            cand_cids = list(dict.fromkeys(str(r[cid_col]) for r in rows if r[cid_col]))
+            for cid in cand_cids:
+                crow = threads.thread_row(c, cid)
+                if crow and threads.chain_only(c, tv, crow):
+                    root = threads.root_of(c, crow) or crow
+                    entries.append(("thread:" + crow["id"], root.get("owner_id")))
+        else:
+            chain_sql = visibility.thread_chain_sql(c, v, "r")
+            if chain_sql != "0":
+                for crow in H._rows(
+                    c.execute(
+                        f"SELECT r.* FROM conversations r WHERE r.deleted_at IS NULL AND coalesce(r.audience,'participants') IN ('personal','members','participants') AND ({chain_sql}) LIMIT 200"
+                    )
+                ):
+                    if threads.chain_only(c, tv, crow):
+                        entries.append(("thread:" + crow["id"], crow.get("owner_id")))
+
+    if entries:
+        visibility.record_chain_reads(store, c, v, entries)

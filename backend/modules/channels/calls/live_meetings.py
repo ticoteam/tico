@@ -183,6 +183,9 @@ def _require_read(c, auth, who, rid):
         if not _sees(c, who, row):
             # A private meeting's existence is private too.
             raise Problem("not_found", "Live meeting not found", 404)
+    elif who.role == "guest":
+        if not _sees(c, who, row):
+            raise Problem("not_found", "Live meeting not found", 404)
     elif who.role == "bot":
         if not _sees(c, who, row):
             if row["visibility"] == "private":
@@ -2649,15 +2652,23 @@ def finalize(request: Request, rid: str, body: Join, deps: Injected):
         if not chunks:
             raise Problem("transcript", "A live meeting needs transcript text before finalization", 409)
         duration_ms = max(chunk["end_ms"] for chunk in chunks)
+        from backend import visibility
+
         participants = []
         for member in c.execute(
             "SELECT actor FROM live_meeting_access WHERE meeting_id=? UNION "
             "SELECT actor FROM live_meeting_humans WHERE meeting_id=?",
             (rid, rid),
         ):
-            person = H.human(c, H.actor_id(member[0])) if H.is_human(member[0]) else None
-            if person and person.get("email"):
-                participants.append(person["email"])
+            actor_ref = member[0]
+            if visibility.is_guest_actor(actor_ref):
+                addr = visibility.guest_email(actor_ref)
+                if addr:
+                    participants.append("guest:" + addr)
+            elif H.is_human(actor_ref):
+                person = H.human(c, H.actor_id(actor_ref))
+                if person and person.get("email"):
+                    participants.append(person["email"])
         body_import = MeetingImport(
             title=row["title"],
             started_at=row["started_at"],
