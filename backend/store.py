@@ -1469,6 +1469,11 @@ class Store:
             done = begin(None, self.recorder, gate=self.writer, checkout=checkout)
             try:
                 c.write_transaction = True
+                from .auth import CURRENT_CONFIRMED_IDENTITY, validate_identity
+
+                confirmed_who = CURRENT_CONFIRMED_IDENTITY.get()
+                if confirmed_who is not None:
+                    validate_identity(c, confirmed_who)
                 initial_policy = c.plan_exit_policy  # pyright: ignore[reportAttributeAccessIssue] - checkout holds a pooled connection
                 from . import provenance_clock
 

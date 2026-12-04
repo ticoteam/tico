@@ -8,6 +8,7 @@ import re
 import sqlite3
 import stat
 import threading
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -141,6 +142,12 @@ class Identity:
     support: str = ""
     # A bot's read-only view of the app (backend/app_view.py): the view's id. `app_view.gate` lets it read only.
     view: str = ""
+
+
+# Active confirmed Confirm-card Identity for the current HTTP request (set/reset in `app.py:request_guard`).
+# Checked inside `Store.transaction()` so EVERY confirmed write — including routes using raw `store.transaction()`
+# rather than `Store.mutate()` — is atomically fenced under the SQLite write lock.
+CURRENT_CONFIRMED_IDENTITY: ContextVar[Identity | None] = ContextVar("tico_confirmed_identity", default=None)
 
 
 def delegated_unconfirmed(who: Identity) -> bool:

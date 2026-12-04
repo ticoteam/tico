@@ -2989,10 +2989,10 @@ def action_reconcile(request: Request, aid: str, deps: Injected, body: M.Assista
         _expire(c)
         row = _load(c, who, aid)
         if row["status"] == "running":
-            if resolution == "acknowledge_failed":
+            if resolution in ("acknowledge_failed", "acknowledge_done"):
                 raise Problem(
                     "state",
-                    "This proposal is still running; wait for it to finish or expire before marking it failed",
+                    "This proposal is still running; wait for it to finish or expire before marking its outcome",
                     409,
                 )
             return {"action": action_view(row, c), "outcome": "running", "recovered": False}
@@ -3017,6 +3017,36 @@ def action_reconcile(request: Request, aid: str, deps: Injected, body: M.Assista
                     "outcome": resolved_status,
                     "recovered": True,
                 }
+            if resolution == "acknowledge_done":
+                ack_result = {
+                    "status_code": 200,
+                    "error": None,
+                    "acknowledged_by": who.actor,
+                    "acknowledged_done": True,
+                    **(
+                        {
+                            k: result[k]
+                            for k in ("items", "completed_steps", "failed_steps", "unknown_steps")
+                            if k in result
+                        }
+                        if isinstance(result, dict)
+                        else {}
+                    ),
+                }
+                cur = c.execute(
+                    "UPDATE assistant_actions SET status='done', decided_at=?, result=?, confirm_hash=NULL "
+                    "WHERE id=? AND owner=? AND status='outcome_unknown'",
+                    (H.now(), json.dumps(ack_result), aid, who.actor),
+                )
+                if cur.rowcount == 1:
+                    H.event(
+                        c,
+                        who.actor,
+                        "assistant.action.reconciled",
+                        aid,
+                        {"resolved_to": "done", "via": "owner_acknowledged"},
+                    )
+                return {"action": action_view(_load(c, who, aid), c), "outcome": "done", "recovered": False}
             if resolution == "acknowledge_failed":
                 ack_result = {
                     "status_code": 0,
@@ -3240,7 +3270,20 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                     response = await api.call(
                         step["method"], step["path"], body=step["body"], key=f"assistant-{aid}-{i}", step=i
                     )
-                    items.append({"path": step["path"], **outcome(response)})
+                    step_out = outcome(response)
+                    if response.status_code >= 500:
+                        ambiguous = True
+                        items.append(
+                            {
+                                "path": step["path"],
+                                "status_code": response.status_code,
+                                "error": "Outcome unknown: "
+                                + str(step_out["error"] or f"HTTP {response.status_code}")[:200],
+                                "outcome_unknown": True,
+                            }
+                        )
+                    else:
+                        items.append({"path": step["path"], **step_out})
                 except httpx.HTTPError as exc:
                     ambiguous = True
                     items.append(
@@ -3277,10 +3320,14 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
             dispatched = True
             response = await api.call(row["method"], path, body=sent, key="assistant-" + aid)
             result = outcome(response)
-            ok = result["error"] is None
-            settle_status = "done" if ok else "failed"
-            if ok and path in SHOWN_ONCE:
-                shown = shown_once(response, SHOWN_ONCE[path])
+            if response.status_code >= 500:
+                settle_status = "outcome_unknown"
+                result = {**result, "outcome_unknown": True}
+            else:
+                ok = result["error"] is None
+                settle_status = "done" if ok else "failed"
+                if ok and path in SHOWN_ONCE:
+                    shown = shown_once(response, SHOWN_ONCE[path])
     except Problem as exc:
         settle_status = "outcome_unknown" if dispatched else "failed"
         result = {"status_code": exc.status, "error": exc.detail[:300]}

@@ -36,7 +36,7 @@ export const reconcileProposalAction = defineAction({
   kind: 'change',
   input: z.strictObject({
     action: z.string().check(z.minLength(1), z.maxLength(100)),
-    resolution: z.enum(['check', 'acknowledge_failed'] as const),
+    resolution: z.enum(['check', 'acknowledge_done', 'acknowledge_failed'] as const),
   }),
   tico: false,
   run: (_ctx, { action, resolution }) => reconcileProposal(action, resolution),

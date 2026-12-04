@@ -48,7 +48,7 @@ from . import task_privacy as privacy
 from . import task_text_keys
 from . import turns as turn_work
 from . import models as M
-from .auth import LOCAL_SIGNIN_PATH, LOGOUT_PATH, Auth
+from .auth import CURRENT_CONFIRMED_IDENTITY, LOCAL_SIGNIN_PATH, LOGOUT_PATH, Auth
 from .config import Settings
 from .observability import Observability, route as error_route
 from .execution import (
@@ -1062,7 +1062,9 @@ def _install_request_guard(
 
     @app.middleware("http")
     async def request_guard(request, call_next):
-        via_reset = delegation_reset = origin_reset = run_reset = cause_reset = token_reset = share = None
+        via_reset = delegation_reset = origin_reset = confirmed_reset = run_reset = cause_reset = token_reset = (
+            share
+        ) = None
         try:
             # The sign-in exemptions below match on prefixes; a dot segment would carry one of
             # them onto the static files ("/download/../index.html").
@@ -1259,6 +1261,7 @@ def _install_request_guard(
                     # write only what is low-risk.
                     via_reset = H.VIA.set(who.via)
                     if who.confirmed and who.action_id:
+                        confirmed_reset = CURRENT_CONFIRMED_IDENTITY.set(who)
                         origin_reset = H.DELEGATION_ORIGIN.set(
                             H.make_delegation_origin(
                                 principal=who.actor,
@@ -1736,6 +1739,8 @@ def _install_request_guard(
                 H.DELEGATION.reset(delegation_reset)
             if origin_reset is not None:
                 H.DELEGATION_ORIGIN.reset(origin_reset)
+            if confirmed_reset is not None:
+                CURRENT_CONFIRMED_IDENTITY.reset(confirmed_reset)
             if run_reset is not None:
                 H.RUN.reset(run_reset)
             if cause_reset is not None:

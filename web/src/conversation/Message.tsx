@@ -386,6 +386,12 @@ function Proposal({ aid }: { aid: string }) {
             </Button>
             <Button
               disabled={reconcile.pending}
+              onClick={() => reconcile.run({ action: aid, resolution: 'acknowledge_done' })}
+            >
+              Mark already applied
+            </Button>
+            <Button
+              disabled={reconcile.pending}
               onClick={() => reconcile.run({ action: aid, resolution: 'acknowledge_failed' })}
             >
               Mark not applied

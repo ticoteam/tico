@@ -591,8 +591,8 @@ describe('mayFold', () => {
 });
 
 describe('Interrupted Confirm card recovery (`outcome_unknown`)', () => {
-  it('shows Check again and Mark not applied controls and calls POST /reconcile', async () => {
-    let status: 'outcome_unknown' | 'failed' = 'outcome_unknown';
+  it('shows Check again, Mark already applied, and Mark not applied controls and calls POST /reconcile', async () => {
+    let status: 'outcome_unknown' | 'done' | 'failed' = 'outcome_unknown';
     serve((url, method) => {
       const body = calls[calls.length - 1]?.body;
       if (url.endsWith('/api/v2/assistant/actions/act-1') && method === 'GET') {
@@ -615,6 +615,7 @@ describe('Interrupted Confirm card recovery (`outcome_unknown`)', () => {
       }
       if (url.endsWith('/api/v2/assistant/actions/act-1/reconcile') && method === 'POST') {
         const res = (body as { resolution?: string })?.resolution;
+        if (res === 'acknowledge_done') status = 'done';
         if (res === 'acknowledge_failed') status = 'failed';
         return {
           status: 200,
@@ -641,12 +642,12 @@ describe('Interrupted Confirm card recovery (`outcome_unknown`)', () => {
       ).toBeTruthy(),
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Mark not applied' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mark already applied' }));
     await waitFor(() =>
       expect(
-        calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v2/assistant/actions/act-1/reconcile') && (c.body as { resolution?: string })?.resolution === 'acknowledge_failed'),
+        calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v2/assistant/actions/act-1/reconcile') && (c.body as { resolution?: string })?.resolution === 'acknowledge_done'),
       ).toBeTruthy(),
     );
-    expect(await screen.findByText('Did not work')).toBeTruthy();
+    expect(await screen.findByText('Done')).toBeTruthy();
   });
 });

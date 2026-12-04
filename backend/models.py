@@ -1785,9 +1785,10 @@ class AssistantWithdraw(Contract):
 
 class AssistantReconcile(Contract):
     """Reconcile a Confirm card left in `outcome_unknown`: `check` inspects idempotency receipts without guessing;
-    `acknowledge_failed` marks it failed only after the person verifies the target did not change."""
+    `acknowledge_done` marks it done after the person verifies the change landed;
+    `acknowledge_failed` marks it failed after the person verifies the target did not change."""
 
-    resolution: Literal["check", "acknowledge_failed"] = "check"
+    resolution: Literal["check", "acknowledge_done", "acknowledge_failed"] = "check"
 
 
 class AssistantAction(Contract):

@@ -479,6 +479,23 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         proposable=("botops",),
         admin_only=True,
     ),
+    _p(
+        "PATCH",
+        r"limits",
+        who_may="admin",
+        default_tier="confirm",
+        body_refiner="limits",
+        agent_ops="confirm",
+        assistant="card",
+        proposable=("assistant", "botops"),
+    ),
+    _p(
+        "POST",
+        r"limits/release",
+        who_may="admin",
+        default_tier="direct",
+        agent_ops="do",
+    ),
     _p("POST", r"subscriptions/refresh", who_may="admin", default_tier="confirm", support_cap="app", assistant="card"),
     _p(
         "DELETE",
@@ -3233,6 +3250,14 @@ def refine_system_suggestions(body: Any) -> str | None:
     return "do" if isinstance(body, dict) and set(body) == {"report_suggestion_outcomes"} else None
 
 
+def refine_limits(surface: str, body: Any) -> str | None:
+    """Body refiner for `PATCH /api/v2/limits`: phone alert spending caps are person-only on all surfaces."""
+    fields = body if isinstance(body, dict) else {}
+    if fields.get("target") in ("alerts_company", "alerts_me"):
+        return "person" if surface == "assistant" else None
+    return "card" if surface == "assistant" else "confirm"
+
+
 def refine_access_humans(body: Any) -> str | None:
     """Body refiner for `POST /api/v2/access/(humans|people)/{pid}`: role/admin edits stay person-only for Assistant."""
     fields = body if isinstance(body, dict) else {}
@@ -3245,6 +3270,7 @@ BODY_REFINERS = {
     "access_rules": refine_access_rules,
     "messages": refine_messages,
     "usage_limits": refine_usage_limits,
+    "limits": refine_limits,
     "system_suggestions": refine_system_suggestions,
     "access_humans": refine_access_humans,
 }
@@ -3267,6 +3293,8 @@ def agent_ops_classify(
     if m == "PUT" and norm == API + "system/suggestions":
         refined = refine_system_suggestions(body)
         return "confirm" if refined == "do" and not direct_on else refined
+    if m == "PATCH" and norm == API + "limits":
+        return refine_limits("agent_ops", body)
     hits = _matches(SURFACE_POLICIES, m, norm)
     if any(h.agent_ops == "confirm" for h in hits):
         return "confirm"
@@ -3398,6 +3426,10 @@ def assistant_verdict(method: Any, path: Any, body: Any = None, store: Any = Non
         return "person"
     if any(h.body_refiner == "access_humans" for h in hits):
         refined = refine_access_humans(fields)
+        if refined:
+            return refined
+    if canon == API + "limits" and m == "PATCH":
+        refined = refine_limits("assistant", fields)
         if refined:
             return refined
     if canon == API + "access/rules":

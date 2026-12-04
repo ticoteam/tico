@@ -206,7 +206,7 @@ export async function decideProposal(aid: string, yes: boolean): Promise<Proposa
 
 export async function reconcileProposal(
   aid: string,
-  resolution: 'check' | 'acknowledge_failed' = 'check',
+  resolution: 'check' | 'acknowledge_done' | 'acknowledge_failed' = 'check',
 ): Promise<Proposal> {
   const { action } = await api.post<{ action: Proposal }>(`/api/v2/assistant/actions/${enc(aid)}/reconcile`, { resolution });
   queryClient.setQueryData(proposalKey(aid), action);

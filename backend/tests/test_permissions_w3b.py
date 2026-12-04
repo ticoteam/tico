@@ -28,7 +28,7 @@ def test_five_company_rules_and_strictest_and_migration(api):
         "members_add_bots_and_keys",
         "support_access",
     )
-    mig = importlib.import_module("backend.migrations.20261204214500_permissions_w3b_rules_and_delegation_origin")
+    mig = importlib.import_module("backend.migrations.20261204235000_permissions_w3b_rules_and_delegation_origin")
 
     # Strictest AND of legacy direct-delegation keys + preserving retired False & operational numbers.
     legacy_payload = {
@@ -943,3 +943,154 @@ def test_should_fix_4_5_7_8_unverified_citation_filed_for_bot_rules_replay_and_g
         )
     shown = get(api, f"assistant/actions/{stale_card['id']}", "ana-test")["action"]
     assert shown["status"] == "outcome_unknown", shown
+
+
+# ---------------------------------------------------------------------------
+# 5. Opus Round 2 Regression Tests (raw transaction fence, >=500 recovery, acknowledge_done)
+# ---------------------------------------------------------------------------
+def test_opus_r2_raw_transaction_fence_for_confirmed_writes(api):
+    from backend import auth as auth_mod
+
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Fence raw tx", "Body.", "bot:ops")
+    card = post(
+        api,
+        "assistant/actions",
+        {"summary": "Raw tx fenced", "path": f"/api/v2/tasks/{task['id']}/comments", "body": {"text": "x"}},
+        "ana-test",
+    )["action"]
+    secret_hash = assistant.digest("raw-tx-secret")
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE assistant_actions SET status='outcome_unknown', confirm_hash=NULL WHERE id=?",
+            (card["id"],),
+        )
+    expired_confirmed = auth_mod.Identity(
+        "human:ana",
+        "owner",
+        email="ana@acme.example",
+        via="assistant",
+        confirmed=True,
+        action_id=card["id"],
+        confirm_hash=secret_hash,
+    )
+    tok = auth_mod.CURRENT_CONFIRMED_IDENTITY.set(expired_confirmed)
+    try:
+        try:
+            with api.app.state.store.transaction() as c:
+                c.execute("UPDATE tasks SET title='Should never commit' WHERE id=?", (task["id"],))
+            raise AssertionError("Expected Store.transaction() to fence expired confirmed identity")
+        except Exception as exc:
+            assert getattr(exc, "status", None) == 409
+    finally:
+        auth_mod.CURRENT_CONFIRMED_IDENTITY.reset(tok)
+
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["title"] == "Fence raw tx"
+
+
+def test_opus_r2_http_5xx_recovery_and_acknowledge_done(api, monkeypatch):
+    with api.app.state.store.transaction() as c:
+        t1 = H.task_create(c, "human:ana", "5xx target 1", "Body.", "bot:ops")
+        t2 = H.task_create(c, "human:ana", "5xx target 2", "Body.", "bot:ops")
+
+    # 1. Single-step HTTP 500 without receipt -> `outcome_unknown` (never falsely `failed`).
+    card_500 = post(
+        api,
+        "assistant/actions",
+        {"summary": "500 no receipt", "path": f"/api/v2/tasks/{t1['id']}/comments", "body": {"text": "five hundred"}},
+        "ana-test",
+    )["action"]
+
+    async def return_500(self, method, path, body=None, params=None, key=None, step=None):
+        return httpx.Response(500, json={"error": {"code": "internal", "detail": "Crash after write?"}})
+
+    monkeypatch.setattr(assistant.Internal, "call", return_500)
+    res_500 = post(api, f"assistant/actions/{card_500['id']}/confirm", {}, "ana-test")["action"]
+    assert res_500["status"] == "outcome_unknown" and res_500["result"]["outcome_unknown"] is True
+
+    # Reconciling with `acknowledge_done` resolves to `done` (e.g. operator verified non-receipt route landed).
+    acked = post(api, f"assistant/actions/{card_500['id']}/reconcile", {"resolution": "acknowledge_done"}, "ana-test")
+    assert acked["outcome"] == "done" and acked["action"]["status"] == "done"
+    assert acked["action"]["result"]["acknowledged_done"] is True
+
+    # While still `running`, `acknowledge_done` is refused 409.
+    card_run = post(
+        api,
+        "assistant/actions",
+        {"summary": "Still running", "path": f"/api/v2/tasks/{t1['id']}/comments", "body": {"text": "running"}},
+        "ana-test",
+    )["action"]
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE assistant_actions SET status='running', running_since=?, confirm_hash='h' WHERE id=?",
+            (H.now(), card_run["id"]),
+        )
+    assert (
+        api.post(
+            f"/api/v2/assistant/actions/{card_run['id']}/reconcile",
+            json={"resolution": "acknowledge_done"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 409
+    )
+
+    # 2. Single-step HTTP 500 AFTER write committed (receipt exists) -> `_settle` recovers automatically to `done`!
+    card_500_ok = post(
+        api,
+        "assistant/actions",
+        {
+            "summary": "500 with receipt",
+            "path": f"/api/v2/tasks/{t1['id']}/comments",
+            "body": {"text": "committed 500"},
+        },
+        "ana-test",
+    )["action"]
+
+    async def commit_then_500(self, method, path, body=None, params=None, key=None, step=None):
+        with api.app.state.store.transaction() as c:
+            c.execute(
+                "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",
+                ("human:ana", path, key, "h", '{"ok":true}', H.now()),
+            )
+        return httpx.Response(500, json={"error": {"code": "internal", "detail": "Crash after commit"}})
+
+    monkeypatch.setattr(assistant.Internal, "call", commit_then_500)
+    recovered = post(api, f"assistant/actions/{card_500_ok['id']}/confirm", {}, "ana-test")["action"]
+    assert recovered["status"] == "done" and recovered["result"]["recovered"] is True
+
+    # 3. Partial batch with step 1 returning HTTP 502 -> `outcome_unknown`, then `acknowledge_done` preserves step evidence!
+    batch = post(
+        api,
+        "assistant/actions",
+        {
+            "summary": "Batch 502 partial",
+            "path": assistant.BATCH_PATH,
+            "body": {
+                "actions": [
+                    {"method": "POST", "path": f"/api/v2/tasks/{t1['id']}/comments", "body": {"text": "b0"}},
+                    {"method": "POST", "path": f"/api/v2/tasks/{t2['id']}/comments", "body": {"text": "b1"}},
+                ]
+            },
+        },
+        "ana-test",
+    )["action"]
+    n = {"i": 0}
+
+    async def batch_200_then_502(self, method, path, body=None, params=None, key=None, step=None):
+        idx = n["i"]
+        n["i"] += 1
+        if idx == 0:
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(502, json={"error": {"code": "bad_gateway", "detail": "Upstream 502"}})
+
+    monkeypatch.setattr(assistant.Internal, "call", batch_200_then_502)
+    b_res = post(api, f"assistant/actions/{batch['id']}/confirm", {}, "ana-test")["action"]
+    assert b_res["status"] == "outcome_unknown"
+    assert b_res["result"]["completed_steps"] == [0]
+    assert b_res["result"]["unknown_steps"] == [1]
+
+    b_done = post(api, f"assistant/actions/{batch['id']}/reconcile", {"resolution": "acknowledge_done"}, "ana-test")
+    assert b_done["outcome"] == "done" and b_done["action"]["status"] == "done"
+    assert b_done["action"]["result"]["completed_steps"] == [0]
+    assert b_done["action"]["result"]["unknown_steps"] == [1]
