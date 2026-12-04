@@ -118,22 +118,9 @@ def _group_manager(roster, configs, gid):
 def above(c, who):
     """The teammates above `who` (an actor) on the org chart, nearest first, as actors. A manager at any level counts."""
     from . import groups as G
-    from . import people as P
+    from . import org_chain
 
-    roster, configs, archived = G._roster(c), G._configs(c), G._archived(c)
-    kind, _, ident = who.partition(":")
-    seen = {("b:" if kind == "bot" else "p:") + ident}
-    out = []
-    nxt = P.org_parent("bot" if kind == "bot" else "person", ident, roster, configs, archived, True)
-    while nxt and nxt not in seen:
-        seen.add(nxt)
-        head, _, rest = nxt.partition(":")
-        if head == "g":
-            nxt = _group_manager(roster, configs, rest)
-            continue
-        out.append(("human:" if head == "p" else "bot:") + rest)
-        nxt = P.org_parent("person" if head == "p" else "bot", rest, roster, configs, archived, True)
-    return out
+    return org_chain.ancestors(who, G._roster(c), G._configs(c), G._archived(c), bare_people=True, use_group_lead=True)
 
 
 def _team(c, who, roster, configs):

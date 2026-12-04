@@ -242,24 +242,9 @@ def above(actor, roster, entries, archived=(), bare_people=False):
     """Actors above this one on the org chart, nearest first: the same walk as
     `people.manages`, over people and bots alike. Department groups are stepped through. `bare_people`: the redesign's
     switch (backend/people.py `org_parent`)."""
-    kind = H.actor_kind(actor)
-    if kind not in ("bot", "human"):
-        return []
-    out, seen = [], set()
-    parent = P.org_parent(
-        "bot" if kind == "bot" else "person", H.actor_id(actor), roster, entries, archived, bare_people
-    )
-    while parent and parent not in seen:
-        seen.add(parent)
-        head, _, rest = parent.partition(":")
-        if head == "g":
-            group = ((roster or {}).get("org_groups") or {}).get(rest) or {}
-            boss = P._clean(group.get("reports_to"))
-            parent = ("p:" + boss) if boss else ""
-            continue
-        out.append(_actor(parent))
-        parent = P.org_parent("person" if head == "p" else "bot", rest, roster, entries, archived, bare_people)
-    return out
+    from . import org_chain
+
+    return org_chain.ancestors(actor, roster, entries, archived, bare_people=bare_people)
 
 
 def reports_of(actor, roster, entries, archived=(), bare_people=False):

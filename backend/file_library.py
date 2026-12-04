@@ -358,21 +358,38 @@ class Library:
             "(SELECT id FROM tasks WHERE owner_id IN (SELECT value FROM json_each(?))))"
         ), [json.dumps(bots), json.dumps(actors)]
 
+    def _readable_pin_places(self, c, who):
+        """Agent sidebar places (`bot:<slug>`) the caller may read, matching cards.pinned_places."""
+        from . import relationship_runs
+
+        if who.actor == relationship_runs.ACTOR or who.role not in ("owner", "human", "bot"):
+            return frozenset()
+        places = set()
+        for (place,) in c.execute("SELECT DISTINCT place FROM pins WHERE place LIKE 'bot:%'"):
+            if self.auth.bot_access(c, who, place[4:])["read"]:
+                places.add(place)
+        return frozenset(places)
+
     @staticmethod
-    def _pins(c, fid):
-        """The agent sidebars a file is pinned to (backend/cards.py): pins at retired places are no place."""
-        if not has_pins(c):
+    def _pins(c, fid, readable_places=None):
+        """The readable agent sidebars a file is pinned to (backend/cards.py): private sidebars stay hidden."""
+        if not has_pins(c) or (readable_places is not None and not readable_places):
             return []
-        return [
+        places = [
             str(r["place"])
             for r in c.execute(
                 "SELECT DISTINCT place FROM pins WHERE item=? AND place LIKE 'bot:%' ORDER BY place", ("page:" + fid,)
             )
         ]
+        return [p for p in places if p in readable_places] if readable_places is not None else places
 
     def row_view(self, c, who, r, caches, known):
         page = r["page_cadence"] is not None
         value = self.files.view(c, who, r, caches, page=page)
+        pin_places = caches.get("pin_places")
+        if pin_places is None:
+            pin_places = self._readable_pin_places(c, who)
+            caches["pin_places"] = pin_places
         value.update(
             kind_label=KINDS[library_kind(r["kind"], page)],
             library_kind=library_kind(r["kind"], page),
@@ -380,7 +397,7 @@ class Library:
             actor_name=known.get(value.get("actor") or "", ""),
             page={"cadence": r["page_cadence"], "archived": bool(r["page_archived"])} if page else None,
             archived=bool(r["archived"] or (page and r["page_archived"])),
-            pins=self._pins(c, r["id"]),
+            pins=self._pins(c, r["id"], pin_places),
         )
         if page:
             value.update(self.page_info(c, who, r))
@@ -447,13 +464,17 @@ class Library:
                 sql, args = self._team_where(c, who, team)
                 where.append(sql)
                 params += args
+            pin_places = self._readable_pin_places(c, who) if has_pins(c) else frozenset()
             if pinned:
-                where.append(
-                    "EXISTS (SELECT 1 FROM pins WHERE item='page:' || f.id AND place LIKE 'bot:%')"
-                    if has_pins(c)
-                    else "0"
-                )
-            cache, caches = {}, {"task": {}, "repo": {}}
+                if pin_places:
+                    where.append(
+                        "EXISTS (SELECT 1 FROM pins WHERE item='page:' || f.id "
+                        "AND place IN (SELECT value FROM json_each(?)))"
+                    )
+                    params.append(json.dumps(sorted(pin_places)))
+                else:
+                    where.append("0")
+            cache, caches = {}, {"task": {}, "repo": {}, "pin_places": pin_places}
             spent = [0]
 
             def budget(r):

@@ -161,13 +161,9 @@ def moved_by_hand(c: Any, rid: str, after: int) -> bool:
 
 def above(people: list[Row], pid: str) -> set[str]:
     """Everyone over `pid` on the chart, left or not: their manager, that manager's, and so on, then the top ("")."""
-    managers = {p["id"]: p.get("reports_to") or "" for p in people}
-    out: set[str] = set()
-    to = managers.get(pid, "")
-    while to and to not in out and to != pid:
-        out.add(to)
-        to = managers.get(to, "")
-    return out | {""}
+    from . import org_chain
+
+    return org_chain.person_chain(people, pid)
 
 
 def restore(c: Any, people: list[Row], pid: str) -> Row:
