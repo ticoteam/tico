@@ -80,7 +80,6 @@ const task = (id: string, number: number, title: string, extra: Partial<TaskItem
   stage_id: 'build',
   owner_id: null,
   labels: ['bug'],
-  late: null,
   turn: null,
   updated_at: '2030-01-01T00:00:00Z',
   version: 1,

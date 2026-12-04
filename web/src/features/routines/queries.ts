@@ -578,17 +578,95 @@ export const stageRulesQuery = (status: 'active' | 'suggested') =>
       operation('GET /api/v2/stage-rules', { query: status === 'suggested' ? { status: 'suggested' } : {} }, { signal }),
   });
 
-/** What a stage's unsaved rules would do (POST /api/v2/pipelines/{id}/stages/{sid}/preview): a draft Skip this stage when
-    and a draft decision model check asked of the stage's last few tasks the person may read, beside the saved ones, and
-    how many open tasks a save could move at once. It changes nothing but the company's Decide spend (429 at its cap). */
-export function previewStage(pipeline: string, stage: string, draft: { skip: string; check: string }, signal?: AbortSignal): Promise<StagePreviewAnswer> {
+export interface StagePreviewWatchRuleDraft {
+  id?: string;
+  name?: string;
+  ask?: string;
+  do?: 'wake_owner' | 'tell_manager' | 'leave_alone';
+  timer?: { kind: string; hours: number };
+  cond?: Record<string, unknown>;
+}
+
+/** What a stage's unsaved rules would do (POST /api/v2/pipelines/{id}/stages/{sid}/preview): a draft Skip this stage when,
+    a draft decision model check, and/or draft watch Rules asked of the stage's last few tasks the person may read, beside
+    the saved ones, and how many open tasks a save could move at once. It changes nothing but the company's Decide spend
+    (429 at its cap). */
+export function previewStage(
+  pipeline: string,
+  stage: string,
+  draft: { skip: string; check: string; watchRules?: readonly StagePreviewWatchRuleDraft[] },
+  signal?: AbortSignal,
+): Promise<StagePreviewAnswer> {
   const skip = draft.skip.trim();
   const check = draft.check.trim();
+  const watchRules = draft.watchRules?.length ? [...draft.watchRules] : null;
   return operation(
     'POST /api/v2/pipelines/{pipeline_id}/stages/{stage_id}/preview',
-    { path: { pipeline_id: pipeline, stage_id: stage }, body: { skip_rule: skip ? { question: skip } : null, check_rubric: check || null, limit: 5 } },
+    { path: { pipeline_id: pipeline, stage_id: stage }, body: { skip_rule: skip ? { question: skip } : null, check_rubric: check || null, watch_rules: watchRules, limit: 5 } },
     { signal },
   );
+}
+
+/** A plain sweep Rule as GET /api/v2/monitors?on=<kind>:<id> returns it (backend/monitors_api.py). */
+export interface MonitorRule {
+  id: string;
+  name: string;
+  status: string;
+  revision: number;
+  pipeline_id: string;
+  stages: string[];
+  target_id: string;
+  timer: { kind: string; hours: number };
+  cond: Record<string, unknown>;
+  then: string;
+  ask: string;
+  do: 'wake_owner' | 'tell_manager' | 'leave_alone' | 'file';
+  reason: string;
+  builtin?: boolean;
+  cost: string;
+  not_acting?: string | null;
+  on_kind: 'task' | 'stage' | 'pipeline' | 'company' | 'system';
+  can_edit: boolean;
+}
+
+export interface MonitorListing {
+  on: string;
+  groups: { level: string; monitors: MonitorRule[] }[];
+  truncated: boolean;
+}
+
+export interface MonitorSaveInput {
+  monitor_id?: string | null;
+  revision?: number | null;
+  name?: string;
+  ask: string;
+  do: 'wake_owner' | 'tell_manager' | 'leave_alone' | 'file';
+  timer: { kind: string; hours: number };
+  cond?: Record<string, unknown>;
+  reason?: string;
+}
+
+export const monitorsQuery = (on: string) =>
+  queryOptions({
+    queryKey: ['monitors', on] as const,
+    queryFn: ({ signal }): Promise<MonitorListing> => api.get<MonitorListing>(`/api/v2/monitors?on=${encodeURIComponent(on)}`, { signal }),
+  });
+
+export async function saveMonitor(
+  on: string,
+  body: MonitorSaveInput,
+  opts?: { idempotencyKey?: string },
+): Promise<MonitorRule> {
+  const saved = await api.post<MonitorRule>(`/api/v2/monitors/${encodeURIComponent(on)}`, body, opts);
+  void queryClient.invalidateQueries({ queryKey: ['monitors'] });
+  void queryClient.invalidateQueries({ queryKey: ['rules', 'stage'] });
+  return saved;
+}
+
+export async function retireMonitor(ruleId: string, revision?: number): Promise<void> {
+  await api.post(`/api/v2/stage-rules/${encodeURIComponent(ruleId)}/retire`, { ...(revision ? { revision } : {}), why: 'Removed from editor' });
+  void queryClient.invalidateQueries({ queryKey: ['monitors'] });
+  void queryClient.invalidateQueries({ queryKey: ['rules', 'stage'] });
 }
 
 export const ruleGroupsQuery = queryOptions({

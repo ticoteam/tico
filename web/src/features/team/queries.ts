@@ -547,7 +547,7 @@ export const dmQuery = (actor: string) =>
   });
 
 /** The fields a teammate's task rows read. */
-export type OwnTask = Pick<Task, 'id' | 'number' | 'title' | 'status' | 'pipeline_id' | 'stage_id' | 'owner_id' | 'late' | 'turn' | 'updated_at'>;
+export type OwnTask = Pick<Task, 'id' | 'number' | 'title' | 'status' | 'pipeline_id' | 'stage_id' | 'owner_id' | 'turn' | 'updated_at'>;
 export interface OwnTasks {
   tasks: OwnTask[];
   cursor?: string;
@@ -1095,7 +1095,7 @@ export const newCredential = (slug: string) => api.post<Credential>(`/api/v2/bot
 /** A task for a person: theirs at once on their page, taken back if the server refuses. */
 export async function giveTask(actor: string, title: string, message?: string) {
   const now = new Date().toISOString();
-  const row: OwnTask = { id: `tmp:${now}`, number: null, title, status: 'open', pipeline_id: null, stage_id: null, owner_id: actor, late: null, turn: null, updated_at: now } as OwnTask;
+  const row: OwnTask = { id: `tmp:${now}`, number: null, title, status: 'open', pipeline_id: null, stage_id: null, owner_id: actor, turn: null, updated_at: now } as OwnTask;
   return write<{ task?: OwnTask }>({
     key: openTasksQuery(actor).queryKey,
     optimistic: (cur: OwnTasks | undefined) => (cur ? { ...cur, tasks: [row, ...cur.tasks] } : cur),

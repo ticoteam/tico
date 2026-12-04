@@ -87,52 +87,108 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 :where(html:not([data-layout="cards"])) .task.is-arch:has(>.pill){grid-template-columns:24px minmax(0,1fr) 104px auto var(--av-sm) 38px}
 :where(html[data-layout="cards"]) .task.is-arch .row-stage{grid-area:pills;padding:0}
 
-/* Edit pipeline: the stages in order down one line; a side stage hangs off it (more.css) */
-.pe-held{margin-bottom:var(--s-2);color:var(--ink-2)}
-.pe-stages{display:grid;grid-template-columns:minmax(0,1fr)}
-.ps{position:relative;padding-left:calc(var(--s-6) + var(--s-1))}
-.ps::before{content:"";position:absolute;left:13.25px;top:0;bottom:0;width:1.5px;background:var(--line-strong)}
-.ps:first-child::before{top:calc(var(--ctl-lg)/2)}
-.ps.is-add::before{bottom:calc(100% - var(--ctl-lg)/2)}
-.ps-node{position:absolute;left:9.5px;top:calc(var(--ctl-lg)/2 - 4.5px);width:9px;height:9px;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--muted)}
-.ps-row{height:var(--ctl-lg);display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-0) 0 var(--s-2);border-radius:var(--r-row)}
-.ps-row .field{width:auto;max-width:min(320px,60%);margin-left:calc(var(--s-2h) * -1);font-weight:var(--w-strong)}
-/* a stage's name reads as its name (more.js pipeline); it is a field only under a pointer or while typed in */
-.ps-row .field input{flex:none;width:auto;field-sizing:content;min-width:6ch}
-.ps-row .field:not(:hover,:focus-within){background:none;box-shadow:none}
-.ps-row .ib{color:var(--muted)}
-.ps-name{font-weight:var(--w-strong);white-space:nowrap}
-.ps.is-side{padding-left:calc(var(--s-12) + var(--s-1))}
-.ps.is-side>.ps-node{left:33.5px;background:none;box-shadow:none;border:1.5px dashed var(--muted)}
-.ps.is-add>.ps-node{left:6px;top:calc(var(--ctl-lg)/2 - 8px);width:16px;height:16px;display:grid;place-items:center;box-shadow:none;color:var(--muted)}
-.ps.is-add .ps-node .ico{width:14px;height:14px;stroke-width:2}
-.ps.is-add .ps-row{width:100%;border:0;background:none;font:inherit;cursor:pointer}
-.ps.is-add .ps-row:hover{--surface:var(--hover);background:var(--hover)}
-.ps.is-add .ps-name{font-weight:var(--w-text);color:var(--muted)}
-.ps.is-add .ps-row:hover .ps-name{color:var(--ink)}
-/* an open stage: its node fills, its rules sit between two lines under its row (more.css) */
-.ps.is-open>.ps-node{background:var(--ink);box-shadow:0 0 0 3px var(--surface)}
-.ps-chev{width:var(--ctl-sm);height:var(--ctl-sm);display:grid;place-items:center;flex:none;padding:0;border:0;border-radius:var(--r-ctl);background:none;color:var(--faint);cursor:pointer}
-.ps-chev:hover{background:var(--hover);color:var(--ink)}
-.ps-chev:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
-.ps-chev .ico{width:14px;height:14px;transition:transform var(--dur) var(--spring)}
-.ps.is-open .ps-chev .ico{transform:rotate(90deg)}
-.ps.is-open>.ps-in{margin:var(--s-1) 0 var(--s-2);padding:var(--s-0) 0 var(--s-4);border-block:1px solid var(--line)}
-.ps-body{padding:var(--s-1h) var(--s-2) 0}
-/* the pipeline's facts in a row under the head (more.css): goal, manager, factory, prefix; New pipeline puts its name
-   first, the goal beside it, the rest under them. A phone stacks them. */
-.pe-facts{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr) minmax(0,1.4fr) 88px;gap:var(--s-3);margin-bottom:var(--s-4)}
-.pe-facts .w-pname+.w-pgoal{grid-column:span 3}
-html[data-layout="cards"] .pe-facts{grid-template-columns:minmax(0,1fr) 88px}
-html[data-layout="cards"] .pe-facts :is(.w-pgoal,.w-manager,.w-pname){grid-column:1/-1}
-.pe-facts .f,.ps-facts .f{justify-items:stretch}
-/* an open stage's facts on one line (more.js stage): Goal, Owner, Limit, then Side; a phone stacks Goal and Owner */
-.ps-facts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,240px) 74px auto;gap:var(--s-3);align-items:end;margin-bottom:var(--s-2)}
-.ps-side{height:var(--ctl);display:flex;align-items:center}
-html[data-layout="cards"] .ps-facts{grid-template-columns:minmax(0,1fr) auto}
-html[data-layout="cards"] .ps-facts :is(.w-goal,.w-owner){grid-column:1/-1}
-/* open, the stage's name is a field where the name stood */
-.ps.is-open>.ps-in>.ps-row .field{width:176px;max-width:none;background:var(--surface);box-shadow:inset 0 0 0 1px var(--faint)}
+/* Inline Edit stage & Edit pipeline SidePanels (v4.2) */
+.sp-pnl .pnl-foot{padding:0;display:block}
+.sp-foot-col{display:grid;width:100%}
+.sp-foot-row{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-3) var(--s-4);width:100%}
+.sp-say{font-size:var(--t-sm);color:var(--muted)}
+.sp-code{font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
+.sp-ph-name{min-width:0;width:auto;field-sizing:content;max-width:200px;height:30px;margin-left:calc(var(--s-1h) * -1);padding:0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-base);font-weight:var(--w-strong);color:var(--ink);outline:0;text-overflow:ellipsis}
+.sp-ph-name:hover{background:var(--hover)}
+.sp-ph-name:focus{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--ink)}
+.sp-held{margin:0;font-size:var(--t-sm);color:var(--ink-2)}
+.sp-move-pick{margin-top:var(--s-2)}
+.sp-stk{display:grid;gap:var(--s-5);grid-template-columns:minmax(0,1fr)}
+.sp-blk{display:grid;gap:var(--s-1h);grid-template-columns:minmax(0,1fr);min-width:0}
+.sp-blk-h{display:flex;align-items:center;gap:var(--s-2);min-height:26px}
+.sp-blk-h h4{margin:0;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
+.sp-blk-h .sf-add{margin-right:calc(var(--s-2) * -1)}
+.sp-facts{display:grid;gap:var(--s-2);grid-template-columns:minmax(0,1fr)}
+.sp-pp-facts{display:grid;gap:var(--s-2) var(--s-2h);grid-template-columns:repeat(6,minmax(0,1fr))}
+.sp-pp-facts>.sp-s2{grid-column:span 2;min-width:0}
+.sp-pp-facts>.sp-s4{grid-column:span 4;min-width:0}
+.sp-pp-facts>.sp-full{grid-column:1/-1;min-width:0}
+html[data-layout="cards"] .sp-pp-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+html[data-layout="cards"] .sp-pp-facts>.sp-s2,html[data-layout="cards"] .sp-pp-facts>.sp-s4{grid-column:span 1}
+.sp-gline{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1h)}
+.sp-gline>.sp-lab{font-size:var(--t-sm);color:var(--muted);margin-right:var(--s-0)}
+.sp-file-select{min-width:140px}
+.sp-tgrp{display:grid;gap:var(--s-1h);grid-template-columns:minmax(0,1fr)}
+.sp-trow{display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);min-height:28px;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink)}
+.sp-trow.is-dis{color:var(--muted)}
+.sp-tnote{margin:calc(var(--s-0) * -1) 0 0;font-size:var(--t-xs);line-height:1.45;color:var(--faint)}
+.sp-skip-blk{margin-top:var(--s-0)}
+.sp-confirm{margin:var(--s-3) var(--s-4) 0;padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-ctl);display:grid;gap:var(--s-2h);font-size:var(--t-sm)}
+.sp-confirm p{margin:0}
+.sp-confirm-acts{display:flex;gap:var(--s-2);justify-content:flex-end}
+
+/* Stages rail inside Edit pipeline SidePanel */
+.sp-stages{display:grid;grid-template-columns:minmax(0,1fr)}
+.sp-ps{position:relative;padding-left:calc(var(--s-6) + var(--s-1h))}
+.sp-ps::before{content:"";position:absolute;left:13.25px;top:0;bottom:0;width:1.5px;background:var(--line-strong)}
+.sp-ps:first-child::before{top:16px}
+.sp-ps.is-add::before{bottom:calc(100% - 16px)}
+.sp-ps-node{position:absolute;left:9.5px;top:11.5px;width:9px;height:9px;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--muted)}
+.sp-ps.is-side{padding-left:calc(var(--s-12) + var(--s-1))}
+.sp-ps.is-side>.sp-ps-node{left:33.5px;background:none;box-shadow:none;border:1.5px dashed var(--muted)}
+.sp-ps.is-side::after{content:"";position:absolute;left:14px;top:16px;width:20px;height:1.5px;background:var(--line-strong)}
+.sp-ps.is-done>.sp-ps-node{background:var(--ink);box-shadow:none}
+.sp-ps-row{height:var(--ctl);display:flex;align-items:center;gap:var(--s-1h);padding:0 var(--s-0) 0 var(--s-2);border-radius:var(--r-row);cursor:pointer;width:100%;border:0;background:none;font:inherit;color:inherit;text-align:left}
+.sp-ps-row:hover{background:var(--hover)}
+.sp-ps-name{font-weight:var(--w-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sp-ps-n{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
+.sp-ps-sub{font-size:var(--t-xs);color:var(--faint);white-space:nowrap}
+.sp-ps-tools{display:inline-flex;opacity:0}
+.sp-ps-row:hover .sp-ps-tools,.sp-ps-row:focus-within .sp-ps-tools,.sp-ps.is-new .sp-ps-tools{opacity:1}
+@media (hover:none){.sp-ps-tools{opacity:1}}
+.sp-ps-go{color:var(--faint);display:grid}
+.sp-ps-go .ico{width:16px;height:16px}
+.sp-ps.is-done .sp-ps-row{cursor:default}
+.sp-ps.is-done .sp-ps-row:hover{background:none}
+.sp-ps.is-done .sp-ps-name{font-weight:var(--w-text);color:var(--muted)}
+.sp-ps.is-add>.sp-ps-node{left:6px;top:8px;width:16px;height:16px;display:grid;place-items:center;box-shadow:none;color:var(--muted);background:var(--surface)}
+.sp-ps.is-add>.sp-ps-node .ico{width:14px;height:14px;stroke-width:2}
+.sp-ps.is-add .sp-ps-name{font-weight:var(--w-text);color:var(--muted)}
+.sp-ps.is-add .sp-ps-row:hover .sp-ps-name{color:var(--ink)}
+.sp-ps.is-new .sp-ps-node{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--ink)}
+.sp-ps-inl{width:160px;height:28px;font-weight:var(--w-strong)}
+
+/* Plain Rules card list (MonitorList) */
+.sp-mcs{display:grid;gap:var(--s-1h);grid-template-columns:minmax(0,1fr)}
+.sp-mc{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 var(--s-2);align-items:start;padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3);border-radius:var(--r-ctl);box-shadow:inset 0 0 0 1px var(--line);font-size:var(--t-sm);background:var(--surface)}
+.sp-mc-main{display:grid;gap:var(--s-0);min-width:0}
+.sp-mc-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-0) var(--s-1h);font-weight:var(--w-strong);color:var(--ink)}
+.sp-mc-arr{color:var(--faint);font-weight:var(--w-text)}
+.sp-mc-tag{font-weight:var(--w-text);font-size:var(--t-xs);color:var(--muted)}
+.sp-mc-src{border:0;margin-left:var(--s-0);padding:var(--s-0) var(--s-1h);border-radius:var(--r-pill);background:var(--well-2);color:var(--muted);font:inherit;font-size:var(--t-xs);font-weight:var(--w-strong);cursor:pointer}
+.sp-mc-src:hover{color:var(--ink)}
+.sp-mc-if{color:var(--muted);line-height:1.45;overflow-wrap:anywhere}
+.sp-mc-if.is-free{color:var(--faint)}
+.sp-mc-tools{display:flex;align-items:center;opacity:.6}
+.sp-mc:hover .sp-mc-tools,.sp-mc-tools:focus-within{opacity:1}
+@media (hover:none){.sp-mc-tools{opacity:1}}
+.sp-ml-edit{display:grid;gap:var(--s-2);grid-template-columns:minmax(0,1fr);padding:var(--s-2h);border-radius:var(--r-ctl);background:var(--well);font-size:var(--t-sm)}
+.sp-ml-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1h)}
+.sp-ml-lab{font-size:var(--t-xs);color:var(--muted);min-width:52px}
+.sp-me-word{font-size:var(--t-sm);color:var(--ink-2)}
+.sp-inl-input,.sp-inl-select,.sp-inl-area{height:28px;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line-strong);font:inherit;font-size:var(--t-sm);color:inherit;outline:0}
+.sp-inl-input:focus,.sp-inl-select:focus,.sp-inl-area:focus{box-shadow:inset 0 0 0 1.5px var(--ink)}
+.sp-inl-area{height:auto;flex:1;min-width:0;padding:var(--s-1h) var(--s-2);resize:vertical;line-height:1.45}
+.sp-hrs{width:58px}
+.sp-tagin{width:96px}
+.sp-ml-acts{display:flex;align-items:center;justify-content:flex-end;gap:var(--s-1h)}
+.sp-mini{height:24px;padding:0 var(--s-2);border:0;border-radius:var(--r-chip);background:var(--raised);box-shadow:var(--lift-ctl);font:inherit;font-size:var(--t-xs);color:var(--ink);cursor:pointer}
+.sp-mini:hover{background:var(--raised-hover)}
+.sp-mini.danger{background:none;box-shadow:none;color:var(--muted)}
+.sp-mini.danger:hover{color:var(--ink);background:var(--hover)}
+
+/* Pinned Preview on recent tasks tray above stage footer */
+.sp-test{border-bottom:1px solid var(--line);padding:var(--s-1h) var(--s-4)}
+.sp-test.is-open{max-height:46vh;overflow:auto;scrollbar-width:thin;padding-bottom:var(--s-2h)}
+.sp-test .sf-try{margin-left:calc(var(--s-1h) * -1)}
+.sp-test .sf-drawer{display:grid;gap:var(--s-2h);padding-top:var(--s-1h)}
+.sp-test .sf-drawer[hidden]{display:none}
+.sp-kind{font-size:var(--t-xs);color:var(--faint);margin-right:var(--s-0)}
 
 /* Roadmap (more.css): the track is how far a task is through its pipeline; the last column is its date */
 .row-sub{display:contents}

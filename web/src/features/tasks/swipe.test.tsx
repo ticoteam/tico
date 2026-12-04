@@ -37,7 +37,6 @@ const task = (stage: string, version = 3): TaskItem => ({
   stage_id: stage,
   owner_id: null,
   labels: [],
-  late: null,
   turn: null,
   updated_at: '2026-11-29T09:00:00Z',
   version,
@@ -317,7 +316,7 @@ describe('For you and Snoozed', () => {
   const askRow = (snoozable: boolean): ForYouRow => ({
     key: 'v1:r1',
     id: 't7',
-    task: { id: 't7', number: 7, title: 'Ship the export', pipeline_id: 'dev', stage_id: 's2', owner_id: null, late: false, stuck: false, since: '2026-11-29T09:00:00Z' },
+    task: { id: 't7', number: 7, title: 'Ship the export', pipeline_id: 'dev', stage_id: 's2', owner_id: null, stuck: false, since: '2026-11-29T09:00:00Z' },
     entry: { id: 'v1:r1', wait: 'r1', line: 'Ship it?', snoozable },
     entries: [{ id: 'v1:r1', wait: 'r1', line: 'Ship it?', snoozable }],
   });

@@ -604,7 +604,8 @@ describe('Rules: pipelines and stages', () => {
     expect(within(panel).getByRole('heading', { name: 'Skip this stage when' })).toBeTruthy();
     expect(within(panel).queryByText(/Paused|does not act|It acts/)).toBeNull();
     fireEvent.click(within(panel).getByRole('button', { name: 'Edit' }));
-    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/p1/edit'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/p1'));
+    expect(router.state.location.search).toMatchObject({ panel: 'stage:s2' });
     expect(screen.queryByRole('region', { name: 'Decision model question' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Remove question' })).toBeNull();
   });

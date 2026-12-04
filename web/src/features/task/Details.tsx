@@ -11,7 +11,7 @@ import { IconButton } from '@/kit/IconButton';
 import { FlowMark } from '@/kit/FlowMark';
 import { Link } from '@/kit/Link';
 import { ContextMenu, Menu, MenuItem, MenuRule } from '@/kit/Menu';
-import { LatePill, Pill } from '@/kit/Pill';
+import { Pill } from '@/kit/Pill';
 import { useCards } from '@/kit/Popover/sheet';
 import { Row } from '@/kit/Row';
 import { toast } from '@/kit/Toast';
@@ -401,16 +401,7 @@ export function Details({ t, adding = null, onAdding = () => undefined, things =
           <EditKv
             k="Due"
             target={`task-due:${t.id}`}
-            value={
-              t.due_at ? (
-                <>
-                  <DateText at={t.due_at} />
-                  {t.late && <LatePill />}
-                </>
-              ) : (
-                <small>None</small>
-              )
-            }
+            value={t.due_at ? <DateText at={t.due_at} /> : <small>None</small>}
             edit={(done) => <DueEdit t={t} onDone={done} />}
           />
           {t.turn && !isShots(t.turn) && !repeatsOwner(t, t.turn) && (

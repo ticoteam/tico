@@ -106,7 +106,6 @@ export const task = (id: string, over: Record<string, unknown> = {}) => ({
   pipeline_id: 'p1',
   stage_id: 's1',
   turn: null,
-  late: null,
   lane: 'company',
   labels: [],
   ...over,

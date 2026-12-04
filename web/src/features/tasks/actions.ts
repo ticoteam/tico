@@ -130,7 +130,6 @@ export const filterTasks = defineAction({
     asked: clearable(actor),
     tag: clearable(z.string().check(z.maxLength(120), z.describe('a tag key'))),
     due: clearable(z.enum(['overdue', 'week', 'any'] as const)),
-    late: clearable(z.boolean()),
     q: clearable(z.string().check(z.maxLength(200))),
   }),
   can: ({ router }) => (taskOpen(router) ? !!listOf(router) : onPipeline(router.state.location.pathname)),
@@ -253,20 +252,38 @@ export const editPipeline = defineAction({
   id: 'tasks.editPipeline',
   title: 'Edit pipeline',
   kind: 'view',
-  input: z.strictObject({ pipeline, open: z.optional(z.boolean()) }),
-  // Its own page (`/tasks/<pipeline>/edit`); closing it goes back to the pipeline.
-  run: ({ router }, { pipeline, open = true }) => router.navigate({ to: open ? `${where(pipeline)}/edit` : where(pipeline) }),
-  did: ({ open = true }) => (open ? 'Opened Edit pipeline' : 'Closed Edit pipeline'),
-  target: ({ pipeline }) => ({ kind: 'page', id: `${where(pipeline)}/edit` }),
+  input: z.strictObject({
+    pipeline,
+    stage: z.optional(z.string().check(z.minLength(1), z.maxLength(100), z.describe('a stage id to open inline'))),
+    open: z.optional(z.boolean()),
+  }),
+  // Opens the inline SidePanel right over `/tasks/<pipeline>` (`?panel=pipeline` or `?panel=stage:<id>`).
+  run: ({ router }, { pipeline, stage, open = true }) => {
+    const dest = where(pipeline);
+    const same = router.state.location.pathname === dest || router.state.location.pathname === `${dest}/`;
+    const panel = open ? (stage ? `stage:${stage}` : 'pipeline') : undefined;
+    return router.navigate({
+      to: dest,
+      search: same
+        ? (((prev: Record<string, unknown>) => {
+            const next = { ...prev };
+            if (panel) next.panel = panel;
+            else delete next.panel;
+            return next;
+          }) as never)
+        : ((panel ? { panel } : {}) as never),
+    });
+  },
+  did: ({ stage, open = true }) => (open ? (stage ? 'Opened Edit stage' : 'Opened Edit pipeline') : 'Closed Edit pipeline'),
+  target: ({ pipeline, stage }) => (stage ? { kind: 'stage', id: stage } : { kind: 'page', id: where(pipeline) }),
 });
 
 const stageDraft = z.strictObject({
   id: z.optional(z.string().check(z.minLength(1), z.maxLength(100), z.describe('a saved stage id; leave out for a new stage'))),
   name: z.string().check(z.minLength(1), z.maxLength(80)),
   side: z.boolean(),
-  purpose: z.optional(z.string().check(z.maxLength(300))),
+  purpose: z.optional(z.string().check(z.maxLength(4000))),
   owner: clearable(z.string().check(z.minLength(1), z.maxLength(120), z.describe("an actor id, assignee (the task's), or pick (one of several, as set)"))),
-  task_limit: clearable(z.int().check(z.minimum(1), z.maximum(1000))),
   requirements: z.optional(z.array(z.record(z.string(), z.unknown())).check(z.maxLength(40))),
   on_enter: z.optional(z.record(z.string(), z.unknown())),
   // Skip this stage when, saved with the record: null retires it; rule_id and revision are the rule as it was read.
@@ -290,9 +307,9 @@ const pipelineFacts = {
   prefix: clearable(z.string().check(z.regex(/^[A-Za-z]{1,2}$/), z.describe('one or two letters'))),
 };
 
-/** Saves a pipeline: its Goal, Manager, Factory and Prefix, and its stages
-    in order with each one's goal, owner, limit, requirements (hard gates and the decision model check), on-enter action
-    and Skip this stage when, all in one save.
+/** Saves a pipeline: its Name, Goal, Manager, Owner, Factory and Prefix, and its stages in order with each one's
+    instructions, owner, requirements (hard gates and the decision model check), on-enter action and Skip this stage
+    when, all in one save.
     `version` is the settings_version the person read: someone else's save in between is refused (task_changed). A
     removed stage that holds tasks needs `move_to`, where they go: that moves them and deletes the stage, which cannot be
     undone, so it is the person's own press, never Tico's. */
@@ -302,6 +319,7 @@ export const savePipelineStages = defineAction({
   kind: 'change',
   input: z.strictObject({
     pipeline,
+    name: z.optional(z.string().check(z.minLength(1), z.maxLength(80))),
     ...pipelineFacts,
     stages: z.array(stageDraft).check(z.maxLength(40)),
     version: z.optional(z.int().check(z.minimum(0))),
@@ -331,16 +349,29 @@ export const renameStage = defineAction({
   target: ({ pipeline }) => ({ kind: 'page', id: where(pipeline) }),
 });
 
-/** New pipeline: the editor's page, empty (`/tasks/<pipeline>/edit?new=1`; Back goes to the pipeline on screen). */
+/** New pipeline: the inline editor SidePanel, empty (`/tasks/<pipeline>?panel=new-pipeline`). */
 export const newPipeline = defineAction({
   id: 'tasks.newPipeline',
   title: 'New pipeline',
   kind: 'view',
   input: z.strictObject({ pipeline, open: z.optional(z.boolean()) }),
-  run: ({ router }, { pipeline, open = true }) =>
-    router.navigate({ to: open ? `${where(pipeline)}/edit` : where(pipeline), search: open ? ({ new: true } as never) : undefined }),
+  run: ({ router }, { pipeline, open = true }) => {
+    const dest = where(pipeline);
+    const same = router.state.location.pathname === dest || router.state.location.pathname === `${dest}/`;
+    return router.navigate({
+      to: dest,
+      search: same
+        ? (((prev: Record<string, unknown>) => {
+            const next = { ...prev };
+            if (open) next.panel = 'new-pipeline';
+            else delete next.panel;
+            return next;
+          }) as never)
+        : ((open ? { panel: 'new-pipeline' } : {}) as never),
+    });
+  },
   did: ({ open = true }) => (open ? 'Opened New pipeline' : 'Closed New pipeline'),
-  target: ({ pipeline }) => ({ kind: 'page', id: `${where(pipeline)}/edit` }),
+  target: ({ pipeline }) => ({ kind: 'page', id: where(pipeline) }),
 });
 
 /** Makes a pipeline (the company's owner and Admins; the server says so to anyone else) and opens it. */
@@ -462,12 +493,12 @@ const onTag = (id: string) => ({ kind: 'page', id: `/tags/${id}` });
 /** Tags (`/tags`) or a tag's page (`/tags/<id>`) is on screen. */
 const onTags = (pathname: string) => /^\/tags(\/[^/]+)?\/?$/.test(pathname);
 
-/** Narrows Tags or a tag's page in the address: words (`q`), and on a tag's page its owner and Late. Null clears one. */
+/** Narrows Tags or a tag's page in the address: words (`q`), and on a tag's page its owner. Null clears one. */
 export const filterTags = defineAction({
   id: 'tags.filter',
   title: 'Search or filter tags, or a tag\'s tasks',
   kind: 'view',
-  input: z.strictObject({ q: clearable(z.string().check(z.maxLength(200))), owner: clearable(actor), late: clearable(z.boolean()) }),
+  input: z.strictObject({ q: clearable(z.string().check(z.maxLength(200))), owner: clearable(actor) }),
   can: ({ router }) => onTags(router.state.location.pathname),
   run: async ({ router }, change) => {
     await router.navigate({
@@ -477,7 +508,7 @@ export const filterTags = defineAction({
         const next: Record<string, unknown> = { ...prev };
         for (const [k, v] of Object.entries(change)) {
           if (v === undefined) continue;
-          if (v === null || v === '' || v === false) delete next[k];
+          if (v === null || v === '') delete next[k];
           else next[k] = v;
         }
         return next;

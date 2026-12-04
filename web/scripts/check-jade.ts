@@ -1,10 +1,10 @@
-// The Dot's jade and Late's amber may appear only in their own files; the removed red appears nowhere.
+// The Dot's jade may appear only in its own files; the removed amber Late pill and red appear nowhere.
 import { globSync, readFileSync } from 'node:fs';
 
 const RULES: { re: RegExp; ok: RegExp; what: string }[] = [
   { re: /var\(--(dot|dot-hi|dot-lo|on-dot|dot-shadow)\)/, ok: /^src\/(styles\/dot\.css|tico\/dot\/|motion\/)/, what: 'jade (the Dot, its droplets, the Flow mark)' },
-  { re: /var\(--warn-(ink|line)\)/, ok: /^src\/styles\/late\.css$/, what: 'amber (a task row’s Late pill)' },
-  { re: /\bpill-warn\b/, ok: /^src\/(styles\/late\.css$|.*\/LatePill\.tsx$)/, what: 'the Late pill' },
+  { re: /var\(--warn-(ink|line)\)/, ok: /^$/, what: 'amber (removed Late pill)' },
+  { re: /\bpill-warn\b/, ok: /^$/, what: 'the removed Late pill' },
   { re: /var\(--danger-/, ok: /^$/, what: 'red (removed)' },
 ];
 

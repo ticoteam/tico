@@ -19,12 +19,14 @@ const PILLS: readonly PipelinePill[] = ['for-you', 'snoozed', 'done', 'closed'];
 /** The history state's key for the title search's Add opens the New task box with (`tasks.compose`). */
 export const NEW_TITLE = 'newTitle';
 
-/** What a pipeline's address holds: the view (when chosen), the pill (none is All), and the filters. */
+/** What a pipeline's address holds: the view (when chosen), the pill (none is All), any inline editor panel, and the filters. */
 export interface TasksSearch extends Filters {
   view?: View;
   pill?: PipelinePill;
   /** A stage's pill: that stage's id. */
   stage?: string;
+  /** Inline editor SidePanel: `pipeline`, `new-pipeline`, or `stage:<stageId>`. */
+  panel?: string;
   /** The New task box is up (search's "New task" opens it on the pipeline). */
   new?: 1;
 }
@@ -36,7 +38,15 @@ const actor = (v: unknown) => {
 };
 const DUE: readonly Due[] = ['overdue', 'week', 'any'];
 
-/** `?view=board|list|archived&pill=for-you|snoozed|done|closed&stage=<id>&owner=bot:qa&waiting=human:1&asked=…&tag=ui&due=week&late=true&q=checkout&new=1`. */
+const panelOf = (v: unknown) => {
+  const p = text(v, 130);
+  if (!p) return undefined;
+  if (p === 'pipeline' || p === 'new-pipeline') return p;
+  if (p.startsWith('stage:') && p.length > 6) return p;
+  return undefined;
+};
+
+/** `?view=board|list|archived&pill=for-you|snoozed|done|closed&stage=<id>&panel=pipeline|new-pipeline|stage:<id>&owner=bot:qa&waiting=human:1&asked=…&tag=ui&due=week&q=checkout&new=1`. */
 export function validateTasksSearch(raw: Record<string, unknown>): TasksSearch {
   const out: TasksSearch = {};
   if (raw.view === 'board' || raw.view === 'list' || raw.view === 'archived') out.view = raw.view;
@@ -45,6 +55,8 @@ export function validateTasksSearch(raw: Record<string, unknown>): TasksSearch {
     const stage = text(raw.stage, 120);
     if (stage) out.stage = stage;
   }
+  const panel = panelOf(raw.panel);
+  if (panel) out.panel = panel;
   const owner = actor(raw.owner);
   if (owner) out.owner = owner;
   const waiting = actor(raw.waiting);
@@ -54,7 +66,6 @@ export function validateTasksSearch(raw: Record<string, unknown>): TasksSearch {
   const tag = text(raw.tag, 120);
   if (tag) out.tag = tag;
   if (DUE.includes(raw.due as Due)) out.due = raw.due as Due;
-  if (raw.late === true || raw.late === 'true' || raw.late === 1 || raw.late === '1') out.late = true;
   const q = text(raw.q, 200);
   if (q) out.q = q;
   if (raw.new === 1 || raw.new === '1' || raw.new === true || raw.new === 'true') out.new = 1;
@@ -67,9 +78,9 @@ export interface RoadmapSearch extends Filters {
   requesters?: string;
 }
 
-/** `?owner=…&late=true&requesters=<task id>`: the pipeline's filters, without its view. */
+/** `?owner=…&requesters=<task id>`: the pipeline's filters, without its view or panel. */
 export function validateRoadmapSearch(raw: Record<string, unknown>): RoadmapSearch {
-  const { view: _view, new: _new, pill: _pill, stage: _stage, ...filters } = validateTasksSearch(raw);
+  const { view: _view, new: _new, pill: _pill, stage: _stage, panel: _panel, ...filters } = validateTasksSearch(raw);
   const task = text(raw.requesters, 100);
   return task ? { ...filters, requesters: task } : filters;
 }
@@ -79,7 +90,7 @@ export function validateRoadmapSearch(raw: Record<string, unknown>): RoadmapSear
 export const sortOf = (raw: Record<string, unknown>): Sort | undefined =>
   raw.sort === 'priority' || raw.sort === 'newest' || raw.sort === 'oldest' ? raw.sort : undefined;
 
-export const filtersOf = ({ owner, waiting, asked, tag, due, late, q }: Filters): Filters => ({ owner, waiting, asked, tag, due, late, q });
+export const filtersOf = ({ owner, waiting, asked, tag, due, q }: Filters): Filters => ({ owner, waiting, asked, tag, due, q });
 
 /* ---------------------------------------------------------------- Cmd+K */
 
