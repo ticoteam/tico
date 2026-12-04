@@ -24,9 +24,11 @@ public enum KeyboardBar {
     /// A drag by (dx, dy) points closes the keyboard: far enough down, and more down than sideways. Upward drags
     /// (reading back up a list) leave it open, as in Messages.
     public static func closes(dx: Double, dy: Double) -> Bool {
-        dy >= closeDistance && dy > abs(dx) * 2
+        dy >= closeDistance && dy > abs(dx)
     }
 
-    /// Blurs the focused field, so WebKit closes the keyboard and the page sees an ordinary blur.
-    public static let blurScript = "document.activeElement && document.activeElement.blur && document.activeElement.blur(); 0"
+    /// Asks the page to close the keyboard (web/src/lib/keyboard.ts closeKeyboard): the field loses focus without the
+    /// page being told, so a field that saves on blur keeps its draft. A server whose page has no such function is
+    /// left alone, rather than blurring a field that would save.
+    public static let closeScript = "window.__ticoCloseKeyboard && window.__ticoCloseKeyboard(); 0"
 }

@@ -3,6 +3,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
+import { closeKeyboard } from '@/lib/keyboard';
 import { AlignmentPage } from './AlignmentPage';
 import { takesGoal } from './parts';
 import { alignmentSearch } from './routing';
@@ -223,6 +224,28 @@ describe('Alignment', () => {
     fireEvent.click(within(row('Bo')).getByRole('button', { name: 'More for Answer every lead in a day' }));
     await screen.findByRole('menuitem', { name: 'Mark done' });
     expect(screen.queryByRole('menuitem', { name: 'Move to' })).toBeNull();
+  });
+
+  it('closing the iPhone keyboard with a drag saves nothing and keeps the draft, new goal or edited title', async () => {
+    show();
+    const dev = await waitFor(() => row('Dev'));
+    fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
+    const box = within(dev).getByRole<HTMLInputElement>('textbox', { name: 'New goal' });
+    fireEvent.change(box, { target: { value: 'Fix the oven' } });
+    act(() => closeKeyboard());
+    expect(document.activeElement).not.toBe(box);
+    expect(within(row('Dev')).getByRole<HTMLInputElement>('textbox', { name: 'New goal' }).value).toBe('Fix the oven');
+    const bo = row('Bo');
+    fireEvent.click(within(bo).getByRole('button', { name: 'Close the books by the 5th' }));
+    const title = within(bo).getByRole<HTMLInputElement>('textbox', { name: 'Goal' });
+    fireEvent.change(title, { target: { value: 'Close the books by the 3rd' } });
+    act(() => closeKeyboard());
+    expect(within(row('Bo')).getByRole<HTMLInputElement>('textbox', { name: 'Goal' }).value).toBe('Close the books by the 3rd');
+    // the field's own save still works, and it is the only write: neither drag saved the new goal or the title
+    const again = within(row('Bo')).getByRole<HTMLInputElement>('textbox', { name: 'Goal' });
+    act(() => again.focus());
+    fireEvent.keyDown(again, { key: 'Enter' });
+    await waitFor(() => expect(posts).toEqual([{ path: '/goals/g2', body: { title: 'Close the books by the 3rd' } }]));
   });
 
   it('hands the focus back to the title after Enter or Escape', async () => {
