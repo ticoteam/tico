@@ -4,7 +4,7 @@ JOBS = {
     "heartbeat": (
         "open",
         "Every beat: move a task on when everything it needs is met, wake whoever has its turn, end snoozes that are "
-        "due, and hand a task that is Late or not moving to its pipeline's manager, then to a person.",
+        "due, and hand a task that is not moving to its pipeline's manager, then to a person.",
     ),
     "bookkeeper_check": (
         "open",

@@ -1,6 +1,6 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
-import { useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { Link, useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
+import { lazy, Suspense, useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useAction } from '@/actions';
 import { meQuery } from '@/data';
 import { CardFix, lineFor, StatusLine, TaskSend } from '@/features/task/exports';
@@ -28,7 +28,7 @@ import { SelectBar, StageMenu } from './many';
 import { forYouCount, useNeedsYou, yoursFirst } from './needs';
 import { NeedsYouList } from './NeedsYouList';
 import { landsIn, NewTask } from './NewTask';
-import { TasksEditorPanel } from './PipelinePanels';
+const TasksEditorPanel = lazy(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
 import { Blocks, Face, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe } from './parts';
 import {
   flowQuery,
@@ -115,6 +115,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const onNew = () => setNewIn({ stage: null });
   // search's "New task" lands here with `new=1`: the box is up, and closing it takes the word out of the address
   const navigate = useNavigate();
+  const router = useRouter();
   const composing = newIn ?? (search.new ? { stage: null } : null);
   // search's Add: the words searched for, in the step's state (tasks.compose)
   const typed = useRouterState({ select: (r) => (r.location.state as unknown as Record<string, unknown> | undefined)?.[NEW_TITLE] });
@@ -122,7 +123,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     setNewIn(null);
     if (search.new) void navigate({ to: '.', search: ((prev: TasksSearch) => ({ ...prev, new: undefined })) as never, replace: true });
   };
-  const setPanel = (panel: string | undefined) => {
+  const setPanel = (panel: string | undefined, replace = true) => {
     void navigate({
       to: '.',
       search: ((prev: TasksSearch) => {
@@ -131,7 +132,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
         else delete next.panel;
         return next;
       }) as never,
-      replace: true,
+      replace,
     });
   };
   const stageCounts = new Map<string, number>();
@@ -144,26 +145,30 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     }
   }
   const editorPanel = search.panel ? (
-    <TasksEditorPanel
-      pipeline={pipeline}
-      p={p}
-      pipes={pipes}
-      panel={search.panel}
-      stageCounts={stageCounts}
-      fromPipeline={fromPipeline && search.panel.startsWith('stage:')}
-      onOpenPipeline={() => {
-        setFromPipeline(false);
-        setPanel('pipeline');
-      }}
-      onOpenStage={(sid, pushed) => {
-        setFromPipeline(!!pushed);
-        setPanel(`stage:${sid}`);
-      }}
-      onClose={() => {
-        setFromPipeline(false);
-        setPanel(undefined);
-      }}
-    />
+    <Suspense fallback={null}>
+      <TasksEditorPanel
+        pipeline={pipeline}
+        p={p}
+        pipes={pipes}
+        panel={search.panel}
+        stageCounts={stageCounts}
+        fromPipeline={fromPipeline && search.panel.startsWith('stage:')}
+        onOpenPipeline={() => {
+          const back = fromPipeline;
+          setFromPipeline(false);
+          if (back) router.history.back();
+          else setPanel('pipeline');
+        }}
+        onOpenStage={(sid, pushed) => {
+          setFromPipeline(!!pushed);
+          setPanel(`stage:${sid}`, !pushed);
+        }}
+        onClose={() => {
+          setFromPipeline(false);
+          setPanel(undefined);
+        }}
+      />
+    </Suspense>
   ) : undefined;
 
   const pills = usePills(pipeline, p, search, filters, rows, countOf);
@@ -268,10 +273,11 @@ function ArchivedPage({ pipeline, p, pipes, search, head }: PageProps) {
   const shelves = useShelves(pipeline, filters);
   const edit = useAction('tasks.editPipeline');
   const navigate = useNavigate();
+  const router = useRouter();
   const [fromPipeline, setFromPipeline] = useState(false);
   const empty = !p || (Object.values(shelves).every((read) => !faultHides(read) && !read.data.tasks.length) && !isFiltered(filters));
   const [finding, setFinding] = useState(false);
-  const setPanel = (panel: string | undefined) => {
+  const setPanel = (panel: string | undefined, replace = true) => {
     void navigate({
       to: '.',
       search: ((prev: TasksSearch) => {
@@ -280,29 +286,33 @@ function ArchivedPage({ pipeline, p, pipes, search, head }: PageProps) {
         else delete next.panel;
         return next;
       }) as never,
-      replace: true,
+      replace,
     });
   };
   const editorPanel = search.panel ? (
-    <TasksEditorPanel
-      pipeline={pipeline}
-      p={p}
-      pipes={pipes}
-      panel={search.panel}
-      fromPipeline={fromPipeline && search.panel.startsWith('stage:')}
-      onOpenPipeline={() => {
-        setFromPipeline(false);
-        setPanel('pipeline');
-      }}
-      onOpenStage={(sid, pushed) => {
-        setFromPipeline(!!pushed);
-        setPanel(`stage:${sid}`);
-      }}
-      onClose={() => {
-        setFromPipeline(false);
-        setPanel(undefined);
-      }}
-    />
+    <Suspense fallback={null}>
+      <TasksEditorPanel
+        pipeline={pipeline}
+        p={p}
+        pipes={pipes}
+        panel={search.panel}
+        fromPipeline={fromPipeline && search.panel.startsWith('stage:')}
+        onOpenPipeline={() => {
+          const back = fromPipeline;
+          setFromPipeline(false);
+          if (back) router.history.back();
+          else setPanel('pipeline');
+        }}
+        onOpenStage={(sid, pushed) => {
+          setFromPipeline(!!pushed);
+          setPanel(`stage:${sid}`, !pushed);
+        }}
+        onClose={() => {
+          setFromPipeline(false);
+          setPanel(undefined);
+        }}
+      />
+    </Suspense>
   ) : undefined;
   return (
     <List

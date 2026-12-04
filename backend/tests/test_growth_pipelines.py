@@ -218,7 +218,6 @@ def test_nothing_wakes_chases_or_marks_late_a_task_resting_in_ideas_or_watching(
         row = E.task(c, r["id"])
         assert row["stage_id"] in (IDEAS, WATCHING) and row["status"] == "open"
         assert X.wakes(c, r["id"]) == before[r["id"]], row["title"]
-        assert not row.get("late")
         (wait,) = W.of(c, row)
         assert wait.state == W.BY_HAND
     assert _room_wakes(c) == 0
@@ -250,7 +249,7 @@ def test_a_bot_moves_a_kept_thing_to_slipping_and_back_and_closes_it_from_either
 
 
 # ----------------------------------------------------------------------------- (e) snoozed while it runs
-def test_a_running_experiment_snoozed_to_its_end_date_wakes_then_and_is_not_late_meanwhile(c, later):
+def test_a_running_experiment_snoozed_to_its_end_date_wakes_then_and_stays_quiet_meanwhile(c, later):
     _set_up(c)
     row = _move(c, _idea(c, OWNER, "Try a referral banner")["id"], BUILDING, OWNER)
     row, rid = _go_live(c, row)
@@ -263,13 +262,12 @@ def test_a_running_experiment_snoozed_to_its_end_date_wakes_then_and_is_not_late
     assert [who for _, who in before if who == MANAGER] == []  # an end date: not "on ice", the manager is not told
     for _ in range(13):
         assert later(days=1) == {}
-    assert not E.task(c, row["id"]).get("late") and X.wakes(c, row["id"]) == before
+    assert X.wakes(c, row["id"]) == before
     assert later(days=1) == {"snoozes_ended": 1}
     # Ending the snooze wakes the owner directly; a later beat writes no second wake.
     assert later(seconds=10) == {}
     assert len(X.wakes(c, row["id"])) == len(before) + 1
     assert X.wakes(c, row["id"])[-1][1] == OWNER
-    assert not E.task(c, row["id"]).get("late")
 
 
 # ----------------------------------------------------------------------------- (f) the Go-live page

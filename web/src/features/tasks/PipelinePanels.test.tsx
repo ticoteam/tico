@@ -162,7 +162,24 @@ function serve(handler: (url: string, method: string, body: unknown) => { status
                   },
                 }
               : url.startsWith('/api/v2/pipelines/eng/notes')
-                ? { status: 200, body: { notes: [{ id: 'n1', stage_id: null, note: 'Check billing twice', why: 'Billing rule', since: '2026-11-01', evidence: '', guard: '', state: 'active', revision: 1, created_by: 'human:maya', changes: [] }], stages: [] } }
+                ? {
+                    status: 200,
+                    body: {
+                      notes: [
+                        { id: 'n1', stage_id: null, note: 'Check billing twice', why: 'Billing rule', since: '2026-11-01', evidence: '', guard: '', state: 'active', revision: 1, created_by: 'human:maya', changes: [] },
+                        { id: 'n2', stage_id: null, note: 'Flag PCI diffs', why: 'Compliance', since: '2026-11-02', evidence: '', guard: '', state: 'proposed', revision: 1, created_by: 'bot:ops', changes: [] },
+                      ],
+                      stages: [
+                        {
+                          id: 'review',
+                          name: 'Review',
+                          notes: [
+                            { id: 'sn1', stage_id: 'review', note: 'Verify migrations are reversible', why: 'Zero downtime', since: '2026-11-03', evidence: '', guard: '', state: 'active', revision: 1, created_by: 'human:maya', changes: [] },
+                          ],
+                        },
+                      ],
+                    },
+                  }
                 : url.startsWith('/api/v2/stage-rules')
                   ? { status: 200, body: { items: [], built_in: [], may_add: true } }
                   : url.startsWith('/api/v2/factories')
@@ -290,9 +307,10 @@ describe('Inline Edit stage SidePanel', () => {
     showAt('/tasks/eng?panel=stage:review');
     const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
 
-    // Plain Instructions textarea with saved stage purpose
+    // Plain Instructions textarea with saved stage purpose + stage-level PipelineNotes
     const instr = (await within(panel).findByRole('textbox', { name: 'Instructions' })) as HTMLTextAreaElement;
     expect(instr.value).toBe('Check tests and security');
+    expect(await within(panel).findByText('Verify migrations are reversible')).toBeTruthy();
 
     // No Limit or Max snoozes or Goal field on stage
     expect(within(panel).queryByLabelText('Limit')).toBeNull();
@@ -334,8 +352,33 @@ describe('Inline Edit stage SidePanel', () => {
     expect(within(panel).queryByRole('switch', { name: 'Allow skipping' })).toBeNull();
   });
 
-  it('hides Off main flow and Allow skipping on Stage 1, and disables Allow skipping with a muted note on the last stage', async () => {
-    serve();
+  it('hides Off main flow and Allow skipping on Stage 1, and preserves Skip rule on the last stage', async () => {
+    serve((url, method) => {
+      if (url.startsWith('/api/v2/stage-rules')) {
+        return {
+          status: 200,
+          body: {
+            items: [
+              {
+                id: 'sr_last',
+                pipeline_id: 'eng',
+                stages: ['release'],
+                then: 'skip',
+                jev: 'Hotfix already rolled out',
+                revision: 3,
+                status: 'active',
+              },
+            ],
+            built_in: [],
+            may_add: true,
+          },
+        };
+      }
+      if (url === '/api/v2/pipelines/eng' && method === 'POST') {
+        return { status: 200, body: { pipeline: { ...REC, settings_version: 6 } } };
+      }
+      return undefined;
+    });
     showAt('/tasks/eng?panel=stage:triage');
     const firstPanel = await screen.findByRole('complementary', { name: 'Edit stage Triage' });
     await within(firstPanel).findByRole('textbox', { name: 'Instructions' });
@@ -346,8 +389,325 @@ describe('Inline Edit stage SidePanel', () => {
     showAt('/tasks/eng?panel=stage:release');
     const lastPanel = await screen.findByRole('complementary', { name: 'Edit stage Release' });
     const skipToggle = await within(lastPanel).findByRole('switch', { name: 'Allow skipping' });
-    expect(skipToggle.getAttribute('aria-disabled') === 'true' || (skipToggle as HTMLButtonElement).disabled).toBe(true);
-    expect(within(lastPanel).getByText(/last stage before Done/i)).toBeTruthy();
+    expect(skipToggle.getAttribute('aria-disabled')).toBeNull();
+    const skipBox = (await within(lastPanel).findByRole('textbox', { name: 'Skip to Done when…' })) as HTMLTextAreaElement;
+    expect(skipBox.value).toBe('Hotfix already rolled out');
+
+    // Editing an unrelated field on the last stage must NOT silently retire its Skip rule
+    const instr = within(lastPanel).getByRole('textbox', { name: 'Instructions' });
+    fireEvent.change(instr, { target: { value: 'Ship cleanly to users' } });
+    fireEvent.click(within(lastPanel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      const saveReq = sent.find((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST');
+      expect(saveReq).toBeTruthy();
+      const stages = (saveReq!.body as { stages: Array<{ id: string; skip_rule?: unknown }> }).stages;
+      const rel = stages.find((s) => s.id === 'release');
+      expect(rel?.skip_rule).toBeUndefined();
+    });
+  });
+
+  it('Stage Save mine preserves a teammate’s newly added on_enter action and Load theirs discards local edits', async () => {
+    let postCount = 0;
+    const theirsRec: PipelineSettingsRecord = {
+      ...REC,
+      settings_version: 6,
+      stages: REC.stages.map((s) => (s.id === 'review' ? { ...s, on_enter: { act: 'github.queue' } } : s)),
+    };
+    serve((url, method) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'POST') {
+        postCount += 1;
+        if (postCount === 1) {
+          return { status: 409, body: { error: { code: 'task_changed', detail: 'Changed' } } };
+        }
+        return { status: 200, body: { pipeline: { ...theirsRec, settings_version: 7 } } };
+      }
+      if (url === '/api/v2/pipelines/eng' && method === 'GET' && postCount >= 1) {
+        return { status: 200, body: { pipeline: theirsRec } };
+      }
+      return undefined;
+    });
+
+    showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    await within(panel).findByRole('textbox', { name: 'Instructions' });
+
+    // Edit only Instructions while teammate concurrently added on_enter: { act: 'github.queue' }
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Instructions' }), { target: { value: 'Check tests thoroughly' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+
+    expect(await within(panel).findByRole('button', { name: 'Save mine' })).toBeTruthy();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save mine' }));
+
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(2));
+    const retryBody = sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')[1]!.body as {
+      settings_version: number;
+      stages: Array<{ id: string; purpose: string; on_enter?: Record<string, unknown> }>;
+    };
+    expect(retryBody.settings_version).toBe(6);
+    const rev = retryBody.stages.find((s) => s.id === 'review')!;
+    expect(rev.purpose).toBe('Check tests thoroughly');
+    // Crucial: must preserve teammate's newly added on_enter instead of overwriting with stale {}
+    expect(rev.on_enter).toEqual({ act: 'github.queue' });
+
+    // Verify Load theirs discards local draft and reloads server values
+    postCount = 0;
+    cleanup();
+    showAt('/tasks/eng?panel=stage:review');
+    const panel2 = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    const instr2 = (await within(panel2).findByRole('textbox', { name: 'Instructions' })) as HTMLTextAreaElement;
+    fireEvent.change(instr2, { target: { value: 'Will be discarded' } });
+    fireEvent.click(within(panel2).getByRole('button', { name: 'Save' }));
+    fireEvent.click(await within(panel2).findByRole('button', { name: 'Load theirs' }));
+    await waitFor(() => expect((within(panel2).getByRole('textbox', { name: 'Instructions' }) as HTMLTextAreaElement).value).toBe('Check tests and security'));
+  });
+
+  it('recovers from 409 rule_changed by refetching stage rules and keeping the user’s skip draft', async () => {
+    let postCount = 0;
+    let rulesFetch = 0;
+    serve((url, method) => {
+      if (url.startsWith('/api/v2/stage-rules')) {
+        rulesFetch += 1;
+        return {
+          status: 200,
+          body: {
+            items: [
+              {
+                id: 'sr_rev',
+                pipeline_id: 'eng',
+                stages: ['review'],
+                then: 'skip',
+                jev: rulesFetch === 1 ? 'Old question' : 'Teammate question',
+                revision: rulesFetch === 1 ? 1 : 2,
+                status: 'active',
+              },
+            ],
+            built_in: [],
+            may_add: true,
+          },
+        };
+      }
+      if (url === '/api/v2/pipelines/eng' && method === 'POST') {
+        postCount += 1;
+        if (postCount === 1) {
+          return { status: 409, body: { error: { code: 'rule_changed', detail: 'Skip rule changed' } } };
+        }
+        return { status: 200, body: { pipeline: { ...REC, settings_version: 6 } } };
+      }
+      return undefined;
+    });
+
+    showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    const skipBox = (await within(panel).findByRole('textbox', { name: 'Skip to Release when…' })) as HTMLTextAreaElement;
+    expect(skipBox.value).toBe('Old question');
+
+    fireEvent.change(skipBox, { target: { value: 'My updated skip rule' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+
+    expect(await within(panel).findByText(/Someone changed Skip this stage when/i)).toBeTruthy();
+    // User's skip draft is preserved
+    expect((within(panel).getByRole('textbox', { name: 'Skip to Release when…' }) as HTMLTextAreaElement).value).toBe('My updated skip rule');
+
+    // Second Save sends updated revision 2
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(2));
+    const retryStages = (sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')[1]!.body as {
+      stages: Array<{ id: string; skip_rule?: { question: string; rule_id?: string; revision?: number } }>;
+    }).stages;
+    expect(retryStages.find((s) => s.id === 'review')?.skip_rule).toEqual({
+      question: 'My updated skip rule',
+      rule_id: 'sr_rev',
+      revision: 2,
+    });
+  });
+
+  it('Delete stage sends no move_to first, never claims no tasks, and prompts Move to only on 409 stage_has_tasks', async () => {
+    serve((url, method, body) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'POST') {
+        const b = body as Record<string, unknown>;
+        if (!b.move_tasks_to) {
+          return { status: 409, body: { error: { code: 'stage_has_tasks', detail: 'Stage holds tasks' } } };
+        }
+        return { status: 200, body: { pipeline: { ...REC, settings_version: 6, stages: b.stages } } };
+      }
+      return undefined;
+    });
+
+    showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    await within(panel).findByRole('textbox', { name: 'Instructions' });
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'More, stage' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete stage' }));
+
+    const dialog = await within(panel).findByRole('alertdialog', { name: 'Delete stage' });
+    expect(within(dialog).queryByText(/holds no tasks/i)).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete stage' }));
+
+    // First POST must NOT silently include move_tasks_to
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1));
+    expect((sent[0]!.body as Record<string, unknown>).move_tasks_to).toBeUndefined();
+
+    // After 409 stage_has_tasks, Move to picker and Move tasks button appear
+    expect(await within(dialog).findByText(/holds tasks\. Choose where they move/i)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Move tasks' }));
+
+    await waitFor(() => expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(2));
+    expect((sent[1]!.body as Record<string, unknown>).move_tasks_to).toEqual({ pipeline: 'eng', stage: 'triage' });
+  });
+
+  it('partial-save retry skips already-saved pipeline settings and already-created rules', async () => {
+    let monitorPosts = 0;
+    serve((url, method) => {
+      if (url === '/api/v2/pipelines/eng' && method === 'POST') {
+        return { status: 200, body: { pipeline: { ...REC, settings_version: 6 } } };
+      }
+      if (url.startsWith('/api/v2/monitors/') && method === 'POST') {
+        monitorPosts += 1;
+        if (monitorPosts === 2) {
+          return { status: 500, body: { error: { code: 'server_error', detail: 'Temporary rule failure' } } };
+        }
+        return { status: 200, body: { monitor: { id: `m_new_${monitorPosts}` } } };
+      }
+      return undefined;
+    });
+
+    showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    await within(panel).findByText('Is the PR waiting on a reviewer?');
+
+    // Edit stage Instructions AND add 2 watch rules
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Instructions' }), { target: { value: 'Updated once' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }));
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Rule one?' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add' }));
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Rule two?' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
+
+    // First Save: pipeline settings succeed, rule #1 succeeds, rule #2 fails
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    expect(await within(panel).findByText(/Temporary rule failure/i)).toBeTruthy();
+
+    expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1);
+    expect(sent.filter((r) => r.url.startsWith('/api/v2/monitors/') && r.method === 'POST')).toHaveLength(2);
+
+    // Retry Save: must NOT re-POST pipeline settings and must NOT duplicate rule #1!
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.filter((r) => r.url.startsWith('/api/v2/monitors/') && r.method === 'POST')).toHaveLength(3));
+    expect(sent.filter((r) => r.url === '/api/v2/pipelines/eng' && r.method === 'POST')).toHaveLength(1);
+    const retried = sent.filter((r) => r.url.startsWith('/api/v2/monitors/') && r.method === 'POST')[2]!.body as { ask: string };
+    expect(retried.ask).toBe('Rule two?');
+  });
+
+  it('preserves late-arriving rules, full cond keys, do=file, and read-only can_edit=false rows', async () => {
+    let releaseMonitors!: () => void;
+    const monitorsGate = new Promise<void>((resolve) => {
+      releaseMonitors = resolve;
+    });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      if (method !== 'GET') sent.push({ url, method, body });
+      if (url.startsWith('/api/v2/monitors?on=stage')) {
+        await monitorsGate;
+        return new Response(
+          JSON.stringify({
+            on: 'stage:review',
+            truncated: false,
+            groups: [
+              {
+                level: 'stage',
+                monitors: [
+                  {
+                    id: 'm_complex',
+                    name: 'Escalation',
+                    status: 'active',
+                    revision: 2,
+                    pipeline_id: 'eng',
+                    stages: ['review'],
+                    target_id: '',
+                    timer: { kind: 'quiet', hours: 6 },
+                    cond: { turn: 'bot', label: 'urgent', snooze_hours_over: 12 },
+                    then: 'monitor',
+                    ask: 'Still stuck?',
+                    do: 'file',
+                    reason: '',
+                    cost: 'decision_model',
+                    on_kind: 'stage',
+                    can_edit: true,
+                  },
+                  {
+                    id: 'm_ro',
+                    name: 'Locked org rule',
+                    status: 'active',
+                    revision: 1,
+                    pipeline_id: 'eng',
+                    stages: ['review'],
+                    target_id: '',
+                    timer: { kind: 'in_stage', hours: 24 },
+                    cond: { owner_kind: 'person' },
+                    then: 'monitor',
+                    ask: 'Check SLA',
+                    do: 'tell_manager',
+                    reason: '',
+                    cost: 'decision_model',
+                    on_kind: 'stage',
+                    can_edit: false,
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/v2/pipelines/eng' && method === 'GET') return Response.json({ pipeline: REC });
+      if (url === '/api/v2/pipelines/eng' && method === 'POST') return Response.json({ pipeline: { ...REC, settings_version: 6 } });
+      if (url.startsWith('/api/v2/monitors/') && method === 'POST') return Response.json({ monitor: { id: 'm_complex' } });
+      if (url.startsWith('/api/v2/tasks?')) return Response.json({ tasks: [], cursor: 'c1', counts: { total: 0, stage: {} } });
+      if (url.startsWith('/api/v2/pipelines/eng/notes')) return Response.json({ notes: [], stages: [] });
+      if (url.startsWith('/api/v2/stage-rules')) return Response.json({ items: [], built_in: [], may_add: true });
+      if (url.startsWith('/api/v2/needs-you')) return Response.json({ count: 0, items: [] });
+      return Response.json({});
+    });
+
+    showAt('/tasks/eng?panel=stage:review');
+    const panel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    const instr = await within(panel).findByRole('textbox', { name: 'Instructions' });
+
+    // Edit Instructions BEFORE monitors finish loading
+    fireEvent.change(instr, { target: { value: 'Edited early' } });
+    releaseMonitors();
+
+    // Once loaded, both rules show; m_ro has no Edit/Remove buttons
+    expect(await within(panel).findByText('Still stuck?')).toBeTruthy();
+    expect(within(panel).getByText('Check SLA')).toBeTruthy();
+    expect(within(panel).getAllByRole('button', { name: 'Edit rule' })).toHaveLength(1);
+    expect(within(panel).getAllByRole('button', { name: 'Remove rule' })).toHaveLength(1);
+
+    // Edit m_complex's ask only — must preserve turn, label, snooze_hours_over, and do='file'
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit rule' }));
+    fireEvent.change(within(panel).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Still stuck after 6h?' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sent.some((r) => r.url.startsWith('/api/v2/monitors/'))).toBe(true));
+
+    // Must NOT have retired any monitor
+    expect(sent.some((r) => r.url.includes('/retire'))).toBe(false);
+    const savedMon = sent.find((r) => r.url.startsWith('/api/v2/monitors/'))!.body as {
+      monitor_id: string;
+      ask: string;
+      do: string;
+      cond: Record<string, unknown>;
+    };
+    expect(savedMon.monitor_id).toBe('m_complex');
+    expect(savedMon.ask).toBe('Still stuck after 6h?');
+    expect(savedMon.do).toBe('file');
+    expect(savedMon.cond).toEqual({ turn: 'bot', label: 'urgent', snooze_hours_over: 12 });
   });
 });
 
@@ -375,18 +735,32 @@ describe('Inline Edit pipeline & New pipeline SidePanels', () => {
     const router = showAt('/tasks/eng?panel=pipeline');
     const panel = await screen.findByRole('complementary', { name: 'Edit pipeline Engineering' });
 
-    // Pipeline instructions loaded from notes
-    const pipeInstr = (await within(panel).findByRole('textbox', { name: 'Pipeline instructions' })) as HTMLTextAreaElement;
-    await waitFor(() => expect(pipeInstr.value).toBe('- Check billing twice'));
+    // PipelineNotes renders active + proposed notes with Accept / Decline
+    expect(await within(panel).findByText('Check billing twice')).toBeTruthy();
+    expect(within(panel).getByText('Flag PCI diffs')).toBeTruthy();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Accept' }));
+    const noteForm = panel.querySelector('[aria-label="Change note"]') as HTMLElement;
+    fireEvent.change(within(noteForm).getByRole('textbox', { name: /Reason/i }), { target: { value: 'Good catch' } });
+    fireEvent.click(within(noteForm).getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      expect(sent.some((r) => r.url === '/api/v2/pipeline-notes/n2/accept' && r.method === 'POST')).toBe(true);
+    });
 
     // No Max snoozes fields
     expect(within(panel).queryByLabelText('Max snoozes')).toBeNull();
     expect(within(panel).queryByLabelText('Max snooze hours')).toBeNull();
 
-    // Clicking a stage row pushes Edit stage with Back button back to Edit pipeline
+    // Clicking a stage row pushes history so Browser Back returns to Edit pipeline
     fireEvent.click(panel.querySelector('[data-target="stage-row:review"]')!);
-    const stagePanel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
+    await screen.findByRole('complementary', { name: 'Edit stage Review' });
     expect(router.state.location.search).toMatchObject({ panel: 'stage:review' });
+    router.history.back();
+    const pipeAfterBrowserBack = await screen.findByRole('complementary', { name: 'Edit pipeline Engineering' });
+    expect(router.state.location.search).toMatchObject({ panel: 'pipeline' });
+
+    // Inline Back button also returns to Edit pipeline
+    fireEvent.click(pipeAfterBrowserBack.querySelector('[data-target="stage-row:review"]')!);
+    const stagePanel = await screen.findByRole('complementary', { name: 'Edit stage Review' });
     fireEvent.click(within(stagePanel).getByRole('button', { name: 'Back to Engineering' }));
     const pipeAgain = await screen.findByRole('complementary', { name: 'Edit pipeline Engineering' });
     expect(router.state.location.search).toMatchObject({ panel: 'pipeline' });

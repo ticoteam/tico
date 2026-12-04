@@ -12,7 +12,7 @@ import { TaskList, type TaskListProps } from './TaskLists';
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 
 const ENG = { id: 'eng', name: 'Engineering', stages: [{ id: 'review', name: 'Review' }, { id: 'qa', name: 'QA' }], done: null };
-const row = (n: number, title: string, stage: string, more: Record<string, unknown> = {}) => ({ id: `t${n}`, number: n, title, status: 'open', pipeline_id: 'eng', stage_id: stage, owner_id: 'bot:qa', labels: [], late: false, turn: null, updated_at: '2026-11-18T09:00:00Z', created_at: `2026-11-0${n % 9 || 1}T00:00:00Z`, version: 1, ...more });
+const row = (n: number, title: string, stage: string, more: Record<string, unknown> = {}) => ({ id: `t${n}`, number: n, title, status: 'open', pipeline_id: 'eng', stage_id: stage, owner_id: 'bot:qa', labels: [], turn: null, updated_at: '2026-11-18T09:00:00Z', created_at: `2026-11-0${n % 9 || 1}T00:00:00Z`, version: 1, ...more });
 
 /** The open task as the modal read it. */
 const cur = (r: object) => r as TaskListProps['current'];
@@ -165,7 +165,7 @@ describe("a pipeline's list", () => {
 
 describe('a list that is gone', () => {
   it('a pipeline the pipelines read lacks (retired, mistyped) is Needs you, its rows opening with Needs you', async () => {
-    const item = { id: 't3', number: 3, title: 'Approve the note', pipeline_id: 'eng', stage_id: 'qa', owner_id: 'bot:qa', late: false, stuck: false, since: '2026-11-18T09:00:00Z' };
+    const item = { id: 't3', number: 3, title: 'Approve the note', pipeline_id: 'eng', stage_id: 'qa', owner_id: 'bot:qa', stuck: false, since: '2026-11-18T09:00:00Z' };
     queryClient.setQueryData(['flow'], { count: 1, items: [item] });
     show({ list: 'retired-pipe', open: '3' });
     await waitFor(() => expect(head().textContent).toBe('Needs you'));
@@ -192,15 +192,13 @@ describe("a list a page drew (an agent's own list, its done tasks)", () => {
 
 describe('Needs you', () => {
   it('lists what waits on the person in its order, the task chosen; an answer goes on down it', async () => {
-    const item = (n: number, title: string) => ({ id: `t${n}`, number: n, title, pipeline_id: 'eng', stage_id: 'qa', owner_id: 'bot:qa', late: false, stuck: false, since: '2026-11-18T09:00:00Z' });
-    queryClient.setQueryData(['flow'], { count: 2, items: [{ ...item(3, 'Approve the note'), late: true }, item(4, '(B) (SHIP ASAP) - Pick the date')] });
+    const item = (n: number, title: string) => ({ id: `t${n}`, number: n, title, pipeline_id: 'eng', stage_id: 'qa', owner_id: 'bot:qa', stuck: false, since: '2026-11-18T09:00:00Z' });
+    queryClient.setQueryData(['flow'], { count: 2, items: [item(3, 'Approve the note'), item(4, '(B) (SHIP ASAP) - Pick the date')] });
     show({ list: undefined, open: '3' });
     await waitFor(() => expect(titles()).toEqual(['Approve the note', 'Pick the date']));
     expect(head().textContent).toBe('Needs you');
     // every row is the person's: no dot on any; a row shows its title without leading tags, the whole one on hover
     expect(screen.queryByRole('img', { name: 'Waits on you' })).toBeNull();
-    // a late row carries no Late word: status shows inside the task
-    expect(screen.queryByText('Late')).toBeNull();
     expect(screen.getByRole('link', { name: /Pick the date/ }).getAttribute('title')).toBe('(B) (SHIP ASAP) - Pick the date');
     expect(screen.getByRole('link', { name: /Approve the note/ }).getAttribute('aria-current')).toBe('true');
     expect(nextInList('t3', NEEDS_YOU)).toBe('4');

@@ -538,12 +538,12 @@ def task_reassign(api, args):
 
 @tool(
     "tico_task_snooze",
-    "Set a task aside in its stage, with why: no wakes, no Late, and it leaves Needs you until its date or until "
+    "Set a task aside in its stage, with why: no wakes, and it leaves Needs you until its date or until "
     "someone unsnoozes it; its owner is then woken once. Give a date wherever there is one (\"vendor replies by Nov "
-    "14\"); with none it is On ice and the manager bot is told. A bot's fourth snooze in one stage goes to the manager "
-    "bot instead. Any move ends a snooze. `from_pipeline` + `from_stage` instead of `id`: all that stage's open tasks "
-    "(a person's change only). A single task can wait for a customer's reply: give `wait_thread_id`, `wait_sender`, "
-    "`until` as the fallback, and either `wait_after_seq` or `wait_provider_reply_id` for the outbound message.",
+    "14\"); with none it is On ice and the manager bot is told. Any move ends a snooze. `from_pipeline` + "
+    "`from_stage` instead of `id`: all that stage's open tasks (a person's change only). A single task can wait for a "
+    "customer's reply: give `wait_thread_id`, `wait_sender`, `until` as the fallback, and either `wait_after_seq` or "
+    "`wait_provider_reply_id` for the outbound message.",
     {
         "id": TASK_ID,
         **FROM_STAGE,

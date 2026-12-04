@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { reasonIn, useAction } from '@/actions';
-import { api } from '@/api/client';
 import { useActors } from '@/data';
 import {
   leaveWords,
@@ -13,6 +12,7 @@ import {
   stageRulesQuery,
   wireWords,
   type SkipDraft,
+  type StagePreviewWatchRuleDraft,
 } from '@/features/routines/routing';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
@@ -27,14 +27,17 @@ import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
 import { ReadFault } from '@/pagekinds';
 import {
+  applyWatchEdits,
+  EMPTY_WATCH_EDITS,
+  hasWatchEdits,
   MonitorList,
   syncWatchRules,
   toPreviewWatchRule,
   watchDraftFromRule,
-  watchSame,
   type WatchDraft,
+  type WatchEdits,
 } from './MonitorList';
-import { pipelineNotesQuery, type PipelineNote } from './PipelineNotes';
+import { PipelineNotes } from './PipelineNotes';
 import {
   factoryChoicesQuery,
   pipelineChanged,
@@ -53,6 +56,7 @@ const HAS_TASKS = 'stage_has_tasks';
 const CHANGED = 'task_changed';
 const RULE_CHANGED = 'rule_changed';
 const TOO_LONG = `${RULE_TEXT_MAX} characters at most`;
+const MAX_PREVIEW_WATCH_RULES = 20;
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const settingsOf = (q: Req) => (q.settings ?? {}) as Req;
@@ -138,48 +142,6 @@ function rebase(mine: StageRow[], base: PipelineSettingsRecord, theirs: Pipeline
   return { rows, both };
 }
 
-/** Active pipeline notes formatted as plain lines (one bullet per note). */
-function notesToText(notes: readonly PipelineNote[]): string {
-  const active = notes.filter((n) => n.state === 'active');
-  return active.map((n) => `- ${n.note}`).join('\n');
-}
-
-function parseInstructionLines(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((line) => line.replace(/^\s*[-*•]\s*/, '').trim())
-    .filter(Boolean);
-}
-
-/** Sync pipeline-level plain instructions textarea back to pipeline_notes API. */
-async function syncPipelineNotes(pipeline: string, activeNotes: readonly PipelineNote[], nextText: string): Promise<void> {
-  const wanted = parseInstructionLines(nextText);
-  const current = activeNotes.filter((n) => n.state === 'active');
-  const common = Math.min(current.length, wanted.length);
-  for (let i = 0; i < common; i += 1) {
-    const prev = current[i]!;
-    const line = wanted[i]!;
-    if (prev.note.trim() !== line) {
-      await api.post(`/api/v2/pipeline-notes/${encodeURIComponent(prev.id)}`, {
-        note: line.slice(0, 1000),
-        line: 'Updated pipeline instructions',
-        revision: prev.revision,
-      });
-    }
-  }
-  for (let i = common; i < current.length; i += 1) {
-    await api.post(`/api/v2/pipeline-notes/${encodeURIComponent(current[i]!.id)}/retire`, {
-      reason: 'Removed from pipeline instructions',
-    });
-  }
-  for (let i = common; i < wanted.length; i += 1) {
-    await api.post(`/api/v2/pipelines/${encodeURIComponent(pipeline)}/notes`, {
-      note: wanted[i]!.slice(0, 1000),
-      why: 'Pipeline instructions',
-    });
-  }
-}
-
 export interface TasksEditorPanelProps {
   pipeline: string;
   p: Pipeline | undefined;
@@ -237,7 +199,6 @@ export function TasksEditorPanel({
         stageId={stageId}
         p={p}
         pipes={pipes}
-        stageCount={stageCounts?.get(stageId) ?? 0}
         onBack={fromPipeline ? onOpenPipeline : undefined}
         onOpenPipeline={onOpenPipeline}
         onClose={onClose}
@@ -304,19 +265,16 @@ function PipelineEditorPanel({
   onClose: () => void;
 }) {
   const rec = useQuery({ ...pipelineSettingsQuery(p?.id ?? ''), enabled: !!p && !fresh });
-  const notesQ = useQuery({ ...pipelineNotesQuery(p?.id ?? ''), enabled: !!p && !fresh });
   const monitorsQ = useQuery({ ...monitorsQuery(`pipeline:${p?.id ?? ''}`), enabled: !!p && !fresh });
   const factories = useQuery(factoryChoicesQuery).data;
   const actors = useActors();
   const save = useAction('tasks.savePipeline');
   const create = useAction('tasks.createPipeline');
-  const qc = useQueryClient();
   const cards = useCards();
 
   const [draft, setDraft] = useState<PipeDraft | null>(null);
   const [base, setBase] = useState<PipelineSettingsRecord | null>(null);
-  const [watchDraft, setWatchDraft] = useState<WatchDraft[] | null>(null);
-  const [instrDraft, setInstrDraft] = useState<string | null>(null);
+  const [watchEdits, setWatchEdits] = useState<WatchEdits>(EMPTY_WATCH_EDITS);
   const [held, setHeld] = useState<{ text: string; move: boolean } | null>(null);
   const [moveDest, setMoveDest] = useState('');
   const [clash, setClash] = useState<{ theirs: PipelineSettingsRecord; changed: string[]; both?: string[] } | null>(null);
@@ -324,20 +282,14 @@ function PipelineEditorPanel({
   const [savingExtra, setSavingExtra] = useState(false);
 
   const savedWatches: WatchDraft[] = (monitorsQ.data?.groups?.find((g) => g.level === 'pipeline')?.monitors ?? []).map(watchDraftFromRule);
-  const watches = watchDraft ?? savedWatches;
-  const activeNotes = (notesQ.data?.notes ?? []).filter((n) => n.state === 'active');
-  const savedInstr = notesToText(activeNotes);
-  const instr = instrDraft ?? savedInstr;
-
   const shown: PipeDraft | null = draft ?? (fresh ? BLANK_PIPE : rec.data ? pipeDraftOf(rec.data) : null);
   const busy = save.pending || create.pending || savingExtra;
   const mayEdit = fresh || rec.data?.may_change === true;
   const locked = !mayEdit || busy;
 
   const pipeDirty = !!draft;
-  const watchesDirty = watchDraft !== null && !watchSame(watchDraft, savedWatches);
-  const instrDirty = instrDraft !== null && instrDraft.trim() !== savedInstr.trim();
-  const isDirty = pipeDirty || watchesDirty || instrDirty;
+  const watchesDirty = hasWatchEdits(watchEdits);
+  const isDirty = pipeDirty || watchesDirty;
 
   const guard = (next: () => void) => {
     if (isDirty) setConfirmLeave(() => next);
@@ -446,28 +398,24 @@ function PipelineEditorPanel({
         }
         return;
       }
+      // Primary settings save succeeded: clear draft/base before secondary rule writes so a retry never conflicts with itself.
+      setDraft(null);
+      setBase(null);
+      setHeld(null);
     }
 
-    if (watchesDirty || instrDirty) {
+    if (watchesDirty) {
       setSavingExtra(true);
       try {
-        if (watchesDirty) await syncWatchRules(`pipeline:${p.id}`, savedWatches, watches);
-        if (instrDirty) {
-          await syncPipelineNotes(p.id, activeNotes, instr);
-          await qc.invalidateQueries({ queryKey: ['pipeline-notes', p.id] });
-        }
+        await syncWatchRules(`pipeline:${p.id}`, watchEdits, (update) => setWatchEdits(update));
       } catch (e) {
-        setHeld({ text: wireWords(e instanceof Error ? e.message : "Couldn't save the pipeline"), move: false });
+        setHeld({ text: wireWords(e instanceof Error ? e.message : "Couldn't save the rules"), move: false });
         return;
       } finally {
         setSavingExtra(false);
       }
     }
 
-    setDraft(null);
-    setBase(null);
-    setWatchDraft(null);
-    setInstrDraft(null);
     setHeld(null);
     toast({ text: `Saved ${fields.name || p.name}` });
     onClose();
@@ -527,8 +475,7 @@ function PipelineEditorPanel({
                   const fn = confirmLeave;
                   setConfirmLeave(null);
                   setDraft(null);
-                  setWatchDraft(null);
-                  setInstrDraft(null);
+                  setWatchEdits(EMPTY_WATCH_EDITS);
                   fn();
                 }}
               >
@@ -737,32 +684,18 @@ function PipelineEditorPanel({
         {!fresh && p && (
           <section className="rail-sec sp-stk">
             <MonitorList
-              rules={watches}
+              saved={savedWatches}
+              edits={watchEdits}
+              loading={monitorsQ.isPending}
               editable={mayEdit && !busy}
               managerName={managerActor?.name}
               managerIsAgent={managerActor?.kind === 'agent'}
               onChange={(next) => {
                 setHeld(null);
-                setWatchDraft(next);
+                setWatchEdits(next);
               }}
             />
-            <section className="sp-blk">
-              <header className="sp-blk-h">
-                <h4>Pipeline instructions</h4>
-              </header>
-              <Field
-                label="Pipeline instructions"
-                labelHidden
-                area
-                value={instr}
-                placeholder={`What everyone in ${shown.facts.name || p.name} should know. Paragraphs or - bullets.`}
-                disabled={locked}
-                onValueChange={(v) => {
-                  setHeld(null);
-                  setInstrDraft(v);
-                }}
-              />
-            </section>
+            <PipelineNotes pipeline={p.id} stage={null} mayChange={mayEdit} />
           </section>
         )}
       </>
@@ -848,7 +781,6 @@ function StageEditorPanel({
   stageId,
   p,
   pipes,
-  stageCount,
   onBack,
   onOpenPipeline,
   onClose,
@@ -857,7 +789,6 @@ function StageEditorPanel({
   stageId: string;
   p: Pipeline | undefined;
   pipes: readonly Pipeline[];
-  stageCount: number;
   onBack?: () => void;
   onOpenPipeline: () => void;
   onClose: () => void;
@@ -879,11 +810,12 @@ function StageEditorPanel({
 
   const [draft, setDraft] = useState<StageEditState | null>(null);
   const [base, setBase] = useState<PipelineSettingsRecord | null>(null);
-  const [watchDraft, setWatchDraft] = useState<WatchDraft[] | null>(null);
+  const [watchEdits, setWatchEdits] = useState<WatchEdits>(EMPTY_WATCH_EDITS);
   const [held, setHeld] = useState<string | null>(null);
   const [clash, setClash] = useState<{ theirs: PipelineSettingsRecord; changed: string[]; both?: string[] } | null>(null);
   const [confirmLeave, setConfirmLeave] = useState<(() => void) | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteNeedsMove, setDeleteNeedsMove] = useState(false);
   const [deleteDest, setDeleteDest] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [savingExtra, setSavingExtra] = useState(false);
@@ -909,13 +841,13 @@ function StageEditorPanel({
   };
 
   const shown = draft ?? makeInitial();
-  const watches = watchDraft ?? savedStageWatches;
+  const watches = applyWatchEdits(savedStageWatches, watchEdits);
   const mayEdit = rec.data?.may_change === true;
   const busy = save.pending || refreshing || savingExtra;
   const locked = !mayEdit || busy;
 
   const stageDirty = !!draft;
-  const watchesDirty = watchDraft !== null && !watchSame(watchDraft, savedStageWatches);
+  const watchesDirty = hasWatchEdits(watchEdits);
   const isDirty = stageDirty || watchesDirty;
 
   const guard = (next: () => void) => {
@@ -950,14 +882,10 @@ function StageEditorPanel({
   const savedRubric = rubricOf((savedStage?.requirements as Req[] | undefined)?.find(isCheck));
   const extras = reqs.flatMap((x, i) => (isCheck(x) && i !== checkAt ? [i] : []));
 
-  const rawBlocked = shown
+  // Server supports skipping the last main stage to Done (backend/stage_skips.py); only skipBlocked prevents skipping.
+  const blocked = shown
     ? skipBlocked({ name: shown.name, first: isFirst, on_enter: onEnter, requirements: reqs }, pipelineName)
     : '';
-  const lastBlocked =
-    !rawBlocked && isLast && shown
-      ? `${shown.name.trim() || 'This stage'} is the last stage before ${doneName}, so tasks cannot skip past it.`
-      : '';
-  const blocked = rawBlocked || lastBlocked;
 
   const effectiveSkip = shown && !shown.side && !isFirst && !blocked && shown.skipOn ? shown.skip.text : '';
   const skipMissingRequired = !!shown && !shown.side && !isFirst && !blocked && shown.skipOn && !shown.skip.text.trim();
@@ -1022,14 +950,17 @@ function StageEditorPanel({
           owner: s.owner ?? null,
         };
       }
+      const nextReqs = state.requirements.filter((q) => !unwritten(q)).map(trimmed);
+      const onEnterChanged = !same(state.on_enter, s.on_enter ?? {});
+      const reqsChanged = !same(nextReqs, s.requirements ?? []);
       return {
         id: s.id,
         name: state.name.trim(),
         side: state.side,
         purpose: state.purpose.trim(),
         owner: state.side && state.owner === 'pick' ? null : state.owner,
-        requirements: state.requirements.filter((q) => !unwritten(q)).map(trimmed),
-        on_enter: state.on_enter,
+        ...(reqsChanged ? { requirements: nextReqs } : {}),
+        ...(onEnterChanged ? { on_enter: state.on_enter } : {}),
         ...(skipChanged
           ? {
               skip_rule: {
@@ -1090,12 +1021,16 @@ function StageEditorPanel({
         }
         return;
       }
+      // Primary stage save succeeded: clear draft/base before secondary rule writes so a retry never conflicts with itself.
+      setDraft(null);
+      setBase(null);
+      setHeld(null);
     }
 
     if (watchesDirty) {
       setSavingExtra(true);
       try {
-        await syncWatchRules(`stage:${stageId}`, savedStageWatches, watches);
+        await syncWatchRules(`stage:${stageId}`, watchEdits, (update) => setWatchEdits(update));
       } catch (e) {
         setHeld(wireWords(e instanceof Error ? e.message : "Couldn't save the rules"));
         return;
@@ -1104,9 +1039,6 @@ function StageEditorPanel({
       }
     }
 
-    setDraft(null);
-    setBase(null);
-    setWatchDraft(null);
     setHeld(null);
     toast({ text: `Saved ${state.name.trim() || 'stage'}` });
   };
@@ -1120,6 +1052,8 @@ function StageEditorPanel({
   const saveMine = () => {
     if (!clash || !shown || !base) return;
     const { theirs } = clash;
+    const baseStage = base.stages.find((s) => s.id === stageId);
+    const theirsStage = theirs.stages.find((s) => s.id === stageId);
     const mineRows: StageRow[] = base.stages.map((s) =>
       s.id === stageId
         ? { id: s.id, k: s.id, name: shown.name, side: shown.side, purpose: shown.purpose, owner: shown.owner, requirements: shown.requirements, on_enter: shown.on_enter }
@@ -1128,13 +1062,18 @@ function StageEditorPanel({
     const { rows: rebased, both } = rebase(mineRows, base, theirs);
     if (both.length) return setClash({ ...clash, both });
     const updatedStage = rebased.find((r) => r.id === stageId);
-    const nextState: StageEditState = updatedStage
-      ? {
-          ...shown,
-          requirements: (updatedStage.requirements as Req[] | undefined) ?? shown.requirements,
-          on_enter: updatedStage.on_enter ?? shown.on_enter,
-        }
-      : shown;
+    const theirsOnEnter = (theirsStage?.on_enter ?? {}) as Record<string, unknown>;
+    const theirsReqs = (theirsStage?.requirements ?? []) as Req[];
+    // Preserve teammate's concurrent changes on any field we did not edit ourselves.
+    const nextState: StageEditState = {
+      ...shown,
+      name: baseStage && shown.name === baseStage.name && theirsStage ? theirsStage.name : shown.name,
+      owner: baseStage && shown.owner === (baseStage.owner ?? null) && theirsStage ? (theirsStage.owner ?? null) : shown.owner,
+      side: baseStage && shown.side === baseStage.side && theirsStage ? theirsStage.side : shown.side,
+      purpose: baseStage && shown.purpose === (baseStage.purpose ?? '') && theirsStage ? (theirsStage.purpose ?? '') : shown.purpose,
+      requirements: updatedStage?.requirements !== undefined ? (updatedStage.requirements as Req[]) : theirsReqs,
+      on_enter: updatedStage?.on_enter !== undefined ? updatedStage.on_enter : theirsOnEnter,
+    };
     setBase(theirs);
     setClash(null);
     setDraft(nextState);
@@ -1146,7 +1085,7 @@ function StageEditorPanel({
   const defaultDeleteDest = remainingStages[Math.max(0, stageIdx - 1)]?.id ?? remainingStages[0]?.id ?? '';
   const chosenDeleteDest = deleteDest && remainingStages.some((s) => s.id === deleteDest) ? deleteDest : defaultDeleteDest;
 
-  const deleteStage = async () => {
+  const deleteStage = async (withMove: boolean) => {
     const targetRec = base ?? rec.data;
     if (!targetRec || remainingStages.length === 0) return;
     const nextStages = remainingStages.map((s, idx) => ({
@@ -1160,15 +1099,22 @@ function StageEditorPanel({
       pipeline,
       stages: nextStages,
       version: targetRec.settings_version,
-      ...(chosenDeleteDest ? { move_to: { pipeline, stage: chosenDeleteDest } } : {}),
+      ...(withMove && chosenDeleteDest ? { move_to: { pipeline, stage: chosenDeleteDest } } : {}),
     });
     if (!out.ok) {
+      if (out.error === HAS_TASKS && !withMove && remainingStages.length > 0) {
+        // Server confirmed this stage holds tasks: ask the person where to move them before retrying.
+        setDeleteNeedsMove(true);
+        return;
+      }
       setHeld(wireWords(reasonIn(out) ?? "Couldn't delete the stage"));
       setConfirmDelete(false);
+      setDeleteNeedsMove(false);
       return;
     }
     setDraft(null);
     setConfirmDelete(false);
+    setDeleteNeedsMove(false);
     toast({ text: `Deleted ${savedStage?.name ?? 'stage'}` });
     if (onBack) onBack();
     else onClose();
@@ -1204,10 +1150,12 @@ function StageEditorPanel({
     })),
   );
 
-  const previewWatchRules = [
+  const previewWatchRules: StagePreviewWatchRuleDraft[] = [
     ...inheritedList.map((i) => toPreviewWatchRule(i.rule)),
     ...watches.map(toPreviewWatchRule),
-  ];
+  ]
+    .filter((r): r is StagePreviewWatchRuleDraft => r !== null)
+    .slice(0, MAX_PREVIEW_WATCH_RULES);
 
   const handleClose = () => guard(onBack ?? onClose);
 
@@ -1241,7 +1189,7 @@ function StageEditorPanel({
                   const fn = confirmLeave;
                   setConfirmLeave(null);
                   setDraft(null);
-                  setWatchDraft(null);
+                  setWatchEdits(EMPTY_WATCH_EDITS);
                   fn();
                 }}
               >
@@ -1252,24 +1200,42 @@ function StageEditorPanel({
         )}
         {confirmDelete && (
           <div className="sp-confirm" role="alertdialog" aria-label="Delete stage">
-            <p>
-              Delete <b>{shown.name}</b>?
-              {stageCount > 0 ? ` Its ${stageCount} ${stageCount === 1 ? 'task moves' : 'tasks move'} first.` : ' It holds no tasks.'}
-            </p>
-            {remainingStages.length > 0 && (
-              <Select
-                label="Move to"
-                options={remainingStages.map((s) => ({ value: s.id, label: s.name }))}
-                value={chosenDeleteDest}
-                onValueChange={setDeleteDest}
-              />
+            {deleteNeedsMove ? (
+              <>
+                <p>
+                  <b>{shown.name}</b> holds tasks. Choose where they move before deleting it.
+                </p>
+                {remainingStages.length > 0 && (
+                  <Select
+                    label="Move to"
+                    options={remainingStages.map((s) => ({ value: s.id, label: s.name }))}
+                    value={chosenDeleteDest}
+                    onValueChange={setDeleteDest}
+                  />
+                )}
+              </>
+            ) : (
+              <p>
+                Delete <b>{shown.name}</b>?
+              </p>
             )}
             <div className="sp-confirm-acts">
-              <Button variant="quiet" onClick={() => setConfirmDelete(false)} disabled={busy}>
+              <Button
+                variant="quiet"
+                onClick={() => {
+                  setConfirmDelete(false);
+                  setDeleteNeedsMove(false);
+                }}
+                disabled={busy}
+              >
                 Cancel
               </Button>
-              <Button onClick={() => void deleteStage()} disabled={busy || remainingStages.length === 0} busy={busy}>
-                Delete stage
+              <Button
+                onClick={() => void deleteStage(deleteNeedsMove)}
+                disabled={busy || remainingStages.length === 0}
+                busy={busy}
+              >
+                {deleteNeedsMove ? 'Move tasks' : 'Delete stage'}
               </Button>
             </div>
           </div>
@@ -1426,8 +1392,12 @@ function StageEditorPanel({
             />
           </section>
 
+          <PipelineNotes pipeline={pipeline} stage={stageId} mayChange={mayEdit} />
+
           <MonitorList
-            rules={watches}
+            saved={savedStageWatches}
+            edits={watchEdits}
+            loading={monitorsQ.isPending}
             inherited={inheritedList}
             editable={mayEdit && !busy}
             ownerName={ownerActor?.name}
@@ -1436,7 +1406,7 @@ function StageEditorPanel({
             managerIsAgent={managerActor?.kind === 'agent'}
             onChange={(next) => {
               setHeld(null);
-              setWatchDraft(next);
+              setWatchEdits(next);
             }}
           />
 
@@ -1614,7 +1584,13 @@ function StageEditorPanel({
           {mayEdit && remainingStages.length > 0 && (
             <>
               <MenuRule />
-              <MenuItem label="Delete stage" onSelect={() => setConfirmDelete(true)} />
+              <MenuItem
+                label="Delete stage"
+                onSelect={() => {
+                  setDeleteNeedsMove(false);
+                  setConfirmDelete(true);
+                }}
+              />
             </>
           )}
         </Menu>

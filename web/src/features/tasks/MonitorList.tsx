@@ -10,7 +10,7 @@ import { IconButton } from '@/kit/IconButton';
 import { newId } from '@/lib';
 
 export type WatchWhenKind = 'quiet' | 'in_stage' | 'waiting_person';
-export type WatchDoKind = 'wake_owner' | 'tell_manager' | 'leave_alone';
+export type WatchDoKind = 'wake_owner' | 'tell_manager' | 'leave_alone' | 'file';
 
 export interface WatchDraft {
   k: string;
@@ -18,9 +18,24 @@ export interface WatchDraft {
   revision?: number;
   name: string;
   when: { kind: WatchWhenKind; hours: number };
-  tag: string;
+  /** Full condition map preserved from the server (`turn`, `owner_kind`, `label`, etc.). */
+  cond: Record<string, unknown>;
   ask: string;
   do: WatchDoKind;
+  canEdit: boolean;
+}
+
+/** Explicit user mutations on a place's Rules so late-arriving reads are never retired and partial retries never duplicate. */
+export interface WatchEdits {
+  added: WatchDraft[];
+  edited: Record<string, WatchDraft>;
+  removed: Record<string, number | undefined>;
+}
+
+export const EMPTY_WATCH_EDITS: WatchEdits = { added: [], edited: {}, removed: {} };
+
+export function hasWatchEdits(e: WatchEdits): boolean {
+  return e.added.length > 0 || Object.keys(e.edited).length > 0 || Object.keys(e.removed).length > 0;
 }
 
 const WHEN_KINDS: readonly [WatchWhenKind, string][] = [
@@ -39,81 +54,104 @@ const asWhenKind = (v: unknown): WatchWhenKind =>
   v === 'in_stage' || v === 'waiting_person' ? v : 'quiet';
 
 const asDoKind = (v: unknown): WatchDoKind =>
-  v === 'tell_manager' || v === 'leave_alone' ? v : 'wake_owner';
+  v === 'tell_manager' || v === 'leave_alone' || v === 'file' ? v : 'wake_owner';
+
+const tagOf = (cond: Record<string, unknown>): string => (typeof cond.label === 'string' ? cond.label : '');
+
+const withTag = (cond: Record<string, unknown>, label: string): Record<string, unknown> => {
+  const next = { ...cond };
+  if (label.trim()) next.label = label.trim();
+  else delete next.label;
+  return next;
+};
+
+const hasExtraCond = (cond: Record<string, unknown>): boolean =>
+  Object.keys(cond).some((k) => k !== 'label' && cond[k] !== undefined && cond[k] !== null && cond[k] !== '');
 
 export function watchDraftFromRule(r: MonitorRule): WatchDraft {
   const timer = r.timer ?? { kind: 'quiet', hours: 2 };
-  const label = typeof r.cond?.label === 'string' ? r.cond.label : '';
+  const cond = r.cond && typeof r.cond === 'object' ? { ...r.cond } : {};
   return {
     k: r.id,
     id: r.id,
     revision: r.revision,
     name: r.name || 'Rule',
     when: { kind: asWhenKind(timer.kind), hours: Number(timer.hours) > 0 ? Number(timer.hours) : 2 },
-    tag: label,
+    cond,
     ask: r.ask ?? '',
     do: asDoKind(r.do),
+    canEdit: r.can_edit !== false,
   };
 }
 
-export function toPreviewWatchRule(w: WatchDraft): StagePreviewWatchRuleDraft {
+export function applyWatchEdits(saved: readonly WatchDraft[], edits: WatchEdits): WatchDraft[] {
+  const out: WatchDraft[] = [];
+  for (const r of saved) {
+    if (r.id && r.id in edits.removed) continue;
+    out.push((r.id && edits.edited[r.id]) || r);
+  }
+  return [...out, ...edits.added];
+}
+
+export function toPreviewWatchRule(w: WatchDraft): StagePreviewWatchRuleDraft | null {
+  if (w.do === 'file') return null;
   return {
     ...(w.id ? { id: w.id } : {}),
     name: w.name || 'Rule',
     ask: w.ask.trim(),
     do: w.do,
     timer: { kind: w.when.kind, hours: w.when.hours },
-    cond: w.tag.trim() ? { label: w.tag.trim() } : {},
+    cond: { ...w.cond },
   };
 }
 
-export function watchSame(a: readonly WatchDraft[], b: readonly WatchDraft[]): boolean {
-  const norm = (list: readonly WatchDraft[]) =>
-    list.map((w) => ({
-      id: w.id ?? '',
-      kind: w.when.kind,
-      hours: w.when.hours,
-      tag: w.tag.trim(),
-      ask: w.ask.trim(),
-      do: w.do,
-    }));
-  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
-}
-
+/**
+ * Commit explicit WatchEdits incrementally: after each rule succeeds, `onCommit` clears it from `edits` so retrying
+ * after a partial failure never duplicates a newly created rule or re-retires a removed one.
+ */
 export async function syncWatchRules(
   on: string,
-  saved: readonly WatchDraft[],
-  draft: readonly WatchDraft[],
+  edits: WatchEdits,
+  onCommit: (update: (prev: WatchEdits) => WatchEdits) => void,
 ): Promise<void> {
-  const draftIds = new Set(draft.map((w) => w.id).filter(Boolean));
-  const savedById = new Map(saved.filter((w) => w.id).map((w) => [w.id!, w]));
-
-  // Retire removed rules first
-  for (const old of saved) {
-    if (old.id && !draftIds.has(old.id)) {
-      await retireMonitor(old.id, old.revision);
-    }
+  for (const [id, revision] of Object.entries(edits.removed)) {
+    await retireMonitor(id, revision);
+    onCommit((prev) => {
+      const removed = { ...prev.removed };
+      delete removed[id];
+      return { ...prev, removed };
+    });
   }
-  // Save added or changed rules
-  for (const cur of draft) {
-    const prev = cur.id ? savedById.get(cur.id) : undefined;
-    const changed =
-      !prev ||
-      prev.when.kind !== cur.when.kind ||
-      prev.when.hours !== cur.when.hours ||
-      prev.tag.trim() !== cur.tag.trim() ||
-      prev.ask.trim() !== cur.ask.trim() ||
-      prev.do !== cur.do;
-    if (!changed) continue;
+  for (const [id, cur] of Object.entries(edits.edited)) {
     const autoName = cur.name && cur.name !== 'Rule' ? cur.name : whenLabel(cur);
     await saveMonitor(on, {
-      ...(cur.id ? { monitor_id: cur.id, revision: cur.revision } : {}),
+      monitor_id: id,
+      revision: cur.revision,
       name: autoName.slice(0, 180),
       ask: cur.ask.trim(),
       do: cur.do,
       timer: { kind: cur.when.kind, hours: cur.when.hours > 0 ? cur.when.hours : 1 },
-      cond: cur.tag.trim() ? { label: cur.tag.trim() } : {},
+      cond: { ...cur.cond },
     });
+    onCommit((prev) => {
+      const edited = { ...prev.edited };
+      delete edited[id];
+      return { ...prev, edited };
+    });
+  }
+  for (const cur of edits.added) {
+    const autoName = cur.name && cur.name !== 'Rule' ? cur.name : whenLabel(cur);
+    await saveMonitor(on, {
+      name: autoName.slice(0, 180),
+      ask: cur.ask.trim(),
+      do: cur.do,
+      timer: { kind: cur.when.kind, hours: cur.when.hours > 0 ? cur.when.hours : 1 },
+      cond: { ...cur.cond },
+    });
+    onCommit((prev) => ({
+      ...prev,
+      added: prev.added.filter((a) => a.k !== cur.k),
+    }));
   }
 }
 
@@ -128,6 +166,7 @@ export function doLabel(
   action: WatchDoKind,
   opts: { ownerName?: string; ownerIsAgent?: boolean; managerName?: string; managerIsAgent?: boolean },
 ): string {
+  if (action === 'file') return 'Create task';
   if (action === 'leave_alone') return 'Leave alone';
   if (action === 'tell_manager') return opts.managerName ? `Wake ${opts.managerName}` : 'Wake manager';
   if (opts.ownerName) {
@@ -141,18 +180,22 @@ export function doLabel(
 }
 
 interface MonitorListProps {
-  rules: readonly WatchDraft[];
+  saved: readonly WatchDraft[];
+  edits: WatchEdits;
+  loading?: boolean;
   inherited?: readonly { rule: WatchDraft; source: string; onJump?: () => void }[];
   editable: boolean;
   ownerName?: string;
   ownerIsAgent?: boolean;
   managerName?: string;
   managerIsAgent?: boolean;
-  onChange: (next: WatchDraft[]) => void;
+  onChange: (next: WatchEdits) => void;
 }
 
 export function MonitorList({
-  rules,
+  saved,
+  edits,
+  loading = false,
   inherited = [],
   editable,
   ownerName,
@@ -164,6 +207,8 @@ export function MonitorList({
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [tagInputFor, setTagInputFor] = useState<string | null>(null);
   const labelOpts = { ownerName, ownerIsAgent, managerName, managerIsAgent };
+  const rules = applyWatchEdits(saved, edits);
+  const canMutate = editable && !loading;
 
   const addRule = () => {
     const k = `new:${newId()}`;
@@ -171,31 +216,53 @@ export function MonitorList({
       k,
       name: 'Rule',
       when: { kind: 'quiet', hours: 4 },
-      tag: '',
+      cond: {},
       ask: '',
       do: 'wake_owner',
+      canEdit: true,
     };
-    onChange([...rules, next]);
+    onChange({ ...edits, added: [...edits.added, next] });
     setEditingKey(k);
   };
 
-  const patchRule = (k: string, patch: Partial<WatchDraft>) => {
-    onChange(rules.map((r) => (r.k === k ? { ...r, ...patch } : r)));
+  const patchRule = (target: WatchDraft, patch: Partial<WatchDraft>) => {
+    const updated: WatchDraft = { ...target, ...patch };
+    if (target.id) {
+      onChange({ ...edits, edited: { ...edits.edited, [target.id]: updated } });
+    } else {
+      onChange({ ...edits, added: edits.added.map((r) => (r.k === target.k ? updated : r)) });
+    }
   };
 
-  const removeRule = (k: string) => {
-    onChange(rules.filter((r) => r.k !== k));
-    if (editingKey === k) setEditingKey(null);
+  const removeRule = (target: WatchDraft) => {
+    if (target.id) {
+      const edited = { ...edits.edited };
+      delete edited[target.id];
+      onChange({
+        ...edits,
+        edited,
+        removed: { ...edits.removed, [target.id]: target.revision },
+      });
+    } else {
+      onChange({ ...edits, added: edits.added.filter((r) => r.k !== target.k) });
+    }
+    if (editingKey === target.k) setEditingKey(null);
   };
 
   const hasAny = inherited.length > 0 || rules.length > 0;
+
+  const renderCondition = (rule: WatchDraft) => {
+    if (rule.ask.trim()) return <span className="sp-mc-if">{rule.ask}</span>;
+    if (hasExtraCond(rule.cond)) return <span className="sp-mc-if is-free">Runs when conditions match (free)</span>;
+    return <span className="sp-mc-if is-free">Always runs (free)</span>;
+  };
 
   return (
     <section className="sp-blk" aria-label="Rules">
       <header className="sp-blk-h">
         <h4>Rules</h4>
         <span className="grow" />
-        {editable && (
+        {canMutate && (
           <button type="button" className="sf-add" onClick={addRule} data-target="rules:add">
             <Icon name="plus" />
             <span>Add</span>
@@ -203,45 +270,53 @@ export function MonitorList({
         )}
       </header>
       <div className="sp-mcs">
-        {!hasAny && <p className="sf-none">None</p>}
-        {inherited.map(({ rule, source, onJump }) => (
-          <div key={`inh:${rule.k}`} className="sp-mc">
-            <div className="sp-mc-main">
-              <div className="sp-mc-top">
-                <span>{whenLabel(rule)}</span>
-                {rule.tag && <span className="sp-mc-tag">#{rule.tag}</span>}
-                <span className="sp-mc-arr" aria-hidden="true">
-                  →
-                </span>
-                <span>{doLabel(rule.do, labelOpts)}</span>
-                {onJump ? (
-                  <button
-                    type="button"
-                    className="sp-mc-src"
-                    title={`Set on ${source}: edit or remove it there`}
-                    onClick={onJump}
-                  >
-                    {source}
-                  </button>
-                ) : (
-                  <span className="sp-mc-src">{source}</span>
-                )}
+        {loading && !hasAny && (
+          <p className="sf-none" role="status">
+            Loading…
+          </p>
+        )}
+        {!loading && !hasAny && <p className="sf-none">None</p>}
+        {inherited.map(({ rule, source, onJump }) => {
+          const tag = tagOf(rule.cond);
+          return (
+            <div key={`inh:${rule.k}`} className="sp-mc">
+              <div className="sp-mc-main">
+                <div className="sp-mc-top">
+                  <span>{whenLabel(rule)}</span>
+                  {tag && <span className="sp-mc-tag">#{tag}</span>}
+                  <span className="sp-mc-arr" aria-hidden="true">
+                    →
+                  </span>
+                  <span>{doLabel(rule.do, labelOpts)}</span>
+                  {onJump ? (
+                    <button
+                      type="button"
+                      className="sp-mc-src"
+                      title={`Set on ${source}: edit or remove it there`}
+                      onClick={onJump}
+                    >
+                      {source}
+                    </button>
+                  ) : (
+                    <span className="sp-mc-src">{source}</span>
+                  )}
+                </div>
+                {renderCondition(rule)}
               </div>
-              {rule.ask.trim() ? (
-                <span className="sp-mc-if">{rule.ask}</span>
-              ) : (
-                <span className="sp-mc-if is-free">Always runs (free)</span>
+              {onJump && (
+                <span className="sp-mc-tools">
+                  <IconButton icon="edit" label={`Edit in ${source}`} size="sm" quiet onClick={onJump} />
+                </span>
               )}
             </div>
-            {onJump && (
-              <span className="sp-mc-tools">
-                <IconButton icon="edit" label={`Edit in ${source}`} size="sm" quiet onClick={onJump} />
-              </span>
-            )}
-          </div>
-        ))}
-        {rules.map((rule) =>
-          editingKey === rule.k && editable ? (
+          );
+        })}
+        {rules.map((rule) => {
+          const tag = tagOf(rule.cond);
+          const rowEditable = canMutate && rule.canEdit;
+          const doOptions: readonly [WatchDoKind, string][] =
+            rule.do === 'file' ? [...DO_KINDS, ['file', 'Create task']] : DO_KINDS;
+          return editingKey === rule.k && rowEditable ? (
             <div key={rule.k} className="sp-ml-edit" data-target={`rule-edit:${rule.k}`}>
               <div className="sp-ml-row">
                 <span className="sp-ml-lab">When</span>
@@ -255,14 +330,14 @@ export function MonitorList({
                   value={rule.when.hours}
                   onChange={(e) => {
                     const n = Number(e.target.value);
-                    patchRule(rule.k, { when: { ...rule.when, hours: Number.isFinite(n) && n > 0 ? n : 1 } });
+                    patchRule(rule, { when: { ...rule.when, hours: Number.isFinite(n) && n > 0 ? n : 1 } });
                   }}
                 />
                 <select
                   className="sp-inl-select"
                   aria-label="When"
                   value={rule.when.kind}
-                  onChange={(e) => patchRule(rule.k, { when: { ...rule.when, kind: asWhenKind(e.target.value) } })}
+                  onChange={(e) => patchRule(rule, { when: { ...rule.when, kind: asWhenKind(e.target.value) } })}
                 >
                   {WHEN_KINDS.map(([v, label]) => (
                     <option key={v} value={v}>
@@ -270,15 +345,15 @@ export function MonitorList({
                     </option>
                   ))}
                 </select>
-                {rule.tag ? (
+                {tag ? (
                   <span className="sf-chip">
-                    <span>{rule.tag}</span>
+                    <span>{tag}</span>
                     <button
                       type="button"
                       className="sf-x"
                       aria-label="Remove tag filter"
                       onClick={() => {
-                        patchRule(rule.k, { tag: '' });
+                        patchRule(rule, { cond: withTag(rule.cond, '') });
                         setTagInputFor(null);
                       }}
                     >
@@ -290,11 +365,11 @@ export function MonitorList({
                     className="sp-inl-input sp-tagin"
                     aria-label="Tag filter"
                     placeholder="tag"
-                    value={rule.tag}
+                    value={tag}
                     autoFocus
-                    onChange={(e) => patchRule(rule.k, { tag: e.target.value.replace(/\s+/g, '') })}
+                    onChange={(e) => patchRule(rule, { cond: withTag(rule.cond, e.target.value.replace(/\s+/g, '')) })}
                     onBlur={() => {
-                      if (!rule.tag.trim()) setTagInputFor(null);
+                      if (!tag.trim()) setTagInputFor(null);
                     }}
                   />
                 ) : (
@@ -310,9 +385,9 @@ export function MonitorList({
                   className="sp-inl-select"
                   aria-label="Do"
                   value={rule.do}
-                  onChange={(e) => patchRule(rule.k, { do: asDoKind(e.target.value) })}
+                  onChange={(e) => patchRule(rule, { do: asDoKind(e.target.value) })}
                 >
-                  {DO_KINDS.map(([v, label]) => (
+                  {doOptions.map(([v, label]) => (
                     <option key={v} value={v}>
                       {label}
                     </option>
@@ -327,11 +402,11 @@ export function MonitorList({
                   aria-label="Only if"
                   placeholder="Optional — leave blank to always run"
                   value={rule.ask}
-                  onChange={(e) => patchRule(rule.k, { ask: e.target.value.slice(0, 500) })}
+                  onChange={(e) => patchRule(rule, { ask: e.target.value.slice(0, 500) })}
                 />
               </div>
               <div className="sp-ml-acts">
-                <button type="button" className="sp-mini danger" onClick={() => removeRule(rule.k)}>
+                <button type="button" className="sp-mini danger" onClick={() => removeRule(rule)}>
                   Remove
                 </button>
                 <span className="grow" />
@@ -345,27 +420,23 @@ export function MonitorList({
               <div className="sp-mc-main">
                 <div className="sp-mc-top">
                   <span>{whenLabel(rule)}</span>
-                  {rule.tag && <span className="sp-mc-tag">#{rule.tag}</span>}
+                  {tag && <span className="sp-mc-tag">#{tag}</span>}
                   <span className="sp-mc-arr" aria-hidden="true">
                     →
                   </span>
                   <span>{doLabel(rule.do, labelOpts)}</span>
                 </div>
-                {rule.ask.trim() ? (
-                  <span className="sp-mc-if">{rule.ask}</span>
-                ) : (
-                  <span className="sp-mc-if is-free">Always runs (free)</span>
-                )}
+                {renderCondition(rule)}
               </div>
-              {editable && (
+              {rowEditable && (
                 <span className="sp-mc-tools">
                   <IconButton icon="edit" label="Edit rule" size="sm" quiet onClick={() => setEditingKey(rule.k)} />
-                  <IconButton icon="close" label="Remove rule" size="sm" quiet onClick={() => removeRule(rule.k)} />
+                  <IconButton icon="close" label="Remove rule" size="sm" quiet onClick={() => removeRule(rule)} />
                 </span>
               )}
             </div>
-          ),
-        )}
+          );
+        })}
       </div>
     </section>
   );

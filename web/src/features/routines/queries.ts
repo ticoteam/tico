@@ -640,7 +640,7 @@ export interface MonitorSaveInput {
   revision?: number | null;
   name?: string;
   ask: string;
-  do: 'wake_owner' | 'tell_manager' | 'leave_alone';
+  do: 'wake_owner' | 'tell_manager' | 'leave_alone' | 'file';
   timer: { kind: string; hours: number };
   cond?: Record<string, unknown>;
   reason?: string;
