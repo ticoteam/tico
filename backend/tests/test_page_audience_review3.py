@@ -349,7 +349,6 @@ def test_restricted_page_leak_matrix_across_stored_shapes_transports_and_deletio
         "needs-you",
         "needs-you/summary",
         "updates",
-        "updates/unread",
         "inbox",
         "status",
         "live/brief",

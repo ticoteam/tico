@@ -447,10 +447,6 @@ class Calls(Protocol):
         """Publish a shared transcript once, in the transaction that makes it live."""
         ...
 
-    def pending_count(self, c: Any, who: Any) -> int:
-        """The meetings waiting on `who`'s review."""
-        ...
-
     def revoke_saved(self, c: Any, rid: str) -> None:
         """A saved meeting's pushed items and tasks lose what they read of its old version."""
         ...

@@ -24,16 +24,16 @@ def test_the_tree_marks_the_goals_the_caller_may_edit_as_the_writes_decide(api):
 
 def test_the_feed_gives_each_bots_cadence_in_one_read_only_when_asked(api):
     assert "cadence" not in get(api, "updates")
-    post(api, "bots/ops/updates", {"every_days": 14})
+    post(api, "bots/ops/updates", {"every_hours": 6})
     owner = get(api, "updates?cadence=true")["cadence"]
-    assert owner["ops"] == {"every_days": 14, "may_edit": True}
-    assert all(":" not in bot for bot in owner), "a person writes no routine update: no cadence"
-    assert all(v["every_days"] == 7 for bot, v in owner.items() if bot != "ops"), "a bot never set keeps the default"
+    assert owner["ops"] == {"every_hours": 6, "may_edit": True}
+    assert all(":" not in bot for bot in owner), "a person writes no update: no cadence"
+    assert all(v["every_hours"] == 168 for bot, v in owner.items() if bot != "ops"), "a bot never set keeps a week"
     member = get(api, "updates?cadence=true", "cara-test")["cadence"]
     assert "inbox" not in member, "a bot the caller may not read gives away no cadence"
-    assert member["ops"]["every_days"] == 14 and member["ops"]["may_edit"] is False
+    assert member["ops"]["every_hours"] == 6 and member["ops"]["may_edit"] is False
     # The tag follows the write: a member's change to a bot they do not manage is refused.
-    post(api, "bots/ops/updates", {"every_days": 3}, "cara-test", expected=403)
+    post(api, "bots/ops/updates", {"every_hours": 3}, "cara-test", expected=403)
 
 
 def test_a_goal_moved_to_another_owner_lands_with_its_new_order_or_not_at_all(api):

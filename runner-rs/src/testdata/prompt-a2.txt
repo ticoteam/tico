@@ -10,8 +10,6 @@ A file you name is a file you attach. When a reply mentions a report, letter, sp
 
 This is a shared bot room. Preserve each message's human author and assume every room member can read the reply.
 
-This message replies to your update. Your final answer is automatically attached to that update. tico_update_reply is for humans; do not call it yourself. A short acknowledgement needs only a short reply and no task. Create a task only if the person asks for new work.
-
 Scheduled routine: its instructions are the routine's standing text, not a person's message. Do what they say for this occurrence.
 
 Assigned task:

@@ -105,7 +105,6 @@ def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, di
         return True
     # Saving what the person taught it (backend/learned.py checks the layer: theirs, or the company's for the owner).
     if path in (
-        "/api/v2/updates/read",
         "/api/v2/changelog/read",
         "/api/notes",
         "/api/v2/assistant/actions",
@@ -758,7 +757,6 @@ _PROPOSABLE = [
         ("POST", r"/api/v2/messages"),
         ("POST", r"/api/v2/chat/[^/]+"),
         ("POST", r"/api/v2/notes"),
-        ("POST", r"/api/v2/updates/[^/]+/reply"),
         ("POST", r"/api/v2/assistant/batch"),
         ("POST", r"/api/v2/seats/batch"),
         # A hire spends on each seat it fills: the Assistant's run answers it with a card (CARD), confirmed here.
@@ -1065,7 +1063,6 @@ def describe(c, method, path, body, viewer=None, admins=()):
         (r"/api/v2/messages", lambda g: f"Send a message to {who(body.get('to'))}"),
         (r"/api/v2/chat/([^/]+)", lambda g: f"Send a message to {bot(g[0])}"),
         (r"/api/v2/notes", lambda g: f"Leave a note for {who(body.get('to'))}"),
-        (r"/api/v2/updates/[^/]+/reply", lambda g: "Reply to a bot's update"),
         (r"/api/v2/assistant/batch", lambda g: batch_line(body.get("actions") or [])),
         (r"/api/v2/bots", lambda g: f"Add bot “{body.get('display_name', '')}”"),
         (r"/api/v2/bots/([^/]+)/archive", lambda g: f"Archive bot {bot(g[0])}"),

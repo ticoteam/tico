@@ -93,7 +93,6 @@ ASSISTANT_WRITES = {
     "tico_task_release",
     "tico_task_answer",
     "tico_task_give",
-    "tico_update_mark_read",
     "tico_changelog_mark_read",
     "tico_assistant_propose",
     "tico_assistant_learn",
@@ -270,8 +269,6 @@ AUDIENCE = {
     "tico_brief": HUMANS_AND_ASSISTANT,
     "tico_bot_recent": HUMANS_AND_ASSISTANT,
     "tico_mcp_stats": PEOPLE + BOTS,  # a bot the owner granted outcome stats; the server refuses the rest
-    "tico_update_mark_read": HUMANS_AND_ASSISTANT,
-    "tico_update_reply": PEOPLE,
     "tico_grokbot_sync": PEOPLE,
     "tico_external_sync": PEOPLE,
     "tico_changelog_list": HUMANS_AND_ASSISTANT,

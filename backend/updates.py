@@ -1,80 +1,55 @@
-"""Updates: every bot reports in on its own cadence, `every_days` (1 to 30, a week by default).
+"""Updates: each bot's static Alignment snapshot, written on its own cadence (`every_hours`, 0 for off, a week by
+default).
 
 "All bots report in ... a way to both wake all bots make sure they are unstuck and make sure they make progress."
 "We should create a queue and get updates from the bots one at a time. These aren't really time
 sensitive so it can take a while."
 
-- `update_queue`: one request per due bot per day, sent one at a time (the next only once the
-  last has posted or its run ended), so updates never crowd out real work on a Mac. Quietest bots
-  first; a bot busy with a run is passed over and asked again later that day. A request is a
-  Tico notice to the bot, which queues its run like any message; the facts it needs ride along.
-  A bot is due once a slot day passes it by (`slot`): its cadence's slots are aligned on Fridays, so a weekly bot
-  writes each Friday, and a bot that was never asked in the last slot (paused, busy all day) is asked the next day.
-  Every due bot is asked and posts: one with nothing new posts one honest line saying so.
-- `updates`: what a bot posted, one per author and day (a second post replaces the first). New rows are kind
-  `update`; rows from before the one cadence keep `daily` or `weekly` and are read, never rewritten. Everything but
-  the two one-per-day indexes keys on (author, day).
-- `update_reads`: per person, so reading one is never someone else's read.
-- A reply is an ordinary chat message to the bot carrying `refs.update`; the bot's session gets it
-  like any message, and the update's thread is those replies plus the bot's answers to them.
-- `update_settings`: an author's `every_days` (a bot id, or `human:<id>` for a person's draft). The legacy daily
-  and weekly switches are still stored and no longer read.
+- Cadence is a per-bot time to live: a bot's latest update is fresh until its last post (or its last request, so a bot
+  that never answers is not asked again at once) plus `every_hours`. Then it is due (`is_due`).
+- `update_queue`: one row per due bot and day, sent one at a time (the next only once the last has posted or its run
+  ended), so updates never crowd out real work on a Mac. A row is put back in place when the bot is due again the same
+  day. Among the due bots only, the deepest on the org chart go first and the stalest first among equals, so a
+  manager's request usually lands after its due reports have posted. A bot that is paused, busy, or waiting out a usage
+  limit or its plan is passed over, never waited for: its manager is asked with what is in. A request is a Tico notice
+  to the bot, which queues its run like any message; the facts it needs ride along.
+- `updates`: what a bot posted, one per author and day (a second post that day replaces the first). Older rows keep
+  `daily` or `weekly` as their kind and are read, never rewritten.
+- A manager's request carries each readable direct report's latest update with its date, whatever that report's own
+  cadence: an hourly manager never wakes a weekly report, it reads what the report last wrote.
 - The update turn is bounded: a short cleanup of the bot's own stale tasks and ❓ (`quiet_tasks`), a check-in per
   goal, at most one task moved to the top or filed, and the update. The work itself runs later on normal budgets.
 - An owner can ask every bot to redo a past day (`redo`), and a redone request is sent like a new one.
-- People post in the same shape. An update's author (the `bot` column) is a bot id, or `human:<id>`
-  for a person, the key `reports_to` already uses. `drafted_by` is the bot that wrote a draft the
-  author has not replaced, `edited_by` the author once they changed it, and `inputs` the
-  reports' updates it was written from.
-- Updates roll up the org chart: the queue asks the deepest bots first, and a manager is asked only
-  once each direct report asked today has posted or missed, or `MANAGER_WAIT_S` after its first
-  report was asked, whichever comes first. Its request carries each readable direct report's latest update since its
-  own last one (not theirs below: each manager already summed those up), a count-only line per report to steer by,
-  and names who was asked today and has none.
-- A person's update is drafted for them: after the bots, the queue holds a row per due person
-  (`human:<id>`) whose drafting is on, deepest first, drafted once their reports are in. The draft
-  posts at once as theirs, labelled as the Assistant's; they edit or replace it any time that day.
-  The server writes it with one call to the company's own model (`write_draft`), not in an Assistant
-  run: the call carries only `draft_facts`, what every member can already see (their non-private
-  tasks and goals with no restricted bot on them, their decisions and comments on such tasks, the
-  summaries of shared meetings they were in, their open reports' updates). No chat, memory or tool
-  is in reach, so a private Assistant chat cannot reach the company. Once they post their own words
-  that day, nothing is drafted for them.
-- Meetings are read only by the owner and people with an email on file (backend/sql.py), so a draft
-  whose facts held a meeting summary, or a report's update that did, is flagged `meetings` and read
-  only by them (`meeting_reader`): every other reader, bots included, gets it as not found and the
-  feed, counts and links leave it out. An edit keeps the flag; their own words clear it.
+- People write no updates: an update is a bot's. Rows people's drafts left behind (`human:<id>`) are no reader's, and
+  one flagged `meetings` (its facts held a meeting summary) stays out for anyone who may not read meetings
+  (`meeting_reader`), whatever else changes.
+- An update takes no replies and no read marks: to talk about one, open the bot's chat.
 """
 
 import json
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import ci_runs, maintenance_limits, run_triggers
 from .store import H, Problem
 
 ZONE = ZoneInfo("America/Los_Angeles")
-START_HOUR = 5  # the day's queue is built from 05:00 Pacific
+START_HOUR = 5  # the pump queues due bots from 05:00 Pacific
 RUN_LIMIT_S = 75 * 60  # a request whose run has not ended in this long is given up on
 PICKUP_LIMIT_S = 20 * 60  # ...and one no computer picked up in this long: move on (it may still post later)
 KIND = "update"  # the kind every new update and request is written as; older rows keep daily or weekly
-ALREADY_POSTED = "it had posted that day already"
-MANAGER_WAIT_S = 90 * 60  # a manager waits this long for late reports, then writes with what it has
-# A queued request's reason while its bot waits out a usage limit or its Paid by plan: it stays queued, is asked once
-# the bot can run, and no manager waits on it.
+ALREADY_POSTED = "it had posted since it was due"
+# A queued request's reason while its bot waits out a usage limit or its Paid by plan: it stays queued and is asked once
+# the bot can run; the rest of the queue goes on without it.
 WAIT_PREFIX = "waiting: "
 PAYER_WAITS = ("payer_wait", "cooling_off")
-# The reasons a request closed `skipped` under the old zero-work and bot skips: such a day still counts as asked, so
-# a bot skipped before the one cadence is not woken again in the same slot.
-LEGACY_ASKED_REASONS = ("no work since its last update", "nothing new to report")
 LEARNINGS_MAX = 15  # learnings a bot is handed in one request (the Learn step, PR5)
 CLEANUP_MAX = 8  # stale tasks and ❓ the update turn's cleanup lists
 TEAM_BODY_CHARS = 300  # a report's update as its manager's request quotes it
 # An update's shape (three bullets of work, plus any `Blocked:` and `Suggestion:` bullets) is asked for in the request
-# the writer reads (`_post_step`, `draft_instructions`), never checked at the door: rewriting for a linter cost bots
-# whole runs. A post is refused only when it is empty or past MAX_CHARS. `format_version` records the request a post
-# was written under.
+# the writer reads (`_post_step`), never checked at the door: rewriting for a linter cost bots whole runs. A post is
+# refused only when it is empty or past MAX_CHARS. `format_version` records the request a post was written under.
 FORMAT_VERSION = 2
 # BULLETS_MAX also bounds a rolling window that automations keep (automation_actions._pointer).
 BULLETS_MAX = 3
@@ -92,84 +67,85 @@ def today(at=None):
     return local_now(at).date().isoformat()
 
 
-EVERY_DAYS = (1, 30)  # how often an author writes its update, in days (update_settings.every_days)
-EVERY_DAYS_DEFAULT = 7
-FRIDAY = date(1970, 1, 2)  # cadence slots are aligned on Fridays, so a weekly author writes each Friday
-
-
-def slot(day, every_days):
-    """The most recent slot day on or before `day` for a cadence of `every_days`."""
-    when = date.fromisoformat(day)
-    return (when - timedelta(days=(when - FRIDAY).days % max(1, every_days))).isoformat()
-
-
-# A scheduled (not redo) request that counts as asked: sent, tried, posted, or skipped by the old zero-work rule.
-ASKED_SQL = "redo=0 AND (sent_at IS NOT NULL OR tries>0 OR state='posted' OR reason IN ({marks}))".format(
-    marks=",".join("?" * len(LEGACY_ASKED_REASONS))
-)
-
-
-def last_asked(c, author):
-    """The latest day this author was asked for an update: a scheduled request sent, tried, posted, or skipped by the
-    old zero-work rule, or one that was and was redone since (`asked_at`, kept by `requeue`). A request never sent
-    (the bot paused, busy all day) does not count, so the next day asks it."""
-    return c.execute(
-        f"SELECT max(day) FROM update_queue WHERE bot=? AND (asked_at IS NOT NULL OR {ASKED_SQL})",
-        (author, *LEGACY_ASKED_REASONS),
-    ).fetchone()[0]
-
-
-def is_due(c, author, day, every_days=None):
-    """Whether this author is asked on `day`: never asked yet, or not asked since its cadence's latest slot."""
-    every = settings(c, author)["every_days"] if every_days is None else every_days
-    last = last_asked(c, author)
-    return last is None or last < slot(day, every)
+EVERY_HOURS = (0, 720)  # how often a bot writes its update, in hours (update_settings.every_hours); 0 is off
+EVERY_HOURS_DEFAULT = 168
+# The stored cadence: hours, else a cadence kept in days before hours (the migration copies it; read here too).
+HOURS_SQL = "coalesce(s.every_hours, s.every_days * 24, %d)" % EVERY_HOURS_DEFAULT
 
 
 def settings(c, bot):
     # The Rules Owner speaks only on the private task it was asked to read; it cannot publish an update.
     if bot == H.RULES_OWNER:
-        return {"daily": False, "weekly": False, "every_days": EVERY_DAYS_DEFAULT}
-    row = c.execute("SELECT daily, weekly, every_days FROM update_settings WHERE bot=?", (bot,)).fetchone()
-    if not row:
-        return {"daily": True, "weekly": True, "every_days": EVERY_DAYS_DEFAULT}
-    return {"daily": bool(row["daily"]), "weekly": bool(row["weekly"]), "every_days": row["every_days"]}
+        return {"every_hours": 0}
+    row = c.execute(f"SELECT {HOURS_SQL} FROM update_settings s WHERE s.bot=?", (bot,)).fetchone()
+    return {"every_hours": row[0] if row else EVERY_HOURS_DEFAULT}
 
 
 def cadences(c, bots):
-    """`settings(c, bot)["every_days"]` for each of `bots`, in one read; the Rules Owner never writes one."""
+    """`settings(c, bot)["every_hours"]` for each of `bots`, in one read; the Rules Owner never writes one."""
     bots = sorted(set(bots) - {H.RULES_OWNER})
     if not bots:
         return {}
     held = dict(
         c.execute(
-            "SELECT bot, every_days FROM update_settings WHERE bot IN (" + ",".join("?" * len(bots)) + ")", bots
+            f"SELECT s.bot, {HOURS_SQL} FROM update_settings s WHERE s.bot IN (" + ",".join("?" * len(bots)) + ")",
+            bots,
         ).fetchall()
     )
-    return {bot: held.get(bot, EVERY_DAYS_DEFAULT) for bot in bots}
+    return {bot: held.get(bot, EVERY_HOURS_DEFAULT) for bot in bots}
 
 
-def set_settings(c, bot, daily=None, weekly=None, every_days=None):
-    now = settings(c, bot)
-    daily = now["daily"] if daily is None else bool(daily)
-    weekly = now["weekly"] if weekly is None else bool(weekly)
-    if bot == H.RULES_OWNER and (daily or weekly or every_days is not None):
+def set_settings(c, bot, every_hours):
+    if bot == H.RULES_OWNER and every_hours:
         raise Problem(
             "updates_unavailable", "The Rules Owner speaks only on its own task and cannot publish updates", 422
         )
-    every_days = now["every_days"] if every_days is None else every_days
     if (
-        isinstance(every_days, bool)
-        or not isinstance(every_days, int)
-        or not EVERY_DAYS[0] <= every_days <= EVERY_DAYS[1]
+        isinstance(every_hours, bool)
+        or not isinstance(every_hours, int)
+        or not EVERY_HOURS[0] <= every_hours <= EVERY_HOURS[1]
     ):
-        raise Problem("every_days", "every_days is a whole number of days from 1 to 30", 422)
+        raise Problem("every_hours", "every_hours is a whole number of hours from 0 (off) to 720", 422)
     c.execute(
-        "INSERT INTO update_settings(bot,daily,weekly,every_days) VALUES(?,?,?,?) ON CONFLICT(bot) DO UPDATE SET "
-        "daily=excluded.daily, weekly=excluded.weekly, every_days=excluded.every_days",
-        (bot, int(daily), int(weekly), every_days),
+        "INSERT INTO update_settings(bot,every_hours) VALUES(?,?) ON CONFLICT(bot) DO UPDATE SET "
+        "every_hours=excluded.every_hours",
+        (bot, every_hours),
     )
-    return {"daily": daily, "weekly": weekly, "every_days": every_days}
+    return {"every_hours": every_hours}
+
+
+def _clocks(c, bots=None):
+    """{bot: (every_hours, last)} for every active bot that publishes updates (or only `bots`): `last` is its latest
+    post or request sent, whichever is later, or None."""
+    where, args = "b.state='active' AND b.id<>?", [H.RULES_OWNER]
+    if bots is not None:
+        where += " AND b.id IN (" + ",".join("?" * len(bots)) + ")"
+        args += list(bots)
+    rows = c.execute(
+        f"SELECT b.id, {HOURS_SQL} AS hours, "
+        "(SELECT max(coalesce(u.updated_at, u.created_at)) FROM updates u WHERE u.bot=b.id) AS posted, "
+        "(SELECT max(q.sent_at) FROM update_queue q WHERE q.bot=b.id) AS asked "
+        f"FROM bots b LEFT JOIN update_settings s ON s.bot=b.id WHERE {where}",
+        args,
+    ).fetchall()
+    return {r["id"]: (r["hours"], max(r["posted"] or "", r["asked"] or "") or None) for r in rows}
+
+
+def _expired(hours, last, now):
+    return bool(hours) and (last is None or last <= H.shift(now, hours=-hours))
+
+
+def is_due(c, author, now=None):
+    """Whether this bot's latest update has gone stale: its cadence is on and has passed since its last post or
+    request."""
+    hours, last = _clocks(c, [author]).get(author, (0, None))
+    return _expired(hours, last, now or H.now())
+
+
+def due_bots(c, now=None):
+    """Every active bot whose update is stale now, with when it last posted or was asked: {bot: last}."""
+    now = now or H.now()
+    return {bot: last for bot, (hours, last) in _clocks(c).items() if _expired(hours, last, now)}
 
 
 # ----------------------------------------------------------------------------- the org chart
@@ -210,39 +186,29 @@ def depths(c, slugs):
 
 
 def visible_authors(c, auth, who, mine=False, scope=None):
-    """The authors whose updates `who` may read: bots they have Read on, and every person on the
-    chart (`human:<id>`), since a person's update is for the whole company. An external agent
-    (`who.agent`) is outside the company and sees only its bots. With `mine`, only
-    the bots they operate (for the owner, also bots with no operator) and their own update, the
-    Updates page's My bots filter (the count must match what the feed shows). With
-    `scope=direct`, only their direct reports on the org chart: the one level that alerts.
-    The feed, the tree and the Updates chat's turn (backend/updates_chat.py) all read through this."""
+    """The bots whose updates `who` may read: the bots they have Read on. With `mine`, only the bots they operate (for
+    the owner, also bots with no operator), the Alignment page's My bots filter. With `scope=direct`, only their direct
+    reports on the org chart: the one level that alerts. The feed and the Updates chat's turn (backend/updates_chat.py)
+    read through this."""
     from . import goals as G
-    from . import people as P
     from . import views
 
     readable = {slug for slug, level in auth.bot_accesses(c, who).items() if level["read"]}
-    if who.role in ("owner", "human") or (who.role == "bot" and not who.agent):
-        readable |= {H.human_actor(p["id"]) for p in P.visible_people(views.roster(c))}
     if mine:
         pid = H.actor_id(who.actor)
         operators = {r[0]: r[1] for r in c.execute("SELECT bot, owner_id FROM bot_config")}
         readable = {
-            slug
-            for slug in readable
-            if slug == who.actor
-            or operators.get(slug) == pid
-            or (not is_person(slug) and not operators.get(slug) and who.role == "owner")
+            slug for slug in readable if operators.get(slug) == pid or (not operators.get(slug) and who.role == "owner")
         }
     if scope == "direct":
         archived = H.archived_bots(c)
         reports = G.reports_of(who.actor, views.roster(c), views.entries(c), archived, True)
-        readable &= {a if H.actor_kind(a) == "human" else H.actor_id(a) for a in reports}
+        readable &= {H.actor_id(a) for a in reports if H.actor_kind(a) == "bot"}
     return readable
 
 
 def restricted_bots(c):
-    """The bots not every member may read: nothing of theirs goes into a person's company-wide update."""
+    """The bots not every member may read: their tasks stay out of another bot's request (`_hidden_for`)."""
     from . import bot_access as A
 
     return {
@@ -253,73 +219,56 @@ def restricted_bots(c):
 
 
 def readable_reports(c, author, chart=None):
-    """The direct reports whose updates go into this author's request. A person's update is read by everyone, so their
-    restricted bot reports are left out; a bot's leaves out the reports it may not read (`Auth.unreadable_bots`)."""
-    reports = direct_reports(c, author, chart)
-    if is_person(author):
-        hidden = restricted_bots(c)
-        return [a for a in reports if a not in hidden]
+    """The bot reports whose updates go into this bot's request, less the ones it may not read
+    (`Auth.unreadable_bots`)."""
     from . import teammate_access
     from .auth import Identity
 
-    bots = [a for a in reports if not is_person(a)]
+    bots = [a for a in direct_reports(c, author, chart) if not is_person(a)]
     levels = teammate_access.bot_levels(c, Identity(H.bot_actor(author), "bot"), bots) if bots else {}
-    return [a for a in reports if is_person(a) or levels.get(a, {}).get("read")]
+    return [a for a in bots if levels.get(a, {}).get("read")]
 
 
-def window(c, author, every_days=None, day=None):
-    """Where an author's request for `day` (today by default) counts from: its last update for an earlier day, so
-    redoing or replacing the day's own update keeps its window, but never more than its cadence ago."""
-    every = settings(c, author)["every_days"] if every_days is None else every_days
-    floor = H.shift(H.now(), days=-every)
-    row = c.execute(
-        "SELECT created_at FROM updates WHERE bot=? AND day<? ORDER BY day DESC, created_at DESC LIMIT 1",
-        (author, day or today()),
-    ).fetchone()
-    last = row[0] if row else None
+def _span_hours(c, author, every_hours=None):
+    """How far back a request reads: the bot's cadence, or a week while it is off (a redo still asks)."""
+    hours = settings(c, author)["every_hours"] if every_hours is None else every_hours
+    return hours or EVERY_HOURS_DEFAULT
+
+
+def window(c, author, every_hours=None):
+    """Where a bot's request counts from: its latest post, but never more than its cadence ago."""
+    floor = H.shift(H.now(), hours=-_span_hours(c, author, every_hours))
+    last = c.execute("SELECT max(coalesce(updated_at, created_at)) FROM updates WHERE bot=?", (author,)).fetchone()[0]
     return max(last or floor, floor)
 
 
-def request_window(c, author, day, redo=False, every_days=None):
+def request_window(c, author, day, redo=False, every_hours=None):
     """(since, until) a request for `day` reads its facts in: from its `window` with no end, or for a redo the cadence
-    up to that day's end, so nothing posted or run after the day leaks into a historical rewrite. Every fact a request
-    and its post read (finished tasks, reports' updates and their input links, run counts, goal signals) keeps both."""
-    every = settings(c, author)["every_days"] if every_days is None else every_days
+    up to that day's end (at least the day itself), so nothing posted or run after the day leaks into a historical
+    rewrite. Every fact a request reads (finished tasks, run counts, goal signals, reports' updates) keeps both."""
     if not redo:
-        return window(c, author, every, day), "9999"
-    start = datetime.combine(datetime.fromisoformat(day).date(), datetime.min.time(), ZONE)
+        return window(c, author, every_hours), "9999"
+    end = datetime.combine(datetime.fromisoformat(day).date() + timedelta(days=1), datetime.min.time(), ZONE)
     utc = lambda at: at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
-    return utc(start - timedelta(days=every - 1)), utc(start + timedelta(days=1))
+    return utc(end - timedelta(hours=max(24, _span_hours(c, author, every_hours)))), utc(end)
 
 
-def team_updates(c, author, day, since=None, reports=None, until="9999"):
-    """(each readable direct report's latest update posted in [`since`, `until`), the author's window; the reports
-    asked on `day` that have not posted for it, as (author, why) with the wait they are under or "") for a manager's
-    request. Each update row says whether it is flagged `meetings`, so a person's draft carries the flag up and a bot
-    never gets its text."""
+def team_updates(c, author, reports=None, until="9999"):
+    """Each readable direct report's latest update posted before `until`, whatever its age, for a manager's request:
+    the manager writes from what its reports last wrote, and never wakes one whose update is still fresh."""
     reports = readable_reports(c, author) if reports is None else reports
     if not reports:
-        return [], []
-    since = since or window(c, author, day=day)
-    marks = ",".join("?" * len(reports))
+        return []
     latest = {}
-    for r in c.execute(
-        f"SELECT id, bot, day, body, meetings FROM updates WHERE bot IN ({marks}) AND created_at>=? AND created_at<? "
-        "ORDER BY created_at, id",
-        (*reports, since, until),
-    ):
-        latest[r["bot"]] = dict(r)  # the newest of each report wins
-    posted = {r[0] for r in c.execute(f"SELECT bot FROM updates WHERE day=? AND bot IN ({marks})", (day, *reports))}
-    asked = {
-        r["bot"]: r["reason"] or ""
-        for r in c.execute(f"SELECT bot, reason FROM update_queue WHERE day=? AND bot IN ({marks})", (day, *reports))
-    }
-    missing = [
-        (a, asked[a][len(WAIT_PREFIX) :] if asked[a].startswith(WAIT_PREFIX) else "")
-        for a in reports
-        if a in asked and a not in posted
-    ]
-    return [latest[a] for a in reports if a in latest], missing
+    for report in reports:
+        row = c.execute(
+            "SELECT id, bot, day, body, meetings, coalesce(updated_at, created_at) AS at FROM updates "
+            "WHERE bot=? AND created_at<? ORDER BY coalesce(updated_at, created_at) DESC, id DESC LIMIT 1",
+            (report, until),
+        ).fetchone()
+        if row:
+            latest[report] = dict(row)
+    return [latest[a] for a in reports if a in latest]
 
 
 def steering_lines(c, author, reports, since, until="9999"):
@@ -329,8 +278,6 @@ def steering_lines(c, author, reports, since, until="9999"):
     shared = shared_tasks_sql(_hidden_for(c, author))
     out = []
     for report in reports:
-        if is_person(report):
-            continue
         actor = H.bot_actor(report)
         signal = c.execute(
             "SELECT k.signal, k.created_at FROM goal_checkins k JOIN goals g ON g.id=k.goal_id "
@@ -351,120 +298,40 @@ def steering_lines(c, author, reports, since, until="9999"):
     return out
 
 
-def _waited_out(row):
-    """Whether a held manager's own wait is over, so it is asked with what is in."""
-    return bool(row["held_at"]) and (H.parse_ts(H.now()) - H.parse_ts(row["held_at"])).total_seconds() >= MANAGER_WAIT_S
-
-
-def _holding(c, row, chart=None, seen=frozenset()):
-    """(waits, clock) for a queued request: whether a report is still queued or out, and whether this
-    manager's own 90-minute clock runs. A report that is itself a manager still waiting on its own
-    reports has not been asked yet, so the clock above it has not started, until that report's own
-    wait is over: a stack of managers busy all day still adds one wait each, not a day. `seen` stops a
-    `reports_to` loop."""
-    chart = chart or _chart(c)
-    seen = seen | {row["bot"]}
-    reports = direct_reports(c, row["bot"], chart)
-    if not reports:
-        return False, False
-    marks = ",".join("?" * len(reports))
-    rows = c.execute(f"SELECT * FROM update_queue WHERE day=? AND bot IN ({marks})", (row["day"], *reports)).fetchall()
-    # A report waiting out a usage limit or its plan may wait all day: its manager writes without it.
-    rows = [r for r in rows if not _report_waiting(c, r)]
-    if not any(r["state"] in ("queued", "sent") for r in rows):
-        return False, False
-    if any(
-        r["state"] == "queued" and r["bot"] not in seen and not _waited_out(r) and _holding(c, r, chart, seen)[0]
-        for r in rows
-    ):
-        return True, False
-    return True, True
-
-
-def waits_on_reports(c, row, chart=None):
-    """Whether a manager's request still waits for its reports. Its clock starts the first time it is
-    held with its reports asked (`held_at`, kept through a report's retry), and after `MANAGER_WAIT_S`
-    it is asked with what is in."""
-    waits, clock = _holding(c, row, chart)
-    if not waits or not clock:
-        return waits
-    if not row["held_at"]:
-        c.execute("UPDATE update_queue SET held_at=? WHERE id=?", (H.now(), row["id"]))
-        return True
-    return not _waited_out(row)
-
-
 def _label(c, author):
-    if is_person(author):
-        from . import people as P
-
-        p = P.person(author[6:], _chart(c)[0])
-        return (p or {}).get("name") or author[6:]
     bot = H.bot(c, author) or {}
     return bot.get("display_name") or bot.get("slug") or author
 
 
 # ----------------------------------------------------------------------------- the queue
-def build_queue(c, day, assistant=None):
-    """Today's requests, once: every active bot due on `day` (`is_due`), the deepest on the org chart first and the
-    quietest first among equals; then, with an `assistant`, a draft for each due person whose drafting is on. A redo
-    asked for today before 05:00 neither stops the build nor collides with it: that author keeps its redo row."""
-    if c.execute("SELECT 1 FROM update_queue WHERE day=? AND redo=0 LIMIT 1", (day,)).fetchone():
+DEPTH_BAND = 10_000  # more bots than one build ever queues
+
+
+def build_queue(c, day):
+    """Queue every bot that is due now (`due_bots`) and has no request queued or out, as `day`'s request: deepest on
+    the org chart first, the stalest first among equals. A bot asked earlier that day has its row put back in place."""
+    due = due_bots(c)
+    if not due:
         return 0
-    rows = c.execute(
-        "SELECT b.id, b.slug, (SELECT max(u.created_at) FROM updates u WHERE u.bot=b.id) last_update, "
-        "(SELECT last_turn_at FROM bot_status s WHERE s.bot=b.id) last_turn "
-        "FROM bots b WHERE b.state='active' AND b.id<>?",
-        (H.RULES_OWNER,),
-    ).fetchall()
-    rows = [r for r in rows if is_due(c, r["id"], day)]
-    depth = depths(c, [r["id"] for r in rows])
-    order = sorted(rows, key=lambda r: (-depth[r["id"]], r["last_update"] or "", r["last_turn"] or "", r["slug"]))
-    people = drafted_people(c) if assistant and (H.bot(c, assistant) or {}).get("state") == "active" else []
-    people = [a for a in people if is_due(c, a, day)]
-    depth = person_depths(c, people)
-    people.sort(key=lambda a: (-depth[a], a))
-    built = 0
-    for rank, author in enumerate([r["id"] for r in order] + people):
-        built += c.execute(
-            "INSERT INTO update_queue(id,bot,kind,day,rank,state) SELECT ?,?,?,?,?,'queued' "
-            "WHERE NOT EXISTS (SELECT 1 FROM update_queue WHERE bot=? AND day=?) ON CONFLICT DO NOTHING",
-            (H.new_id(), author, KIND, day, rank, author, day),
-        ).rowcount
-    return built
+    open_ = {r[0] for r in c.execute("SELECT DISTINCT bot FROM update_queue WHERE state IN ('queued','sent')")}
+    due = {bot: last for bot, last in due.items() if bot not in open_}
+    if not due:
+        return 0
+    depth = depths(c, list(due))
+    order = sorted(due, key=lambda bot: (-depth[bot], due[bot] or "", bot))
+    for n, bot in enumerate(order):
+        # Deepest first across builds too: a rank is its depth's band, then its place in this build.
+        requeue(c, bot, day, -depth[bot] * DEPTH_BAND + n, None, redo=0)
+    return len(order)
 
 
 def cycle_done(c, day):
-    """Whether today's cycle has nothing left to send or settle: no request for `day` is queued or out. The Update step
-    is pending until this is true; Maintenance asks it on each tick and at the end of a run."""
+    """Whether `day` has nothing left to send or settle: no request for it is queued or out. The Update step is pending
+    until this is true; Maintenance asks it on each tick and at the end of a run."""
     return (
         c.execute("SELECT 1 FROM update_queue WHERE day=? AND state IN ('queued','sent') LIMIT 1", (day,)).fetchone()
         is None
     )
-
-
-def drafted_people(c):
-    """The people on the chart whose Assistant drafts their update, as `human:<id>`: `people.update_draft` is the
-    switch, and `update_settings` under that key their cadence (weekly unless set)."""
-    from . import people as P
-
-    return [H.human_actor(p["id"]) for p in P.visible_people(_chart(c)[0]) if p.get("update_draft") is not False]
-
-
-def person_depths(c, authors):
-    """Each person's depth on the org chart (the people above them), so the deepest are drafted first."""
-    from . import people as P
-
-    roster = _chart(c)[0]
-    out = {}
-    for author in authors:
-        n, p, seen = 0, P.person(author[6:], roster), set()
-        while p and p.get("reports_to") and p["id"] not in seen:
-            seen.add(p["id"])
-            p = P.person(p["reports_to"], roster)
-            n += bool(p)
-        out[author] = n
-    return out
 
 
 def _busy(c, bot):
@@ -498,19 +365,6 @@ def _job_waiting(c, bot, job_id):
     return bool(job_id) and seen.get("job") == job_id and seen.get("reason") in PAYER_WAITS
 
 
-def _report_waiting(c, row):
-    """Whether a report's request waits out a usage limit or its plan: queued and passed over for it, or sent and its
-    released job refused for it. Either may wait all day."""
-    if row["state"] == "queued":
-        return (row["reason"] or "").startswith(WAIT_PREFIX)
-    if row["state"] != "sent" or not row["message_id"]:
-        return False
-    job = c.execute(
-        "SELECT id FROM jobs WHERE message_id=? AND state='queued' AND held=0", (row["message_id"],)
-    ).fetchone()
-    return bool(job) and _job_waiting(c, row["bot"], job["id"])
-
-
 def meeting_reader(who):
     """Whether `who` may read an update flagged `meetings`: the owner, or a person with an email on file, the
     same callers backend/sql.py lets read meetings. No bot, restricted or not, and no member without an email."""
@@ -531,6 +385,7 @@ def _kept(meetings, update="u"):
 
 
 def is_person(author):
+    """Whether an author key is a person's (`human:<id>`): only rows people's drafts left behind."""
     return str(author or "").startswith("human:")
 
 
@@ -580,12 +435,6 @@ def settle_sent(c, row):
         learning_feedback(c, row, posted)
         _finish(c, row, "posted")
         return False
-    if is_person(row["bot"]):
-        # The server's draft (`write_draft`) is under way; one that never finished is given up on.
-        if (H.parse_ts(H.now()) - H.parse_ts(row["sent_at"])).total_seconds() > PICKUP_LIMIT_S:
-            _finish(c, row, "missed", "its draft did not finish")
-            return False
-        return True
     job = c.execute(
         "SELECT j.id, j.state, j.held, j.wake_class, j.released, a.state attempt_state FROM jobs j "
         "LEFT JOIN attempts a ON a.id=j.attempt_id WHERE j.message_id=?",
@@ -768,8 +617,7 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
     the cleanup, check-ins or task filing again. Task facts are the ones every member may read (`shared_tasks_sql`):
     this request is in the bot's main session."""
     actor = H.bot_actor(bot)
-    every = settings(c, bot)["every_days"]
-    since, until = request_window(c, bot, day, redo, every)
+    since, until = request_window(c, bot, day, redo)
     slots = request_slots(c, bot, [] if redo else suggestion_items, since)
     if learning_items is not None:
         slots["learnings"] = [i["line"] for i in learning_items]
@@ -813,7 +661,7 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
         f"SELECT title FROM tasks WHERE owner_id=? AND {shared} AND status='open' ORDER BY updated_at DESC LIMIT 12",
         (actor,),
     ).fetchall()
-    asked = waiting_on_others(c, actor, shared, people_only=True)
+    asked = waiting_on_people(c, actor, shared)
     goals = c.execute(
         "SELECT id, title, status, status_source, status_note, status_by_id, status_at FROM goals WHERE owner_id=? "
         "AND (status IS NULL OR status NOT IN ('done','dropped')) ORDER BY rank LIMIT 5",
@@ -852,7 +700,7 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
         facts += ["Suggestions:", line(slots["suggestions"], str)]
     facts += learning_block + receipts
     reports = readable_reports(c, bot)
-    team, missing = team_updates(c, bot, day, since, reports, until)
+    team = team_updates(c, bot, reports, until)
     if reports:
         ask.insert(
             1,
@@ -866,18 +714,16 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
                 "whoever you report to."
             ),
         )
-        facts += ["Your team's latest updates:"]
-        # A bot may not read a flagged update: it learns that the report posted, not what.
+        facts += ["Your team's latest updates (each as of when it was posted):"]
+        # A flagged update is never a bot's to read: it learns that the report posted, not what.
         facts += [
-            f"{_label(c, u['bot'])} ({u['day']}):\n{_clip(u['body'], TEAM_BODY_CHARS)}"
+            f"{_label(c, u['bot'])} ({u['at'][:16].replace('T', ' ')} UTC):\n{_clip(u['body'], TEAM_BODY_CHARS)}"
             if not u["meetings"]
             else f"{_label(c, u['bot'])}: posted an update (not shown here)"
             for u in team
         ] or ["- (none yet)"]
-        if missing:
-            facts.append(
-                "No update from: " + ", ".join(_label(c, a) + (f" ({why})" if why else "") for a, why in missing)
-            )
+        if none := [a for a in reports if a not in {u["bot"] for u in team}]:
+            facts.append("No update yet from: " + ", ".join(_label(c, a) for a in none))
         if not retry and (lines := steering_lines(c, bot, reports, since, until)):
             facts += ["Your reports (since your last update):", *["- " + x for x in lines]]
         # The company's CI build time today, one line (backend/ci_runs.py digest_line), for the manager to report on.
@@ -891,33 +737,9 @@ def request_text(c, bot, day, redo=False, learning_items=None, batch_id=None, su
     return "\n".join(ask + facts)
 
 
-DRAFT_LIST_MAX = 8  # each of a draft's decisions, answers and comments
-DRAFT_SCAN_MAX = 40  # the person's latest messages of a kind looked at for those
-MEETINGS_MAX, MEETING_CHARS = 3, 600
-OWN = "they posted their own"
-
-
-def own_words(c, author, day):
-    """Whether the person wrote or edited their own update that day: then no draft is written for them, so none
-    lands beside their words."""
-    return (
-        c.execute(
-            "SELECT 1 FROM updates WHERE bot=? AND day=? AND (drafted_by IS NULL OR edited_by IS NOT NULL) LIMIT 1",
-            (author, day),
-        ).fetchone()
-        is not None
-    )
-
-
-DRAFT_INSTRUCTIONS = (
-    "You draft a person's update for their company from the facts given, in the first person, as they would "
-    "write it: what they did, do next and wait on. Use only the facts given; never invent work. "
-)
-
-
 def shared_tasks_sql(hidden, prefix=""):
-    """The rule every source of a person's draft is held to: a task that is not private and has no
-    restricted bot (`hidden`, as actors) as owner or requester, so every member may read it."""
+    """The rule every task fact of a request is held to: a task that is not private and has no restricted bot
+    (`hidden`, as actors) as owner or requester, so every member may read it."""
     rule = f"coalesce({prefix}private,1)=0"
     if hidden:
         from . import bot_access as A
@@ -926,16 +748,14 @@ def shared_tasks_sql(hidden, prefix=""):
     return rule
 
 
-# How an OK's answer reads in a draft.
-_ANSWER_WORDS = {"ok": "OK", "no": "Sent back", "again": "Asked to look again"}
-WAITING_MAX = 8  # tasks a request or a draft lists as waiting on someone else
+WAITING_MAX = 8  # tasks a request lists as waiting on a person
 WAITING_SCAN = 50  # newest open tasks whose waits are read for that list
 
 
-def waiting_on_others(c, actor, shared, *, people_only=False):
-    """The shared open tasks `actor` owns or asked for that wait on someone else, newest first: [{title, who}], `who`
-    being whom the first such wait names (backend/waiting_on.py; one read for all the tasks). `people_only` keeps only
-    waits on a person (an ask, a task that fell to one); otherwise a bot with the turn counts too, paused or not."""
+def waiting_on_people(c, actor, shared):
+    """The shared open tasks `actor` owns or asked for that wait on a person (an ask, a task that fell to one), newest
+    first: [{title, who}], `who` being whom the first such wait names (backend/waiting_on.py; one read for all the
+    tasks)."""
     rows = c.execute(
         f"SELECT id, title FROM tasks WHERE (owner_id=? OR requester_id=?) AND {shared} AND status='open' "
         "ORDER BY updated_at DESC LIMIT ?",
@@ -945,13 +765,7 @@ def waiting_on_others(c, actor, shared, *, people_only=False):
     out = []
     for row in rows:
         who = next(
-            (
-                w.who
-                for w in waits.get(row["id"]) or []
-                if w.who
-                and w.who != actor
-                and (w.state == "person" or (not people_only and w.state in ("bot", "paused")))
-            ),
+            (w.who for w in waits.get(row["id"]) or [] if w.who and w.who != actor and w.state == "person"),
             None,
         )
         if who:
@@ -959,164 +773,16 @@ def waiting_on_others(c, actor, shared, *, people_only=False):
     return out[:WAITING_MAX]
 
 
-def _shared_message(c, message, shared):
-    """The title of the task a person's message is on, when every task it names (its refs, the message it
-    answers, the run it came from: `task_privacy.message_tasks`) passes the shared rule; else None."""
-    from . import task_privacy as TP
-
-    try:
-        ids = TP.message_tasks(c, message, current=True)
-    except Problem:
-        return None
-    if not ids:
-        return None
-    marks = ",".join("?" * len(ids))
-    rows = {
-        r["id"]: r["title"]
-        for r in c.execute(f"SELECT id, title FROM tasks WHERE id IN ({marks}) AND {shared}", tuple(ids))
-    }
-    if len(rows) != len(ids):
-        return None
-    refs = H._json(message["refs"], {}) or {}
-    return rows.get(H.message_task_id({"refs": refs})) or next(iter(rows.values()))
-
-
 def _clip(text, n):
     text = " ".join(str(text or "").split())
     return text if len(text) <= n else text[:n].rsplit(" ", 1)[0] + "…"
 
 
-def draft_facts(c, author, day):
-    """Everything a person's draft is written from: what every member can already see. Their tasks that
-    are not private and have no restricted bot as owner or requester, their goals, their decisions and
-    comments on such tasks, the summaries of the shared meetings they were in, and their reports'
-    updates. Each list is bounded by their window (since their last update, never more than their cadence ago) and
-    capped. No chat is read here, so none can reach
-    the draft. Approvals stay out: only their owner, requester and recipient may read one. Returns (the
-    facts, whether a meeting summary or a flagged report's update went in), the draft's `meetings` flag."""
-    from . import people as P
-
-    name = _label(c, author)
-    since = window(c, author, day=day)
-    hidden = [H.bot_actor(slug) for slug in sorted(restricted_bots(c))]
-    shared = shared_tasks_sql(hidden)
-    done = c.execute(
-        f"SELECT title FROM tasks WHERE owner_id=? AND {shared} AND status IN ('done','closed') AND updated_at>=? "
-        "ORDER BY updated_at DESC LIMIT 12",
-        (author, since),
-    ).fetchall()
-    open_ = c.execute(
-        f"SELECT title FROM tasks WHERE owner_id=? AND {shared} AND status='open' ORDER BY updated_at DESC LIMIT 12",
-        (author,),
-    ).fetchall()
-    asked = waiting_on_others(c, author, shared)
-    goals = c.execute(
-        "SELECT title FROM goals WHERE owner_id=? AND (status IS NULL OR status NOT IN "
-        "('done','dropped')) ORDER BY rank LIMIT 5",
-        (author,),
-    ).fetchall()
-    # Their decisions: the stage they moved a shared task to (Done, Closed, or another stage), their own move or the
-    # engine's right after they said the stage's work is done (H.task_done answers "owner says done", then it moves)...
-    decided = c.execute(
-        "SELECT t.title, coalesce(s.name, e.new) AS new FROM history_events e "
-        "JOIN tasks t ON e.subject_type='task' AND t.id=e.subject_id LEFT JOIN stages s ON s.id=e.new "
-        "WHERE e.kind='move' AND e.old IS NOT NULL AND e.created_at>=? AND (e.actor_id=? OR e.actor_id=? AND "
-        "(SELECT a.actor_id || ' ' || a.kind || ' ' || coalesce(a.new, '') FROM history_events a "
-        "WHERE a.subject_type='task' AND a.subject_id=e.subject_id AND a.rowid<e.rowid ORDER BY a.rowid DESC LIMIT 1)"
-        f"=? || ' answer done') AND {shared_tasks_sql(hidden, 't.')} ORDER BY e.created_at DESC LIMIT ?",
-        (since, author, H.TICO_ACTOR, author, DRAFT_LIST_MAX),
-    ).fetchall()
-    # ...their answers to asks on shared tasks (the engine's answers, the newest of each ask and not taken back)...
-    answers = [
-        (r["title"], f"{_ANSWER_WORDS.get(r['answer'], r['answer'])}{': ' + r['notes'] if r['notes'] else ''}")
-        for r in c.execute(
-            "SELECT t.title, a.answer, a.notes FROM answers a JOIN visits v ON v.id=a.visit_id "
-            "JOIN tasks t ON t.id=v.task_id JOIN requirements q ON q.id=a.requirement_id "
-            "WHERE a.by_id=? AND a.undone_at IS NULL AND a.created_at>=? AND q.kind='ok' "
-            "AND a.answer NOT IN ('pushed_past','give') AND NOT EXISTS (SELECT 1 FROM answers later "
-            "WHERE later.visit_id=a.visit_id AND later.requirement_id=a.requirement_id AND later.undone_at IS NULL "
-            f"AND later.rowid>a.rowid) AND {shared_tasks_sql(hidden, 't.')} ORDER BY a.created_at DESC LIMIT ?",
-            (author, since, DRAFT_LIST_MAX),
-        ).fetchall()
-    ]
-    # ...then their comments; a message counts only when every task it names is shared.
-    said = lambda where: [
-        (title, m["body"])
-        for m in c.execute(
-            "SELECT * FROM message_refs WHERE sender_id=? AND deleted_at IS NULL AND created_at>=? AND "
-            + where
-            + " ORDER BY created_at DESC LIMIT ?",
-            (author, since, DRAFT_SCAN_MAX),
-        ).fetchall()
-        if (title := _shared_message(c, m, shared))
-    ][:DRAFT_LIST_MAX]
-    comments = said("kind IN ('say','ask') AND ref_task_id IS NOT NULL AND json_extract(refs,'$.comment')")
-    # The shared meetings they owned or were in (media.shared_meeting; sql.py has the same rule): live,
-    # not private, not deleted, with a summary.
-    email = ((P.person(author[6:], _chart(c)[0]) or {}).get("email") or "").strip().lower()
-    meetings = (
-        c.execute(
-            "SELECT m.title, m.notes, m.metadata FROM meetings m LEFT JOIN media_control mc ON mc.meeting_id=m.id "
-            "WHERE m.review_state='live' AND mc.deleted_at IS NULL AND json_extract(m.metadata,'$.kind')='meeting' "
-            "AND coalesce(json_extract(m.metadata,'$.private'),0)=0 AND trim(m.notes)<>'' AND m.created_at>=? AND ("
-            "lower(m.owner)=? OR EXISTS (SELECT 1 FROM json_each(json_extract(m.metadata,'$.calendar.attendees')) "
-            "WHERE lower(trim(value))=?) OR EXISTS (SELECT 1 FROM json_each(json_extract(m.metadata,'$.participants')) "
-            "WHERE lower(trim(json_extract(value,'$.email')))=?)) ORDER BY m.created_at DESC LIMIT ?",
-            (since, email, email, email, MEETINGS_MAX),
-        ).fetchall()
-        if email
-        else []
-    )
-    from .media import effective_audience
-
-    meetings = [row for row in meetings if effective_audience(H._json(row['metadata'], {})) == 'team']
-    line = lambda rows, f: "\n".join("- " + f(r) for r in rows) or "- (none)"
-    facts = [
-        f"{name}'s update for {day}.",
-        "",
-        "Finished since their last update:",
-        line(done, lambda r: r["title"]),
-        "Open:",
-        line(open_, lambda r: r["title"]),
-        "Waiting on someone else:",
-        line(
-            asked,
-            lambda r: f"{r['title']} ({_label(c, r['who'] if is_person(r['who']) else H.actor_id(r['who']))})",
-        ),
-        "Their goals:",
-        line(goals, lambda r: r["title"]),
-        "Their decisions:",
-        line(decided, lambda r: f"{r['title']}: {r['new']}"),
-        "Their answers:",
-        line(answers, lambda r: f"On {r[0]}: {_clip(r[1], 200)}"),
-        "Their comments on tasks:",
-        line(comments, lambda r: f"On {r[0]}: {_clip(r[1], 200)}"),
-        "Meetings they were in:",
-        line(meetings, lambda r: f"{r['title']}: {_clip(r['notes'], MEETING_CHARS)}"),
-    ]
-    team, missing = team_updates(c, author, day, since)
-    if team or missing:
-        facts += ["Their team's latest updates:"]
-        facts += [f"{_label(c, u['bot'])}:\n{_clip(u['body'], TEAM_BODY_CHARS)}" for u in team] or ["- (none yet)"]
-        if missing:
-            facts.append("No update from: " + ", ".join(_label(c, a) for a, _ in missing))
-    return "\n".join(facts), bool(meetings) or any(u["meetings"] for u in team)
-
-
-def draft_instructions():
-    return DRAFT_INSTRUCTIONS + (
-        f"Write three bullets in plain English: no title, headings or task ids, at most "
-        f"{LIMITS['bullet']} words a bullet and {LIMITS['words']} in all, plus a "
-        "`Blocked:` bullet for each blocker, if any. If the facts hold nothing new, write one honest bullet saying "
-        'so. Reply with one JSON object and nothing else: {"body": "- first bullet\\n- second bullet\\n- third '
-        'bullet"}.'
-    )
-
-
 def writer_for(c, settings, store=None, vault=None, gateway_model=None):
-    """The model a person's draft is written with: Tico Medium (or `gateway_model`) on the Tico AI Gateway under the two
-    Gateway models choices (backend/models_preset.py) while it is connected, else the company's own provider, or None
-    (no drafts). The gateway key is read from `store` at the call, never held by the writer."""
+    """The model the server writes short text with (flow opinions, Needs you order, catch-ups): Tico Medium (or
+    `gateway_model`) on the Tico AI Gateway under the two Gateway models choices (backend/models_preset.py) while it is
+    connected, else the company's own provider, or None. The gateway key is read from `store` at the call, never held
+    by the writer."""
     if settings.rehearsal:
         return None
     from clients import gateway as G, judge as J
@@ -1142,10 +808,10 @@ def writer_for(c, settings, store=None, vault=None, gateway_model=None):
 
 
 def own_model(record, env=None):
-    """(transport, key, model) for a draft on the company's own provider, or None when no enabled provider has a server
+    """(transport, key, model) for `writer_for` on the company's own provider, or None when no enabled provider has a server
     key. The default model's provider goes first; the rest follow in the order the owner enabled them. A provider the
     server cannot call (Cursor), or whose key it does not hold, is skipped. Models pi runs through OpenRouter are asked
-    through OpenRouter with OpenRouter's id, as the runner does. Drafts only: decisions are Jev's (backend/judge.py)."""
+    through OpenRouter with OpenRouter's id, as the runner does. Writing only: decisions are Jev's (backend/judge.py)."""
     import os
 
     from clients import judge as J, openrouter
@@ -1172,93 +838,6 @@ def own_model(record, env=None):
     return None
 
 
-def drafter(c, settings, author, assistant):
-    """Whose draft a person's update is labelled: their Assistant's, the owner's included (backend/assistant.py: one
-    Assistant for everyone)."""
-    return assistant
-
-
-DRAFT_LABEL = "update-draft"  # the spend row's label: a draft's model call under the decisions cap (`judge.spend`)
-
-
-def _draft_call(store, write, system, user):
-    """One draft model call, metered into the team's decision spend (`judge.metered`) as `update-draft`. A writer
-    returns no usage, so the call is charged at its ceiling and flagged `usage: unknown`, not priced. No writer is
-    an `unconfigured` call, which costs nothing."""
-    from clients import judge as J
-    from . import judge
-
-    if write is None:
-        raise J.JudgeError("unconfigured", "no model is set up to write a draft")
-    model = getattr(write, "model", "") or ""
-
-    def call():
-        return {"answers": True, "model": model, "answer": write(system, user)}
-
-    return judge.metered(store, [model], user, system, DRAFT_LABEL, call)["answer"]
-
-
-def _draft_failure(exc):
-    """The retry reason for a draft that did not come back."""
-    from clients import judge as J
-
-    if isinstance(exc, J.JudgeError) and exc.code == "spend_cap":
-        return "the team's decision spend cap is reached"
-    if isinstance(exc, J.JudgeError):
-        return "the draft model did not answer (" + exc.code + ")"
-    return "the draft model did not answer (" + type(exc).__name__ + ")"
-
-
-def write_draft(store, author, write, assistant):
-    """Draft the person's update Tico has out, with `write(system, user)`, and post it labelled. Runs
-    outside a transaction (the model call holds no lock). The call carries the instructions and
-    `draft_facts` and nothing else. Once they have posted their own words that day, nothing is drafted. A failed or unusable draft, whatever went wrong, is tried once more, at the back
-    of the queue."""
-    with store.read() as c:
-        row = c.execute("SELECT * FROM update_queue WHERE bot=? AND state='sent'", (author,)).fetchone()
-        if not row:
-            return None
-        assistant = drafter(c, store.settings, author, assistant)
-        own = own_words(c, author, row["day"])
-        if not own:
-            system = draft_instructions()
-            user, flagged = draft_facts(c, author, row["day"])
-    out = failed = None
-    if not own:
-        try:
-            out = _draft_call(store, write, system, user)
-        except Exception as exc:
-            failed = _draft_failure(exc)
-    with store.transaction() as c:
-        row = c.execute("SELECT * FROM update_queue WHERE id=? AND state='sent'", (row["id"],)).fetchone()
-        if not row:
-            return None
-        if own or own_words(c, author, row["day"]):
-            _finish(c, row, "posted", OWN)
-            return None
-        if out is None:
-            _retry_or_miss(c, row, failed)
-            return None
-        c.execute("SAVEPOINT update_draft")
-        try:
-            posted = post(c, author, out.get("body"), day=row["day"], drafted_by=assistant, meetings=flagged)
-        except Exception as exc:
-            # A model's answer can be any shape (a bare string raises AttributeError): nothing of it
-            # is kept, and the row is asked again rather than left out until it is given up on.
-            if not c.in_transaction:
-                raise
-            c.execute("ROLLBACK TO update_draft")
-            c.execute("RELEASE update_draft")
-            if isinstance(exc, Problem) and exc.code == "own_update":
-                _finish(c, row, "posted", OWN)
-            else:
-                _retry_or_miss(c, row, "its draft did not fit the format (" + type(exc).__name__ + ")")
-            return None
-        c.execute("RELEASE update_draft")
-        _finish(c, row, "posted")
-        return posted
-
-
 # How long a shipped update routine may wait for a warm session: a day, whatever the cadence (spec v4, item 10).
 SHIPPED_WAIT = 24 * 3600
 
@@ -1270,12 +849,8 @@ def shipped_release():
     return W.policy(wait=SHIPPED_WAIT, warm=True, deadline=W.RUN, session=W.FRESH)
 
 
-def send_request(c, row, assistant=None):
+def send_request(c, row):
     redo = bool(row["redo"]) if "redo" in row.keys() else False
-    if is_person(row["bot"]):
-        # No message: the server drafts it (`write_draft`), so no bot run is involved.
-        c.execute("UPDATE update_queue SET state='sent', message_id=NULL, sent_at=? WHERE id=?", (H.now(), row["id"]))
-        return None
     from . import learnings, suggestions
 
     items = [] if redo else learnings.pending(c, row["bot"], row["id"])
@@ -1316,26 +891,29 @@ def send_request(c, row, assistant=None):
     return message
 
 
-def dispatch(c, at=None, assistant=None, build=True):
-    """One step, from the scheduler's tick: settle the request that is out and send the next one. The scheduler uses
-    build=False: Maintenance's Update step builds the day's queue. Direct callers may still build it after 05:00
-    with `build`. At most one request is out at a time. With an `assistant`
-    (drafting is on), a person's draft is next once no bot can be asked: the caller writes it. A cadence changed
-    today applies from the next day's build: a row already queued is sent."""
+def dispatch(c, at=None, build=True):
+    """One step, from the scheduler's tick: settle the request that is out and send the next one. With `build` (from
+    START_HOUR), every bot that is due now is queued first (`build_queue`). At most one request is out at a time. A bot
+    that cannot be asked now (paused, busy, waiting out a limit) is passed over for the next one, never waited for."""
     settle_learnings(c)
     from . import suggestions
 
     suggestions.expire(c)
     local = local_now(at)
     day = local.date().isoformat()
+    # Requests people's drafts left in the queue: people write no updates.
+    c.execute(
+        "UPDATE update_queue SET state='skipped', done_at=?, reason='people write no updates' "
+        "WHERE bot LIKE 'human:%' AND state IN ('queued','sent')",
+        (H.now(),),
+    )
     if build and local.hour >= START_HOUR:
-        build_queue(c, day, assistant)
+        build_queue(c, day)
     # Every request out: one still going holds the queue; one waiting for a warm session does not.
     for out in c.execute("SELECT * FROM update_queue WHERE state='sent' ORDER BY sent_at").fetchall():
         if settle_sent(c, out):
             return None
-    # Today's requests first, then any redo of a past day an owner asked for.
-    chart = None
+    # Today's requests first, deepest first, then any redo of a past day an owner asked for.
     for row in c.execute(
         "SELECT q.* FROM update_queue q JOIN bots b ON b.id=q.bot WHERE q.state='queued' "
         "AND (q.day=? OR q.redo=1) ORDER BY q.day=? DESC, q.rank, q.id",
@@ -1348,44 +926,27 @@ def dispatch(c, at=None, assistant=None, build=True):
         if row["bot"] == H.RULES_OWNER:  # a request queued before it could not publish
             _finish(c, row, "skipped", "the Rules Owner publishes no update")
             continue
-        if not row["redo"] and day_update(c, row["bot"], row["day"], "id"):
-            # It posted that day already (a legacy daily on the migration day, its own post, a late retry): asked.
-            _finish(c, row, "posted", ALREADY_POSTED)
-            continue
+        if not row["redo"] and not row["tries"]:
+            if not settings(c, row["bot"])["every_hours"]:
+                _finish(c, row, "skipped", "its updates are off")
+                continue
+            if not is_due(c, row["bot"]):
+                # It posted since it was queued (its own post, an automation's, a late answer to an earlier request).
+                _finish(c, row, "posted", ALREADY_POSTED)
+                continue
         if wait := _would_wait(c, row["bot"]):
             c.execute("UPDATE update_queue SET reason=? WHERE id=?", (WAIT_PREFIX + wait, row["id"]))
             continue  # stays queued with nothing sent: asked once it can run
         if (row["reason"] or "").startswith(WAIT_PREFIX):
             c.execute("UPDATE update_queue SET reason=NULL WHERE id=?", (row["id"],))
         if _busy(c, row["bot"]):
-            continue  # asked later today, once its run is over
-        chart = chart or _chart(c)
-        if waits_on_reports(c, row, chart):
-            continue  # asked once its reports are in, or the wait is up
+            continue  # asked once its run is over
         if not maintenance_limits.allow(c, row["bot"]):
             continue  # refused for now: the row stays queued, and the next pass asks again
         send_request(c, row)
         maintenance_limits.record(c, row["bot"])  # one update request is one Maintenance wake
         return row["bot"]
-    drafting = set(drafted_people(c))
-    for row in c.execute(
-        "SELECT * FROM update_queue WHERE state='queued' AND day=? AND bot LIKE 'human:%' ORDER BY rank", (day,)
-    ).fetchall():
-        if (
-            own_words(c, row["bot"], day)
-            or c.execute("SELECT 1 FROM updates WHERE bot=? AND day=?", (row["bot"], day)).fetchone()
-        ):
-            _finish(c, row, "posted", OWN)
-            continue
-        if row["bot"] not in drafting or not assistant or (H.bot(c, assistant) or {}).get("state") != "active":
-            _finish(c, row, "skipped", "drafting is off")
-            continue
-        chart = chart or _chart(c)
-        if waits_on_reports(c, row, chart):
-            continue
-        send_request(c, row, assistant)
-        return row["bot"]
-    # A day that ends with bots never free leaves their requests behind; they are missed.
+    # A day that ends with bots never free leaves their requests behind; they are missed (and queued again while due).
     for row in c.execute("SELECT * FROM update_queue WHERE state='queued' AND day<? AND redo=0", (day,)).fetchall():
         waited = (row["reason"] or "").startswith(WAIT_PREFIX)
         _finish(c, row, "missed", row["reason"] if waited else "it was busy all day")
@@ -1403,16 +964,13 @@ def queue_row(c, author, day):
 def requeue(c, author, day, rank, reason, redo=None):
     """Ask this author again for `day`: its request for that day, whatever kind it was written as, goes back in the
     queue in place (keeping its redo mark unless `redo` is given); with none, a new one is written. One request per
-    author and day, so a legacy day never gets a second card. A scheduled request that was asked keeps that in
-    `asked_at` before its redo clears its send, so `last_asked` never forgets the slot."""
+    author and day, so a legacy day never gets a second card."""
     row = queue_row(c, author, day)
     if row:
         c.execute(
-            "UPDATE update_queue SET asked_at=coalesce(asked_at, CASE WHEN "
-            + ASKED_SQL
-            + " THEN coalesce(sent_at, done_at, ?) END), state='queued', rank=?, tries=0, redo=coalesce(?,redo), "
+            "UPDATE update_queue SET state='queued', rank=?, tries=0, redo=coalesce(?,redo), "
             "message_id=NULL, sent_at=NULL, done_at=NULL, held_at=NULL, reason=? WHERE id=?",
-            (*LEGACY_ASKED_REASONS, H.now(), rank, redo, reason, row["id"]),
+            (rank, redo, reason, row["id"]),
         )
         return
     c.execute(
@@ -1525,30 +1083,21 @@ def post(
     bot,
     body,
     day=None,
-    drafted_by=None,
     inputs=None,
-    replace_draft=False,
-    meetings=False,
-    reader=True,
     source=None,
     warning="",
     learnings_saved=None,
     suggestions_seen=None,
     delivery_batch_id=None,
 ):
-    """Store an update by `bot` (a bot id or `human:<id>`): its bullets. One per author and day: a post on a day that
-    already has one, of any kind, replaces it in place and keeps its kind, so a legacy day never gets a second card.
-    `headline` keeps one line, for places that show one (MCP summaries). `drafted_by` posts a draft for a person; the
-    person posting over it is an edit of that draft, or with `replace_draft` their own words. A draft never lands over
-    or beside words the person wrote or edited that day. `meetings` flags a draft written from meeting summaries
-    (`draft_facts`); an edit keeps the draft's flag, their own words clear it. `reader` is whether the person posting
-    is a meeting reader (`meeting_reader`): one who is not was never shown a flagged draft, so what they post over it
-    is their own words, and their reply links no flagged input. `source` is the automation run posting it
-    ({automation, run, task}); any other post clears it. `warning` is an org rule's warn line (org_rule_check), put
-    before the update. What the turn reports back is
-    stored as given: `learnings_saved` (how many learnings it kept), `suggestions_seen` (the suggestions it acted on)
-    and `delivery_batch_id` (the delivery it answers). Every post is written as the current format version. An empty
-    post, or one past MAX_CHARS, is refused."""
+    """Store a bot's update: its bullets. One per bot and day: a post on a day that already has one, of any kind,
+    replaces it in place and keeps its kind, so a legacy day never gets a second card. `headline` keeps one line, for
+    places that show one (MCP summaries). `inputs` are the reports' updates it was written from (by default each
+    readable report's latest). `source` is the automation run posting it ({automation, run, task}); any other post
+    clears it. `warning` is an org rule's warn line (org_rule_check), put before the update. What the turn reports back
+    is stored as given: `learnings_saved` (how many learnings it kept), `suggestions_seen` (the suggestions it acted
+    on) and `delivery_batch_id` (the delivery it answers). Every post is written as the current format version. An
+    empty post, or one past MAX_CHARS, is refused."""
     day = day or today()
     body = "\n".join(line.rstrip() for line in str(body or "").strip().splitlines() if line.strip())
     if not body:
@@ -1564,38 +1113,26 @@ def post(
     first = body.splitlines()[0]
     headline = MD_LINK.sub(r"\1", re.sub(r"^\s*[-*•]\s+", "", first))[:200]
     now = H.now()
-    existing = day_update(c, bot, day, "id, kind, drafted_by, edited_by, inputs, meetings")
-    if drafted_by and own_words(c, bot, day):
-        raise Problem("own_update", "They wrote their own update today; a draft does not replace it", 409)
+    existing = day_update(c, bot, day, "id, kind")
     if inputs is None:
         # A redo's post links the inputs its request was written from: the reports' updates up to that day's end.
         redone = c.execute("SELECT 1 FROM update_queue WHERE bot=? AND day=? AND redo=1", (bot, day)).fetchone()
-        since, until = request_window(c, bot, day, redo=redone is not None)
-        inputs = [u["id"] for u in team_updates(c, bot, day, since, until=until)[0]]
+        until = request_window(c, bot, day, redo=True)[1] if redone else "9999"
+        inputs = [u["id"] for u in team_updates(c, bot, until=until)]
     inputs_json = json.dumps(list(inputs)) if inputs else None
     source_json = json.dumps(source, sort_keys=True) if source else None
     seen_json = json.dumps([str(s) for s in suggestions_seen]) if suggestions_seen else None
-    if drafted_by:
-        draft, edited, flagged = drafted_by, None, int(bool(meetings))
-    elif existing and existing["drafted_by"] and not replace_draft and (reader or not existing["meetings"]):
-        draft, edited, flagged = existing["drafted_by"], bot, existing["meetings"]
-    else:
-        draft, edited, flagged = None, None, 0
     if existing:
         kind = existing["kind"]
         # A legacy week in review keeps no slides once it is written over: the bullets are the update.
         c.execute(
-            "UPDATE updates SET headline=?, body=?, slides=NULL, updated_at=?, drafted_by=?, edited_by=?, "
-            "inputs=?, meetings=?, source=?, format_version=?, learnings_saved=?, suggestions_seen=?, "
-            "delivery_batch_id=? WHERE id=?",
+            "UPDATE updates SET headline=?, body=?, slides=NULL, updated_at=?, inputs=?, source=?, format_version=?, "
+            "learnings_saved=?, suggestions_seen=?, delivery_batch_id=? WHERE id=?",
             (
                 headline,
                 body,
                 now,
-                draft,
-                edited,
                 inputs_json,
-                flagged,
                 source_json,
                 FORMAT_VERSION,
                 learnings_saved,
@@ -1604,14 +1141,12 @@ def post(
                 existing["id"],
             ),
         )
-        c.execute("DELETE FROM update_reads WHERE update_id=?", (existing["id"],))  # changed: unread again
         uid = existing["id"]
     else:
         kind, uid = KIND, H.new_id()
         c.execute(
-            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at,drafted_by,edited_by,"
-            "inputs,meetings,source,format_version,learnings_saved,suggestions_seen,delivery_batch_id) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at,inputs,source,format_version,"
+            "learnings_saved,suggestions_seen,delivery_batch_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 uid,
                 bot,
@@ -1621,10 +1156,7 @@ def post(
                 body,
                 now,
                 now,
-                draft,
-                edited,
                 inputs_json,
-                flagged,
                 source_json,
                 FORMAT_VERSION,
                 learnings_saved,
@@ -1647,7 +1179,7 @@ def post(
         from . import thread_cards
 
         thread_cards.post_card(c, uid, bot, day)
-    if (learnings_saved is not None or suggestions_seen is not None) and not is_person(bot):
+    if learnings_saved is not None or suggestions_seen is not None:
         batch = c.execute(
             "SELECT * FROM update_queue WHERE bot=? AND "
             + ("id=?" if delivery_batch_id else "day=? AND state='sent' ORDER BY rank, id LIMIT 1"),
@@ -1663,14 +1195,8 @@ def post(
                     "suggestions_seen": suggestions_seen,
                 },
             )
-    H.event(
-        c,
-        H.bot_actor(drafted_by) if drafted_by else author_actor(bot),
-        "update.post",
-        uid,
-        {"kind": kind, "day": day},
-    )
-    return with_inputs(c, one(c, uid), meetings=is_person(bot) and reader)
+    H.event(c, H.bot_actor(bot), "update.post", uid, {"kind": kind, "day": day})
+    return with_inputs(c, one(c, uid))
 
 
 def one(c, uid):
@@ -1698,54 +1224,6 @@ def archived(c, actor, uid):
     return bool(row and row["archived"])
 
 
-def inbox_ids(c, actor, readable, created_after=None, meetings=False):
-    """IDs in this person's default feed, for the existing Mark all read action. `meetings`: the reader
-    is a meeting reader (`meeting_reader`); else updates flagged `meetings` are left out, as in the feed."""
-    if not readable:
-        return []
-    clause, values = _only(sorted(readable))
-    where = [clause, f"NOT {_is_archived_sql()}", _kept(meetings)]
-    args = [actor, *values]
-    if created_after:
-        where.append("u.created_at>=?")
-        args.append(created_after)
-    return [
-        r["id"]
-        for r in c.execute(
-            "SELECT u.id FROM updates u LEFT JOIN update_archive_overrides ao ON ao.update_id=u.id AND ao.actor=? "
-            "WHERE " + " AND ".join(where),
-            args,
-        ).fetchall()
-    ]
-
-
-def thread(c, uid):
-    """Replies to an update (messages carrying refs.update) and the bot's answers to them."""
-    replies = [
-        dict(r)
-        for r in c.execute(
-            "SELECT id, sender_id, recipient_id, body, created_at, conversation_id FROM messages "
-            "WHERE json_extract(refs,'$.update')=? ORDER BY created_at",
-            (uid,),
-        )
-    ]
-    ids = [r["id"] for r in replies]
-    answers = (
-        [
-            dict(r)
-            for r in c.execute(
-                "SELECT id, sender_id, recipient_id, body, created_at, conversation_id, in_reply_to FROM messages WHERE in_reply_to IN ("
-                + ",".join("?" * len(ids))
-                + ") ORDER BY created_at",
-                ids,
-            )
-        ]
-        if ids
-        else []
-    )
-    return sorted(replies + answers, key=lambda m: m["created_at"])
-
-
 def _only(bots, column="u.bot"):
     """The SQL for "updates of these bots" (`bots` is the ids the caller may read), so pages and
     counts are cut in the query and a hidden bot's updates leave no gap or number behind."""
@@ -1757,7 +1235,6 @@ def listing(
     actor,
     readable,
     bot=None,
-    unread=False,
     before=None,
     limit=40,
     archive=False,
@@ -1766,12 +1243,11 @@ def listing(
     meetings=False,
     brief=False,
 ):
-    """The feed, newest first, with this person's read state, reply counts, and the requests that
-    ended without an update (so a silent bot shows). `readable` is the set of bots to show; `may_read`,
-    all the authors they may read, decides a card's links, so My bots or direct reports narrow the
-    cards but not what a card was written from. Without `meetings` (`meeting_reader`), an update
-    flagged `meetings` is left out, and so is any link to one. `brief`: the updates with their read state and the
-    unread count only, as Home's Updates card shows them (no inputs, replies, missed requests or today's queue)."""
+    """The feed, newest first, with the requests that ended without an update (so a silent bot shows). `readable` is
+    the set of bots to show; `may_read`, all the bots they may read, decides a card's links, so My bots or direct
+    reports narrow the cards but not what a card was written from. Without `meetings` (`meeting_reader`), an update
+    flagged `meetings` is left out, and so is any link to one. `brief`: the updates only, as Home's Updates card shows
+    them (no inputs, missed requests or today's queue)."""
     where, args = [_kept(meetings)], []
     if not readable:
         where.append("0")
@@ -1784,19 +1260,16 @@ def listing(
         where.append("u.bot=?")
         args.append(bot)
     is_archived = _is_archived_sql()
-    if unread:
-        where.append("r.read_at IS NULL")
     if not include_archive:
         where.append(is_archived if archive else f"NOT {is_archived}")
     if before:
         where.append("u.created_at<?")
         args.append(before)
     rows = c.execute(
-        f"SELECT u.*, r.read_at, CASE WHEN {is_archived} THEN 1 ELSE 0 END AS archived "
-        "FROM updates u LEFT JOIN update_reads r ON r.update_id=u.id AND r.actor=? "
+        f"SELECT u.*, CASE WHEN {is_archived} THEN 1 ELSE 0 END AS archived FROM updates u "
         "LEFT JOIN update_archive_overrides ao ON ao.update_id=u.id AND ao.actor=? "
         "WHERE " + " AND ".join(where) + " ORDER BY u.created_at DESC LIMIT ?",
-        (actor, actor, *args, limit),
+        (actor, *args, limit),
     ).fetchall()
     items = []
     for row in rows:
@@ -1805,27 +1278,12 @@ def listing(
             if brief
             else with_inputs(c, _decode(row), readable if may_read is None else may_read, meetings)
         )
-        item["read"] = bool(item.pop("read_at"))
         item["archived"] = bool(row["archived"])
         items.append(item)
     if brief:
-        return {"updates": items, "unread": count_unread(c, actor, readable, meetings)}
-    # Every row's replies in one pass over messages: a count a row read all of them once each, 40 times a page.
-    replies = (
-        dict(
-            c.execute(
-                "SELECT json_extract(refs,'$.update') AS u, count(*) FROM messages WHERE json_extract(refs,'$.update') IN (%s) "
-                "GROUP BY u" % ",".join("?" * len(items)),
-                [item["id"] for item in items],
-            ).fetchall()
-        )
-        if items
-        else {}
-    )
-    for item in items:
-        item["replies"] = replies.get(item["id"], 0)
+        return {"updates": items}
     missed = []
-    if not unread and not before and not archive and not include_archive:
+    if not before and not archive and not include_archive:
         for row in c.execute(
             "SELECT bot, kind, day, reason, done_at FROM update_queue WHERE state='missed' "
             "AND day>=? ORDER BY done_at DESC",
@@ -1834,36 +1292,13 @@ def listing(
             late = c.execute("SELECT 1 FROM updates WHERE bot=? AND day=?", (row["bot"], row["day"])).fetchone()
             if not late and row["bot"] in readable and (not bot or row["bot"] == bot):
                 missed.append(dict(row))
-    unread_count = count_unread(c, actor, readable, meetings)
     queue = c.execute("SELECT state, count(*) n FROM update_queue WHERE day=? GROUP BY state", (today(),)).fetchall()
     return {
         "updates": items,
         "missed": missed,
-        "unread": unread_count,
         "next_before": items[-1]["created_at"] if len(items) >= limit else None,
         "today": {r["state"]: r["n"] for r in queue},
     }
-
-
-def count_unread(c, actor, readable, meetings=False):
-    """How many updates of the last two weeks this person has not read (the badge), counted as the feed
-    shows them: without `meetings`, flagged updates are not counted."""
-    if not readable:
-        return 0
-    clause, values = _only(sorted(readable))
-    is_archived = _is_archived_sql()
-    return c.execute(
-        "SELECT count(*) FROM updates u LEFT JOIN update_reads r ON r.update_id=u.id AND r.actor=? "
-        "LEFT JOIN update_archive_overrides ao ON ao.update_id=u.id AND ao.actor=? "
-        f"WHERE r.read_at IS NULL AND u.created_at>=? AND {clause} "
-        f"AND NOT {is_archived} AND {_kept(meetings)}",
-        (actor, actor, H.shift(H.now(), days=-14), *values),
-    ).fetchone()[0]
-
-
-def author_of(actor):
-    """The author key an actor posts as: `human:<id>` for a person, the id for a bot."""
-    return actor if H.actor_kind(actor) == "human" else H.actor_id(actor)
 
 
 def set_archived(c, actor, ids, archived=True):
@@ -1891,14 +1326,4 @@ def set_archived(c, actor, ids, archived=True):
                 )
             else:
                 c.execute("DELETE FROM update_archive_overrides WHERE update_id=? AND actor=?", (uid, actor))
-    return len(ids)
-
-
-def mark(c, actor, ids, read=True):
-    now = H.now()
-    for uid in ids:
-        if read:
-            c.execute("INSERT OR IGNORE INTO update_reads VALUES(?,?,?)", (uid, actor, now))
-        else:
-            c.execute("DELETE FROM update_reads WHERE update_id=? AND actor=?", (uid, actor))
     return len(ids)

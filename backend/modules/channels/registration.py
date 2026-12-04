@@ -393,9 +393,6 @@ class Calls:
     def announce(self, c: Any, auth: Any, rid: str, meta: dict[str, Any]) -> None:
         _meetings.announce(c, auth, rid, meta)
 
-    def pending_count(self, c: Any, who: Any) -> int:
-        return int(_meetings.pending_count(c, who))
-
     def revoke_saved(self, c: Any, rid: str) -> None:
         _meeting_audience.revoke_saved(c, rid)
 

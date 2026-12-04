@@ -38,7 +38,6 @@ def test_pending_hidden_from_owner_participants_bots_search_sql_and_send(api):
     rid = made['id']
     assert made['review_state'] == 'pending'
     assert queue(api)['count'] == queue(api)['pending_count'] == 1
-    assert get(api, 'updates/unread', 'ben-test')['meetings_pending'] == 1
     assert api.get('/api/meetings', headers=headers('ben-test')).json() == []
     _, _, attempt = setup_attempt(api)
     for token in ('ana-test', 'cara-test', attempt['token']):

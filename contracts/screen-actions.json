@@ -13492,30 +13492,6 @@
       }
     },
     {
-      "id": "updates.markRead",
-      "title": "Mark updates read",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {
-          "ids": {
-            "maxItems": 200,
-            "type": "array",
-            "items": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200,
-              "description": "an update id"
-            }
-          },
-          "read": {
-            "type": "boolean"
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    {
       "id": "updates.open",
       "title": "Open an update beside its author on Alignment",
       "kind": "view",
@@ -13548,16 +13524,16 @@
             "maxLength": 200,
             "description": "a bot id"
           },
-          "every_days": {
+          "every_hours": {
             "type": "integer",
-            "minimum": 1,
-            "maximum": 30,
-            "description": "days between updates, 1 to 30"
+            "minimum": 0,
+            "maximum": 720,
+            "description": "hours between updates, 0 (off) to 720"
           }
         },
         "required": [
           "bot",
-          "every_days"
+          "every_hours"
         ],
         "additionalProperties": false
       }

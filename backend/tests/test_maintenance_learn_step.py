@@ -800,7 +800,7 @@ def test_learnings_night_counts_one_item_in_the_singular(api):
 
 def test_a_slow_cadence_binds_every_item_its_request_shows(api):
     with api.app.state.store.transaction() as c:
-        updates.set_settings(c, "ops", every_days=14)
+        updates.set_settings(c, "ops", 14 * 24)
         task = H.task_create(
             c, "human:ana", "Invoice rules", "Friday is the cutoff.", "bot:ops", lint=False, private=False
         )

@@ -79,20 +79,6 @@ def test_archive_batches_are_human_only_permission_checked_and_atomic(api):
             is None
         )
 
-    rejected_read = api.post(
-        "/api/v2/updates/read",
-        json={"ids": [ops_update["id"], private_update["id"]]},
-        headers=headers("ben-test", "mixed-read"),
-    )
-    assert rejected_read.status_code == 404
-    with api.app.state.store.read() as c:
-        assert (
-            c.execute(
-                "SELECT 1 FROM update_reads WHERE update_id=? AND actor='human:ben'", (ops_update["id"],)
-            ).fetchone()
-            is None
-        )
-
     bot_attempt = api.post(
         "/api/v2/updates/archive",
         json={"ids": [ops_update["id"]], "archived": True},
@@ -126,4 +112,4 @@ def test_archive_and_explicit_history_filters_are_in_the_stable_contract(api):
         item = updates.post(c, bot_id(c, "ops"), "- Retain this history")
     response = api.post("/api/v2/updates/archive", json={"ids": [item["id"]], "archived": True}, headers=headers())
     assert response.status_code == 200, response.text
-    assert set(response.json()) == {"updated", "archived", "unread"}
+    assert set(response.json()) == {"updated", "archived"}

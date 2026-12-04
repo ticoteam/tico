@@ -309,7 +309,7 @@ Everything below is how the Tico project's own Support Agent works tickets at HQ
    and a bug's Support task stays open while Engineering works. A confirmed docs answer records the reply and settles the
    task if the customer has sent no newer message. A later customer message reopens the task. HQ emails the reply when
    account mail is set up and the ticket has an address. Offer manual email only after confirmed non-delivery.
-5. **The daily update** counts tickets opened, replies posted and drafts waiting, so they show on the Updates page.
+5. **Its update** counts tickets opened, replies posted and drafts waiting, so they show on the Updates page.
 
 Tico queues each reply against the latest customer message the draft covers. HQ checks that ID when it records the
 reply. If a newer message arrived, the action is blocked and the Support Agent reads the ticket and queues a fresh draft.

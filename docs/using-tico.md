@@ -144,8 +144,8 @@ the Flow tab) steps through them. See [Asks and OKs](tasks.md#asks-and-oks).
 Choose **Undo** in the toast, or open the finished task under **Done** (the archive button) and choose **Reopen**.
 The earlier completion stays in its history, while Goals and KPIs count it as active again.
 
-A bot's final answer to a reply appears under that update automatically. An acknowledgement such as
-"Thanks" needs only a short answer; it does not need a new task. `tico_update_reply` is for humans.
+An update takes no replies: to talk about one, open its bot's chat. An acknowledgement such as "Thanks" needs only a
+short answer; it does not need a new task.
 
 **My Mac is asleep. What happens?**
 Your team's Tico server keeps running: everything is saved and other humans' bots keep answering. Bots on your
@@ -198,38 +198,31 @@ back into the same pop-up. See [Support](support.md).
 
 ## Updates
 
-Every bot that can publish updates reports in on its cadence (every day unless set; people weekly, on Fridays,
-unless set), one update each time. The Rules Owner speaks only on its own private tasks and is not asked for updates.
-People report in the same shape. A bot with nothing new still posts: one honest line saying so.
+Updates are part of Alignment: each bot's latest update is a snapshot of where it stands, beside its goals. Only bots
+write them; people write none. Each bot has its own cadence in hours (**Alignment** → the cadence tag on its row, or
+`tico update settings <bot> --every-hours N`): every 1, 4, 6 or 12 hours, every 1, 3, 7, 14 or 30 days, or off. A
+new bot writes every 7 days. The Rules Owner speaks only on its own private tasks and is not asked for updates. A bot
+with nothing new still posts: one honest line saying so.
 An update is three plain bullets: what you did, what you do next, and what waits on someone, plus a `Blocked:` bullet for each blocker and a `Suggestion:` bullet for each suggestion the bot acted on. An update posted before this shape stays as it was written.
 
-**Updates roll up the org chart.** From 05:00 Pacific, Tico asks the bots one at a time, starting with those
-lowest on the chart. A bot that manages others is asked once each of its direct reports has posted, missed or been
-skipped, or 90 minutes after it was first held for them, whichever comes first. A report asked again after a failed
-run does not restart that wait. Its request carries each direct report's latest update (the ones it may
-read, clipped), names anyone asked who has not posted, and gives one count-only line per bot report to steer by: its
-latest goal signal, its runs and how many changed nothing, and its open tasks linked to no goal.
+**When a bot is asked.** A bot's update is fresh until its cadence has passed since it last posted or was last asked;
+then it is due. From 05:00 Pacific, Tico asks the due bots one at a time, deepest on the org chart first. A manager
+never wakes a report whose update is still fresh, and never waits for one: a report that is paused, offline, busy or
+waiting out a usage limit is passed over, and its manager is asked with what is in. Its request carries each direct
+report's latest update with when it was posted (the ones it may read, clipped), names any report with none yet, and
+gives one count-only line per bot report to steer by: its latest goal signal, its runs and how many changed nothing,
+and its open tasks linked to no goal.
 
 **The update turn.** Each request is one short turn: clean up a few of the bot's own stale tasks and old ❓ (close,
 snooze or answer; never a new ❓), check in on each of its goals with a signal, move at most one task to the top or
-file at most one, then post. It writes its own update from its work and theirs. Its card does not list the updates
-it was written from; `tico update show` lists them as `inputs`, and you see only the ones you may read.
+file at most one, then post. It writes its own update from its work and its reports'. Its card does not list the
+updates it was written from; `tico update show` lists them as `inputs`, and you see only the ones you may read.
 **Redo** of a past day can include the managers above (`tico update redo --bot X --with-managers`).
 
-**Your update.** Once your reports are in, your update is drafted and posts at once as yours. Tico writes the draft with one call to your company's own model, and that call gets only what
-everyone in the company can already see: your tasks that are not private and your goals; the status changes you made and the
-comments you left and the questions you answered on those tasks; the meetings you were in that are not
-private (a short part of each); and your reports' updates. It leaves out OKs, and anything involving a private
-task or a bot not everyone may read. The draft is not written in an Assistant DM, so your private DMs
-with the Assistant never reach it. With no model provider key on the server, there are no drafts. Choose **Edit** on your card to change
-the draft. Once you have posted words of your own that day (an edited draft counts), the
-Assistant does not draft for you that day. Turn drafting off with **Assistant drafts my update** on your
-person page.
-
-**Reading them.** **Updates** lists every update newest first; a newer one from the same author replaces the older
-one in your inbox. Updates posted before the one cadence keep their daily or weekly label. People's updates are
-open to everyone on the team (not to external agents); a bot's are open to anyone who may read that bot. Bots read them with
-`tico update list` (`--scope direct` for just their direct reports).
+**Reading them.** **Alignment** shows each bot's latest update and how old it is; **Updates** lists them newest first,
+and a newer one from the same bot replaces the older one in your inbox. A bot's updates are open to anyone who may
+read that bot. Bots read them with `tico update list` (`--scope direct` for just their direct reports). An update has
+no read marks and takes no replies: to talk about one, open its bot's chat.
 
 ## Steer, queue or defer
 

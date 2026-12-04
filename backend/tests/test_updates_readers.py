@@ -1,147 +1,80 @@
-"""A person's drafted update whose facts held a meeting summary, or a report's update that did, is flagged
-`meetings` and read only by meeting readers (the owner and people with an email on file, as backend/sql.py
-reads meetings): any bot, restricted or not, and a member with no email get it as not found, and the feed,
-counts, links and batch actions leave it out. Fixtures are made-up strings only."""
+"""People write no updates, but databases still hold rows people's drafts left behind (`human:<id>`), some flagged
+`meetings` because their facts held a meeting summary. No reader gets a person's row, and a row flagged `meetings` stays
+out for anyone who may not read meetings (backend/sql.py's rule: the owner and people with an email on file): any bot
+and a member with no email get it as not found, and the feed, links and batch actions leave it out. Fixtures are
+made-up strings only."""
 
 import json
 
 from backend import updates
 from backend.auth import Identity
 from backend.store import H
-from backend.tests.helpers.api import get, post, restrict, setup_attempt  # noqa: F401
+from backend.tests.helpers.api import get, post, setup_attempt
 
 DAY = "2026-09-29"
-NOTE = "Synthetic meeting note alpha"
 
 
-def draft(store, author, body):
-    """Run one person's draft the way the queue does, returning (the posted update, the facts the model saw)."""
+def legacy(store, author, body, meetings=0, inputs=None, day=DAY):
+    """A row as an earlier version wrote it."""
+    uid = H.new_id()
     with store.transaction() as c:
         c.execute(
-            "INSERT INTO update_queue(id,bot,kind,day,rank,state,sent_at) VALUES(?,?,'update',?,0,'sent',?) "
-            "ON CONFLICT(bot,kind,day) DO UPDATE SET state='sent', sent_at=excluded.sent_at",
-            (H.new_id(), author, DAY, H.now()),
+            "INSERT INTO updates(id,bot,kind,day,headline,body,created_at,updated_at,drafted_by,meetings,inputs) "
+            "VALUES(?,?,'update',?,?,?,?,?,?,?,?)",
+            (uid, author, day, body, body, H.now(), H.now(), "assistant", meetings, json.dumps(inputs or [])),
         )
-    seen = []
-    posted = updates.write_draft(store, author, lambda system, user: seen.append(user) or {"body": body}, "assistant")
-    return posted, seen[0]
+    return uid
 
 
-def flag(store, uid):
-    with store.read() as c:
-        return c.execute("SELECT meetings FROM updates WHERE id=?", (uid,)).fetchone()[0]
-
-
-def test_a_draft_that_drew_on_meetings_is_read_only_by_meeting_readers(api, monkeypatch):
-    monkeypatch.setattr(updates, "today", lambda at=None: DAY)
+def test_a_persons_legacy_update_is_no_ones_and_a_flagged_one_reaches_only_meeting_readers(api, monkeypatch):
     monkeypatch.setitem(api.app.state.auth.settings.test_identities, "dan-test", Identity("human:dan", "human", ""))
-    post(api, "humans/ben", {"reports_to": "ana"})
     store = api.app.state.store
     with store.transaction() as c:
-        restrict(c, "finance", people=["ana"])
         c.execute("INSERT INTO humans(id,name,email) VALUES('dan','Dan',NULL)")
-        c.execute(
-            "INSERT INTO meetings(id,title,owner,metadata,notes,created_at,updated_at,review_state) "
-            "VALUES('m1','Synthetic sync','zed@acme.example',?,?,?,?,'live')",
-            (json.dumps({"kind": "meeting", "calendar": {"attendees": ["ben@acme.example"]}}), NOTE, H.now(), H.now()),
-        )
-    ben, facts = draft(store, "human:ben", "- Synthetic draft bullet one")
-    assert NOTE in facts and flag(store, ben["id"]) == 1
-    cara, facts = draft(store, "human:cara", "- Synthetic draft bullet two")
-    assert NOTE not in facts and flag(store, cara["id"]) == 0, "no meeting summary, no flag"
-    ana, facts = draft(store, "human:ana", "- Synthetic draft bullet three")
-    assert NOTE not in facts and "Synthetic draft bullet one" in facts and flag(store, ana["id"]) == 1, (
-        "a report's flag carries up"
-    )
-    # Ana replaces her draft with her own words: unflagged, still linked to Ben's update it was written from.
-    own = post(api, "updates", {"body": "- Synthetic own words", "replace_draft": True})["update"]
-    assert own["id"] == ana["id"] and flag(store, ana["id"]) == 0
+    person = legacy(store, "human:ben", "- Synthetic person bullet")
+    flagged_person = legacy(store, "human:ben", "- Synthetic flagged person bullet", meetings=1, day="2026-09-28")
+    flagged_bot = legacy(store, "ops", "- Synthetic flagged bot bullet", meetings=1)
+    with store.transaction() as c:
+        plain = updates.post(c, "ops", "- Synthetic plain bullet", day="2026-09-30", inputs=[flagged_bot, person])
 
-    tokens = {
-        "bot": setup_attempt(api, "ops")[2]["token"],
-        "restricted bot": setup_attempt(api, "finance")[2]["token"],
-        "member with no email": "dan-test",
-    }
+    bot_token = setup_attempt(api, "ops")[2]["token"]
     missing = api.get("/api/v2/updates/" + H.new_id(), headers={"Authorization": "Bearer ana-test"})
-    for who, token in tokens.items():
-        auth = {"Authorization": "Bearer " + token}
-        shown = api.get("/api/v2/updates/" + ben["id"], headers=auth)
-        assert (shown.status_code, shown.json()) == (missing.status_code, missing.json()), who + ": exactly not found"
-        feed = get(api, "updates", token=token)
-        ids = [u["id"] for u in feed["updates"]]
-        assert ben["id"] not in ids and cara["id"] in ids and ana["id"] in ids, who
-        assert feed["unread"] == sum(not u["read"] for u in feed["updates"]), who + ": the badge counts the feed"
-        assert get(api, "updates/unread", token=token)["unread"] == feed["unread"], who
-        assert "Synthetic draft bullet one" not in json.dumps(feed), who
-        assert get(api, "updates/" + ana["id"], token=token)["update"]["inputs"] == [], who + ": no link to it"
-        assert ben["id"] not in json.dumps(feed), who
-    post(api, "updates/read", {"ids": [ben["id"]]}, token="dan-test", expected=404)
-    post(api, "updates/archive", {"ids": [ben["id"]], "archived": True}, token="dan-test", expected=404)
-    assert post(api, "updates/read", {"all": True}, token="dan-test")["marked"] == 2, "mark all skips it too"
-
-    for token in ("ana-test", "ben-test", "cara-test"):  # the owner and people with an email
-        assert get(api, "updates/" + ben["id"], token=token)["update"]["body"] == "- Synthetic draft bullet one"
-        assert ben["id"] in [u["id"] for u in get(api, "updates", token=token)["updates"]]
-        assert [i["id"] for i in get(api, "updates/" + ana["id"], token=token)["update"]["inputs"]] == [ben["id"]]
-
-    # Ben edits his draft: still flagged. A redraft recomputes it; his own words clear it.
-    post(api, "updates", {"body": "- Synthetic edited bullet"}, token="ben-test")
-    assert flag(store, ben["id"]) == 1
-    get(api, "updates/" + ben["id"], token=tokens["bot"], expected=404)
-    with store.transaction() as c:
-        c.execute("UPDATE updates SET edited_by=NULL WHERE id=?", (ben["id"],))  # as if never edited
-        c.execute("DELETE FROM meetings WHERE id='m1'")
-    again, facts = draft(store, "human:ben", "- Synthetic redraft bullet")
-    assert again["id"] == ben["id"] and NOTE not in facts and flag(store, ben["id"]) == 0
-    with store.transaction() as c:
-        updates.post(c, "human:ben", "- Synthetic flagged bullet", day=DAY, drafted_by="assistant", meetings=True)
-    post(api, "updates", {"body": "- Synthetic own bullet", "replace_draft": True}, token="ben-test")
-    assert flag(store, ben["id"]) == 0
-    assert get(api, "updates/" + ben["id"], token=tokens["bot"])["update"]["body"] == "- Synthetic own bullet"
+    for token in ("ana-test", "cara-test", "dan-test", bot_token):
+        for uid in (person, flagged_person):
+            shown = api.get("/api/v2/updates/" + uid, headers={"Authorization": "Bearer " + token})
+            assert (shown.status_code, shown.json()) == (missing.status_code, missing.json()), token
+        feed = json.dumps(get(api, "updates?include_archive=true", token=token))
+        assert "Synthetic person" not in feed and "Synthetic flagged person" not in feed, token
+    for token in ("dan-test", bot_token):  # neither may read meetings
+        get(api, "updates/" + flagged_bot, token=token, expected=404)
+        feed = get(api, "updates?include_archive=true", token=token)
+        assert flagged_bot not in json.dumps(feed) and plain["id"] in [u["id"] for u in feed["updates"]], token
+        assert get(api, "updates/" + plain["id"], token=token)["update"]["inputs"] == [], token + ": no link to it"
+    post(api, "updates/archive", {"ids": [flagged_bot], "archived": True}, token="dan-test", expected=404)
+    post(api, "updates/archive", {"ids": [person], "archived": True}, expected=404)
+    for token in ("ana-test", "cara-test"):  # the owner and a person with an email
+        assert get(api, "updates/" + flagged_bot, token=token)["update"]["body"] == "- Synthetic flagged bot bullet"
+        inputs = get(api, "updates/" + plain["id"], token=token)["update"]["inputs"]
+        assert [i["id"] for i in inputs] == [flagged_bot], token + ": a person's row is never linked"
 
 
 def test_a_bot_managers_request_names_a_flagged_report_without_its_text(api, monkeypatch):
-    """No person reports to a bot today (org_parent never puts one there), so the chart is forced."""
-    monkeypatch.setattr(updates, "today", lambda at=None: DAY)
     monkeypatch.setattr(
-        updates, "direct_reports", lambda c, author, chart=None: ["human:ben", "human:cara"] if author == "ops" else []
-    )
-    with api.app.state.store.transaction() as c:
-        updates.post(c, "human:ben", "- Synthetic flagged report", day=DAY, drafted_by="assistant", meetings=True)
-        updates.post(c, "human:cara", "- Synthetic plain report", day=DAY, drafted_by="assistant")
-        text = updates.request_text(c, "ops", DAY)
-        posted = updates.post(c, "ops", "- Synthetic manager bullet", day=DAY)
-        ben = updates._label(c, "human:ben")
-    assert "Synthetic plain report" in text and "Synthetic flagged report" not in text
-    assert ben + ": posted an update" in text, "the report is named as having posted"
-    assert [i["author"] for i in posted["inputs"]] == ["human:cara"], "a bot's own view links no flagged input"
-
-
-def test_a_member_with_no_email_posts_over_a_flagged_draft_in_their_own_words(api, monkeypatch):
-    """They were never shown the flagged draft, so what they post is theirs: unflagged, readable by them, and the
-    reply links no flagged input, and a later flagged update stays out of their feed."""
-    monkeypatch.setattr(updates, "today", lambda at=None: DAY)
-    monkeypatch.setitem(api.app.state.auth.settings.test_identities, "cara-test", Identity("human:cara", "human", ""))
-    monkeypatch.setattr(
-        updates, "direct_reports", lambda c, author, chart=None: ["human:ben"] if author == "human:cara" else []
+        updates, "direct_reports", lambda c, author, chart=None: ["inbox", "human:ben"] if author == "ops" else []
     )
     store = api.app.state.store
+    legacy(store, "inbox", "- Synthetic flagged report", meetings=1)
+    legacy(store, "human:ben", "- Synthetic person report")
     with store.transaction() as c:
-        ben = updates.post(c, "human:ben", "- Synthetic flagged report", day=DAY, drafted_by="assistant", meetings=True)
-        cara = updates.post(
-            c, "human:cara", "- Synthetic carried draft", day=DAY, drafted_by="assistant", meetings=True
-        )
-    get(api, "updates/" + cara["id"], token="cara-test", expected=404)
-    mine = post(api, "updates", {"body": "- Synthetic words from Cara"}, token="cara-test")["update"]
-    assert mine["id"] == cara["id"] and flag(store, cara["id"]) == 0 and mine["inputs"] == []
-    assert get(api, "updates/" + cara["id"], token="cara-test")["update"]["body"] == "- Synthetic words from Cara"
-    assert ben["id"] not in json.dumps(mine)
-    post(api, "updates", {"body": "- Synthetic edit from Ben"}, token="ben-test")
-    assert flag(store, ben["id"]) == 1, "a meeting reader's edit keeps the flag"
+        c.execute("UPDATE bot_config SET reports_to='ops' WHERE bot='inbox'")
+        text = updates.request_text(c, "ops", DAY)
+        label = updates._label(c, "inbox")
+    assert "Synthetic flagged report" not in text and label + ": posted an update" in text
+    assert "Synthetic person report" not in text, "a person is never a manager's report in a request"
 
-    with store.transaction() as c:
-        later = updates.post(
-            c, "human:ben", "- Synthetic later flagged", day="2026-09-30", drafted_by="assistant", meetings=True
-        )
-    assert later["id"] not in [u["id"] for u in get(api, "updates", token="cara-test")["updates"]]
-    assert later["id"] in [u["id"] for u in get(api, "updates", token="ana-test")["updates"]]
+
+def test_people_post_no_update(api):
+    refused = post(api, "updates", {"body": "- Synthetic words"}, token="cara-test", expected=403)
+    assert refused["error"]["code"] == "identity"
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM updates").fetchone()[0] == 0
