@@ -20,7 +20,8 @@ is not held again by the runs that held it. Raising the budget above the count r
 Below the hour and the day, `bot.run` also paces a bot's starts per minute (limits.CEILINGS): a run over it is
 deferred, not held (`charge`), and starts when the minute has room. The claim charges that and the task's own
 `task.auto_run` in one take, by the run's id, so the run is counted once. A message in a person's name that they did
-not type (the Assistant, Agent Ops, a token) is charged like any automatic run; only their own typed words pass.
+not type (the Assistant, Agent Ops, a token) is charged like any automatic run; only their own typed words pass, and
+those count toward `bot.run` alone, never the task's automatic runs.
 """
 
 from dataclasses import dataclass
@@ -117,15 +118,18 @@ def charge(c, job, message, attempt_id, task_id=None, now_ms=None):
     """Charge the run the claim is about to hand out, in its write transaction: the bot's `bot.run` and, for a run
     about a task, the task's `task.auto_run`, both or neither, by the run's id (limits.take). The hour and the day are
     `enforce`'s (a held bot waits for a person); here the minute and the task's windows defer the run. A person's own
-    typed message always passes and is still counted. Answers limits.Admit or limits.Limited."""
+    typed message always passes and counts toward the bot's `bot.run`, but takes none of the task's `task.auto_run`:
+    that quota is the task's automatic runs, and a person chatting on a task must not defer the automatic work that
+    resumes after them. Answers limits.Admit or limits.Limited."""
+    person = H.typed_by_person(message)
     wants = {scope(job["bot_id"]): RUN}
-    if task_id:
+    if task_id and not person:
         wants[f"task:{task_id}"] = "task.auto_run"
     return RL.take(
         c,
         attempt_id,
         wants,
-        person=H.typed_by_person(message),
+        person=person,
         overrides={RUN: {"hr": 0, "day": 0}},
         now_ms=now_ms,
     )

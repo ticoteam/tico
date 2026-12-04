@@ -189,7 +189,8 @@ def test_a_message_in_a_persons_name_they_did_not_type_is_charged_like_any_autom
     assert isinstance(held, limits.Limited) and held.action == "task.auto_run"
     typed = {"sender_id": ANA, "refs": {}}
     assert isinstance(turn_budgets.charge(c, job, typed, "run-3", "t1", now_ms=T0 + 2), limits.Admit)
-    assert len(_hits(c, "task:t1", "task.auto_run")) == 2  # the person's own run passed and counts
+    assert len(_hits(c, "bot:builder", "bot.run")) == 2  # the person's own run passed and counts for the bot
+    assert len(_hits(c, "task:t1", "task.auto_run")) == 1  # and takes none of the task's automatic runs
 
 
 def test_work_that_arrives_after_a_task_ended_says_so_once_a_day_in_its_history(c, general, time_machine):
