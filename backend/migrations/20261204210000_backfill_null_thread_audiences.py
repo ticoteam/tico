@@ -86,9 +86,13 @@ def up(conn):
                 is not None
             )
             new_owner = None if collides else candidate
+            if has_members and not rkey:
+                # Preserve legacy owner-only visibility: remove every non-owner member row; with no owner, remove all rows.
+                conn.execute(
+                    "DELETE FROM thread_members WHERE thread_id=? AND (? IS NULL OR actor<>?)",
+                    (cid, candidate, candidate),
+                )
             if has_members and not rkey and candidate:
-                # Preserve legacy owner-only visibility: remove any stray non-owner member rows and ensure the owner row.
-                conn.execute("DELETE FROM thread_members WHERE thread_id=? AND actor<>?", (cid, candidate))
                 conn.execute(
                     "INSERT OR IGNORE INTO thread_members"
                     "(id, thread_id, actor, role, added_by, created_at, updated_at) "

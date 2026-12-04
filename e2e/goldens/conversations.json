@@ -45,7 +45,7 @@
       },
       {
         "archived_at": null,
-        "audience": "personal",
+        "audience": "task",
         "audience_group_id": null,
         "closed_at": null,
         "connection_id": "",
@@ -80,7 +80,7 @@
       },
       {
         "archived_at": null,
-        "audience": "personal",
+        "audience": "task",
         "audience_group_id": null,
         "closed_at": null,
         "connection_id": "",
@@ -113,7 +113,7 @@
       },
       {
         "archived_at": null,
-        "audience": "personal",
+        "audience": "participants",
         "audience_group_id": null,
         "closed_at": null,
         "connection_id": "",
