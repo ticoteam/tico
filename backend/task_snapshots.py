@@ -124,16 +124,21 @@ def security(
     protected_paths: Iterable[str] = DEFAULT_PROTECTED_PATHS,
     allowed_repos: Iterable[str] | None = None,
     now: str,
+    linked: list[Row] | None = None,
 ) -> tuple[Row, list[Row]]:
     """The four security fields over the open PRs (`open_prs`), and what each PR shows the model. Each fails closed:
-    no open PR is truncated and neither trusted nor fresh."""
+    no open PR is truncated and neither trusted nor fresh. `linked` is every PR linked to the task (`linked_prs`): one
+    Tico has not read yet leaves the paths truncated and nothing fresh, and a repo outside the allowed ones counts
+    whether the PR is open, closed or not read."""
     patterns = tuple(protected_paths)
     allowed = [str(a) for a in allowed_actor_ids]
     blocked = [str(a) for a in blocked_actor_ids]
     repos = {str(r).lower() for r in allowed_repos} if allowed_repos is not None else None
-    trusted = fresh = bool(prs)
-    truncated = not prs
-    touched = False
+    every = linked if linked is not None else prs
+    unread = any(not link.get("metadata") for link in every)
+    trusted = fresh = bool(prs) and not unread
+    truncated = not prs or unread
+    touched = repos is not None and any(str(link["repo"]).lower() not in repos for link in every)
     shown: list[Row] = []
     for link in prs:
         fields: Row = link["metadata"]
@@ -154,16 +159,15 @@ def security(
                 "head_sha": fields.get("head_sha"),
                 "base_sha": fields.get("base_sha"),
                 "checks_state": fields.get("checks_state"),
-                "paths": listed[:PATHS_SHOWN],
+                "paths": [fence("path", path) for path in listed[:PATHS_SHOWN]],
                 "paths_more": max(0, len(listed) - PATHS_SHOWN),
                 "paths_truncated": paths is None or bool(paths.get("paths_truncated")),
-                "labels": sorted(
-                    (
-                        {"name": str(label.get("name") or ""), "trusted_for_head": bool(label["trusted_for_head"])}
-                        for label in labels
-                    ),
-                    key=lambda label: (str(label["name"]), bool(label["trusted_for_head"])),
-                ),
+                "labels": [
+                    {"name": fence("label", name), "trusted_for_head": trusted_for_head}
+                    for name, trusted_for_head in sorted(
+                        (str(label.get("name") or ""), bool(label["trusted_for_head"])) for label in labels
+                    )
+                ],
             }
         )
     return (
@@ -177,29 +181,77 @@ def security(
     )
 
 
-# The messages on the task's own chat that every reader of the task reads: not to one person, not hidden or deleted,
-# not from an old audience, and not on a direct conversation. Its request is shown on its own. Every message naming a
-# task is `restricted` (docs/dev/threads-contract.md 2.3), so the per-message check is `_plain`'s.
+# The messages on the task's own chat: not to one person, not hidden or deleted, not from an old audience, and not on
+# a direct conversation, newest first. Its request is read on its own (`_request`). Each is then checked as a reader of
+# the task would be (`_shown`): every message naming a task is `restricted` (docs/dev/threads-contract.md 2.3).
+# What `_shown` and task_privacy's message checks read of a message, and its body.
+MESSAGE_COLUMNS = (
+    "id, conversation_id, sender_id, recipient_id, kind, body, refs, in_reply_to, created_at, origin_id, restricted, "
+    "legacy_audience, deleted_at, public, hidden_at, channel, direction, connection_id, source_message_id, "
+    "session_agent_id"
+)
 MESSAGES_SQL = (
-    "SELECT m.sender_id, m.body, m.refs FROM messages m LEFT JOIN conversations c ON c.id = m.conversation_id "
+    "SELECT "
+    + ", ".join(f"m.{c}" for c in MESSAGE_COLUMNS.split(", "))
+    + " FROM messages m LEFT JOIN conversations c ON c.id = m.conversation_id "
     "WHERE json_extract(m.refs, '$.task') = ? AND m.deleted_at IS NULL AND m.hidden_at IS NULL "
     "AND m.legacy_audience IS NULL AND m.recipient_id IS NULL AND COALESCE(c.scope, '') <> 'direct' "
     "AND c.deleted_at IS NULL AND COALESCE(json_extract(m.refs, '$.request'), 0) <> 1 "
     "ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?"
 )
+REQUEST_SQL = (
+    f"SELECT {MESSAGE_COLUMNS} FROM messages WHERE json_extract(refs, '$.task') = ? "
+    "AND json_extract(refs, '$.request') = 1 "
+    "AND deleted_at IS NULL ORDER BY created_at, rowid LIMIT 1"
+)
 # The refs a plain message on a task's chat carries; any other (a meeting, a page, a carried message, files) needs a
 # reader's own check, so the message is left out.
-PLAIN_REFS = frozenset({"task", "comment", "quiet", "send_way", "send_defer_for", "public"}) | frozenset(
+PLAIN_REFS = frozenset({"task", "comment", "quiet", "send_way", "send_defer_for", "public", "request"}) | frozenset(
     {"via", "rule", "unsolicited", "depth", "wake", "reason", "origin", "caused_by", "mentions", "thread", "by_run"}
 )
+ANCESTRY_AT_MOST = 20  # replies followed up to their first message; a longer chain is left out
 
 
 def _plain(refs: object) -> bool:
+    """Whether a message's refs (its row's JSON text, or hubdb.message's decoded dict) carry only PLAIN_REFS."""
     try:
-        found: object = json.loads(str(refs or "{}"))
-    except ValueError:
+        found: object = refs if isinstance(refs, dict) else json.loads(str(refs or "{}"))
+    except ValueError:  # pragma: no cover - MESSAGES_SQL's json_extract refuses malformed refs before this reads them
         return False
     return isinstance(found, dict) and set(cast("dict[str, object]", found)) <= PLAIN_REFS
+
+
+def _shown(conn: "sqlite3.Connection", message: Row, task_id: str, reader: str | None) -> bool:
+    """Whether a message on the task's chat is shown to the model: it and every message it replies to carry only plain
+    refs and name no task but this one (task_privacy.message_tasks, which follows the replies too), so whoever reads the
+    task reads it; and, for a `reader` (a person previewing a rule), task_privacy.message_readable passes it for them."""
+    from . import hubdb as H
+    from . import task_privacy as privacy
+
+    found: Row = message
+    for _ in range(ANCESTRY_AT_MOST):
+        if found.get("deleted_at") or found.get("legacy_audience") or not _plain(found.get("refs")):
+            return False
+        parent = found.get("in_reply_to")
+        above = cast("Row | None", H.message(conn, parent, include_deleted=True)) if parent else None
+        if above is None:
+            break
+        found = above
+    else:
+        return False
+    try:
+        named = cast("set[str]", privacy.message_tasks(conn, message))
+        if not named <= {task_id}:
+            return False
+        return reader is None or bool(privacy.message_readable(conn, reader, message))
+    except Exception:  # noqa: BLE001 - a provenance that cannot be authorized (task_privacy's Problem) is left out
+        return False
+
+
+def _request(conn: "sqlite3.Connection", task_id: str, reader: str | None) -> str:
+    """The task's request, as `_shown` lets the model see it; "" when it has none or may not be shown."""
+    found = _rows(conn, REQUEST_SQL, (task_id,))
+    return str(found[0]["body"] or "") if found and _shown(conn, found[0], task_id, reader) else ""
 
 
 # The pages attached on the task's visits, newest first, by title only.
@@ -227,15 +279,18 @@ def build_snapshot(
     allowed_repos: Iterable[str] | None = None,
     now: str | None = None,
     page_readable: Callable[[str], bool] | None = None,
+    reader: str | None = None,
 ) -> tuple[Row, str]:
     """(snapshot, digest) of the task as it is now (`task_engine.task()`'s shape). Read only. `page_readable` (a page
-    id: may the reader see it) leaves out the pages a person previewing a rule may not read."""
+    id: may the reader see it) and `reader` (their actor id, for each message) leave out what a person previewing a
+    rule may not read."""
     H = _h()
     at = str(now or H.now())
     task_id = str(task_row["id"])
     stage: Row = task_row.get("stage") or {}
     pipeline: Row = task_row.get("pipeline") or {}
-    prs = open_prs(conn, task_id)
+    linked = linked_prs(conn, task_id)
+    prs = [link for link in linked if (link.get("metadata") or {}).get("state") == "open"]
     fields, shown = security(
         conn,
         prs,
@@ -244,9 +299,10 @@ def build_snapshot(
         protected_paths=protected_paths,
         allowed_repos=allowed_repos,
         now=at,
+        linked=linked,
     )
     found = _rows(conn, MESSAGES_SQL, (task_id, MESSAGES_AT_MOST * 4))
-    messages = list(reversed([m for m in found if _plain(m["refs"])][:MESSAGES_AT_MOST]))
+    messages = list(reversed([m for m in found if _shown(conn, m, task_id, reader)][:MESSAGES_AT_MOST]))
     pages = _rows(conn, PAGES_SQL, (task_id, PAGES_AT_MOST)) if _has(conn, "requirement_pages") else []
     if page_readable is not None:
         pages = [p for p in pages if page_readable(str(p["id"]))]
@@ -258,13 +314,13 @@ def build_snapshot(
             "status": task_row.get("status"),
             "stage": {"id": stage.get("id"), "name": stage.get("name")},
             "pipeline": {"id": pipeline.get("id"), "name": pipeline.get("name"), "goal": pipeline.get("goal") or ""},
-            "labels": labels,
+            "labels": [fence("label", label) for label in labels],
         },
         "security": fields,
         "prs": shown,
         "untrusted_content": {
             "title": fence("title", task_row.get("title")),
-            "description": fence("description", H.task_request_text(conn, task_id)),
+            "description": fence("description", _request(conn, task_id, reader)),
             "messages": [
                 {"from": str(m["sender_id"] or ""), "text": fence("message", str(m["body"] or "")[:MESSAGE_CHARS])}
                 for m in messages

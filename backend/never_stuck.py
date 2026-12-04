@@ -60,6 +60,7 @@ from . import (
     hubdb_core,
     question_marks,
     stage_rule_timers,
+    stage_skips,
     task_depends,
     task_wakes,
     wait_spans,
@@ -647,11 +648,14 @@ def _requests(conn: "sqlite3.Connection") -> int:
         row = E.task(conn, str(task_id))
         if not row or not E.not_held_by_hand(conn, row) or R.unmet(conn, row):
             continue
-        nxt = E.next_stage(conn, row)
+        nxt, skips = stage_skips.resolve_next(conn, row)
         # A request no task filed rides with no filer (E.not_held_by_hand), so the stage's room is one read for all.
-        if not nxt or nxt["kind"] != "work" or not E.has_room(conn, nxt) or E.shut_out(conn, row, nxt):
+        # Done is reached only through a stage its Skip this stage when rule passes over.
+        if not nxt or (nxt["kind"] != "work" and not skips) or not E.has_room(conn, nxt) or E.shut_out(conn, row, nxt):
             continue
-        E.move(conn, row["id"], nxt["id"], SYSTEM, seen_version=row.get("version"), engine=True)
+        if stage_skips.holds(conn, row):
+            continue  # the decision model's answer on skipping the next stage comes first, for WAIT_S at most
+        E.move(conn, row["id"], E.NEXT, SYSTEM, seen_version=row.get("version"), engine=True)
         moved += 1
     return moved
 

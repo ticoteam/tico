@@ -770,3 +770,20 @@ def test_the_decision_model_steps_name_what_they_checked(monkeypatch):
     monkeypatch.setattr(IC, "run", lambda store, at: 3)
     assert HB.jev_verdicts(ctx) == ("Decision model gave 2 verdicts", False)
     assert HB.idea_checks(ctx) == ("Decision model checked 3 ideas", False)
+    from backend import task_verdicts as TV
+
+    monkeypatch.setattr(TV, "run", lambda store, at: 4)
+    assert HB.task_verdicts(ctx) == ("Decision model gave 4 task verdicts", False)
+    monkeypatch.setattr(TV, "run", lambda store, at: 0)
+    assert HB.task_verdicts(ctx) == (None, True)
+
+
+def test_the_pr_facts_step_reads_what_the_stage_skips_want(monkeypatch):
+    """The skips' demand is registered before the facts are read, whichever step imported what first."""
+    from types import SimpleNamespace
+
+    from backend.item_sources import github_facts as GF
+
+    monkeypatch.setattr(HB, "_engine_github", lambda ctx: object())
+    monkeypatch.setattr(GF, "refresh_facts", lambda store, github: int("stage_skips" in GF._DEMANDS))
+    assert HB.pr_facts(SimpleNamespace(store=None)) == ("1 facts saved", False)

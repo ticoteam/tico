@@ -1921,6 +1921,15 @@ def test_the_spend_cap_is_read_again_before_each_page_call(store, seeded, monkey
     assert len(jev.calls) == 1
 
 
+def test_a_beat_that_starts_at_the_spend_cap_makes_no_call(store, seeded, monkeypatch):
+    seeded(lambda c: _five(c, store))
+    jev = RawJev()
+    monkeypatch.setattr(PJ, "ASK", jev)
+    monkeypatch.setattr(PJ.judge, "over_spend_cap", lambda c, settings: "capped")
+    V.run(store, H.shift(H.now(), seconds=1))
+    assert jev.calls == []
+
+
 def test_a_page_whose_answer_is_missing_in_a_group_is_asked_again_alone(store, seeded, monkeypatch):
     """AC-9: the page with no answer is asked again on its own; no page takes another page's answer."""
     monkeypatch.setattr(PJ, "GROUP", DG.MOST)

@@ -68,10 +68,12 @@ def test_a_preview_asks_the_model_of_five_recent_tasks_counts_the_open_ones_and_
     assert all("BEGIN_UNTRUSTED" in state["attachment"]["text"] for state in calls)
     assert got["open_impact"] == {
         "open_tasks_in_stage": 0,
-        "would_leave_now": 0,
+        "could_leave_now": 0,
         "open_tasks_before_stage": 6,
-        "would_skip_now": 1,
+        "could_skip_now": 1,
+        "evaluated": {"tasks": 5, "skips": 5, "runs": 0, "vetoed": 0, "ready": 5, "not_yet": 0},
     }
+    assert {i["gates_met"] for i in got["items"]} == {None}, "no task shown is in the stage yet"
 
 
 def test_a_no_runs_the_stage_and_a_failed_call_is_null_with_its_reason(eng, monkeypatch):
@@ -128,3 +130,124 @@ def test_a_draft_on_the_first_stage_is_vetoed_without_asking(eng, monkeypatch):
     assert {i["skip_result"] for i in got["items"]} == {"vetoed"}
     assert "first stage" in got["items"][0]["veto_reason"]
     assert calls == []
+
+
+def test_the_counts_are_only_of_tasks_the_caller_reads(eng, monkeypatch):
+    from backend.store import H
+
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95))
+    with eng.app.state.store.transaction() as c:
+        H.task_create(c, X.ANA, "Acme salary bands", "Private.", X.ANA, lint=False, private=True, pipeline="eng")
+    assert post(eng, PATH, {**SKIP, "limit": 1}, token="ana-test")["open_impact"]["open_tasks_before_stage"] == 7
+    assert post(eng, PATH, {**SKIP, "limit": 1}, token="ben-test")["open_impact"]["open_tasks_before_stage"] == 6
+
+
+def test_a_task_in_the_stage_with_its_other_requirements_unmet_is_not_yet_without_asking(eng, monkeypatch):
+    """Its saved checks are each asked of a task whose other requirements are met, and all must be met to be ready."""
+    from backend import task_engine as E
+
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    with eng.app.state.store.transaction() as c:
+        for text in ("Says who it is for.", "Names the customer."):
+            X.requirement(c, "eng-review", "check", settings={"rubric": text}, position=9)
+        (first,) = c.execute("SELECT id FROM tasks ORDER BY rowid LIMIT 1").fetchone()
+        assert E.advance(c, first)["stage_id"] == "eng-review"
+    got = post(eng, PATH, {"check_rubric": "Says who it is for.", "limit": 1}, token="ben-test")
+    (item,) = got["items"]
+    assert item["task_id"] == first and item["gates_met"] is False
+    assert item["exit_result"] == "not_yet" and item["previous_exit_result"] == "not_yet" and calls == []
+    assert got["open_impact"]["evaluated"]["not_yet"] == 1
+    with eng.app.state.store.transaction() as c:
+        X.say_done(c, E.task(c, first))
+    (item,) = post(eng, PATH, {"check_rubric": "Says who it is for.", "limit": 1}, token="ben-test")["items"]
+    assert item["gates_met"] is True and item["previous_exit_result"] == "ready" and len(calls) == 3
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.05))
+    (item,) = post(eng, PATH, {"check_rubric": "Says who it is for.", "limit": 1}, token="ben-test")["items"]
+    assert item["exit_result"] == "not_yet" and item["previous_exit_result"] == "not_yet"
+
+
+def test_a_saved_skip_verdict_is_shown_only_when_given_on_what_the_caller_reads(eng, monkeypatch):
+    from backend import stage_rules as SR
+    from backend import task_engine as E
+    from backend import task_privacy
+    from backend import task_verdicts as TV
+
+    with eng.app.state.store.transaction() as c:
+        rule = {"name": "Small", "pipeline_id": "eng", "stages": ["eng-review"], "event": "enters"}
+        SR.add(c, X.ANA, {**rule, "jev": "Is it tiny?", "then": "skip", "then_params": {}})
+        (first,) = c.execute("SELECT id FROM tasks ORDER BY rowid LIMIT 1").fetchone()
+        assert E.advance(c, first) is None, "held for the verdict"
+        (verdict,) = c.execute("SELECT id FROM task_verdicts WHERE task_id=?", (first,)).fetchone()
+        TV.record(c, verdict, {"verdict": "met", "reason": "One word"})
+        c.execute("UPDATE visits SET entered_at=? WHERE task_id=?", ("2999-01-01T00:00:00.000000Z", first))
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.05, calls))
+    (item,) = post(eng, PATH, {**SKIP, "limit": 1}, token="ben-test")["items"]
+    assert item["task_id"] == first and item["previous_skip_result"] == "skips" and len(calls) == 1
+    monkeypatch.setattr(task_privacy, "message_readable", lambda conn, actor, message, current=False: False)
+    (item,) = post(eng, PATH, {**SKIP, "limit": 1}, token="ben-test")["items"]
+    assert item["previous_skip_result"] == "runs" and len(calls) == 3, "asked again on what Ben reads"
+
+
+def test_the_decide_cap_reached_during_a_preview_answers_429(eng, monkeypatch):
+    read = []
+
+    def cap(c, settings, *a, **k):
+        read.append(1)
+        return (12.0, 10.0) if len(read) > 2 else None
+
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95))
+    monkeypatch.setattr(judge, "over_spend_cap", cap)
+    post(eng, PATH, SKIP, token="ben-test", expected=429)
+
+
+def test_a_page_the_caller_may_not_read_is_never_shown_to_the_model(eng, monkeypatch):
+    from backend import files
+
+    with eng.app.state.store.transaction() as c:
+        (first, visit) = c.execute(
+            "SELECT t.id, v.id FROM tasks t JOIN visits v ON v.task_id = t.id ORDER BY t.rowid LIMIT 1"
+        ).fetchone()
+        (page,) = X.shown(c, "Acme pricing secrets", task_id=first)
+        (requirement,) = c.execute("SELECT id FROM requirements WHERE stage_id='eng-build'").fetchone()
+        c.execute(
+            "INSERT INTO requirement_pages (id, visit_id, requirement_id, file_id, version, item_versions, "
+            "attached_by_id, created_at) VALUES ('rp1', ?, ?, ?, 1, '{}', ?, '2026-12-01T00:00:00.000000Z')",
+            (visit, requirement, page.split(":", 1)[1], OWNER),
+        )
+        c.execute("UPDATE visits SET entered_at=? WHERE task_id=?", ("2999-01-01T00:00:00.000000Z", first))
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    post(eng, PATH, {**SKIP, "limit": 1}, token="ben-test")
+    assert "Acme pricing secrets" in calls[0]["attachment"]["text"]
+    monkeypatch.setattr(files, "page_refs_readable", lambda *a, **k: False)
+    post(eng, PATH, {**SKIP, "limit": 1}, token="ben-test")
+    assert "Acme pricing secrets" not in calls[1]["attachment"]["text"]
+
+
+def test_a_preview_of_no_work_stage_or_a_blank_question_is_refused(eng, monkeypatch):
+    from backend.store import H
+
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95))
+    post(eng, PATH, {"skip_rule": {"question": "   "}}, token="ben-test", expected=422)
+    post(eng, PATH, {"check_rubric": "  "}, token="ben-test", expected=422)
+    post(eng, "pipelines/eng/stages/eng-done/preview", SKIP, token="ben-test", expected=404)
+    with eng.app.state.store.transaction() as c:
+        c.execute("UPDATE pipelines SET retired_at=? WHERE id='eng'", (H.now(),))
+    post(eng, PATH, SKIP, token="ben-test", expected=404)
+
+
+def test_a_saved_rule_vetoed_for_a_task_is_shown_vetoed_without_asking(eng, monkeypatch):
+    from backend import stage_rules as SR
+
+    with eng.app.state.store.transaction() as c:
+        rule = {"name": "Small", "pipeline_id": "eng", "stages": ["eng-review"], "event": "enters", "jev": "Tiny?"}
+        SR.add(c, X.ANA, {**rule, "then": "skip", "then_params": {"repos": ["acme/app"]}})
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    (item,) = post(eng, PATH, {"check_rubric": "Says who it is for.", "limit": 1}, token="ben-test")["items"]
+    assert item["previous_skip_result"] == "vetoed" and item["veto_reason"] is None and len(calls) == 1
+    (item,) = post(eng, PATH, {**SKIP, "limit": 1}, token="ben-test")["items"]
+    assert item["skip_result"] == "vetoed" and "pull request" in item["veto_reason"], "the draft keeps the repo list"
+    assert len(calls) == 1, "neither asked"

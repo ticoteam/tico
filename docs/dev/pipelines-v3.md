@@ -316,11 +316,16 @@ asked again. The Heartbeat's `task_verdicts` step owes and asks them, a few a be
   protected path. The task waits up to ten minutes for the verdict, then enters as usual. A skip writes no visit:
   a `stage_skips` row and a history line, one stage at most per move, and only on a move by Next or the engine; a jump
   by name is held to the stages it jumps. A move back takes the right to skip those stages away until the task is done
-  or closed. Before a stage that queues PRs, a skip whose PR has new commits, a new PR, or a protected path sends the
-  task back to the stage it skipped.
+  or closed. Whenever a PR is about to be queued (entering that stage, a merge-order release, a PR's details coming
+  in, a person queuing again), a skip whose PR has new commits, a new PR, a protected path, labels or paths not read
+  again since a change, or a trusted reviewer's label gone sends the task back to the stage it skipped. A repo list on
+  the rule makes it PR work: no PR, or any linked PR outside the list, and it never skips.
 - **Preview.** `POST /api/v2/pipelines/{id}/stages/{sid}/preview` tries a draft question or check on the stage's
-  five most recent tasks the caller reads, beside the stage's saved ones, and counts the open tasks a save would move
-  at once. It writes nothing but the Decide spend and answers 429 at the Decide cap.
+  five most recent tasks the caller reads, beside the stage's saved ones, shown only the pages and messages the
+  caller reads. `open_impact` counts the open tasks the caller reads that Tico's own checks would let a save move
+  (`could_leave_now`, `could_skip_now`: before the decision model is asked, so not decisions), and `evaluated` the
+  model's answers on the tasks shown. It writes nothing but the Decide spend and answers 429 at the Decide cap, before
+  a call or during one.
 
 ### A requirement on one task
 

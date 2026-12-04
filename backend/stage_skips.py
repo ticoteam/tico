@@ -77,9 +77,7 @@ def skip_rules(conn: "sqlite3.Connection") -> list[Row]:
 
 
 def rule_on(conn: "sqlite3.Connection", pipeline_id: str | None, stage_id: str | None) -> Row | None:
-    """The live Skip this stage when rule on a stage, or None."""
-    if not pipeline_id or not stage_id:
-        return None
+    """The live Skip this stage when rule on a stage, or None (also for no pipeline or stage: no rule names one)."""
     return next((r for r in skip_rules(conn) if r["pipeline_id"] == pipeline_id and stage_id in r["stages"]), None)
 
 
@@ -144,6 +142,23 @@ def snapshot_for(conn: "sqlite3.Connection", row: Row, rule: Row) -> tuple[Row, 
     return read_cache.value(conn, key, work)
 
 
+def security_for(conn: "sqlite3.Connection", row: Row, rule: Row | None) -> Row:
+    """The four security fields over the task's PRs now, as `rule` reads them (task_snapshots.security)."""
+    from . import task_snapshots as TS
+
+    params = _params(rule or {})
+    found, _shown = TS.security(
+        conn,
+        TS.open_prs(conn, str(row["id"])),
+        allowed_actor_ids=params.get("trusted_reviewers") or (),
+        protected_paths=params.get("protected_paths") or TS.DEFAULT_PROTECTED_PATHS,
+        allowed_repos=params.get("repos"),
+        now=_h().now(),
+        linked=TS.linked_prs(conn, str(row["id"])),
+    )
+    return found
+
+
 def code_veto(snapshot: Row) -> str:
     """Why Tico's own PR checks stop a code skip ('' when they pass): read before any model call."""
     security: Row = snapshot.get("security") or {}
@@ -188,7 +203,8 @@ def assess(conn: "sqlite3.Connection", row: Row, stage: Row, rule: Row | None = 
     if revoked(conn, str(row["id"]), str(stage["id"])):
         return Assessment(stage, VETOED, rule, f"The task was sent back to {stage['name']} in this cycle")
     snapshot, digest = snapshot_for(conn, row, rule)
-    if code_work(conn, row):
+    if code_work(conn, row) or _params(rule).get("repos"):
+        # A rule that names its repos is about PRs wherever it is: no PR in them is no skip.
         veto = code_veto(snapshot)
         if veto:
             return Assessment(stage, VETOED, rule, veto, digest, snapshot=snapshot)
@@ -297,15 +313,31 @@ def holds(conn: "sqlite3.Connection", row: Row, now: str | None = None) -> bool:
 
 
 READY_SQL = (
-    "SELECT t.id FROM tasks t JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL WHERE t.status='open' "
-    "AND t.stage_id IN (SELECT value FROM json_each(?)) ORDER BY v.entered_at, v.id LIMIT ?"
+    "SELECT t.id, v.entered_at, v.id FROM tasks t JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL "
+    "WHERE t.status='open' AND t.stage_id IN (SELECT value FROM json_each(?)) AND (v.entered_at, v.id) > (?, ?) "
+    "ORDER BY v.entered_at, v.id LIMIT ?"
 )
 
 
-def scan(conn: "sqlite3.Connection", limit: int) -> int:
-    """Owe the skip verdicts of ready tasks (everything their stage asks is met) in the stage before a skip rule's.
-    Returns how many were owed."""
+def _owe_ready(conn: "sqlite3.Connection", task_id: str) -> int:
+    """Owe the skip verdict of one task when it is ready (everything its stage asks is met). A snooze holds it, but the
+    one its owner bot set on its own task does not: that ends once the stage is met (task_engine.move_on_past_own_snooze),
+    and the verdict must be owed for it to go on."""
     from . import task_requirements as R
+
+    E = _E()
+    row = E.task(conn, task_id)
+    if not row or (row.get("snooze") and not E.own_snooze(row)) or R.unmet(conn, {**row, "snooze": None}):
+        return 0
+    had = conn.execute("SELECT count(*) FROM task_verdicts WHERE task_id=?", (task_id,)).fetchone()[0]
+    owe(conn, row)
+    return int(conn.execute("SELECT count(*) FROM task_verdicts WHERE task_id=?", (task_id,)).fetchone()[0] - had)
+
+
+def scan(conn: "sqlite3.Connection", limit: int) -> int:
+    """Owe the skip verdicts of ready tasks in the stage before a skip rule's, walked fairly (task_verdicts.fair).
+    Returns how many were owed."""
+    from . import task_verdicts as TV
 
     E = _E()
     before: list[str] = []
@@ -313,15 +345,10 @@ def scan(conn: "sqlite3.Connection", limit: int) -> int:
         work: list[Row] = E.main_work(E.stages(conn, str(rule["pipeline_id"])))
         ids = [str(s["id"]) for s in work]
         before += [ids[ids.index(s) - 1] for s in rule["stages"] if s in ids and ids.index(s) > 0]
-    made = 0
-    for (task_id,) in conn.execute(READY_SQL, (json.dumps(sorted(set(before))), limit)).fetchall() if before else []:
-        row = E.task(conn, str(task_id))
-        if not row or row.get("snooze") or R.unmet(conn, row):
-            continue
-        had = conn.execute("SELECT count(*) FROM task_verdicts WHERE task_id=?", (task_id,)).fetchone()[0]
-        owe(conn, row)
-        made += conn.execute("SELECT count(*) FROM task_verdicts WHERE task_id=?", (task_id,)).fetchone()[0] - had
-    return made
+    if not before:
+        return 0
+    stages = json.dumps(sorted(set(before)))
+    return TV.fair(conn, "skips", READY_SQL, (stages,), lambda task_id: _owe_ready(conn, task_id), limit)
 
 
 # ----------------------------------------------------------------------------- what a move writes
@@ -359,10 +386,32 @@ def record_skips(conn: "sqlite3.Connection", row: Row, skips: list[Row], by: str
         E._event(conn, row["id"], by, "stage_skipped", stage["id"], None, line, {"rule": rule["id"]})
 
 
+LAST_WORK_SQL = (
+    "SELECT v.stage_id FROM visits v WHERE v.task_id=? AND v.stage_id IN (SELECT value FROM json_each(?)) "
+    "ORDER BY v.entered_at DESC, v.rowid DESC LIMIT 1"
+)
+
+
+def _reached(conn: "sqlite3.Connection", row: Row, ids: list[str]) -> int:
+    """How far along the main work stages a task off them (in a side stage) had gone: the last main work stage it was
+    in, or a later one it skipped. -1 when none."""
+    found = conn.execute(LAST_WORK_SQL, (row["id"], json.dumps(ids))).fetchone()
+    places = [ids.index(str(found[0]))] if found else []
+    places += [
+        ids.index(str(r[0]))
+        for r in conn.execute(
+            "SELECT stage_id FROM stage_skips WHERE task_id=? AND kind='skipped' AND cleared_at IS NULL", (row["id"],)
+        ).fetchall()
+        if str(r[0]) in ids
+    ]
+    return max(places, default=-1)
+
+
 def revoke(conn: "sqlite3.Connection", row: Row, target: Row, by: str, why: str) -> list[str]:
     """A move back from the task's stage to `target`: every main work stage from `target` up to the one it leaves may
-    not be skipped again in this cycle, and a skip of one of them is over (it runs this time). Returns the stage ids
-    revoked now."""
+    not be skipped again in this cycle, and a skip of one of them is over (it runs this time). From a side stage, it is
+    up to the furthest main work stage the task had reached (`_reached`); a move from there to a later stage revokes
+    nothing. Returns the stage ids revoked now."""
     H = _h()
     E = _E()
     work: list[Row] = E.main_work(E.stages(conn, row["pipeline_id"]))
@@ -370,7 +419,12 @@ def revoke(conn: "sqlite3.Connection", row: Row, target: Row, by: str, why: str)
     if target["id"] not in ids:
         return []
     start = ids.index(target["id"])
-    end = ids.index(row["stage_id"]) if row["stage_id"] in ids else start
+    if row["stage_id"] in ids:
+        end = ids.index(row["stage_id"])
+    else:
+        end = _reached(conn, row, ids)
+        if end < start:
+            return []
     now = H.now()
     made: list[str] = []
     for stage_id in ids[start : max(start, end) + 1]:
@@ -397,12 +451,22 @@ def clear(conn: "sqlite3.Connection", task_id: str) -> None:
     )
 
 
+def _judged_trusted(conn: "sqlite3.Connection", verdict_id: object) -> bool:
+    """Whether the snapshot a skip's verdict was given on had every open PR approved by a trusted reviewer."""
+    if not verdict_id:
+        return False
+    found = conn.execute("SELECT snapshot_json FROM task_verdicts WHERE id=?", (str(verdict_id),)).fetchone()
+    snapshot: Any = json.loads(found[0] or "{}") if found else {}
+    return bool(((snapshot or {}).get("security") or {}).get("trusted_reviewer"))
+
+
 def revalidate(conn: "sqlite3.Connection", row: Row) -> tuple[Row, str] | None:
-    """Before the task enters a stage that queues PRs: the earliest stage it skipped in this cycle whose skip no longer
-    holds, with why: a PR's head moved since the skip, a PR is gone, or its paths now touch a protected path or cannot
-    all be read. A trusted label added on the same commit changes nothing. None when every skip holds."""
+    """Before the task's PRs are queued: the earliest stage it skipped in this cycle whose skip no longer holds, with
+    why: a PR's head moved since the skip or it is no longer open, a PR was linked since or is not read yet, its paths
+    now touch a protected path or cannot all be read, its labels and paths are not read for its head now (a label
+    change marks them stale until they are read again), or the trusted reviewer's label the verdict saw is gone. Labels
+    read again on the same commit that still hold change nothing. None when every skip holds."""
     from . import stage_rules as SR
-    from . import task_snapshots as TS
 
     E = _E()
     skipped = _rows(
@@ -415,7 +479,6 @@ def revalidate(conn: "sqlite3.Connection", row: Row) -> tuple[Row, str] | None:
     work: list[Row] = E.main_work(E.stages(conn, row["pipeline_id"]))
     place = {str(s["id"]): i for i, s in enumerate(work)}
     now_heads = heads_of(conn, row)
-    prs = TS.open_prs(conn, str(row["id"]))
     bad: list[tuple[int, Row, str]] = []
     for skip in skipped:
         if skip["stage_id"] not in place:
@@ -424,8 +487,7 @@ def revalidate(conn: "sqlite3.Connection", row: Row) -> tuple[Row, str] | None:
         if not pinned:
             continue  # not code work when it was skipped: no PR to have changed
         rule: Row = (SR.get(conn, str(skip["rule_id"])) if skip.get("rule_id") else None) or {}
-        patterns = _params(rule).get("protected_paths") or TS.DEFAULT_PROTECTED_PATHS
-        security, _shown = TS.security(conn, prs, protected_paths=patterns, now=_h().now())
+        security = security_for(conn, row, rule)
         why = ""
         if any(now_heads.get(ref) != head for ref, head in pinned.items()):
             why = "a pull request has new commits since, or is no longer open"
@@ -433,6 +495,10 @@ def revalidate(conn: "sqlite3.Connection", row: Row) -> tuple[Row, str] | None:
             why = "a pull request was linked since"
         elif security["protected_paths_touched"] or security["paths_truncated"]:
             why = "a pull request now touches a protected path, or its paths cannot all be read"
+        elif not security["fresh_for_head"]:
+            why = "Tico has not read the pull requests' labels and paths for their newest commit since"
+        elif _judged_trusted(conn, skip.get("verdict_id")) and not security["trusted_reviewer"]:
+            why = "the trusted reviewer's label is gone"
         if why:
             bad.append((place[skip["stage_id"]], skip, why))
     if not bad:
@@ -440,3 +506,19 @@ def revalidate(conn: "sqlite3.Connection", row: Row) -> tuple[Row, str] | None:
     _at, skip, why = min(bad, key=lambda found: found[0])
     stage = work[place[skip["stage_id"]]]
     return stage, f"{stage['name']} was skipped, and {why}: it runs before the merge queue"
+
+
+def pull_back(conn: "sqlite3.Connection", task_id: str) -> bool:
+    """Before a `queue` action is owed for the task (on entering Merge, a delayed merge-order release, a PR's metadata
+    coming in, a person's Queue again): a skip that no longer holds (`revalidate`) sends the task back to the stage it
+    skipped, its skip over, and nothing is queued. True when it did."""
+    E = _E()
+    row: Row | None = E.task(conn, task_id)
+    if not row or row.get("status") != "open":
+        return False
+    pulled = revalidate(conn, row)
+    if pulled is None:
+        return False
+    revoke(conn, row, pulled[0], E.SYSTEM, pulled[1])
+    E.move(conn, task_id, pulled[0]["id"], E.SYSTEM, pulled[1])
+    return True

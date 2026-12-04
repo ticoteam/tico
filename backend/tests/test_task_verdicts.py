@@ -51,9 +51,9 @@ def _check(c, row):
     return next(s for s in R.standings(c, E.task(c, row["id"])) if s.requirement["kind"] == "check")
 
 
-def _task(store, done=True):
+def _task(store, done=True, title="Importer for Acme invoices"):
     with store.transaction() as c:
-        row = X.new_task(c, OWNER, "Importer for Acme invoices", pipeline_id="flow")
+        row = X.new_task(c, OWNER, title, pipeline_id="flow")
         if done:
             X.say_done(c, row)
         return E.task(c, row["id"])
@@ -91,21 +91,23 @@ def test_a_pass_holds_only_for_the_task_as_it_was_judged(store, monkeypatch):
         assert _check(c, row).line == TV.CHECKING, "a changed task is judged again"
 
 
+def _failed(c, row, parts, title):
+    """A failure of the check on the task as it is now, after its title changed to `title` (a new digest)."""
+    c.execute("UPDATE tasks SET title=? WHERE id=?", (title, row["id"]))
+    task = E.task(c, row["id"])
+    requirement = _check(c, row).requirement
+    snapshot, digest, key = TV.check_key(c, task, requirement)
+    made = TV.owe(c, "requirement", requirement["id"], row["id"], task["visit"]["id"], digest, key, snapshot)
+    saved = TV.record(c, made["id"], {"verdict": "not_met", "failed_parts": parts, "reason": "Missing"})
+    return TV.nudge(c, saved)
+
+
 def test_a_fail_wakes_the_owner_once_per_set_of_failed_parts(store):
     row = _task(store)
     with store.transaction() as c:
-        c.execute("UPDATE stages SET by_hand=1 WHERE id=?", (SPEC,))
-        requirement = _check(c, row).requirement
-        visit = E.task(c, row["id"])["visit"]["id"]
-
-        def failed(digest, parts):
-            made = TV.owe(c, "requirement", requirement["id"], row["id"], visit, digest, "k", {})
-            saved = TV.record(c, made["id"], {"verdict": "not_met", "failed_parts": parts, "reason": "Missing"})
-            return TV.nudge(c, saved)
-
-        assert failed("d1", ["who"]) == "wake"
-        assert failed("d2", ["who"]) == "note", "the same failure again is a quiet note"
-        assert failed("d3", ["how", "who"]) == "wake", "a new set of failed parts wakes again"
+        assert _failed(c, row, ["who"], "One") == "wake"
+        assert _failed(c, row, ["who"], "Two") == "note", "the same failure again is a quiet note"
+        assert _failed(c, row, ["how", "who"], "Three") == "wake", "a new set of failed parts wakes again"
         kinds = c.execute("SELECT failed_key, kind FROM task_verdict_wakes ORDER BY created_at, failed_key").fetchall()
         assert {tuple(k) for k in kinds} == {("who", "wake"), ("who", "note"), ("how,who", "wake")}
 
@@ -132,3 +134,175 @@ def test_a_check_with_no_question_is_on_the_owner_and_owes_nothing(store):
         standing = _check(c, row)
         assert (standing.state, standing.line) == (R.NOT_MET, TV.NO_RUBRIC)
         assert TV.scan(c) == 0
+
+
+def _wakes(c, task_id):
+    return c.execute(
+        "SELECT count(*) FROM messages WHERE json_extract(refs, '$.task')=? AND wake_key LIKE ? AND wake_key NOT LIKE ?",
+        (task_id, "%:check:%", "%:quiet:%"),
+    ).fetchone()[0]
+
+
+def test_a_failure_told_while_snoozed_is_a_quiet_note_and_the_next_one_wakes_the_owner(store):
+    row = _task(store)
+    with store.transaction() as c:
+        seen = E.task(c, row["id"])["version"]
+        E.snooze(c, row["id"], OWNER, "waiting on the vendor", "2099-01-01T00:00:00Z", seen_version=seen)
+        assert _failed(c, row, ["who"], "One") == "note"
+        quiet = c.execute(
+            "SELECT count(*) FROM messages WHERE json_extract(refs, '$.task')=? AND wake_key LIKE '%:quiet:%'",
+            (row["id"],),
+        ).fetchone()[0]
+        assert quiet == 1 and _wakes(c, row["id"]) == 0, "told quietly, and no wake is counted for it"
+        E.unsnooze(c, row["id"], OWNER, "back to it")
+        assert _failed(c, row, ["who"], "Two") == "wake", "the same failure, now the owner's turn, wakes them"
+        assert _failed(c, row, ["who"], "Three") == "note"
+        assert _wakes(c, row["id"]) == 1
+
+
+def _rubric(store, text):
+    with store.transaction() as c:
+        c.execute("UPDATE requirements SET settings=? WHERE kind='check'", (json.dumps({"rubric": text}),))
+
+
+def test_a_rubric_edited_while_owed_is_never_answered_under_the_old_one(store, monkeypatch):
+    row = _task(store)
+    with store.transaction() as c:
+        c.execute("UPDATE stages SET by_hand=1 WHERE id=?", (SPEC,))
+        TV.scan(c)
+    _rubric(store, "Names the customer.")
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    TV.run(store, H.shift(H.now(), seconds=1))
+    assert [state["requirement"]["rubric"] for state in calls] == ["Names the customer."]
+    _rubric(store, RUBRIC)
+    with store.read() as c:
+        assert _check(c, row).line == TV.CHECKING, "no pass stands under the restored rubric"
+
+
+def test_a_rubric_changed_during_the_call_is_not_stored_under_it(store, monkeypatch):
+    row = _task(store)
+    with store.transaction() as c:
+        c.execute("UPDATE stages SET by_hand=1 WHERE id=?", (SPEC,))
+
+    def ask(model, state, questions, label):
+        _rubric(store, "Names the customer.")
+        return {"p": 0.95, "reason": "yes", "model": model, "cost_usd": 0.01}
+
+    monkeypatch.setattr(PJ, "ENGINE", ask)
+    assert TV.run(store, H.shift(H.now(), seconds=1)) == 0
+    with store.read() as c:
+        assert c.execute("SELECT count(*) FROM task_verdicts WHERE verdict <> 'pending'").fetchone()[0] == 0
+        assert _check(c, row).state != R.MET
+
+
+def test_the_model_is_told_the_questions_the_verdict_was_owed_under_and_a_moved_set_records_nothing(store, monkeypatch):
+    _task(store)
+    with store.transaction() as c:
+        c.execute("UPDATE stages SET by_hand=1 WHERE id=?", (SPEC,))
+    pairs = []
+
+    def moved(_store, asked):
+        pairs.extend(asked)
+        return [{"moved": True, "verdict": None} for _ in asked]
+
+    monkeypatch.setattr(PJ, "judge_many", moved)
+    assert TV.run(store, H.shift(H.now(), seconds=1)) == 0
+    ((asked, _attachment),) = pairs
+    assert asked["fingerprint"] == PJ.fingerprint(RUBRIC)
+    with store.read() as c:
+        assert [r[0] for r in c.execute("SELECT verdict FROM task_verdicts")] == ["pending"]
+
+
+def test_older_visits_that_owe_nothing_never_keep_a_ready_one_from_its_check(store):
+    with store.transaction() as c:
+        rows = [X.new_task(c, OWNER, f"Importer {n}", pipeline_id="flow") for n in range(55)]
+        X.say_done(c, rows[50])
+        assert TV.scan(c) == 1
+        assert c.execute("SELECT task_id FROM task_verdicts").fetchone()[0] == rows[50]["id"]
+
+
+def test_the_fair_walk_goes_on_from_where_it_stopped_and_wraps_round(store, monkeypatch):
+    with store.transaction() as c:
+        rows = [X.new_task(c, OWNER, f"Importer {n}", pipeline_id="flow") for n in range(6)]
+        for row in rows:
+            X.say_done(c, row)
+        monkeypatch.setattr(TV, "SCAN_AT_MOST", 2)
+        monkeypatch.setattr(TV, "PAGE", 2)
+        seen = []
+
+        def visit(task_id):
+            seen.append(task_id)
+            return 1
+
+        ids = [r["id"] for r in rows]
+        assert TV.fair(c, "test", TV.CHECK_TASKS_SQL, (), visit, 4) == 4
+        assert TV.fair(c, "test", TV.CHECK_TASKS_SQL, (), visit, 4) == 4
+        assert seen == ids[:4] + ids[4:] + ids[:2], "on from the fifth, round to the first"
+        monkeypatch.setattr(TV, "READ_AT_MOST", 1)
+        seen.clear()
+        assert TV.fair(c, "test", TV.CHECK_TASKS_SQL, (), lambda task_id: seen.append(task_id) or 0, 4) == 0
+        assert seen == ids[2:3]
+
+
+def _owed(store, row):
+    with store.transaction() as c:
+        c.execute("UPDATE stages SET by_hand=1 WHERE id=?", (SPEC,))
+        TV.scan(c)
+        (verdict_id,) = c.execute("SELECT id FROM task_verdicts WHERE task_id=?", (row["id"],)).fetchone()
+        return verdict_id
+
+
+def _pending(store):
+    with store.read() as c:
+        return c.execute("SELECT count(*) FROM task_verdicts WHERE verdict='pending'").fetchone()[0]
+
+
+def test_a_failed_call_stays_owed_and_a_check_withdrawn_meanwhile_is_never_answered(store, monkeypatch):
+    row = _task(store)
+    verdict_id = _owed(store, row)
+
+    def broken(model, state, questions, label):
+        raise PJ.JudgeError("The model is down")
+
+    monkeypatch.setattr(PJ, "ENGINE", broken)
+    assert TV.run(store, H.shift(H.now(), seconds=1)) == 0 and _pending(store) == 1, "tried again later"
+    with store.transaction() as c:
+        with pytest.raises(KeyError):
+            TV.record(c, "nope", {"verdict": "met"})
+        task = E.task(c, row["id"])
+        snapshot, digest, key = TV.check_key(c, task, _check(c, row).requirement)
+        again = TV.owe(
+            c, "requirement", _check(c, row).requirement["id"], row["id"], task["visit"]["id"], digest, key, snapshot
+        )
+        assert again["id"] == verdict_id, "owed once"
+        c.execute("UPDATE requirements SET withdrawn_at=? WHERE kind='check'", (H.now(),))
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    TV.run(store, H.shift(H.now(), seconds=max(TV.RETRY_S) * 2))
+    assert calls == [] and _pending(store) == 0
+
+
+def test_a_verdict_for_a_task_that_left_its_visit_is_never_asked_or_told(store, monkeypatch):
+    row = _task(store)
+    verdict_id = _owed(store, row)
+    with store.transaction() as c:
+        E.move(c, row["id"], BUILD, X.ANA, "Moved on by hand")
+        saved = TV.record(c, verdict_id, {"verdict": "not_met", "reason": "Missing"})
+        assert TV.nudge(c, saved) == "", "the task moved on: nobody is told"
+        assert TV.record(c, verdict_id, {"verdict": "met"})["verdict"] == "fail", "a verdict given stands"
+    row = _task(store, title="Importer for Acme orders")
+    _owed(store, row)
+    with store.transaction() as c:
+        E.move(c, row["id"], BUILD, X.ANA, "Moved on by hand")
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    TV.run(store, H.shift(H.now(), seconds=1))
+    assert calls == [] and _pending(store) == 0
+
+
+def test_a_failed_check_on_a_task_a_person_owns_never_wakes_a_bot(store):
+    row = _task(store)
+    with store.transaction() as c:
+        E.reassign(c, row["id"], X.ANA, X.ANA, "Taking it")
+        assert _failed(c, row, ["who"], "One") == "note" and _wakes(c, row["id"]) == 0

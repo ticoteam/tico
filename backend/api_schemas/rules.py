@@ -298,6 +298,7 @@ SCHEMAS.update(
                             "title": "s",
                             "status": "s",
                             "current_stage_id": "n",
+                            "gates_met": {"type": ["boolean", "null"]},
                             "skip_result": {"enum": ["skips", "runs", "vetoed", None]},
                             "skip_reason": "n",
                             "veto_reason": "n",
@@ -312,9 +313,12 @@ SCHEMAS.update(
                 "open_impact": obj(
                     {
                         "open_tasks_in_stage": "i",
-                        "would_leave_now": "i",
+                        "could_leave_now": "i",
                         "open_tasks_before_stage": "i",
-                        "would_skip_now": "i",
+                        "could_skip_now": "i",
+                        "evaluated": obj(
+                            {"tasks": "i", "skips": "i", "runs": "i", "vetoed": "i", "ready": "i", "not_yet": "i"}
+                        ),
                     }
                 ),
                 "truncated_or_capped": "b",

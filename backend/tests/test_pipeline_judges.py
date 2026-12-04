@@ -115,6 +115,7 @@ def test_the_spend_cap_stops_the_call_and_the_call_is_failed(tmp_path, monkeypat
     result = P.judge_once(c, REQ, ATTACHMENT, settings=_settings(path), engine=ask)
 
     assert result["verdict"] == "failed" and "spend cap" in result["reason"] and called == []
+    assert result["spend_cap"] is True, "a caller answering a person (the stage preview) says 429"
 
 
 def test_the_judge_with_no_engine_given_uses_the_installed_production_engine(tmp_path, monkeypatch):

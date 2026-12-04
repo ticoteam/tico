@@ -23,6 +23,7 @@ Copy always calls it the decision model.
 
 import hashlib
 import json
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 from . import read_cache
@@ -38,7 +39,9 @@ SUBJECTS = ("requirement", "stage_rule")
 TRIES = 3  # failed calls before the verdict is `error`
 RETRY_S = (60, 300, 900)
 BATCH = 5  # verdicts asked at most a beat: each is a model call
-SCAN_AT_MOST = 50  # tasks the owing scan reads a beat
+SCAN_AT_MOST = 50  # verdicts the owing scan owes a beat
+READ_AT_MOST = 500  # open visits the owing scan reads a beat, from where the last one stopped (`fair`)
+PAGE = 50
 CHECKING = "Checking with the decision model"
 AFTER_REST = "The decision model checks this once the rest of the stage is met"
 NO_RUBRIC = "This check has no question for the decision model"
@@ -231,64 +234,128 @@ def standing(conn: "sqlite3.Connection", task: Row, requirement: Row) -> "R.Stan
 
 
 # ----------------------------------------------------------------------------- owing
+def fair(
+    conn: "sqlite3.Connection",
+    name: str,
+    sql: str,
+    args: tuple[Any, ...],
+    visit: "Callable[[str], int]",
+    want: int = SCAN_AT_MOST,
+) -> int:
+    """Walk open visits oldest first from where the last walk named `name` stopped, calling `visit(task_id)` (how many
+    verdicts it owed) until `want` are owed or READ_AT_MOST visits are read, wrapping round once; the next walk goes on
+    from there. So visits that owe nothing (not ready, already judged) never keep a newer one from being read. `sql`
+    selects (task id, entered_at, visit id) and ends in `(v.entered_at, v.id) > (?, ?) ORDER BY v.entered_at, v.id
+    LIMIT ?`. Returns how many were owed."""
+    key = f"fair_scan:{name}"
+    saved = conn.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
+    start = cast("tuple[str, str]", tuple(json.loads(saved[0]))) if saved else ("", "")
+    made = read = 0
+    cursor, last, lapped = start, start, start == ("", "")
+    while made < want and read < READ_AT_MOST:
+        rows = [(str(r[0]), (str(r[1]), str(r[2]))) for r in conn.execute(sql, (*args, *cursor, PAGE)).fetchall()]
+        if lapped and start != ("", ""):
+            rows = [r for r in rows if r[1] <= start]
+        if not rows:
+            if lapped:
+                last = ("", "")
+                break
+            lapped, cursor = True, ("", "")
+            continue
+        for task_id, place in rows:
+            read += 1
+            last = place
+            made += visit(task_id)
+            if made >= want or read >= READ_AT_MOST:
+                break
+        cursor = last
+    conn.execute(
+        "INSERT INTO registry_metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, json.dumps(list(last))),
+    )
+    return made
+
+
 CHECK_TASKS_SQL = (
-    "SELECT DISTINCT v.task_id FROM visits v JOIN tasks t ON t.id = v.task_id JOIN requirements r "
-    "ON (r.stage_id = v.stage_id OR r.visit_id = v.id) WHERE v.left_at IS NULL AND t.status = 'open' "
-    "AND r.kind = 'check' AND r.withdrawn_at IS NULL ORDER BY v.entered_at, v.id LIMIT ?"
+    "SELECT v.task_id, v.entered_at, v.id FROM visits v JOIN tasks t ON t.id = v.task_id WHERE v.left_at IS NULL "
+    "AND t.status = 'open' AND EXISTS (SELECT 1 FROM requirements r WHERE (r.stage_id = v.stage_id OR "
+    "r.visit_id = v.id) AND r.kind = 'check' AND r.withdrawn_at IS NULL) AND (v.entered_at, v.id) > (?, ?) "
+    "ORDER BY v.entered_at, v.id LIMIT ?"
 )
+
+
+def _owe_checks(conn: "sqlite3.Connection", task_id: str) -> int:
+    """Owe each check of the task's open visit that is otherwise met and has no verdict for the task as it is now."""
+    from . import task_engine as E
+
+    task = E.task(conn, task_id)
+    if not task or not task.get("visit"):  # pragma: no cover - the scan read it open on a visit in this transaction
+        return 0
+    made = 0
+    for requirement in R.for_visit(conn, task["visit"]):
+        if requirement["kind"] != "check":
+            continue
+        key = check_key(conn, task, requirement)
+        if key is None:
+            continue
+        snapshot, digest, rule = key
+        args = ("requirement", str(requirement["id"]), str(task["id"]), str(task["visit"]["id"]), digest, rule)
+        if get(conn, *args) is None:
+            owe(conn, *args, snapshot)
+            made += 1
+    return made
 
 
 def scan(conn: "sqlite3.Connection") -> int:
     """Owe what open tasks wait on: each check whose visit is otherwise met and has no verdict for the task as it is
-    now, and each skip a ready task may take (stage_skips.owe). In the caller's write; no model call. Returns how many
-    were owed."""
+    now, and each skip a ready task may take (stage_skips.scan), each walked fairly (`fair`). In the caller's write; no
+    model call. Returns how many were owed."""
     from . import stage_skips
-    from . import task_engine as E
 
-    made = 0
-    for (task_id,) in conn.execute(CHECK_TASKS_SQL, (SCAN_AT_MOST,)).fetchall():
-        task = E.task(conn, str(task_id))
-        if not task or not task.get("visit"):
-            continue
-        for requirement in R.for_visit(conn, task["visit"]):
-            if requirement["kind"] != "check":
-                continue
-            key = check_key(conn, task, requirement)
-            if key is None:
-                continue
-            snapshot, digest, rule = key
-            args = ("requirement", str(requirement["id"]), str(task["id"]), str(task["visit"]["id"]), digest, rule)
-            if get(conn, *args) is None:
-                owe(conn, *args, snapshot)
-                made += 1
+    made = fair(conn, "checks", CHECK_TASKS_SQL, (), lambda task_id: _owe_checks(conn, task_id))
     made += stage_skips.scan(conn, SCAN_AT_MOST)
     return made
 
 
 # ----------------------------------------------------------------------------- asking
 def job_of(conn: "sqlite3.Connection", row: Row) -> tuple[Row, Row] | None:
-    """What the decision model is asked for one pending verdict: (requirement, attachment) for judge_many, the
-    attachment being the snapshot the verdict was owed for, as JSON. None when its subject is gone."""
+    """What the decision model is asked for one pending verdict, checked again right before it is asked: (requirement,
+    attachment) for judge_many, the attachment being the snapshot the verdict was owed for, as JSON, and the requirement
+    carrying the `fingerprint` of the questions its key was owed under (pipeline_judges answers `moved` when they
+    changed since). None when the row no longer stands for what the task waits on: the task left that visit, its
+    subject is gone, a check's prerequisites are no longer met, a skip is now vetoed or its stage is no longer next, or
+    the task, its question or how it is asked changed (another digest or rule hash)."""
+    from . import pipeline_judges as PJ
     from . import stage_rules as SR
+    from . import stage_skips as SS
     from . import task_engine as E
 
     task = E.task(conn, str(row["task_id"]))
-    if not task:
+    if not task or task["status"] != "open" or (task.get("visit") or {}).get("id") != row["visit_id"]:
         return None
     if row["subject_kind"] == "requirement":
         requirement = R.get(conn, str(row["subject_id"]))
-        if not requirement or requirement.get("withdrawn_at"):
+        if not requirement or requirement.get("withdrawn_at") or requirement.get("kind") != "check":
+            return None
+        key = check_key(conn, task, requirement)
+        if key is None or (key[1], key[2]) != (row["snapshot_digest"], row["rule_hash"]):
             return None
         name, question = R.name_of(requirement), rubric_of(requirement)
     else:
         rule = SR.get(conn, str(row["subject_id"]))
-        if not rule or rule.get("retired_at") or rule.get("status") != "active":
+        nxt: Row | None = E.plain_next(conn, task)
+        if not rule or rule.get("status") != "active" or rule.get("retired_at") or rule.get("then") != SR.SKIP:
+            return None
+        if not nxt or nxt["id"] not in rule["stages"]:
+            return None
+        found = SS.assess(conn, task, nxt, rule)
+        if found.state == SS.VETOED or (found.digest, found.key) != (row["snapshot_digest"], row["rule_hash"]):
             return None
         name, question = f"Skip this stage when: {rule['name']}", str(rule.get("jev") or "").strip()
-    if not question:
-        return None
     snapshot: Row = json.loads(row["snapshot_json"] or "{}")
-    return ask(task, str(row["subject_id"]), name, question, snapshot, str(row["snapshot_digest"]))
+    asked, attachment = ask(task, str(row["subject_id"]), name, question, snapshot, str(row["snapshot_digest"]))
+    asked["fingerprint"] = PJ.fingerprint(question)
+    return asked, attachment
 
 
 def ask(task: Row, subject_id: str, name: str, question: str, snapshot: Row, digest: str) -> tuple[Row, Row]:
@@ -342,18 +409,22 @@ def _mark(conn: "sqlite3.Connection", row: Row, key: str, kind: str) -> None:
 
 
 def nudge(conn: "sqlite3.Connection", row: Row) -> str:
-    """After a verdict is given: a history line on the task, then the task moves on if that was what it waited for.
-    A check that failed or is unsure wakes the owner once per (visit, requirement, failed parts); a repeat or a pass
-    is a quiet note (`_mark` kind `note`). Returns `wake`, `note` or '' (the task moved on, or is not on that visit)."""
+    """After a verdict is given: a history line on the task, then the task moves on if that was what it waited for (a
+    snooze its owner bot set on its own task ends for that, task_engine.move_on_past_own_snooze). A check that failed
+    or is unsure wakes the owner once per (visit, requirement, failed parts), counted only when a wake is delivered: told
+    while it is not the owner's turn (snoozed, waiting on a person) it is a quiet note under a key of its own, and the
+    next such failure wakes them. A repeat or a pass is a quiet note (`_mark` kind `note`). Returns `wake`, `note` or ''
+    (the task moved on, or is not on that visit)."""
     from . import task_engine as E
 
-    task = E.task(conn, str(row["task_id"]))
+    task_id = str(row["task_id"])
+    task = E.task(conn, task_id)
     if not task or task["status"] != "open" or (task.get("visit") or {}).get("id") != row["visit_id"]:
         return ""
     said = " ".join(str(row.get("reason") or "").split())
     E._event(  # pyright: ignore[reportPrivateUsage]
         conn,
-        str(row["task_id"]),
+        task_id,
         E.SYSTEM,
         "decision_check" if row["subject_kind"] == "requirement" else "skip_check",
         None,
@@ -361,9 +432,11 @@ def nudge(conn: "sqlite3.Connection", row: Row) -> str:
         said or None,
         {row["subject_kind"]: row["subject_id"], "verdict": row["id"], "parts": json.loads(row["parts_json"] or "[]")},
     )
-    if E.advance(conn, str(row["task_id"])) is not None:
+    if E.advance(conn, task_id) is not None:
         return ""
-    E.changed(conn, str(row["task_id"]), E.SYSTEM)
+    if E.own_snooze(task) and E.move_on_past_own_snooze(conn, task_id, "The decision model answered"):
+        return ""
+    E.changed(conn, task_id, E.SYSTEM)
     if row["subject_kind"] != "requirement":
         return ""
     key = failed_key(json.loads(row["parts_json"] or "[]"))
@@ -373,19 +446,22 @@ def nudge(conn: "sqlite3.Connection", row: Row) -> str:
     ):
         lead = {"fail": "found it not met", "unsure": "can't tell", "error": "couldn't check"}[str(row["verdict"])]
         line = f'The decision model {lead} on "{R.name_of(requirement)}"' + (f": {said}" if said else "")
-        digest = hashlib.sha256(key.encode()).hexdigest()[:12]
-        sent = E.tell_owner(conn, str(row["task_id"]), line, f"check:{row['subject_id']}:{digest}")
-        if sent:
-            _mark(conn, row, key, "wake")
-            return "wake"
+        what = f"check:{row['subject_id']}:{hashlib.sha256(key.encode()).hexdigest()[:12]}"
+        if E.owner_wakes_now(conn, task):
+            if E.tell_owner(conn, task_id, line, what):
+                _mark(conn, row, key, "wake")
+                return "wake"
+        else:
+            E.tell_owner(conn, task_id, line, f"{what}:quiet:{row['id']}", wake=False)
     _mark(conn, row, key, "note")
     return "note"
 
 
 def run(store: Any, now: str | None = None) -> int:
-    """The Heartbeat's step: owe what open tasks wait on (`scan`, one short write), read what is owed, ask the decision
-    model with no transaction held (pipeline_judges.judge_many: the Decide cap checked), then record each answer in its
-    own short write and nudge its task (`nudge`). Returns how many verdicts it gave."""
+    """The Heartbeat's step: owe what open tasks wait on (`scan`, one short write), read what is owed and still stands
+    (`job_of`; a row that no longer does is retired), ask the decision model with no transaction held
+    (pipeline_judges.judge_many: the Decide cap checked), then record each answer in its own short write, checked again
+    against what the task waits on now, and nudge its task (`nudge`). Returns how many verdicts it gave."""
     from . import pipeline_judges as PJ
 
     H = _h()
@@ -404,19 +480,28 @@ def run(store: Any, now: str | None = None) -> int:
     if gone:
         with store.transaction() as c:
             for verdict_id in gone:
-                record(c, verdict_id, {"failed": True, "reason": "What this was asked about is gone"})
-                c.execute("UPDATE task_verdicts SET verdict='error', due_at=NULL WHERE id=?", (verdict_id,))
+                retire(c, verdict_id)
     if not jobs:
         return 0
     results = PJ.judge_many(store, [(asked, attachment) for _row, asked, attachment in jobs])
     given = 0
-    for (row, _asked, _attachment), result in zip(jobs, results, strict=True):
+    for (row, asked, _attachment), result in zip(jobs, results, strict=True):
         if result.get("moved"):
-            continue  # asked under questions the row is not keyed by: a new key is owed on the next scan
+            continue  # asked under questions the row is not keyed by: the next beat retires it and owes it anew
         with store.transaction() as c:
+            still = job_of(c, row)
+            if still is None or still[0]["rubric"] != asked["rubric"]:
+                retire(c, str(row["id"]))  # what it was asked changed during the call: never stored under it
+                continue
             saved = record(c, str(row["id"]), result)
             if saved["verdict"] == "pending":
                 continue
             given += 1
             nudge(c, saved)
     return given
+
+
+def retire(conn: "sqlite3.Connection", verdict_id: str) -> None:
+    """A pending verdict that no longer stands for what the task waits on is dropped, never asked or answered: what is
+    owed now is owed under its own key on the next scan."""
+    conn.execute("DELETE FROM task_verdicts WHERE id=? AND verdict='pending'", (verdict_id,))

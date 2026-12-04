@@ -276,3 +276,237 @@ def test_a_new_commit_after_a_skip_sends_the_task_back_to_it_before_the_merge_qu
         ).fetchall()
         assert [r[0] for r in live] == ["revoked"], "its skip is over: the next move to Ship is not pulled again"
         assert SS.revalidate(c, E.task(c, row["id"])) is None
+
+
+def test_a_rule_that_names_its_repos_skips_nothing_without_a_pr_and_owes_no_verdict(store):
+    with store.transaction() as c:
+        _skip_rule(c, then_params={"repos": ["acme/app"]})
+        row = X.new_task(c, OWNER, "Fix the typo", pipeline_id="flow")
+        X.say_done(c, row)
+        found = SS.owe(c, E.task(c, row["id"]))
+        assert (found.state, found.reason) == (SS.VETOED, "No open pull request is linked")
+        assert c.execute("SELECT count(*) FROM task_verdicts").fetchone()[0] == 0
+        assert E.advance(c, row["id"])["stage_id"] == REVIEW
+
+
+def test_a_pending_skip_whose_stage_can_no_longer_be_skipped_is_retired_unasked(store, monkeypatch):
+    row, _rule = _ready(store)
+    with store.transaction() as c:
+        c.execute("UPDATE stages SET on_enter=? WHERE id=?", ('{"file": "Report"}', REVIEW))
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    assert TV.run(store, H.shift(H.now(), seconds=1)) == 0
+    assert calls == []
+    with store.read() as c:
+        assert c.execute("SELECT count(*) FROM task_verdicts").fetchone()[0] == 0
+
+
+def test_a_question_edited_while_owed_is_asked_as_it_is_now_and_never_answers_the_old_one(store, monkeypatch):
+    row, rule = _ready(store)
+    with store.transaction() as c:
+        SR.edit(c, X.ANA, rule["id"], {"jev": "Is it a docs-only change?"})
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    TV.run(store, H.shift(H.now(), seconds=1))
+    (state,) = calls
+    assert state["requirement"]["rubric"] == "Is it a docs-only change?"
+    with store.transaction() as c:
+        assert E.task(c, row["id"])["stage_id"] == SHIP
+        E.move(c, row["id"], BUILD, X.ANA, "Again")
+        E.move(c, row["id"], E.DONE, X.ANA, "Done")
+        E.move(c, row["id"], E.REOPEN, X.ANA, "Reopened")
+        SR.edit(c, X.ANA, rule["id"], {"jev": QUESTION})
+        task = E.task(c, row["id"])
+        assert SS.assess(c, task, E.stage(c, REVIEW)).state == SS.PENDING, "no pass stands under the old question"
+
+
+def test_a_ready_task_snoozed_by_its_own_bot_still_gets_its_verdict_and_moves_on(store, monkeypatch):
+    with store.transaction() as c:
+        _skip_rule(c)
+        row = X.new_task(c, OWNER, "Fix the typo", pipeline_id="flow")
+        E.snooze(c, row["id"], OWNER, "until checks pass", "2099-01-01T00:00:00Z", seen_version=row["version"])
+        X.say_done(c, E.task(c, row["id"]))
+        assert not E.move_on_past_own_snooze(c, row["id"], "Everything this stage asks is met")
+        assert E.task(c, row["id"])["snooze"], "held for the verdict, still snoozed"
+        assert c.execute("SELECT count(*) FROM task_verdicts").fetchone()[0] == 1, "owed outside the rolled-back move"
+        c.execute("DELETE FROM task_verdicts")
+        assert SS.scan(c, 50) == 1, "the Heartbeat owes it too"
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95))
+    TV.run(store, H.shift(H.now(), seconds=1))
+    with store.read() as c:
+        moved = E.task(c, row["id"])
+        assert moved["stage_id"] == SHIP and not moved.get("snooze")
+
+
+def test_older_visits_that_owe_nothing_never_keep_a_ready_one_from_its_verdict(store):
+    with store.transaction() as c:
+        _skip_rule(c)
+        rows = [X.new_task(c, OWNER, f"Task {n}", pipeline_id="flow") for n in range(55)]
+        X.say_done(c, rows[50])
+        assert SS.scan(c, 50) == 1
+        (owed,) = c.execute("SELECT task_id FROM task_verdicts").fetchone()
+        assert owed == rows[50]["id"]
+
+
+def _side(c):
+    X.pipeline(c, "side", "Side", STAGES + ({"name": "Park", "owner": OWNER},))
+    c.execute("UPDATE stages SET side=1 WHERE id='side-park'")
+    fields = {"name": "Copy", "pipeline_id": "side", "stages": ["side-review"], "event": "enters", "jev": QUESTION}
+    SR.add(c, X.ANA, {**fields, "then": "skip"})
+    row = X.new_task(c, OWNER, "Fix the typo", pipeline_id="side")
+    X.say_done(c, row)
+    E.advance(c, row["id"])
+    (verdict,) = c.execute("SELECT id FROM task_verdicts WHERE task_id=?", (row["id"],)).fetchone()
+    TV.record(c, verdict, {"verdict": "met", "reason": "yes"})
+    assert E.advance(c, row["id"])["stage_id"] == "side-ship"
+    return row["id"]
+
+
+def test_going_back_through_a_side_stage_takes_the_skip_away_as_a_move_back_does(store):
+    with store.transaction() as c:
+        task_id = _side(c)
+        E.move(c, task_id, "side-park", X.ANA, "Parked")
+        E.move(c, task_id, "side-build", X.ANA, "Start over")
+        live = {
+            (r[0], r[1])
+            for r in c.execute(
+                "SELECT stage_id, kind FROM stage_skips WHERE task_id=? AND cleared_at IS NULL", (task_id,)
+            )
+        }
+        assert ("side-review", "revoked") in live and ("side-review", "skipped") not in live
+        assert SS.assess(c, E.task(c, task_id), E.stage(c, "side-review")).state == SS.VETOED
+
+
+def test_a_side_stage_left_for_a_stage_past_the_furthest_reached_revokes_nothing(store):
+    with store.transaction() as c:
+        task_id = _side(c)
+        row = E.task(c, task_id)
+        c.execute("DELETE FROM stage_skips")
+        assert SS.revoke(c, {**row, "stage_id": "side-park"}, E.stage(c, "side-build"), X.ANA, "x") == [
+            "side-build",
+            "side-review",
+            "side-ship",
+        ]
+        c.execute("DELETE FROM stage_skips")
+        c.execute("DELETE FROM visits WHERE task_id=? AND stage_id <> 'side-build'", (task_id,))
+        assert SS.revoke(c, {**row, "stage_id": "side-park"}, E.stage(c, "side-ship"), X.ANA, "x") == []
+        assert SS.revoke(c, row, {"id": "side-park"}, X.ANA, "x") == []
+
+
+def _ideas(c):
+    stages = (
+        {"name": "Ideas", "by_hand": True, "requests_move_on": True},
+        {"name": "Review", "owner": OWNER, "requirements": [{"kind": "owner_done"}]},
+    )
+    X.pipeline(c, "ideas", "Ideas", stages)
+    fields = {"name": "Small", "pipeline_id": "ideas", "stages": ["ideas-review"], "event": "enters", "jev": QUESTION}
+    SR.add(c, X.ANA, {**fields, "then": "skip"})
+    return X.new_task(c, X.ANA, "A small idea", pipeline_id="ideas")
+
+
+def test_a_persons_request_waits_for_its_skip_verdict_then_skips_into_done_and_reopens_clean(store):
+    from backend import never_stuck as NS
+
+    with store.transaction() as c:
+        row = _ideas(c)
+        assert NS._requests(c) == 0, "held for the decision model's answer"
+        assert E.task(c, row["id"])["stage_id"] == "ideas-ideas"
+        (verdict,) = c.execute("SELECT id FROM task_verdicts WHERE task_id=?", (row["id"],)).fetchone()
+        TV.record(c, verdict, {"verdict": "met", "reason": "yes"})
+        assert NS._requests(c) == 1
+        done = E.task(c, row["id"])
+        assert done["status"] == "done" and "ideas-review" not in _visits(c, row["id"])
+        assert c.execute("SELECT count(*) FROM stage_skips WHERE kind='skipped'").fetchone()[0] == 1
+        assert c.execute("SELECT count(*) FROM stage_skips WHERE cleared_at IS NULL").fetchone()[0] == 0, (
+            "the skip into Done is cleared with the cycle"
+        )
+
+
+def test_a_skip_rule_takes_only_its_own_shape_and_no_gate_a_model_never_opens(store):
+    """A rule that would skip more than it says, or a stage whose gate no skip opens, is refused before it is saved."""
+    with store.transaction() as c:
+        with _refused("one stage of one pipeline"):
+            _skip_rule(c, stages=[REVIEW, SHIP])
+        with _refused("fixed conditions"):
+            _skip_rule(c, cond={"snooze_hours_over": 1})
+        with _refused("no setting"):
+            _skip_rule(c, then_params={"reviewers": ["Ana"]})
+        with _refused("list of names"):
+            _skip_rule(c, then_params={"repos": "acme/app"})
+        assert "main work stage" in SR.skip_problem(c, "flow", "flow-done")
+        assert SR.acts_on_enter({"on_enter": "{not json"}), "a stage action that cannot be read is taken to act"
+        c.execute("UPDATE stages SET on_enter=? WHERE id=?", ('"file the report"', SHIP))  # unreadable: it acts
+        with _refused("does something when a task enters"):
+            _skip_rule(c, stage=SHIP)
+        X.requirement(c, REVIEW, "item", source="github", condition="pr_merged", can_push_past=0)
+        with _refused("nobody moves a task past"):
+            _skip_rule(c)
+
+
+def test_a_pipeline_save_refuses_a_check_with_no_question_or_an_action_on_a_skipped_stage(store):
+    from backend import pipeline_settings as PS
+
+    with store.transaction() as c:
+        record = PS.read(c, "flow")
+        record["stages"][2]["requirements"].append({"kind": "check", "settings": {"rubric": " "}})
+        with pytest.raises(Exception, match="decision model check needs its question"):
+            PS.save(c, X.ANA, record)
+        _skip_rule(c)
+        record = PS.read(c, "flow")
+        record["stages"][1]["on_enter"] = {"file": "Report"}
+        with pytest.raises(Exception, match="do something when a task enters"):
+            PS.save(c, X.ANA, record)
+
+
+def test_a_skip_taken_before_the_task_had_a_pr_or_off_the_main_line_never_pulls_it_back(store, monkeypatch):
+    """Only a skip pinned to PR heads can have gone stale; a done task skips nothing more, and pulling back a task
+    that is not open does nothing."""
+    row, _rule = _ready(store)
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95))
+    TV.run(store, H.shift(H.now(), seconds=1))
+    with store.transaction() as c:
+        assert E.task(c, row["id"])["stage_id"] == SHIP
+        task = E.task(c, row["id"])
+        assert SS.revalidate(c, task) is None, "skipped with no PR: nothing to have changed"
+        c.execute("UPDATE stage_skips SET heads_json=? WHERE task_id=?", (f'{{"{PR}": "{"a" * 40}"}}', row["id"]))
+        c.execute("UPDATE stages SET side=1 WHERE id=?", (REVIEW,))
+        assert SS.revalidate(c, E.task(c, row["id"])) is None, "a stage off the main line is not run again"
+        E.move(c, row["id"], E.DONE, X.ANA, "Shipped")
+        done = E.task(c, row["id"])
+        assert SS.resolve_next(c, done)[1] == [] and SS.pull_back(c, row["id"]) is False
+        c.execute("DROP TABLE stage_rules")  # a schema from before the rules, as an upgrade's own moves read it
+        assert SS.skip_rules(c) == [] and SS.rule_on(c, "flow", REVIEW) is None
+
+
+def test_a_pending_skip_whose_rule_moved_to_another_stage_is_retired_unasked(store, monkeypatch):
+    _ready(store)
+    with store.transaction() as c:
+        rule = SS.rule_on(c, "flow", REVIEW)
+        SR.edit(c, X.ANA, rule["id"], {"stages": [SHIP]})
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    TV.run(store, H.shift(H.now(), seconds=1))
+    with store.read() as c:
+        assert calls == [] and c.execute("SELECT count(*) FROM task_verdicts").fetchone()[0] == 0
+
+
+def test_a_pending_skip_whose_rule_was_retired_is_retired_unasked(store, monkeypatch):
+    _row, rule = _ready(store)
+    with store.transaction() as c:
+        SR.retire(c, X.ANA, rule["id"], "Not needed")
+    calls = []
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95, calls))
+    TV.run(store, H.shift(H.now(), seconds=1))
+    with store.read() as c:
+        assert calls == [] and c.execute("SELECT count(*) FROM task_verdicts").fetchone()[0] == 0
+
+
+def test_a_skip_verdict_on_a_task_a_person_snoozed_waits_with_it(store):
+    row, _rule = _ready(store)
+    with store.transaction() as c:
+        E.snooze(
+            c, row["id"], X.ANA, "waiting on Acme", "2099-01-01T00:00:00Z", seen_version=E.task(c, row["id"])["version"]
+        )
+        (verdict,) = c.execute("SELECT id FROM task_verdicts WHERE task_id=?", (row["id"],)).fetchone()
+        saved = TV.record(c, verdict, {"verdict": "met", "reason": "yes"})
+        assert TV.nudge(c, saved) == "" and E.task(c, row["id"])["stage_id"] == BUILD

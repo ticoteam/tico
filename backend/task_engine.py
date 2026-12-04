@@ -1500,7 +1500,7 @@ def move(
     from . import stage_skips
     from .item_sources import github as GS
 
-    if kind == "forward" and not side and not cascade and GS.queues_prs(target):
+    if kind in ("forward", "back", "side", "reopen") and not cascade and GS.queues_prs(target):
         pulled = stage_skips.revalidate(conn, row)
         if pulled is not None:
             # A skip of this cycle no longer holds (a new commit, a protected path): the stage it skipped runs first,
@@ -1603,12 +1603,12 @@ def move(
     )
     if kind in ("back", "closed") or (kind == "side" and is_main_work(row["stage"])):
         stage_effects.undo(conn, row, by, closed_with)
-    if kind == "back":
+    if kind == "back" or (kind == "side" and is_main_work(target)):
         stage_skips.revoke(conn, row, target, by, why or "Moved back")
-    if target["kind"] in ("done", "closed"):
-        stage_skips.clear(conn, task_id)  # a reopened task starts its cycle clean
     if skips:
         stage_skips.record_skips(conn, row, skips, by)
+    if target["kind"] in ("done", "closed"):
+        stage_skips.clear(conn, task_id)  # after any skip into Done: a reopened task starts its cycle clean
     if kind == "closed":
         _close_under(conn, task_id, by, closed_with)
     cascaded = _cascades_since(conn, mark) if kind == "closed" else []  # what its Undo gives back with it
@@ -2073,12 +2073,8 @@ def tell_owner(
     row = task(conn, task_id)
     if not row or row["status"] != "open" or not is_bot(row.get("owner_id")):
         return None
-    from . import waiting_on as W
-
     owner = str(row["owner_id"])
-    waits = W.of(conn, row)
-    # A task that waits on a person first is theirs to move: the bot hears of it on its next run.
-    run = wake and not (waits and waits[0].state == W.PERSON) and _turn_of(conn, row)[0] == owner
+    run = wake and _owners_turn(conn, row)
     skipped = _checks_need_no_run(conn, row, owner, refs or {}, run) if wake else None
     if skipped:
         run = False
@@ -2100,6 +2096,22 @@ def tell_owner(
         refs=refs,
         trigger=trigger,
     )
+
+
+def _owners_turn(conn: "sqlite3.Connection", row: Row) -> bool:
+    """Whether it is the owner's turn and the task waits on no person first: a task that waits on a person is theirs
+    to move, and the bot hears of it on its next run."""
+    from . import waiting_on as W
+
+    waits = W.of(conn, row)
+    return not (waits and waits[0].state == W.PERSON) and _turn_of(conn, row)[0] == row["owner_id"]
+
+
+def owner_wakes_now(conn: "sqlite3.Connection", row: Row) -> bool:
+    """Whether news for the open task's bot owner wakes it now, as `tell_owner` would start its run."""
+    if row.get("status") != "open" or not is_bot(row.get("owner_id")):
+        return False
+    return _owners_turn(conn, row)
 
 
 # Why a head's passed checks start no run (`_checks_need_no_run`), as the log line says it.
@@ -2255,6 +2267,10 @@ def move_on_past_own_snooze(conn: "sqlite3.Connection", task_id: str, why: str, 
     if not target or not has_room(conn, target, task_row=row) or shut_out(conn, row, target):
         return False
     H = _h()
+    from . import stage_skips
+
+    # Owed outside the savepoint: a task held for its skip verdict rolls back the unsnooze, never the verdict it waits on.
+    stage_skips.owe(conn, row)
     conn.execute("SAVEPOINT move_on_past_own_snooze")
     try:
         unsnooze(conn, task_id, SYSTEM, why)
