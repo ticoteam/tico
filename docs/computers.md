@@ -238,7 +238,7 @@ now run on the computer's login for that tool, which must be signed in for them 
 Before upgrading from separate bot subscriptions, check the computer's login for every tool its bots use.
 When the runner identifies a primary connection's login as an API key, its connection shows a warning: API billing is separate from a subscription's
 allowance, and Tico does not check the API credit balance. Paid API use remains available. If you intend to use
-a subscription, choose **Switch to subscription** and sign in to that plan on the computer. **Health** also warns about
+a subscription, sign the computer's login out and sign in to that plan on the computer. **Health** also warns about
 API-key computer logins used by bots, and flags a missing, failed or rejected login used by an active bot's
 primary or fallback model, even before it has queued work. Computers that are offline keep their last report;
 the login check resumes when they report again.
