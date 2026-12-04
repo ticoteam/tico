@@ -64,7 +64,9 @@ def conversation_snapshot(
     V = _V()
     page = cast(
         "dict[str, Any]",
-        privacy.page(c, who, cid, chat=(auth, room) if room else None, **cast("dict[str, Any]", page_args or {}))  # pyright: ignore[reportUnknownMemberType] - untyped privacy.page
+        privacy.page(
+            c, who, cid, chat=(auth, room) if room else None, auth=auth, **cast("dict[str, Any]", page_args or {})
+        )  # pyright: ignore[reportUnknownMemberType] - untyped privacy.page
         if who
         else message_page(c, cid),
     )

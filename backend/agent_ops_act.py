@@ -301,7 +301,7 @@ DO = _routes(
     ("POST", r"bots/register"),
     (
         "POST",
-        rf"bots/{_S}/(definition|assignment|placement|place|go-live|model|fallback|transitions|control|owners|co-owners|"
+        rf"bots/{_S}/(definition|assignment|placement|place|go-live|model|fallback|transitions|control|"
         rf"onboarded|goals|updates|tools|quarantine/clear|limit/retry)",
     ),
     ("POST", rf"bots/{_S}/tools/{_S}/(delete|update)"),
@@ -310,12 +310,10 @@ DO = _routes(
     ("POST", rf"bots/{_S}/(copy|copies|branches|skills/copy|repository-read-token)"),
     # A Hermes bot (docs/hermes-agents.md): restoring an archived bot, pairing its profile with the code the connector
     # prints, and rotating or revoking its agent credential. The token itself never comes back to Agent Ops (the route).
-    ("POST", rf"bots/{_S}/(archive|restore)"),
+    ("POST", rf"bots/{_S}/restore"),
     ("POST", rf"bots/{_S}/agent-credential"),
     ("POST", rf"bots/{_S}/agent-credential/revoke"),
     ("POST", r"agents/pairings/(approve|decline)"),
-    ("POST", rf"bots/{_S}/access"),
-    ("PUT", rf"bots/{_S}/access"),
     # A person's or a group's access (backend/teammate_access.py): the route checks the person manages them.
     ("POST", rf"(people|humans|groups)/{_S}/access"),
     ("PUT", rf"(people|humans|groups)/{_S}/access"),
@@ -490,6 +488,10 @@ CONFIRM = _routes(
     ("POST", r"github/app/disconnect"),
     # Picking a seat's candidate makes a bot (recruiting._may_hire: only on the person's own confirmation).
     ("POST", rf"seats/{_S}/hire"),
+    # Aligned with settings_entries.py (`confirm` tier): changing bot access, owners, or archiving asks for a tap.
+    ("POST", rf"bots/{_S}/(owners|co-owners|archive)"),
+    ("POST", rf"bots/{_S}/access"),
+    ("PUT", rf"bots/{_S}/access"),
 )
 
 # The messages route is a card unless it names a bot (`classify`).
@@ -641,9 +643,19 @@ def own_powers(body):
     return isinstance(body, dict) and any(body.get(name) is not None for name in names)
 
 
+def confirm_rules(body):
+    """Whether a `PUT access/rules` body changes any team rule that settings_entries.py marks `confirm`."""
+    if not isinstance(body, dict):
+        return False
+    from . import settings_entries
+
+    direct = {k for k, (_, kind, _) in settings_entries._RULE_NAMES.items() if kind == "direct"}
+    return own_powers(body) or any(k not in direct and v is not None for k, v in body.items())
+
+
 def card_for_person(method, path, body=None, rules=None, lowers=None, *, force_confirm=False):
     """Whether Agent Ops acting for a person answers with a Confirm card in their chat instead of making the change: the
-    routes that always need their own tap (ALWAYS, a team rule on Agent Ops' own powers), the CONFIRM routes and, when
+    routes that always need their own tap (ALWAYS, confirm-tier team rules), the CONFIRM routes and, when
     the team turned `agent_ops_direct` off, providers and limits (TIGHTENED) unless `lowers()` says the change only lowers
     a limit. Taking a credential grant back stays direct, as giving one to a bot is. A run never confirms for anyone."""
     path, method = normalize(path), str(method or "").upper()
@@ -654,7 +666,7 @@ def card_for_person(method, path, body=None, rules=None, lowers=None, *, force_c
     match = lambda routes: any(m == method and p.fullmatch(path) for m, p in routes)
     if match(ALWAYS) or match(CONFIRM):
         return True
-    if method == "PUT" and RULES.fullmatch(path) and own_powers(body):
+    if method == "PUT" and RULES.fullmatch(path) and confirm_rules(body):
         return True
     if match(TIGHTENED):
         if rules is None or rules.get("agent_ops_direct", True):
@@ -673,6 +685,11 @@ SUMMARIES = [
         "Make a one-time code to add a computer: it shows here once you confirm",
     ),
     ("PUT", RULES, "Change the team's rules"),
+    ("POST", re.compile(API + rf"bots/{_S}/owners"), "Change who owns a bot"),
+    ("POST", re.compile(API + rf"bots/{_S}/co-owners"), "Change who owns a bot"),
+    ("POST", re.compile(API + rf"bots/{_S}/archive"), "Archive a bot"),
+    ("POST", re.compile(API + rf"bots/{_S}/access"), "Change who can access a bot"),
+    ("PUT", re.compile(API + rf"bots/{_S}/access"), "Change who can access a bot"),
     ("PUT", re.compile(API + r"providers"), "Change the team's AI providers"),
     ("PUT", re.compile(API + r"providers/gateway"), "Change the Tico AI Gateway address"),
     ("DELETE", re.compile(API + r"providers/gateway"), "Turn off the Tico AI Gateway (its saved key is forgotten)"),

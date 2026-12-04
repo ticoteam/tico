@@ -487,6 +487,7 @@ def messages(
             since=views.since_time(since),
             before=before,
             chat=(deps.auth, room),
+            auth=deps.auth,
             **views.page_options(limit, max_bytes),
         )
         turn_work.annotate(c, deps.auth, request.state.identity, page["messages"])

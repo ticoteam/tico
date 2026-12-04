@@ -44,11 +44,11 @@ def _room_index(task_ids, rooms):
 
 
 class ReadIndex:
-    def __init__(self, c, who, rooms=False, denials=True):
+    def __init__(self, c, who, rooms=False, denials=True, auth=None):
         """`denials=False` skips working out which private tasks `who` may not read (one check per private task, most
         of the cost here): for a caller that sets `private` and `denied` itself (read_deps.Walk, under the write lock)."""
         privacy.snapshot(c)
-        self.c, self.who = c, who
+        self.c, self.who, self.auth = c, who, auth
         self.principals = privacy.actor(who)
         self.meetings = MeetingSources(c)
         self.private, self.denied = {}, set()
@@ -61,7 +61,8 @@ class ReadIndex:
             from . import counsel
 
             self.denied.update(counsel.denied_page_copies(c, who))
-        self._attempts = self._attachments = self._tags = self._intervals = None
+        self._attempts = self._attachments = self._tags = self._intervals = self._letters = None
+        self._letter_memo = {}
         self._tag_keyed = {}
         # Each instance belongs to one consistent read transaction.
         self.message_sources = lru_cache(maxsize=4096)(self._message_sources)
@@ -175,7 +176,7 @@ class ReadIndex:
 
     def content(self, value):
         return (
-            privacy.page_content_readable(self.c, self.principals, value)
+            privacy.page_content_readable(self.c, self.principals, value, auth=self.auth)
             and (not self.denied or not self.denied.intersection(self.references(value)))
             and self.meetings.readable(self.principals, self.meetings.references(value))
         )
@@ -599,17 +600,47 @@ class ReadIndex:
             self._attachments = rows
         return self._attachments
 
+    def letter_blobs(self):
+        """Lazily indexed map of blob_id -> matching letter rows (source_blob_id or letter_proofs.blob_id)."""
+        if self._letters is None:
+            rows = defaultdict(list)
+            if privacy.has_letters(self.c):
+                by_id = {}
+                for r in self.c.execute(
+                    "SELECT id,source_blob_id,original_blob_id,task_id,attempt_id,thread_id,"
+                    "source_provenance,requested_by,acting_bot_id FROM letters"
+                ):
+                    row = dict(r)
+                    by_id[row["id"]] = row
+                    if row["source_blob_id"]:
+                        rows[row["source_blob_id"]].append(row)
+                for lid, bid in self.c.execute("SELECT letter_id,blob_id FROM letter_proofs"):
+                    if lid in by_id and bid and by_id[lid] not in rows[bid]:
+                        rows[bid].append(by_id[lid])
+            self._letters = rows
+        return self._letters
+
     def blob(self, bid, seen=None):
+        from . import channel_hooks, read_cache
+
+        principals = self.principals if isinstance(self.principals, tuple) else (self.principals,)
+        remaining = tuple(person for person in principals if not channel_hooks.mail().scan_granted(self.c, person, bid))
+        if not remaining:
+            return True
+        actor = remaining[0] if len(remaining) == 1 else remaining
         seen = set() if seen is None else seen
         if bid in seen:
             return True
         if len(seen) >= 100:
             return False
         seen.add(bid)
+        for lrow in self.letter_blobs().get(bid, ()):
+            if not privacy.letter_blob_readable(self.c, actor, lrow, seen, self._letter_memo):
+                return False
         row = self.attachments().get(bid)
         if not row:
-            return True
-        if self.denied.intersection(row["tasks"]):
+            return not read_cache.one(self.c, privacy.BLOB_TRASHED_SQL, (bid,))
+        if self.denied.intersection(row["tasks"]) or (row["tasks"] - self.task_ids):
             return False
         for mid in row["messages"]:
             msg = self.target_message(mid)
@@ -619,13 +650,20 @@ class ReadIndex:
                     or msg.get("deleted_at")
                     or msg.get("deleted")
                     or self.denied.intersection(self.sources(msg))
-                    or not self.meetings.message_readable(self.principals, msg)
+                    or not self.meetings.message_readable(actor, msg)
                     or not self.reply_pages(msg)
                     or not self.run_pages(msg.get("refs"))
                 ):
                     return False
             except ValueError:
                 return False  # the message's provenance cannot be read (see event): this attachment is hidden
+        if (
+            not row["tasks"]
+            and not row["messages"]
+            and not row["attempts"]
+            and read_cache.one(self.c, privacy.BLOB_TRASHED_SQL, (bid,))
+        ):
+            return False
         return all(self.attempt(aid) for aid in row["attempts"]) and all(
             self.blob(parent, seen) for parent in row["parents"]
         )

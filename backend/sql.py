@@ -596,9 +596,10 @@ _TABLE_DEPS: dict[str, tuple[str, ...]] = {
     "goal_kpis": ("goals",),
     "goal_checkins": ("goals",),
     "goal_proposals": ("goals",),
-    "history_events": ("tasks", "goals"),
+    "history_events": ("tasks", "goals", "entities", "entity_links"),
     "events": ("tasks", "conversations", "bots"),
     "meeting_versions": ("meetings",),
+    "entity_links": ("entities",),
     "meeting_deliveries": ("meetings",),
     "media_assets": ("meetings",),
     "media_control": ("meetings",),
@@ -1061,6 +1062,31 @@ class Query(Contract):
     max_rows: int | None = Field(default=None, ge=1, le=5000)
 
 
+def _entities_sql(c, who, inner):
+    """Inline SQL predicate for the `entities` temp view using backend/entities/visible.py's reader grants."""
+    from .entities import visible as entity_visible
+
+    r = entity_visible.reader(c, who.actor)
+    if r.system:
+        return "1"
+    sources = inner("entity_sources")
+    parts = [
+        f"id NOT IN (SELECT s.entity_id FROM {sources} s)",
+        f"id IN (SELECT s.entity_id FROM {sources} s WHERE s.visibility = 'company')",
+    ]
+    grants = []
+    for source_type, ids in r.grants.items():
+        if ids is None:
+            grants.append(f"s.source_type = {q(source_type)}")
+        elif ids:
+            grants.append(f"(s.source_type = {q(source_type)} AND s.source_id IN {qlist(list(ids))})")
+    if grants:
+        parts.append(
+            f"id IN (SELECT s.entity_id FROM {sources} s WHERE s.visibility = 'restricted' AND ({' OR '.join(grants)}))"
+        )
+    return "(" + " OR ".join(parts) + ")"
+
+
 def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=None, only=None):
     """Every table a caller may read through a view: name -> (row predicate, hidden columns).
 
@@ -1318,9 +1344,9 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         # An older lens run on the draft carries the unpublished strategy's words: the owner's. Every other run only
         # discusses what is published.
         "lens_runs": "id IS NOT NULL" if owner else "on_draft=0",
-        # The market graph is the company's, the same way goals are.
-        "entities": "1",
-        "entity_links": "1",
+        # Directory entities and links follow backend/entities/visible.py (one read rule across Directory, threads, SQL).
+        "entities": _entities_sql(c, who, inner) if want("entities") else "0",
+        "entity_links": "from_entity_id IN (SELECT id FROM entities) AND to_entity_id IN (SELECT id FROM entities)",
         "market_evidence": "1",
         "market_citations": "1",
         "market_insights": "1",
@@ -1337,8 +1363,10 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
             + " WHEN 'goal' THEN subject_id IN (SELECT id FROM goals)"
             + " WHEN 'strategy' THEN "
             + ("1" if owner else "0")
-            + " WHEN 'company' THEN 1 ELSE subject_type IN "
-            "('market_entity','market_edge','market_evidence','market_document') END"
+            + " WHEN 'company' THEN 1"
+            + " WHEN 'market_entity' THEN subject_id IN (SELECT id FROM entities)"
+            + " WHEN 'market_edge' THEN subject_id IN (SELECT id FROM entity_links)"
+            + " ELSE subject_type IN ('market_evidence','market_document') END"
         ),
         "market_sizes": "1",
         "market_figures": "1",
@@ -1888,6 +1916,7 @@ def connect(
                     inner_refs.add(base)
         # Page visibility traverses letter proofs and current agent standing through trusted callbacks only.
         source_tables = GUARDED_TABLES | {
+            "entity_sources",
             "pages",
             "page_identities",
             "mail_items",
@@ -1974,14 +2003,16 @@ def connect(
 
             source = Source()
             if need_index:
-                index = ReadIndex(source, who, rooms=("conversations" in tables))
+                index = ReadIndex(source, who, rooms=("conversations" in tables), auth=auth)
                 conn.release = index.release
             if fn_refs:
                 functions = {}
                 if "page_message" in fn_refs:
                     functions["page_message"] = (
                         1,
-                        lambda refs: privacy.page_message_readable(source, privacy.actor(who), H._json(refs, {}) or {}),
+                        lambda refs: privacy.page_message_readable(
+                            source, privacy.actor(who), H._json(refs, {}) or {}, auth=auth
+                        ),
                     )
                 if index is not None:
                     idx = index
@@ -2171,8 +2202,6 @@ def connect(
             # These are visible in full (predicate 1). SQLite answers count(*) by reading
             # the base table with no view context; that read is the same rows as the view.
             if table in {
-                "entities",
-                "entity_links",
                 "market_evidence",
                 "market_citations",
                 "market_insights",

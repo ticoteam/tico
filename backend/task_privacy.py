@@ -599,7 +599,7 @@ def assistant_room_actor(c, actor, message):
     return rooms.assistant_turn_person(c, message, actor) or actor
 
 
-def message_readable(c, actor, message, current=False):
+def message_readable(c, actor, message, current=False, *, auth=None):
     """`current`: `message` is its full messages row, read in this snapshot (a join's `m.*`)."""
     snapshot(c)
     if not message:
@@ -615,9 +615,9 @@ def message_readable(c, actor, message, current=False):
         return False
     carried = H._json(message.get("refs"), {}) or {}
     if (
-        not page_message_readable(c, actor, carried)
-        or not reply_pages_readable(c, actor, message)
-        or not run_pages_readable(c, actor, carried)
+        not page_message_readable(c, actor, carried, auth=auth)
+        or not reply_pages_readable(c, actor, message, auth=auth)
+        or not run_pages_readable(c, actor, carried, auth=auth)
     ):
         return False
     if isinstance(carried, dict) and carried.get("carries") and message.get("sender_id") == H.TICO_ACTOR:
@@ -630,7 +630,7 @@ def message_readable(c, actor, message, current=False):
             or (isinstance(source_refs, dict) and source_refs.get("carries"))
         ):
             return False
-        return message_readable(c, actor, source)
+        return message_readable(c, actor, source, auth=auth)
     try:
         if _shared_run(c, actor):
             message, stored = _no_reconcile(message), message
@@ -788,6 +788,7 @@ def page(
     snapshot(c)
     from . import threads
 
+    auth = auth or (chat[0] if chat else None)
     v = threads.viewer(chat[0], who) if chat else None
     bot = chat_peer(c, v, chat[1]) if v is not None and chat else None
     upper = 1 << 62
@@ -803,7 +804,7 @@ def page(
             anchor = c.execute(
                 "SELECT rowid,* FROM messages WHERE id=? AND conversation_id=?", (before, cid)
             ).fetchone()
-            upper = anchor["rowid"] if anchor and message_readable(c, actor(who), anchor) else None
+            upper = anchor["rowid"] if anchor and message_readable(c, actor(who), anchor, auth=auth) else None
         if upper is None:
             raise Problem("cursor", "Message cursor is unavailable", 422)
         clauses.append("rowid<?")
@@ -835,25 +836,30 @@ def page(
         nonlocal size, full
         if stored.get("deleted_at") or stored.get("deleted"):
             return False
+        if not threads.legacy_gate(c, reader, stored):
+            return False
         try:
             # A carrier is read as the message it carries (message_readable): with that message gone or closed to this
             # reader it leaves the page, and a run's claim, which checks every message it hands out, is not refused for it.
-            if '"carries"' in (stored.get("refs") or "") and not message_readable(c, reader, stored, current=True):
+            if '"carries"' in (stored.get("refs") or "") and not message_readable(
+                c, reader, stored, current=True, auth=auth
+            ):
                 return False
+            checked = _no_reconcile(stored) if _shared_run(c, reader) else stored
             # A row that names a live meeting, or replies to one at any depth, is read only by someone who may read that
             # meeting (message_readable's meeting check, which walks the reply chain): a page shows the same answer.
-            if not meeting_sources(c).message_readable(reader, stored):
+            if not meeting_sources(c).message_readable(reader, checked):
                 return False
-            tasks = message_tasks(c, stored, current=True)
+            tasks = message_tasks(c, checked, current=True)
             if task_id and task_id not in tasks:
                 return False
             if not readable(c, reader, tasks):
                 return False
-            if not page_message_readable(c, reader, H._json(stored.get("refs"), {}) or {}):
+            if not page_message_readable(c, reader, H._json(stored.get("refs"), {}) or {}, auth=auth):
                 return False
-            if not reply_pages_readable(c, reader, stored):
+            if not reply_pages_readable(c, reader, stored, auth=auth):
                 return False
-            if not run_pages_readable(c, reader, H._json(stored.get("refs"), {}) or {}):
+            if not run_pages_readable(c, reader, H._json(stored.get("refs"), {}) or {}, auth=auth):
                 return False
         except Problem:
             return False
@@ -1208,7 +1214,7 @@ def prime_attempt_messages(c, aids):
             values[("attempt_messages", aid)] = found[aid]
 
 
-def attempt_pages_readable(c, actor, aid):
+def attempt_pages_readable(c, actor, aid, *, auth=None):
     """A run's job message and inputs keep their own file refusal and that of the messages they reply to (the same
     rule as ReadIndex.attempt_pages). The reply chains are read one query per level for all of them together, so a
     run with many inputs costs no more statements than one with a few."""
@@ -1224,18 +1230,19 @@ def attempt_pages_readable(c, actor, aid):
         ]
     parents = reply_chain_rows(c, messages)
     return all(
-        page_message_readable(c, actor, H._json(message.get("refs"), {}) or {})
+        page_message_readable(c, actor, H._json(message.get("refs"), {}) or {}, auth=auth)
         and reply_pages_readable(
             c,
             actor,
             message,
             lookup=lambda mid: parents[mid] if mid in parents else H.message(c, mid, include_deleted=True),
+            auth=auth,
         )
         for message in messages
     )
 
 
-def run_pages_readable(c, actor, refs):
+def run_pages_readable(c, actor, refs, *, auth=None):
     """A message a run wrote (`refs.run` or `refs.turn_id`) inherits that run's file refusal (attempt_pages_readable),
     as it inherits the run's task and meeting refusals: a bot's reply is read only by those who may read what its run
     read. Otherwise a reply stays listed while the run it names is refused, and every response carrying it (a comment
@@ -1244,7 +1251,7 @@ def run_pages_readable(c, actor, refs):
         return True
     run = refs.get("run")
     aid = refs.get("turn_id") or (run.get("attempt_id") if isinstance(run, dict) else None)
-    return not isinstance(aid, str) or not aid or attempt_pages_readable(c, actor, aid)
+    return not isinstance(aid, str) or not aid or attempt_pages_readable(c, actor, aid, auth=auth)
 
 
 def require_attempt(c, who, aid):
@@ -1331,9 +1338,11 @@ def require_batch(c, who, row):
 PAGE_MESSAGE_KEYS = ("target", "answer", "review", "body_sources")
 
 
-def page_message_readable(c, actor, refs):
+def page_message_readable(c, actor, refs, *, auth=None):
     """Generated file-review messages carry names in prose as well as structured refs."""
-    return isinstance(refs, dict) and page_content_readable(c, actor, [refs.get(key) for key in PAGE_MESSAGE_KEYS])
+    return isinstance(refs, dict) and page_content_readable(
+        c, actor, [refs.get(key) for key in PAGE_MESSAGE_KEYS], auth=auth
+    )
 
 
 REPLY_CHAIN_LIMIT = 100
@@ -1375,7 +1384,7 @@ def prime_reply_chains(c, aids):
     reply_chain_rows(c, [m for aid in aids for m in values.get(("attempt_messages", aid)) or []])
 
 
-def reply_pages_readable(c, actor, message, lookup=None):
+def reply_pages_readable(c, actor, message, lookup=None, *, auth=None):
     """A reply inherits the file refusal of each message it replies to, at any depth: every message on its in_reply_to
     chain is read with page_message_readable, as its own refs are. A reply with REPLY_CHAIN_LIMIT ancestors or more is
     refused, as ReadIndex.sources refuses it; a cycle ends at the message seen. `lookup` reads a message by id."""
@@ -1388,13 +1397,13 @@ def reply_pages_readable(c, actor, message, lookup=None):
         parent = lookup(mid)
         if not parent:
             break
-        if not page_message_readable(c, actor, H._json(parent.get("refs"), {}) or {}):
+        if not page_message_readable(c, actor, H._json(parent.get("refs"), {}) or {}, auth=auth):
             return False
         mid = parent.get("in_reply_to")
     return True
 
 
-def page_content_readable(c, actor, payload):
+def page_content_readable(c, actor, payload, *, auth=None):
     from . import files, relationship_runs, teammate_access
 
     if not files.page_references(payload, c):
@@ -1406,17 +1415,17 @@ def page_content_readable(c, actor, payload):
             continue
         if isinstance(principal, H.RunPrincipal) and principal == relationship_runs.ACTOR:
             viewer = replace(viewer, attempt_id=principal.attempt)
-        if files.page_ref_denials(c, None, viewer, payload):
+        if files.page_ref_denials(c, auth, viewer, payload):
             return False
     return True
 
 
-def content_readable(c, actor, payload, decoded=None):
+def content_readable(c, actor, payload, decoded=None, *, auth=None):
     """`decoded`: `payload` with its JSON text columns already decoded, which the page and task checks read without
     decoding them again. The meeting check reads `payload` as stored: it never looks inside a text column of a row."""
     inner = payload if decoded is None else decoded
     return (
-        page_content_readable(c, actor, inner)
+        page_content_readable(c, actor, inner, auth=auth)
         and meeting_sources(c).readable(actor, meeting_sources(c).references(payload))
         and readable(c, actor, references(c, inner))
     )
