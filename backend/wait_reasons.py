@@ -102,6 +102,12 @@ REASONS: dict[str, Reason] = {
         RUNS,
         "a retry after an error",
     ),
+    # A rate limit deferred it (backend/limits.py): too many automatic runs of the task or the bot in a short time.
+    "rate_limited": _r(
+        "Paused by a rate limit: too many automatic runs in a short time. It starts again by itself",
+        RUNS,
+        "a rate limit's window",
+    ),
     "cant_start": _r(
         "Its task could not start after repeated tries: Agent Ops has a task to look at it",
         RUNS,

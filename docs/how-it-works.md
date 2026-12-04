@@ -534,9 +534,19 @@ team defaults (`GET/POST /api/v2/settings/turn-budgets`, `tico team budget [--ho
 sets its own (`GET/POST /api/v2/bots/{bot}/budget` with `expected_revision`, `tico bot budget <bot> [--hour N|default] [--day N|default]`,
 MCP `tico_bot_budget`). 0 is no limit. Runs are counted when Tico hands them out. A run that would pass the budget is not started and
 the bot is held with: "Tico stopped <bot>: <n> runs in the last hour. This looks like a runaway loop, not normal work. Check its last
-runs, then release it or raise its budget." (a day budget says "in the last day"). A person's own message is never refused by a budget,
-and queued work is kept. `tico bot budget <bot> release` (or Release) lifts the hold and the count starts from then; raising the budget
+runs, then release it or raise its budget." (a day budget says "in the last day"). A message a person typed themselves is never refused
+by a budget, and still counts; one the Assistant, Agent Ops or a token wrote in their name counts and is held like any other run. Queued
+work is kept. `tico bot budget <bot> release` (or Release) lifts the hold and the count starts from then; raising the budget
 above the count lifts it too. Health shows `turn_budget` and the operator gets one Needs-you item.
+
+**Rate limits.** One limiter (`backend/limits.py`) counts automatic actions in sliding windows (a second up to 30 days) per task, bot,
+chat or rule, in the write that does them, by the action's own id so nothing is counted twice. A bot starts at most 30 runs a minute,
+and a task's automatic runs (engine wakes, notices, and messages written in a person's name) at most 2 a minute, 8 an hour, 30 a day
+and 100 a week. A run over one is never canceled: its job waits behind a `limited` hold on the task (or the bot) that says until when,
+and goes back to the claim at that time; if the task ends, is snoozed or changes owner first, the hold ends as moot and the claim drops
+the run. Work that arrives after a task ended says so in the task's history, once a day. Two bots write at most 20 messages an hour
+to each other in one chat, and a task's PRs are queued again at most 3 times a day by a bot (a `limited` hold shows the wait). A
+person's own act always passes and still counts.
 For example, a failed fallback that did nothing can retry after the reset; a stopped payment run that used an approval needs review.
 
 <a id="one-turn-per-chatgpt-login"></a>**Codex bots share a ChatGPT login.** Bots on the same computer using

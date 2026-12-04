@@ -162,6 +162,7 @@ QUEUE_WAITS = (
     "needs_plan",
     "handed_back",
     "claim_held",
+    "rate_limited",
     "scoped",
     "task_quarantine",
     "company_limit",

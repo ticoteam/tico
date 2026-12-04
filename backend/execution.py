@@ -77,7 +77,7 @@ from .run_diagnostics import (
     UNSTARTED_CATEGORIES as UNSTARTED_CATEGORIES,
     clean_stop_reported as clean_stop_reported,
 )
-from . import holds, lifecycle as lifecycle
+from . import holds, limits, lifecycle as lifecycle
 from . import setup_drafts
 from . import run_diagnostics as RD
 from .store import H, P as P, Problem, bot_readiness as bot_readiness, digest, encode, readiness_document
@@ -787,6 +787,13 @@ def suppress_notice(c, job, task_id, reason):
     c.execute("UPDATE messages SET delivered_at=coalesce(delivered_at,?) WHERE id=?", (H.now(), job['message_id']))
     clear_stop_status(c, job)
     H.event(c, H.TICO_ACTOR, 'job.suppress', job['id'], {'reason': reason, 'task_id': task_id})
+    task = H.task(c, task_id) if task_id else None
+    if task and task.get("pipeline_id"):
+        from . import task_wakes
+
+        # A notice about an engine task that came after it ended: its history says so, once a day.
+        made = c.execute("SELECT created_at FROM messages WHERE id=?", (job['message_id'],)).fetchone()
+        task_wakes.arrived_after_end(c, task, str(made[0]) if made else "")
 
 
 def request_stop(c, actor, aid, bot, detail):
@@ -1307,11 +1314,20 @@ class Execution:
             burst_wait = answer.pop("burst_wait", False)
             finance_refused = answer.pop("finance_refused", False)
             finance_reader = answer.pop("finance_reader", None)
+            limited = answer.pop("limited", None)
             if payer_wait or burst_wait:
                 c.execute("ROLLBACK TO claim_start")
             elif finance_refused:
                 c.execute("ROLLBACK TO claim_start")
                 finance_run_hold(c, row["bot_id"], row["id"])
+            elif limited:
+                # A rate limit defers the run: nothing its preparation wrote stays, and the job is held behind a
+                # visible `limited` hold until the window has room (limits.defer_job), never canceled.
+                c.execute("ROLLBACK TO claim_start")
+                limits.defer_job(c, row, limited[0], task_id=limited[1])
+                H.event(
+                    c, H.TICO_ACTOR, "job.deferred", row["id"], {"action": limited[0].action, "until": limited[0].until}
+                )
             if payer_wait:
                 answer["waiting"] = payer_wait
             c.execute("RELEASE claim_start")
@@ -1355,9 +1371,10 @@ class Execution:
         from . import task_wakes
 
         if not task_wakes.may_start(c, row["message_id"]):
-            # The engine canceled its wake: the bot has no turn on the task now, or the visit started its 7 runs since
-            # it last changed. Under this write lock, so two claims never both take the seventh. The never-stuck check
-            # writes a lost wake again for a bot that still has a turn, and hands a task at 7 runs to a person.
+            # The engine canceled its wake: the bot has no turn on the task now, the task ended, or the visit started
+            # its 7 runs since it last changed. Under this write lock, so two claims never both take the seventh. The
+            # never-stuck check writes a lost wake again for a bot that still has a turn, and hands a task at 7 runs to
+            # a person.
             clear_stop_status(c, row)
             H.event(c, H.TICO_ACTOR, "job.suppress", row["id"], {"reason": "no_turn_or_runs"})
             return {"attempt": None, "dropped": True}
@@ -1472,6 +1489,13 @@ class Execution:
             c.execute("UPDATE jobs SET state='canceled' WHERE id=?", (row["id"],))
             H.event(c, H.TICO_ACTOR, "job.suppress", row["id"], {"reason": "relationship_unreadable"})
             return {"attempt": None, "dropped": True}
+        # The rate limits, charged last, by the run's own id: the bot's per-minute pace and the task's automatic runs
+        # (turn_budgets.charge). Over one, the claim defers the job (`limited`) and takes the next.
+        aid = H.new_id()
+        charge_task = task_wakes.charged_task(c, row["message_id"])
+        charged = turn_budgets.charge(c, row, msg, aid, charge_task)
+        if isinstance(charged, limits.Limited):
+            return {"attempt": None, "dropped": True, "limited": (charged, charge_task)}
         generation = row["generation"] + int(burst is not None)
         token = secrets.token_urlsafe(32)
         until = H.shift(H.now(), seconds=self.store.settings.lease_seconds)
@@ -1480,6 +1504,7 @@ class Execution:
             c,
             H.TICO_ACTOR,
             row["bot_id"],
+            attempt_id=aid,
             trigger="task" if task else msg["kind"],
             message_id=msg["id"],
             # The task may_start admitted the run for (task_wakes.message_task): a carrier's run is the carried

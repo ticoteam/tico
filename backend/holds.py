@@ -18,6 +18,7 @@ kind at a time, written by `put` and ended by `release`:
 | `claim_held`      | job     | `holds`, kind `claim_error` on the job, while it waits | its wait, a start, or a release    |
 | `handed_back`     | job     | `holds`, kind `cant_start` on the job, while it waits  | its wait                           |
 | `backoff`         | bot     | `holds`, kind `failing`: its until_at                  | its wait (seconds)                 |
+| `rate_limited`    | job     | `jobs.hold_kind` limited, and its `limited` hold        | its until_at, or the task ends     |
 
 `why` walks them in this order and answers the first that holds the work it is asked about, by the kind's name: the
 claim's refusal reason, Health's reason key and the task card's cause all use the same names. A caller names the kinds
@@ -53,6 +54,7 @@ CANT_START = "cant_start"
 TASK_QUARANTINE = "task_quarantine"
 CLAIM_HELD = "claim_held"
 HANDED_BACK = "handed_back"
+RATE_LIMITED = "rate_limited"
 BACKOFF = "backoff"
 ORDER = (
     PAUSED,
@@ -66,13 +68,14 @@ ORDER = (
     TASK_QUARANTINE,
     CLAIM_HELD,
     HANDED_BACK,
+    RATE_LIMITED,
     BACKOFF,
 )
 
 # What stops the bot as a whole until something changes: its status row, its task cards and a sender's warning.
 STOPS = (PAUSED, QUARANTINED, COMPANY_PAUSED, CLOUD_LOCKED, RUN_HOLD, BUDGET, USAGE_LIMIT)
 # What holds the bot on one task while it can run elsewhere: that task's card.
-ON_TASK = (CANT_START, TASK_QUARANTINE, CLAIM_HELD)
+ON_TASK = (CANT_START, TASK_QUARANTINE, CLAIM_HELD, RATE_LIMITED)
 # The claim, before it looks at a bot's jobs. Its query takes only active bots, and the login hold is judged with the
 # computer it would run on (execution.login_refusal), so neither is read here.
 CLAIM_BOT = (COMPANY_PAUSED, CLOUD_LOCKED, RUN_HOLD, BACKOFF)
@@ -81,7 +84,7 @@ CLAIM_JOB = (BUDGET, BACKOFF)
 # What Tico stopped the bot for, as its status row shows it in place of its state, and the sender's warning names.
 STOPPED = (RUN_HOLD, BUDGET)
 # A run's "Saved - waiting" label: what Tico stopped the bot for, what holds this run, and a back-off wait.
-SAVED = (*STOPPED, CLAIM_HELD, BACKOFF)
+SAVED = (*STOPPED, CLAIM_HELD, RATE_LIMITED, BACKOFF)
 
 STATE_SQL = "SELECT state FROM bots WHERE id=?"
 
@@ -95,6 +98,9 @@ LOGIN_LIMIT = "usage_limit"  # a login over its provider's usage limit (login_ho
 # A queued run whose claim raised while preparing it, and a bot whose claim check raised (bot_stops.hold_job,
 # check_failed): CLAIM_HELD to the pages while the run waits; the check's hold only passes the bot over.
 CLAIM_ERROR = "claim_error"
+# A run a rate limit deferred (backend/limits.py defer_job): on its task, or its bot for a run about no task, one open
+# hold per limited `action`. It always has an end (until_at); its jobs are held (jobs.hold_kind 'limited') until then.
+LIMITED = "limited"
 # CANT_START is a kind too: on a job its computer handed back, or took and went silent on, before starting it
 # (execution.wait_unstarted): HANDED_BACK while it waits; on a task once SAME in a row could not start (Agent Ops's task).
 # PAUSED is a kind too: a bot's own pause (on the bot) and the company's (holdable_id '') (company_pause).
@@ -194,9 +200,17 @@ def _held_bot(holdable_type: str, holdable_id: str, bot_id: str | None) -> str |
     return bot_id or (holdable_id if holdable_type == "bot" else None)
 
 
-def get(c: Any, kind: str, holdable_type: str, holdable_id: str, bot_id: str | None = None) -> dict[str, Any] | None:
-    """The open hold of `kind` on the holdable, or None. Read once per snapshot (read_cache; `prime` reads many)."""
-    row = _read(c, OPEN_SQL, (kind, holdable_type, holdable_id, _held_bot(holdable_type, holdable_id, bot_id) or ""))
+def get(
+    c: Any, kind: str, holdable_type: str, holdable_id: str, bot_id: str | None = None, *, action: str = ""
+) -> dict[str, Any] | None:
+    """The open hold of `kind` on the holdable, or None. Read once per snapshot (read_cache; `prime` reads many). Only
+    a `limited` hold names an `action`."""
+    held = _held_bot(holdable_type, holdable_id, bot_id) or ""
+    if action:
+        row = c.execute(OPEN_SQL + " AND coalesce(action,'')=?", (kind, holdable_type, holdable_id, held, action))
+        found = row.fetchone()
+        return dict(found) if found else None
+    row = _read(c, OPEN_SQL, (kind, holdable_type, holdable_id, held))
     return dict(row) if row else None
 
 
@@ -238,21 +252,23 @@ def put(
     probe_at: str | None = None,
     upkeep_task_id: str | None = None,
     probe_job_id: str | None = None,
+    action: str = "",
 ) -> dict[str, Any]:
     """The one writer: open a hold of `kind` on the holdable, or update the one open already (holds_open). Answers
     the row. A bot's own hold names it as its bot_id. `probe_job_id` is the one job let try after `until_at`, taken at
-    `probe_at`."""
+    `probe_at`. `action` is the limited action of a `limited` hold (limits.py), '' for every other kind."""
     now = str(H.now())
     held = _held_bot(holdable_type, holdable_id, bot_id)
     was = c.execute(
         "SELECT until_at FROM holds INDEXED BY holds_open WHERE kind=? AND holdable_type=? AND holdable_id=? "
-        "AND coalesce(bot_id,'')=? AND released_at IS NULL",
-        (kind, holdable_type, holdable_id, held or ""),
+        "AND coalesce(bot_id,'')=? AND coalesce(action,'')=? AND released_at IS NULL",
+        (kind, holdable_type, holdable_id, held or "", action),
     ).fetchone()
     found = c.execute(
         "INSERT INTO holds(id,kind,holdable_type,holdable_id,bot_id,reason,details,streak,until_at,probe_at,"
-        "upkeep_task_id,probe_job_id,created_by_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT(kind,holdable_type,holdable_id,coalesce(bot_id,'')) WHERE released_at IS NULL DO UPDATE SET "
+        "upkeep_task_id,probe_job_id,created_by_id,created_at,updated_at,action) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(kind,holdable_type,holdable_id,coalesce(bot_id,''),coalesce(action,'')) WHERE released_at IS NULL "
+        "DO UPDATE SET "
         "reason=excluded.reason,details=excluded.details,streak=excluded.streak,until_at=excluded.until_at,"
         "probe_at=excluded.probe_at,upkeep_task_id=excluded.upkeep_task_id,probe_job_id=excluded.probe_job_id,"
         "updated_at=excluded.updated_at RETURNING *",
@@ -272,6 +288,7 @@ def put(
             actor,
             now,
             now,
+            action,
         ),
     ).fetchall()
     _switch(c, kind, holdable_type, holdable_id, True)
@@ -282,15 +299,25 @@ def put(
 
 
 def release(
-    c: Any, kind: str, holdable_type: str, holdable_id: str, *, actor: str, how: str, bot_id: str | None = None
+    c: Any,
+    kind: str,
+    holdable_type: str,
+    holdable_id: str,
+    *,
+    actor: str,
+    how: str,
+    bot_id: str | None = None,
+    action: str = "",
 ) -> dict[str, Any] | None:
     """End the open hold of `kind` on the holdable, kept as history: `how` is its released_how (person, `botops`, raised,
     expired, probe_passed, moot, superseded). Answers the row it ended, or None when none was open."""
     now = str(H.now())
+    held = _held_bot(holdable_type, holdable_id, bot_id) or ""
     found = c.execute(
         "UPDATE holds INDEXED BY holds_open SET released_at=?,released_by_id=?,released_how=?,updated_at=? WHERE kind=? "
-        "AND holdable_type=? AND holdable_id=? AND coalesce(bot_id,'')=? AND released_at IS NULL RETURNING *",
-        (now, actor, how, now, kind, holdable_type, holdable_id, _held_bot(holdable_type, holdable_id, bot_id) or ""),
+        "AND holdable_type=? AND holdable_id=? AND coalesce(bot_id,'')=? AND coalesce(action,'')=? "
+        "AND released_at IS NULL RETURNING *",
+        (now, actor, how, now, kind, holdable_type, holdable_id, held, action),
     ).fetchall()
     if found:
         _switch(c, kind, holdable_type, holdable_id, False)
@@ -357,9 +384,25 @@ def task_quarantine_sql(many: bool = False) -> str:
     )
 
 
+def rate_limited_sql(many: bool = False) -> str:
+    """The bots a rate limit defers on one task (a `limited` hold on the task naming them, limits.defer_job), comma-joined,
+    each "bot until_at": held while that wait is ahead. With `many`, (task, bots) for every such task. Few rows: only the
+    open limited holds are read."""
+    return (
+        f"SELECT {'holdable_id, ' if many else ''}group_concat(DISTINCT bot_id || ' ' || until_at) "
+        "FROM holds INDEXED BY holds_open WHERE kind = 'limited' AND holdable_type = 'task' AND released_at IS NULL "
+        f"AND bot_id IS NOT NULL {'GROUP BY holdable_id' if many else 'AND holdable_id = ?'}"
+    )
+
+
 def _task_reads() -> list[tuple[str, str]]:
     """Each task-scoped kind with its one-task read."""
-    return [(CANT_START, cant_start_sql()), (TASK_QUARANTINE, task_quarantine_sql()), (CLAIM_HELD, claim_held_sql())]
+    return [
+        (CANT_START, cant_start_sql()),
+        (TASK_QUARANTINE, task_quarantine_sql()),
+        (CLAIM_HELD, claim_held_sql()),
+        (RATE_LIMITED, rate_limited_sql()),
+    ]
 
 
 def _many_sql(kind: str) -> str:
@@ -367,11 +410,15 @@ def _many_sql(kind: str) -> str:
         return cant_start_sql(many=True)
     if kind == TASK_QUARANTINE:
         return task_quarantine_sql(many=True)
+    if kind == RATE_LIMITED:
+        return rate_limited_sql(many=True)
     return claim_held_sql(many=True)
 
 
 def _held_bots(kind: str, bots: str, now: str) -> set[str]:
-    """The bots a task read (`_task_reads`) names: for CLAIM_HELD only those whose wait is still ahead of `now`."""
+    """The bots a task read (`_task_reads`) names: for CLAIM_HELD only those whose wait is still ahead of `now`. A rate
+    limit's hold holds its bot while it is open, past its until_at too: it ends only once none of its runs is still
+    held (limits.readmit_due lets them go, up to a tick's share at a time), and its until_at is when they start."""
     found: set[str] = set()
     for each in bots.split(","):
         bot, _, until = each.partition(" ")
@@ -576,6 +623,26 @@ def _handed_back(a: _Ask) -> bool:
     return a.job is not None and waiting(job_hold(a.c, CANT_START, a.job, a.loads))
 
 
+# A queued run a rate limit deferred, and when it starts again (limits.defer_job).
+LIMITED_JOB_SQL = "SELECT hold_until FROM jobs WHERE id=? AND state='queued' AND held=1 AND hold_kind='limited'"
+
+
+def limited_until(c: Any, job: Row) -> str | None:
+    """When the queued `job` a rate limit deferred starts again, or None when no limit holds it."""
+    if _col(job, "hold_kind") is not None and (_col(job, "hold_kind") != LIMITED or _col(job, "state") != "queued"):
+        return None
+    found = c.execute(LIMITED_JOB_SQL, (str(_col(job, "id")),)).fetchone()
+    return str(found[0]) if found and found[0] else None
+
+
+def _rate_limited(a: _Ask) -> bool:
+    # Held until limits.readmit_due lets the run go, which clears its hold_kind: a run past its until_at that waits for
+    # the next tick's share is still held, and its until_at is still when it starts.
+    if a.job is not None:
+        return limited_until(a.c, a.job) is not None
+    return a.on_task(RATE_LIMITED)
+
+
 def _backoff(a: _Ask) -> bool:
     if a.backoff() != BACKOFF:
         return False
@@ -604,6 +671,7 @@ CHECKS: dict[str, Callable[[_Ask], bool]] = {
     TASK_QUARANTINE: lambda a: a.on_task(TASK_QUARANTINE),
     CLAIM_HELD: _claim_held,
     HANDED_BACK: _handed_back,
+    RATE_LIMITED: _rate_limited,
     BACKOFF: _backoff,
 }
 
@@ -651,6 +719,10 @@ def words(c: Any, bot: str, kind: str, job: Row | None = None) -> str:
         until = str(((job_hold(c, CLAIM_ERROR, job) or {}) if job is not None else {}).get("until_at") or "")
         at = f" at {until[11:16]} UTC" if len(until) >= 16 else ""
         return f"Tico couldn't start this run: an error happened while preparing it. It tries again{at}."
+    if kind == RATE_LIMITED:
+        until = str((limited_until(c, job) if job is not None else None) or "")
+        at = f" at {until[11:16]} UTC" if len(until) >= 16 else ""
+        return f"Paused by a rate limit: too many automatic runs in a short time. It starts again by itself{at}."
     if kind == COMPANY_PAUSED:
         from . import company_pause
 

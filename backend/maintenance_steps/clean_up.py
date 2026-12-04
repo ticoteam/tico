@@ -54,7 +54,7 @@ def _prune_plan_exits(c, now):
 
 def run(c, ctx):
     store, now = ctx["store"], ctx["now"]
-    from .. import api_tools, automations, events, flight, performance, presence, rules, triggers
+    from .. import api_tools, automations, events, flight, limits, performance, presence, rules, triggers
     from .. import channel_hooks
     from .. import webhook_delivery
     from .. import system_routines as SR
@@ -69,6 +69,7 @@ def run(c, ctx):
         automations.prune,  # automation runs: step detail keeps 30 days
         _prune_history,
         _prune_plan_exits,
+        lambda tx, now: limits.prune(tx, limits.ms(now)),  # rate limit hits keep 31 days, past the longest window
         presence.sweep,
         lambda tx, now: channel_hooks.calendar().purge_cancelled(tx, now),  # cancelled calendar events keep 90 days
     ):

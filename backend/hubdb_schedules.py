@@ -174,20 +174,21 @@ def turn_start(
     purpose: Any = None,
     rule_id: Any = None,
     lease: dict[str, Any] | None = None,
+    attempt_id: Any = None,
 ):
     """A run on a bot's thread: its attempts row, with what woke it. Replaces the legacy dispatcher's `runs.jsonl`
     record. `trigger_kind` is what woke it (backend/run_triggers.py TRIGGERS) and `trigger_source` the event that did.
     `purpose` is what the run is for; the caller names it, or the bot and trigger map in run_triggers does.
     `rule_id` is the wake rule that started it (backend/rules.py). `lease` is the claim's lease (LEASE: job_id,
     runner_id, generation, token_hash, state, lease_until, lane), written in the same row; without it (the demo seed)
-    the run has no lease."""
+    the run has no lease. `attempt_id` is the id the claim already charged the run's limits by (limits.take)."""
     H = _H()
     H._writer(conn, actor)
     slug = actor_id(bot_slug) if actor_kind(bot_slug) else str(bot_slug).strip()
     if is_bot(actor) and actor_id(actor) != slug:
         H.refuse(conn, actor, "identity", f"{actor_id(actor)} may only record its own turns")
     row = {
-        "id": H.new_id(),
+        "id": attempt_id or H.new_id(),
         "bot_id": slug,
         "thread_id": thread_id,
         "created_at": H.now(),
@@ -228,6 +229,13 @@ USAGE_REASONS = {
 NO_USAGE = {"input_tokens": 0, "cached_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0, "est_cost_usd": 0.0}
 
 
+# A run that ends without having started or done anything: no start, no write, no tool call.
+UNSTARTED_SQL = (
+    "SELECT 1 FROM attempts a WHERE a.id=? AND a.started_at IS NULL AND coalesce(a.writes,0)=0 "
+    "AND NOT EXISTS (SELECT 1 FROM attempt_events e WHERE e.attempt_id=? AND e.kind='tool')"
+)
+
+
 def turn_finish(
     conn: Any,
     actor: Any,
@@ -249,6 +257,10 @@ def turn_finish(
     conn.execute("UPDATE attempts SET settled_at=?, exit=?, summary=? WHERE id=?", (ts, exit_code, summary, turn_id))
     # Whether it acted, from what it wrote and its task's state as it ends (backend/run_triggers.py).
     conn.execute(f"UPDATE attempts SET {H.RT.SETTLE_SQL} WHERE id=?", (turn_id,))
+    if conn.execute(UNSTARTED_SQL, (turn_id, turn_id)).fetchone():
+        from . import limits
+
+        limits.release_action(conn, turn_id)  # it ended before it started: the limits it was charged give the run back
     measured = usage or None
     if usage:
         reason = "cost_unpriced" if usage.get("est_cost_usd") is None else None
