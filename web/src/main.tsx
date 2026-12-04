@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { queryClient } from '@/data/query-client';
 import { startVitals } from '@/data/vitals';
 import { setLinkComponent, type LinkProps } from '@/kit/Link';
+import { closeKeyboard } from '@/lib/keyboard';
 import { appHref, router } from '@/router';
 // after the router, so the modules load in the order the router's own imports give them
 import { AssetRecovery, startRecovery } from '@/features/notices/exports';
@@ -35,6 +36,9 @@ startRecovery(router);
 void startErrorReports();
 // each screen's first paint and slowest interaction, by its template alone, for the Health page
 startVitals(router);
+
+// the iPhone app closes the keyboard through this on a drag down the page: it has no Done bar (ios/TicoCore KeyboardBar)
+(window as Window & { __ticoCloseKeyboard?: () => void }).__ticoCloseKeyboard = closeKeyboard;
 
 const root = document.getElementById('root');
 if (!root) throw new Error('index.html has no #root');
