@@ -94,7 +94,9 @@ def test_a_bots_payer_is_sought_by_agent_and_provider_indexes(tmp_path, stats):
     [providers] = [p for sql, p in found.items() if sql.startswith("SELECT s.*,m.value AS payer_usage")]
     [pool] = [p for sql, p in found.items() if "model_subscriptions_plan_pool" in sql]
     [grants] = [p for sql, p in found.items() if "JOIN credential_grants parent" in sql]
-    assert picks == ["SEARCH agent_subscriptions USING INDEX sqlite_autoindex_agent_subscriptions_1 (bot=?)"], picks
+    assert picks == [
+        "SEARCH agent_subscriptions USING INDEX sqlite_autoindex_agent_subscriptions_1 (bot=? AND runtime=?)"
+    ], picks
     assert any(p.startswith("SEARCH s USING INDEX sqlite_autoindex_model_subscriptions_1") for p in providers), (
         providers
     )
