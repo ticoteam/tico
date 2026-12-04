@@ -84,7 +84,7 @@ def _on(c: Any, auth: Any, who: Any, on: str) -> Row:
             raise Problem("not_found", "No such system Rule", 404)
         return {"kind": kind, "id": ident, "pipeline_id": None, "stage_id": None}
     if kind == "bot":
-        bot_row = H.bot(c, ident)
+        bot_row = H.resolve_bot(c, ident)
         if not bot_row:
             raise Problem("not_found", "No such agent", 404)
         bot_id = str(bot_row["id"])
@@ -96,7 +96,14 @@ def _on(c: Any, auth: Any, who: Any, on: str) -> Row:
         row: Row = auth.task(c, who, ident, tags=False)
         if not row.get("pipeline_id"):
             raise Problem("not_found", "This task is on no pipeline", 404)
-        return {"kind": kind, "id": row["id"], "pipeline_id": row["pipeline_id"], "stage_id": row["stage_id"]}
+        return {
+            "kind": kind,
+            "id": row["id"],
+            "pipeline_id": row["pipeline_id"],
+            "stage_id": row["stage_id"],
+            "owner_id": row.get("owner_id"),
+            "requester_id": row.get("requester_id"),
+        }
     if kind == "stage":
         found = c.execute("SELECT id, pipeline_id FROM stages WHERE id=?", (ident,)).fetchone()
         if not found:
@@ -317,17 +324,25 @@ def listing(c: Any, actor: str, place: Row, auth: Any = None, who: Any = None) -
                 )
                 count += 1
 
-        # Include active internal org_rules (pre-send / task gates).
+        # Include active internal org_rules that apply to this task's participants.
         if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_rules'").fetchone():
             from . import org_rules as _org_rules
 
             org_rules_mod: Any = _org_rules
+            participants = [
+                str(p)
+                for p in (place.get("owner_id"), place.get("requester_id"))
+                if p and (str(p).startswith("bot:") or str(p).startswith("human:"))
+            ]
+            keys = [org_rules_mod.who_key(c, p) for p in dict.fromkeys(participants)]
             for raw in c.execute(
-                "SELECT * FROM org_rules WHERE status='active' AND kind='internal' ORDER BY updated_at DESC, id LIMIT 20"
+                "SELECT * FROM org_rules WHERE status='active' AND kind='internal' ORDER BY updated_at DESC, id"
             ).fetchall():
                 if count >= LISTED:
                     break
                 r = org_rules_mod._row(raw)
+                if keys and not any(any(org_rules_mod._names(r, k)) for k in keys):
+                    continue
                 if_broken = str(r.get("if_broken") or "block")
                 groups["company"].append(
                     {
@@ -444,37 +459,36 @@ def _flat_inventory(
 
     party_groups: set[str] = set()
     party_bots: set[str] = set()
+    party_who_key: Any = None
     if party:
         pkind, _, pid = party.partition(":")
         if pkind == "bot":
-            bot_row = H.bot(c, pid)
+            bot_row = H.resolve_bot(c, pid)
             party_bots = {pid}
+            canonical = pid
             if bot_row:
-                party_bots.add(str(bot_row["id"]))
+                canonical = str(bot_row["id"])
+                party_bots.add(canonical)
                 if bot_row.get("slug"):
                     party_bots.add(str(bot_row["slug"]))
-        if (
-            pkind in ("bot", "human")
-            and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_group_members'").fetchone()
-        ):
-            if pkind == "bot":
-                for bid in party_bots:
-                    for gr in c.execute(
-                        "SELECT group_id FROM org_group_members WHERE member_type='bot' AND member_id=?", (bid,)
-                    ).fetchall():
-                        party_groups.add(str(gr[0]))
-            else:
-                for gr in c.execute(
-                    "SELECT group_id FROM org_group_members WHERE member_type='person' AND member_id=?", (pid,)
-                ).fetchall():
-                    party_groups.add(str(gr[0]))
+            party_who_key = org_rules.who_key(c, f"bot:{canonical}")
+            party_groups = set(party_who_key.get("groups") or ())
+        elif pkind == "human":
+            party_who_key = org_rules.who_key(c, f"human:{pid}")
+            party_groups = set(party_who_key.get("groups") or ())
+        elif pkind == "group":
+            party_groups = {pid}
 
     # 1. Internal & external org_rules (active only).
     if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_rules'").fetchone():
         for raw in c.execute("SELECT * FROM org_rules WHERE status='active' ORDER BY updated_at DESC, id").fetchall():
             r = org_rules._row(raw)
-            if party and not _who_matches_org(r.get("who"), party, party_groups, party_bots):
-                continue
+            if party:
+                if party_who_key is not None:
+                    if not any(org_rules._names(r, party_who_key)):
+                        continue
+                elif not _who_matches_org(r.get("who"), party, party_groups, party_bots):
+                    continue
             kind = "external" if r.get("kind") == "external" else "internal"
             if_broken = str(r.get("if_broken") or "block")
             where_terms = list(r.get("where") or [])
@@ -1016,7 +1030,7 @@ def _save_bot_wake(c: Any, auth: Any, who: Any, place: Row, fields: Row) -> Row:
                 (
                     rid,
                     "bot",
-                    slug,
+                    bot_id,
                     event,
                     "{}",
                     outcome,
@@ -1039,7 +1053,7 @@ def _save_bot_wake(c: Any, auth: Any, who: Any, place: Row, fields: Row) -> Row:
                 (
                     rid,
                     "bot",
-                    slug,
+                    bot_id,
                     event,
                     "{}",
                     outcome,
@@ -1054,7 +1068,7 @@ def _save_bot_wake(c: Any, auth: Any, who: Any, place: Row, fields: Row) -> Row:
                 ),
             )
         # If workspace has cut over to What-wakes automations, adopt cleanly into a real auto_wakes_* automation.
-        RM.adopt(c, "wake_rules", ("bot", slug))
+        RM.adopt(c, "wake_rules", ("bot", bot_id))
         return {
             "id": rid,
             "name": str(fields.get("name") or rid),

@@ -428,6 +428,7 @@ function OrgEditor({ rule, outside, top, onDone, onClose }: { rule?: OrgRule; ou
 
   const save = async () => {
     if (!ready) return;
+    const whereChanged = !rule || whereTerm !== initialWhere;
     const nextWhere = [...(whereTerm ? [whereTerm] : []), ...extraWhere];
     const org = {
       text: text.trim(),
@@ -439,9 +440,9 @@ function OrgEditor({ rule, outside, top, onDone, onClose }: { rule?: OrgRule; ou
             outside: true,
             ...(from === NEW_FROM ? { newSource: { name: fromName.trim(), kind: fromKind } } : from ? { source: from } : {}),
           }
-        : {
-            where: nextWhere,
-          }),
+        : whereChanged
+          ? { where: nextWhere }
+          : {}),
     };
     setBusy(true);
     const ok = await press(rule ? 'rules.update' : 'rules.add', rule ? { rule: rule.id, kind: 'org', org } : { kind: 'org', org });

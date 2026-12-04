@@ -1023,3 +1023,43 @@ def test_pre_cutover_wakes_automation_retains_decide_condition(store):
     migrated_src = migrated["steps"][0]["rules"][0]["then"][0]["args"]["rule"]
     assert migrated_src["ask"] == "Is this about billing?"
     assert "questions" not in migrated_src
+
+
+def test_bot_wake_rule_crud_resolves_renamed_slug_and_stores_bot_id(api):
+    """A renamed/UUID agent whose slug differs from its id resolves via `bot:<slug>` and stores `scope_id=bot_id`
+    so `rules.py` matches and enforces the wake rule."""
+    from backend.tests.helpers.api import headers
+
+    with api.app.state.store.transaction() as c:
+        X.bot(c, "bot-uuid-42")
+        H.rename_bot(c, "bot-uuid-42", "billing-helper")
+
+    r_create = api.post(
+        "/api/v2/monitors/bot:billing-helper",
+        json={"name": "Refund watch", "ask": "Is this about a refund?", "event": "comment", "outcome": "wake"},
+        headers=headers("ana-test"),
+    )
+    assert r_create.status_code == 200, r_create.text
+    created = r_create.json()
+    assert created["ask"] == "Is this about a refund?"
+
+    with api.app.state.store.read() as c:
+        from backend import redesign_migration as RM
+
+        raw_row = c.execute("SELECT scope_id FROM rules WHERE id=?", (created["id"],)).fetchone()
+        adopted = [r for r in RM.wake_rows(c) if r.get("id") == created["id"]]
+        assert (raw_row is not None and raw_row[0] == "bot-uuid-42") or (
+            len(adopted) == 1 and adopted[0]["scope_id"] == "bot-uuid-42"
+        )
+
+    r_list = api.get("/api/v2/monitors?on=bot:billing-helper", headers=headers("ana-test"))
+    assert r_list.status_code == 200, r_list.text
+    listed = [m for g in r_list.json()["groups"] for m in g["monitors"]]
+    assert any(m["id"] == created["id"] for m in listed)
+
+    r_del = api.post(
+        "/api/v2/monitors/bot:billing-helper",
+        json={"monitor_id": created["id"], "revision": created["revision"], "remove": True},
+        headers=headers("ana-test"),
+    )
+    assert r_del.status_code == 200 and r_del.json().get("removed") is True
