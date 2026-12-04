@@ -445,7 +445,6 @@ def test_counsel_reaches_no_route_outside_its_own_and_others_keep_theirs(api):
     run = read_run(api)
     asked = [
         ("GET", f"pages/{file_id}"),
-        ("GET", "replay"),
         ("GET", f"file-approvals?file={file_id}&version=2"),
         ("GET", "bots/rules-owner/turns"),
         ("GET", f"files/{file_id}/versions"),

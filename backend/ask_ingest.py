@@ -40,9 +40,8 @@ import logging
 import threading
 import weakref
 import sqlite3
-from collections.abc import Callable
 from contextlib import AbstractContextManager
-from typing import Any, cast
+from typing import cast
 
 from clients import judge as J
 from fastapi import Request
@@ -86,7 +85,8 @@ DECISION, CHORE, STATUS, OWN_WORK, SETUP = "decision", "chore", "status", "own_w
 # A judged call with no item row carries a named reason, one `ask_ingest.unrecorded` event on the call: `joined` (a
 # blocker's repeat joined an open ask), `held` (the rule check held the write), `target` (sent to someone else than the
 # verdict's person), `not_applied` (the write did not put the item on the person), `folded` (a question folded into an
-# open one), `refused` (the write raised: a refusal), `error` (it raised otherwise). A replay's call is `replay`.
+# open one), `refused` (the write raised: a refusal), `error` (it raised otherwise). A call of the retired
+# replay simulator is `replay`.
 UNRECORDED = "ask_ingest.unrecorded"
 REPLAY = "replay"
 
@@ -326,7 +326,7 @@ def _call(qset, own, items, asker, person_name, title, text):
     return state, questions, criteria
 
 
-def _judge(store, engine, qset, own, items, asker, person_name, title, text, kind, replay=False):
+def _judge(store, engine, qset, own, items, asker, person_name, title, text, kind):
     """One call on the set for one item, and its judge.call row (never the item's text): (answers, call id, error)."""
     state, questions, criteria = _call(qset, own, items, asker, person_name, title, text)
     result, error = _ask(calls_for(store), engine, state, questions, qset["label"])
@@ -346,7 +346,7 @@ def _judge(store, engine, qset, own, items, asker, person_name, title, text, kin
         "options": len(items),
         "criteria": len(criteria),
         "kind": kind,
-        "mode": "replay" if replay else own["mode"],
+        "mode": own["mode"],
     }
     if result is not None:
         detail.update(audit_detail(result), answers=_summary(result.get("answers"), questions))
@@ -802,265 +802,6 @@ def outcome_counts(c, start, end):
     return {"outcomes": dict(sorted(outcomes.items())), "let_through": let}
 
 
-REPLAY_PAGE = 25
-# Replayed items asked about in one call (backend/decide_groups.py). One until the replay through real Jev shows grouped
-# verdicts match the ones given alone (no more than 2 in 100 changed); then DG.MOST.
-REPLAY_GROUP = 1
-
-
-def _reads(auth, c, who, task):
-    """Whether `who` may read this task, by the task routes' own rule (auth.task_row)."""
-    try:
-        auth.task_row(c, who, task)
-        return True
-    except Problem:
-        return False
-
-
-def _next_day(day):
-    import datetime as dt
-
-    return (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat() + "T00:00:00"
-
-
-# Theirs then: a task they owned, or one a bot asked them on (backend/person_asks.py: a bot's task for a person is its
-# own, with its ❓ or OK to them).
-_ACTIVE_AT = (
-    "(owner_id=? OR id IN (SELECT v.task_id FROM visits v JOIN requirements r ON r.visit_id=v.id "
-    "WHERE r.person_id=? AND r.created_at<?) OR id IN (SELECT task_id FROM question_marks WHERE person_id=? "
-    "AND created_at<?)) AND created_at<? AND (done_at IS NULL OR done_at>?) AND (closed_at IS NULL OR closed_at>?) "
-    "AND NOT EXISTS (SELECT 1 FROM snoozes sz WHERE sz.task_id=tasks.id AND sz.ended_at IS NULL "
-    "AND (sz.until_at IS NULL OR sz.until_at>?))"
-)
-
-
-# The owner then is the old owner of the task's first reassign (its history, written by task_engine), and today's owner
-# where it never changed hands. The gate's judgment of a filing is an ask row written no later than that first owner
-# change: a filing is judged in its own request, before any change. A handoff always has an owner change before its
-# own ask row, so a handoff's ask row is never that judgment.
-_FIRST_OWNER_CHANGE = (
-    "(SELECT MIN(julianday(h.created_at)) FROM history_events h WHERE h.subject_type='task' "
-    "AND h.subject_id=t.id AND h.kind='reassign')"
-)
-_OWNER_THEN = (
-    "COALESCE((SELECT h.old FROM history_events h WHERE h.subject_type='task' AND h.subject_id=t.id "
-    "AND h.kind='reassign' ORDER BY julianday(h.created_at), h.rowid LIMIT 1), t.owner_id)"
-)
-
-
-def replay_items(c, person, start, end, assistant_bot=None):
-    """What bots put on this person between `start` and `end`, oldest first, as the gate would have seen each: tasks
-    filed for them. The owner then comes from the owner history
-    (`_OWNER_THEN`), today's owner where a task never changed hands. A merged task, or an older item the check kept
-    with its bot, is found by its ask row for this person as well. Refusals have no saved text or ref to replay.
-    Each ask row with a surviving item is one placement, listed on its own day. Bot owner changes to the person are also
-    placements when the check was off and wrote no ask row."""
-    skip = H.bot_actor(assistant_bot) if assistant_bot else ""
-    # A task counts on the day it was filed for them, while they owned it, unless the gate judged that filing: an ask row
-    # for them written no later than the task's first owner change leaves the filing to the second branch. That branch
-    # lists every ask row the check wrote for them on its own day, so a judged filing shows once, and each handoff
-    # shows on the day it was handed back, wherever the task was created and whoever owns it now. When the check was
-    # off there is no ask row, so owner history supplies that handoff. A reassign within a second of its ask row is that
-    # same handoff, listed once.
-    out = [
-        {
-            "kind": "task",
-            "ref": r["id"],
-            "asker": r["asker"],
-            "title": r["title"] or "",
-            "text": H.task_request_text(c, r["id"]),  # what it asked: its first message
-            "created_at": r["at"],
-        }
-        for r in c.execute(
-            "SELECT t.id,t.title,t.requester_id AS asker,t.created_at AS at "
-            "FROM tasks t "
-            # Theirs then, or the asking bot's own task with its ❓ or OK to them (backend/person_asks.py).
-            f"WHERE ({_OWNER_THEN}=? OR t.id IN (SELECT v.task_id FROM visits v JOIN requirements r ON "
-            "r.visit_id=v.id WHERE r.person_id=? AND r.added_by_id=t.requester_id) OR t.id IN (SELECT q.task_id "
-            "FROM question_marks q WHERE q.person_id=? AND q.bot_id=t.requester_id)) AND t.created_at>=? AND t.created_at<? "
-            "AND t.requester_id LIKE 'bot:%' AND t.requester_id<>? AND NOT EXISTS "
-            "(SELECT 1 FROM ask_ingest_items i WHERE i.ref=t.id AND i.person=? AND i.kind='task' "
-            f"AND julianday(i.created_at)<=COALESCE({_FIRST_OWNER_CHANGE}, 1e9)) "
-            "UNION ALL SELECT t.id,t.title,i.asker,i.created_at FROM ask_ingest_items i "
-            "JOIN tasks t ON t.id=i.ref WHERE i.person=? AND i.kind='task' AND i.created_at>=? "
-            "AND i.created_at<? AND i.asker LIKE 'bot:%' AND i.asker<>? "
-            "UNION ALL SELECT t.id,t.title,h.actor_id,h.created_at FROM history_events h "
-            "JOIN tasks t ON t.id=h.subject_id WHERE h.subject_type='task' AND h.kind='reassign' "
-            "AND h.new=? AND h.actor_id LIKE 'bot:%' AND h.actor_id<>? "
-            "AND h.created_at>=? AND h.created_at<? AND NOT EXISTS "
-            "(SELECT 1 FROM ask_ingest_items i WHERE i.person=? AND i.kind='task' AND i.ref=t.id "
-            "AND i.asker=h.actor_id AND abs(julianday(i.created_at)-julianday(h.created_at))<=1.0/86400)",
-            (
-                person,
-                person,
-                person,
-                start,
-                end,
-                skip,
-                person,
-                person,
-                start,
-                end,
-                skip,
-                person,
-                skip,
-                start,
-                end,
-                person,
-            ),
-        )
-    ]
-    return sorted(out, key=lambda it: it["created_at"])
-
-
-def load_at(c, person, at, leave_out=""):
-    """Roughly how full the person's plate was just before `at`: their tasks open then, snoozed ones left out, and the
-    replayed item itself (put on them after it was created, it may already be theirs)."""
-    return c.execute(
-        f"SELECT COUNT(*) FROM tasks WHERE {_ACTIVE_AT} AND id<>?",
-        (person, person, at, person, at, at, at, at, at, leave_out),
-    ).fetchone()[0]
-
-
-def open_items_at(c, person, at, leave_out="", asker=""):
-    """The person's items open just before `at`, as the gate would have offered them as `covered` to `asker` (only those
-    it may read in full), the replayed item itself left out."""
-    out = {}
-    for r in c.execute(
-        f"SELECT id,title FROM tasks WHERE {_ACTIVE_AT} AND id<>? ORDER BY created_at DESC",
-        (person, person, at, person, at, at, at, at, at, leave_out),
-    ):
-        if len(out) >= MAX_ITEMS:
-            break
-        if source_readable(c, asker, H.task(c, r["id"])):
-            out[f"item-{len(out) + 1}"] = (r["id"], r["title"] or "")
-    return out
-
-
-def _shown(c, viewer, person, it, can_read=None):
-    """Whether `viewer` may read a replayed item's title (each is a task): the person their own tasks, and a task the
-    check kept with its bot only if they may read it; anyone else (an owner or admin) only a task they may read.
-    `can_read(c, task)` is the full task-read policy for the viewer (auth.task_row: a private task's readers, Read on
-    every bot it involves); without it, privacy alone decides."""
-    task = H.task(c, it["ref"])
-    if not task:
-        return False
-    if task["owner_id"] == person and viewer in (None, person):
-        return True
-    return can_read(c, task) if can_read else H.task_private_readable(c, viewer or person, task)
-
-
-def replay(store, primary, person, start, end, offset=0, limit=REPLAY_PAGE, viewer=None, can_read=None):
-    """Replay a past day: each bot item put on `person` in [start, end) judged as it would have been, with
-    the person's settings now and their plate just before it, decided as if the check were On. Writes only the
-    judge.call rows; nothing on any plate moves. A `viewer` other than the person reads only the titles they may
-    read. Returns {items, total, next_offset}, or raises LookupError with no model."""
-    with store.read() as c:
-        own = settings(c, person)
-        everything = replay_items(c, person, start, end, store.settings.assistant_bot)
-        page = everything[offset : offset + limit]
-        qset = J.load_set(QUESTION_SET)
-        engine = server_engine(store, c, primary)
-        if engine is None:
-            raise LookupError("no decision model is on, or the month's spend cap is reached")
-        if used_today(c, H.TICO_ACTOR) + len(page) > daily_cap(store.settings, "bot"):
-            raise LookupError("today's decision calls would pass the daily cap")
-        person_name = H.person_name(c, H.actor_id(person)) or H.actor_id(person)
-        prepared = [
-            (
-                it,
-                load_at(c, person, it["created_at"], it["ref"]),
-                open_items_at(c, person, it["created_at"], it["ref"], it["asker"]),
-                _bot_line(c, it["asker"]),
-                _shown(c, viewer, person, it, can_read),
-            )
-            for it in page
-        ]
-    verdicts = _replay_judge(store, engine, qset, own, person_name, prepared)
-    out = []
-    for (it, plate, _items, asker, shown), (answers, error) in zip(prepared, verdicts, strict=True):
-        would, reason = (FAILED_OPEN, error) if error else decide(answers, own["budget"], plate)
-        out.append(
-            {
-                "kind": it["kind"],
-                "ref": it["ref"] if shown else None,
-                "title": it["title"] if shown else "",
-                "private": not shown,
-                "asker": it["asker"],
-                "asker_name": asker,
-                "created_at": it["created_at"],
-                "load": plate,
-                "would": would,
-                "reason": reason,
-            }
-        )
-    nxt = offset + len(page)
-    return {"items": out, "total": len(everything), "next_offset": nxt if nxt < len(everything) else None}
-
-
-def _replay_judge(store, engine, qset, own, person_name, prepared):
-    """Each replayed item's (answers, error), several items to a call (`REPLAY_GROUP`, backend/decide_groups.py), each
-    read from its own answers only; an item whose answer is missing is asked again alone, and a failed call is each
-    item's failure (`failed_open`), as one item's own failed call was. One judge.call row per call made, `mode`
-    replay, never an item's text; a call the pool refused at once (busy, breaker) made none and writes none."""
-    from . import decide_groups as DG
-
-    calls_pool = calls_for(store)
-    label = qset["label"]
-    asked = [
-        (it, items, *_call(qset, own, items, asker, person_name, it["title"], it["text"]))
-        for it, _plate, items, asker, _shown in prepared
-    ]
-    pairs = [(state, questions) for _it, _items, state, questions, _criteria in asked]
-
-    def timed(state, questions, label):
-        result, error = _ask(calls_pool, engine, state, questions, label)
-        if error:
-            raise J.JudgeError(error, "ask ingest replay call")
-        if not isinstance(result, dict):
-            raise J.JudgeError("shape", "not a map")
-        return result
-
-    out = []
-    for run in DG.packs(pairs, REPLAY_GROUP):
-        calls = []
-        replies = DG.ask_run(timed, [pairs[n] for n in run], label, calls, run)
-        with store.transaction() as c:
-            for call in calls:
-                code = getattr(call.error, "code", None)
-                if call.error is not None and (code in REFUSED or not call.sent):
-                    continue  # no call was made: no judge.call row, and the day's count is kept
-                held = [asked[n] for n in call.items]
-                one = len(held) == 1
-                options = [len(items) for _it, items, *_ in held]
-                criteria = [len(crit) for *_, crit in held]
-                kinds = [it["kind"] for it, *_ in held]
-                detail = DG.audit_row(
-                    call,
-                    label,
-                    options=options[0] if one else options,
-                    criteria=criteria[0] if one else criteria,
-                    kind=kinds[0] if one else kinds,
-                    mode="replay",
-                )
-                if call.error is not None:
-                    detail["error"] = code if isinstance(code, str) and code else "error"
-                H.event(c, H.TICO_ACTOR, "judge.call", label, detail)
-        for n, reply in zip(run, replies, strict=True):
-            _it, items, _state, questions, criteria = asked[n]
-            if isinstance(reply, BaseException):
-                code = getattr(reply, "code", None)
-                out.append((None, code if isinstance(code, str) and code else "error"))
-                continue
-            try:
-                answers = read(J.check_answers(reply.get("answers"), questions), qset["thresholds"], criteria, items)
-            except (J.JudgeError, AttributeError, KeyError, TypeError, ValueError):
-                out.append((None, "shape"))
-                continue
-            out.append((answers, None))
-    return out
-
-
 router = api_routing.router()
 
 
@@ -1127,46 +868,3 @@ def ingest_settings_reset(request: Request, deps: Injected):
         c.execute("DELETE FROM ask_ingest_settings WHERE person=?", (person,))
         H.event(c, who.actor, "ask_ingest.settings", person, {"reset": True})
         return {"settings": settings(c, person)}
-
-
-class Replay(Contract):
-    person: str = Field(max_length=200)
-    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
-    offset: int = Field(default=0, ge=0)
-    limit: int = Field(default=REPLAY_PAGE, ge=1, le=REPLAY_PAGE)
-
-
-@router.post("/api/v2/ask-ingest/replay")
-def ingest_replay(request: Request, body: Replay, deps: Injected):
-    """Replay one past day (UTC) for a person, a page at a time, to see what On would do
-    with each bot item. The person, or an owner or admin. Nothing on any plate moves."""
-    store = deps.store
-    auth = deps.auth
-    who = request.state.identity
-    auth.domain(who)
-    with store.read() as c:
-        person = H.resolve_actor(c, body.person)
-    if not person or not H.is_human(person):
-        raise Problem("not_found", "no such person", 404)
-    if person != who.actor and auth.company_role(who) not in ("owner", "admin"):
-        raise Problem("identity", "A replay is the person's own, or an owner's or admin's", 403)
-    start = f"{body.date}T00:00:00"
-    try:
-        end = _next_day(body.date)
-    except ValueError:
-        raise Problem("validation", "date is YYYY-MM-DD", 422)
-    judge: Callable[..., Any] | None = request.app.state.judge
-    try:
-        return replay(
-            store,
-            judge,
-            person,
-            start,
-            end,
-            body.offset,
-            body.limit,
-            viewer=who.actor,
-            can_read=lambda c, task: _reads(auth, c, who, task),
-        )
-    except LookupError as exc:
-        raise Problem("state", str(exc), 409)

@@ -31,7 +31,6 @@
 //! told everything. A prompt agy says nothing on for PROMPT_SILENCE while no tool runs fails, its process gone with it.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,7 +43,7 @@ use super::acp::{self, Line, Message};
 use super::{event, failed, is_limit, Events, HostError, Settings};
 use crate::env::Env;
 use crate::keeper::{Held, Inputs, Keeper, Session};
-use crate::util::{log, py_dumps, text_of, truthy};
+use crate::util::{log, py_dumps, text_of};
 
 pub const DEFAULT_MODEL: &str = "gemini-4-neon";
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
@@ -391,9 +390,11 @@ fn ca_bundle(env: &Env) -> Option<String> {
 
 /// `initialize`'s parameters: Tico reads and writes files itself and runs no terminal for agy.
 pub fn initialize_params() -> Value {
-    json!({"protocolVersion": acp::PROTOCOL_VERSION,
-           "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-           "clientInfo": {"name": "tico", "title": "Tico", "version": env!("CARGO_PKG_VERSION")}})
+    let mut params = acp::initialize();
+    params["clientCapabilities"]["terminal"] = json!(false);
+    params["clientInfo"] =
+        json!({"name": "tico", "title": "Tico", "version": env!("CARGO_PKG_VERSION")});
+    params
 }
 
 /// How many models a session offers: its `model` config option's values, else ACP's `models` list.
@@ -1000,17 +1001,14 @@ fn conversation(text: &str) -> Option<String> {
 /// A prompt's own usage: this turn's, however long the conversation, as input, output and cached. agy's input leaves out
 /// what it read from the cache, which Tico's input counts.
 fn usage(result: &Value) -> (i64, i64, i64) {
-    let usage = &result["usage"];
-    (
-        count(&usage["inputTokens"]).max(0),
-        count(&usage["outputTokens"]).max(0),
-        count(&usage["cachedReadTokens"]).max(0),
-    )
+    let (input, cached, _, output) = acp::usage(result, count);
+    (input, output, cached)
 }
 
-/// Python's `int(value or 0)` for a usage count.
+/// Python's `int(value or 0)` for a usage count, never below 0: a number, a string of one with space around it, or a
+/// bool.
 fn count(v: &Value) -> i64 {
-    match v {
+    let n = match v {
         Value::Number(n) => n
             .as_i64()
             .or_else(|| n.as_f64().map(|f| f as i64))
@@ -1018,13 +1016,17 @@ fn count(v: &Value) -> i64 {
         Value::String(s) => s.trim().parse().unwrap_or(0),
         Value::Bool(b) => *b as i64,
         _ => 0,
-    }
+    };
+    n.max(0)
 }
 
-/// The last `n` characters of `text`.
-fn last_chars(text: &str, n: usize) -> String {
-    let skip = text.chars().count().saturating_sub(n);
-    text.chars().skip(skip).collect()
+/// `error`, followed by the last ERROR_CHARS of what agy `said` (stderr, skipped lines) when it said anything.
+fn with_said(error: &str, said: &str) -> String {
+    if said.is_empty() {
+        return error.to_string();
+    }
+    let skip = said.chars().count().saturating_sub(ERROR_CHARS);
+    format!("{error}: {}", said.chars().skip(skip).collect::<String>())
 }
 
 /// The environment the turn's agy starts from: the turn's own, else this runner's.
@@ -1070,17 +1072,21 @@ impl Proc {
         }
     }
 
-    /// Blank `lease-token`, then SIGTERM to the group, SIGKILL after STOP_GRACE (or immediately if blanking failed),
-    /// then until it has gone: whatever it was given (its home, the turn's folder) is not removed while it
-    /// runs.
-    async fn reap(&self) {
-        let mut exited = self.exited.clone();
-        if exited.borrow().is_none() {
+    /// Unless it has gone: blank `lease-token`, then SIGTERM to the group, SIGKILL after STOP_GRACE (or immediately if
+    /// blanking failed).
+    fn terminate(&self) {
+        if self.exited.borrow().is_none() {
             let revoked = self.revoke();
             self.stopper
                 .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
         }
-        let _ = exited.wait_for(|e| e.is_some()).await;
+    }
+
+    /// `terminate`, then until it has gone: whatever it was given (its home, the turn's folder) is not removed while it
+    /// runs.
+    async fn reap(&self) {
+        self.terminate();
+        let _ = acp::exit(self.exited.clone()).await;
     }
 }
 
@@ -1427,9 +1433,9 @@ impl Session for Agent {
         Arc::new(move || {
             let _ = proc.revoke();
             proc.stopper.terminate(Duration::ZERO);
-            let mut exited = proc.exited.clone();
+            let exited = proc.exited.clone();
             Box::pin(async move {
-                let _ = exited.wait_for(|e| e.is_some()).await;
+                let _ = acp::exit(exited).await;
             })
         })
     }
@@ -1441,12 +1447,7 @@ impl Session for Agent {
 
 impl Drop for Agent {
     fn drop(&mut self) {
-        if self.proc.exited.borrow().is_none() {
-            let revoked = self.proc.revoke();
-            self.proc
-                .stopper
-                .terminate(if revoked { STOP_GRACE } else { Duration::ZERO });
-        }
+        self.proc.terminate();
         let _ = std::fs::remove_dir_all(&self.tokens);
     }
 }
@@ -1737,6 +1738,15 @@ struct Stream {
     spent: (i64, i64, i64),
 }
 
+impl Stream {
+    /// An earlier prompt's answer `result` spent toward the turn.
+    fn spend(&mut self, result: &Value) {
+        let (i, o, c) = usage(result);
+        let spent = &mut self.spent;
+        *spent = (spent.0 + i, spent.1 + o, spent.2 + c);
+    }
+}
+
 /// The longest question a reply quotes.
 const QUESTION_CHARS: usize = 500;
 
@@ -1809,9 +1819,9 @@ fn last_answer(mut answered: Vec<(i64, acp::Reply)>) -> Answer {
     if result.is_object() {
         for earlier in answered.iter().filter_map(|(_, a)| a.as_ref().ok()) {
             for k in ["inputTokens", "outputTokens", "cachedReadTokens"] {
-                let n = count(&earlier["usage"][k]).max(0);
+                let n = count(&earlier["usage"][k]);
                 if n > 0 {
-                    result["usage"][k] = json!(count(&result["usage"][k]).max(0) + n);
+                    result["usage"][k] = json!(count(&result["usage"][k]) + n);
                 }
             }
         }
@@ -2149,16 +2159,8 @@ impl AntigravityHost {
         if let (Some(file), true) = (token, env.contains_key("HUB_TOKEN")) {
             env.insert("HUB_TOKEN".into(), format!("tico-file:{}", file.display()));
         }
-        let mut command = super::harness_command(None, &argv[0]);
-        command
-            .args(&argv[1..])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .current_dir(&settings.cwd)
-            .env_clear()
-            .envs(acp_env(&env, home, settings.plan_home.is_some()));
-        super::new_group(&mut command);
+        let mut command = acp::command(&argv, &acp_env(&env, home, settings.plan_home.is_some()));
+        command.current_dir(&settings.cwd);
         Ok(command)
     }
 
@@ -2211,24 +2213,8 @@ impl AntigravityHost {
             .take()
             .ok_or_else(|| failed("agy has no stdout"))?;
         let stdin = child.stdin.take();
-        // Whatever is left of its group when agy exits, however it exits, goes with it: a tool it started never outlives
-        // the process. Sent before agy is reaped, so the group's number is still its own.
-        let group = child.id().map(|p| p as i32);
-        let sweep = move || {
-            if let Some(g) = group {
-                // SAFETY: agy leads group `g` (new_group) and is not reaped yet.
-                unsafe { libc::kill(-g, libc::SIGKILL) };
-            }
-        };
-        let (stopper, status) = super::own_with_before_reap(child, Some(sweep));
-        let (done, exited) = watch::channel(None);
-        tokio::spawn(async move {
-            let code = match status.await {
-                Ok(status) => super::return_code(&status),
-                Err(_) => -1,
-            };
-            let _ = done.send(Some(code));
-        });
+        // Whatever is left of its group when agy exits, however it exits, goes with it.
+        let (stopper, exited) = acp::own(child, true, |_| async {});
         Ok(Agent {
             proc: Proc {
                 stopper,
@@ -2467,11 +2453,7 @@ impl AntigravityHost {
                 } else {
                     EXIT_WAIT
                 };
-                let mut exited = agent.proc.exited.clone();
-                code = tokio::time::timeout(wait, exited.wait_for(|e| e.is_some()))
-                    .await
-                    .ok()
-                    .and_then(|e| e.ok().and_then(|e| *e));
+                code = acp::exit_within(agent.proc.exited.clone(), wait).await;
             }
             // Gone, its group with it, before the turn ends: the next turn is never admitted beside it.
             agent.proc.reap().await;
@@ -2702,9 +2684,7 @@ impl AntigravityHost {
                         Ok(false) => {}
                         Err(why) => {
                             // The stream closed while agy's work went on: this prompt's usage is still the turn's.
-                            let (i, o, cached) = usage(result);
-                            let spent = &mut c.stream.spent;
-                            *spent = (spent.0 + i, spent.1 + o, spent.2 + cached);
+                            c.stream.spend(result);
                             return End::Closed(why);
                         }
                     }
@@ -2714,25 +2694,22 @@ impl AntigravityHost {
             // prompt agy went silent on is read the same way: its log may say why (T3 Code's outcome check on retiring
             // it). A typed refusal (the quota) reads it too, for the reset it names.
             let refused = matches!(&answer, Answer::Ok(r) if r["stopReason"] == "refusal");
-            let error = match (&answer, before) {
-                (Answer::Ok(result), Some(before))
-                    if refused
-                        || stopped(result["stopReason"].as_str().unwrap_or_default()).is_none() =>
-                {
+            let read_log = match &answer {
+                Answer::Ok(result) => {
+                    refused || stopped(result["stopReason"].as_str().unwrap_or_default()).is_none()
+                }
+                Answer::Late => true,
+                Answer::Err(_) => false,
+            };
+            let error = match before.filter(|_| read_log) {
+                Some(before) => {
                     let path = native.clone();
                     tokio::task::spawn_blocking(move || step_error(&path, before))
                         .await
                         .ok()
                         .flatten()
                 }
-                (Answer::Late, Some(before)) => {
-                    let path = native.clone();
-                    tokio::task::spawn_blocking(move || step_error(&path, before))
-                        .await
-                        .ok()
-                        .flatten()
-                }
-                _ => None,
+                None => None,
             };
             // The edge lost the model's answer: agy goes on in the same conversation, once a turn (T3 Code's). Only a
             // prompt agy ended: a silent one is still open, a cancelled one was stopped, and a refusal is the quota.
@@ -2742,9 +2719,7 @@ impl AntigravityHost {
                 if !continued && ended && lost_answer(text, *answered) {
                     continued = true;
                     if let Answer::Ok(result) = &answer {
-                        let (i, o, cached) = usage(result);
-                        let spent = &mut c.stream.spent;
-                        *spent = (spent.0 + i, spent.1 + o, spent.2 + cached);
+                        c.stream.spend(result);
                     }
                     // Its reply starts a paragraph of its own, whether or not agy names its messages.
                     c.stream.new_message = true;
@@ -2762,17 +2737,18 @@ impl AntigravityHost {
         };
         let mut inner = self.inner();
         let stream = &mut *c.stream;
+        let ok = matches!(&answer, Answer::Ok(result)
+            if failure.is_none() && stopped(result["stopReason"].as_str().unwrap_or_default()).is_none());
+        // A refusal before any work leaves the saved conversation as it was.
+        if ok || stream.worked {
+            if let Err(e) = self.commit(&mut inner, stream) {
+                return End::Closed(Some(e));
+            }
+        }
+        self.let_broken_go(&mut inner, failure.as_ref().map(|f| f.text.as_str()));
         match answer {
             Answer::Ok(result) => {
                 let stop = result["stopReason"].as_str().unwrap_or_default();
-                let ok = failure.is_none() && stopped(stop).is_none();
-                // A refusal before any work leaves the saved conversation as it was.
-                if ok || stream.worked {
-                    if let Err(e) = self.commit(&mut inner, stream) {
-                        return End::Closed(Some(e));
-                    }
-                }
-                self.let_broken_go(&mut inner, failure.as_ref().map(|f| f.text.as_str()));
                 // A turn told everything that completed in the conversation it began holds the history. Its answer
                 // stands if that is not written down: the next turn is told everything again.
                 if ok
@@ -2790,24 +2766,9 @@ impl AntigravityHost {
                 }
                 End::Result(result, failure)
             }
-            Answer::Err(e) => {
-                if stream.worked {
-                    if let Err(e) = self.commit(&mut inner, stream) {
-                        return End::Closed(Some(e));
-                    }
-                }
-                End::Failed(said(&e, c.scrub).into())
-            }
+            Answer::Err(e) => End::Failed(said(&e, c.scrub).into()),
             // agy went silent on the prompt: the turn fails, and its process goes with it (`run`).
-            Answer::Late => {
-                if stream.worked {
-                    if let Err(e) = self.commit(&mut inner, stream) {
-                        return End::Closed(Some(e));
-                    }
-                }
-                self.let_broken_go(&mut inner, failure.as_ref().map(|f| f.text.as_str()));
-                End::Failed(failure.unwrap_or_else(|| silent(PROMPT_SILENCE).into()))
-            }
+            Answer::Late => End::Failed(failure.unwrap_or_else(|| silent(PROMPT_SILENCE).into())),
         }
     }
 
@@ -2903,12 +2864,7 @@ impl AntigravityHost {
             if !after.trim().is_empty() {
                 let piece = super::add_piece(&mut c.stream.streamed, false, after.trim());
                 c.stream.new_message = true;
-                self.emit(event(
-                    "delta",
-                    Some(c.tid),
-                    Some(c.turn),
-                    json!({"text": piece, "delta_kind": "text"}),
-                ));
+                self.emit(acp::text_delta(Some(c.tid), Some(c.turn), &piece));
             }
         }
         drop(gate);
@@ -3177,12 +3133,7 @@ impl AntigravityHost {
     ) {
         let piece = super::add_piece(&mut stream.streamed, true, &question_note(question, scrub));
         stream.new_message = true;
-        let _ = self.inner().tx.send(event(
-            "delta",
-            Some(tid),
-            Some(turn),
-            json!({"text": piece, "delta_kind": "text"}),
-        ));
+        self.emit(acp::text_delta(Some(tid), Some(turn), &piece));
     }
 
     /// One of the turn's session updates; Err ends the stream.
@@ -3194,43 +3145,22 @@ impl AntigravityHost {
         stream: &mut Stream,
         u: &Value,
     ) -> Result<(), String> {
-        let text = u["content"]["text"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .map(String::from);
+        let text = acp::chunk(u).filter(|t| t.is_string());
         let (tid, turn) = (Some(tid), Some(turn));
         match u["sessionUpdate"].as_str().unwrap_or_default() {
             "agent_message_chunk" => {
                 stream.worked = true;
-                if let Some(text) = text {
-                    // A chunk names its message: one of another message than the chunk before it starts a new one.
-                    let id = u["messageId"]
-                        .as_str()
-                        .filter(|i| !i.is_empty())
-                        .map(String::from);
-                    let moved = id.is_some() && stream.message.is_some() && id != stream.message;
-                    if id.is_some() {
-                        stream.message = id;
-                    }
+                if let Some(text) = text.and_then(Value::as_str) {
+                    let moved = acp::new_message(&mut stream.message, u);
                     let new_message = std::mem::take(&mut stream.new_message) || moved;
-                    let piece = super::add_piece(&mut stream.streamed, new_message, &text);
-                    let _ = inner.tx.send(event(
-                        "delta",
-                        tid,
-                        turn,
-                        json!({"text": piece, "delta_kind": "text"}),
-                    ));
+                    let piece = super::add_piece(&mut stream.streamed, new_message, text);
+                    let _ = inner.tx.send(acp::text_delta(tid, turn, &piece));
                 }
             }
             "agent_thought_chunk" => {
                 stream.worked = true;
                 if let Some(text) = text {
-                    let _ = inner.tx.send(event(
-                        "delta",
-                        tid,
-                        turn,
-                        json!({"text": text, "delta_kind": "thought"}),
-                    ));
+                    let _ = inner.tx.send(acp::thought_delta(tid, turn, text));
                 }
             }
             // A tool call ends the message before it. It is reported once, by its kind, never its title or input:
@@ -3262,19 +3192,9 @@ impl AntigravityHost {
                 }
                 if id.is_null() || !stream.tools.contains(&id) {
                     if !id.is_null() {
-                        stream.tools.push(id.clone());
+                        stream.tools.push(id);
                     }
-                    let kind = u
-                        .get("kind")
-                        .filter(|k| truthy(Some(k)))
-                        .map(text_of)
-                        .unwrap_or_else(|| "tool".into());
-                    let _ = inner.tx.send(event(
-                        "tool",
-                        tid,
-                        turn,
-                        json!({"tool": kind, "status": "started", "item_id": id}),
-                    ));
+                    let _ = inner.tx.send(acp::tool_started(tid, turn, u));
                 }
             }
             "plan" => stream.worked = true,
@@ -3321,11 +3241,6 @@ impl AntigravityHost {
             Some(turn),
             json!({"text": stream.streamed.trim(), "final": true}),
         ));
-        let status = if stop == "cancelled" {
-            "interrupted"
-        } else {
-            "completed"
-        };
         self.end(
             tid,
             turn,
@@ -3333,7 +3248,7 @@ impl AntigravityHost {
                 "turn_completed",
                 Some(tid),
                 Some(turn),
-                json!({"status": status}),
+                json!({"status": acp::completed_status(stop)}),
             ),
         );
     }
@@ -3363,12 +3278,7 @@ impl AntigravityHost {
     fn fail(&self, tid: &str, turn: &str, error: &str, verify: Option<&str>, stderr: &str) {
         // The quota (a typed refusal, or the session log's QUOTA_EXHAUSTED) is a usage limit whatever stderr says.
         let quota = error.starts_with(QUOTA);
-        let said = stderr.trim();
-        let error = if said.is_empty() {
-            error.to_string()
-        } else {
-            format!("{error}: {}", last_chars(said, ERROR_CHARS))
-        };
+        let error = with_said(error, stderr.trim());
         let mut failed = event(
             "turn_failed",
             Some(tid),
@@ -3405,11 +3315,7 @@ impl AntigravityHost {
             .map(str::trim)
             .filter(|l| !l.is_empty())
             .collect();
-        let error = if said.is_empty() {
-            reason
-        } else {
-            format!("{reason}: {}", last_chars(&said.join("\n"), ERROR_CHARS))
-        };
+        let error = with_said(&reason, &said.join("\n"));
         let mut failure = event(
             "turn_failed",
             Some(tid),
@@ -3626,6 +3532,7 @@ fn lease_file(tokens: &Path, token: &str) -> Result<PathBuf, HostError> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::process::Stdio;
     use tokio::sync::mpsc;
 
     const SAVED: &str = "6f9619ff-8b86-d011-b42d-00c04fc964ff";
@@ -4016,6 +3923,25 @@ for line in sys.stdin:
             .replace("@NO_BROWSER@", NO_BROWSER),
         );
         path.display().to_string()
+    }
+
+    #[test]
+    fn usage_counts_read_as_python_int_reads_them_in_an_answer_and_across_steers() {
+        let odd = json!({"usage": {"inputTokens": " 12 ", "outputTokens": true, "cachedReadTokens": "-3"}});
+        assert_eq!(usage(&odd), (12, 1, 0));
+        let answered = vec![
+            (1, Ok(odd)),
+            (
+                2,
+                Ok(
+                    json!({"stopReason": "end_turn", "usage": {"inputTokens": "5", "outputTokens": 2.0, "cachedReadTokens": true}}),
+                ),
+            ),
+        ];
+        let Answer::Ok(last) = last_answer(answered) else {
+            panic!("the last answer is a result");
+        };
+        assert_eq!(usage(&last), (17, 3, 1));
     }
 
     #[test]

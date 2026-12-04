@@ -18,8 +18,6 @@ export {
   onTopic,
   onRefetch,
   onPatchReset,
-  patchTaskList,
-  taskMatches,
   listSeq,
   statusOnly,
   upsertMessage,

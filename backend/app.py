@@ -2717,16 +2717,9 @@ def _install_features(
     from . import goal_routes
 
     api_routing.include(app, goal_routes.router)
-    from . import replay
-
-    api_routing.include(app, replay.router)
     from . import history_log
 
     api_routing.include(app, history_log.router)
-    from . import bot_hours
-
-    bot_hours.wire(app)
-    api_routing.include(app, bot_hours.router)
     from .usage import router as usage_router
 
     api_routing.include(app, usage_router)

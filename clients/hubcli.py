@@ -926,15 +926,6 @@ def parser(off=frozenset()):
     )
     s.set_defaults(fn="task attach")
 
-    replay = sub.add_parser("replay", help="what happened in a window, as you may see it").add_subparsers(dest="sub")
-    s = replay.add_parser("show", help="what happened in a window, in time order, as you may see it (JSON)")
-    s.add_argument("--from", dest="from", help="start, ISO 8601 with a zone (default 24 hours before --to)")
-    s.add_argument("--to", help="end (default now); at most 31 days after --from")
-    scope = s.add_mutually_exclusive_group()
-    scope.add_argument("--bot", help="only what involves this bot")
-    scope.add_argument("--person", help="only what involves this person")
-    scope.add_argument("--team", help="only what involves this team")
-    s.set_defaults(fn="replay show")
     cli_spec.add(sub, goal_commands.GOAL)  # tico goal, kpi and proposal: clients/commands/goals.py
     cli_spec.add(sub, goal_commands.KPI)
     cli_spec.add(sub, goal_commands.PROPOSAL)

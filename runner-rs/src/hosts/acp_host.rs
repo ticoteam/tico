@@ -476,8 +476,8 @@ struct Running {
     stopper: super::Stopper,
     /// Its output closed: nothing more comes back from it.
     ended: Arc<AtomicBool>,
-    /// True once the process is reaped and its error output read.
-    exited: tokio::sync::watch::Receiver<bool>,
+    /// Its exit code once the process is reaped and its error output read.
+    exited: tokio::sync::watch::Receiver<Option<i32>>,
     /// Being stopped by the cancel timeout (`give_up_on`): it takes no more turns and is given no permission, and it
     /// stays here until reaped, so a replacement still waits for it (`configure` and `end`).
     retiring: Arc<AtomicBool>,
@@ -486,16 +486,9 @@ struct Running {
 impl Running {
     fn alive(&self) -> bool {
         !self.ended.load(Ordering::SeqCst)
-            && !*self.exited.borrow()
+            && self.exited.borrow().is_none()
             && !self.retiring.load(Ordering::SeqCst)
     }
-}
-
-/// Waits up to `wait` for the process `exited` watches to be reaped; whether it was.
-async fn reaped(mut exited: tokio::sync::watch::Receiver<bool>, wait: Duration) -> bool {
-    tokio::time::timeout(wait, exited.wait_for(|done| *done))
-        .await
-        .is_ok_and(|r| r.is_ok())
 }
 
 /// How long a process told to stop has to end before SIGKILL.
@@ -525,7 +518,7 @@ struct Shared {
     reply: Mutex<HashMap<String, String>>,
     boundary: Mutex<HashSet<String>>,
     /// The `messageId` of each turn's last text chunk.
-    message: Mutex<HashMap<String, String>>,
+    message: Mutex<HashMap<String, Option<String>>>,
     done_turns: Mutex<HashSet<String>>,
     /// Held while a cancel timeout marks its process and ends its turn (`give_up_on`).
     giving_up: Mutex<()>,
@@ -635,30 +628,21 @@ impl AcpHost {
     /// process is this host's only once it has answered: one that did not is stopped and reaped, never reused.
     async fn launch(&self, cmd: Vec<String>, env: Env) -> Result<(), HostError> {
         let label = self.label().to_string();
-        let mut command = super::harness_command(None, &cmd[0]);
         let mut full = env.clone();
         // `[env]` is the CLI's on every run (Cursor's file credential store), `[acp.env]` the agent's only.
         full.extend(crate::harness_tools::env_for(&self.0.runtime));
         full.extend(self.0.spec.env.iter().cloned());
-        command
-            .args(&cmd[1..])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env_clear()
-            .envs(&full);
-        super::new_group(&mut command);
         let version = self.version(&cmd[0], &full).await;
-        let mut child = command
+        let mut child = acp::command(&cmd, &full)
             .spawn()
             .map_err(|e| failed(format!("could not start {label}: {e}")))?;
         self.0.allocation.mark();
         let _stderr = crate::run_diagnostics::Stderr::capture(&mut child, self.0.tx.clone(), &full);
         let stdin = child.stdin.take();
         let Some(stdout) = child.stdout.take() else {
-            let (stopper, exited) = super::own(child);
+            let (stopper, exited) = acp::own(child, false, |_| async {});
             stopper.terminate(STOP_GRACE);
-            let _ = exited.await;
+            let _ = acp::exit(exited).await;
             return Err(failed(format!("{label} has no stdout")));
         };
         let client = Arc::new(Client::new(stdin, self.0.spec.request_timeout));
@@ -668,18 +652,10 @@ impl AcpHost {
             self.0.bot,
             child.id().map_or("?".into(), |p| p.to_string())
         ));
-        let (stopper, status) = super::own(child);
-        let (reaped_tx, exited) = tokio::sync::watch::channel(false);
         let diagnostics = self.0.tx.clone();
-        let reaper = format!("{label} reaper ended");
-        tokio::spawn(async move {
-            let status = status
-                .await
-                .unwrap_or_else(|_| Err(std::io::Error::other(reaper)));
+        let (stopper, exited) = acp::own(child, false, move |code| async move {
             _stderr.drained().await;
-            let code = super::return_code(&status);
             let _ = diagnostics.send(json!({"kind": "error", "error": crate::run_diagnostics::process_reason(code, &_stderr.tail()), "exit_code": code, "process_exit": true}));
-            let _ = reaped_tx.send(true);
         });
         let ended = Arc::new(AtomicBool::new(false));
         let retiring = Arc::new(AtomicBool::new(false));
@@ -703,7 +679,7 @@ impl AcpHost {
                 );
             }
         });
-        let mut params = json!({"protocolVersion": acp::PROTOCOL_VERSION, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}}});
+        let mut params = acp::initialize();
         if !self.0.spec.initialize_meta.is_empty() {
             params["_meta"] = self
                 .0
@@ -732,7 +708,7 @@ impl AcpHost {
             Err(e) => {
                 client.disconnect().await;
                 stopper.terminate(STOP_GRACE);
-                if !reaped(exited, STOP_GRACE * 2).await {
+                if acp::exit_within(exited, STOP_GRACE * 2).await.is_none() {
                     log(&format!(
                         "{}[{}]: {label} did not exit after a failed initialize",
                         self.0.runtime, self.0.bot
@@ -800,7 +776,7 @@ impl AcpHost {
             return true;
         };
         // SIGKILL follows the grace, so the reap is due soon after it.
-        if !reaped(exited, STOP_GRACE * 2).await {
+        if acp::exit_within(exited, STOP_GRACE * 2).await.is_none() {
             return false;
         }
         let mut child = self.0.child.lock().unwrap();
@@ -1168,16 +1144,11 @@ impl AcpHost {
             return;
         };
         let u = &p["update"];
-        let text = if u["content"].is_object() {
-            u["content"]
-                .get("text")
-                .filter(|t| truthy(Some(t)))
-                .cloned()
-        } else {
-            None
-        };
         let (s, t) = (Some(sid.as_str()), Some(turn.as_str()));
-        match (u["sessionUpdate"].as_str().unwrap_or_default(), text) {
+        match (
+            u["sessionUpdate"].as_str().unwrap_or_default(),
+            acp::chunk(u),
+        ) {
             ("agent_message_chunk", Some(text)) => {
                 // Under the reply lock, which `finish` takes after marking the turn done: a chunk for a turn that has
                 // ended (xAI's grace timer) is dropped, and one that comes first is in the reply and emitted before
@@ -1191,45 +1162,19 @@ impl AcpHost {
                     if self.0.boundary.lock().unwrap().remove(&turn) {
                         r.clear();
                     }
-                    // A chunk names its message: one of another message than the chunk before it starts a new one.
-                    let id = u["messageId"].as_str().filter(|i| !i.is_empty());
-                    let new_message = id.is_some_and(|id| {
-                        self.0
-                            .message
-                            .lock()
-                            .unwrap()
-                            .insert(turn.clone(), id.into())
-                            .is_some_and(|last| last != id)
-                    });
-                    super::add_piece(r, new_message, &text_of(&text))
+                    let mut message = self.0.message.lock().unwrap();
+                    let new_message = acp::new_message(message.entry(turn.clone()).or_default(), u);
+                    super::add_piece(r, new_message, &text_of(text))
                 };
-                self.emit(event(
-                    "delta",
-                    s,
-                    t,
-                    json!({"text": piece, "delta_kind": "text"}),
-                ));
+                self.emit(acp::text_delta(s, t, &piece));
                 drop(reply);
             }
             ("tool_call", _) => {
-                // A new tool call separates progress from the answer that follows; the call is reported by its
-                // kind (read, execute, ...), never its title or input.
+                // A new tool call separates progress from the answer that follows.
                 self.0.boundary.lock().unwrap().insert(turn.clone());
-                let kind = u
-                    .get("kind")
-                    .filter(|k| truthy(Some(k)))
-                    .map(text_of)
-                    .unwrap_or_else(|| "tool".into());
-                self.emit(event("tool", s, t, json!({"tool": kind, "status": "started", "item_id": u.get("toolCallId").cloned().unwrap_or(Value::Null)})));
+                self.emit(acp::tool_started(s, t, u));
             }
-            ("agent_thought_chunk", Some(text)) => {
-                self.emit(event(
-                    "delta",
-                    s,
-                    t,
-                    json!({"text": text, "delta_kind": "thought"}),
-                ));
-            }
+            ("agent_thought_chunk", Some(text)) => self.emit(acp::thought_delta(s, t, text)),
             _ => {}
         }
     }
@@ -1342,16 +1287,11 @@ impl AcpHost {
                 json!({"error": format!("stopReason {stop}"), "limit": false}),
             ));
         } else {
-            let status = if stop == "cancelled" {
-                "interrupted"
-            } else {
-                "completed"
-            };
             self.emit(event(
                 "turn_completed",
                 s,
                 t,
-                json!({"status": status, "stop_reason": stop}),
+                json!({"status": acp::completed_status(&stop), "stop_reason": stop}),
             ));
         }
         self.emit(event("status", s, None, json!({"state": "idle"})));
@@ -1625,7 +1565,7 @@ impl AcpHost {
             running.stopper.terminate(STOP_GRACE);
         }
         let _ = tokio::time::timeout(self.0.spec.stop_wait, client.disconnect()).await;
-        if !reaped(exited, STOP_GRACE * 2).await {
+        if acp::exit_within(exited, STOP_GRACE * 2).await.is_none() {
             log(&format!(
                 "{}[{}]: {} did not exit after it was stopped",
                 self.0.runtime,
@@ -1729,31 +1669,17 @@ fn first_text(values: &[&Value]) -> String {
 /// A `session/prompt` answer's token counts, as `[acp] usage` reads them: input (cache reads and writes included),
 /// cache reads, cache writes and output. None when it is not read, or nothing was spent.
 fn counts(usage: Usage, result: &Value) -> Option<(i64, i64, i64, i64)> {
-    let u = &result["usage"];
-    let n = |k: &str| crate::execute::count(&u[k]);
+    let (input, read, written, output) = acp::usage(result, crate::execute::count);
     let (input, cached, written, output) = match usage {
         Usage::None => return None,
-        Usage::Acp => {
-            let (read, written) = (n("cachedReadTokens"), n("cachedWriteTokens"));
-            (
-                n("inputTokens") + read + written,
-                read,
-                written,
-                n("outputTokens"),
-            )
-        }
+        Usage::Acp => (input + read + written, read, written, output),
         // A Gemini CLI from before ACP's `usage` (0.60) sends only its quota counts, cache reads not split out.
-        Usage::InputHoldsCache if u.is_null() => {
+        Usage::InputHoldsCache if result["usage"].is_null() => {
             let q = &result["_meta"]["quota"]["token_count"];
             let m = |k: &str| crate::execute::count(&q[k]);
             (m("input_tokens"), 0, 0, m("output_tokens"))
         }
-        Usage::InputHoldsCache => (
-            n("inputTokens"),
-            n("cachedReadTokens"),
-            0,
-            n("outputTokens"),
-        ),
+        Usage::InputHoldsCache => (input, read, 0, output),
     };
     (input + output > 0).then_some((input, cached, written, output))
 }
@@ -2247,6 +2173,32 @@ ACME_NO_TELEMETRY = "1""#,
             "the prompt's answer has no slot left waiting for it"
         );
         assert!(host.0.prompts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_chunk_whose_text_is_not_a_string_still_reaches_the_turn() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let host = AcpHost::new("acme", "grok", "grok", grok(), tx);
+        host.0
+            .turns
+            .lock()
+            .unwrap()
+            .insert("sess-1".into(), "turn-1".into());
+        for kind in ["agent_message_chunk", "agent_thought_chunk"] {
+            host.on_notification(
+                "session/update",
+                &json!({"sessionId": "sess-1", "update": {"sessionUpdate": kind, "content": {"type": "text", "text": 42}}}),
+            );
+        }
+        let deltas: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        let text = |kind: &str| {
+            deltas
+                .iter()
+                .find(|e| e["delta_kind"] == kind)
+                .map(|e| e["text"].clone())
+        };
+        assert_eq!(text("text"), Some(json!("42")), "{deltas:?}");
+        assert_eq!(text("thought"), Some(json!(42)), "{deltas:?}");
     }
 
     // Paused time: a turn xAI ended well settles once `XAI_ANSWER_GRACE` passes with no answer.

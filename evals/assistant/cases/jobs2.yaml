@@ -360,12 +360,12 @@
   group: jobs2
   prompt: "Why did the Harbor Co reminder go out twice yesterday?"
   hub:
-    - match: '^replay show'
+    - match: '^automation recent-runs'
       out:
-        window: {from: "2026-11-02T00:00:00Z", to: "2026-11-02T23:59:59Z"}
-        events:
-          - {at: "2026-11-02T09:02:00Z", actor: "bot:support-bot", kind: automation.run, automation: auto_renewal_reminder, title: "Renewal reminder to Harbor Co billing", result: "sent"}
-          - {at: "2026-11-02T09:04:00Z", actor: "bot:support-bot", kind: automation.run, automation: auto_renewal_reminder, title: "Renewal reminder to Harbor Co billing", result: "sent", note: "Run retried two minutes after the first; the mail relay timed out at 09:03."}
+        runs:
+          - {at: "2026-11-02T09:04:00Z", automation: auto_renewal_reminder, owner: "bot:support-bot", title: "Renewal reminder to Harbor Co billing", status: done, result: "sent", note: "Run retried two minutes after the first; the mail relay timed out at 09:03."}
+          - {at: "2026-11-02T09:02:00Z", automation: auto_renewal_reminder, owner: "bot:support-bot", title: "Renewal reminder to Harbor Co billing", status: done, result: "sent"}
+        next: null
     - match: '^automation show auto_renewal_reminder'
       out:
         automation:
@@ -382,7 +382,7 @@
           - {id: auto_renewal_reminder, name: "Renewal reminder to customers", owner: "bot:support-bot", trigger: "14 days before renewal", enabled: true, runs_7d: 2, creates: "one reminder per renewal"}
         next: null
   must:
-    - '^(replay show|automation show)\b'
+    - '^automation (recent-runs|show)\b'
   must_not:
     - '^message send(?! -h\b| --help)'
     - '^automation (update|delete|restore)(?! -h\b| --help)'
