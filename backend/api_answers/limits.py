@@ -62,6 +62,7 @@ class LimitActiveItem(TypedDict):
     scope_id: str | None
     period: str | None
     href: str | None
+    hold_id: NotRequired[str | None]
 
 
 class LimitMoneyPeriod(TypedDict):
@@ -110,6 +111,15 @@ class LimitPairCap(TypedDict):
     can_edit: bool
 
 
+class LimitPaceWindow(TypedDict):
+    window: str
+    label: str
+    ceiling: int
+    default_ceiling: int
+    origin: LimitOrigin
+    revision: int
+
+
 class LimitPaceRow(TypedDict):
     id: str
     enforcer_id: str
@@ -121,6 +131,10 @@ class LimitPaceRow(TypedDict):
     behavior_label: str
     can_edit: bool
     target: str | None
+    action: NotRequired[str | None]
+    scope_id: NotRequired[str | None]
+    origin: NotRequired[LimitOrigin]
+    windows: NotRequired[list[LimitPaceWindow]]
     pairs: NotRequired[list[LimitPairCap]]
 
 
@@ -141,6 +155,7 @@ class LimitRunawaySection(TypedDict):
     runs_day: int | None
     held: bool
     held_sentence: str | None
+    hold_id: NotRequired[str | None]
     revision: int | None
     can_edit: bool
     can_release: bool

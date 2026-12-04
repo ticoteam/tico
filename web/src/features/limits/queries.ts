@@ -30,7 +30,7 @@ export function loadLimits(qc: QueryClient, scope?: string) {
   return qc.ensureQueryData(limitsCatalogQuery(scope));
 }
 
-function invalidateLimits() {
+export function invalidateLimits() {
   void queryClient.invalidateQueries({ queryKey: LIMITS_ROOT });
   void queryClient.invalidateQueries({ queryKey: ['usage', 'limits'] });
 }
@@ -42,8 +42,10 @@ export async function saveLimit(body: LimitPatchBody): Promise<LimitsCatalog> {
   return next;
 }
 
-export async function releaseRunaway(bot: string, scope?: string) {
-  const res = await operation('POST /api/v2/limits/release', { body: { bot, ...(scope ? { scope } : {}) } });
+export async function releaseRunaway(bot: string, scope?: string, holdId?: string | null) {
+  const res = await operation('POST /api/v2/limits/release', {
+    body: { bot, ...(scope ? { scope } : {}), ...(holdId ? { hold_id: holdId } : {}) },
+  });
   queryClient.setQueryData([...LIMITS_ROOT, scope ?? 'company'], res.catalog);
   invalidateLimits();
   return res;
