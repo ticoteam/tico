@@ -204,9 +204,8 @@ EVENT_COLUMNS = (
 EVENTS = f"history_events WHERE subject_type IN {H.MARKET_SUBJECTS_SQL}"
 
 
-def _event(conn, kind, subject, actor, field, old, new, insight_id=None, note="", trip=True):
-    """One market history row. `trip=False` keeps the strategy's fit check out of it: a proposed size is not yet
-    a change to what a bet rests on."""
+def _event(conn, kind, subject, actor, field, old, new, insight_id=None, note=""):
+    """One market history row."""
     # `field` is the column name when the event was written, so older rows may say last_verified, valid_from or valid_until.
     eid = H.history_event(
         conn,
@@ -221,14 +220,6 @@ def _event(conn, kind, subject, actor, field, old, new, insight_id=None, note=""
     )
     if H.RUN.get():
         _from_turn(conn, eid, kind, subject)
-    if actor != SEED_ACTOR and trip:
-        # The strategy's fit check: a change to an entity or page a bet cites may show the bet is wrong.
-        from backend import strategy
-        from backend.batch_work import isolated
-
-        if strategy.watched(conn, subject):
-            with isolated(conn, "strategy_watch", subject):
-                strategy.watch(conn, market_id=subject)
     return eid
 
 

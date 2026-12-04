@@ -10,8 +10,6 @@ One file per recurring kind of work. A playbook is the checklist you would hand 
   Listening and what customer-facing bots learned, each fact with its source, as one `strategy_draft` proposal.
 - `vision-question.md`: the server's question "What is this team for?" to the owner. A reply that is a vision you save in
   their words (`tico strategy vision`), which closes it; a question you answer, and it stays open.
-- `bet-tripped.md`: a task "Bet N: may be wrong", filed by the server when a bet's wrong-if trips.
-  One proposal for the owner: retire, rewrite, or keep with a new wrong-if, and your pick.
 - `market-briefing.md`: a task "Market briefing", opened by the server when the Librarian's weekly briefing touches a bet.
   Weigh each touched bet; propose (source `briefing`) only when one is no longer right.
 - `kpi-pass.md`: the daily routine. Every KPI due on its cadence, one pass, a time budget each, then the status pass.
@@ -35,7 +33,7 @@ owner's check-ins; measures and their targets belong to Growth.
 | `flag` | `--goal` | `{"issue": "vague" \| "duplicate", "note": "one sentence"}` |
 | `goal_wording` | `--goal` | `{"title": "...", "body": "...", "bet_id": "..."}` (any of them; `bet_id` links the goal to a bet) |
 | `kpi_definition` | `--kpi` | any of `{"name", "definition", "unit", "direction", "cadence", "source_note"}` |
-| `strategy_draft` | nothing | any of `{"summary", "vision", "sections": {"serve", "sell", "proof", "now", "know", "how", "not", "extra": {key: {"title", "body"}}}, "bets": [{"id"?, "statement", "why"?, "rules_out"?, "wrong_if"?, "cites"?, "status"?}]}`, where `wrong_if` is `{"kind": "kpi", "kpi_id", "direction": "above" \| "below", "threshold", "check_by"}`, `{"kind": "thesis", "market_id", "check_by"}` or `{"kind": "text", "text", "check_by"}`. An optional `"source"` says what prompted it (`bet_tripped`, `briefing`). Partial: only the fields you send change. The owner confirms, and confirming writes the strategy and the bets as them, live at once (`playbooks/draft-the-strategy.md`, `playbooks/bet-tripped.md`) |
+| `strategy_draft` | nothing | any of `{"summary", "vision", "sections": {"serve", "sell", "proof", "now", "know", "how", "not", "extra": {key: {"title", "body"}}}, "bets": [{"id"?, "statement", "why"?, "rules_out"?, "wrong_if"?, "cites"?, "status"?}]}`, where `wrong_if` is `{"kind": "kpi", "kpi_id", "direction": "above" \| "below", "threshold", "check_by"}`, `{"kind": "thesis", "market_id", "check_by"}` or `{"kind": "text", "text", "check_by"}`. An optional `"source"` says what prompted it (`bet_tripped`, `briefing`). Partial: only the fields you send change. The owner confirms, and confirming writes the strategy and the bets as them, live at once (`playbooks/draft-the-strategy.md`) |
 
 `direction` is up, down or range; `cadence` is daily, weekly or monthly. An improvement target needs a target and a
 deadline; a range needs a min, a max or both. The server refuses anything else with the reason.

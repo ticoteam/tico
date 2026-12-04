@@ -31,7 +31,6 @@ Proposals for the strategy:
   version's note say whose words it was. A task's first message never counts, even one their Assistant filed quoting them: ask them
   on it (one plain question) and write their answer. Then remember it (`memory/decisions.md`): memory is in addition to the strategy,
   never instead of it.
-- The owner's proposal when a bet's wrong-if trips: `playbooks/bet-tripped.md`.
 - The weekly market briefing, when it touches a bet: `playbooks/market-briefing.md`.
 - The org changes the strategy calls for (a group, a lead, a teammate to move, who reports to whom), each with the bet it serves.
   On your own you only suggest; when the owner asks for one, you make it where the server lets you (`playbooks/owner-chat.md`).

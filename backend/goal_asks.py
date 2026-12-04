@@ -1,20 +1,19 @@
-"""What the Goals page needs from a person, as tasks the Strategy Owner asks (docs/goals-and-kpis.md, "Needs you").
+"""What the Goals page needs from a person (docs/goals-and-kpis.md, "Needs you"), and the asks the Strategy Owner files
+for the decisions among it.
 
-Two things wait on a person: the measures they keep whose reading is out of date (stale or missing), and a proposal to
-confirm or reject. Each is one task, requested by the Strategy Owner and owned by the person who must act, so it shows in
-Tasks and Decide like any other ask. One per proposal, kind and person (`goal_asks`), never two. A person's out-of-date
-measures are one ask for all of them, listing each, as their Why lines are. `sync` files what is new and closes what is
-resolved: a fresh reading, a proposal decided, or the thing now someone else's. A task the person closed while the cause
-stands is left alone, and asked again only once the cause has cleared and come back.
+The Goals page lists what waits on a person (`wanted`, `for_person`): the measures they keep whose reading is out of
+date (stale or missing), the Why lines the Strategy Owner proposed for their goals, a proposal to confirm or reject, and
+the company's vision while it is empty. Only the decisions are filed (`FILED`): a proposal is one task, requested by the
+Strategy Owner and owned by the person who must act, so it shows in Tasks and Decide like any other ask; the vision is
+one question to the environment owner, asked by the Strategy Owner on a task it holds (the Strategy Owner saves the
+vision they reply with, strategy.save_asked_vision). One per proposal, kind and person (`goal_asks`), never two. `sync`
+files what is new and closes what is resolved: a proposal decided, or the thing now someone else's. A task the person
+closed while the cause stands is left alone, and asked again only once the cause has cleared and come back. An
+out-of-date measure or a proposed Why line is shown on the Goals page and never filed: an ask of a kind nothing files
+any more closes (`RETIRED`).
 
-Two more wait on a person: the company's vision, while it is empty (one question to the environment owner, asked by
-the Strategy Owner on a task it holds, so it is a question in their list and not a to-do; the Strategy Owner saves the
-vision they reply with, strategy.save_asked_vision), and the Why lines the Strategy Owner proposed (one bundled ask per person who decides them, never one per goal).
-Asks are filed most important first (`ORDER`).
-
-A company goal or KPI is the environment owner's to act on. A bot's red or stale KPI is the bot's own work (the Strategy
-Bot's pass asks it), so no task is filed for it; a proposal about a bot's goal or KPI goes to the nearest person above
-the bot on the org chart, as only a person decides one."""
+A company goal or KPI is the environment owner's to act on; a proposal about a bot's goal or KPI goes to the nearest
+person above the bot on the org chart, as only a person decides one."""
 
 import logging
 
@@ -30,14 +29,9 @@ log = logging.getLogger("tico.goal_asks")
 
 KINDS = ("vision", "why", "proposal", "kpi_stale")
 ORDER = {kind: n for n, kind in enumerate(KINDS)}  # the vision first, then the rest
-WHY_REF = "goals"  # one bundled Why ask per person
-KPIS_REF = "kpis"  # one bundled ask per person for the measures whose reading is out of date
-BUNDLED = ("why", "kpi_stale")  # kinds asked once per person, not once per goal or KPI
-BUNDLED_TITLES = (
-    "Add a number for ",
-    "Add numbers for ",
-    "These goals need a Why line",
-)  # their titles, as _ask words them
+FILED = ("vision", "proposal")  # the kinds `sync` files an ask for; the rest are shown on the Goals page only
+WHY_REF = "goals"  # one Why item per person
+KPIS_REF = "kpis"  # one item per person for the measures whose reading is out of date
 
 
 def _org(conn):
@@ -200,9 +194,6 @@ def _short_reason(kpi):
 
 def _still_needed(item):
     """What a task that is asked again says is still needed."""
-    if item["kind"] == "kpi_stale":
-        count = len(item["kpis"])
-        return f"{count} {'measure has' if count == 1 else 'measures have'} no current number"
     return item.get("reason") or "nothing has changed yet"
 
 
@@ -225,7 +216,7 @@ def _ask(conn, item, manager=strategy_bot.NAME):
         title = "These goals need a Why line"
         body = (
             f"{title}, one line tying each to the company's vision. The {manager} proposed these:\n{lines}\n"
-            f"Accept or edit each on its goal on the Goals page, or write your own. {closes}every one is settled."
+            f"Accept or edit each on its goal on the Goals page, or write your own."
         )
         return title, body
     if item["kind"] == "kpi_stale":
@@ -237,8 +228,7 @@ def _ask(conn, item, manager=strategy_bot.NAME):
         body = (
             f"{title}: the goals' measures need a current number so Tico can tell whether goals are on track.\n"
             f"{lines}\n"
-            f"Add the latest {'number' if one else 'numbers'} on the Goals page, or tell the {manager} on this task "
-            f"where {'it comes' if one else 'they come'} from. {closes}{'it is' if one else 'every one is'} logged."
+            f"Add the latest {'number' if one else 'numbers'} on the Goals page."
         )
         return title, body
     p = item["proposal"]
@@ -309,11 +299,7 @@ def _vision_question(conn, item, title, body):
 
 
 # Why each ask matters to the person, said under its question.
-WHYS = {
-    "kpi_stale": "Goals are judged on their numbers, and these have no current reading.",
-    "proposal": "It changes a goal or a measure you decide.",
-    "why": "Each goal says why it matters, so everyone knows what it serves.",
-}
+WHYS = {"proposal": "It changes a goal or a measure you decide."}
 WHY_DEFAULT = "It keeps the team's goals current."
 
 
@@ -366,8 +352,8 @@ def _reword(conn, task, item):
 
 
 def said(conn, task_id):
-    """What the Strategy Owner's task says now: its last word on the task's chat (what it was filed with, or the list a
-    relist said there), "" when none. Its ❓ to the person is the question, not what the task says, so it is skipped."""
+    """What the Strategy Owner's task says now: its last word on the task's chat (what it was filed with), "" when
+    none. Its ❓ to the person is the question, not what the task says, so it is skipped."""
     asked = {row[0] for row in conn.execute("SELECT message_id FROM question_marks WHERE task_id=?", (task_id,))}
     words = [
         m["body"]
@@ -377,31 +363,9 @@ def said(conn, task_id):
     return words[-1] if words else ""
 
 
-def _relist(conn, task, item):
-    """A bundled ask lists what waits now: a goal or a measure joined or was settled since it was filed. Its title counts
-    them too (a measure's name, or how many), so it follows the list."""
-    title, body = _ask(conn, item, strategy_bot.name(conn))
-    changes = {}
-    # The list, as the Strategy Owner said it last on the task's chat: a new one is said there (no description).
-    if said(conn, task["id"]) != body:
-        with isolated(conn, "goal_ask_relist_said", task["id"], private=True):
-            H.task_comment(conn, G.AUTO_ACTOR, task["id"], body, wake=False)
-    # The title the Strategy Owner wrote follows the list; a title a person wrote stays.
-    ours = str(task["title"]).startswith(BUNDLED_TITLES)
-    if ours and task["title"] != title:
-        changes["title"] = _free_title(conn, task["owner_id"], title)
-    if changes:
-        with isolated(conn, "goal_ask_relist", task["id"], private=True):
-            H.task_update(conn, G.AUTO_ACTOR, task["id"], quiet=True, seen_version=task.get("version"), **changes)
-
-
 def _resolved(conn, kind, ref):
     if kind == "vision":
         return "Resolved: the team's vision is set."
-    if kind == "why":
-        return "Resolved: no Why line is waiting on you."
-    if kind == "kpi_stale":
-        return "Resolved: no measure is waiting on you for a number any more."
     row = G.proposal(conn, ref)
     if row and row["status"] != "pending":
         return f"Resolved: the proposal was {row['status']} by {H.actor_name(conn, row['decided_by'] or '')}.".replace(
@@ -434,8 +398,9 @@ def manager_ready(conn):
     return bool(row) and row.get("state") not in ("archived", "quarantined")
 
 
-# Kinds nothing files any more (the Strategy Owner's levels are gone): a recovery, and an off-track measure.
-RETIRED = ("recovery", "kpi_red")
+# Kinds nothing files any more: a recovery and an off-track measure (the Strategy Owner's levels are gone), and an
+# out-of-date measure and a proposed Why line (shown on the Goals page; Health and the Goals page watch measures now).
+RETIRED = ("recovery", "kpi_red", "kpi_stale", "why")
 RETIRED_NOTE = "Resolved: nothing is waiting on you here any more."
 
 
@@ -468,12 +433,11 @@ def sync(conn, owner_id, at=None, reads=None):
     want = {
         (i["kind"], i["ref"], i["owner"]): i
         for i in wanted(conn, owner_id, at, reads)
-        if H.is_human(i["owner"]) and H.human(conn, H.actor_id(i["owner"]))
+        if i["kind"] in FILED and H.is_human(i["owner"]) and H.human(conn, H.actor_id(i["owner"]))
     }
     have = {(r["kind"], r["ref"], r["owner"]): dict(r) for r in conn.execute("SELECT * FROM goal_asks")}
     created, closed = [], list(retired)
-    # A bundled ask is one person's: another person's ask of the same kind is not where this one went.
-    moved = {(kind, ref): owner for kind, ref, owner in want if kind not in BUNDLED}
+    moved = {(kind, ref): owner for kind, ref, owner in want}
     for key, row in list(have.items()):
         task = H.task(conn, row["task_id"])
         if key[0] == "vision" and key in want and task and _old_vision(task):
@@ -490,20 +454,13 @@ def sync(conn, owner_id, at=None, reads=None):
         # Marked done while its cause stands: accepted and asked again, so it does not sit done and hidden.
         again = key in want and task and task["status"] == "done"
         if key in want and not again:
-            if key[0] in BUNDLED and task and task["status"] in LIVE:
-                _relist(conn, task, want[key])
-            elif (
-                key[0] == "proposal" and task and task["status"] in LIVE and want[key]["proposal"]["kind"] in GOAL_KINDS
-            ):
+            if key[0] == "proposal" and task and task["status"] in LIVE and want[key]["proposal"]["kind"] in GOAL_KINDS:
                 _reword(conn, task, want[key])
             continue
         with isolated(conn, "goal_ask_close", row["task_id"], private=True):
             if task and task["status"] in LIVE:
                 if again:
                     note = f"Still needed: {_still_needed(want[key])}. Asked again in a new task."
-                elif row["kind"] == "kpi_stale" and row["ref"] != KPIS_REF and ("kpi_stale", KPIS_REF, key[2]) in want:
-                    # A measure's own ask from before the bundle: its measures are asked in the one ask now.
-                    note = "Folded into one ask for all measures."
                 elif moved.get(key[:2]):
                     note = f"Now asked of {H.actor_name(conn, moved[key[:2]])}, who owns it now."
                 else:
@@ -578,18 +535,16 @@ def for_person(conn, actor, items):
 
 
 # The decisions that stand as themselves in a person's Needs you (kind `goal`, views_needs.goal_items), in place of the
-# ❓ on the Strategy Owner task filed for them, so one decision is listed once: a proposal to decide, and the Why lines
-# the Strategy Owner proposed.
-FOR_YOU = ("proposal", "why")
+# ❓ on the Strategy Owner task filed for them, so one decision is listed once: a proposal to decide.
+FOR_YOU = ("proposal",)
 FILED_REF = "goal_ask"  # the message refs key naming the decision (`<kind>:<ref>`) a filed ❓ asks
 
 
 def asked_of(conn, person, owner_id=None, reads=None):
-    """[{kind, ref, task_id, title, created_at, mark_id, proposals}] of the decisions filed for `person` (goal_asks)
-    that still wait on them: the task that asks it open, a proposal still pending, the Why ask while a Why
-    of theirs waits (`proposals`, its pending Why proposals' ids, sorted: the bundle as it is now, which is what a
-    snooze of it holds). `mark_id` is the ❓ it was filed with (`_filed_marks`), the one row it stands in place of. Only
-    `person`'s own: a decision asked of a teammate is theirs. `owner_id` and `reads` as `wanted` takes them."""
+    """[{kind, ref, task_id, title, created_at, mark_id}] of the decisions filed for `person` (goal_asks) that still
+    wait on them: the task that asks it open and the proposal still pending. `mark_id` is the ❓ it was filed with
+    (`_filed_marks`), the one row it stands in place of. Only `person`'s own: a decision asked of a teammate is theirs.
+    `owner_id` and `reads` are unused (kept for callers that pass them)."""
     if not H.is_human(person):
         return []
     rows = conn.execute(
@@ -599,7 +554,7 @@ def asked_of(conn, person, owner_id=None, reads=None):
     ).fetchall()
     if not rows:
         return []
-    refs = [r["ref"] for r in rows if r["kind"] != "why"]
+    refs = [r["ref"] for r in rows]
     pending = {
         r[0]
         for part in H.chunks(refs)
@@ -607,46 +562,15 @@ def asked_of(conn, person, owner_id=None, reads=None):
             "SELECT id FROM goal_proposals WHERE status='pending' AND id IN (%s)" % ",".join("?" * len(part)), part
         )
     }
-    whys = _whys_for(conn, person, owner_id, reads) if any(r["kind"] == "why" for r in rows) else []
     marks = _filed_marks(conn, person, rows)
     out = []
     for r in rows:
-        if r["kind"] == "why" and not whys:
-            continue  # nothing of theirs left to confirm: the bundle is empty
-        if r["kind"] != "why" and r["ref"] not in pending:
+        if r["ref"] not in pending:
             continue
         item = {k: r[k] for k in ("kind", "ref", "task_id", "title", "created_at")}
         item["mark_id"] = marks.get(r["task_id"])
-        if r["kind"] == "why":
-            item["proposals"] = whys
         out.append(item)
     return out
-
-
-def _whys_for(conn, person, owner_id, reads):
-    """The ids of the pending Why proposals `person` decides now (as `wanted` asks them), sorted: a goal that serves a
-    bet has its why, and a bot's goal only for a person who may Read the bot. The proposals and their goals are one
-    read each, and the org chart is read once, when a goal's person is looked up."""
-    found = conn.execute(
-        "SELECT id, goal_id FROM goal_proposals WHERE status='pending' AND kind='goal_why' "
-        "AND goal_id IS NOT NULL AND goal_id != '' ORDER BY proposed_at"
-    ).fetchall()
-    ids = sorted({r["goal_id"] for r in found})
-    goals = {}
-    for part in H.chunks(ids):
-        for g in conn.execute(
-            "SELECT id, owner_id, bet_id FROM goals WHERE id IN (%s)" % ",".join("?" * len(part)), part
-        ):
-            goals[g["id"]] = g
-    org, out = None, []
-    for p in found:
-        goal = goals.get(p["goal_id"])
-        if not goal or goal["bet_id"] or not _may_read(reads, person, goal["owner_id"]):
-            continue
-        org = org if org is not None else _org(conn)
-        if _person(conn, goal["owner_id"], owner_id, org) == person:
-            out.append(p["id"])
-    return sorted(out)
 
 
 def _filed_marks(conn, person, rows):
@@ -677,7 +601,5 @@ def decided(conn, proposal):
     `sync` closes the task that asked it."""
     from . import events
 
-    owners = conn.execute(
-        "SELECT owner FROM goal_asks WHERE ref=? OR (kind='why' AND ?='goal_why')", (proposal["id"], proposal["kind"])
-    ).fetchall()
+    owners = conn.execute("SELECT owner FROM goal_asks WHERE ref=?", (proposal["id"],)).fetchall()
     events.needs_moved(conn, [r[0] for r in owners], "goal")

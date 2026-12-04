@@ -3202,7 +3202,6 @@ PAST_WEEKS = 7
 PAST_ONE_OFFS = (6, 10, 14, 18, 22, 26, 30)
 # The built-in routines that run every day: (bot, title). D.ROUTINES' own run on their cron.
 PAST_DAILY = (
-    ("botops", "Sweep stuck tasks"),
     ("librarian", "Curate the market"),
     ("librarian", "Refresh the map of the docs"),
     ("strategy-owner", "KPI pass"),

@@ -10,16 +10,16 @@ The words Tico uses, and what each replaces.
 - **Teammate**: a human or a bot on the team.
 - **Human**: a human teammate. The **People** tab in Settings lists them.
 - **Bot**: an AI teammate.
-- **General Manager**: a built-in helper bot that manages the General pipeline and tidies tasks once an hour on weekdays:
-  tasks that say Paused, held bots and duplicates. It sits outside the org chart and never touches bots, credentials,
-  sends or spending ([General Manager](general-manager.md)).
+- **General Manager**: a built-in helper bot that manages the General pipeline: Tico hands it a General task that is stuck,
+  Late or unassigned. It sits outside the org chart and never touches bots, credentials, sends or spending
+  ([General Manager](general-manager.md)).
 - **Built-in**: a bot that comes with Tico and serves everyone: Assistant, Agent Ops, Librarian, Strategy Owner, General Manager, Finance Owner, Rules Owner, Design Owner, Updates Owner, Automations Owner, Tools Owner. The General Manager reports to the owner and runs the General pipeline; Agent Ops, the Librarian, the Strategy Owner and the Rules, Design, Updates, Automations and Tools Owners are its team (the General group). The Assistant and the Finance Owner report to the owner. They all appear as **Built-in** in Settings > Bots. Ask (bottom left, ⌘J; the phone's middle tab) opens the Assistant, which hands Agent Ops what needs it; the Strategy Owner is on Goals and Strategy, and the Librarian is on Docs and Strategy's Market tab. The Assistant, Agent Ops and the Librarian stay out of the team chart and goal owner list; the Strategy Owner stays out of the team chart too.
 - **Strategy Owner**: the built-in bot on every install that owns the **Strategy** section, the way the Librarian owns Docs and Market. It proposes the strategy to the owner, proposes the org chart that follows from it, and keeps KPIs and goal colours current. It sits under the owner at the top of the team chart, with the Heads under it ([Goals](goals-and-kpis.md#the-strategy-bot)). It suggests and acts only when a person says yes ([Your Strategy Owner](strategy-bot.md)). It never changes the strategy except on the owner's own words.
 - **Strategy**: the section (`#/strategy`) where the team writes down its bets: a **summary** every bot reads on every run, a **vision**, three to five **bets**, and seven sections (Who we serve, What we sell, How we know they want it, Why now, What we know that others don't, How we sell, What we won't do). The owner writes it, and each save is live; the Strategy Owner proposes; **Market** is a tab under it ([Strategy](strategy.md)).
 - **Bet**: one of the short decisions on the Strategy page that could turn out wrong, with a why, what it rules out, a **wrong-if**, and a status (proposed, active, retired). At most seven are active. Goals link to the bet they serve, and a bet's health comes only from its goals that have a KPI.
 - **Wrong-if**: the observation that would retire a bet: a KPI crossing a threshold, a change to a market entity it
-  cites, or a sentence with a check-by date ("not yet measurable"). Every active bet has one; when it trips, the
-  Strategy Owner puts it in front of the owner.
+  cites, or a sentence with a check-by date ("not yet measurable"). Every active bet has one; the owner and the
+  Strategy Owner read the bet against it.
 - **Guide**: the interview questions the Strategy Owner works from when it proposes a strategy, and the word for bets. Only the Default guide, in the style of YC and a16z, is offered. A guide never changes what the page stores. The other frameworks are lenses now.
 - **Version**: the strategy as one save left it, numbered, with a note. Every save that changes something is the next version. Also a Tico release.
 - **Company section**: the old Vision and Description at the top of Goals; both now live on the Strategy page, and Goals shows one line linking there ([Goals](goals-and-kpis.md#the-company-section)).

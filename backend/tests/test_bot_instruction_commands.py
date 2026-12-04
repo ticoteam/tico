@@ -22,7 +22,6 @@ from pathlib import Path
 
 import pytest
 
-from backend import routines
 from backend.tests.helpers.assistant_template_commands import argv_of, commands_in, parse_error, variants
 from clients import hubcli, remotecli
 
@@ -54,10 +53,6 @@ def cases():
                 argv = argv_of(text)
                 if argv:
                     out.append((str(path.relative_to(ROOT)), number, text, argv))
-    for match in SPAN.finditer(routines.SWEEP_TEXT):
-        argv = argv_of(match.group(1))
-        if argv:
-            out.append(("backend/routines.py SWEEP_TEXT", 0, match.group(1), argv))
     return out
 
 

@@ -104,21 +104,15 @@ TRIGGERS = {
     "directory": ("a company directory is connected", ("directory",)),
 }
 ACTIONS = {
-    "ask_kpi_keeper": ("ask a KPI's owner for a reading when it goes out of date", ("kpi", "ask", "remind", "goal")),
-    "ask_goal_owner": ("ask a goal's owner when a KPI goes off track", ("kpi", "goal", "ask", "remind")),
+    "ask_goal_decisions": (
+        "ask a person for the goal decisions that wait on them: the vision while it is empty, and each proposal",
+        ("goal", "ask", "proposal", "vision", "decide"),
+    ),
     "check_health": ("check Tico's health", ("health", "check")),
     "check_invariants": (
         "check production invariants (stuck runs, refusal loops, "
         "provider sign-in, webhooks, automations, relays) and raise one task per failing check",
         ("health", "invariants", "production", "alert", "stuck"),
-    ),
-    "report_tasks": (
-        "list each department's stalled, overdue and out-of-step tasks for the General Manager",
-        ("tasks", "stalled", "overdue", "department", "report"),
-    ),
-    "wake_general_manager": (
-        "open a Task check task for each department that has something to fix",
-        ("tasks", "wake", "general manager"),
     ),
     "check_books": (
         "read the Finance Owner's Finance work queue: rows to categorize, bills, payments due, overdue "
@@ -392,24 +386,14 @@ JOBS = [
     ),
     Job(
         "kpi_asks",
-        "KPI stale asks",
-        "Asks a KPI's owner for a reading when it goes out of date, and a goal's owner when a KPI goes off track.",
+        "Goal asks",
+        "Asks a person for the goal decisions that wait on them: the vision while it is empty, and each proposal to "
+        "confirm or reject. Closes an ask once it is settled.",
         CHECKS,
         "Hourly",
         3600,
         control=True,
-        then=("ask_kpi_keeper", "ask_goal_owner"),
-    ),
-    Job(
-        "task_manager_report",
-        "General Manager report",
-        "Lists each department's paused tasks, held bots, runs waiting on an owner's review and duplicate tasks in plain "
-        "code, and opens one task for the General Manager per department that has something.",
-        CHECKS,
-        "Hourly on weekdays, 08:00 to 18:00",
-        3600,
-        control=True,
-        then=("report_tasks", "wake_general_manager"),
+        then=("ask_goal_decisions",),
     ),
     Job(
         "bookkeeper_check",
@@ -832,8 +816,6 @@ class Control:
 
 CONTROLS = {
     "kpi_asks": Control(presets=EVERY_PRESET, preset=HOURLY, at="09:00"),
-    # Hourly while people are at work: a report outside business hours would wait on nobody to read it.
-    "task_manager_report": Control(presets=(BUSINESS, HOURLY, FOUR_HOURS, DAILY), preset=BUSINESS, at="09:00"),
     "bookkeeper_check": Control(presets=EVERY_PRESET, preset=HOURLY, at="09:00"),
     "topic_fresh": Control(rule="topic_fresh"),
 }
@@ -842,7 +824,6 @@ CONTROLS = {
 # Last runs read by backend/scheduler.py (QUICK and FIXED) and backend/thread_retention.py.
 QUICK_KEYS = (
     "kpi_asks",
-    "task_manager_report",
     "bookkeeper_check",
     "bookkeeper_watch",
     "bookkeeper_rules_digest",
@@ -1429,14 +1410,6 @@ def listing(c, settings, now=None, who=None, auth=None, everything=False):
             "next": _stamp(following) if following else None,
         }
         item["search"] = search_words(job, when_words, then_words, department)
-        if job.key == "task_manager_report":
-            from .general_manager import active as general_manager_active
-
-            item["note"] = (
-                None
-                if general_manager_active(c)
-                else "Opens no tasks while the General Manager is paused (Settings > Bots)"
-            )
         if job.key in ("bookkeeper_check", "bookkeeper_watch", "bookkeeper_rules_digest"):
             item["note"] = (
                 None

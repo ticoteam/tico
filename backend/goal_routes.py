@@ -138,8 +138,8 @@ router = api_routing.router()
 
 
 def _mutate(request, deps: Deps, body, work):
-    """Every goals write, then the Strategy Owner's asks brought up to date in the same transaction: a reading
-    logged or a proposal decided closes its task at once, not at the next hourly pass."""
+    """Every goals write, then the Strategy Owner's asks brought up to date in the same transaction: a proposal
+    decided closes its task at once, not at the next hourly pass."""
     auth = deps.auth
     write = deps.mutate
 
@@ -700,27 +700,27 @@ def goals_tree(request: Request, deps: Injected):
     **api_v2(
         "Goals",
         "getGoalsNeedsYou",
-        "Red KPIs on goals the caller owns, stale KPIs they own, and definitions or targets they are asked to confirm; for a person each is a Strategy Owner task (`task`), the one Tasks and Decide show",
+        "Stale KPIs the caller owns, the Why lines and the definitions or targets they are asked to confirm, and the vision while it is empty; a decision asked of a person carries its Strategy Owner task (`task`), the one Tasks and Decide show",
         "GoalsNeedsYou",
     ),
 )
 def goals_needs_you(request: Request, deps: Injected):
-    """What waits on the caller here: red KPIs on goals they own, stale KPIs they own, and definitions and
-    targets they are asked to confirm. For a person each is a Strategy Owner task (backend/goal_asks.py), shown
-    with it; one they closed while its cause stands is left out."""
+    """What waits on the caller here: stale KPIs they own, the Why lines and the definitions and targets they are
+    asked to confirm, and the vision while it is empty. A decision asked of a person is a Strategy Owner task
+    (backend/goal_asks.py), shown with it; one they closed while its cause stands is left out."""
     auth = deps.auth
     store = deps.store
     who = request.state.identity
     auth.domain(who)
     with store.read() as c:
         wanted = GA.wanted(c, auth.owner_id(c), reads=GA.readers(c, auth))
-        # Red and stale KPIs are the asker's; a proposal shows to everyone who may decide it, with the task
+        # Stale KPIs and Why lines are the asker's; a proposal shows to everyone who may decide it, with the task
         # only for the one it is asked of.
         items = [i for i in wanted if i["kind"] != "proposal" and i["owner"] == who.actor]
         asked = {i["ref"]: i for i in wanted if i["kind"] == "proposal"}
         hidden, editor = _hidden_owners(c, auth, who), company_editor(who)
         for p in G.proposals(c, "pending"):
-            # A Why waits on its goal, not here: the Strategy Owner asks for them as one item.
+            # A Why waits on its goal, not here: the asker's Why lines are one item.
             if p["kind"] != "goal_why" and _decider(c, auth, who, p):
                 goal = G.goal(c, p["goal_id"]) if p["goal_id"] else None
                 record = K.kpi(c, p["kpi_id"]) if p["kpi_id"] else None

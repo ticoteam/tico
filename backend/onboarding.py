@@ -1299,9 +1299,8 @@ class Onboarding:
         Librarian, the Strategy Owner, the General Manager, the Rules Owner, the Design Owner, the Tools Owner, and the Finance Owner
         once Finance is set up), the constitution at the root of Rules (org_rules.ensure_constitution), the Assistant's
         routines it never had, General's manager once the General Manager exists
-        (pipeline_settings.ensure_presets), Agent Ops' daily "Sweep stuck tasks" once Agent Ops is active, and the models of
-        the bots that follow the company's plans (plan_models.follow), and the hand-off to Tico the app's first run owes
-        (`hand_off`). Every start
+        (pipeline_settings.ensure_presets), the models of the bots that follow the company's plans (plan_models.follow),
+        and the hand-off to Tico the app's first run owes (`hand_off`). Every start
         runs it (start_jobs), and so do the end of every first run (complete(), a company file's import) and a
         computer's enrollment, so none of it waits for the next start. Each step is idempotent and leaves
         what a person changed alone.
@@ -1325,7 +1324,6 @@ class Onboarding:
             ("seat_routines", self.arm_live_seats),
             ("seat_repositories", self.seat_repositories),
             ("pipelines", pipeline_settings.ensure_presets),
-            ("task_sweep", routines.ensure_task_sweep),
             ("plan_models", lambda c: plan_models.follow(c, self.settings, H.TICO_ACTOR)),
             ("hand_off", self.hand_off),
         )
@@ -1406,8 +1404,8 @@ class Onboarding:
             )
 
     def turn_on_general_manager(self, c, who):
-        """Bring the General Manager back after it was paused or archived by an older version (its report is plain code and
-        keeps running either way, but the tasks it opens need the bot to be active)."""
+        """Bring the General Manager back after it was paused or archived: the tasks the never-stuck check hands it need
+        the bot to be active."""
         return self._turn_on(c, who, "general-manager", "general-manager", "General Manager", "task_manager.turned_on")
 
     def _ensure_builtin(self, c, slug, name, event):

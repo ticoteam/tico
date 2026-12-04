@@ -32,9 +32,8 @@ where it lands.
   says so in one line when the section is empty or unchanged for more than 30 days.
 - **Confirming is yours.** The Strategy Owner ends a drafting run by asking you to confirm its proposal; confirming makes it live.
   On its own reading it cannot write the strategy: the server refuses every bot.
-- **When a bet may be wrong.** When a bet's wrong-if trips (a KPI crosses its threshold, a cited market entity
-  changes, a check-by date passes), the server files a task and the Strategy Owner writes one proposal: retire the bet,
-  rewrite it, or keep it with a new wrong-if, with its pick.
+- **When a bet may be wrong.** When the weekly market briefing touches a bet and it is no longer right, the Strategy
+  Owner writes one proposal: retire the bet, rewrite it, or keep it with a new wrong-if, with its pick.
 - **Goals from the strategy.** When you ask for goals, or after the bets change, it suggests one or two per active bet,
   each tied to its bet with a KPI, and the Monday note names each active bet with no KPI-backed goal or with gray
   health. A goal tied to a bet needs no Why line.

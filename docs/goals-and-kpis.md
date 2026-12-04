@@ -127,7 +127,7 @@ built-ins it is not on the [team chart](org-chart.md); nobody archives it, and o
 computer and a model exist. Its template is `templates/catalog/strategy-owner/`; its playbooks are the product.
 
 There is no On/Off switch. Its first job is the team's [strategy](strategy.md): it proposes the Strategy page to the owner and, when a
-bet's wrong-if trips, puts one proposal in front of them; the owner writes it, never the bot.
+bet is no longer right, puts one proposal in front of them; the owner writes it, never the bot.
 On goals and KPIs it does five things:
 
 1. **Goals make sense.** It flags vague or duplicate goals and may suggest a measure once or clearer wording, as proposals on
@@ -204,8 +204,8 @@ A goal with no accepted Why shows "Not tied to the vision". That is a note, not 
 [bet](strategy.md) needs no Why: the bet is its why, so it shows no such note and the Strategy Owner proposes no Why for it.
 
 Bots, the Strategy Owner included, only propose a Why. They can never accept one or write one directly. A waiting Why
-shows on its goal, and all the Why lines waiting on one person are one item in their **Needs you**, "These goals need
-a Why line", never one per goal. It closes by itself once every one is settled.
+shows on its goal, and all the Why lines waiting on one person are one item under **Needs you** on the Goals page,
+"These goals need a Why line", never one per goal. No task is filed for it.
 
 ### Proposals
 
@@ -232,21 +232,22 @@ waits on its goal. To confirm a Why with your own words, send `why` with the dec
 After **No, leave it**, the card offers one optional line, "Tell the Strategy Owner why?": the Strategy Owner reads it before it suggests
 again, and it is shown only to people who may read the goal's bot (and the measure's).
 
-### What needs a person is a task
+### What needs a person's decision is a task
 
-Each thing under **Needs you** is a task the Strategy Owner asks of the person who must act, so it also shows in
+Each decision under **Needs you** is a task the Strategy Owner asks of the person who must act, so it also shows in
 Tasks and Decide (backend/goal_asks.py):
 
 | Kind | Asked of | Closes by itself when |
 |---|---|---|
-| `kpi_stale`: the measures whose reading is out of date or missing, listed together | the measures' owner | every one of them has a current reading |
+| `vision`: what the team is for, while the vision is empty | the owner of the environment | a vision is saved |
 | `proposal`: a change to confirm or reject | the goal's owner (the KPI's for a definition) | it is decided |
 
+The measures whose reading is out of date or missing (`kpi_stale`) and the proposed Why lines (`why`) are listed under
+**Needs you** on the Goals page only: no task is filed for them, and one an older release filed closes by itself.
+
 A company goal or KPI is asked of the owner of the environment; a proposal about a bot's goal or KPI goes to the
-nearest person above the bot on the org chart. A bot's own red or stale KPI files no task: it is the bot's work.
-There is one task per proposal, kind and person, never two. A person's out-of-date measures are one
-task that names each of them, so it never piles up one task per measure. Tico brings them up to date after every goals
-write and once an hour, when time passing makes data stale. When what it was about becomes someone else's, the
+nearest person above the bot on the org chart. There is one task per proposal, kind and person, never two. Tico brings
+them up to date after every goals write and once an hour. When what it was about becomes someone else's, the
 first task closes and the new owner gets one. A task the person closes or declines while its cause stands is
 not asked again until the cause clears and comes back; one they mark done while it stands is accepted and asked
 again. A proposal still shows on the Goals page to everyone who may decide it; the task is only the asker's. Nothing is filed while the Strategy Owner is not set up;

@@ -76,8 +76,8 @@ Each bet has four fields:
   1. a KPI with a threshold: `{"kind": "kpi", "kpi_id": "...", "direction": "above", "threshold": 4, "check_by":
      "2027-03-31"}` ("wrong if monthly churn passes 4%"). The threshold comes from the owner, the KPI's target or its
      readings, cited; never from you;
-  2. a market entity or page the bet rests on: `{"kind": "thesis", "market_id": "...", "check_by": "..."}`, so the
-     bet trips when that entity changes;
+  2. a market entity or page the bet rests on: `{"kind": "thesis", "market_id": "...", "check_by": "..."}`: the bet
+     is wrong if that entity changes;
   3. a sentence with a check-by date: `{"kind": "text", "text": "...", "check_by": "..."}`. Say in the claim that
      it is **not yet measurable**, and name the KPI that would make it so.
 

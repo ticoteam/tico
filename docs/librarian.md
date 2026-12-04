@@ -200,8 +200,7 @@ The strategy and the market stay apart, and each reads the other. A task with no
 `tico strategy show`: if it names the team's website, that is the first address, and the summary and *What we sell* stand in for
 the owner's description (finishing setup with a website files "Set up the market map" from it). The other
 way round, when an insight contradicts an active bet, the daily curate routine says so in one line of its sweep report and
-sends the Strategy Owner a note naming the bet and the entity, so it can propose the entity as one of the bet's `cites`; a change to a
-cited entity then trips the bet's wrong-if. The Librarian applies the insight on its own evidence, never writes the strategy,
+sends the Strategy Owner a note naming the bet and the entity, so it can propose the entity as one of the bet's `cites`. The Librarian applies the insight on its own evidence, never writes the strategy,
 and never judges whether the bet should change ([Strategy](strategy.md#the-fit-check)).
 
 After that the Librarian keeps the map current. It is the market's only curator besides the owner: everyone else reports
@@ -250,8 +249,8 @@ market reads it, and the tables are readable in hub SQL like the other market ta
   Strategy page's Where we play sets ([Strategy](strategy.md#the-page)).
 - **Figures.** A player's revenue, ARR, customers or seats in a segment, with `kind` (reported, estimated, claimed), `as_of`
   and evidence.
-- **Bets.** An accepted size, or a shared parameter changing an accepted size, is a market event on the segment, so a bet that
-  cites the segment gets its fit check ([Strategy](strategy.md#the-fit-check)). A proposed size is logged but does not trip a bet.
+- **Bets.** An accepted size, or a shared parameter changing an accepted size, is a market event on the segment, in the
+  history the weekly briefing reads ([Strategy](strategy.md#the-fit-check)). A proposed size is logged too.
 - **Value chain.** `GET /api/v2/market/value-chain` lays the graph out in five layers (suppliers, platforms, us and rivals,
   channels, buyers) from `competes_with`, `integrates_with`, `partners_with`, `distributes_through` and `sells_to` edges around
   `company/self`; at most 40 nodes a layer.

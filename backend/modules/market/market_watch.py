@@ -321,8 +321,8 @@ def file_change(c, watch, removed, added, fresh, when, address=None):
         quote=quote,
         source_ref=f"watch:{watch['id']}:{fresh[:12]}",
     )
-    # Recorded for the weekly delta, but no fit check: a diff is not yet a market fact. A bet trips when the Librarian
-    # applies the insight to the entity (market.apply_insight), never on the raw change.
+    # Recorded for the weekly delta: a diff is not yet a market fact until the Librarian applies the insight to the entity
+    # (market.apply_insight).
     MK._event(
         c,
         "entity",
@@ -333,7 +333,6 @@ def file_change(c, watch, removed, added, fresh, when, address=None):
         f"changed: {host_of(watch['url']) or watch['url']}",
         insight["id"],
         evidence["id"],
-        trip=False,
     )
     return insight
 

@@ -68,8 +68,7 @@ def test_agent_ops_acts_with_the_askers_rights(api, agent_ops):
     err, made = mcp(api, "tico_automation_create", flow, attempt["token"])
     assert not err and made["can_edit"], made
     err, listed = mcp(api, "tico_automation_list", {}, attempt["token"])
-    # Agent Ops' own daily "Sweep stuck tasks" (routines.ensure_task_sweep) is listed beside it.
-    mine = [a["id"] for a in listed["automations"] if not a["builtin"] and a["name"] != "Sweep stuck tasks"]
+    mine = [a["id"] for a in listed["automations"] if not a["builtin"]]
     assert not err and mine == [made["id"]]
     finish(api, agent_ops, attempt)
     member = turn(api, agent_ops, person="cara-test", text="Pause the ops automation")
