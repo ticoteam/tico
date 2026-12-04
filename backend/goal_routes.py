@@ -69,9 +69,15 @@ def _hidden_owners(c, auth, who):
     if who.role == "bot" and who.actor == G.AUTO_ACTOR:
         return set()
     hidden = {"bot:" + slug for slug in auth.unreadable_bots(c, who)}
-    viewer = auth.run_viewer(c, who)
-    if viewer is not who and viewer.role in ("human", "bot"):
-        hidden |= {"bot:" + slug for slug in auth.unreadable_bots(c, viewer)}
+    run_viewer = getattr(auth, "run_viewer", None)
+    viewer = run_viewer(c, who) if run_viewer is not None else who
+    if viewer is not who:
+        if viewer.role in ("human", "bot"):
+            hidden |= {"bot:" + slug for slug in auth.unreadable_bots(c, viewer)}
+        elif viewer.role != "owner":
+            hidden |= {
+                r["owner_id"] for r in c.execute("SELECT DISTINCT owner_id FROM goals WHERE owner_id LIKE 'bot:%'")
+            }
     return hidden
 
 
