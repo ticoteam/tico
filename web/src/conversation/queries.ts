@@ -609,8 +609,15 @@ const marked = new Map<string, number>();
 export function markRead(id: string, seq: number): void {
   if ((marked.get(id) ?? 0) >= seq) return;
   marked.set(id, seq);
-  const caught = queryClient.getQueryData<{ dms?: { id: string }[] }>(keys.threads.catchUp());
-  if (caught?.dms?.some((m) => m.id === id)) queryClient.setQueryData(keys.threads.catchUp(), { ...caught, dms: caught.dms.filter((m) => m.id !== id) });
+  const caughtUp = keys.threads.catchUp();
+  const caught = queryClient.getQueryData<{ dms?: { id: string }[] }>(caughtUp);
+  const dms = caught?.dms;
+  const dm = !!dms?.some((m) => m.id === id);
+  if (dms && dm) {
+    // a read of the count already out may be from before this one: it would land with the DM still in the Dots
+    void queryClient.cancelQueries({ queryKey: caughtUp, exact: true });
+    queryClient.setQueryData(caughtUp, { ...caught, dms: dms.filter((m) => m.id !== id) });
+  }
   for (const [key, d] of queryClient.getQueriesData<Timeline>({ queryKey: timelineKey(id) })) {
     const first = d?.pages[0];
     if (!first || (first.read_marks?.[id] ?? 0) >= seq) continue;
@@ -618,6 +625,8 @@ export function markRead(id: string, seq: number): void {
   }
   api.post(`/api/v2/threads/${enc(id)}/read`, { seq }).catch(() => {
     if (marked.get(id) === seq) marked.delete(id);
+    // not read after all: the Dots show it again from the server's count
+    if (dm) void queryClient.invalidateQueries({ queryKey: caughtUp, exact: true });
   });
 }
 

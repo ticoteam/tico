@@ -26,7 +26,7 @@ afterEach(() => {
 
 const open = ['tasks', 'list', { status: 'open', pipeline: 'p1' }];
 
-it('reads every list, Flow shelf and shelf count again on any change to a task but its status line', () => {
+it('reads every list, Flow shelf and shelf count again on any change to a task on its pipeline but its status line', () => {
   const shelf = keys.tasks.shelfCount({ pipeline: 'p1', status: 'done', sort: 'finished', limit: 1 });
   const flow = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
   const held = [open, flow, shelf];
@@ -45,9 +45,14 @@ it('reads every list, Flow shelf and shelf count again on any change to a task b
   expect(reads('run', on({ status_line: 'working' })), 'its status line').toEqual([false, false, false]);
   expect(reads('status', on({ status_line: 'paused' })), 'what lets its agent run').toEqual([false, false, false]);
   // which rows a list holds, their order and a shelf's count are the server's: whatever else moved, they read again
-  for (const [kind, over] of [['update', { title: 'Renamed' }], ['relation', {}], ['snooze', { snoozed: true }], ['tags', { pipeline_id: 'p2' }], ['insert', {}]] as const)
+  for (const [kind, over] of [['update', { title: 'Renamed' }], ['relation', {}], ['snooze', { snoozed: true }], ['insert', {}]] as const)
     expect(reads(kind, on(over)), kind).toEqual([true, true, true]);
   expect(reads('delete', null, { gone: true }), 'gone').toEqual([true, true, true]);
+  // a task on another pipeline moves nothing of this one's reads, only of those across every pipeline (Flow's)
+  expect(reads('tags', on({ pipeline_id: 'p2' })), 'labelled on another pipeline').toEqual([false, true, false]);
+  expect(reads('update', on({ pipeline_id: 'p3' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p2' } }), 'moved between two others').toEqual([false, true, false]);
+  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'moved off this one').toEqual([true, true, true]);
+  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'open' } }), 'moved from a pipeline it does not name').toEqual([true, true, true]);
   // the rows stay as the server last gave them until it answers: nothing is spliced in or out by a filter here
   reads('update', on({ status: 'done' }), { was: { owner: 'bot:b1', status: 'open' } });
   expect(queryClient.getQueryData<TaskList>(open)?.tasks).toEqual([task('t1')]);
@@ -159,7 +164,7 @@ describe('tasks', () => {
     const after = async (text: string) => {
       FakeEventSource.last.feed(text);
       flushFrame();
-      await act(async () => {});
+      await act(() => vi.advanceTimersByTimeAsync(1000)); // past the gap between two reads of one key
       return reads;
     };
     try {
@@ -170,6 +175,24 @@ describe('tasks', () => {
       expect(await after(taskFrame(904, task('t2', { parent_id: 't1', status: 'open', version: 3 })))).toBe(3);
       // its agent moved on: nothing the task above holds changed
       expect(await after(taskFrame(905, task('t2', { parent_id: 't1', status: 'open', version: 4, status_line: 'working' }), 'run'))).toBe(3);
+    } finally {
+      stop();
+    }
+  });
+
+  it('read the task above once for a frame of its sub-tasks’ changes, never a read per sub-task', async () => {
+    const parent = ['tasks', 'detail', 't1'];
+    let reads = 0;
+    queryClient.setQueryData(parent, { ...task('t1'), children: [] });
+    const seen = new QueryObserver(queryClient, { queryKey: parent, queryFn: () => (reads++, { ...task('t1'), children: [] }), staleTime: Infinity });
+    const stop = seen.subscribe(() => {});
+    try {
+      let text = '';
+      for (let n = 2; n <= 9; n++) text += taskFrame(900 + n, task(`t${n}`, { parent_id: 't1', status: 'done', version: 2 }));
+      FakeEventSource.last.feed(text);
+      flushFrame();
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(reads).toBe(1);
     } finally {
       stop();
     }
@@ -304,14 +327,14 @@ describe('tasks', () => {
       // a read starts (the task changed), and sees the review still open
       void queryClient.invalidateQueries({ queryKey: parent, exact: true });
       expect(reads).toHaveLength(1);
-      // the review ends before that read answers: the read starts again
+      // the review ends before that read answers: it reads again once that read is in
       server = [review('done')];
       FakeEventSource.last.feed(taskFrame(901, task('t2', { parent_id: 't1', status: 'done', version: 2 })));
       flushFrame();
-      expect(reads).toHaveLength(2);
-      await act(async () => {
-        reads.forEach((go) => go());
-      });
+      expect(reads).toHaveLength(1);
+      await act(async () => reads[0]!());
+      await vi.waitFor(() => expect(reads).toHaveLength(2));
+      await act(async () => reads[1]!());
       // the older read is dropped: the pill reads "Reviewed" (features/task reviewOf: no review open, one done)
       expect(queryClient.getQueryData<{ children: unknown[] }>(parent)?.children).toEqual([review('done')]);
     } finally {
@@ -462,6 +485,23 @@ function onScreen(key: unknown[], auto = true) {
 }
 
 describe("a Flow shelf's status lines", () => {
+  it('read a shelf again after its first read when a status line comes while that read is out: it may predate it', async () => {
+    const mine = keys.tasks.flow({ owner: 'human:p1', exact: true, status: 'open', limit: 100, brief: true });
+    const reads: ((v: unknown) => void)[] = [];
+    const seen = new QueryObserver(queryClient, { queryKey: mine, queryFn: () => new Promise((go) => reads.push(go)), staleTime: Infinity });
+    const stop = seen.subscribe(() => {});
+    try {
+      expect(reads).toHaveLength(1);
+      FakeEventSource.last.feed(taskFrame(901, task('t1', { status_line: 'working', version: 2 }), 'run'));
+      flushFrame();
+      await act(async () => reads[0]!({ pages: [{ tasks: [task('t1')], cursor: '900' }], pageParams: [null] }));
+      await vi.waitFor(() => expect(reads).toHaveLength(2));
+      await act(async () => reads[1]!({ pages: [{ tasks: [task('t1', { status_line: 'working', version: 2 })], cursor: '901' }], pageParams: [null] }));
+    } finally {
+      stop();
+    }
+  });
+
   it('take a run or status change to a row a loaded page holds in place, reading nothing again, and never go back', () => {
     const all = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
     resetPatchState();

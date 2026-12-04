@@ -3,7 +3,8 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
-import { flowCountQuery, useContactNames, useFlowCountRefresh } from './queries';
+import { keys } from '@/data/keys';
+import { createTask, flowCountQuery, listParams, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, type TaskItem, type TaskPage } from './queries';
 
 beforeAll(() => {
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
@@ -76,5 +77,53 @@ describe('useContactNames', () => {
       resolveSecond(Response.json({ names: { 'org/acme': 'Acme Corp' } }));
     });
     expect(result.current.get('org/acme')).toBe('Acme Corp');
+  });
+});
+
+const row = (id: string, stage = 's1') => ({ id, number: 1, title: id, status: 'open', pipeline_id: 'p1', stage_id: stage, owner_id: null, labels: [], late: null, turn: null, updated_at: '2026-01-01T00:00:00Z', version: 1 }) as TaskItem;
+const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+describe('a list read again (a live change, the person’s own write)', () => {
+  it('keeps the rows its More pages added: it reads on until it holds as many as before', async () => {
+    const params = shelfParams('p1', 'done', {});
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      urls.push(url);
+      return json(new URL(url, 'http://x').searchParams.get('after') === 'k2' ? { tasks: [row('t3')], cursor: '9', next_after: null } : { tasks: [row('t1'), row('t2')], cursor: '9', next_after: 'k2' });
+    });
+    queryClient.setQueryData<TaskPage>(keys.tasks.list(params), { tasks: [row('t1'), row('t2'), row('t3')], cursor: '8', next_after: null });
+    const page = await queryClient.fetchQuery({ ...shelfQuery('p1', 'done', {}), staleTime: 0 });
+    expect(page.tasks.map((t) => t.id)).toEqual(['t1', 't2', 't3']);
+    expect(urls).toHaveLength(2);
+  });
+
+  it('reads a board as many rows a stage as its fullest stage held, up to the server’s most', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => (urls.push(url), json({ tasks: [], cursor: '9', counts: { stage: {} } })));
+    const key = keys.tasks.list(listParams('p1', {}));
+    const per = () => new URL(urls.at(-1)!, 'http://x').searchParams.get('per_stage_limit');
+    queryClient.setQueryData<TaskPage>(key, { tasks: Array.from({ length: 60 }, (_, i) => row(`a${i}`)), cursor: '8' });
+    await queryClient.fetchQuery({ ...pipelineTasksQuery('p1', {}), staleTime: 0 });
+    expect(per()).toBe('60');
+    queryClient.setQueryData<TaskPage>(key, { tasks: Array.from({ length: 300 }, (_, i) => row(`a${i}`)), cursor: '8' });
+    await queryClient.fetchQuery({ ...pipelineTasksQuery('p1', {}), staleTime: 0 });
+    expect(per()).toBe('200');
+  });
+});
+
+describe('createTask', () => {
+  it('shows the task it made even when a read of the list landed while it was sent and dropped the pending row', async () => {
+    const key = keys.tasks.list(listParams('p1', {}));
+    let answer!: (r: Response) => void;
+    vi.stubGlobal('fetch', (_url: string, init?: RequestInit) => (init?.method === 'POST' ? new Promise<Response>((r) => (answer = r)) : Promise.resolve(json({}))));
+    queryClient.setQueryData<TaskPage>(key, { tasks: [row('t1')], cursor: '8' });
+    const made = createTask({ title: 'New one', pipeline: 'p1', stage: 's1' }, [key]);
+    await waitFor(() => expect(answer).toBeDefined());
+    expect(queryClient.getQueryData<TaskPage>(key)?.tasks).toHaveLength(2);
+    // the stream's change elsewhere read the list again before the task was made: the pending row is gone
+    queryClient.setQueryData<TaskPage>(key, { tasks: [row('t1')], cursor: '9' });
+    answer(json({ task: row('t9') }));
+    await made;
+    expect(queryClient.getQueryData<TaskPage>(key)?.tasks.map((t) => t.id)).toEqual(['t9', 't1']);
   });
 });

@@ -521,6 +521,24 @@ describe('Conversation', () => {
     expect(queryClient.getQueryData<{ dms: unknown[] }>(keys.threads.catchUp())?.dms).toEqual([{ id: 'd2', with: 'human:p3' }]);
   });
 
+  it('keeps a DM read out of the Dots when an older read of the count lands, and shows it again when the read fails', async () => {
+    let fail!: (e: Error) => void;
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_, no) => (fail = no))));
+    const key = keys.threads.catchUp();
+    const before = { count: 1, ids: [], mentions: [], dms: [{ id: 'dm-older', with: 'human:p2' }] };
+    queryClient.setQueryData(key, before);
+    // a read of the count that left before the DM was read: it answers with the DM still unread
+    let land!: (v: unknown) => void;
+    const older = queryClient.fetchQuery({ queryKey: key, queryFn: () => new Promise((go) => (land = go)), staleTime: 0 }).catch(() => null);
+    markRead('dm-older', 3);
+    land(before);
+    await older;
+    expect(queryClient.getQueryData<{ dms: unknown[] }>(key)?.dms).toEqual([]);
+    // the read is refused: the Dots are read again from the server
+    await act(async () => fail(new TypeError('Failed to fetch')));
+    await waitFor(() => expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true));
+  });
+
   it('resets in-memory read marks on signed-out and stopLive()', () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     vi.stubGlobal('fetch', fetchMock);

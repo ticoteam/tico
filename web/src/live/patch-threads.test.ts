@@ -35,7 +35,9 @@ describe('the Threads list, Catch up and a view from the threads topic', () => {
     expect(stale({ kind: 'archived', thread: { id: 'a' } }), 'archived').toEqual([true, true, true]);
     for (const kind of ['renamed', 'members', 'audience', 'pinned', 'sub_thread'])
       expect(stale({ kind, thread: { id: 'a' } }), kind).toEqual([true, false, true]);
-    for (const kind of ['counters', 'ranked', 'attention']) expect(stale({ kind }), kind).toEqual([true, false, false]);
+    for (const kind of ['counters', 'ranked']) expect(stale({ kind }), kind).toEqual([true, false, false]);
+    // an @ of the reader, an edit that adds one too, moves Catch up's Dot
+    expect(stale({ kind: 'attention' }), 'attention').toEqual([true, true, false]);
     // nothing spliced in place: the rows, the Dots and the view are as the server last gave them
     expect(queryClient.getQueryData(keys.threads.list())).toBe(list);
     expect(queryClient.getQueryData(keys.threads.catchUp())).toBe(catchUp);
@@ -46,10 +48,12 @@ describe('the Threads list, Catch up and a view from the threads topic', () => {
     for (const kind of ['reactions', 'routed', 'bot_status', 'call.ring']) expect(stale({ kind }), kind).toEqual([false, false, false]);
   });
 
-  it('drop the view of a thread the reader lost at once, and read the list and Catch up again', () => {
-    const [list, caught] = stale({ kind: 'members', gone: true });
+  it('drop a thread the reader lost at once, its view, its row and its Dot, and read the list and Catch up again', () => {
+    const [read, caught] = stale({ kind: 'members', gone: true });
     expect(queryClient.getQueryData(keys.threads.view('a'))).toBeUndefined();
-    expect([list, caught]).toEqual([true, true]);
+    expect(queryClient.getQueryData<typeof list>(keys.threads.list())?.pages[0]?.rows).toEqual([]);
+    expect(queryClient.getQueryData(keys.threads.catchUp())).toEqual({ count: 0, ids: [], mentions: [], dms: [] });
+    expect([read, caught]).toEqual([true, true]);
   });
 
   it('keep a refused list refused when a thread changes, until the list is read again', async () => {
@@ -58,6 +62,7 @@ describe('the Threads list, Catch up and a view from the threads topic', () => {
     queryClient.setQueryData(key, list);
     await expect(queryClient.fetchQuery({ queryKey: key, queryFn: () => Promise.reject(denied), staleTime: 0, retry: false })).rejects.toBe(denied);
     dispatch('threads', [{ kind: 'renamed', thread_id: 'a', root_id: 'a', thread: { id: 'a', title: 'Renamed' } }]);
+    dispatch('threads', [{ kind: 'members', thread_id: 'a', gone: true }]);
     expect(queryClient.getQueryState(key)?.error).toBe(denied);
     const allowed = { pages: [{ rows: [{ id: 'a', title: 'Renamed' }], next: null }], pageParams: [null] };
     await queryClient.fetchQuery({ queryKey: key, queryFn: () => Promise.resolve(allowed) });
