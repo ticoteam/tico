@@ -245,8 +245,11 @@ def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = 
         stage: Row = view.get("stage") or {}
         where = f" in {stage['name']}" if stage.get("name") else ""
         out = [f"Card now: {title} is {plain.get('status') or 'open'}{where}; version {plain.get('version')}."]
-        out += facts(c, auth, who, bot, task_id)
-        out += goal_line(c, auth, who, bot, plain) + _changes_since(c, auth, who, bot, plain, making)
+        out += (
+            goal_line(c, auth, who, bot, plain)
+            + facts(c, auth, who, bot, task_id)
+            + _changes_since(c, auth, who, bot, plain, making)
+        )
         if rules:
             out += _listed("Rules you always follow:", _org_rule_lines(c, bot[len("bot:") :]))
         return out
@@ -258,8 +261,8 @@ def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = 
         f"Card now: {title} is in {view['stage'].get('name')} "
         f"({pipeline.get('name') or '?'}){f', {age} in this stage' if age else ''}; version {view.get('version')}."
     ]
-    out += facts(c, auth, who, bot, task_id)
     out += goal_line(c, auth, who, bot, plain)
+    out += facts(c, auth, who, bot, task_id)
     turn: Row | None = view.get("turn")
     if turn:
         whom = _name(c, turn.get("who"))
