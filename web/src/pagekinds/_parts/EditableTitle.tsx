@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { closingKeyboard } from '@/lib/keyboard';
 
 export interface EditableTitleProps {
   title: string;
@@ -27,7 +28,7 @@ export function EditableTitle({ title, label, onDone }: EditableTitleProps) {
       aria-label={label}
       value={value}
       onChange={(e) => setValue(e.target.value)}
-      onBlur={() => end(value.trim())}
+      onBlur={() => closingKeyboard() || end(value.trim())}
       onKeyDown={(e) => {
         if (e.key === 'Enter') end(value.trim());
         else if (e.key === 'Escape') {

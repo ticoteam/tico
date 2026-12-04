@@ -5,6 +5,7 @@ import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import type { TreeGoal } from '@/features/company/exports';
 import { COLOUR_NAME, isColour, nextColour, stepGoal, type MoveTarget } from './model';
 import { usePress } from './parts';
+import { closingKeyboard } from '@/lib/keyboard';
 
 /* A list of goals as Alignment draws them, the company's and each teammate's alike: a dot that changes colour on a tap,
    a title that edits in place, "⋯" with Mark done, Move to, Archive and Auto, and `+ Add goal` at the end. A goal
@@ -107,7 +108,7 @@ function GoalLine({ g, owner, order, arrange, targets, drag, selected }: GoalLin
           defaultValue={g.title}
           maxLength={300}
           autoFocus
-          onBlur={(e) => save(e.currentTarget.value)}
+          onBlur={(e) => closingKeyboard() || save(e.currentTarget.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               back.current = true;
@@ -171,7 +172,7 @@ function AddGoal({ owner, label }: { owner: string; label: string }) {
         placeholder="New goal"
         maxLength={300}
         autoFocus
-        onBlur={(e) => add(e.currentTarget.value)}
+        onBlur={(e) => closingKeyboard() || add(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur();
           if (e.key === 'Escape') {

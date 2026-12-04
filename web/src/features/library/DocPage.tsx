@@ -13,6 +13,7 @@ import { Face, press, when } from './parts';
 import { docQuery, docVersionQuery, docVersionsQuery, externalDocAtQuery, externalDocQuery, type Doc } from './queries';
 import type { DocSearch } from './search';
 import './library.css';
+import { closingKeyboard } from '@/lib/keyboard';
 
 /* One doc (files.js docPage): its text at the reading measure, an outline beside it, the version in the head. There is
    no edit mode: the title renames in place, and pressing the text types in it; leaving it saves. `/library/new` is a
@@ -185,7 +186,7 @@ function TypeHere({ doc }: { doc: Doc }) {
       }}
       onBlur={() => {
         focusedRef.current = false;
-        void done();
+        if (!closingKeyboard()) void done();
       }}
       autoFocus
       spellCheck

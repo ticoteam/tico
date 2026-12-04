@@ -33,6 +33,7 @@ import {
   type MeetingItem,
   type MeetingMore,
 } from './queries';
+import { closingKeyboard } from '@/lib/keyboard';
 
 /* ---------------------------------------------------------------- an event */
 
@@ -676,7 +677,7 @@ function Item({ meeting, it, task, canPush, canEdit }: { meeting: string; it: Me
           aria-label="Change it"
           defaultValue={it.text}
           autoFocus
-          onBlur={(e) => done(e.currentTarget.value)}
+          onBlur={(e) => closingKeyboard() || done(e.currentTarget.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') done(e.currentTarget.value);
             if (e.key === 'Escape') {

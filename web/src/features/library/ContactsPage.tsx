@@ -32,6 +32,7 @@ import {
 } from './queries';
 import type { ContactsSearch } from './search';
 import './library.css';
+import { closingKeyboard } from '@/lib/keyboard';
 
 /* Contacts (records.js contactsPage, contactRec): people, organizations and places in one table, one kind at a time.
    A contact opens beside the list; each fact saves as soon as it is changed, and a refused change is taken back. */
@@ -321,7 +322,7 @@ function FactLine({ label, value, onSave }: { label: string; value: string; onSa
         done();
       }}
       onBlur={(e: FocusEvent<HTMLFormElement>) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) done();
+        if (!closingKeyboard() && !e.currentTarget.contains(e.relatedTarget as Node | null)) done();
       }}
       onKeyDown={(e: KeyboardEvent) => {
         if (e.key === 'Escape') setEditing(false);
