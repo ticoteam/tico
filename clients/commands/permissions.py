@@ -65,12 +65,10 @@ def permissions_resource(api, args):
 def permissions_check(api, args):
     return api.get(
         "permissions/explain",
-        params={
-            "actor": args["actor"],
-            "kind": args["kind"],
-            "id": args["id"],
-            "action": args.get("action") or "read",
-        },
+        actor=args["actor"],
+        kind=args["kind"],
+        id=args["id"],
+        action=args.get("action") or "read",
     )
 
 
@@ -88,6 +86,12 @@ def _render_subject(_args, result):
     manages = result.get("manages") or []
     if manages:
         lines.append(f"Manages ({len(manages)}): " + ", ".join(m.get("actor", "") for m in manages))
+    groups = result.get("groups") or []
+    if groups:
+        lines.append(f"Groups ({len(groups)}):")
+        for g in groups:
+            role_note = " [member]" if g.get("member") else ""
+            lines.append(f"  - {g.get('name') or g.get('id')} ({g.get('id')}): {_levels(g)}{role_note}")
     bots = result.get("bots") or []
     if bots:
         lines.append(f"Bots ({len(bots)}):")

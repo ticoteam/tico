@@ -2,6 +2,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import {
   permissionsMeQuery,
   permissionsRequestsQuery,
+  permissionsResourceQuery,
   permissionsRulesQuery,
   type PermissionResourceKind,
 } from './queries';
@@ -34,9 +35,14 @@ export function permissionsSearch(s: Record<string, unknown>): PermissionsSearch
   return out;
 }
 
+/** Prefetch only what the active tab needs so unrelated tabs never block on `/permissions/me`. */
 export function loadPermissions(qc: QueryClient, search?: PermissionsSearch) {
-  void qc.prefetchQuery(permissionsMeQuery);
-  if (search?.tab === 'rules') void qc.prefetchQuery(permissionsRulesQuery);
-  if (search?.tab === 'requests') void qc.prefetchQuery(permissionsRequestsQuery);
-  return qc.ensureQueryData(permissionsMeQuery).catch(() => undefined);
+  const tab = search?.tab ?? 'people';
+  if (tab === 'rules') return qc.prefetchQuery(permissionsRulesQuery);
+  if (tab === 'requests') return qc.prefetchQuery(permissionsRequestsQuery);
+  if (tab === 'resources') {
+    if (search?.kind && search?.id) return qc.prefetchQuery(permissionsResourceQuery(search.kind, search.id));
+    return Promise.resolve();
+  }
+  return qc.prefetchQuery(permissionsMeQuery);
 }

@@ -121,6 +121,7 @@ export interface PermissionsResourceView {
   summary: string;
   audience_mode: string;
   entries: ResourceActorEntry[];
+  truncated?: boolean;
   deep_link?: string;
 }
 
@@ -151,6 +152,8 @@ export interface PermissionAccessRequestItem {
   resolved_at: string | null;
   resolved_by: string | null;
   can_decide: boolean;
+  can_grant_read_only?: boolean;
+  can_take_back?: boolean;
 }
 
 export interface PermissionsRequestsView {
@@ -185,7 +188,8 @@ const encPath = (value: string) => value.split('/').map(enc).join('/');
 
 export const permissionsKeys = {
   all: ['permissions'] as const,
-  me: () => ['permissions', 'me'] as const,
+  // Share one key for /me and subject('me') so both views stay in sync and never double-fetch.
+  me: () => ['permissions', 'subject', 'me'] as const,
   subject: (actor: string) => ['permissions', 'subject', actor] as const,
   resource: (kind: PermissionResourceKind, id: string) => ['permissions', 'resource', kind, id] as const,
   explain: (actor: string, kind: PermissionResourceKind, id: string, action: PermissionAction) =>
@@ -195,11 +199,6 @@ export const permissionsKeys = {
   audit: () => ['permissions', 'audit'] as const,
 };
 
-export const permissionsMeQuery = queryOptions({
-  queryKey: permissionsKeys.me(),
-  queryFn: ({ signal }) => api.get<PermissionsSubjectView>('/api/v2/permissions/me', { signal }),
-});
-
 export const permissionsSubjectQuery = (actor: string) =>
   queryOptions({
     queryKey: permissionsKeys.subject(actor),
@@ -207,13 +206,17 @@ export const permissionsSubjectQuery = (actor: string) =>
       actor === 'me'
         ? api.get<PermissionsSubjectView>('/api/v2/permissions/me', { signal })
         : api.get<PermissionsSubjectView>(`/api/v2/permissions/subject/${enc(actor)}`, { signal }),
+    staleTime: 0,
     retry: false,
   });
+
+export const permissionsMeQuery = permissionsSubjectQuery('me');
 
 export const permissionsResourceQuery = (kind: PermissionResourceKind, id: string) =>
   queryOptions({
     queryKey: permissionsKeys.resource(kind, id),
     queryFn: ({ signal }) => api.get<PermissionsResourceView>(`/api/v2/permissions/resource/${enc(kind)}/${encPath(id)}`, { signal }),
+    staleTime: 0,
     retry: false,
   });
 
@@ -225,26 +228,30 @@ export const permissionsExplainQuery = (actor: string, kind: PermissionResourceK
         `/api/v2/permissions/explain?${new URLSearchParams({ actor, kind, id, action }).toString()}`,
         { signal },
       ),
+    staleTime: 0,
     retry: false,
   });
 
 export const permissionsRequestsQuery = queryOptions({
   queryKey: permissionsKeys.requests(),
   queryFn: ({ signal }) => api.get<PermissionsRequestsView>('/api/v2/permissions/requests', { signal }),
+  staleTime: 0,
 });
 
 export const permissionsRulesQuery = queryOptions({
   queryKey: permissionsKeys.rules(),
   queryFn: ({ signal }) => api.get<PermissionsRulesView>('/api/v2/permissions/rules', { signal }),
+  staleTime: 0,
 });
 
 export const permissionsAuditQuery = queryOptions({
   queryKey: permissionsKeys.audit(),
   queryFn: ({ signal }) => api.get<AuditPage>('/api/v2/audit?limit=40', { signal }),
+  staleTime: 0,
 });
 
-export const decidePermissionRequest = (id: string, decision: 'grant' | 'decline') =>
-  api.post(`/api/v2/access-requests/${enc(id)}/${decision}`, {});
+export const decidePermissionRequest = (id: string, decision: 'grant' | 'decline' | 'take-back', level?: 'read') =>
+  api.post(`/api/v2/access-requests/${enc(id)}/${decision}`, level ? { level } : {});
 
 export const savePermissionRule = (rule: string, value: boolean) =>
   api.put('/api/v2/access/rules', { [rule]: value });

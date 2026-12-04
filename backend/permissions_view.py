@@ -4,12 +4,13 @@ Exposes who can see, read, write, and manage subjects and resources by reusing T
 visibility helpers and canonical org-chart chain (`backend/org_chain.py`) under strict S13
 anti-leak scoping:
 
-- Callers may inspect themselves (`me`), anyone strictly below them on the org chart
-  (`org_chain.is_above`), or anyone when Owner/Admin.
-- Unseen Private bots and out-of-scope actors both return 404 with identical error shape
-  ("Actor not found"), never 403.
-- Resource inspection gates caller readability first (404 if the caller cannot see/read the
-  resource) and filters listed actors to those visible to the caller.
+- Callers may inspect themselves (`me`), anyone strictly below them on the org chart when
+  acting directly in a browser session (`is_direct_human` + `org_chain.is_above`), or anyone
+  when acting as an undelegeted non-Support Owner/Admin.
+- Missing, unseen, and out-of-scope actors or resources return identical 404 responses
+  (`code="not_found"`, `detail="Not found"`), never 403 and never revealing existence.
+- Resource inspection enforces caller-side visibility and grant-list rules first, redacts
+  unseen people/bots/groups, and caps large actor matrices.
 - Reads that succeed only through org-chart hierarchy are marked `"Org chart (browser only)"`
   (`chain_browser_only=True`).
 """
@@ -23,18 +24,25 @@ from typing import Any
 from fastapi import Request
 
 from . import access as Access
+from . import access_requests as AR
 from . import api_routing
 from . import api_tools
 from . import bot_access as BA
+from . import channel_hooks
 from . import credentials as Creds
+from . import default_read
 from . import files
+from . import github_app
 from . import groups as G
 from . import live_privacy
 from . import media
 from . import org_chain
+from . import page_links
 from . import pages
 from . import people as P
 from . import repositories as Repos
+from . import task_privacy
+from . import task_rights
 from . import team_rules
 from . import teammate_access as TA
 from . import threads
@@ -48,39 +56,77 @@ from .api_answers.permissions import (
     PermissionsSubjectView,
 )
 from .api_contract import api_v2, error
-from .auth import Auth, Identity, actor_reads_task, credential_admins
+from .auth import Auth, Identity, actor_reads_task, credential_admins, not_in_person
 from .deps import Injected
-from .modules.channels.mail import mailbox_access
 from .store import H, Problem
 
 CHAIN_BROWSER_ONLY = "Org chart (browser only)"
 RESOURCE_KINDS = ("bot", "task", "thread", "page", "credential", "repo", "tool", "group", "meeting")
 ACTIONS = ("see", "read", "write", "manage")
+RESOURCE_ENTRY_CAP = 200
+PAGE_LIST_LIMIT = 100
+
+_BOT_FILE_COLS = (
+    "f.id, f.bot_id, f.scope, f.identity, f.title, f.kind, f.mime, f.locator, f.url, "
+    "f.provider, f.current_version, f.state, f.task_id, f.conversation_id, "
+    "f.first_activity_at, f.last_activity_at, f.archived"
+)
+_PAGE_JOIN_SELECT = (
+    f"SELECT {_BOT_FILE_COLS}, p.cadence, p.as_of, p.replaced_by_id, p.audience, p.archived AS page_archived "
+    "FROM pages p JOIN bot_files f ON f.id=p.file_id"
+)
+_TOOL_COLS = (
+    "id, name, service, base_url, auth_scheme, check_path, delivery, created_by, created_at, updated_at, "
+    "audience, kind, sites, central_only, mcp_url, mcp_transport, everyone_reads, auth_template"
+)
+_CRED_COLS = (
+    "id, name, username, kind, env, preview, source, revision, created_at, updated_at, updated_by, "
+    "created_by, member_stored, tool_id, access_level, expires_on, has_totp, holder, has_password"
+)
+_LIVE_MEETING_COLS = "id, owner_actor, title, state, imported_meeting_id, visibility, thread_id, discarded_at"
 
 router = api_routing.router()
 
 
+def _not_found() -> Problem:
+    """Single canonical 404 for every missing, unseen, or out-of-scope actor or resource (S13 parity)."""
+    return Problem("not_found", "Not found", 404)
+
+
+def _is_support(who: Identity) -> bool:
+    return bool(getattr(who, "support", None))
+
+
+def _is_delegated(who: Identity) -> bool:
+    return bool(
+        not_in_person(who) or getattr(who, "task_actor", "") or getattr(who, "agent", "") or getattr(who, "view", "")
+    )
+
+
 def is_direct_human(who: Identity) -> bool:
-    """Whether `who` is a live signed-in browser human (never a token, bot, delegation, or support)."""
+    """Whether `who` is a live signed-in browser human (never a token, bot, delegation, view, or support)."""
     return bool(Creds.signed_in_person(who, allow_personal_token=False) and not getattr(who, "view", ""))
 
 
 def _is_owner_or_admin(auth: Auth, who: Identity) -> bool:
     return (
-        not getattr(who, "support", None)
+        not _is_support(who)
+        and not _is_delegated(who)
         and who.role in ("owner", "human")
         and auth.company_role(who) in ("owner", "admin")
     )
 
 
-def _subject_identity(c: Any, auth: Auth, actor: str) -> Identity:
+def _subject_identity(c: Any, auth: Auth, actor: str, *, caller: Identity | None = None) -> Identity:
+    if caller is not None and actor == caller.actor:
+        return caller
     who = TA._viewer_for(c, actor)
     if who is not None:
         return who
     try:
         return auth.identity_for_actor(c, actor)
     except Problem:
-        raise Problem("not_found", "Actor not found", 404) from None
+        raise _not_found() from None
 
 
 def _bot_row(c: Any, ident: str) -> dict[str, Any] | None:
@@ -96,11 +142,16 @@ def _bot_row(c: Any, ident: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+def _tool_row_or_none(c: Any, tool_id: str) -> dict[str, Any] | None:
+    row = c.execute(f"SELECT {_TOOL_COLS} FROM tools WHERE id=?", (str(tool_id or ""),)).fetchone()
+    return dict(row) if row else None
+
+
 def _resolve_actor(c: Any, who: Identity, raw_actor: str) -> tuple[str, str, dict[str, Any]]:
-    """Resolve `raw_actor` into `(canonical_actor, kind, meta)` or raise 404."""
+    """Resolve `raw_actor` into `(canonical_actor, kind, meta)` or raise canonical 404."""
     text = str(raw_actor or "").strip()
     if not text:
-        raise Problem("not_found", "Actor not found", 404)
+        raise _not_found()
     if text == "me":
         text = who.actor
 
@@ -112,86 +163,143 @@ def _resolve_actor(c: Any, who: Identity, raw_actor: str) -> tuple[str, str, dic
         if prefix in ("human", "person"):
             person = people_by_id.get(rest)
             if not person:
-                raise Problem("not_found", "Actor not found", 404)
+                raise _not_found()
             return H.human_actor(rest), "person", person
         if prefix == "bot":
             bot = _bot_row(c, rest)
             if not bot:
-                raise Problem("not_found", "Actor not found", 404)
+                raise _not_found()
             return H.bot_actor(bot["id"]), "bot", bot
-        raise Problem("not_found", "Actor not found", 404)
+        raise _not_found()
 
     if text in people_by_id:
         return H.human_actor(text), "person", people_by_id[text]
     bot = _bot_row(c, text)
     if bot:
         return H.bot_actor(bot["id"]), "bot", bot
-    raise Problem("not_found", "Actor not found", 404)
+    raise _not_found()
 
 
 def _authorize_subject(c: Any, auth: Auth, who: Identity, raw_actor: str) -> tuple[str, str, dict[str, Any], str, bool]:
-    """Enforce S13 anti-leak subject scoping. Always raises 404 for unseen or out-of-scope actors."""
+    """Enforce S13 anti-leak subject scoping. Always raises canonical 404 for unseen or out-of-scope actors."""
     auth.domain(who)
     if who.role not in ("owner", "human", "bot"):
-        raise Problem("not_found", "Actor not found", 404)
+        raise _not_found()
+
+    # Check if caller can ever inspect someone other than self before touching other targets.
+    is_me_literal = str(raw_actor or "").strip() in ("me", who.actor)
+    if not is_me_literal and (_is_support(who) or _is_delegated(who)):
+        raise _not_found()
 
     actor, kind, meta = _resolve_actor(c, who, raw_actor)
 
-    if kind == "person":
-        if meta.get("hidden") and not _is_owner_or_admin(auth, who):
-            raise Problem("not_found", "Actor not found", 404)
-        if actor != who.actor and not TA.can(c, who, "see", actor, auth=auth):
-            raise Problem("not_found", "Actor not found", 404)
-    else:
-        if actor != who.actor and not auth.visible_bot(c, who, meta["id"]):
-            raise Problem("not_found", "Actor not found", 404)
-
     if actor == who.actor:
         return actor, kind, meta, "self", False
+
+    if _is_support(who) or _is_delegated(who):
+        raise _not_found()
+
+    if kind == "person":
+        if meta.get("hidden") and not _is_owner_or_admin(auth, who):
+            raise _not_found()
+        if not TA.can(c, who, "see", actor, auth=auth):
+            raise _not_found()
+    else:
+        if not auth.visible_bot(c, who, meta["id"]):
+            raise _not_found()
+
     if _is_owner_or_admin(auth, who):
         return actor, kind, meta, "owner_or_admin", False
-    if not getattr(who, "support", None) and org_chain.is_above(c, who.actor, actor, bare_people=True):
+    if is_direct_human(who) and org_chain.is_above(c, who.actor, actor, bare_people=True):
         return actor, kind, meta, CHAIN_BROWSER_ONLY, True
-    raise Problem("not_found", "Actor not found", 404)
+    raise _not_found()
 
 
-def _actor_summary(c: Any, auth: Auth, actor: str, kind: str, meta: dict[str, Any]) -> dict[str, Any]:
+def _nearest_visible_manager(
+    c: Any,
+    actor: str,
+    roster: dict[str, Any],
+    entries: dict[str, Any],
+    archived: set[str],
+    unseen_people: set[str],
+    visible_bots: set[str],
+) -> str | None:
+    """Nearest ancestor on the org chart visible to the caller, or None (never leaks hidden managers)."""
+    for anc in org_chain.ancestors(actor, roster, entries, archived, bare_people=True):
+        if anc.startswith("human:"):
+            if H.actor_id(anc) not in unseen_people:
+                return anc
+        elif anc.startswith("bot:"):
+            if H.actor_id(anc) in visible_bots:
+                return anc
+    return None
+
+
+def _actor_summary(
+    c: Any,
+    auth: Auth,
+    actor: str,
+    kind: str,
+    meta: dict[str, Any],
+    *,
+    roster: dict[str, Any],
+    entries: dict[str, Any],
+    archived: set[str],
+    unseen_people: set[str],
+    unseen_groups: set[str],
+    visible_bots: set[str],
+    caller: Identity | None = None,
+) -> dict[str, Any]:
+    raw_group = str(meta.get("team") or "")
+    vis_group = (TA.visible_group(raw_group, roster, unseen_groups) or None) if raw_group else None
+    vis_reports = _nearest_visible_manager(c, actor, roster, entries, archived, unseen_people, visible_bots)
     if kind == "person":
-        ident = _subject_identity(c, auth, actor)
+        ident = _subject_identity(c, auth, actor, caller=caller)
         return {
             "actor": actor,
             "kind": "person",
             "id": meta["id"],
             "name": meta.get("name") or meta.get("email") or meta["id"],
             "role": auth.company_role(ident),
-            "group": meta.get("team") or None,
-            "reports_to": H.human_actor(meta["reports_to"]) if meta.get("reports_to") else None,
+            "group": vis_group,
+            "reports_to": vis_reports,
         }
-    reports = str(meta.get("reports_to") or "").strip() or None
     return {
         "actor": actor,
         "kind": "bot",
         "id": meta["id"],
         "name": meta.get("display_name") or meta.get("slug") or meta["id"],
         "role": "bot",
-        "group": meta.get("team") or None,
-        "reports_to": reports,
+        "group": vis_group,
+        "reports_to": vis_reports,
     }
 
 
 def _bot_mode(doc: dict[str, Any]) -> str:
     if BA.is_open(doc):
         return "open"
-    if not doc["see"]["everyone"]:
+    effective_see_everyone = bool(doc["see"]["everyone"] or doc["read"]["everyone"] or doc["write"]["everyone"])
+    if not effective_see_everyone:
         return "private"
     if doc["write"]["everyone"] and not doc["read"]["everyone"]:
         return "requests_only"
     return "restricted"
 
 
-def _actor_groups(c: Any, actor: str) -> list[str]:
-    roster = views.roster(c, shared=True)
-    entries = G._configs(c)
+def _group_mode(gid: str, doc: dict[str, Any]) -> str:
+    if doc["read"]["everyone"]:
+        return "everyone"
+    r = doc["read"]
+    if not r["people"] and not r["bots"] and r["teams"] == [gid]:
+        return "members_only"
+    return "restricted"
+
+
+def _actor_groups(
+    c: Any, actor: str, roster: dict[str, Any] | None = None, entries: dict[str, Any] | None = None
+) -> list[str]:
+    roster = roster if roster is not None else views.roster(c, shared=True)
+    entries = entries if entries is not None else G._configs(c)
     if actor.startswith("human:"):
         pid = H.actor_id(actor)
         person = P.person(pid, roster) or {}
@@ -210,69 +318,189 @@ def _actor_groups(c: Any, actor: str) -> list[str]:
     return out
 
 
-def _bot_access_source(
+def _bot_action_source(
     c: Any,
     auth: Auth,
     subj: Identity,
     bot_row: dict[str, Any],
     doc: dict[str, Any],
     levels: dict[str, bool],
-    action: str = "read",
+    action: str,
+    *,
+    roster: dict[str, Any] | None = None,
+    entries: dict[str, Any] | None = None,
 ) -> tuple[str, bool]:
+    """Compute `(source, chain_browser_only)` strictly for `action` on a bot."""
+    if not levels.get(action):
+        return "Not granted", False
     slug = bot_row["id"]
     if subj.actor == H.bot_actor(slug):
         return "Self", False
-    level_key = "read" if action == "manage" else action
-    if level_key in doc and doc[level_key]["everyone"]:
-        return "Everyone", False
 
     pid = H.actor_id(subj.actor) if subj.actor.startswith("human:") else ""
     bid = H.actor_id(subj.actor) if subj.actor.startswith("bot:") else ""
-    groups = _actor_groups(c, subj.actor)
-    if level_key in doc and BA.names(doc[level_key], person=pid, team=groups, bot=bid):
-        return "Explicit audience", False
-
     owners = set(BA.owner_ids(bot_row.get("bot_owners")))
     if bot_row.get("owner_id"):
         owners.add(str(bot_row["owner_id"]))
+
+    if action == "manage":
+        if pid and pid in owners:
+            return "Bot owner", False
+        if _is_owner_or_admin(auth, subj):
+            return "Owner/Admin", False
+        if org_chain.is_above(c, subj.actor, H.bot_actor(slug), bare_people=True):
+            return CHAIN_BROWSER_ONLY, True
+        return "Bot manager", False
+
+    # For see/read/write check stored audience first (Read/Write imply See)
+    if action == "see":
+        if doc["see"]["everyone"] or doc["read"]["everyone"] or doc["write"]["everyone"]:
+            return "Everyone", False
+    elif doc[action]["everyone"]:
+        return "Everyone", False
+
+    groups = _actor_groups(c, subj.actor, roster, entries)
+    if action == "see":
+        if any(BA.names(doc[lvl], person=pid, team=groups, bot=bid) for lvl in ("see", "read", "write")):
+            return "Explicit audience", False
+    elif BA.names(doc[action], person=pid, team=groups, bot=bid):
+        return "Explicit audience", False
+
     if pid and pid in owners:
         return "Bot owner", False
-
+    if _is_owner_or_admin(auth, subj):
+        return "Owner/Admin", False
     if org_chain.is_above(c, subj.actor, H.bot_actor(slug), bare_people=True):
         return CHAIN_BROWSER_ONLY, True
-    if _is_owner_or_admin(auth, subj):
-        if not doc["read"]["everyone"] and not doc["see"]["everyone"]:
-            return CHAIN_BROWSER_ONLY, True
-        return "Owner/Admin", False
-    if levels.get(action):
-        return "Implicit access", False
-    return "Not granted", False
+    if action == "write" and TA.may_reply(c, subj, H.bot_actor(slug)):
+        return "Reply-back rule", False
+    return "Implicit access", False
+
+
+def _caller_can_see_credential(c: Any, who: Identity, cid: str, admins: Any) -> bool:
+    if _is_support(who):
+        return False
+    if Creds.key_hidden(c, who, cid, admins):
+        return False
+    if not _is_delegated(who) and Creds.administrator(c, who, admins):
+        return True
+    if Creds.creator(c, who, cid):
+        return True
+    if Creds.effective_grant(c, cid, who.actor) is not None:
+        return True
+    return who.role == "bot" and cid in Creds.granted(c, who.actor)
+
+
+def _caller_can_see_repo(c: Any, auth: Auth, who: Identity, rrow: dict[str, Any], org: str) -> bool:
+    if _is_support(who):
+        return False
+    full_name = str(rrow["full_name"] or "")
+    # If this is a bot's home repo, gate on caller seeing that bot
+    if rrow.get("bot_repo"):
+        home_bot = c.execute("SELECT bot FROM bot_config WHERE lower(repo)=lower(?)", (full_name,)).fetchone()
+        if home_bot and not auth.visible_bot(c, who, home_bot["bot"]):
+            return False
+    if _is_owner_or_admin(auth, who):
+        return True
+    if who.role == "bot":
+        try:
+            info = Repos.access(c, H.actor_id(who.actor), org)
+        except Problem:
+            return False
+        return any(str(e.get("full_name") or "").lower() == full_name.lower() for e in info.get("effective") or [])
+    if not rrow.get("enabled"):
+        return False
+    return True
+
+
+def _sees_live_meeting(c: Any, who: Identity, row: dict[str, Any]) -> bool:
+    """Live multi-principal visibility check matching `live_meetings._sees`."""
+    principals = task_privacy.actor(who) if row.get("visibility") == "private" else who.actor
+    return all(
+        live_privacy.member(c, principal, row)
+        for principal in (principals if isinstance(principals, tuple) else (principals,))
+    )
+
+
+def _tool_level_and_source(
+    c: Any,
+    actor: str,
+    kind: str,
+    trow: dict[str, Any],
+    *,
+    actor_groups: list[str],
+    can_manage: bool,
+) -> tuple[str, str]:
+    """Compute `(level, source)` (`none` | `read` | `read_write`) for `actor` on tool `trow`."""
+    tid = trow["id"]
+    if trow.get("kind") == "website":
+        # Check website login accounts: holder, explicit grant, or group grant
+        accts = c.execute("SELECT id, holder FROM credentials WHERE tool_id=? AND kind='login'", (tid,)).fetchall()
+        for acct in accts:
+            if acct["holder"] == actor:
+                return "read_write", "Account holder"
+            if Creds.effective_grant(c, acct["id"], actor) is not None:
+                return "read_write", "Direct grant"
+            for gid in actor_groups:
+                if Creds.effective_grant(c, acct["id"], f"group:{gid}") is not None:
+                    return "read_write", "Group grant"
+        return ("none", "Tool admin") if can_manage else ("none", "Visible")
+
+    raw_level = api_tools.subject_level(c, tid, actor)
+    if raw_level:
+        return str(raw_level), "Direct grant"
+    if kind == "bot" and default_read.keys_of(c, tid, actor):
+        return "read", "Everyone can read"
+    return ("none", "Tool admin") if can_manage else ("none", "Visible")
 
 
 def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: str) -> dict[str, Any]:
     actor, kind, meta, inspected_via, chain_only = _authorize_subject(c, auth, who, raw_actor)
-    subj = _subject_identity(c, auth, actor)
+    subj = _subject_identity(c, auth, actor, caller=who)
     admins = credential_admins(c, settings)
     roster = views.roster(c, shared=True)
+    entries = G._configs(c)
+    archived = set(G._archived(c))
     people_by_id = {p["id"]: p for p in roster.get("people") or [] if p.get("id")}
     unseen_people, unseen_groups = TA.unseen(c, who, auth)
 
+    # Batch bot rows + caller bot visibility once
+    bot_rows = [
+        dict(r)
+        for r in c.execute(
+            "SELECT b.id, b.slug, b.display_name, b.state, bc.team, bc.owner_id, bc.bot_owners, bc.reports_to, bc.access "
+            "FROM bots b LEFT JOIN bot_config bc ON bc.bot=b.id WHERE b.state!='archived' ORDER BY b.id"
+        )
+    ]
+    caller_bot_access = auth.bot_accesses(c, who, [b["id"] for b in bot_rows]) if bot_rows else {}
+    visible_bot_ids = {bid for bid, lv in caller_bot_access.items() if lv.get("see")}
+    bot_by_id = {b["id"]: b for b in bot_rows}
+
+    summary_kw: dict[str, Any] = {
+        "roster": roster,
+        "entries": entries,
+        "archived": archived,
+        "unseen_people": unseen_people,
+        "unseen_groups": unseen_groups,
+        "visible_bots": visible_bot_ids,
+    }
+
     # Subordinates on the org chart visible to caller
-    sub_actors = sorted(org_chain.subtree(c, actor, bare_people=True))
+    sub_actors = sorted(
+        org_chain.subtree(c, actor, roster=roster, entries=entries, archived=archived, bare_people=True)
+    )
     manages: list[dict[str, Any]] = []
     for sub in sub_actors:
         if sub.startswith("human:"):
             pid = H.actor_id(sub)
             if pid in unseen_people or pid not in people_by_id:
                 continue
-            manages.append(_actor_summary(c, auth, sub, "person", people_by_id[pid]))
+            manages.append(_actor_summary(c, auth, sub, "person", people_by_id[pid], **summary_kw))
         elif sub.startswith("bot:"):
             slug = H.actor_id(sub)
-            if not auth.visible_bot(c, who, slug):
+            if slug not in visible_bot_ids or slug not in bot_by_id:
                 continue
-            brow = _bot_row(c, slug)
-            if brow:
-                manages.append(_actor_summary(c, auth, sub, "bot", brow))
+            manages.append(_actor_summary(c, auth, sub, "bot", bot_by_id[slug], **summary_kw))
 
     # Groups visible to caller
     org_groups = roster.get("org_groups") or {}
@@ -282,7 +510,7 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
         g_levels = TA.levels_many(c, subj, [f"group:{gid}" for gid in visible_gids], auth=auth)
         for gid in visible_gids:
             lv = g_levels.get(f"group:{gid}", TA.NONE)
-            members = TA.group_member_actors(c, gid, roster)
+            members = TA.group_member_actors(c, gid, roster, entries)
             is_member = actor in members
             if is_member or lv["read"] or lv["write"] or lv["manage"]:
                 groups_out.append(
@@ -298,15 +526,7 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
                 )
 
     # Bots visible to caller
-    bot_rows = [
-        dict(r)
-        for r in c.execute(
-            "SELECT b.id, b.slug, b.display_name, b.state, bc.team, bc.owner_id, bc.bot_owners, bc.reports_to, bc.access "
-            "FROM bots b LEFT JOIN bot_config bc ON bc.bot=b.id WHERE b.state!='archived' ORDER BY b.id"
-        )
-    ]
-    caller_bot_access = auth.bot_accesses(c, who, [b["id"] for b in bot_rows]) if bot_rows else {}
-    visible_bots = [b for b in bot_rows if caller_bot_access.get(b["id"], {}).get("see")]
+    visible_bots = [b for b in bot_rows if b["id"] in visible_bot_ids]
     subj_bot_levels = (
         TA.levels_many(c, subj, [H.bot_actor(b["id"]) for b in visible_bots], auth=auth) if visible_bots else {}
     )
@@ -316,7 +536,8 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
         if not any(lv.values()):
             continue
         doc = BA.document(brow.get("access"))
-        source, is_chain = _bot_access_source(c, auth, subj, brow, doc, lv, "read" if lv["read"] else "see")
+        top_action = "read" if lv["read"] else ("write" if lv["write"] else "see")
+        source, is_chain = _bot_action_source(c, auth, subj, brow, doc, lv, top_action, roster=roster, entries=entries)
         bots_out.append(
             {
                 "bot": brow["id"],
@@ -331,14 +552,15 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
             }
         )
 
-    # Credentials held by subject (filtered to caller-visible credentials)
+    # Credentials held by subject (strictly gated by caller-side credential visibility!)
+    Creds.prime_granted(c, [actor, who.actor])
     explicit_cids = Creds.explicitly_granted(c, actor)
     all_cids = Creds.granted(c, actor)
     creds_out: list[dict[str, Any]] = []
     for cid in sorted(all_cids):
-        if Creds.key_hidden(c, who, cid, admins):
+        if not _caller_can_see_credential(c, who, cid, admins):
             continue
-        crow = c.execute("SELECT id, name, kind, tool_id, access_level FROM credentials WHERE id=?", (cid,)).fetchone()
+        crow = c.execute(f"SELECT {_CRED_COLS} FROM credentials WHERE id=?", (cid,)).fetchone()
         if not crow:
             continue
         grant = Creds.effective_grant(c, cid, actor)
@@ -363,9 +585,10 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
         )
 
     # Tools visible to both caller and subject
+    subj_groups = _actor_groups(c, actor, roster, entries)
     tools_out: list[dict[str, Any]] = []
     try:
-        tool_rows = [dict(r) for r in c.execute("SELECT * FROM tools ORDER BY name, id")]
+        tool_rows = [dict(r) for r in c.execute(f"SELECT {_TOOL_COLS} FROM tools ORDER BY name, id")]
     except sqlite3.OperationalError:
         tool_rows = []
     for trow in tool_rows:
@@ -373,19 +596,10 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
             continue
         if not api_tools.visible(c, subj, trow, admins, auth):
             continue
-        level = api_tools.subject_level(c, trow["id"], actor)
-        source = "Direct grant" if level != "none" else "Visible"
-        if level == "none" and kind == "bot":
-            # Check if bot has default read on any of the tool's credentials
-            tool_cids = {
-                r[0] for r in c.execute("SELECT id FROM credentials WHERE tool_id=?", (trow["id"],)).fetchall()
-            }
-            if tool_cids & all_cids:
-                level = "read"
-                source = "Everyone can read"
         can_manage = tool_access.may_change_access(
             c, subj, tool_access.tool(row=trow), "", tool_access.EDIT, admins=admins, auth=auth
         )
+        level, source = _tool_level_and_source(c, actor, kind, trow, actor_groups=subj_groups, can_manage=can_manage)
         if level != "none" or can_manage:
             tools_out.append(
                 {
@@ -393,22 +607,30 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
                     "name": trow["name"],
                     "kind": trow.get("kind") or "api",
                     "level": level,
-                    "source": source if level != "none" else "Tool admin",
+                    "source": source,
                     "can_manage": can_manage,
                 }
             )
 
-    # Repositories
+    # Repositories (gated by caller-side repo visibility)
     repos_out: list[dict[str, Any]] = []
     org = Repos._owner(c, getattr(settings, "github_owner", ""))
+    repo_rows_by_name = {
+        str(r["full_name"]).lower(): dict(r)
+        for r in c.execute("SELECT id, full_name, enabled, bot_repo FROM repositories").fetchall()
+    }
     if kind == "bot":
         try:
             rinfo = Repos.access(c, meta["id"], org)
             for item in rinfo.get("effective") or []:
+                fname = str(item["full_name"])
+                rrow = repo_rows_by_name.get(fname.lower())
+                if rrow is not None and not _caller_can_see_repo(c, auth, who, rrow, org):
+                    continue
                 repos_out.append(
                     {
-                        "full_name": item["full_name"],
-                        "access": item.get("access") or "read",
+                        "full_name": fname,
+                        "access": str(item.get("access") or "read"),
                         "source": f"Repo mode ({rinfo.get('mode', 'own')})",
                     }
                 )
@@ -416,9 +638,11 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
             pass
     else:
         is_admin = _is_owner_or_admin(auth, subj)
-        for rrow in c.execute(
-            "SELECT full_name, enabled, bot_repo FROM repositories WHERE enabled=1 ORDER BY full_name"
-        ).fetchall():
+        for rrow in sorted(repo_rows_by_name.values(), key=lambda x: str(x["full_name"])):
+            if not rrow.get("enabled") and not is_admin:
+                continue
+            if not _caller_can_see_repo(c, auth, who, rrow, org):
+                continue
             repos_out.append(
                 {
                     "full_name": rrow["full_name"],
@@ -427,30 +651,32 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
                 }
             )
 
-    # Pages (published bot_files visible to caller and subject)
+    # Pages (joined through `pages`, excluding deleted, applying limit AFTER visibility filtering!)
     pages_out: list[dict[str, Any]] = []
     try:
         page_rows = [
             dict(r)
             for r in c.execute(
-                "SELECT * FROM bot_files WHERE state='ready' AND archived=0 AND kind='page' "
-                "ORDER BY last_activity_at DESC LIMIT 100"
+                f"{_PAGE_JOIN_SELECT} WHERE f.state<>'deleted' AND f.archived=0 AND p.archived=0 "
+                "ORDER BY f.last_activity_at DESC"
             )
         ]
     except sqlite3.OperationalError:
         page_rows = []
     if page_rows:
         files.prime_visible(c, page_rows)
+        page_links.prime(c, page_rows)
         caller_cache: dict[str, Any] = {}
         subj_cache: dict[str, Any] = {}
         for prow in page_rows:
+            if len(pages_out) >= PAGE_LIST_LIMIT:
+                break
             if not files.file_visible(c, auth, who, prow, caller_cache):
                 continue
-            can_read = bool(files.file_visible(c, auth, subj, prow, subj_cache))
-            if not can_read:
+            if not files.file_visible(c, auth, subj, prow, subj_cache):
                 continue
             can_manage = bool(pages.may_manage(c, auth, subj, prow))
-            can_write = can_manage or (actor == H.bot_actor(prow["bot_id"]))
+            can_write = bool(page_links.may_write(c, auth, subj, prow))
             pages_out.append(
                 {
                     "id": prow["id"],
@@ -459,20 +685,23 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
                     "can_read": True,
                     "can_write": can_write,
                     "can_manage": can_manage,
-                    "source": "Page maintainer" if can_manage else "Readable page",
+                    "source": "Page maintainer" if can_manage else ("Page writer" if can_write else "Readable page"),
                 }
             )
 
-    # Mailboxes (never leak another human's private personal mailbox!)
+    # Mailboxes via Core channel_hooks (no core-imports-module!) + caller-side visibility gate
     mailboxes_out: list[dict[str, Any]] = []
     try:
-        m_levels = mailbox_access.levels_for(c, subj, min_level="read")
+        mail_hook = channel_hooks.mail()
+        caller_mail = set(mail_hook.levels_for(c, who, min_level="read").keys())
+        m_levels = mail_hook.levels_for(c, subj, min_level="read")
         for addr, lv in sorted(m_levels.items()):
-            mrow = mailbox_access.row_by_address(c, addr)
+            if addr not in caller_mail:
+                continue
+            mrow = mail_hook.row(c, addr)
             if not mrow:
                 continue
-            if mrow["kind"] == "personal" and actor != who.actor and mrow.get("person_id") == H.actor_id(actor):
-                # Do not expose another human's personal mailbox to org-chart inspectors
+            if mrow["kind"] == "personal" and actor != who.actor:
                 continue
             src = (
                 "Own mailbox"
@@ -492,55 +721,69 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
                     "source": src,
                 }
             )
-    except (sqlite3.OperationalError, Problem):
+    except (sqlite3.OperationalError, LookupError, Problem):
         pass
 
-    # Calendars
+    # Calendars (including group grants, never exposing another human's personal calendar)
     calendars_out: list[dict[str, Any]] = []
     try:
+        crows: list[tuple[str, str, str, str, str]] = []
         if kind == "person":
             pid = H.actor_id(actor)
-            crows = c.execute(
-                "SELECT c.id, c.name, c.owner_type, 'read_write' AS level, 'Own calendar' AS src "
-                "FROM calendars c WHERE c.owner_type='human' AND c.owner_id=? "
-                "UNION "
-                "SELECT c.id, c.name, c.owner_type, ca.level, 'Shared calendar grant' AS src "
-                "FROM calendars c JOIN calendar_accesses ca ON ca.calendar_id=c.id "
+            for row in c.execute(
+                "SELECT id, name, owner_type FROM calendars WHERE owner_type='human' AND owner_id=?", (pid,)
+            ):
+                crows.append((row["id"], row["name"], row["owner_type"], "read_write", "Own calendar"))
+            for row in c.execute(
+                "SELECT c.id, c.name, c.owner_type, ca.level FROM calendars c "
+                "JOIN calendar_accesses ca ON ca.calendar_id=c.id "
                 "WHERE ca.grantee_type='human' AND ca.grantee_id=?",
-                (pid, pid),
-            ).fetchall()
+                (pid,),
+            ):
+                crows.append((row["id"], row["name"], row["owner_type"], row["level"], "Shared calendar grant"))
         else:
             bid = H.actor_id(actor)
-            crows = c.execute(
-                "SELECT c.id, c.name, c.owner_type, 'read_write' AS level, 'Own calendar' AS src "
-                "FROM calendars c WHERE c.owner_type='bot' AND c.owner_id=? "
-                "UNION "
-                "SELECT c.id, c.name, c.owner_type, ca.level, 'Shared calendar grant' AS src "
-                "FROM calendars c JOIN calendar_accesses ca ON ca.calendar_id=c.id "
+            for row in c.execute(
+                "SELECT id, name, owner_type FROM calendars WHERE owner_type='bot' AND owner_id=?", (bid,)
+            ):
+                crows.append((row["id"], row["name"], row["owner_type"], "read_write", "Own calendar"))
+            for row in c.execute(
+                "SELECT c.id, c.name, c.owner_type, ca.level FROM calendars c "
+                "JOIN calendar_accesses ca ON ca.calendar_id=c.id "
                 "WHERE ca.grantee_type='bot' AND ca.grantee_id=?",
-                (bid, bid),
-            ).fetchall()
+                (bid,),
+            ):
+                crows.append((row["id"], row["name"], row["owner_type"], row["level"], "Shared calendar grant"))
+        if subj_groups:
+            marks = ",".join("?" * len(subj_groups))
+            for row in c.execute(
+                "SELECT c.id, c.name, c.owner_type, ca.level FROM calendars c "
+                "JOIN calendar_accesses ca ON ca.calendar_id=c.id "
+                f"WHERE ca.grantee_type='group' AND ca.grantee_id IN ({marks})",
+                subj_groups,
+            ):
+                crows.append((row["id"], row["name"], row["owner_type"], row["level"], "Group calendar grant"))
         seen_cals: set[str] = set()
-        for crow in crows:
-            if crow["owner_type"] == "human" and actor != who.actor:
+        for cid_cal, cname, ctype, clevel, csrc in crows:
+            if ctype == "human" and actor != who.actor:
                 continue
-            if crow["id"] in seen_cals:
+            if cid_cal in seen_cals:
                 continue
-            seen_cals.add(crow["id"])
+            seen_cals.add(cid_cal)
             calendars_out.append(
                 {
-                    "id": crow["id"],
-                    "name": crow["name"],
-                    "owner_type": crow["owner_type"],
-                    "level": crow["level"],
-                    "source": crow["src"],
+                    "id": cid_cal,
+                    "name": cname,
+                    "owner_type": ctype,
+                    "level": clevel,
+                    "source": csrc,
                 }
             )
     except sqlite3.OperationalError:
         pass
 
     return {
-        "subject": _actor_summary(c, auth, actor, kind, meta),
+        "subject": _actor_summary(c, auth, actor, kind, meta, caller=who, **summary_kw),
         "inspected_via": inspected_via,
         "chain_browser_only": chain_only,
         "caller_direct_human": is_direct_human(who),
@@ -580,20 +823,23 @@ def _visible_candidate_actors(c: Any, auth: Auth, who: Identity) -> list[tuple[s
 def _load_resource_for_caller(
     c: Any, auth: Auth, settings: Any, who: Identity, kind: str, ident: str
 ) -> dict[str, Any]:
-    """Load and authorize a resource for `who`. Always raises 404 if missing or unreadable."""
+    """Load and authorize a resource for `who`. Always raises canonical 404 if missing or unreadable."""
     auth.domain(who)
     if kind not in RESOURCE_KINDS:
         raise Problem("validation", f"Unknown resource kind: {kind}. Expected one of {', '.join(RESOURCE_KINDS)}", 422)
     ident = str(ident or "").strip()
     if not ident:
-        raise Problem("not_found", "Resource not found", 404)
+        raise _not_found()
     admins = credential_admins(c, settings)
 
     if kind == "bot":
         raw_slug = ident.removeprefix("bot:")
         brow = _bot_row(c, raw_slug)
-        if not brow or not auth.visible_bot(c, who, brow["id"]):
-            raise Problem("not_found", "Resource not found", 404)
+        if not brow:
+            raise _not_found()
+        caller_lv = TA.levels_for(c, who, H.bot_actor(brow["id"]), auth=auth)
+        if not caller_lv["see"]:
+            raise _not_found()
         doc = BA.document(brow.get("access"))
         return {
             "kind": "bot",
@@ -603,6 +849,7 @@ def _load_resource_for_caller(
             "summary": f"Bot ({_bot_mode(doc)})",
             "row": brow,
             "doc": doc,
+            "caller_can_list_others": bool(caller_lv["read"] and not _is_support(who)),
             "deep_link": f"/team/{brow['id']}",
         }
 
@@ -610,7 +857,7 @@ def _load_resource_for_caller(
         try:
             trow = auth.task(c, who, ident)
         except Problem:
-            raise Problem("not_found", "Resource not found", 404) from None
+            raise _not_found() from None
         private = bool(H.task_private(c, trow))
         return {
             "kind": "task",
@@ -620,13 +867,14 @@ def _load_resource_for_caller(
             "summary": "Private task" if private else "Company task",
             "row": trow,
             "private": private,
+            "caller_can_list_others": not _is_support(who),
             "deep_link": f"/task/{trow['id']}",
         }
 
     if kind == "thread":
         trow = threads.thread_row(c, ident)
         if not trow or not threads.readable(c, threads.viewer(auth, who), trow):
-            raise Problem("not_found", "Resource not found", 404)
+            raise _not_found()
         aud = str(trow.get("audience") or "private")
         return {
             "kind": "thread",
@@ -635,17 +883,19 @@ def _load_resource_for_caller(
             "mode": aud,
             "summary": f"Thread ({aud})",
             "row": trow,
+            "caller_can_list_others": not _is_support(who),
             "deep_link": f"/threads/{trow['id']}",
         }
 
     if kind == "page":
-        prow_raw = c.execute("SELECT * FROM bot_files WHERE id=?", (ident,)).fetchone()
+        prow_raw = c.execute(f"{_PAGE_JOIN_SELECT} WHERE p.file_id=? AND f.state<>'deleted'", (ident,)).fetchone()
         if not prow_raw:
-            raise Problem("not_found", "Resource not found", 404)
+            raise _not_found()
         prow = dict(prow_raw)
         if not files.file_visible(c, auth, who, prow, {}):
-            raise Problem("not_found", "Resource not found", 404)
-        restricted = ident in files.restricted_pages(c)
+            raise _not_found()
+        restricted = prow.get("audience") is not None or ident in files.restricted_pages(c)
+        caller_manages = bool(not _is_support(who) and pages.may_manage(c, auth, who, prow))
         return {
             "kind": "page",
             "id": prow["id"],
@@ -654,22 +904,30 @@ def _load_resource_for_caller(
             "summary": "Restricted page" if restricted else "Company page",
             "row": prow,
             "restricted": restricted,
-            "deep_link": f"/library/pages?open={prow['id']}",
+            "caller_can_list_others": caller_manages,
+            "deep_link": f"/library/pages?file={prow['id']}",
         }
 
     if kind == "credential":
-        crow_raw = c.execute("SELECT * FROM credentials WHERE id=?", (ident,)).fetchone()
-        if not crow_raw or Creds.key_hidden(c, who, ident, admins):
-            raise Problem("not_found", "Resource not found", 404)
+        crow_raw = c.execute(f"SELECT {_CRED_COLS} FROM credentials WHERE id=?", (ident,)).fetchone()
+        if not crow_raw or not _caller_can_see_credential(c, who, ident, admins):
+            raise _not_found()
         crow = dict(crow_raw)
-        can_see = (
-            Creds.administrator(c, who, admins)
+        caller_full = bool(
+            (not _is_support(who) and not _is_delegated(who) and Creds.administrator(c, who, admins))
             or Creds.creator(c, who, ident)
-            or Creds.effective_grant(c, ident, who.actor) is not None
-            or (who.role == "bot" and ident in Creds.granted(c, who.actor))
         )
-        if not can_see:
-            raise Problem("not_found", "Resource not found", 404)
+        caller_granted_subjects = (
+            set()
+            if caller_full
+            else {
+                r[0]
+                for r in c.execute(
+                    "SELECT subject FROM credential_grants WHERE credential_id=? AND revoked_at IS NULL AND granted_by=?",
+                    (ident, who.actor),
+                )
+            }
+        )
         return {
             "kind": "credential",
             "id": crow["id"],
@@ -677,25 +935,24 @@ def _load_resource_for_caller(
             "mode": "personal" if crow.get("holder") else "listed",
             "summary": f"Credential ({crow['kind']})",
             "row": crow,
+            "caller_can_list_others": caller_full,
+            "caller_granted_subjects": caller_granted_subjects,
             "deep_link": "/library/tools",
         }
 
     if kind == "repo":
         org = Repos._owner(c, getattr(settings, "github_owner", ""))
+        normalized = github_app.repo_of(ident, org) or ident
         rrow_raw = c.execute(
-            "SELECT * FROM repositories WHERE lower(full_name)=lower(?) OR lower(full_name)=lower(?)",
-            (ident, f"{org}/{ident}" if org and "/" not in ident else ident),
+            "SELECT id, full_name, enabled, bot_repo FROM repositories "
+            "WHERE lower(full_name)=lower(?) OR lower(full_name)=lower(?)",
+            (normalized, ident),
         ).fetchone()
         if not rrow_raw:
-            raise Problem("not_found", "Resource not found", 404)
+            raise _not_found()
         rrow = dict(rrow_raw)
-        # If this is a bot's home repo, gate on caller seeing that bot
-        if rrow.get("bot_repo"):
-            home_bot = c.execute(
-                "SELECT bot FROM bot_config WHERE lower(repo)=lower(?)", (rrow["full_name"],)
-            ).fetchone()
-            if home_bot and not auth.visible_bot(c, who, home_bot["bot"]):
-                raise Problem("not_found", "Resource not found", 404)
+        if not _caller_can_see_repo(c, auth, who, rrow, org):
+            raise _not_found()
         return {
             "kind": "repo",
             "id": rrow["full_name"],
@@ -704,16 +961,34 @@ def _load_resource_for_caller(
             "summary": "Enabled team repository" if rrow.get("enabled") else "Repository (disabled)",
             "row": rrow,
             "org": org,
+            "caller_can_list_others": bool(who.role != "bot" and not _is_support(who)),
             "deep_link": "/library/tools",
         }
 
     if kind == "tool":
-        trow_raw = api_tools.tool_row(c, ident)
-        if not trow_raw or not api_tools.visible(c, who, trow_raw, admins, auth):
-            raise Problem("not_found", "Resource not found", 404)
-        trow = dict(trow_raw)
+        trow = _tool_row_or_none(c, ident)
+        if not trow or not api_tools.visible(c, who, trow, admins, auth):
+            raise _not_found()
         aud = api_tools.audience_of(trow)
         mode = "everyone" if (aud is None or aud.get("everyone")) else "listed"
+        caller_full = bool(
+            not _is_support(who)
+            and not _is_delegated(who)
+            and (Creds.administrator(c, who, admins) or api_tools.tools_reader(c, who))
+        )
+        caller_granted_subjects = (
+            set()
+            if caller_full
+            else {
+                r[0]
+                for r in c.execute(
+                    "SELECT g.subject FROM credential_grants g JOIN credentials k ON k.id=g.credential_id "
+                    "WHERE k.tool_id=? AND g.revoked_at IS NULL AND g.granted_by=?",
+                    (trow["id"], who.actor),
+                )
+            }
+        )
+        tool_prefix = "website:" if trow.get("kind") == "website" else "api:"
         return {
             "kind": "tool",
             "id": trow["id"],
@@ -721,18 +996,23 @@ def _load_resource_for_caller(
             "mode": mode,
             "summary": f"Tool ({trow.get('kind') or 'api'}, {mode})",
             "row": trow,
-            "deep_link": f"/library/tools?tool={trow['id']}",
+            "caller_can_list_others": caller_full,
+            "caller_granted_subjects": caller_granted_subjects,
+            "deep_link": f"/library/tools?tool={tool_prefix}{trow['id']}",
         }
 
     if kind == "group":
         gid = ident.removeprefix("group:")
         roster = views.roster(c, shared=True)
         group = (roster.get("org_groups") or {}).get(gid)
-        if not group or not TA.can(c, who, "see", f"group:{gid}", auth=auth):
-            raise Problem("not_found", "Resource not found", 404)
+        if not group:
+            raise _not_found()
+        caller_lv = TA.levels_for(c, who, f"group:{gid}", auth=auth)
+        if not caller_lv["see"]:
+            raise _not_found()
         stored = TA.stored_rows(c, "group").get(("group", gid))
         doc = TA._complete(stored["access"] if stored else None, "group", gid)
-        mode = "everyone" if doc["read"]["everyone"] else "members_only"
+        mode = _group_mode(gid, doc)
         return {
             "kind": "group",
             "id": gid,
@@ -741,10 +1021,13 @@ def _load_resource_for_caller(
             "summary": f"Group ({mode})",
             "row": group,
             "doc": doc,
+            "caller_can_list_others": bool(caller_lv["read"] and not _is_support(who)),
             "deep_link": f"/company/strategy/org?team={gid}",
         }
 
-    # meeting
+    # meeting (recorded or live)
+    if _is_support(who):
+        raise _not_found()
     try:
         rec = media.authorized(c, who, ident)
     except Problem:
@@ -759,22 +1042,27 @@ def _load_resource_for_caller(
             "summary": f"Recorded meeting ({aud})",
             "record": rec,
             "live": None,
+            "caller_can_list_others": True,
             "deep_link": "/calendar",
         }
-    live_raw = c.execute("SELECT * FROM live_meetings WHERE id=? AND discarded_at IS NULL", (ident,)).fetchone()
-    if live_raw and live_privacy.member(c, who.actor, live_raw):
+    live_raw = c.execute(
+        f"SELECT {_LIVE_MEETING_COLS} FROM live_meetings WHERE id=? AND discarded_at IS NULL", (ident,)
+    ).fetchone()
+    if live_raw:
         live = dict(live_raw)
-        return {
-            "kind": "meeting",
-            "id": live["id"],
-            "title": live.get("title") or live["id"],
-            "mode": live.get("visibility") or "private",
-            "summary": f"Live meeting ({live.get('visibility') or 'private'})",
-            "record": None,
-            "live": live,
-            "deep_link": "/calendar",
-        }
-    raise Problem("not_found", "Resource not found", 404)
+        if _sees_live_meeting(c, who, live):
+            return {
+                "kind": "meeting",
+                "id": live["id"],
+                "title": live.get("title") or live["id"],
+                "mode": live.get("visibility") or "private",
+                "summary": f"Live meeting ({live.get('visibility') or 'private'})",
+                "record": None,
+                "live": live,
+                "caller_can_list_others": True,
+                "deep_link": "/calendar",
+            }
+    raise _not_found()
 
 
 def _evaluate_actor_on_resource(
@@ -784,9 +1072,13 @@ def _evaluate_actor_on_resource(
     subj: Identity,
     res: dict[str, Any],
     *,
+    action: str | None = None,
     repos_reads: Any = None,
+    roster: dict[str, Any] | None = None,
+    entries: dict[str, Any] | None = None,
+    precomputed_levels: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
-    """Compute `{see, read, write, manage, source, chain_browser_only, reason_map}` for `subj` on `res`."""
+    """Compute `{see, read, write, manage, source, chain_browser_only}` for `subj` on `res` (and specific `action`)."""
     kind = res["kind"]
     actor = subj.actor
     admins = credential_admins(c, settings)
@@ -794,8 +1086,11 @@ def _evaluate_actor_on_resource(
     if kind == "bot":
         brow = res["row"]
         doc = res["doc"]
-        lv = TA.levels_for(c, subj, H.bot_actor(brow["id"]), auth=auth)
-        src, chain_only = _bot_access_source(c, auth, subj, brow, doc, lv, "read" if lv["read"] else "see")
+        lv = precomputed_levels or TA.levels_for(c, subj, H.bot_actor(brow["id"]), auth=auth)
+        target_action = action or ("read" if lv["read"] else ("write" if lv["write"] else "see"))
+        src, chain_only = _bot_action_source(
+            c, auth, subj, brow, doc, lv, target_action, roster=roster, entries=entries
+        )
         return {
             "see": bool(lv["see"]),
             "read": bool(lv["read"]),
@@ -813,20 +1108,45 @@ def _evaluate_actor_on_resource(
             trow.get("requester_id"),
             trow.get("assignee_id"),
         ) or H.task_participant(c, actor, trow)
-        can_manage = can_read and (
-            party
-            or _is_owner_or_admin(auth, subj)
-            or (bool(trow.get("owner_id")) and org_chain.is_above(c, actor, str(trow["owner_id"]), bare_people=True))
+        can_manage = bool(
+            can_read
+            and (
+                party
+                or _is_owner_or_admin(auth, subj)
+                or task_rights.participant(c, actor, trow)
+                or task_rights.pipeline_head(c, actor, trow)
+                or task_rights.mover(c, actor, trow)
+            )
         )
-        can_write = can_read
+        can_write = bool(can_read and not getattr(subj, "view", ""))
+        if can_write and actor.startswith("bot:") and not party:
+            owner_actor = str(trow.get("owner_id") or "")
+            if owner_actor.startswith("bot:") and owner_actor != actor:
+                can_write = bool(auth.bot_access(c, subj, H.actor_id(owner_actor))["write"])
+        check_action = action or "read"
+        allowed_here = {"see": can_read, "read": can_read, "write": can_write, "manage": can_manage}[check_action]
         chain_only = False
-        if not can_read:
+        if not allowed_here:
             source = "Not granted"
+        elif check_action == "manage":
+            if party:
+                source = "Task participant"
+            elif _is_owner_or_admin(auth, subj):
+                source = "Owner/Admin"
+            elif task_rights.pipeline_head(c, actor, trow):
+                source = "Pipeline manager"
+            elif task_rights.mover(c, actor, trow):
+                source = "Task mover"
+            else:
+                source = CHAIN_BROWSER_ONLY
+                chain_only = True
         elif party:
             source = "Task participant"
         elif res["private"]:
             if actor in set(H.reader_actors(c, trow)):
                 source = "Explicit reader"
+            elif _is_owner_or_admin(auth, subj):
+                source = "Owner/Admin"
             else:
                 source = CHAIN_BROWSER_ONLY
                 chain_only = True
@@ -847,8 +1167,10 @@ def _evaluate_actor_on_resource(
         can_read = bool(threads.readable(c, v, trow))
         can_write = bool(can_read and threads.can_post(c, v, trow))
         can_manage = bool(can_read and threads.can_manage(c, v, trow))
+        check_action = action or "read"
+        allowed_here = {"see": can_read, "read": can_read, "write": can_write, "manage": can_manage}[check_action]
         chain_only = False
-        if not can_read:
+        if not allowed_here:
             source = "Not granted"
         else:
             participants = set(H._json(trow.get("participants"), []) or [])
@@ -864,11 +1186,9 @@ def _evaluate_actor_on_resource(
                 source = "Task participant"
             else:
                 owner = threads.personal_owner(trow) or threads.home_owner(trow) or ""
-                if (
-                    owner
-                    and owner != actor
-                    and (org_chain.is_above(c, actor, owner, bare_people=True) or _is_owner_or_admin(auth, subj))
-                ):
+                if _is_owner_or_admin(auth, subj):
+                    source = "Owner/Admin"
+                elif owner and owner != actor and org_chain.is_above(c, actor, owner, bare_people=True):
                     source = CHAIN_BROWSER_ONLY
                     chain_only = True
                 else:
@@ -886,22 +1206,29 @@ def _evaluate_actor_on_resource(
         prow = res["row"]
         can_read = bool(files.file_visible(c, auth, subj, prow, {}))
         can_manage = bool(can_read and pages.may_manage(c, auth, subj, prow))
-        can_write = bool(can_manage or (can_read and actor == H.bot_actor(prow["bot_id"])))
+        can_write = bool(can_read and page_links.may_write(c, auth, subj, prow))
+        check_action = action or "read"
+        allowed_here = {"see": can_read, "read": can_read, "write": can_write, "manage": can_manage}[check_action]
         chain_only = False
-        if not can_read:
+        if not allowed_here:
             source = "Not granted"
-        elif can_manage:
-            if (
-                actor != H.bot_actor(prow["bot_id"])
-                and org_chain.is_above(c, actor, H.bot_actor(prow["bot_id"]), bare_people=True)
-                and res["restricted"]
-            ):
-                source = CHAIN_BROWSER_ONLY
-                chain_only = True
-            else:
-                source = "Page maintainer"
+        elif check_action == "manage":
+            source = "Owner/Admin" if _is_owner_or_admin(auth, subj) else "Page maintainer"
+        elif check_action == "write":
+            source = "Page maintainer" if can_manage else "Page writer"
         elif res["restricted"]:
-            source = "Listed page audience"
+            if can_manage:
+                if (
+                    not _is_owner_or_admin(auth, subj)
+                    and actor != H.bot_actor(prow["bot_id"])
+                    and org_chain.is_above(c, actor, H.bot_actor(prow["bot_id"]), bare_people=True)
+                ):
+                    source = CHAIN_BROWSER_ONLY
+                    chain_only = True
+                else:
+                    source = "Page maintainer"
+            else:
+                source = "Listed page audience"
         else:
             source = "Everyone"
         return {
@@ -926,24 +1253,42 @@ def _evaluate_actor_on_resource(
                 "chain_browser_only": False,
             }
         grant = Creds.effective_grant(c, cid, actor)
-        default_read = actor.startswith("bot:") and grant is None and cid in Creds.granted(c, actor)
-        is_admin = bool(Creds.administrator(c, subj, admins))
+        group_grant = None
+        if grant is None and crow.get("kind") == "login":
+            for gid in _actor_groups(c, actor, roster, entries):
+                g_hit = Creds.effective_grant(c, cid, f"group:{gid}")
+                if g_hit is not None:
+                    group_grant = g_hit
+                    break
+        is_holder = bool(crow.get("holder") and crow["holder"] == actor)
+        default_read_hit = actor.startswith("bot:") and grant is None and cid in Creds.granted(c, actor)
+        is_admin = bool(not _is_support(subj) and not _is_delegated(subj) and Creds.administrator(c, subj, admins))
         is_creator = bool(Creds.creator(c, subj, cid))
-        can_manage = is_admin or is_creator
-        can_read = bool(grant is not None or default_read or can_manage)
+        can_manage = is_admin or is_creator or is_holder
+        can_read = bool(grant is not None or group_grant is not None or default_read_hit or can_manage)
         can_write = bool(
-            (grant is not None and str(grant["access_level"] or "read_write") == "read_write") or can_manage
+            (grant is not None and str(grant["access_level"] or "read_write") == "read_write")
+            or group_grant is not None
+            or can_manage
         )
-        if grant is not None:
+        check_action = action or "read"
+        allowed_here = {"see": can_read, "read": can_read, "write": can_write, "manage": can_manage}[check_action]
+        if not allowed_here:
+            source = "Not granted"
+        elif is_holder:
+            source = "Account holder"
+        elif check_action == "manage":
+            source = "Credential creator" if is_creator else "Credential admin"
+        elif grant is not None:
             source = "Inherited grant" if grant["parent_id"] else "Direct grant"
-        elif default_read:
+        elif group_grant is not None:
+            source = "Group grant"
+        elif default_read_hit:
             source = "Everyone can read"
         elif is_creator:
             source = "Credential creator"
-        elif is_admin:
-            source = "Credential admin"
         else:
-            source = "Not granted"
+            source = "Credential admin"
         return {
             "see": can_read,
             "read": can_read,
@@ -975,29 +1320,33 @@ def _evaluate_actor_on_resource(
                     "chain_browser_only": False,
                 }
             lvl = str(hit.get("access") or "read")
+            can_write = lvl == "write"
+            check_action = action or "read"
+            allowed_here = {"see": True, "read": True, "write": can_write, "manage": False}[check_action]
             return {
                 "see": True,
                 "read": True,
-                "write": lvl == "write",
+                "write": can_write,
                 "manage": False,
-                "source": f"Repo mode ({info.get('mode', 'own')})",
+                "source": f"Repo mode ({info.get('mode', 'own')})" if allowed_here else "Not granted",
                 "chain_browser_only": False,
             }
         is_admin = _is_owner_or_admin(auth, subj)
         enabled = bool(rrow.get("enabled"))
         can_read = is_admin or enabled
+        check_action = action or "read"
+        allowed_here = {"see": can_read, "read": can_read, "write": is_admin, "manage": is_admin}[check_action]
         return {
             "see": can_read,
             "read": can_read,
             "write": is_admin,
             "manage": is_admin,
-            "source": "Owner/Admin" if is_admin else ("Team repository" if enabled else "Not granted"),
+            "source": ("Owner/Admin" if is_admin else "Team repository") if allowed_here else "Not granted",
             "chain_browser_only": False,
         }
 
     if kind == "tool":
         trow = res["row"]
-        tid = trow["id"]
         if not api_tools.visible(c, subj, trow, admins, auth):
             return {
                 "see": False,
@@ -1007,43 +1356,44 @@ def _evaluate_actor_on_resource(
                 "source": "Tool hidden",
                 "chain_browser_only": False,
             }
-        level = api_tools.subject_level(c, tid, actor)
-        source = "Direct grant" if level != "none" else "Visible"
-        if level == "none" and actor.startswith("bot:"):
-            tool_cids = {r[0] for r in c.execute("SELECT id FROM credentials WHERE tool_id=?", (tid,)).fetchall()}
-            if tool_cids & Creds.granted(c, actor):
-                level = "read"
-                source = "Everyone can read"
         can_manage = tool_access.may_change_access(
             c, subj, tool_access.tool(row=trow), "", tool_access.EDIT, admins=admins, auth=auth
         )
+        subj_kind = "bot" if actor.startswith("bot:") else "person"
+        level, source = _tool_level_and_source(
+            c, actor, subj_kind, trow, actor_groups=_actor_groups(c, actor, roster, entries), can_manage=can_manage
+        )
         can_read = level in ("read", "read_write") or can_manage
         can_write = level == "read_write" or can_manage
-        if level == "none" and can_manage:
-            source = "Tool admin"
+        check_action = action or ("read" if can_read else "see")
+        allowed_here = {"see": True, "read": can_read, "write": can_write, "manage": can_manage}[check_action]
         return {
             "see": True,
             "read": can_read,
             "write": can_write,
             "manage": can_manage,
-            "source": source,
+            "source": source if allowed_here else "Not granted",
             "chain_browser_only": False,
         }
 
     if kind == "group":
         gid = res["id"]
-        lv = TA.levels_for(c, subj, f"group:{gid}", auth=auth)
-        members = TA.group_member_actors(c, gid)
-        if actor in members:
+        lv = precomputed_levels or TA.levels_for(c, subj, f"group:{gid}", auth=auth)
+        members = TA.group_member_actors(c, gid, roster, entries)
+        check_action = action or ("read" if lv["read"] else "see")
+        allowed_here = bool(lv[check_action])
+        if not allowed_here:
+            source = "Not granted"
+        elif check_action == "manage":
+            source = "Owner/Admin" if _is_owner_or_admin(auth, subj) else "Group lead"
+        elif actor in members:
             source = "Group member"
         elif lv["manage"]:
-            source = "Group lead / Admin"
-        elif res["doc"]["read"]["everyone"] and lv["read"]:
+            source = "Owner/Admin" if _is_owner_or_admin(auth, subj) else "Group lead"
+        elif check_action in res["doc"] and res["doc"][check_action]["everyone"]:
             source = "Everyone"
-        elif lv["read"]:
-            source = "Explicit audience"
         else:
-            source = "Not granted"
+            source = "Explicit audience"
         return {
             "see": bool(lv["see"]),
             "read": bool(lv["read"]),
@@ -1065,23 +1415,25 @@ def _evaluate_actor_on_resource(
                 can_read = False
             can_manage = bool(can_read and media.may_write(subj, rec))
         else:
-            bot_allowed = bool(
+            bot_attached = bool(
                 c.execute(
                     "SELECT 1 FROM live_meeting_bots b JOIN live_meetings m ON m.id=b.meeting_id "
                     "WHERE m.imported_meeting_id=? AND m.discarded_at IS NULL AND b.bot=?",
                     (rec["id"], H.actor_id(actor)),
                 ).fetchone()
             )
-            can_read = bot_allowed
+            can_read = bot_attached or res["mode"] == "team"
             can_manage = False
+        check_action = action or "read"
+        allowed_here = {"see": can_read, "read": can_read, "write": can_manage, "manage": can_manage}[check_action]
         source = (
-            "Meeting owner/editor"
-            if can_manage
-            else (
-                "Team meeting"
-                if can_read and res["mode"] == "team"
-                else ("Meeting participant" if can_read else "Not granted")
+            (
+                "Meeting owner/editor"
+                if can_manage
+                else ("Team meeting" if res["mode"] == "team" else "Meeting participant")
             )
+            if allowed_here
+            else "Not granted"
         )
         return {
             "see": can_read,
@@ -1091,16 +1443,18 @@ def _evaluate_actor_on_resource(
             "source": source,
             "chain_browser_only": False,
         }
-    can_read = bool(live_privacy.member(c, actor, live))
-    can_manage = bool(can_read and (live.get("owner_actor") == actor or _is_owner_or_admin(auth, subj)))
+    # Live meeting: connector-only manage (never Admin bypass)
+    can_read = _sees_live_meeting(c, subj, live)
+    is_connector = bool(can_read and live.get("owner_actor") == actor)
+    check_action = action or "read"
+    allowed_here = {"see": can_read, "read": can_read, "write": is_connector, "manage": is_connector}[check_action]
+    source = ("Meeting host" if is_connector else "Meeting participant") if allowed_here else "Not granted"
     return {
         "see": can_read,
         "read": can_read,
-        "write": can_manage,
-        "manage": can_manage,
-        "source": "Meeting host"
-        if live.get("owner_actor") == actor
-        else ("Meeting participant" if can_read else "Not granted"),
+        "write": is_connector,
+        "manage": is_connector,
+        "source": source,
         "chain_browser_only": False,
     }
 
@@ -1108,17 +1462,34 @@ def _evaluate_actor_on_resource(
 def _resource_view(c: Any, auth: Auth, settings: Any, who: Identity, kind: str, ident: str) -> dict[str, Any]:
     res = _load_resource_for_caller(c, auth, settings, who, kind, ident)
     candidates = _visible_candidate_actors(c, auth, who)
+
+    # Apply resource-specific grant-list visibility rules (Blocker 7 & Blocker 8)
+    can_list_others = bool(res.get("caller_can_list_others", True))
+    granted_by_caller: set[str] = res.get("caller_granted_subjects") or set()
+    if not can_list_others:
+        candidates = [(a, k, n) for a, k, n in candidates if a == who.actor or a in granted_by_caller]
+
+    roster = views.roster(c, shared=True)
+    org_entries = G._configs(c)
     bot_slugs = [H.actor_id(a) for a, k, _ in candidates if k == "bot"]
     repos_reads = Repos.Reads(c, bot_slugs) if kind == "repo" and bot_slugs else None
+    if kind in ("credential", "tool"):
+        Creds.prime_granted(c, [a for a, _, _ in candidates])
 
     entries: list[dict[str, Any]] = []
+    truncated = False
     for actor, akind, name in candidates:
         try:
-            subj = _subject_identity(c, auth, actor)
+            subj = _subject_identity(c, auth, actor, caller=who)
         except Problem:
             continue
-        ev = _evaluate_actor_on_resource(c, auth, settings, subj, res, repos_reads=repos_reads)
+        ev = _evaluate_actor_on_resource(
+            c, auth, settings, subj, res, repos_reads=repos_reads, roster=roster, entries=org_entries
+        )
         if any((ev["see"], ev["read"], ev["write"], ev["manage"])):
+            if len(entries) >= RESOURCE_ENTRY_CAP:
+                truncated = True
+                break
             entries.append(
                 {
                     "actor": actor,
@@ -1141,6 +1512,8 @@ def _resource_view(c: Any, auth: Auth, settings: Any, who: Identity, kind: str, 
         "audience_mode": res["mode"],
         "entries": entries,
     }
+    if truncated:
+        out["truncated"] = True
     if res.get("deep_link"):
         out["deep_link"] = res["deep_link"]
     return out
@@ -1152,11 +1525,19 @@ def _explain_view(
     action_norm = str(action or "read").strip().lower()
     if action_norm not in ACTIONS:
         raise Problem("validation", f"Unknown action: {action}. Expected one of {', '.join(ACTIONS)}", 422)
+    if kind not in RESOURCE_KINDS:
+        raise Problem("validation", f"Unknown resource kind: {kind}. Expected one of {', '.join(RESOURCE_KINDS)}", 422)
 
     actor, _akind, _meta, _inspected_via, _subj_chain = _authorize_subject(c, auth, who, raw_actor)
     res = _load_resource_for_caller(c, auth, settings, who, kind, ident)
-    subj = _subject_identity(c, auth, actor)
-    ev = _evaluate_actor_on_resource(c, auth, settings, subj, res)
+    # If caller cannot inspect other actors' grants on this resource, refuse explaining another actor with 404
+    if actor != who.actor and not res.get("caller_can_list_others", True):
+        granted_by_caller: set[str] = res.get("caller_granted_subjects") or set()
+        if actor not in granted_by_caller:
+            raise _not_found()
+
+    subj = _subject_identity(c, auth, actor, caller=who)
+    ev = _evaluate_actor_on_resource(c, auth, settings, subj, res, action=action_norm)
     allowed = bool(ev[action_norm])
     source = ev["source"]
     chain_only = bool(ev["chain_browser_only"] and allowed)
@@ -1179,50 +1560,73 @@ def _explain_view(
     }
 
 
-def _requests_view(c: Any, auth: Auth, settings: Any, who: Identity, limit: int = 50) -> dict[str, Any]:
+def _requests_view(c: Any, auth: Auth, settings: Any, vault: Any, who: Identity, limit: int = 50) -> dict[str, Any]:
     auth.domain(who)
-    if not H._has_table(c, "access_requests"):
+    if _is_support(who) or not H._has_table(c, "access_requests"):
         return {"requests": [], "open_count": 0}
     admins = credential_admins(c, settings)
-    is_admin = _is_owner_or_admin(auth, who)
+    org = Repos._owner(c, getattr(settings, "github_owner", ""))
     limit = max(1, min(int(limit or 50), 200))
+    # Do NOT apply SQL LIMIT before visibility filtering!
     rows = c.execute(
-        "SELECT * FROM access_requests ORDER BY CASE WHEN state='open' THEN 0 ELSE 1 END, created_at DESC LIMIT ?",
-        (limit,),
+        "SELECT id, subject, resource_type, resource_id, resource_name, level, kind, reason, "
+        "requested_by, task_id, state, auto_approved, approvers, cards, repeats, resolved_by, "
+        "resolved_via, created_at, resolved_at "
+        "FROM access_requests ORDER BY CASE WHEN state='open' THEN 0 ELSE 1 END, created_at DESC"
     ).fetchall()
 
     items: list[dict[str, Any]] = []
     open_count = 0
-    for r in rows:
+    for found in rows:
+        r = dict(found)
         subj = str(r["subject"] or "")
         if subj.startswith("bot:"):
             slug = H.actor_id(subj)
-            if not auth.visible_bot(c, who, slug):
+            if not auth.bot_access(c, who, slug)["read"]:
                 continue
-        approvers = []
+        approvers: list[str] = []
+        cards_map: dict[str, Any] = {}
         try:
             approvers = json.loads(r["approvers"] or "[]")
         except ValueError:
             approvers = []
-        # Scope visibility: admin sees visible bots' requests; non-admin sees own/requested/approver/subordinate requests
-        if not is_admin:
-            in_scope = (
-                who.actor in approvers
-                or r["requested_by"] == who.actor
-                or subj == who.actor
-                or org_chain.is_above(c, who.actor, subj, bare_people=True)
-            )
-            if not in_scope:
-                continue
-        if r["resource_type"] == "tool":
-            trow = api_tools.tool_row(c, r["resource_id"])
+        try:
+            cards_map = json.loads(r["cards"] or "{}")
+        except ValueError:
+            cards_map = {}
+
+        # Gate resource visibility across ALL resource types, handling deleted tools gracefully (never 404!)
+        if r["resource_type"] == AR.TOOL:
+            trow = _tool_row_or_none(c, r["resource_id"])
             if trow is not None and not api_tools.visible(c, who, trow, admins, auth):
                 continue
-        can_decide = r["state"] == "open" and (who.actor in approvers or is_admin) and not getattr(who, "support", None)
-        bot_info = H.bot(c, H.actor_id(subj)) if subj.startswith("bot:") else None
-        subj_name = (bot_info.get("display_name") or bot_info.get("slug")) if bot_info else subj
+        elif r["resource_type"] == AR.REPOSITORY:
+            rrow_raw = c.execute(
+                "SELECT id, full_name, enabled, bot_repo FROM repositories WHERE lower(full_name)=lower(?)",
+                (str(r["resource_id"] or ""),),
+            ).fetchone()
+            if rrow_raw is not None and not _caller_can_see_repo(c, auth, who, dict(rrow_raw), org):
+                continue
+
+        live_unblock = bool(not _is_delegated(who) and vault is not None and AR.may_unblock(c, who, r, vault, auth))
+        is_recipient = who.actor in approvers or who.actor in cards_map
+        is_party = r["requested_by"] == who.actor or subj == who.actor
+        if _is_delegated(who):
+            if not is_party:
+                continue
+        elif not (is_recipient or is_party or live_unblock):
+            continue
+
         if r["state"] == "open":
             open_count += 1
+        if len(items) >= limit:
+            continue
+
+        can_decide = r["state"] == "open" and live_unblock
+        can_grant_read_only = bool(can_decide and r["level"] == "read_write")
+        can_take_back = bool(r["state"] == "granted" and r["auto_approved"] and live_unblock)
+        bot_info = H.bot(c, H.actor_id(subj)) if subj.startswith("bot:") else None
+        subj_name = (bot_info.get("display_name") or bot_info.get("slug")) if bot_info else subj
         items.append(
             {
                 "id": r["id"],
@@ -1240,6 +1644,8 @@ def _requests_view(c: Any, auth: Auth, settings: Any, who: Identity, limit: int 
                 "resolved_at": r["resolved_at"],
                 "resolved_by": r["resolved_by"],
                 "can_decide": can_decide,
+                "can_grant_read_only": can_grant_read_only,
+                "can_take_back": can_take_back,
             }
         )
     return {"requests": items, "open_count": open_count}
@@ -1248,11 +1654,12 @@ def _requests_view(c: Any, auth: Auth, settings: Any, who: Identity, limit: int 
 def _rules_view(c: Any, auth: Auth, settings: Any, who: Identity) -> dict[str, Any]:
     auth.domain(who)
     role = auth.company_role(who) if who.role in ("owner", "human") else "bot"
+    can_write = not _is_support(who) and not _is_delegated(who)
     access_cfg = Access.load_access(c, settings)
     return {
         "you": role,
-        "can_edit_all": role == "owner" and not getattr(who, "support", None),
-        "can_edit_admin_rules": role in ("owner", "admin") and not getattr(who, "support", None),
+        "can_edit_all": bool(can_write and role == "owner"),
+        "can_edit_admin_rules": bool(can_write and role in ("owner", "admin")),
         "admin_rules": list(team_rules.ADMIN_RULES),
         "rules": team_rules.load(c),
         "member_bot_limit": int(access_cfg.get("member_bot_limit", Access.MEMBER_BOT_LIMIT)),
@@ -1267,11 +1674,12 @@ def _rules_view(c: Any, auth: Auth, settings: Any, who: Identity) -> dict[str, A
         "getMyPermissions",
         "What the signed-in actor can see, access, manage, and which credentials, tools, repos, pages, mailboxes, and calendars they hold.",
         PermissionsSubjectView,
+        responses={"404": error("Actor not found or outside the caller's inspection scope")},
     ),
 )
 def permissions_me(request: Request, deps: Injected):
     who = request.state.identity
-    with deps.store.read() as c:
+    with deps.store.read_transaction() as c:
         return _subject_view(c, deps.auth, deps.settings, who, "me")
 
 
@@ -1280,14 +1688,14 @@ def permissions_me(request: Request, deps: Injected):
     **api_v2(
         "Permissions",
         "getSubjectPermissions",
-        "Inspect what an actor can see, access, and manage (self, org-chart subordinates, or Owner/Admin; 404 for unseen or out-of-scope actors).",
+        "Inspect what an actor can see, access, and manage (self, org-chart subordinates for direct human browser sessions, or Owner/Admin; 404 for unseen or out-of-scope actors).",
         PermissionsSubjectView,
         responses={"404": error("Actor not found or outside the caller's inspection scope")},
     ),
 )
 def permissions_subject(request: Request, actor: str, deps: Injected):
     who = request.state.identity
-    with deps.store.read() as c:
+    with deps.store.read_transaction() as c:
         return _subject_view(c, deps.auth, deps.settings, who, actor)
 
 
@@ -1303,7 +1711,7 @@ def permissions_subject(request: Request, actor: str, deps: Injected):
 )
 def permissions_resource(request: Request, kind: str, resource_id: str, deps: Injected):
     who = request.state.identity
-    with deps.store.read() as c:
+    with deps.store.read_transaction() as c:
         return _resource_view(c, deps.auth, deps.settings, who, kind, resource_id)
 
 
@@ -1332,7 +1740,7 @@ def permissions_explain(
     action: str = "read",
 ):
     who = request.state.identity
-    with deps.store.read() as c:
+    with deps.store.read_transaction() as c:
         return _explain_view(c, deps.auth, deps.settings, who, actor, kind, id, action)
 
 
@@ -1347,8 +1755,9 @@ def permissions_explain(
 )
 def permissions_requests(request: Request, deps: Injected, limit: int = 50):
     who = request.state.identity
-    with deps.store.read() as c:
-        return _requests_view(c, deps.auth, deps.settings, who, limit=limit)
+    vault = getattr(request.app.state, "vault", None)
+    with deps.store.read_transaction() as c:
+        return _requests_view(c, deps.auth, deps.settings, vault, who, limit=limit)
 
 
 @router.get(
@@ -1362,5 +1771,5 @@ def permissions_requests(request: Request, deps: Injected, limit: int = 50):
 )
 def permissions_rules(request: Request, deps: Injected):
     who = request.state.identity
-    with deps.store.read() as c:
+    with deps.store.read_transaction() as c:
         return _rules_view(c, deps.auth, deps.settings, who)

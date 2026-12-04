@@ -6,7 +6,7 @@ import { pageSearch } from '@/lib';
 /** Permissions: who can see, read, write, and manage teammates, resources, rules, and requests. */
 export const Route = createFileRoute('/permissions')({
   validateSearch: permissionsSearch,
-  loaderDeps: ({ search }) => ({ tab: search.tab }),
+  loaderDeps: ({ search }) => ({ tab: search.tab, kind: search.kind, id: search.id }),
   loader: ({ context: { queryClient }, deps }) => loadPermissions(queryClient, deps),
   component: PermissionsRoute,
 });

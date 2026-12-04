@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys, queryClient, type Directory } from '@/data';
 import { PermissionsPage } from './PermissionsPage';
-import { permissionsSearch } from './routing';
+import { loadPermissions, permissionsSearch } from './routing';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -12,6 +12,7 @@ const DIR: Directory = {
   actors: [
     { id: 'human:ana', kind: 'person', name: 'Ana', team: 'Leadership', teamId: 'lead' },
     { id: 'human:cara', kind: 'person', name: 'Cara', team: 'Legal', teamId: 'legal', reportsTo: 'human:ana' },
+    { id: 'human:eve', kind: 'person', name: 'Eve', team: 'Sales', teamId: 'sales' },
     { id: 'bot:scout', kind: 'agent', name: 'Scout', slug: 'scout', team: 'Legal', teamId: 'legal', reportsTo: 'human:cara' },
   ],
   byId: {},
@@ -66,7 +67,7 @@ const REQUESTS = {
       resource_type: 'repository',
       resource_id: 'acme/web',
       resource_name: 'acme/web',
-      level: 'read',
+      level: 'read_write',
       reason: 'Need context',
       requested_by: 'bot:scout',
       state: 'open',
@@ -75,16 +76,23 @@ const REQUESTS = {
       resolved_at: null,
       resolved_by: null,
       can_decide: true,
+      can_grant_read_only: true,
+      can_take_back: false,
     },
   ],
 };
 
 const AUDIT = {
-  rows: [{ id: 'a1', created_at: '2026-12-01T10:00:00Z', actor: 'human:ana', object: 'bot:scout:access', via: null }],
+  rows: [
+    { id: 'a1', created_at: '2026-12-01T10:00:00Z', actor: 'human:ana', object: 'bot:scout:access', via: null },
+    { id: 'a2', created_at: '2026-12-01T10:00:00Z', actor: 'human:ana', object: 'automation:unrelated', via: null },
+  ],
   next: null,
 };
 
 const writes: { method: string; path: string; body: unknown }[] = [];
+const reads: string[] = [];
+let resourceStatus = 200;
 
 function serve() {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -94,6 +102,13 @@ function serve() {
     if (method !== 'GET') {
       writes.push({ method, path, body: JSON.parse(String(init?.body ?? '{}')) });
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    reads.push(path);
+    if (path.startsWith('/permissions/resource/') && resourceStatus !== 200) {
+      return new Response(JSON.stringify({ error: { code: resourceStatus === 404 ? 'not_found' : 'server_error', detail: resourceStatus === 404 ? 'Not found' : 'Backend down' } }), {
+        status: resourceStatus,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
     const body =
       path === '/permissions/me' || path.startsWith('/permissions/subject/')
@@ -150,6 +165,8 @@ beforeEach(() => {
   queryClient.clear();
   queryClient.setQueryData(keys.directory(), DIR);
   writes.length = 0;
+  reads.length = 0;
+  resourceStatus = 200;
   serve();
 });
 
@@ -159,7 +176,7 @@ afterEach(() => {
 });
 
 describe('PermissionsPage', () => {
-  it('validates search params cleanly', () => {
+  it('validates search params and prefetches only the active tab', async () => {
     expect(permissionsSearch({ tab: 'resources', kind: 'bot', id: 'scout', actor: 'me', q: 'ana' })).toEqual({
       tab: 'resources',
       kind: 'bot',
@@ -168,22 +185,33 @@ describe('PermissionsPage', () => {
       q: 'ana',
     });
     expect(permissionsSearch({ tab: 'invalid', kind: 'unknown' })).toEqual({});
+    await loadPermissions(queryClient, { tab: 'rules' });
+    expect(reads).toContain('/permissions/rules');
+    expect(reads).not.toContain('/permissions/me');
   });
 
-  it('renders People & agents tab, opens My access drawer, and explains access with chain badge', async () => {
+  it('renders People & agents tab, opens My access drawer with groups, and explains access with live status', async () => {
     show('/permissions');
     expect(await screen.findByRole('heading', { name: 'Permissions' })).toBeTruthy();
     expect(await screen.findByText('Cara')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'My access' }));
     expect(await screen.findByText('Stripe Key')).toBeTruthy();
+    expect(await screen.findByText('Groups (1)')).toBeTruthy();
     expect(await screen.findByText('Org chart (browser only)')).toBeTruthy();
   });
 
-  it('inspects a resource on Resources tab', async () => {
+  it('inspects a resource on Resources tab and hides stale data on 404/500 errors', async () => {
     show('/permissions?tab=resources&kind=bot&id=scout');
     expect(await screen.findByText('Agent (private)')).toBeTruthy();
     expect(await screen.findByText('Org chart (browser only)')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open resource' }).getAttribute('href')).toBe('/team/scout');
+
+    // Blocker 11 + Should-fix 9: 500 error renders alert and does not leave stale resource data visible
+    cleanup();
+    resourceStatus = 500;
+    show('/permissions?tab=resources&kind=bot&id=scout');
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.queryByText('Agent (private)')).toBeNull();
   });
 
   it('shows and toggles company rules on Rules & defaults tab', async () => {
@@ -194,11 +222,14 @@ describe('PermissionsPage', () => {
     await waitFor(() => expect(writes).toContainEqual({ method: 'PUT', path: '/access/rules', body: { support_access: false } }));
   });
 
-  it('shows pending access requests and audit log, and grants a request', async () => {
+  it('shows pending access requests with accessible actions and filters audit log to permission objects', async () => {
     show('/permissions?tab=requests');
-    expect(await screen.findByText(/Scout requested read on acme\/web/)).toBeTruthy();
+    expect(await screen.findByText(/Scout requested read_write on acme\/web/)).toBeTruthy();
     expect(await screen.findByText('bot:scout:access')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Grant' }));
-    await waitFor(() => expect(writes).toContainEqual({ method: 'POST', path: '/access-requests/req-1/grant', body: {} }));
+    expect(screen.queryByText('automation:unrelated')).toBeNull();
+
+    // Distinct accessible labels for Grant and Read only
+    fireEvent.click(screen.getByRole('button', { name: 'Grant Scout read access to acme/web' }));
+    await waitFor(() => expect(writes).toContainEqual({ method: 'POST', path: '/access-requests/req-1/grant', body: { level: 'read' } }));
   });
 });

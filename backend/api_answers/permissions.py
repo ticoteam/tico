@@ -133,8 +133,9 @@ class PermissionsResourceView(TypedDict):
     title: str
     summary: str
     audience_mode: str
-    """High-level access mode such as `everyone`, `listed`, `private`, `requests_only`, or `restricted`."""
+    """High-level access mode such as `everyone`, `listed`, `private`, `requests_only`, `members_only`, or `restricted`."""
     entries: list[ResourceActorEntry]
+    truncated: NotRequired[bool]
     deep_link: NotRequired[str]
 
 
@@ -166,6 +167,8 @@ class PermissionAccessRequestItem(TypedDict):
     resolved_at: str | None
     resolved_by: str | None
     can_decide: bool
+    can_grant_read_only: NotRequired[bool]
+    can_take_back: NotRequired[bool]
 
 
 @answer
