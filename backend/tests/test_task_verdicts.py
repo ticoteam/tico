@@ -388,3 +388,15 @@ def test_a_long_queue_of_tasks_waiting_on_checks_adds_no_work_to_one_page(store)
             X.new_task(c, OWNER, f"Later importer {n}", pipeline_id="flow")
         after = _scan_work(c)
     assert after < before * 2, (before, after)
+
+
+def test_requirements_on_other_stages_add_no_work_to_one_page(store):
+    # Pipelines can carry many requirements; a page tests only the stages of the visits it reads.
+    with store.transaction() as c:
+        for n in range(TV.PAGE + 10):
+            X.new_task(c, OWNER, f"Importer {n}", pipeline_id="flow")
+        before = _scan_work(c)
+        for n in range(1000):
+            X.requirement(c, BUILD, "owner_done", position=n + 1)
+        after = _scan_work(c)
+    assert after < before * 2, (before, after)
