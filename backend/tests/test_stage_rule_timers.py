@@ -792,3 +792,30 @@ def test_an_urgent_match_judged_in_an_earlier_write_of_the_pass_still_wakes_its_
     T.sweep(c, only=set())  # the last write of the redo: no timer of its own, the wakes
     told = _told(c)
     assert len(told) == 1 and told[0][0] == "bot:lead" and _title(c, urgent) in told[0][1], told
+
+
+def test_a_managers_urgent_wakes_stop_at_their_limit_and_the_match_waits(c, time_machine):
+    from backend import limits
+
+    _rule(
+        c,
+        id=SR.URGENT_SUPPORT,
+        name="Urgent support waits",
+        pipeline_id="eng",
+        timer={"kind": "quiet", "hours": 1},
+        then="tell_manager",
+    )
+    urgent = _task(c, "eng", "Build", "bot:builder", "Urgent")
+    visit = c.execute("SELECT id FROM visits WHERE task_id=? AND left_at IS NULL", (urgent,)).fetchone()[0]
+    c.execute(
+        "INSERT INTO stage_rule_marks(rule_id,task_id,mark,outcome,manager_id,matched_at) "
+        "VALUES(?,?,?,'pending','bot:lead',?)",
+        (SR.URGENT_SUPPORT, urgent, f"{visit}@{H.now()}", H.now()),
+    )
+    limits.take(c, "an-earlier-urgent-wake", {"bot:lead": T.URGENT_TELL})
+    T.sweep(c, only=set())
+    assert _told(c) == []
+    assert c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=?", (urgent,)).fetchone()[0] == "pending"
+    time_machine.shift(timedelta(minutes=1, seconds=1))
+    T.sweep(c, only=set())
+    assert len(_told(c)) == 1

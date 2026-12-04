@@ -317,6 +317,10 @@ GATE_ACTIONS = ("pass", "warn", "hold", "refuse")
 # Escalate rule covers (fail closed), under the `gate.hold` limit.
 UNCONFIGURED = ("no_engine",)
 GATE_HOLD = "gate.hold"
+# The longest output a rule with typed questions reads whole (`_typed`); a longer one is too large to check, never cut
+# short: a verdict on its head would pass, and be cached as passing, for a tail nobody read. Half a call's state, so
+# quoting and the rest of the blob still fit.
+MAX_CHARS = J.MAX_STATE_CHARS // 2
 
 
 def gate_monitor(rule):
@@ -342,6 +346,7 @@ def _typed(store, engine, rule, operation, output, sender_name, recipient_names)
         evidence=[{"by": "author", "text": output}],
         private=True,
         reader_key="solo",
+        max_chars=MAX_CHARS,
     )
     answer = monitor_core.ask(store, engine, monitor, [item]).answers[0]
     if isinstance(answer, BaseException):
@@ -676,7 +681,7 @@ def check_as(
                     },
                 ),
             )
-            if batches is None:
+            if batches is None or (typed and len(output) > MAX_CHARS):
                 return {**verdict, "outcome": "too_large", "broken": [r["id"] for r in rules]}
             if most_calls is not None and len(batches) + len(typed) > most_calls:
                 return {**verdict, "outcome": "unchecked", "error": "too_many_calls"}
@@ -1580,7 +1585,12 @@ def _fail_closed(c, verdict):
     it could not check, and so does a check whose rules changed under it (`rules_changed`): the write re-read the rules
     in force and sent back any Block or Escalate rule it was not checked against, so what is left only warns. A Warn
     rule left unchecked is an advisory pass, its `rules.unchecked` event written above. Each such hold is charged to
-    `gate.hold`; with no room the write is refused, so an outage never makes holds without end."""
+    `gate.hold` (`_charge_hold`); with no room the write is refused, so an outage never makes holds without end. A
+    write held because the day's calls were spent (task_rule_gate.held_locally) is charged the same way."""
+    if verdict["outcome"] == "too_large" and verdict.get("local") == "day_cap":
+        held = set(verdict.get("broken") or [])
+        _charge_hold(c, verdict, [r["id"] for r in verdict["rules"] if r["id"] in held and r["if_broken"] != "warn"])
+        return verdict
     if verdict["outcome"] != "unchecked" and not verdict.get("unchecked_rules"):
         return verdict
     if verdict.get("error") in (*UNCONFIGURED, "rules_changed"):
@@ -1589,13 +1599,26 @@ def _fail_closed(c, verdict):
     enforcing = [r["id"] for r in verdict["rules"] if r["id"] in unchecked and r["if_broken"] in ("block", "escalate")]
     if not enforcing:
         return verdict
-    from . import limits
-
-    taken = limits.take(c, f"gate.hold:{H.new_id()}", {"company": GATE_HOLD})
-    if isinstance(taken, limits.Limited):
-        raise Problem("rule_check", f"{CHECK_FAILED} ({taken.words()})", 503, retryable=True)
+    _charge_hold(c, verdict, enforcing)
     broken = sorted({*(verdict.get("broken") or []), *enforcing})
     return {**verdict, "outcome": "too_large", "local": verdict.get("error") or "unchecked", "broken": broken}
+
+
+def _charge_hold(c, verdict, enforcing):
+    """One hold of a write no check could read, charged to `gate.hold` for each enforcing rule it is held under and
+    for the bot that wrote it: one rule or one bot stuck behind an outage never spends every other's room. Refused
+    (503, try again) when any has none left."""
+    if not enforcing:
+        return
+    from . import limits
+
+    wants = {f"rule:{rid}": GATE_HOLD for rid in enforcing}
+    author = str(verdict.get("author") or "")
+    if H.is_bot(author):
+        wants[f"bot:{H.actor_id(author)}"] = GATE_HOLD
+    taken = limits.take(c, f"gate.hold:{H.new_id()}", wants)
+    if isinstance(taken, limits.Limited):
+        raise Problem("rule_check", f"{CHECK_FAILED} ({taken.words()})", 503, retryable=True)
 
 
 def _write_hold(
@@ -2276,15 +2299,27 @@ def expire_unreviewed(c, at, limit=HELD_EXPIRE_MAX):
     for row in rows:
         hold = dict(row)
         with isolated(c, "held_expiry", hold["id"]):
-            _decide(c, tico, hold, "kept", "org_rule_hold.expired")
-            _tell_bot(
-                c,
-                hold["author"],
-                f"Your held {OPERATIONS.get(hold['operation'], hold['operation'])} was not sent: nobody reviewed it "
-                f"within {HELD_HOURS} hours (hold {hold['id']}). Write it again within the rules, or drop it.",
-            )
+            _expire(c, tico, hold)
             expired.append(hold["id"])
     return expired
+
+
+EXPIRED = "This hold expired unsent: nobody reviewed it in time. The bot was told to write it again."
+
+
+def _expired(hold):
+    """Whether a held write is past its `expires_at` (a hold from before it was kept has none: the sweep reads its age)."""
+    return bool(hold.get("expires_at")) and str(hold["expires_at"]) <= H.now()
+
+
+def _expire(c, tico, hold):
+    _decide(c, tico, hold, "kept", "org_rule_hold.expired")
+    _tell_bot(
+        c,
+        hold["author"],
+        f"Your held {OPERATIONS.get(hold['operation'], hold['operation'])} was not sent: nobody reviewed it "
+        f"within {HELD_HOURS} hours (hold {hold['id']}). Write it again within the rules, or drop it.",
+    )
 
 
 def hold_provenance(hold):
@@ -2500,6 +2535,8 @@ def send(c, who, hold_id, nonce, ingest=None, table=None, check=None, auth=None,
     require_hold_meeting(c, who.actor, hold)
     if hold["state"] != "held":
         raise Problem("conflict", "This hold is already decided", 409)
+    if _expired(hold):
+        raise Problem("expired", EXPIRED, 409)  # past its time, never sent: the route marks it expired first
     if not _hold_nonce_matches(hold, nonce):
         raise Problem("conflict", "This hold changed; open it again", 409)
     fn = (table or REPLAY).get(hold["operation"])
@@ -3230,6 +3267,13 @@ def rule_hold_send(request: Request, hold_id: str, body: HoldSend, deps: Injecte
             ready = _hold_nonce_matches(hold, body.nonce)
         if ready and hold["operation"] in prepare:
             ident = replay_identity(c, hold, auth)
+    if ready and _expired(hold):
+        # Past its time: it is kept unsent now, as the hourly sweep would, and nothing is replayed.
+        with store.transaction() as c:
+            fresh = _hold(c, hold_id)
+            if fresh["state"] == "held":
+                _expire(c, SimpleNamespace(actor=H.TICO_ACTOR, via="", task_actor=""), fresh)
+        raise Problem("expired", EXPIRED, 409)
     if ready:
         # Both outside the write: rules changed since the hold are a new check, and ask ingest runs as it would
         # have for the original write (the rules it was held on are not asked again).

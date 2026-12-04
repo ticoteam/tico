@@ -963,6 +963,7 @@ def accept(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
     rule = get(conn, rule_id)
     if not rule or rule["status"] != "suggested" or rule.get("retired_at"):
         raise _problem("not_found", "No such suggested rule", 404)
+    _previewed_first(conn, person, rule)
     ts = _h().now()
     if rule["suggests"]:
         params = dict(rule["then_params"])
@@ -977,6 +978,19 @@ def accept(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
     out = get(conn, rule_id) or {}
     _logged(conn, person, rule, out)
     return out
+
+
+def _previewed_first(conn: Any, person: str, rule: dict[str, Any]) -> None:
+    """A suggested Monitor that can change tasks goes live only after the person accepting it previewed it (that
+    suggestion, at its place) within monitor_core.PREVIEWED_S, as a person's own save needs (monitors_api)."""
+    from . import monitor_actions, monitor_core
+
+    if rule.get("then") != MONITOR or not monitor_actions.acts(rule.get("then_map")):
+        return
+    for on in monitor_core.rule_ons(rule):
+        if monitor_core.previewed(conn, person, on, monitor_core.preview_digest(rule, on=on, monitor_id=rule["id"])):
+            return
+    raise _problem("preview_first", "Preview this Monitor before accepting it: it can act on tasks.", 409)
 
 
 def skip(conn: Any, person: str, rule_id: str) -> dict[str, Any]:

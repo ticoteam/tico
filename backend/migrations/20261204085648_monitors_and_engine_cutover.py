@@ -48,7 +48,8 @@ STATEMENTS = (
     "CREATE TABLE IF NOT EXISTS monitor_checks (rule_id TEXT NOT NULL, target_id TEXT NOT NULL, "
     "rule_revision INTEGER NOT NULL DEFAULT 1, visit_id TEXT, snooze_id TEXT, seen_mark TEXT NOT NULL DEFAULT '', "
     "next_due_at TEXT, retry_after TEXT, lease_token TEXT, lease_until TEXT, last_verdict TEXT, last_action TEXT, "
-    "last_outcome TEXT, last_acted_at TEXT, checked_at TEXT, PRIMARY KEY (rule_id, target_id))",
+    "last_outcome TEXT, last_acted_at TEXT, acted_mark TEXT NOT NULL DEFAULT '', checked_at TEXT, "
+    "PRIMARY KEY (rule_id, target_id))",
     "CREATE INDEX IF NOT EXISTS monitor_checks_due ON monitor_checks(next_due_at, retry_after)",
     # The Quiet floor and the one-action-a-snapshot rule read a target's Monitors by target.
     "CREATE INDEX IF NOT EXISTS monitor_checks_target ON monitor_checks(target_id, last_acted_at)",
@@ -77,7 +78,7 @@ def up(conn):
     if _has(conn, "stage_rules"):
         # What each existing row watches, from its scope: no pipeline is the company's, no stages the pipeline's.
         conn.execute(
-            "UPDATE stage_rules SET on_kind = CASE WHEN pipeline_id = '' THEN 'company' "
+            "UPDATE stage_rules SET on_kind = CASE WHEN COALESCE(pipeline_id, '') = '' THEN 'company' "
             "WHEN stages = '[]' THEN 'pipeline' ELSE 'stage' END WHERE target_id = '' AND questions = '[]'"
         )
     if _has(conn, "visits"):

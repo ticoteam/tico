@@ -1191,9 +1191,11 @@ def edit_rule(c, auth, who, rule_id, body):
     return view(c, auth, who, stored, ctx, quote=False)
 
 
-def decide_rule(c, auth, who, rule_id, body, action, by_ok=False):
+def decide_rule(c, auth, who, rule_id, body, action, by_ok=False, decide=None):
     """accept | skip | retire. Accept and skip act on a suggestion; retire on a rule in force. A clerk's draft bound to
-    its task is accepted only by its OK there (`by_ok`, ok_given): what was shown is what is added."""
+    its task is accepted only by its OK there (`by_ok`, ok_given): what was shown is what is added. An accepted Block or
+    Escalate rule with questions needs Decide, as on create and edit (`needs_decide`); `decide` is (settings, the
+    decision model) as the route has them, else the server's own."""
     row = _get(c, rule_id)
     if who.role == "bot":
         raise Problem("forbidden", "A bot suggests a rule; a person accepts, skips or retires it", 403)
@@ -1216,6 +1218,11 @@ def decide_rule(c, auth, who, rule_id, body, action, by_ok=False):
         _check_manage(c, auth, who, scope, ctx)
         _exact_fits(row["toward_scope"], row["exact_check"])  # the check it is accepted with
         _check_version(row, body.get("version"))
+        if decide is None:
+            from . import judge as B
+
+            decide = (auth.settings, B.primary_engine(auth.settings))
+        needs_decide(c, decide[0], decide[1], row.get("questions"), row.get("if_broken"))
         before = _core(row)
         extra = {"decided_by": who.actor, "decided_at": H.now()}
         if scope != row["who"]:
@@ -2601,7 +2608,7 @@ def rules_accept(request: Request, rule_id: str, body: RuleDecide, deps: Injecte
     data = {"version": body.version, "who": None if body.who is None else body.who.model_dump()}
 
     def work(c):
-        return decide_rule(c, auth, who, rule_id, data, "accept")
+        return decide_rule(c, auth, who, rule_id, data, "accept", decide=(store.settings, request.app.state.judge))
 
     result = mutate(request, body, work)
     return {"rule": _fresh(store, auth, who, rule_id), "due": result["due"]}

@@ -848,8 +848,11 @@ def test_gateway_credit_refusal_after_an_outside_action_waits_for_review(api, mo
 
 
 def test_gateway_credit_refusals_give_back_the_task_run_reservation(api, monkeypatch):
-    from backend import task_engine, task_wakes
     from backend.tests.helpers.run_failures import at
+
+    def charged(c, scope, action):
+        """The runs the limits hold against `scope` (turn_budgets.charge): one per run handed out and not given back."""
+        return c.execute("SELECT COUNT(*) FROM limit_hits WHERE scope=? AND action=?", (scope, action)).fetchone()[0]
 
     setup(api, monkeypatch)
     put_bot_on(api, "ops", "tico-medium-1.0")
@@ -865,15 +868,14 @@ def test_gateway_credit_refusals_give_back_the_task_run_reservation(api, monkeyp
         original_job = original_job or attempt["job_id"]
         assert attempt["job_id"] == original_job
         with api.app.state.store.read() as c:
-            assert task_wakes.runs_since(c, task_engine.task(c, task), starting=True) == 1
+            assert charged(c, f"task:{task}", "task.auto_run") == 1
+            assert charged(c, "bot:ops", "bot.run") == 1
         if n == 7:
             break
         finish(api, machine, attempt, OUT_OF_CREDIT[0], limited=True)
         with api.app.state.store.read() as c:
-            row = task_engine.task(c, task)
-            task_wakes.prime(c, [row], {})
-            assert task_wakes.runs_since(c, row) == 0
-            assert task_wakes.runs_since(c, row, starting=True) == 0
+            assert charged(c, f"task:{task}", "task.auto_run") == 0
+            assert charged(c, "bot:ops", "bot.run") == 0
         now = H.shift(now, seconds=63)
         at(monkeypatch, api, now)
         ready(api, machine, ["ops"])

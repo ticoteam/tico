@@ -2052,6 +2052,9 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
                 recipients = audience(c)
             except Problem as exc:
                 return org_rule_check.refused(exc)
+            # A route that no rule meets keeps its place too: a rule added before the write commits is matched where
+            # the write goes (org_rule_check.apply's `no_rules`).
+            where = place(c, author or who.actor, recipients) if track_route and callable(place) else place
         verdict = (
             org_rule_check.preflight(
                 store, app.state.judge, who, operation, output, recipients, context, obj, place=place
@@ -2065,6 +2068,7 @@ def _rule_checks(app, assistant_mod, auth, routed_message, settings, store):
                 "operation": operation,
                 "outcome": "no_rules",
                 "recipients": sorted({r for r in recipients if r and r != (author or who.actor)}),
+                "place": where or None,
             }
         return verdict
 

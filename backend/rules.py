@@ -693,6 +693,15 @@ def _judge(conn, actor, target, kind, refs, body, conv, in_reply_to, decided=Non
     if row is not None:
         if row.outcome in (WAKE, IGNORE):
             return row
+        if row.monitor:
+            # An awaited answer wakes before a Monitor holds it: Decide may only add wakes to the deterministic ones.
+            key = wake_rules.awaited(refs)
+            if key:
+                return (
+                    Decision(NOTE, MANAGER_NOTE, HOLD_ROW)
+                    if _quiet(conn, target, key)
+                    else Decision(WAKE, "awaited_" + key)
+                )
         urgent = urgent_rule(conn, actor, target, refs, conv, event)
         if urgent and not _quiet(conn, target, urgent):
             return Decision(WAKE, urgent)
@@ -764,6 +773,10 @@ def thread_wake(conn, message, bot, thread, mode="queue"):
         return "digest", rule
     if found.outcome == WAKE and not found.reason:
         return mode, rule
+    if found.monitor and message.get("id") and message.get("created_at"):
+        # The deferred delivery is held for the wake Monitor as a direct message is (H._write_message), so its pass
+        # may still wake the bot.
+        keep_monitored(conn, found, {**message, "recipient_id": bot})
     return "defer", rule
 
 
@@ -1702,10 +1715,13 @@ def monitored(conn, rule_id):
     (wake when every yes/no question is answered yes) or {"questions": [...], "then_map": {...}} over WAKE_ACTIONS."""
     from . import monitor_core
 
+    from . import redesign_migration
+
     row = conn.execute("SELECT * FROM rules WHERE id=?", (rule_id,)).fetchone()
-    if not row:
+    # A rule the redesign moved into a "What wakes" automation is read back from it, as `_table_decision` reads it.
+    found = dict(row) if row else next((r for r in redesign_migration.wake_rows(conn) if r["id"] == rule_id), None)
+    if not found:
         return None
-    found = dict(row)
     monitor = monitor_core.from_stored(
         str(found["id"]), str(found.get("note") or found["id"]), found.get("questions"), WAKE_ACTIONS, "wake", "note"
     )
@@ -1791,24 +1807,41 @@ def settle_monitored(store, at=None, *, engine=...):
     return done
 
 
+def _standing(conn, row, *, open_task=False):
+    """(message, task) while the held message still stands for its recipient, else None: not deleted or edited, and
+    readable by them as a run of theirs would read it at its claim (execution.start_claimed: the message, and the
+    thread still addressing them), its task too: a row marked `restricted` is read message by message, as the claim
+    reads it, never let through on its thread alone. `open_task`: its task, if any, is still open."""
+    message = H.message(conn, row["message_id"])
+    if not message or message.get("deleted_at") or message.get("edited_at"):
+        return None
+    recipient = str(row["recipient_id"])
+    conv = H.conversation(conn, message["conversation_id"])
+    task = H.task(conn, conv["task_id"]) if conv and conv.get("task_id") else None
+    if task and (not H.task_private_readable(conn, recipient, task) or (open_task and task["status"] != "open")):
+        return None
+    if H.is_bot(recipient):
+        from . import execution, threads
+
+        if not execution.job_message_readable(conn, H.actor_id(recipient), dict(message)):
+            return None
+        if not threads.still_addressed(conn, dict(message), recipient):
+            return None
+    return message, task
+
+
 def _pending_item(conn, row, monitor):
     """The held message as a Monitor target, or None when it no longer stands: the rule is gone, off or changed, the
-    message was deleted or edited, or its recipient may no longer read it."""
+    message was deleted or edited, or its recipient may no longer read it (`_standing`). Checked before any of it is
+    sent to Decide."""
     from . import monitor_core
 
     if not monitor or not monitor["enabled"] or monitor["revision"] != int(row["rule_revision"] or 1):
         return None
-    message = conn.execute(
-        "SELECT id, conversation_id, sender_id, kind, body, created_at, edited_at, deleted_at, refs FROM messages "
-        "WHERE id=?",
-        (row["message_id"],),
-    ).fetchone()
-    if not message or message["deleted_at"] or message["edited_at"]:
+    found = _standing(conn, row)
+    if found is None:
         return None
-    conv = H.conversation(conn, message["conversation_id"])
-    task = H.task(conn, conv["task_id"]) if conv and conv.get("task_id") else None
-    if task and not H.task_private_readable(conn, row["recipient_id"], task):
-        return None
+    message, task = found
     private = bool(task and H.task_private(conn, task))
     sender = str(message["sender_id"] or "")
     by = "bot" if H.is_bot(sender) else "person" if H.is_human(sender) else "tico"
@@ -1843,13 +1876,15 @@ def _settle_pending(store, token, row, state, at, monitor=None):
         if not held:
             return
         if state == "enqueued":
+            # Fenced again in this write: the rule still on at its revision, the message still readable by its
+            # recipient and still addressed to them, its task still open. Anything else is superseded.
             current = monitored(conn, row["rule_id"])
-            message = H.message(conn, row["message_id"])
-            if not current or current["revision"] != int(row["rule_revision"] or 1) or not message:
-                state = "superseded"
-            elif message.get("deleted_at") or message.get("edited_at"):
+            found = _standing(conn, row, open_task=True)
+            stands = bool(current and current["enabled"] and current["revision"] == int(row["rule_revision"] or 1))
+            if not stands or found is None:
                 state = "superseded"
             else:
+                message = found[0]
                 conv = H.conversation(conn, message["conversation_id"])
                 refs = {"monitor": row["rule_id"], "monitor_action": "wake", "carries": row["message_id"]}
                 name = (monitor or current)["name"]

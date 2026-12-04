@@ -231,9 +231,11 @@ def listing(
     stage: str | None = None,
     status: str = "active",
     mine: bool = False,
+    reads: Callable[[str], bool] | None = None,
 ) -> Row:
     """The rules, optionally only those that apply to a pipeline (and a stage), each as `view` reads it; retired ones
-    only with status=retired. With `mine`, only the rules the caller wrote or suggested."""
+    only with status=retired. With `mine`, only the rules the caller wrote or suggested. With `reads`, a task's own
+    rule only when it says the caller reads that task."""
     if stage and not pipeline:
         raise Problem("invalid", "A stage is named with its pipeline.", 422)
     if pipeline:
@@ -248,6 +250,9 @@ def listing(
         rows = SR.listed(c, pipeline_id=pipeline, stage_id=stage, status=wanted, retired=status == "any")
     if mine:
         rows = [r for r in rows if r.get("created_by") == actor]
+    if reads is not None:
+        # A task's own rule shows only to someone who reads that task: its name and questions may say what it is.
+        rows = [r for r in rows if not r.get("target_id") or reads(str(r["target_id"]))]
     names: dict[str, dict[str, str]] = {}
     items = [view(c, actor, r, names) for r in rows]
     items.sort(key=lambda r: (SCOPES.index(r.get("scope") or "company"), r.get("created_at") or "", r["id"]))
@@ -316,6 +321,14 @@ def groups(c: Any, auth: Any, who: Any) -> Row:
     }
 
 
+def _reads_task(c: Any, auth: Any, who: Any, task_id: str) -> bool:
+    try:
+        auth.task(c, who, task_id, tags=False)
+    except (Problem, H.Refused):
+        return False
+    return True
+
+
 def _read(store: "Store") -> "AbstractContextManager[sqlite3.Connection]":
     return cast("AbstractContextManager[sqlite3.Connection]", store.read())
 
@@ -373,7 +386,7 @@ def stage_rules_list(
     who: Any = request.state.identity
     auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
     with _read(store) as c:
-        return listing(c, who.actor, pipeline, stage, status, mine)
+        return listing(c, who.actor, pipeline, stage, status, mine, lambda task_id: _reads_task(c, auth, who, task_id))
 
 
 @router.get("/api/v2/stage-rules/{rule_id}", **api_v2("Rules", "getStageRule", "One stage rule, with its cost"))
@@ -384,7 +397,10 @@ def stage_rules_show(request: Request, rule_id: str, deps: Injected) -> Row:
     who: Any = request.state.identity
     auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
     with _read(store) as c:
-        return view(c, who.actor, _row(c, rule_id))
+        row = _row(c, rule_id)
+        if row.get("target_id"):
+            auth.task(c, who, row["target_id"], tags=False)  # a task's own rule, only to whoever reads the task
+        return view(c, who.actor, row)
 
 
 @router.post(

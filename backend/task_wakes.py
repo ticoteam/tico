@@ -982,6 +982,8 @@ def may_start_decision(conn: "sqlite3.Connection", message: str | Row, attempt: 
         allowed = False
     else:
         kind = parts[2] if found[0] and task["id"] == parts[0] and len(parts) > 2 else ""
+        if found[3] == H.TICO_ACTOR and refs.get("monitor") and refs.get("monitor_action") == "tell_manager":
+            kind = MONITOR_MANAGER  # only the server writes as Tico, so the refs are its own
         allowed = _may_start(conn, task, str(found[1] or ""), kind, attempt, H.in_person_name(said))
     if allowed:
         return Admit(str(task["id"]))
@@ -1072,7 +1074,9 @@ def _may_start(
         return False
     waits = None
     ruled = kind in (STAGE_RULE, FILED, MONITOR) and bot == task.get("owner_id")
-    if ruled and kind in (STAGE_RULE, MONITOR):
+    # A Monitor's tell to the pipeline's manager bot: the Monitor judged the task stalled, so the manager needs no turn.
+    ruled = ruled or (kind == MONITOR_MANAGER and bot == (task.get("pipeline") or {}).get("manager_id"))
+    if ruled and kind in (STAGE_RULE, MONITOR, MONITOR_MANAGER):
         # A rule's or a Monitor's tell runs with no turn of its own (a blocked task's waits are its blockers), not
         # while a person holds the turn: a person's OK or answer asked since the wake was written comes first.
         waits = W.of(conn, task)
@@ -1103,6 +1107,8 @@ STAGE_RULE = "stage_rule"
 # The wake key's kind for a Monitor's wake of the task's owner bot (backend/monitor_actions.py): the Monitor judged the
 # task its owner's to move, so its run needs no turn of its own, as a stage rule's does not.
 MONITOR = "monitor"
+# A Monitor's tell to the task's pipeline manager bot (monitor_actions._tell_manager): no wake key, told by its refs.
+MONITOR_MANAGER = "monitor_manager"
 # A job in one of these states may still start its run: its wake is not lost.
 LIVE_JOBS = ("queued", "leased", "running", "input", "stalled")
 

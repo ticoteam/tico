@@ -4,17 +4,17 @@
 - `GET /api/v2/monitors?on=<kind>:<id>`: every sweep rule that watches it (backend/stage_rules.py: Monitors, with
   `questions`, and facts-only timers), grouped by where it comes from, narrowest first: the task's own, its stage's,
   its pipeline's, the company's. Every teammate reads them; `on=task:<id>` needs the task to be readable.
-- `POST /api/v2/monitors/{kind}:{id}/preview`: a saved Monitor (`monitor_id`) or a draft asked about a few open tasks
-  it would watch, with nothing done: no action, no check written. It needs both the right to change the Monitor's
-  rules (stage_rules_api.may_change) and the right to read each task. Charged to the caller's `monitor.preview` limit
-  and written as one `monitor.preview` event, with the draft's digest.
-- `POST /api/v2/monitors/{kind}:{id}`: save a sweep Monitor there (new, or `monitor_id` at its `revision`). A Monitor
-  that can change a task (anything but leave_alone, monitor_actions.MUTATING) is saved only after the same person
-  previewed that same draft within PREVIEWED_S.
+- `POST /api/v2/monitors/{kind}:{id}/preview`: a saved Monitor of that place (`monitor_id`), a draft, or a draft of a
+  change to a saved one (both) asked about a few open tasks it would watch, with nothing done: no action, no check
+  written. It needs both the right to change the Monitor's rules (stage_rules_api.may_change) and the right to read
+  each task. Charged to the caller's `monitor.preview` limit and written as one `monitor.preview` event with the
+  place and the digest (monitor_core.preview_digest); a preview whose every answer failed writes none.
+- `POST /api/v2/monitors/{kind}:{id}`: save a sweep Monitor there (new, or `monitor_id` at its `revision`, which must
+  be a Monitor of that same place). A Monitor that can change a task (anything but leave_alone,
+  monitor_actions.MUTATING) is saved only after the same person previewed that same Monitor at that place within
+  monitor_core.PREVIEWED_S.
 """
 
-import hashlib
-import json
 from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import Request
@@ -40,7 +40,6 @@ Row = dict[str, Any]
 
 KINDS = ("task", "stage", "pipeline", "company")
 PREVIEW_TASKS = 5  # open tasks a preview asks about, at most
-PREVIEWED_S = 3600  # how recent a preview of the same draft must be to save a Monitor that acts
 LISTED = 200  # rules one listing returns, at most
 
 
@@ -150,10 +149,18 @@ def listing(c: Any, actor: str, place: Row) -> Row:
     }
 
 
-def digest(draft: Row) -> str:
-    """What a preview and a save of the same draft share: its questions and what the answers do."""
-    shape = {"questions": draft.get("questions") or [], "then_map": draft.get("then_map") or {}}
-    return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()[:24]
+def _place_on(place: Row) -> str:
+    """A place as a preview's receipt names it."""
+    return f"{place['kind']}:{place['id']}"
+
+
+def _same_place(rule: Row, data: Row) -> bool:
+    """Whether a saved rule watches exactly the place a save names: its pipeline, stages and task."""
+    return (
+        (rule.get("pipeline_id") or "") == data["pipeline_id"]
+        and list(rule.get("stages") or []) == list(data["stages"])
+        and (rule.get("target_id") or "") == data["target_id"]
+    )
 
 
 def _draft_monitor(draft: Row) -> Row:
@@ -169,12 +176,7 @@ def _draft_monitor(draft: Row) -> Row:
 
 
 def _acts(monitor: Row) -> bool:
-    then = cast(Row, monitor.get("then_map") or {})
-    named: list[str] = [str(then.get("else") or "")]
-    for rule in cast(list[Row], then.get("rules") or []):
-        do: Any = rule.get("do")
-        named += [str(a) for a in cast(list[Any], do)] if isinstance(do, list) else [str(do)]
-    return any(a in monitor_actions.MUTATING for a in named)
+    return monitor_actions.acts(monitor.get("then_map"))
 
 
 def _read(store: Any) -> "AbstractContextManager[sqlite3.Connection]":
@@ -249,11 +251,17 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
         if not H.is_human(who.actor) or not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
             raise Problem("forbidden", "Only a person who may change these rules previews a Monitor.", 403)
         if body.monitor_id:
+            # Only a Monitor of this place: its pipeline's right to change was checked above, and a task's Monitor
+            # only through a task the caller reads (`_on`).
             saved = SR.get(c, body.monitor_id)
-            if not saved or saved.get("then") != SR.MONITOR:
-                raise Problem("not_found", "No such Monitor", 404)
-            monitor: Row = {**saved, "id": saved["id"]}
-            shape: Row = {"questions": saved["questions"], "then_map": saved["then_map"]}
+            if not saved or saved.get("then") != SR.MONITOR or _place_on(place) not in monitor_core.rule_ons(saved):
+                raise Problem("not_found", "No such Monitor here", 404)
+            if body.draft is not None:
+                shape: Row = body.draft.model_dump()
+                monitor: Row = _draft_monitor(shape)
+            else:
+                monitor = {**saved, "id": saved["id"]}
+                shape = {k: saved.get(k) for k in monitor_core.DIGESTED}
         elif body.draft is not None:
             shape = body.draft.model_dump()
             monitor = _draft_monitor(shape)
@@ -277,27 +285,20 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
         results.append(
             {"task_id": task_id, "action": verdict["action"], "rule": verdict["rule"], "words": verdict["words"]}
         )
+    where = _place_on(place)
+    sealed = monitor_core.preview_digest(shape, on=where, monitor_id=body.monitor_id or "")
+    if results and all("error" in r for r in results):
+        # Decide answered nothing: the person saw no verdict, so the preview unlocks no save.
+        return {"results": results, "event": None, "digest": sealed}
     with store.transaction() as c:
         event = H.event(
             c,
             who.actor,
             "monitor.preview",
             str(body.monitor_id or "draft"),
-            {"on": on, "digest": digest(shape), "tasks": len(results), "calls": len(asked.calls)},
+            {"on": where, "digest": sealed, "tasks": len(results), "calls": len(asked.calls)},
         )
-    return {"results": results, "event": event["id"], "digest": digest(shape)}
-
-
-def _previewed(c: Any, actor: str, draft: Row) -> bool:
-    since = H.shift(H.now(), seconds=-PREVIEWED_S)
-    return (
-        c.execute(
-            "SELECT 1 FROM events WHERE action='monitor.preview' AND actor=? AND created_at>=? "
-            "AND json_extract(detail, '$.digest')=? LIMIT 1",
-            (actor, since, digest(draft)),
-        ).fetchone()
-        is not None
-    )
+    return {"results": results, "event": event["id"], "digest": sealed}
 
 
 @router.post(
@@ -317,8 +318,6 @@ def monitors_save(request: Request, on: str, body: MonitorSave, deps: Injected) 
         if not H.is_bot(who.actor) and not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
             raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Monitors.", 403)
         monitor = _draft_monitor(fields)
-        if _acts(monitor) and H.is_human(who.actor) and not _previewed(c, who.actor, fields):
-            raise Problem("preview_first", "Preview this Monitor before saving it: it can act on tasks.", 409)
         data: Row = {
             "name": fields["name"] or "Monitor",
             "pipeline_id": place["pipeline_id"] or "",
@@ -336,6 +335,20 @@ def monitors_save(request: Request, on: str, body: MonitorSave, deps: Injected) 
             "every_minutes": fields["every_minutes"],
             "recheck_minutes": fields["recheck_minutes"],
         }
+        if fields.get("monitor_id"):
+            # Only a Monitor of this very place changes here: never another pipeline's, the company's or a rule
+            # that is not a Monitor, whatever its id.
+            if fields.get("revision") is None:
+                raise Problem("validation", "Changing a Monitor needs its revision as read", 422)
+            existing = SR.get(c, fields["monitor_id"])
+            if not existing or existing.get("then") != SR.MONITOR:
+                raise Problem("not_found", "No such Monitor", 404)
+            if not _same_place(existing, data):
+                raise Problem("forbidden", "This Monitor watches another place: change it there.", 403)
+        where = _place_on(place)
+        sealed = monitor_core.preview_digest(fields, on=where, monitor_id=fields.get("monitor_id") or "")
+        if _acts(monitor) and H.is_human(who.actor) and not monitor_core.previewed(c, who.actor, where, sealed):
+            raise Problem("preview_first", "Preview this Monitor before saving it: it can act on tasks.", 409)
         if fields.get("monitor_id"):
             return {"id": SR.edit(c, who.actor, fields["monitor_id"], data, fields.get("revision"))["id"]}
         return {"id": SR.add(c, who.actor, data)["id"]}

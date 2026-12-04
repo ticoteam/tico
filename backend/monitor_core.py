@@ -21,6 +21,7 @@ no model text ever reaches an action, a mention or a hold reason. Each call is c
 (backend/decide_readout.py groups by it).
 """
 
+import hashlib
 import json
 import re
 import uuid
@@ -50,6 +51,8 @@ AT = 0.7  # the confidence a rule's answers need when the Monitor sets none (que
 QUOTE_CHARS = 2_000  # one quoted evidence text, at most
 QUOTES = 20  # quoted texts in one blob, newest kept
 CALL = "monitor.call"
+# Errors a call ends in before it is sent: over the spend cap or a day's budget, or no provider set up.
+UNSENT = ("spend_cap", "budget", "unconfigured")
 PREVIEW = "monitor.preview"
 LEAVE_ALONE = "leave_alone"
 
@@ -84,23 +87,64 @@ class Item:
     private: bool = False
     reader_key: str = "company"
     mark: str = ""
+    max_chars: int = QUOTE_CHARS  # a gate quotes up to its own too-large limit: nothing it passes goes unread
 
     def blob(self) -> Row:
-        return {"target": self.target, "facts": self.facts, "evidence": quoted(self.evidence)}
+        return {"target": self.target, "facts": self.facts, "evidence": quoted(self.evidence, self.max_chars)}
 
     def evidence_mark(self) -> str:
         return self.mark
 
 
-def quoted(evidence: Iterable[Row]) -> list[Row]:
+def quoted(evidence: Iterable[Row], max_chars: int = QUOTE_CHARS) -> list[Row]:
     """Each text as quoted evidence: who wrote it (a kind, never a name the model could take for an instruction), when,
-    and the text cut to QUOTE_CHARS; the newest QUOTES kept."""
+    and the text cut to `max_chars`; the newest QUOTES kept."""
     out: list[Row] = []
     for one in evidence:
         text = str(one.get("text") or "")
-        cut = text if len(text) <= QUOTE_CHARS else text[: QUOTE_CHARS - 1] + "…"
+        cut = text if len(text) <= max_chars else text[: max_chars - 1] + "…"
         out.append({"by": str(one.get("by") or "someone"), "at": str(one.get("at") or ""), "quote": cut})
     return out[-QUOTES:]
+
+
+# ----------------------------------------------------------------------------- preview receipts
+PREVIEWED_S = 3600  # how recent a person's preview of the same Monitor must be to save or accept one that acts
+DIGESTED = ("questions", "then_map", "timer", "cond", "every_minutes", "recheck_minutes")
+
+
+def preview_digest(shape: Row, *, on: str, monitor_id: str = "") -> str:
+    """What a preview and a save (or an accept) of the same Monitor share: where it watches, which Monitor it is (none
+    for a new one), its questions, what the answers do, and when and how often it checks."""
+    bound: Row = {"on": on, "monitor_id": monitor_id or "", **{k: shape.get(k) for k in DIGESTED}}
+    return hashlib.sha256(json.dumps(bound, sort_keys=True, default=str).encode()).hexdigest()[:24]
+
+
+def previewed(conn: Any, actor: str, on: str, digest: str) -> bool:
+    """Whether `actor` previewed a Monitor with this digest at `on` within PREVIEWED_S (a `monitor.preview` event; a
+    preview whose every answer failed writes none)."""
+    from . import hubdb
+
+    H: Any = hubdb
+    since = H.shift(H.now(), seconds=-PREVIEWED_S)
+    return (
+        conn.execute(
+            "SELECT 1 FROM events WHERE action='monitor.preview' AND actor=? AND created_at>=? "
+            "AND json_extract(detail, '$.digest')=? AND json_extract(detail, '$.on')=? LIMIT 1",
+            (actor, since, digest, on),
+        ).fetchone()
+        is not None
+    )
+
+
+def rule_ons(rule: Row) -> list[str]:
+    """The places a saved sweep rule watches, as a preview names them (`<kind>:<id>`): its task, each of its stages,
+    its pipeline, or the company."""
+    if rule.get("target_id"):
+        return [f"task:{rule['target_id']}"]
+    stages = cast(list[Any], rule.get("stages") or [])
+    if stages:
+        return [f"stage:{s}" for s in stages]
+    return [f"pipeline:{rule['pipeline_id']}"] if rule.get("pipeline_id") else ["company:"]
 
 
 # ----------------------------------------------------------------------------- the Monitor's shape
@@ -282,11 +326,18 @@ def ask(
     def charged(state: Any, asked: Row, called: str | None = None) -> Any:
         from . import limits
 
+        action_id = f"{action}:{uuid.uuid4().hex}"
         with store.transaction() as c:
-            taken = limits.take(c, f"{action}:{uuid.uuid4().hex}", {charge_on: action})
+            taken = limits.take(c, action_id, {charge_on: action})
         if isinstance(taken, limits.Limited):
             raise Limited(taken.until)
-        return engine(state, asked, called)
+        try:
+            return engine(state, asked, called)
+        except J.JudgeError as exc:
+            if exc.code in UNSENT:
+                with store.transaction() as c:
+                    limits.release_action(c, action_id)  # never sent, so it takes no room
+            raise
 
     groups: dict[str, list[int]] = {}
     for n, target in enumerate(targets):

@@ -995,6 +995,12 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             row["job_id"],
         ),
     )
+    if limited and requeue and not (held_back or recovery or benched):
+        from . import limits as rate_limits
+
+        # A usage-limited turn did nothing: the run it was charged (turn_budgets.charge) is given back, so a refusal
+        # such as the Gateway's out of credit never uses up the task's or the bot's runs.
+        rate_limits.release_action(c, aid)
     if benched and not (held_back or recovery) and body.outcome != "completed":
         E.quarantine_stops.requeue(c, row, E.H.now()[11:16])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped quarantine_stops.requeue
     if tico_code == E.gateway.NOT_ISOLATED and not requeue:

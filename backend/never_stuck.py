@@ -807,8 +807,10 @@ def _keep(
     woken = _recover(conn, row, target, waits, epoch, at, done, live)
     if target and target not in woken and _reads(conn, target, row):
         _cut_off(conn, row, target, at, done, live)
-    if woken or (target and task_wakes.queued(conn, str(row["id"]), target)):
-        return  # a wake on its way is the bot's next go: the Quiet floor waits for what it does
+    if woken or (target and waits and waits[0].state == W.BOT and task_wakes.queued(conn, str(row["id"]), target)):
+        # A wake on its way is the bot's next go: the Quiet floor waits for what it does. A paused bot's wake waits
+        # with it, so it hides nothing.
+        return
     quiet_floor(conn, row, waits, at, done)
 
 
@@ -929,12 +931,15 @@ def _turn_back(
 
 
 def _settling(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: str, live: set[str]) -> bool:
-    """Whether an unannounced change is held for a later pass: the bot whose turn it is stopped running less than
-    E.FIRST_TRY_S ago, so its run's last writes (a push, a PR it opened) may still be landing. Held, the change is read
-    once they have, and wakes the bot at most once for all of them (`_turn_back`), never once per write."""
+    """Whether an unannounced change is held for a later pass: the bot whose turn it is is still running on it, or
+    stopped less than E.FIRST_TRY_S ago, so its run's writes (a push, a PR it opened) may still be landing. Held, the
+    change is read once they have, and wakes the bot at most once for all of them (`_turn_back`), never once per
+    write."""
     target = W.turn(conn, row, waits)
-    if not target or task_wakes.live_run(conn, row, target, at, live):
+    if not target:
         return False
+    if task_wakes.live_run(conn, row, target, at, live):
+        return True
     stopped = str((task_wakes.last_run(conn, row, target) or {}).get("finished_at") or "")
     return bool(stopped) and at < str(_h().shift(stopped, seconds=E.FIRST_TRY_S))
 
@@ -994,6 +999,11 @@ def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: s
         ).fetchone():
             H.event(conn, H.TICO_ACTOR, QUIET_UNREACHABLE, row["id"], {"visit": visit["id"]})
         return False
+    owner = row.get("owner_id")
+    bot = waits[0].who if is_bot(waits[0].who) else owner if is_bot(owner) else None
+    author = bot if bot and _usable(conn, bot, {}) else _agent_ops(conn) or bot
+    if not author:
+        return False  # nobody to ask for it: the week's flag is not used up
     from . import limits
 
     stamp = limits.ms(at)
@@ -1002,19 +1012,23 @@ def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: s
     taken = limits.take(conn, key, {f"task:{row['id']}": QUIET_FLAG}, now_ms=stamp)
     if not isinstance(taken, limits.Admit) or taken.already:
         return False
-    owner = row.get("owner_id")
-    bot = waits[0].who if is_bot(waits[0].who) else owner if is_bot(owner) else None
-    author = bot if bot and _usable(conn, bot, {}) else _agent_ops(conn) or bot
-    if not author:
-        return False
     days = QUIET_FLOOR_S // 86_400
     what = "I stopped without finishing it" if author == bot else f"{_name(conn, bot)} stopped without finishing it"
     line = QUIET_ASK.format(days=days, stage=row["stage"]["name"], what=what)
     try:
+        # Never let a person into a private task here: `person_for` picked one who reads it already.
         question_marks.ask(
-            conn, author, str(row["id"]), person, f"{line}\n\n{QUIET_WHY}", checked=False, refs={"monitor": "quiet"}
+            conn,
+            author,
+            str(row["id"]),
+            person,
+            f"{line}\n\n{QUIET_WHY}",
+            checked=False,
+            let_in=False,
+            refs={"monitor": "quiet"},
         )
     except H.Refused:
+        limits.release_action(conn, key)  # nobody was asked, so the week's flag is not used up
         return False  # they left, or the chat is not theirs to read: what they see there is the way in
     _event(conn, row["id"], "quiet_floor", None, person, {"days": days})
     done["flagged"] += 1

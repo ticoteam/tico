@@ -2413,3 +2413,37 @@ def test_a_bots_ask_a_rule_covers_is_refused_with_the_rules_words(ruled):
         headers=headers("ops-test"),
     )
     assert r.status_code == 200 and "held" in r.json() and "requirement_id" not in r.json(), r.text
+
+
+def test_a_suggested_block_rule_with_questions_is_not_accepted_while_decide_is_off(ruled):
+    api, judge = ruled
+    asked = [{"id": "color", "type": "yes_no", "ask": "Does it tell Acme's favorite color?"}]
+    body = {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block", "questions": asked}
+    suggested = rule(api, body, token="ops-test")
+    assert suggested["status"] == "suggested"
+    api.app.state.judge = None
+    r = api.post(f"/api/v2/rules/{suggested['id']}/accept", json={"version": 1}, headers=headers("ana-test"))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "decide_unconfigured", r.text
+    api.app.state.judge = judge
+    r = api.post(f"/api/v2/rules/{suggested['id']}/accept", json={"version": 1}, headers=headers("ana-test"))
+    assert r.status_code == 200, r.text
+
+
+def test_a_hold_past_its_expiry_is_never_sent_and_is_kept(ruled):
+    api, judge = ruled
+    color_rule(api, if_broken="escalate", reviewer="ben")
+    held = say(api, "Our favorite color is gold")["held"]
+    view = get(api, f"rule-holds/{held['id']}", token="ben-test")
+    age_holds(api, K.HELD_HOURS + 1)  # the sweep has not run yet
+    r = api.post(f"/api/v2/rule-holds/{held['id']}/send", json={"nonce": view["nonce"]}, headers=headers("ben-test"))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "expired", r.text
+    assert bodies(api, "favorite color is gold") == []
+    assert hold_row(api, held["id"])["state"] == "kept"
+
+
+def test_a_spent_decisions_budget_never_lets_a_question_past_a_block_rule_unchecked():
+    from backend import task_rule_gate
+
+    block = [{"id": "r1", "if_broken": "block"}]
+    assert task_rule_gate.unchecked_holding({"outcome": "unchecked", "error": "budget", "rules": block})
+    assert not task_rule_gate.unchecked_holding({"outcome": "unchecked", "error": "no_engine", "rules": block})

@@ -126,6 +126,61 @@ def test_the_quiet_floor_asks_through_agent_ops_for_a_bot_that_cannot_run_and_it
     assert E.task(c, task_id)["status"] == "done" and QM.on_task(c, task_id) == []
 
 
+def test_a_queued_wake_keeps_the_quiet_floor_off_only_when_the_first_wait_is_a_running_bots(c, general, later):
+    """A bot with a turn and a wake on its way is left to it; when the task's own work is a paused bot's, another
+    bot's queued wake does not move it, so the Quiet floor still asks."""
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    X.ran(c, task_id, BUILDER)
+    later(days=3, minutes=-1)
+    row = E.task(c, task_id)
+    task_wakes.add(c, row, REVIEWER, row["visit"], "Look at it", wake_key=f"{task_id}:{row['visit']['id']}:x:reviewer")
+    mark = _visit(c, task_id)["progress_mark"]
+    reviewer = W.Wait(W.BOT, REVIEWER, "reviewer is asked")
+    done = {"flagged": 0, "woken": 0}
+    NS._keep(c, E.task(c, task_id), [reviewer], mark, H.now(), done, set())
+    assert done["flagged"] == 0  # the reviewer's wake is its next go
+    paused = W.Wait(W.PAUSED, BUILDER, "builder is paused")
+    NS._keep(c, E.task(c, task_id), [paused, reviewer], mark, H.shift(H.now(), minutes=2), done, set())
+    assert done["flagged"] == 1
+
+
+def test_a_quiet_floor_ask_that_is_refused_keeps_the_weeks_flag_and_lets_nobody_in(c, general, later, monkeypatch):
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    X.ran(c, task_id, BUILDER)
+    asked = []
+
+    def refuse(*args, **kwargs):
+        asked.append(kwargs)
+        raise H.Refused("membership", "not theirs to read")
+
+    with monkeypatch.context() as m:
+        m.setattr(NS.question_marks, "ask", refuse)
+        assert later(days=3, minutes=1) == {}
+    assert asked and asked[0]["let_in"] is False
+    assert c.execute("SELECT COUNT(*) FROM limit_hits WHERE action=?", (NS.QUIET_FLAG,)).fetchone()[0] == 0
+    assert later(minutes=5) == {"flagged": 1}  # the week's one ask is still there
+
+
+def test_a_change_while_its_bot_is_still_running_waits_for_the_run(c, general, later):
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    job_id, message_id = c.execute(
+        "SELECT j.id, j.message_id FROM jobs j JOIN messages m ON m.id = j.message_id WHERE m.wake_key LIKE ?",
+        (task_id + ":%",),
+    ).fetchone()
+    c.execute(
+        "INSERT INTO attempts (id, job_id, bot_id, runner_id, generation, token_hash, state, lease_until, created_at, "
+        "started_at, message_id, task_id) VALUES ('run1', ?, 'builder', 'r1', 1, 'run1', 'running', ?, ?, ?, ?, ?)",
+        (job_id, H.shift(H.now(), days=1), H.now(), H.now(), message_id, task_id),
+    )
+    c.execute("UPDATE jobs SET state='running', attempt_id='run1' WHERE id=?", (job_id,))
+    later(minutes=1)
+    visit = _visit(c, task_id)
+    c.execute("UPDATE visits SET progress_mark='an-older-mark' WHERE id=?", (visit["id"],))
+    before = E.task(c, task_id)["version"]
+    assert later(minutes=1) == {}
+    assert _visit(c, task_id)["progress_mark"] == "an-older-mark" and E.task(c, task_id)["version"] == before
+
+
 def test_a_monitors_action_in_the_last_three_days_keeps_the_quiet_floor_off(c, general, later):
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
     X.ran(c, task_id, BUILDER)

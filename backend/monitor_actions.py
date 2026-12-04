@@ -19,6 +19,7 @@ sending: a bot that may not read the task, or a person who cannot, is never told
 task is held for Health (never_stuck.rules_hold rule 3, `UNREACHABLE`).
 """
 
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -41,6 +42,28 @@ SWEEP = (
     "remove_tag",
 )
 MUTATING = frozenset(SWEEP) - {LEAVE_ALONE}
+
+
+def named(then_map: Any) -> list[str]:
+    """Every action a sweep Monitor's `then_map` (a dict, or its saved JSON) may take."""
+    if isinstance(then_map, str):
+        try:
+            then_map = json.loads(then_map)
+        except ValueError:
+            return []
+    then: dict[str, Any] = then_map if isinstance(then_map, dict) else {}
+    out: list[str] = [str(then.get("else") or "")]
+    for rule in then.get("rules") or []:
+        do = rule.get("do") if isinstance(rule, dict) else None
+        out += [str(a) for a in do] if isinstance(do, list) else [str(do)]
+    return out
+
+
+def acts(then_map: Any) -> bool:
+    """Whether a sweep Monitor's `then_map` names any action that changes a task (MUTATING)."""
+    return any(a in MUTATING for a in named(then_map))
+
+
 OUTCOMES = ("left_alone", "queued", "delivered", "deferred", "refused", "failed")
 UNREACHABLE = "monitor.unreachable"  # the event: a Monitor's ask found nobody who reads the task (rules_hold rule 3)
 SNOOZE_DAYS = (1, 30, 7)  # a Monitor's snooze: at least, at most, by default
@@ -70,35 +93,34 @@ def run(conn: Any, monitor: Row, task_id: str, action: str, params: Row | None =
     row: Row | None = E.task(conn, task_id)
     if not row or row["status"] != "open" or not row.get("visit"):
         return Outcome("refused", "the task is not open")
-    limited = _charge(conn, str(monitor["id"]), action)
-    if limited:
-        return limited
+    from . import limits
+
+    # One id per (Monitor, task, snapshot, action): a retry of the same check is not charged twice.
+    action_id = f"monitor.action:{monitor['id']}:{task_id}:{_short(mark)}:{action}"
+    taken = limits.take(conn, action_id, {f"monitor:{monitor['id']}": "monitor.action"})
+    if isinstance(taken, limits.Limited):
+        return Outcome("deferred", taken.words(), taken.until)
     conn.execute("SAVEPOINT monitor_action")
     try:
         done = _ACTIONS[action](conn, monitor, row, params, mark)
     except (H.Refused, ValueError, KeyError) as exc:
         conn.execute("ROLLBACK TO monitor_action")
         conn.execute("RELEASE monitor_action")
-        return Outcome("refused", type(exc).__name__)
-    conn.execute("RELEASE monitor_action")
-    if done.outcome in ("queued", "delivered"):
-        H.event(
-            conn,
-            H.TICO_ACTOR,
-            "monitor.acted",
-            task_id,
-            {"monitor": monitor["id"], "action": action, "outcome": done.outcome},
-        )
+        done = Outcome("refused", type(exc).__name__)
+    else:
+        conn.execute("RELEASE monitor_action")
+    if done.outcome not in ("queued", "delivered"):
+        if taken.charged:
+            limits.release_action(conn, action_id)  # nothing changed, so nothing is charged
+        return done
+    H.event(
+        conn,
+        H.TICO_ACTOR,
+        "monitor.acted",
+        task_id,
+        {"monitor": monitor["id"], "action": action, "outcome": done.outcome},
+    )
     return done
-
-
-def _charge(conn: Any, rule_id: str, action: str) -> Outcome | None:
-    from . import limits
-
-    taken = limits.take(conn, f"monitor.action:{uuid.uuid4().hex}", {f"monitor:{rule_id}": "monitor.action"})
-    if isinstance(taken, limits.Limited):
-        return Outcome("deferred", taken.words(), taken.until)
-    return None
 
 
 def _line(monitor: Row, said: str) -> str:
@@ -143,7 +165,8 @@ def _tell_manager(conn: Any, monitor: Row, row: Row, params: Row, mark: str) -> 
     manager = (row.get("pipeline") or {}).get("manager_id")
     if not H.is_bot(manager) or manager == row.get("owner_id") or not H.task_private_readable(conn, manager, row):
         return Outcome("refused", "no manager bot that reads it")
-    taken = limits.take(conn, f"manager.tell:{uuid.uuid4().hex}", {str(manager): "manager.tell"})
+    tell_id = f"manager.tell:{uuid.uuid4().hex}"
+    taken = limits.take(conn, tell_id, {str(manager): "manager.tell"})
     if isinstance(taken, limits.Limited):
         return Outcome("deferred", taken.words(), taken.until)
     text = _line(
@@ -152,7 +175,10 @@ def _tell_manager(conn: Any, monitor: Row, row: Row, params: Row, mark: str) -> 
     ok, detail = R._tell_bot(
         conn, monitor["id"], H.actor_id(manager), text, refs(monitor["id"], "tell_manager"), wake=True, task=row
     )
-    return Outcome("queued" if ok else "refused", "" if ok else str(detail))
+    if not ok:
+        limits.release_action(conn, tell_id)
+        return Outcome("refused", str(detail))
+    return Outcome("queued")
 
 
 def _ask_person(conn: Any, monitor: Row, row: Row, params: Row, mark: str) -> Outcome:
@@ -173,8 +199,9 @@ def _ask_person(conn: Any, monitor: Row, row: Row, params: Row, mark: str) -> Ou
     if not author:
         return Outcome("refused", "no bot to ask for it")
     text = _line(monitor, "this task looks stalled and its bot has not moved it. Can you look at it or say what to do?")
+    # Never let a person into a private task here: `person_for` picked one who reads it already.
     question_marks.ask(
-        conn, author, str(row["id"]), person, text, checked=False, refs=refs(monitor["id"], "ask_person")
+        conn, author, str(row["id"]), person, text, checked=False, let_in=False, refs=refs(monitor["id"], "ask_person")
     )
     return Outcome("delivered")
 
