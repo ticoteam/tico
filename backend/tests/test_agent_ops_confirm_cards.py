@@ -373,15 +373,20 @@ def test_updating_tico_and_rules_on_agent_ops_own_powers_always_ask(api, agent_o
 
     ana = turn(api, agent_ops, person="ana-test", text="Update Tico and let Agent Ops manage bots")
     assert act(api, ana, "POST", "system/update", {"version": "9.9.9"}).json()["needs_confirm"]
-    for rule in ("agent_ops_direct", "agent_ops_manages_bots"):
+    for rule in ("agent_ops_direct", "agent_ops_manages_bots", "admin_sql"):
         card = act(api, ana, "PUT", "access/rules", {rule: False})
         assert card.status_code == 200 and card.json()["needs_confirm"], card.text
-    # Any other rule runs as the owner at once.
-    other = act(api, ana, "PUT", "access/rules", {"admin_sql": False})
+    # Direct-tier rules from settings_entries.py still run at once.
+    other = act(api, ana, "PUT", "access/rules", {"topic_fresh": True})
     assert other.status_code == 200 and "needs_confirm" not in other.json(), other.text
     with api.app.state.store.read() as c:
         rules = team_rules.load(c)
-        assert rules["agent_ops_direct"] and rules["agent_ops_manages_bots"] and not rules["admin_sql"]
+        assert (
+            rules["agent_ops_direct"]
+            and rules["agent_ops_manages_bots"]
+            and rules["admin_sql"]
+            and rules["topic_fresh"]
+        )
 
 
 def test_agent_ops_lists_a_seats_candidates_but_the_pick_is_the_persons_tap(api, agent_ops):
