@@ -195,12 +195,15 @@ def test_more_pages_questions_and_idle_bots_read_no_more_statements(api):
 def test_a_private_question_with_no_work_stage_ahead_is_never_read_whole_on_the_ladder(api, monkeypatch):
     """Whether a private task may fall to a person because its next stage shuts someone out (`W._falls`) reads the
     whole task only where a work stage follows its own: a direct-chat ❓ waits on a private task in its pipeline's last
-    work stage, where nobody can be shut out. A private task with a stage ahead is still read, so its prompt to share
-    it stays (backend/tests/test_stuck_card_share.py)."""
+    work stage, where nobody can be shut out. A private task with a stage ahead is still read, and one whose next
+    stage's owner cannot read it still falls to its person, so its prompt to share it stays
+    (backend/tests/test_stuck_card_share.py)."""
     store = company(api, pages=1, questions=8, idle=0)
     with store.transaction() as c:
         ahead = X.new_task(c, ANA, "Private build", "eng", assignee="bot:worker00")
-        c.execute("UPDATE tasks SET private=1 WHERE id=?", (ahead["id"],))
+        X.pipeline(c, "handoff", "Handoff", ({**STAGES[0]}, {"name": "Check", "owner": BEN, "requirements": []}))
+        shut = X.new_task(c, ANA, "Private handoff", "handoff", assignee="bot:worker00")
+        c.execute("UPDATE tasks SET private=1 WHERE id IN (?, ?)", (ahead["id"], shut["id"]))
     read = []
     real = E.task
     monkeypatch.setattr(E, "task", lambda conn, task_id: read.append(task_id) or real(conn, task_id))
@@ -208,15 +211,16 @@ def test_a_private_question_with_no_work_stage_ahead_is_never_read_whole_on_the_
         last = {
             str(task_id)
             for task_id, pipeline_id, stage_id in c.execute(
-                "SELECT id, pipeline_id, stage_id FROM tasks WHERE private=1 AND status='open' AND id<>?",
-                (ahead["id"],),
+                "SELECT id, pipeline_id, stage_id FROM tasks WHERE private=1 AND status='open' AND id NOT IN (?, ?)",
+                (ahead["id"], shut["id"]),
             )
             if [s["id"] for s in E.main_work(E.stages(c, pipeline_id))][-1:] == [stage_id]
         }
         assert len(last) >= 4, last  # each direct-chat ❓'s task
-        W._ladder_tasks(c, ANA, True, set(), c.execute(W._STAGE_ASKS).fetchall())
+        found = W._ladder_tasks(c, ANA, True, set(), c.execute(W._STAGE_ASKS).fetchall())
     assert not last & set(read), sorted(last & set(read))
-    assert ahead["id"] in read
+    assert {ahead["id"], shut["id"]} <= set(read)
+    assert shut["id"] in found and not last & found, found  # Ben owns Check and cannot read it: it falls to Ana
 
 
 def test_the_next_pages_come_from_the_build_that_gave_the_first(api, monkeypatch):
