@@ -706,39 +706,6 @@ async fn lazy_claude_checks_memory_after_waiting_for_cold_start_until_it_really_
 }
 
 #[tokio::test]
-async fn allocated_start_requests_drop_the_new_field_on_an_older_server() {
-    let (url, seen) = crate::client::tests::serve(vec![
-        (422, r#"{"error":{"code":"validation","detail":"body.harness_allocated: Extra inputs are not permitted"}}"#),
-        (200, r#"{"reserved":true}"#),
-        (422, r#"{"error":{"code":"validation","detail":"body.harness_allocated: Extra inputs are not permitted"}}"#),
-        (200, r#"{"started":true}"#),
-    ]).await;
-    let (runner, dir) = lease_runner(&url, "old-allocated-admission");
-    let attempt = json!({"id": "a1", "start_reservation_seconds": 180});
-    let flags = lease_flags();
-    flags.harness_allocated.store(true, Ordering::SeqCst);
-    assert!(runner
-        .start_place_with_memory(&attempt, &flags, Some(98.0), "linux")
-        .await
-        .unwrap());
-    runner
-        .post_allocated(
-            "attempts/a1/started",
-            &json!({"thread_id": "t1", "harness_allocated": true}),
-            Some("started:a1"),
-        )
-        .await
-        .unwrap();
-    let requests = seen.lock().unwrap();
-    assert_eq!(requests.len(), 4);
-    assert!(requests[0].contains("harness_allocated") && requests[2].contains("harness_allocated"));
-    assert!(
-        !requests[1].contains("harness_allocated") && !requests[3].contains("harness_allocated")
-    );
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[tokio::test]
 async fn planned_drain_resolves_the_in_flight_start_before_deciding_to_hand_back() {
     for (status, body) in [
         (200, r#"{"started":true}"#),

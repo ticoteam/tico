@@ -1,10 +1,12 @@
 # pyright: strict
-"""Old route spellings that rc.1 clients still call, and the canonical path each one now answers as.
+"""Old route spellings that clients at the runner floor still call, and the canonical path each one now answers as.
 
-The v0.6.0-rc.1 runner, `tico` CLI, UI, bots' playbooks and mail setup text call these paths, so the routes stay, marked
-`deprecated` in OpenAPI, until those clients are gone. Every other old spelling was removed with the v0.2.21 rename
-layer. The gates (backend/assistant.py, backend/settings_catalog.py) check the canonical spelling, so a kept spelling is
-mapped here before they look at it.
+Every caller in this repository uses the canonical paths. The routes stay, marked `deprecated` in OpenAPI, for what
+shipped before: the floor release's runner (runner_support/catalog_job.py reads `onboarding`) and `tico` CLI, the
+playbooks already cloned into bots' repositories, and Confirm cards stored before the upgrade. They are removed once
+MIN_RUNNER_RELEASE (backend/runner_versions.py) moves past the release that moved those callers. The gates
+(backend/assistant.py, backend/settings_catalog.py) check the canonical spelling, so a kept spelling is mapped here
+before they look at it.
 """
 
 import re
@@ -12,10 +14,8 @@ from collections.abc import Iterator
 
 # (method, old path, canonical path). Each is registered on the handler of its canonical path (deprecated).
 KEPT: tuple[tuple[str, str, str], ...] = (
-    ("GET", "/api/people", "/api/humans"),
     ("GET", "/api/v2/getting-started", "/api/v2/setup/getting-started"),
     ("GET", "/api/v2/onboarding", "/api/v2/setup"),
-    ("GET", "/api/v2/integrations/{service}/queries", "/api/v2/tools/{service}/queries"),
     ("POST", "/api/v2/access/people/{pid}", "/api/v2/access/humans/{pid}"),
     ("POST", "/api/v2/goal-proposals/{pid}/decide", "/api/v2/proposals/{pid}/decide"),
     ("POST", "/api/v2/goal-proposals/turned-down", "/api/v2/proposals/turned-down"),

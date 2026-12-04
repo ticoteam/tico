@@ -223,7 +223,8 @@ impl Runner {
         mark("start_asked", &aid);
         let asked = Instant::now();
         let place = self
-            .post_allocated(&format!("attempts/{aid}/start-place"), &body, None)
+            .client
+            .post(&format!("attempts/{aid}/start-place"), &body, None)
             .await;
         let answer = match place.and_then(decode::<StartPlaceAnswer>) {
             Ok(answer) => answer,
@@ -251,27 +252,6 @@ impl Runner {
         Ok(false)
     }
 
-    /// A rollback server keeps its original admission contract.
-    pub(super) async fn post_allocated(
-        &self,
-        path: &str,
-        body: &Value,
-        key: Option<&str>,
-    ) -> Result<Value, crate::client::ApiError> {
-        match self.client.post(path, body, key).await {
-            Err(e)
-                if e.status == 422
-                    && body.get("harness_allocated").is_some()
-                    && e.detail.contains("harness_allocated") =>
-            {
-                let mut legacy = body.clone();
-                legacy.as_object_mut().unwrap().remove("harness_allocated");
-                self.client.post(path, &legacy, key).await
-            }
-            answer => answer,
-        }
-    }
-
     /// Keep the keyed request alive through a drain so a committed start can finish its turn.
     pub(super) async fn acknowledge_start(
         &self,
@@ -287,7 +267,8 @@ impl Runner {
             format!("started:{aid}:{tries}")
         };
         match self
-            .post_allocated(&format!("attempts/{aid}/started"), body, Some(&key))
+            .client
+            .post(&format!("attempts/{aid}/started"), body, Some(&key))
             .await
         {
             Ok(_) => {

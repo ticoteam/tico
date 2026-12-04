@@ -511,6 +511,15 @@ def test_a_refreshed_chatgpt_login_comes_back_only_from_the_run_that_had_it(api)
         assert (
             json.loads(MS.value_of(c, api.app.state.vault.cipher, MS.row(c, sid)))["tokens"]["refresh_token"] == "r-9"
         )
+    # A live lease recorded under the retired computer-binding delivery never writes a login back.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE attempt_subscriptions SET delivery='legacy' WHERE attempt_id=?", (second["id"],))
+    retired = {**late, "attempt": second["id"], "revision": 3, "value": codex_file(refresh="r-10")}
+    post(api, "runner-model-subscription-refresh", retired, m["token"], expected=409)
+    with api.app.state.store.read() as c:
+        assert (
+            json.loads(MS.value_of(c, api.app.state.vault.cipher, MS.row(c, sid)))["tokens"]["refresh_token"] == "r-9"
+        )
 
 
 def test_a_reconnect_confirms_then_restarts_runs_on_the_old_value_and_their_late_refusal_leaves_the_new_one(api):

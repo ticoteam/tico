@@ -1796,22 +1796,21 @@ def runtime(
         validate_identity(c, who)
         from . import model_subscriptions
 
-        subscriptions = []
-        if who.attempt_id and (
-            payer := c.execute(
-                "SELECT s.delivery FROM attempt_subscriptions s JOIN attempts a ON a.id=s.attempt_id "
+        # A turn's payer reaches it only as its own attempt credential: an older or retired delivery waits for a new
+        # claim rather than running on the bot's ordinary grants.
+        if (
+            who.attempt_id
+            and c.execute(
+                "SELECT 1 FROM attempt_subscriptions s JOIN attempts a ON a.id=s.attempt_id "
                 "WHERE s.attempt_id=? AND s.runtime=a.handed_runtime AND s.delivery IN ('','agent','legacy') "
                 "AND (? IS NULL OR s.runtime=?)",
                 (who.attempt_id, subscription_runtime, subscription_runtime),
             ).fetchone()
         ):
-            if payer["delivery"] == "legacy" and (legacy := model_subscriptions.legacy_credential(c, vault, who)):
-                subscriptions.append(legacy)
-            else:
-                request.app.state.execution.return_payer_claim(c, who.runner_id, who.attempt_id)
-                return JSONResponse(
-                    {"error": "payer_wait", "detail": model_subscriptions.PAYER_UNAVAILABLE}, status_code=409
-                )
+            request.app.state.execution.return_payer_claim(c, who.runner_id, who.attempt_id)
+            return JSONResponse(
+                {"error": "payer_wait", "detail": model_subscriptions.PAYER_UNAVAILABLE}, status_code=409
+            )
         values = []
         relationship = who.actor == relationship_runs.ACTOR
         explicit = explicitly_granted(c, who.actor)
@@ -1882,7 +1881,6 @@ def runtime(
         values += tool_settings.runtime_items(c, held, {v['env'] for v in values if v.get('env')})
         return {
             'credentials': values,
-            **({'subscriptions': subscriptions} if subscriptions else {}),
             **({'mcp_servers': servers} if servers else {}),
             **({'subscription_activated': False} if subscription_runtime else {}),
         }

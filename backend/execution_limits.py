@@ -575,7 +575,7 @@ def limit_lifted(c: Any, settings: Any, bot: Any, attempt_id: Any, finished: Any
         return "model"
     paid = c.execute(
         "SELECT a.handed_runtime,a.handed_model FROM attempts a JOIN attempt_subscriptions s ON s.attempt_id=a.id "
-        "AND s.runtime=a.handed_runtime WHERE a.id=? AND s.delivery IN ('claim','agent','legacy')",
+        "AND s.runtime=a.handed_runtime WHERE a.id=? AND s.delivery IN ('claim','agent')",
         (attempt_id,),
     ).fetchone()
     if (

@@ -1,5 +1,5 @@
-"""The route spellings after the v0.2.21 rename layer went: the canonical path answers; the old spellings that rc.1
-clients still call (backend/legacy_spellings.py) answer the same handler, marked deprecated; every other old spelling
+"""The route spellings after the v0.2.21 rename layer went: the canonical path answers; the old spellings that
+clients at the runner floor still call (backend/legacy_spellings.py) answer the same handler, marked deprecated; every other old spelling
 is gone."""
 
 import pytest
@@ -24,6 +24,8 @@ REMOVED = [
     "/api/v2/integrations",
     "/api/v2/runners/{rid}/restart",
     "/api/v2/runners/{rid}/logins",
+    "/api/people",
+    "/api/v2/integrations/{service}/queries",
 ]
 
 

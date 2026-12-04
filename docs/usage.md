@@ -69,18 +69,23 @@ The owner and the admins see every bot. Anyone else sees the bots they own. A bo
 
 ## Limits
 
-A limit is a cap in estimated USD per 30 minutes, day, week or month, set at three levels.
+**Limits** (`/limits`, in the top-level sidebar) is the single place to see what is currently stopped (**Right now**), change operational **Money** and **Pace** caps, and adjust or release the **Safety net** runaway guard. Legacy links to Usage > Limits (`/company/usage?view=limits`) redirect directly to `/limits`.
 
-- **A bot**: its own limits; the team has a default (**Each bot**) for bots with none of their own. The owner of a bot may set its
+Unified API: `GET /api/v2/limits?scope=company|team:<id>|bot:<slug>` (viewer-filtered), `PATCH /api/v2/limits` (delegates to each owning store with person-only / Confirm gates), and `POST /api/v2/limits/release` (targeted runaway-only release with optional `hold_id` incident binding).
+
+**Person override rule:** Your own typed words pass Pace limits and the runaway guard, and still count — except a task cap someone set on what you send a person. Money limits and Company pause stop everyone.
+
+### Money limits
+
+A spend limit is a cap in estimated USD per 30 minutes, day, week or month, set at three levels:
+
+- **A bot**: its own limits; the team has a default (**Each agent by default**) for bots with none of their own. The owner of a bot may set its
   limit, no higher than the team default.
 - **A group** (department): the combined spend of the group's bots, and of the bots in groups nested under it.
 - **The whole team**: the combined spend of every bot. Set it to keep all the bots together under what a shared subscription or
   budget can take in an hour, so they slow down before the provider stops them for hours.
 
-Usage > **Limits** is one table of every limit: the default and the whole team, then each group and bot with a limit of its own.
-**Add limit** adds any group or bot; change several and save them together. A bar under an amount is what that window has spent.
-The owner and administrators set the default, group and team limits; a group's lead sets the group's and its bots'. A bot's
-Usage row and Settings > Bots open its limit too. None is set until someone sets it.
+On `/limits`, **Money** also surfaces company caps for **Decide**, **Routines** (read-only summary linking to Routines), **Letters**, and **Phone alerts**, plus the **Count plan runs** toggle. A bar under an amount shows what that window has spent. The owner and administrators set company defaults and pools; a group's lead sets their group's pool and its bots'. None is set until someone sets it.
 
 - At 80% of a limit, one message goes to the bot's owner (else the team owner); for a group or the team, to the team owner. A chip
   shows on the bot's Usage row.
@@ -110,7 +115,7 @@ Usage row and Settings > Bots open its limit too. None is set until someone sets
 
 Hand-off caps, run budgets and loop guards are separate safety controls. The limits on this page do not replace them.
 
-**Clear automatic queue** (Usage, owner and administrators) cancels queued automatic wakes and waits for the whole team
+**Clear automatic queue** (Limits > Safety net, owner and administrators) cancels queued automatic wakes and waits for the whole team
 or one group and its subgroups. Tasks stay in their stage. Messages from people stay queued, including Tico's notices
 carrying their messages or reporting their own acts. A run that has already started finishes. `POST
 /api/v2/usage/queues/purge` with `{"scope": "company"}` or `{"scope": "group:<id>"}`.

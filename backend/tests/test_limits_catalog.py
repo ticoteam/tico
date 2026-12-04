@@ -633,3 +633,234 @@ def test_patch_all_targets_validation_team_scope_routines_and_finance_hook(api):
         bid = next(iter(budgets))
         assert fin.can_read_budget(c, "human:ana", bid) is True
         assert fin.can_read_budget(c, "human:cara", bid) is False
+
+
+def test_wave2_pace_overrides_turn_budgets_storage_and_hold_id_binding(api):
+    from backend import limits
+
+    store = api.app.state.store
+
+    # 1. Pace override company default (task.auto_run) + optimistic revision + no_limit + use_default + RBAC.
+    cat = get(api, "limits")
+    auto_row = next(r for r in cat["pace"]["rows"] if r["id"] == "task.auto_run")
+    assert auto_row["can_edit"] is True and auto_row["target"] == "pace_override"
+    min_w = next(w for w in auto_row["windows"] if w["window"] == "min")
+    assert min_w["ceiling"] == 2 and min_w["revision"] == 0
+
+    # Non-admin rejected; missing expected_revision -> 409; 0 without no_limit / contradictory count+use_default -> 422.
+    _patch(
+        api,
+        "limits",
+        {"target": "pace_override", "action": "task.auto_run", "window": "min", "count": 5, "expected_revision": 0},
+        token="cara-test",
+        expected=403,
+    )
+    _patch(
+        api,
+        "limits",
+        {"target": "pace_override", "action": "task.auto_run", "window": "min", "count": 5},
+        expected=422,
+    )
+    _patch(
+        api,
+        "limits",
+        {"target": "pace_override", "action": "task.auto_run", "window": "min", "count": 0, "expected_revision": 0},
+        expected=422,
+    )
+    _patch(
+        api,
+        "limits",
+        {
+            "target": "pace_override",
+            "action": "task.auto_run",
+            "window": "min",
+            "count": 0,
+            "use_default": True,
+            "expected_revision": 0,
+        },
+        expected=422,
+    )
+    _patch(
+        api,
+        "limits",
+        {"target": "pace_override", "action": "bad.act", "window": "min", "count": 5, "expected_revision": 0},
+        expected=422,
+    )
+    _patch(
+        api,
+        "limits",
+        {"target": "pace_override", "action": "task.auto_run", "window": "sec", "count": 5, "expected_revision": 0},
+        expected=422,
+    )
+    _patch(
+        api,
+        "limits",
+        {
+            "target": "pace_override",
+            "action": "task.auto_run",
+            "scope_id": "bot:ops",
+            "window": "min",
+            "count": 5,
+            "expected_revision": 0,
+        },
+        expected=422,
+    )
+
+    after_set = _patch(
+        api,
+        "limits",
+        {"target": "pace_override", "action": "task.auto_run", "window": "min", "count": 6, "expected_revision": 0},
+    )
+    auto_after = next(r for r in after_set["pace"]["rows"] if r["id"] == "task.auto_run")
+    min_after = next(w for w in auto_after["windows"] if w["window"] == "min")
+    assert min_after["ceiling"] == 6 and min_after["origin"] == "company" and min_after["revision"] == 1
+
+    # Stale expected_revision returns 409.
+    _patch(
+        api,
+        "limits",
+        {"target": "pace_override", "action": "task.auto_run", "window": "min", "count": 9, "expected_revision": 0},
+        expected=409,
+    )
+
+    # no_limit sets 0; use_default clears back to code default (2).
+    after_nl = _patch(
+        api,
+        "limits",
+        {
+            "target": "pace_override",
+            "action": "task.auto_run",
+            "window": "min",
+            "no_limit": True,
+            "expected_revision": 1,
+        },
+    )
+    min_nl = next(
+        w
+        for w in next(r for r in after_nl["pace"]["rows"] if r["id"] == "task.auto_run")["windows"]
+        if w["window"] == "min"
+    )
+    assert min_nl["ceiling"] == 0 and min_nl["revision"] == 2
+    after_def = _patch(
+        api,
+        "limits",
+        {
+            "target": "pace_override",
+            "action": "task.auto_run",
+            "window": "min",
+            "use_default": True,
+            "expected_revision": 2,
+        },
+    )
+    min_def = next(
+        w
+        for w in next(r for r in after_def["pace"]["rows"] if r["id"] == "task.auto_run")["windows"]
+        if w["window"] == "min"
+    )
+    # Revision stays monotonic after clear (3), preventing ABA clear-and-recreate overwrites by a stale rev=1 editor!
+    assert min_def["ceiling"] == 2 and min_def["origin"] == "default" and min_def["revision"] == 3
+    _patch(
+        api,
+        "limits",
+        {"target": "pace_override", "action": "task.auto_run", "window": "min", "count": 4, "expected_revision": 1},
+        expected=409,
+    )
+    # Recreating advances to revision 4; a stale rev=1 save still fails 409.
+    after_re = _patch(
+        api,
+        "limits",
+        {"target": "pace_override", "action": "task.auto_run", "window": "min", "count": 4, "expected_revision": 3},
+    )
+    min_re = next(
+        w
+        for w in next(r for r in after_re["pace"]["rows"] if r["id"] == "task.auto_run")["windows"]
+        if w["window"] == "min"
+    )
+    assert min_re["ceiling"] == 4 and min_re["revision"] == 4
+    _patch(
+        api,
+        "limits",
+        {"target": "pace_override", "action": "task.auto_run", "window": "min", "count": 99, "expected_revision": 1},
+        expected=409,
+    )
+
+    # 2. Per-bot pace_override for bot.run (404 on unknown bot; valid save stored in limit_overrides).
+    _patch(
+        api,
+        "limits",
+        {
+            "target": "pace_override",
+            "action": "bot.run",
+            "scope_id": "bot:missing",
+            "window": "min",
+            "count": 10,
+            "expected_revision": 0,
+        },
+        expected=404,
+    )
+    bot_cat = _patch(
+        api,
+        "limits",
+        {
+            "target": "pace_override",
+            "action": "bot.run",
+            "scope": "bot:ops",
+            "scope_id": "bot:ops",
+            "window": "min",
+            "count": 12,
+            "expected_revision": 0,
+        },
+    )
+    bot_run_row = next(r for r in bot_cat["pace"]["rows"] if r["id"] == "bot.run")
+    assert bot_run_row["origin"] == "own" and bot_run_row["windows"][0]["ceiling"] == 12
+
+    # 3. Turn budgets default & per-bot overrides persist in limit_overrides under action='runaway'.
+    _patch(api, "limits", {"target": "runaway_default", "turns_per_hour": 111, "turns_per_day": 1111})
+    with store.read() as c:
+        comp_ovs = limits.get_overrides(c, "company", "runaway")
+        assert comp_ovs["hr"]["ceiling"] == 111 and comp_ovs["day"]["ceiling"] == 1111
+
+    # 4. Runaway release binds to hold_id so a stale incident click never releases a newer hold.
+    with store.transaction() as c:
+        hold = holds.put(
+            c,
+            holds.RUNAWAY,
+            "bot",
+            "ops",
+            actor=H.TICO_ACTOR,
+            reason="Tico stopped Ops: 111 runs in the last hour.",
+            details={"window": "hour", "runs": 111, "budget": 111},
+        )
+    cat_held = get(api, "limits?scope=bot:ops")
+    assert cat_held["safety"]["hold_id"] == hold["id"]
+    stale = post(api, "limits/release", {"bot": "ops", "hold_id": "stale-hold-id"})
+    assert stale["released"] is False
+    with store.read() as c:
+        assert turn_budgets.get(c, "ops").get("hold_id") == hold["id"]
+    matched = post(api, "limits/release", {"bot": "ops", "hold_id": hold["id"]})
+    assert matched["released"] is True
+
+    # 5. SettingsAdmin undo of a bot turn_budget change restores both bot_settings and limit_overrides.
+    bot_before = get(api, "limits?scope=bot:ops")
+    rev_b = bot_before["safety"]["revision"]
+    bot_after = _patch(
+        api,
+        "limits",
+        {
+            "target": "runaway_bot",
+            "scope": "bot:ops",
+            "scope_id": "ops",
+            "expected_revision": rev_b,
+            "turns_per_hour": 42,
+        },
+    )
+    rev_u = bot_after["safety"]["revision"]
+    with store.read() as c:
+        chg = c.execute(
+            "SELECT id FROM settings_changes WHERE bot='ops' AND field='turn_budget' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        assert chg is not None
+        assert limits.get_overrides(c, "bot:ops", "runaway")["hr"]["ceiling"] == 42
+    post(api, f"settings/history/{chg['id']}/undo", {"expected_revision": rev_u})
+    with store.read() as c:
+        assert "hr" not in limits.get_overrides(c, "bot:ops", "runaway")

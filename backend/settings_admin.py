@@ -1343,6 +1343,10 @@ class SettingsAdmin:
             return self.identity_of(self.definition(c, bot))
         if field == report_managers.KEY:
             return report_managers.switch_on(_json(config["config"], {}) or {})
+        if field == "turn_budget":
+            from . import turn_budgets
+
+            return turn_budgets.own_for_bot(c, bot, _json(config["config"], {}) or {})
         raise ValueError(field)
 
     def record(self, c, actor, bot, field, before, after, transition_id=None):

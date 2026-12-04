@@ -2154,11 +2154,6 @@ impl Runner {
         // the same. An older server refuses the field (`run_timings`).
         if crate::follow::feature("run_timings") {
             if let Some(timings) = crate::flight::timings(&aid) {
-                let timings = if crate::follow::feature("run_timings_turn") {
-                    timings
-                } else {
-                    crate::flight::legacy(timings)
-                };
                 completion.insert("timings".into(), timings);
             }
         }

@@ -18,7 +18,6 @@ from backend.tests.helpers.model_keys import (
     fetch,
     legacy,
     listed,
-    report,
     setup,
     shared_before,
 )
@@ -466,8 +465,8 @@ def test_dropping_computer_keys_keeps_each_computer_on_what_it_signs_in_with(env
 
 def test_a_switch_to_an_api_key_the_runner_committed_keeps_its_key(environment):
     """A Switch to API key (`to_key`) past its commit point when the server upgrades: the runner may have put the staged
-    key in place and signed the subscription out, with its `done` report still to come. The key stays in the vault and
-    is given to the computer, so the key fetch keeps handing it out, and the report is taken when it arrives."""
+    key in place and signed the subscription out. The key stays in the vault and is given to the computer, so the key
+    fetch keeps handing it out."""
     api = setup(environment)
     box = computer(api, "Delta", source="shared")
     with api.app.state.store.transaction() as c:
@@ -482,14 +481,12 @@ def test_a_switch_to_an_api_key_the_runner_committed_keeps_its_key(environment):
         DROP.up(c)
     assert given(api) == {(box["runner_id"], "codex"): ("OpenAI API · Delta", key)}
     assert fetch(api, box)["credentials"] == [{"env": "OPENAI_API_KEY", "value": OWN, "source": "computer"}]
-    assert report(api, box, lid, "done")["state"] == "done"
-    assert fetch(api, box)["credentials"] == [{"env": "OPENAI_API_KEY", "value": OWN, "source": "computer"}]
 
 
 def test_a_switch_to_a_subscription_with_a_lost_commit_keeps_the_key_it_runs_on(environment):
     """A Switch to subscription (`to_subscription`) already `finishing` when the server upgrades: the commit's answer may
-    have been lost, or the install failed, and the runner kept or put back its key. The key stays given and handed
-    out, the job keeps running, and its verdict, either way, is taken without taking the key away."""
+    have been lost, or the install failed, and the runner kept or put back its key. The key stays given and the job is
+    left to the runner."""
     api = setup(environment)
     boxes = [computer(api, name, source="shared") for name in ("Echo", "Foxtrot")]
     with api.app.state.store.transaction() as c:
@@ -504,10 +501,6 @@ def test_a_switch_to_a_subscription_with_a_lost_commit_keeps_the_key_it_runs_on(
         assert [c.execute("SELECT state FROM model_logins WHERE id=?", (lid,)).fetchone()[0] for lid in jobs] == [
             "finishing"
         ] * 2
-    for box, lid, verdict in zip(boxes, jobs, ("failed", "signed_in")):
-        assert report(api, box, lid, verdict)["state"] == verdict
-        assert fetch(api, box) == {"credentials": []}
-    assert given(api) == {(box["runner_id"], "codex"): ("Team OpenAI", team) for box in boxes}
 
 
 def test_the_computer_key_routes_say_where_keys_are_changed_now(environment):

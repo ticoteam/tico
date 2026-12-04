@@ -86,16 +86,6 @@ def call(api, method, path, body=None, who=None, expected=200):
     return r.json()
 
 
-def report(api, machine, lid, state, message=""):
-    r = api.post(
-        f"/api/v2/runner-logins/{lid}/report",
-        json={"state": state, "message": message},
-        headers={"Authorization": "Bearer " + machine["token"], "Idempotency-Key": uuid.uuid4().hex},
-    )
-    assert r.status_code == 200, r.text
-    return r.json()
-
-
 def fetch(api, machine, login="", runtime="codex"):
     params = {"runtime": runtime, **({"login": login} if login else {})}
     r = api.get(

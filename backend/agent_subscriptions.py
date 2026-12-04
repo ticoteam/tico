@@ -216,7 +216,7 @@ class Payment:
     until: datetime | None = None
     update: bool = False
     held_subscription: str = ""
-    delivery: Literal["claim", "legacy", "model_exit"] = "claim"
+    delivery: Literal["claim", "model_exit"] = "claim"
     exit_computer: Any = None
     # The plan's name when it waits for its usage limit to reset at `until` (the chat says so, backend/wait_reasons.py).
     limited: str = ""
@@ -260,7 +260,7 @@ class Inputs:
         return self.memo[full]
 
 
-def prime(c: Connection, bots: list[str], *, legacy: bool = False) -> None:
+def prime(c: Connection, bots: list[str]) -> None:
     """Share payer inputs across readiness views in this snapshot."""
     values = RC.cache(c)
     if values is None:
@@ -274,13 +274,6 @@ def prime(c: Connection, bots: list[str], *, legacy: bool = False) -> None:
         for (_, runtime), candidates in snapshot.candidates.items()
         for sub in candidates
     }
-    if legacy:
-        for (_, runtime), binding in MS._given(c).items():
-            logins.update(
-                HOLD._login("", HOLD.subscription_login(sub["id"]), runtime)
-                for sub in (binding["members"] if binding.get("person") else [binding])
-                if sub["id"]
-            )
     holds.prime(c, holds.LOGIN_LIMIT, "login", logins)
 
 
@@ -349,8 +342,8 @@ def _pool_members(c: Connection, people: set[str]) -> dict[str, list[str]]:
 
 
 def live_turns(c: Connection, subscription_ids: list[str], *, exclude: str | None = None) -> dict[str, int]:
-    """{subscription_id: turns holding a place} across the team, including legacy delivery and excluding shell
-    sign-ins. Parked managed starts (no unexpired start_until) and expired leases do not count."""
+    """{subscription_id: turns holding a place} across the team, excluding shell sign-ins. Parked managed starts (no
+    unexpired start_until) and expired leases do not count."""
     if not subscription_ids:
         return {}
     now = H.now()
@@ -377,7 +370,7 @@ def live_turns(c: Connection, subscription_ids: list[str], *, exclude: str | Non
 def plan_at_limit(c: Connection, aid: str, handed_runtime: str | None) -> bool:
     """Whether `aid`'s bound owned plan already holds at least `max_live_turns` other active turns.
 
-    Only per-turn deliveries (`claim`, `model_exit`) enforce the limit: legacy computer-wide sign-ins never do.
+    Only per-turn deliveries (`claim`, `model_exit`) enforce the limit.
     During `claim`, `start_places.admit` runs before `attempt_subscriptions` is written (the claim just checked
     `for_runner`), so no row exists yet and this returns False.
     """
@@ -472,7 +465,6 @@ def resolve(
     loads: Any = None,
     job: str | None = None,
     inputs: Inputs | None = None,
-    prefer: str = "",
     exclude: str = "",
     enforce_live_limit: bool = True,
 ) -> Payment | None:
@@ -547,7 +539,7 @@ def resolve(
             full.append(rank)
         else:
             eligible.append(rank)
-    for _, _, _, sub in sorted(eligible, key=lambda candidate: (candidate[2] != prefer, *candidate[:3])):
+    for _, _, _, sub in sorted(eligible, key=lambda candidate: candidate[:3]):
         if MS.payer_readable(c, sub):
             return Payment(sub)
     readable_full = [
@@ -603,8 +595,9 @@ def for_runner(
     if runtime not in snapshot.picks[bot]:
         return None
     caps: list[str] = H._json(runner["capabilities"], []) or []
-    per_turn = CAPABILITY in caps
-    current = MS.legacy_current(c, runner["id"], runtime, caps, loads)
+    # A turn's payer reaches it only as that turn's own credential (attempt_credentials_v1), whatever the plans' state.
+    if CAPABILITY not in caps:
+        return Payment(None, f"Update {runner['label'] or 'this computer'}", update=True)
     payment = resolve(
         c,
         bot,
@@ -613,9 +606,7 @@ def for_runner(
         loads=loads,
         job=job,
         inputs=snapshot,
-        prefer=current["id"] if current else "",
-        # A legacy runner uses the computer's current sign-in across turns.
-        enforce_live_limit=enforce_live_limit and per_turn,
+        enforce_live_limit=enforce_live_limit,
     )
     if payment is None or payment.subscription is None:
         return payment
@@ -642,11 +633,7 @@ def for_runner(
 
         if claude_login.refresh_pending(c, sub["id"]):
             return Payment(None, f"{sub['name']}: refreshing sign-in")
-    if per_turn:
-        return payment
-    if current and (current["id"], current["revision"]) == (sub["id"], sub["revision"]):
-        return replace(payment, delivery="legacy")
-    return Payment(None, f"Update {runner['label'] or 'this computer'}", update=True)
+    return payment
 
 
 def claim_entry(runtime: str, payment: Payment) -> Row:
@@ -662,43 +649,17 @@ def provider_runners(c: Connection, sub: Row) -> set[str]:
     """Computers that can run a configured provider, including a plan waiting to be refreshed."""
     spec = MS.KINDS[sub["kind"]]
     rows = c.execute(
-        "SELECT DISTINCT r.id,r.capabilities,g.subscription_id AS bound,g.person AS bound_pool,"
-        "CASE WHEN g.person<>'' THEN EXISTS ("
-        "SELECT 1 FROM attempt_subscriptions s JOIN attempts live ON live.id=s.attempt_id "
-        "WHERE s.subscription_id=? AND s.delivery='legacy' AND live.runner_id=r.id "
-        "AND live.state IN ('leased','running') AND live.stop_requested_at IS NULL) END AS legacy_live "
-        "FROM agent_subscriptions p "
+        "SELECT DISTINCT r.id,r.capabilities FROM agent_subscriptions p "
         "JOIN bots b ON b.id=p.bot AND b.state='active' JOIN assignments a ON a.bot=p.bot "
         "JOIN runners_with_state r ON r.id=a.runner_id AND r.revoked_at IS NULL "
-        "LEFT JOIN computer_subscriptions g ON g.runner_id=r.id AND g.runtime=p.runtime "
         "LEFT JOIN credential_grants parent ON parent.id=p.parent_grant LEFT JOIN bot_config bc ON bc.bot=p.bot "
         "WHERE (p.parent_grant IS NULL OR (parent.id IS NOT NULL AND parent.revoked_at IS NULL "
         "AND parent.subject='human:'||bc.owner_id AND parent.credential_id=?)) AND p.runtime=? AND (p.subscription_id=? OR "
         "(?='subscription' AND p.kind='pool' AND p.person=?))",
-        (sub["id"], sub["credential_id"], spec["runtime"], sub["id"], spec["billing"], sub["owner_id"]),
+        (sub["credential_id"], spec["runtime"], sub["id"], spec["billing"], sub["owner_id"]),
     )
-    allowed: set[str] = set()
-    for r in rows:
-        caps: list[str] = H._json(r["capabilities"], []) or []
-        if not MS.carries(sub["kind"], caps):
-            continue
-        if CAPABILITY in caps or (
-            "model_subscriptions_v1" in caps
-            and (sub["kind"] != "claude_login" or claude_login.CAPABILITY in caps)
-            and (
-                r["bound"] == sub["id"]
-                or (
-                    r["bound_pool"]
-                    and r["bound_pool"] == sub["owner_id"]
-                    and (
-                        r["legacy_live"]
-                        or (
-                            (current := MS.legacy_current(c, r["id"], spec["runtime"], caps))
-                            and current["id"] == sub["id"]
-                        )
-                    )
-                )
-            )
-        ):
-            allowed.add(r["id"])
-    return allowed
+    return {
+        r["id"]
+        for r in rows
+        if CAPABILITY in (caps := H._json(r["capabilities"], []) or []) and MS.carries(sub["kind"], caps)
+    }

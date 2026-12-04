@@ -1124,11 +1124,7 @@ impl Runner {
             if crate::lanes::hold_refused(&e.detail, body) {
                 continue;
             }
-            if body.get("commit").is_some() && e.detail.contains("body.commit") {
-                // A server rolled back since it said it takes the commit: it waits for `runners/desired` to say so again.
-                body.as_object_mut().unwrap().remove("commit");
-                crate::follow::shared().inspect(|f| f.drop_commit());
-            } else if capacity_refused(&e.detail) && body["capacity"].as_u64().unwrap_or(0) > 32 {
+            if capacity_refused(&e.detail) && body["capacity"].as_u64().unwrap_or(0) > 32 {
                 // A server from before larger capacities accepts at most 32 and never hands out more turns
                 // than the runner reports, so after a rollback the runner keeps working at 32.
                 body["capacity"] = json!(32);

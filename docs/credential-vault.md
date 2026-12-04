@@ -389,9 +389,8 @@ bound to the subscription), saved through the vault's keyed request fingerprint,
 gets the same value from a sign-in on a computer, which sends it once in its own request, outside the sign-in relay and
 any request receipt; the browser never holds it. Bots, the
 Assistant or Agent Ops acting for a person, and support sessions cannot save one. The hub records the turn's payer in
-`attempt_subscriptions` and sends its value with the claim to current runners. Older runners read it from
-`credential-runtime` with the live run token while the computer's binding matches the turn's payer. The hub records
-each of those reads as `subscription.sent_to_computer`.
+`attempt_subscriptions` and sends its value with the claim, as the turn's own credential; a runner without per-turn
+credentials is asked to update instead.
 
 **A pairing's agent credential is not in the vault.** From approval until the Hermes or OpenClaw profile collects it, the
 minted credential waits in `agent_pairings.token` sealed to a public key derived from the pairing secret, which only the

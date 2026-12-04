@@ -426,3 +426,161 @@ def test_a_run_is_charged_to_its_engine_task_and_never_to_a_wake_keys_stray_pref
     )
     assert task_wakes.charged_task(c, stray) is None  # its key names no engine task: charged to none, as admitted
     assert task_wakes.charged_task(c, "no-such-message") is None
+
+
+def test_limit_overrides_precedence_revisions_and_no_limit(c):
+    from backend.store import Problem
+
+    # Default ceiling for bot.run is 30/min (no unused hr/day).
+    assert limits.CEILINGS["bot.run"] == {"min": 30}
+    assert limits.ceilings("bot.run", scope="bot:ops", conn=c) == {"min": 30}
+
+    # Company override overrides code default; expected_revision=0 succeeds for first write.
+    r1 = limits.set_override(c, "company", "bot.run", "min", 5, "human:ana", expected_revision=0)
+    assert r1["revision"] == 1
+    assert limits.ceilings("bot.run", scope="bot:ops", conn=c) == {"min": 5}
+
+    # Stale revision fails with 409.
+    with pytest.raises(Problem) as exc:
+        limits.set_override(c, "company", "bot.run", "min", 8, "human:ana", expected_revision=0)
+    assert exc.value.status == 409
+
+    # Per-scope override beats company override, and 0 means no limit.
+    limits.set_override(c, "bot:ops", "bot.run", "min", 2, "human:ana", expected_revision=0)
+    assert limits.ceilings("bot.run", scope="bot:ops", conn=c) == {"min": 2}
+    assert limits.ceilings("bot.run", scope="bot:other", conn=c) == {"min": 5}
+    for n in range(2):
+        assert isinstance(limits.take(c, f"r{n}", {"bot:ops": "bot.run"}, now_ms=T0 + n), limits.Admit)
+    assert isinstance(limits.take(c, "r2", {"bot:ops": "bot.run"}, now_ms=T0 + 2), limits.Limited)
+
+    # Explicit per-pair override beats DB override.
+    assert isinstance(
+        limits.take(c, "r2", {"bot:ops": "bot.run"}, overrides={("bot:ops", "bot.run"): {"min": 0}}, now_ms=T0 + 2),
+        limits.Admit,
+    )
+
+    # Clear per-scope override falls back to company override (5).
+    with pytest.raises(Problem) as exc2:
+        limits.clear_override(c, "bot:ops", "bot.run", "min", expected_revision=99)
+    assert exc2.value.status == 409
+    assert limits.clear_override(c, "bot:ops", "bot.run", "min", expected_revision=1) is True
+    assert limits.clear_override(c, "bot:ops", "bot.run", "min") is False
+    assert limits.ceilings("bot.run", scope="bot:ops", conn=c) == {"min": 5}
+
+
+def test_mixed_semantics_refuse_beats_defer(c):
+    # Hit a defer action with a long wait (1 hour) AND a refuse action with a short wait (1 min).
+    caps = {
+        "task.auto_run": {"hr": 1},  # DEFER
+        "bot.message": {"min": 1},  # REFUSE
+    }
+    assert isinstance(
+        limits.take(c, "a", {"task:1": "task.auto_run", "conv:1": "bot.message"}, overrides=caps, now_ms=T0),
+        limits.Admit,
+    )
+    res = limits.take(c, "b", {"task:1": "task.auto_run", "conv:1": "bot.message"}, overrides=caps, now_ms=T0 + 1000)
+    assert isinstance(res, limits.Limited)
+    assert res.semantics == limits.REFUSE
+    assert res.action == "bot.message"
+    assert res.readmit_at == T0 + 3_600_000  # overall readmit still covers all full windows
+
+
+def test_readmit_raised_bounded_batch_and_durable_continuation(c, general, monkeypatch):
+    # Create 3 deferred jobs on the same task limited hold, set READMIT_AT_MOST=2 to verify bounded continuation.
+    monkeypatch.setattr(limits, "READMIT_AT_MOST", 2)
+    row = X.new_task(c, ANA, "Bounded readmit task", assignee=BUILDER)
+    j1 = _start_job(c, row["id"])
+    bot_id = j1["bot_id"]
+    extra_jobs = [j1]
+    for k in range(2):
+        mid = H.new_id()
+        jid = H.new_id()
+        c.execute(
+            "INSERT INTO messages (id, conversation_id, sender_id, recipient_id, kind, body, refs, created_at) "
+            "VALUES (?,?,?,?,'message',?,'{}',?)",
+            (mid, row["conversation_id"], ANA, BUILDER, f"Auto {k}", H.shift(H.now(), seconds=k + 1)),
+        )
+        c.execute(
+            "INSERT INTO jobs (id, bot_id, message_id, state, created_at) VALUES (?,?,?,'queued',?)",
+            (jid, bot_id, mid, H.shift(H.now(), seconds=k + 1)),
+        )
+        extra_jobs.append({"id": jid, "bot_id": bot_id})
+
+    until_ms = limits.ms(H.shift(H.now(), hours=1))
+    lim = _limited(until_ms, action="task.auto_run", scope=f"task:{row['id']}")
+    for j in extra_jobs:
+        hold = limits.defer_job(c, j, lim, task_id=row["id"])
+    assert len(limits.json.loads(hold["details"])["jobs"]) == 3, (
+        hold["details"],
+        c.execute("SELECT id, state, held, hold_kind FROM jobs").fetchall(),
+    )
+
+    # Raising releases at most 2 jobs immediately; 3rd stays held with hold_until=now, hold stays OPEN!
+    released1 = limits.readmit_raised(c, f"task:{row['id']}", "task.auto_run", "human:ana")
+    assert len(released1) == 2
+    open_hold = c.execute("SELECT released_at, released_how FROM holds WHERE id=?", (hold["id"],)).fetchone()
+    assert open_hold["released_at"] is None  # hold stays open while 3rd job is still deferred
+
+    # Next readmit_due tick finishes draining the 3rd job and closes the hold as `raised` by `human:ana`!
+    released2 = limits.readmit_due(c)
+    assert len(released2) == 1
+    closed_hold = c.execute(
+        "SELECT released_at, released_how, released_by_id FROM holds WHERE id=?", (hold["id"],)
+    ).fetchone()
+    assert closed_hold["released_at"] is not None
+    assert closed_hold["released_how"] == "raised"
+    assert closed_hold["released_by_id"] == "human:ana"
+
+
+def test_defer_job_prunes_stale_job_link_from_other_open_limited_hold(c, general):
+    # If job j1 was deferred under bot.run and later deferred under task.auto_run while bot.run's hold is still open
+    # (holding another job j2), raising bot.run must NOT unhold j1.
+    row = X.new_task(c, ANA, "Cross-hold task", assignee=BUILDER)
+    j1 = _start_job(c, row["id"])
+    mid2, jid2 = H.new_id(), H.new_id()
+    c.execute(
+        "INSERT INTO messages (id, conversation_id, sender_id, recipient_id, kind, body, refs, created_at) "
+        "VALUES (?,?,?,?,'message','Second','{}',?)",
+        (mid2, row["conversation_id"], ANA, BUILDER, H.shift(H.now(), seconds=1)),
+    )
+    c.execute(
+        "INSERT INTO jobs (id, bot_id, message_id, state, created_at) VALUES (?,?,?,'queued',?)",
+        (jid2, j1["bot_id"], mid2, H.shift(H.now(), seconds=1)),
+    )
+    until_ms = limits.ms(H.shift(H.now(), hours=1))
+    bot_lim = _limited(until_ms, action="bot.run", scope="bot:builder")
+    task_lim = _limited(until_ms, action="task.auto_run", scope=f"task:{row['id']}")
+    limits.defer_job(c, j1, bot_lim, task_id=None)
+    limits.defer_job(c, {"id": jid2, "bot_id": j1["bot_id"]}, bot_lim, task_id=None)
+    # j1 moves to a task.auto_run hold: it is pruned from the still-open bot.run hold.
+    limits.defer_job(c, j1, task_lim, task_id=row["id"])
+    released = limits.readmit_raised(c, "bot:builder", "bot.run", "human:ana")
+    assert released == [jid2]
+    assert c.execute("SELECT held, hold_kind FROM jobs WHERE id=?", (j1["id"],)).fetchone()[:] == (1, "limited")
+
+
+def test_redesign_cutover_syncs_runaway_overrides(c, general):
+    from backend import redesign_migration as RM
+
+    limits.set_override(c, "company", "runaway", "hr", 20, "human:ana")
+    assert turn_budgets.team(c)["turns_per_hour"] == 20
+    turn_budgets.sync_team_overrides(c, {"turns_per_hour": 300}, "human:ana")
+    assert turn_budgets.team(c)["turns_per_hour"] == 300
+    turn_budgets.sync_bot_overrides(c, "builder", {"turns_per_hour": 55}, "human:ana")
+    assert turn_budgets.own_for_bot(c, "builder", {})["turns_per_hour"] == 55
+    assert hasattr(RM, "system_who")
+
+
+def test_every_ceiling_action_has_a_live_backend_caller():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    sources = "\n".join(
+        p.read_text(encoding="utf-8", errors="ignore")
+        for p in root.rglob("*.py")
+        if "tests" not in p.parts and p.name != "limits.py"
+    )
+    for action in limits.CEILINGS:
+        assert f'"{action}"' in sources or f"'{action}'" in sources, (
+            f"Dead CEILINGS entry with no live caller: {action}"
+        )

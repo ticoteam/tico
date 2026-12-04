@@ -468,14 +468,20 @@ def _write_message(
 
         wants = {f"conv:{conv['id']}": "bot.message"}
         if check_cap and cast(Any, threads).POSTING.get() is None:
-            taken = limits.take(conn, row["id"], wants, overrides={"bot.message": {"hr": H.CAP_PER_HOUR}})
+            cap_ov = (
+                {"bot.message": {"hr": H.CAP_PER_HOUR}}
+                if H.CAP_PER_HOUR != limits.CEILINGS["bot.message"]["hr"]
+                else None
+            )
+            taken = limits.take(conn, row["id"], wants, overrides=cap_ov)
             if isinstance(taken, limits.Limited):
                 n = taken.first.count
+                lim = taken.first.limit
                 H.refuse(
                     conn,
                     actor,
                     "cap",
-                    f"{n} messages in this conversation in the last hour; the cap is {H.CAP_PER_HOUR}",
+                    f"{n} messages in this conversation in the last hour; the cap is {lim}",
                 )
         else:
             limits.record(conn, row["id"], wants)

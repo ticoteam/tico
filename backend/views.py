@@ -1092,7 +1092,6 @@ def employees(request: Request, deps: Injected):
 
 
 @router.get("/api/humans")
-@router.get("/api/people", deprecated=True)  # rc.1 Letters list (ui/app/inboxes-letters.ts)
 def people(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth

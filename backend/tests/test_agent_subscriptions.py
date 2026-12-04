@@ -435,54 +435,31 @@ def test_claim_binds_each_agents_credential_and_keeps_it_out_of_receipts(api):
     assert choose(api, "ops", None, token=first_turn["token"], expected=403)
 
 
-@pytest.mark.parametrize("mismatch", [False, True])
-def test_old_runner_admits_only_turns_that_match_its_current_payer(api, mismatch):
+def test_a_runner_without_turn_credentials_is_asked_to_update_even_on_its_bound_plan(api):
+    """A runner without attempt_credentials_v1 cannot take a turn's own payer, so a paid turn waits for its update
+    rather than reusing the plan bound to the computer."""
     from backend.readiness import can_run
     from backend.start_places import summaries
 
     setup(api)
     company(api)
-    first = add(api)["id"]
-    second = add(api, secret="sk-ant-oat01-acme-provider-other-secret")["id"] if mismatch else first
+    sid = add(api)["id"]
     box = machine(api, signed_in=True)
-    assign(api, box, "cpo")
-    report(api, box, ["ops", "cpo"], modern=False)
-    with api.app.state.store.transaction() as c:
-        MS._set(c, box["runner_id"], "claude", first, "human:ana")
+    report(api, box, ["ops"], modern=False)
+    store = api.app.state.store
+    with store.transaction() as c:
+        MS._set(c, box["runner_id"], "claude", sid, "human:ana")
         model = providers.load(c)["model"]
-    choose(api, "ops", {"kind": "plan", "subscription_id": first})
-    choose(api, "cpo", {"kind": "plan", "subscription_id": second})
-    for bot in ("ops", "cpo"):
-        on(api, bot, "claude", model)
-        post(api, f"chat/{bot}", {"text": "Check the provider."})
-    with api.app.state.store.read() as c:
-        assert can_run(c, bot_id(c, "ops"), "claude")["can_run"] is True
-        readiness = can_run(c, bot_id(c, "cpo"), "claude")
-        if mismatch:
-            assert readiness["problem"] == "Update Test Mac"
-            counts = summaries(c, [box["runner_id"]], api.app.state.store.settings)
-            [wait] = counts[box["runner_id"]]["waits"]
-            assert wait["reason"] == "a runner update" and wait["count"] == 1
-        else:
-            assert readiness["can_run"] is True
-
-    cpo = claim(api, box, "cpo")
-    if mismatch:
-        assert cpo is None
-    else:
-        assert cpo and cpo["subscriptions"][0]["id"] == first
-    turn = claim(api, box, "ops")
-    assert turn and turn["credential_vault"] and "attempt_credential" not in turn
-    assert "attempt_credential_required" not in turn
-    assert turn["config"]["fallback"] == {"off": True} and not turn["gateway"]
-    assert turn["subscriptions"][0]["source"] == "computer"
-    [sent] = get(api, "credential-runtime", turn["token"])["subscriptions"]
-    assert sent["id"] == first and sent["value"] == TOKEN
-    post(api, f"attempts/{turn['id']}/started", {"thread_id": "legacy-payer"}, box["token"])
-
-    if mismatch:
-        report(api, box, ["ops", "cpo"])
-        assert claim(api, box, "cpo")["attempt_credential"]["id"] == second
+    choose(api, "ops", {"kind": "plan", "subscription_id": sid})
+    on(api, "ops", "claude", model)
+    post(api, "chat/ops", {"text": "Check the provider."})
+    with store.read() as c:
+        assert can_run(c, bot_id(c, "ops"), "claude")["problem"] == "Update Test Mac"
+        [wait] = summaries(c, [box["runner_id"]], store.settings)[box["runner_id"]]["waits"]
+        assert wait["reason"] == "a runner update" and wait["count"] == 1
+    assert claim(api, box, "ops") is None
+    report(api, box, ["ops"])
+    assert claim(api, box, "ops")["attempt_credential"]["id"] == sid
 
 
 def test_a_plan_at_its_usage_limit_is_named_in_the_chat_with_its_reset_and_switch_model(api):
@@ -628,8 +605,7 @@ def test_pool_wait_is_visible_in_health_and_rechecks_without_a_gateway_fallback(
     assert get(api, "bots/ops/subscriptions?last_turn=true", "ben-test")["last_turn"] is None
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_plan_live_turn_limit_across_computers_rotates_the_pool_and_waits_on_exact_picks(api, legacy):
+def test_plan_live_turn_limit_across_computers_rotates_the_pool_and_waits_on_exact_picks(api):
     from backend import views
     from backend.tests.helpers.shared_bots import revision
 
@@ -646,8 +622,6 @@ def test_plan_live_turn_limit_across_computers_rotates_the_pool_and_waits_on_exa
         box = boxes[bot] = machine(api, bot=bot, signed_in=bot != "finance")
         if bot == "finance":
             report(api, box, [bot], signed_in=False)
-        elif legacy:
-            report(api, box, [bot], modern=False)
         on(api, bot, "claude", model)
         choose(
             api, bot, {"kind": "pool", "person": "ana"} if bot == "cpo" else {"kind": "plan", "subscription_id": first}
@@ -657,16 +631,10 @@ def test_plan_live_turn_limit_across_computers_rotates_the_pool_and_waits_on_exa
         now = datetime.now(timezone.utc)
         reading(c, first, 40, now + timedelta(hours=1))
         reading(c, spare, 40, now + timedelta(hours=2))
-        if legacy:
-            MS._set(c, boxes["ops"]["runner_id"], "claude", first, "human:ana")
-            MS._set(c, boxes["cpo"]["runner_id"], "claude", first, "human:ana", "human:ana")
 
     ops = boxes["ops"]
     turn = claim(api, ops, "ops")
     assert turn["subscriptions"][0]["id"] == first
-    if legacy:
-        assert turn["subscriptions"][0]["source"] == "computer"
-        assert get(api, "credential-runtime", turn["token"])["subscriptions"][0]["id"] == first
 
     finance = boxes["finance"]
     assert claim(api, finance, "finance") is None
@@ -676,30 +644,25 @@ def test_plan_live_turn_limit_across_computers_rotates_the_pool_and_waits_on_exa
 
     cpo = boxes["cpo"]
     pooled = claim(api, cpo, "cpo")
-    if legacy:
-        assert pooled["subscriptions"][0]["id"] == first
-        assert pooled["subscriptions"][0]["source"] == "computer"
-        assert get(api, "credential-runtime", pooled["token"])["subscriptions"][0]["id"] == first
-    else:
-        assert pooled["attempt_credential"]["id"] == spare
-        changed = post(
-            api, "bots/finance/model", {"model": "claude-opus-5-5", "expected_revision": revision(api, "finance")}
-        )
-        assert changed["readiness"]["can_run"] is True
-        [entry] = get(api, "runners/assignments", finance["token"])
-        assert entry["subscriptions"] == {"claude": "claude_token"}
-        tools = get(api, "bots/finance/tools")["tools"]
-        assert next(tool for tool in tools if tool["id"] == "model")["status"] == "ready"
-        with store.read() as c:
-            assert views.machine(c, bot_id(c, "finance"))["ready"]
-        with store.transaction() as c:
-            cid = MS.row(c, first)["credential_id"]
-            sealed = c.execute("SELECT ciphertext FROM credentials WHERE id=?", (cid,)).fetchone()[0]
-            c.execute("UPDATE credentials SET ciphertext=X'FF' WHERE id=?", (cid,))
-        [wait] = get(api, last_turn)["last_turn"]["waits"]
-        assert wait["reason"] == MS.PAYER_UNAVAILABLE
-        with store.transaction() as c:
-            c.execute("UPDATE credentials SET ciphertext=? WHERE id=?", (sealed, cid))
+    assert pooled["attempt_credential"]["id"] == spare
+    changed = post(
+        api, "bots/finance/model", {"model": "claude-opus-5-5", "expected_revision": revision(api, "finance")}
+    )
+    assert changed["readiness"]["can_run"] is True
+    [entry] = get(api, "runners/assignments", finance["token"])
+    assert entry["subscriptions"] == {"claude": "claude_token"}
+    tools = get(api, "bots/finance/tools")["tools"]
+    assert next(tool for tool in tools if tool["id"] == "model")["status"] == "ready"
+    with store.read() as c:
+        assert views.machine(c, bot_id(c, "finance"))["ready"]
+    with store.transaction() as c:
+        cid = MS.row(c, first)["credential_id"]
+        sealed = c.execute("SELECT ciphertext FROM credentials WHERE id=?", (cid,)).fetchone()[0]
+        c.execute("UPDATE credentials SET ciphertext=X'FF' WHERE id=?", (cid,))
+    [wait] = get(api, last_turn)["last_turn"]["waits"]
+    assert wait["reason"] == MS.PAYER_UNAVAILABLE
+    with store.transaction() as c:
+        c.execute("UPDATE credentials SET ciphertext=? WHERE id=?", (sealed, cid))
 
     for box, attempt in ((ops, turn), (cpo, pooled)):
         post(api, f"attempts/{attempt['id']}/started", {"thread_id": "first-plan"}, box["token"])
@@ -709,8 +672,6 @@ def test_plan_live_turn_limit_across_computers_rotates_the_pool_and_waits_on_exa
             {"outcome": "completed", "last_seq": 0, "text": "Done."},
             box["token"],
         )
-        if legacy and box == ops:
-            assert claim(api, finance, "finance") is None
     assert claim(api, finance, "finance")["subscriptions"][0]["id"] == first
 
 
@@ -724,51 +685,6 @@ def test_paid_by_catalog_and_agent_report_the_same_assignment_rights_as_writes(a
     catalog = get(api, "model-subscriptions", "cara-test")
     assert {s["id"]: s["can_assign"] for s in catalog["subscriptions"]} == {own: True, other: False}
     assert all(s["can_assign"] for s in get(api, "model-subscriptions", "ben-test")["subscriptions"])
-
-
-def test_legacy_pool_keeps_its_usable_binding_and_rotates_with_scoped_reads(api):
-    from backend import bot_settings, login_holds
-    from backend.execution import fallback_choice, limit_lifted
-
-    setup(api)
-    company(api)
-    current, soon, later = [add(api, name=name)["id"] for name in ("Current", "Soon", "Later")]
-    box = machine(api, signed_in=True)
-    report(api, box, ["ops"], modern=False, codex=True)
-    on(api, "ops", "claude", "claude-sonnet-5-5")
-    choose(api, "ops", {"kind": "pool", "person": "ana"})
-    job = post(api, "chat/ops", {"text": "Check the legacy pool."})["id"]
-    store, execution = api.app.state.store, api.app.state.execution
-    who = Identity("runner:" + box["runner_id"], "runner", runner_id=box["runner_id"])
-    with store.transaction() as c:
-        MS._set(c, box["runner_id"], "claude", current, "human:ana", "human:ana")
-        now = datetime.now(timezone.utc)
-        for hours, sid in enumerate((soon, later, current), 1):
-            reading(c, sid, 40, now + timedelta(hours=hours))
-        runner_row = execution.runner(c, who)
-        config = {"runtime": "claude", "model": "claude-sonnet-5-5"}
-        assert paid_by.resolve(c, "ops", **config).subscription["id"] == soon
-        assert paid_by.for_runner(c, runner_row, "ops", config).subscription["id"] == current
-        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (current,))
-        traces = []
-        c.set_trace_callback(traces.append)
-        try:
-            assert execution.candidate(c, who, Claim(), runner_row)["id"] == job
-        finally:
-            c.set_trace_callback(None)
-        assert sum("AS payer_usage FROM model_subscriptions" in query for query in traces) == 1
-        assert not any("AS granted_at FROM computer_subscriptions" in query for query in traces)
-    turn = claim(api, box, "ops")
-    assert turn["subscriptions"][0]["id"] == soon
-    assert get(api, "credential-runtime", turn["token"])["subscriptions"][0]["id"] == soon
-    with store.transaction() as c:
-        bot_settings.update(c, "ops", {"fallback": {"harness": "codex", "model": "gpt-5.5"}})
-        now = H.now()
-        for sid in (soon, later):
-            login_holds.record(c, "", login_holds.subscription_login(sid), "claude", now, reset=H.shift(now, hours=2))
-        config = bot_settings.read(c, "ops")
-        assert fallback_choice(c, store.settings, box["runner_id"], "ops", config) == ("", "codex")
-        assert limit_lifted(c, store.settings, "ops", turn["id"], now) is None
 
 
 def test_a_fallback_saved_on_retired_muse_code_leaves_the_company_fallbacks(api):
@@ -1016,7 +932,7 @@ def test_a_comanager_can_place_an_agent_on_its_seeded_pool(api):
         assert paid_by.resolve(c, "ops", "claude", "").subscription["id"] == plan
 
 
-@pytest.mark.parametrize("lost", ["cutover", "provider", "computer_binding"])
+@pytest.mark.parametrize("lost", ["cutover", "retired_legacy", "provider"])
 def test_lost_lease_payer_returns_the_job_without_a_failed_start(api, lost):
     from backend.execution import failed_starts
 
@@ -1026,10 +942,7 @@ def test_lost_lease_payer_returns_the_job_without_a_failed_start(api, lost):
     on(api, "ops", "claude", "claude-sonnet-5-5")
     box = machine(api, signed_in=True)
     store = api.app.state.store
-    report(api, box, ["ops"], modern=lost != "computer_binding")
-    if lost == "computer_binding":
-        with store.transaction() as c:
-            MS._set(c, box["runner_id"], "claude", sid, "human:ana")
+    report(api, box, ["ops"])
     choose(api, "ops", {"kind": "plan", "subscription_id": sid})
     post(api, "chat/ops", {"text": "Check the provider."})
     turn = claim(api, box, "ops", key="payer-lost")
@@ -1037,10 +950,9 @@ def test_lost_lease_payer_returns_the_job_without_a_failed_start(api, lost):
     with store.transaction() as c:
         if lost == "provider":
             c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (sid,))
-        elif lost == "computer_binding":
-            c.execute("DELETE FROM computer_subscriptions WHERE runner_id=?", (box["runner_id"],))
         else:
-            c.execute("UPDATE attempt_subscriptions SET delivery='agent' WHERE attempt_id=?", (turn["id"],))
+            delivery = "legacy" if lost == "retired_legacy" else "agent"
+            c.execute("UPDATE attempt_subscriptions SET delivery=? WHERE attempt_id=?", (delivery, turn["id"]))
     if lost == "provider":
         assert claim(api, box, "ops", key="payer-lost") is None
     else:

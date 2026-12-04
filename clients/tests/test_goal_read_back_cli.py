@@ -153,6 +153,12 @@ def test_a_turned_down_suggestion_saves_through_the_same_cited_save(api):
         == api.calls[1]
         == ('POST', 'proposals/turned-down', json.loads(body), 'synthetic-operation', 'turn')
     )
+    # A playbook cloned before the rename names the old path: it is taken, and sent as the canonical one.
+    hubtools.goal_save(
+        api,
+        {'method': 'POST', 'path': '/api/v2/goal-proposals/turned-down', 'body': body, 'on_behalf_of': 'turn'},
+    )
+    assert api.calls[2][:2] == ('POST', 'proposals/turned-down')
     with pytest.raises(ValueError):
         hubtools.goal_save(
             api,

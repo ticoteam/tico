@@ -529,22 +529,14 @@ bot release <bot>`, `POST /api/v2/bots/{bot}/release`) frees the held runs at on
 fails again is held again. A held run whose task finished meanwhile is canceled by the next claim once its wait has
 ended.
 
-**Run budgets.** Each bot has `turns_per_hour` (default 300) and `turns_per_day` (default 2500); the owner and administrators set the
-team defaults (`GET/POST /api/v2/settings/turn-budgets`, `tico team budget [--hour N] [--day N]`), and a bot's owner, operator or Agent Ops
-sets its own (`GET/POST /api/v2/bots/{bot}/budget` with `expected_revision`, `tico bot budget <bot> [--hour N|default] [--day N|default]`,
-MCP `tico_bot_budget`). 0 is no limit. Runs are counted when Tico hands them out. A run that would pass the budget is not started and
-the bot is held with: "Tico stopped <bot>: <n> runs in the last hour. This looks like a runaway loop, not normal work. Check its last
-runs, then release it or raise its budget." (a day budget says "in the last day"). A message a person typed themselves is never refused
-by a budget, and still counts; one the Assistant, Agent Ops or a token wrote in their name counts and is held like any other run. Queued
-work is kept. `tico bot budget <bot> release` (or Release) lifts the hold and the count starts from then; raising the budget
-above the count lifts it too. Health shows `turn_budget` and the operator gets one Needs-you item.
+**Run budgets (Runaway guard) and Pace overrides.** Operational rate ceilings (`backend/limits.py`) and runaway guard thresholds (`backend/turn_budgets.py`) share the `limit_overrides` table (no row inherits the default; `0` means no limit; blocks are never stored here). Each bot has `turns_per_hour` (default 300) and `turns_per_day` (default 2500); the owner and administrators set company defaults (`/limits`, `GET/POST /api/v2/settings/turn-budgets`, `tico team budget [--hour N] [--day N]`), and a bot's manager sets its own (`/limits?scope=bot:<slug>`, `GET/POST /api/v2/bots/{bot}/budget` with `expected_revision`, `tico bot budget <bot> [--hour N|default] [--day N|default]`, MCP `tico_bot_budget`). Runs are counted when Tico hands them out. A run that passes the runaway guard is not started and the bot is held with wait reason `runaway` ("Tico stopped <bot>: <n> runs in the last hour..."). A message a person typed themselves passes Pace limits and the runaway guard and still counts; one the Assistant, Agent Ops or a token wrote in their name counts and is held like any other run. Queued work is kept. `POST /api/v2/limits/release` (optionally bound to `hold_id`) or `tico bot budget <bot> release` lifts the runaway hold without clearing unrelated failure holds, and raising a Pace ceiling or runaway limit above the count readmits deferred runs in bounded batches (`released_how='raised'`).
 
 **Rate limits.** One limiter (`backend/limits.py`) counts automatic actions in sliding windows (a second up to 30 days) per task, bot,
-chat or rule, in the write that does them, by the action's own id so nothing is counted twice. A bot starts at most 30 runs a minute,
+chat or rule, in the write that does them, by the action's own id so nothing is counted twice. By default (adjustable under **Limits → Pace** via `limit_overrides`), a bot starts at most 30 runs a minute,
 and a task's automatic runs (engine wakes, notices, and messages written in a person's name) at most 2 a minute, 8 an hour, 30 a day
 and 100 a week. A run over one is never canceled: its job waits behind a `limited` hold on the task (or the bot) that says until when,
 and goes back to the claim at that time; if the task ends, is snoozed or changes owner first, the hold ends as moot and the claim drops
-the run. Work that arrives after a task ended says so in the task's history, once a day. Two bots write at most 20 messages an hour
+the run. Work that arrives after a task ended says so in the task's history, once a day. By default, two bots write at most 20 messages an hour
 to each other in one chat, and a task's PRs are queued again at most 3 times a day by a bot (a `limited` hold shows the wait). A
 person's own act always passes and still counts.
 For example, a failed fallback that did nothing can retry after the reset; a stopped payment run that used an approval needs review.
