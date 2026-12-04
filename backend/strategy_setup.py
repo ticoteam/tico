@@ -5,8 +5,8 @@ With a website the server reads a few of its pages (the home page, then about, p
 page's own links or their usual addresses) through `clients/doc_fetch.py`, the same guard `tico doc fetch` uses: http
 and https on the ordinary ports, every address the name resolves to public (no loopback, private, link-local or
 metadata address), each redirect checked again, 5 MB and 20 seconds a page, at most PAGES pages and BUDGET_S seconds
-in all, and no credential of the server's ever sent. Then one model call, with no runner: the writer the daily-update
-drafts use (backend/updates.py `writer_for`: the Tico AI Gateway, else the team's own provider with a server key), with
+in all, and no credential of the server's ever sent. Then one model call, with no runner: the server's writer
+(backend/updates.py `writer_for`: the Tico AI Gateway, else the team's own provider with a server key), with
 the shared prompt in backend/strategy_prompt.py (Tico HQ's setup page asks the same). It answers a summary, the seven
 sections (How we know they want it and Why now only when the pages show it) and three bets the site implies, each with what it rules out and a suggested wrong-if. It asks for no vision:
 `found` keeps `vision: ""` and the draft's vision is left as it is.

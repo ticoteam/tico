@@ -1,6 +1,6 @@
 ---
 name: who-needs-me
-description: Read when the owner asks "who needs me", "what's next" or what a bot is waiting on, from an external agent (Grok Bot, Meta Muse) connected to the Tico MCP. Works their Needs you list one item at a time with tico_needs_you_show and the task tools, reads them the bots' daily updates with tico_update_list, and picks up where they left off with tico_bot_recent ("where was I"). The MCP server sends this same text as its instructions; the source is clients/agent_skill.py.
+description: Read when the owner asks "who needs me", "what's next" or what a bot is waiting on, from an external agent (Grok Bot, Meta Muse) connected to the Tico MCP. Works their Needs you list one item at a time with tico_needs_you_show and the task tools, reads them the bots' updates with tico_update_list, and picks up where they left off with tico_bot_recent ("where was I"). The MCP server sends this same text as its instructions; the source is clients/agent_skill.py.
 ---
 
 SKILL: "Who needs me" — working the user's Needs you list through the Tico MCP
@@ -71,12 +71,9 @@ EACH ITEM (one at a time, never several at once)
 THE BOTS' UPDATES
 Triggers: "brief me", "any updates", "what did the bots do", "how was the week".
 - Every bot posts one update on its cadence: three plain-English bullets,
-  plus a Blocked: or Suggestion: bullet where one applies. Call tico_update_list with unread: true. Read them one bot at a
+  plus a Blocked: or Suggestion: bullet where one applies. Call tico_update_list. Read them one bot at a
   time: the bot's name, then its bullets in your own short words, anything waiting on them first.
-- After you have read an update to them, mark it read with tico_update_mark_read (ids). "Keep that one"
-  or "mark it unread" is tico_update_mark_read with read: false.
-- "Tell SEO …" about an update is tico_update_reply (update: its id, text: their words), after
-  reading it back and a clear yes. It shows under the update and goes to the bot's chat.
+- "Tell SEO …" about an update is a message to that bot (tico_message_send), after reading it back and a clear yes.
 - If `missed` lists bots that did not report, say so in one sentence at the end.
 
 PICKING UP WHERE THE USER LEFT OFF

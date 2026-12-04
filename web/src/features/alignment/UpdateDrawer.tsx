@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
 import { useActorIdentity } from '@/data/directory';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
@@ -13,9 +12,9 @@ import { updateHistoryQuery, updateQuery, updateRest, updateTitle, type Update }
 import { authorOf, cadenceLabel, COLOUR_NAME, isColour } from './model';
 import { usePress } from './parts';
 
-/* One update beside the chart (`?open=`): its author, date and cadence; read and archive; the whole update, the goal
-   check-ins under its author's goals, and the author's past updates. A side panel on a wide screen, a sheet on a
-   phone; × or Escape closes it. */
+/* One update beside the chart (`?open=`): its author, date and cadence; archive; the whole update, the goal check-ins
+   under its author's goals, and the author's past updates. An update is a static snapshot: it takes no replies. A side
+   panel on a wide screen, a sheet on a phone; × or Escape closes it. */
 
 const SLIDES = [
   ['done', 'Done'],
@@ -41,13 +40,6 @@ function Opened({ u, goals, every, onClose }: { u: Update; goals: readonly TreeG
   const press = usePress();
   const author = authorOf(u);
   const who = useActorIdentity(author);
-  const marked = useRef<string | null>(null);
-  useEffect(() => {
-    // Opening an update reads it; once per update shown.
-    if (marked.current === u.id) return;
-    marked.current = u.id;
-    if (!u.read) void press('updates.markRead', { ids: [u.id] });
-  }, [u, press]);
   const rest = updateRest(u);
   const checkins = goals.filter((g) => g.checkin);
   return (
@@ -57,26 +49,18 @@ function Opened({ u, goals, every, onClose }: { u: Update; goals: readonly TreeG
       onClose={onClose}
       className="al-drawer"
       actions={
-        <>
-          <IconButton
-            icon="check"
-            label={u.read ? 'Mark unread' : 'Mark read'}
-            on={!u.read}
-            onClick={() => void press('updates.markRead', { ids: [u.id], read: !u.read })}
-          />
-          <IconButton
-            icon="archive"
-            label={u.archived ? 'Move back' : 'Archive'}
-            on={!!u.archived}
-            onClick={() => void press('updates.archive', { ids: [u.id], archived: !u.archived })}
-          />
-        </>
+        <IconButton
+          icon="archive"
+          label={u.archived ? 'Move back' : 'Archive'}
+          on={!!u.archived}
+          onClick={() => void press('updates.archive', { ids: [u.id], archived: !u.archived })}
+        />
       }
     >
       <p className="al-by">
         <Avatar kind={who?.kind ?? (author.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? ''} hue={who?.hue} size={22} />
         <b>{who?.name ?? ''}</b>
-        <time dateTime={u.created_at}>{fmtDate(new Date(u.created_at))}</time>
+        <time dateTime={u.updated_at ?? u.created_at}>{fmtDate(new Date(u.updated_at ?? u.created_at))}</time>
         {every != null && <Pill>{cadenceLabel(every)}</Pill>}
       </p>
       <div className="al-body">

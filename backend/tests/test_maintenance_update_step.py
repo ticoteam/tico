@@ -1,7 +1,8 @@
 """The Update step (backend/maintenance_steps/update.py) and the update shape it asks for: every due author is asked,
 work or not, and the bot with learnings waiting gets them in its one update request; the taskless main-lane request,
-private tasks kept out of the request, bottom-up order with a manager waiting on its reports, the wake limiter (a
-refused bot stays queued), any plain update posting with only empty or huge ones refused, one kind every day, the draft's spend under `update-draft`, and what a turn reports back."""
+private tasks kept out of the request, deepest-first order among the due bots, the wake limiter (a refused bot stays
+queued), any plain update posting with only empty or huge ones refused, one kind every day, and what a turn reports
+back."""
 
 import importlib.util
 import io
@@ -376,26 +377,6 @@ def test_a_friday_asks_for_the_one_update_kind(api):
         assert kinds == {updates.KIND} and result["status"] == "pending"
 
 
-def test_the_draft_is_metered_into_the_decision_spend_as_update_draft(api):
-    store = api.app.state.store
-    with store.transaction() as c:
-        c.execute(
-            "INSERT INTO update_queue(id,bot,kind,day,rank,state,sent_at) "
-            "VALUES('draft-row','human:ana','daily',?,0,'sent',?)",
-            (DAY, H.now()),
-        )
-
-    def write(system, user):
-        return {"body": "- Shipped the pricing page"}
-
-    write.model = "acme-draft-model"
-    updates.write_draft(store, "human:ana", write, "assistant")
-    with store.read() as c:
-        spent = c.execute("SELECT target, detail FROM events WHERE action='judge.spend'").fetchall()
-    assert [r["target"] for r in spent] == ["update-draft"]
-    assert json.loads(spent[0]["detail"])["model"] == "acme-draft-model"
-
-
 def test_a_turn_reports_what_it_kept_and_acted_on(api):
     store = api.app.state.store
     with store.transaction() as c:
@@ -451,7 +432,12 @@ def test_the_step_is_pending_while_a_request_is_queued_or_out_and_ran_once_the_c
         assert not updates.cycle_done(c, DAY), "a request that is out is not done"
     assert run_step(api)["status"] == "pending"
     with store.transaction() as c:
-        c.execute("UPDATE update_queue SET state='posted', done_at=? WHERE day=?", (H.now(), DAY))
+        # Each request was answered: a bot asked is fresh again for its cadence, so the next pass queues none of them.
+        now = H.now()
+        c.execute(
+            "UPDATE update_queue SET state='posted', sent_at=coalesce(sent_at,?), done_at=? WHERE day=?",
+            (now, now, DAY),
+        )
         assert updates.cycle_done(c, DAY)
     result = run_step(api)
     assert result["status"] == "ran" and result["details"]["open"] == 0
@@ -467,29 +453,6 @@ def fake_answer(body, seen):
         return io.BytesIO(json.dumps(body).encode())
 
     return opener
-
-
-def test_a_draft_that_is_not_json_is_still_metered_as_unusable_spend_and_asked_again(api):
-    store = api.app.state.store
-    with store.transaction() as c:
-        c.execute(
-            "INSERT INTO update_queue(id,bot,kind,day,rank,state,sent_at) "
-            "VALUES('draft-bad','human:ana','daily',?,0,'sent',?)",
-            (DAY, H.now()),
-        )
-    answer = {
-        "choices": [{"message": {"content": "Here is your update, not JSON"}}],
-        "usage": {"prompt_tokens": 120, "completion_tokens": 40},
-    }
-    write = llm_writer("openai", "key", "acme-draft-model", opener=fake_answer(answer, []))
-    updates.write_draft(store, "human:ana", write, "assistant")
-    with store.read() as c:
-        spend = c.execute("SELECT target, detail FROM events WHERE action='judge.spend'").fetchall()
-        row = c.execute("SELECT state, tries FROM update_queue WHERE id='draft-bad'").fetchone()
-    assert [r["target"] for r in spend] == ["update-draft"]
-    detail = json.loads(spend[0]["detail"])
-    assert detail["model"] == "acme-draft-model" and detail.get("unusable") is True
-    assert (row["state"], row["tries"]) == ("queued", 1), "the draft is asked again, once"
 
 
 WRITER_ANSWERS = {

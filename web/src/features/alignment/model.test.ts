@@ -119,8 +119,8 @@ describe('goals and updates', () => {
   it('cycles a dot green, yellow, red and back; an uncoloured goal starts at green', () => {
     expect([null, 'green', 'yellow', 'red'].map(nextColour)).toEqual(['green', 'yellow', 'red', 'green']);
   });
-  it('names a cadence by its days, never Every', () => {
-    expect([1, 3, 7, 14, 30].map(cadenceLabel)).toEqual(['1-day', '3-day', '7-day', '14-day', '30-day']);
+  it('names a cadence in hours by its hours or whole days, never Every, and 0 as Off', () => {
+    expect([1, 4, 12, 24, 72, 168, 720, 36, 0].map(cadenceLabel)).toEqual(['1-hour', '4-hour', '12-hour', '1-day', '3-day', '7-day', '30-day', '36-hour', 'Off']);
   });
   it('places a dropped goal before another, or last; Alt+Arrow steps it, stopping at the ends', () => {
     expect(placeGoal(['a', 'b', 'c'], 'c', 'a')).toEqual(['c', 'a', 'b']);

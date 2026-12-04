@@ -3,11 +3,18 @@ asking" says: the switch is applied to each tool call inside, as on the direct A
 
 import pytest
 
-from backend import updates
+from backend import changelog
 from backend.tests.helpers.api import get, headers, put
 from backend.store import H
 from backend.tests.helpers.assistant import assistant_turn, turn_message
 from backend.tests.helpers.mcp import call, rpc
+
+
+def shipped(api, monkeypatch, tmp_path):
+    """One packaged product entry, unread by everyone: the person's own read mark to set."""
+    monkeypatch.setattr(api.app.state.store.settings, "registry_dir", tmp_path)
+    (tmp_path / "product-updates.yaml").write_text("- title: Search tasks\n  bullets: [Find any task]\n")
+    return changelog.packaged_products(api.app.state.store.settings)[0]["id"]
 
 
 @pytest.fixture(
@@ -19,7 +26,7 @@ def turn(api, request):
     `write(path, body, tool, args)` makes one write through that transport and answers (refused?, result)."""
     direct, over_mcp = request.param
     put(api, "access/rules", {"assistant_direct": direct})
-    _, attempt = assistant_turn(api, "ben-test", "Mark my updates read, then create a task to review the budget.")
+    _, attempt = assistant_turn(api, "ben-test", "Mark what's new read, then create a task to review the budget.")
     token = attempt["token"]
 
     def write(path, body, tool, args):
@@ -34,15 +41,14 @@ def turn(api, request):
     return direct, over_mcp, token, write
 
 
-def test_the_persons_read_marks_run_on_every_transport_and_switch(api, turn):
+def test_the_persons_read_marks_run_on_every_transport_and_switch(api, turn, monkeypatch, tmp_path):
     _, _, _, write = turn
-    with api.app.state.store.transaction() as c:
-        update = updates.post(c, "human:ana", "- Team update")["id"]
-
-    body = {"ids": [update]}
-    assert write("updates/read", body, "tico_update_mark_read", body) == (False, {"marked": 1, "read": True})
-    assert get(api, f"updates/{update}", "ben-test")["update"]["read"]
-    assert not get(api, f"updates/{update}", "cara-test")["update"]["read"]
+    entry = shipped(api, monkeypatch, tmp_path)
+    body = {"ids": [entry]}
+    err, result = write("changelog/read", body, "tico_changelog_mark_read", body)
+    assert not err, result
+    assert entry not in [e["id"] for e in get(api, "changelog?unread=true", "ben-test")["entries"]]
+    assert entry in [e["id"] for e in get(api, "changelog?unread=true", "cara-test")["entries"]]
 
 
 @pytest.mark.parametrize("direct", [False, True], ids=["direct-off", "direct-on"])
@@ -66,11 +72,11 @@ def test_a_write_the_switch_holds_back_is_refused_on_both_transports(api, turn):
         assert get(api, "tasks?owner=ben", "ben-test") == before
 
 
-def test_the_envelope_still_needs_an_unedited_cited_turn_with_direct_actions_off(api):
+def test_the_envelope_still_needs_an_unedited_cited_turn_with_direct_actions_off(api, monkeypatch, tmp_path):
     put(api, "access/rules", {"assistant_direct": False})
-    _, attempt = assistant_turn(api, "ben-test", "Mark my updates read.")
+    _, attempt = assistant_turn(api, "ben-test", "Mark what's new read.")
+    entry = shipped(api, monkeypatch, tmp_path)
     with api.app.state.store.transaction() as c:
-        update = updates.post(c, "human:ana", "- Team update")["id"]
         c.execute("UPDATE messages SET edited_at=? WHERE id=?", (H.now(), turn_message(api, attempt)))
 
     r = api.post(
@@ -79,9 +85,9 @@ def test_the_envelope_still_needs_an_unedited_cited_turn_with_direct_actions_off
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": {"name": "tico_update_mark_read", "arguments": {"ids": [update]}},
+            "params": {"name": "tico_changelog_mark_read", "arguments": {"ids": [entry]}},
         },
         headers=headers(attempt["token"]),
     )
     assert r.status_code == 403 and r.json()["error"]["code"] == "confirm_required", r.text
-    assert not get(api, f"updates/{update}", "ben-test")["update"]["read"]
+    assert entry in [e["id"] for e in get(api, "changelog?unread=true", "ben-test")["entries"]]

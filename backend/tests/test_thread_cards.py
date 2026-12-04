@@ -29,29 +29,29 @@ def home_cards(c, actor):
 def test_a_new_update_leaves_one_card_in_its_authors_home_that_links_back(api):
     store = api.app.state.store
     with store.transaction() as c:
-        posted = updates.post(c, "human:ana", "- Signed the office lease.", day=DAY)
+        posted = updates.post(c, "ops", "- Filed the office lease.", day=DAY)
     with store.transaction() as c:
-        cards = home_cards(c, "human:ana")
+        cards = home_cards(c, "bot:ops")
     assert [card["update"]["id"] for card in cards] == [posted["id"]]
-    assert cards[0]["update"]["day"] == DAY and cards[0]["update"]["author"] == "human:ana"
-    assert "Signed the office lease" not in cards[0]["body"]
+    assert cards[0]["update"]["day"] == DAY and cards[0]["update"]["author"] == "bot:ops"
+    assert "Filed the office lease" not in cards[0]["body"]
 
 
 def test_an_edit_the_same_day_keeps_the_one_card(api):
     store = api.app.state.store
     with store.transaction() as c:
-        updates.post(c, "human:ana", "- Signed the office lease.", day=DAY)
-        updates.post(c, "human:ana", "- Signed the office lease and the offer.", day=DAY)
-        assert len(home_cards(c, "human:ana")) == 1
+        updates.post(c, "ops", "- Filed the office lease.", day=DAY)
+        updates.post(c, "ops", "- Filed the office lease and the offer.", day=DAY)
+        assert len(home_cards(c, "bot:ops")) == 1
 
 
 def test_the_card_is_readable_exactly_where_its_home_is(api):
     """The card has no audience of its own: whoever reads the author's Home reads the card, and nobody else does."""
     store = api.app.state.store
     with store.transaction() as c:
-        updates.post(c, "human:ana", "- Signed the office lease.", day=DAY)
-        home = threads.home(c, "human:ana")["id"]
-        card = home_cards(c, "human:ana")[0]["id"]
+        updates.post(c, "ops", "- Filed the office lease.", day=DAY)
+        home = threads.home(c, "bot:ops")["id"]
+        card = home_cards(c, "bot:ops")[0]["id"]
         for who in (ANA, CARA):
             viewer = threads.viewer(api.app.state.auth, who)
             assert threads.readable(c, viewer, card) == threads.readable(c, viewer, home)

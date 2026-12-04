@@ -272,9 +272,8 @@ def test_direct_writes_stay_inside_the_team(api):
         expected=403,
     )
     post(api, f"tasks/{botwork['id']}/comments", {"text": "Please hurry"}, token=token, expected=403)
-    # What is ben's alone still runs: his own tasks, and marking updates read.
+    # What is ben's alone still runs: his own tasks.
     post(api, "tasks", {"owner": "human:ben", "title": "Draft my week", "body": "Monday first."}, token=token)
-    post(api, "updates/read", {"all": True}, token=token)
     assert api.put("/api/v2/access/rules", json={"assistant_direct": True}, headers=headers()).status_code == 200
     # With the rule on, the same messages and tasks run as ben, and each is marked as the assistant's doing.
     post(api, "messages", {"to": "human:cara", "text": "Hello"}, token=token)

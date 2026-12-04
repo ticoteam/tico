@@ -112,7 +112,7 @@ def weekly(api, bot):
 def test_agent_ops_changes_automations_and_quarantines_only_as_a_person_who_manages_the_bot(api, agent_ops):
     attempt = turn(api, agent_ops)  # Cara asked; ops is not hers
     assert call(api, "post", "automations", attempt["token"], weekly(api, "ops")).status_code == 403
-    assert call(api, "post", "bots/ops/updates", attempt["token"], {"daily": False, "weekly": False}).status_code == 403
+    assert call(api, "post", "bots/ops/updates", attempt["token"], {"every_hours": 0}).status_code == 403
     made = call(api, "post", "automations", "ana-test", weekly(api, "ops")).json()["id"]
     assert call(api, "patch", f"automations/{made}", attempt["token"], {"name": "Hijacked"}).status_code == 403
     register(api, attempt, "jira-manager")  # her own bot, registered in this turn

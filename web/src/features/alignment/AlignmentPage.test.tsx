@@ -51,13 +51,13 @@ const TREE = {
   other_kpis: [],
   proposals: [],
 };
-const U1 = { id: 'u1', bot: 'ops', kind: 'daily', created_at: '2026-12-02T09:00:00Z', headline: 'Invoices sent', body: 'Invoices sent\n\nAll twelve went out.', read: false, archived: false, slides: { done: 'Twelve invoices', focus: 'Reminders', blockers: '' } };
-const U0 = { id: 'u0', bot: 'ops', kind: 'daily', created_at: '2026-12-01T09:00:00Z', headline: 'Ledger checked', body: 'Ledger checked', read: true, archived: true };
+const U1 = { id: 'u1', bot: 'ops', kind: 'daily', created_at: '2026-12-02T09:00:00Z', headline: 'Invoices sent', body: 'Invoices sent\n\nAll twelve went out.', archived: false, slides: { done: 'Twelve invoices', focus: 'Reminders', blockers: '' } };
+const U0 = { id: 'u0', bot: 'ops', kind: 'daily', created_at: '2026-12-01T09:00:00Z', headline: 'Ledger checked', body: 'Ledger checked', archived: true };
 let needs: unknown[] = [];
 /** What the server holds now: a colour or cadence sent is what the next read gives back. */
 let tree = structuredClone(TREE);
-let every = 7;
-/** The updates as the server holds them now: a read or archive sent is what the next read gives back. */
+let every = 168;
+/** The updates as the server holds them now: an archive sent is what the next read gives back. */
 let held: Record<string, typeof U1> = {};
 
 function serve() {
@@ -69,10 +69,9 @@ function serve() {
       posts.push({ path, body });
       const colour = /^\/goals\/([^/]+)\/status$/.exec(path);
       if (colour) tree = { ...tree, goals: tree.goals.map((g) => (g.id === colour[1] ? { ...g, status: body.status as never } : g)) };
-      if (path === '/bots/ops/updates') every = body.every_days as number;
+      if (path === '/bots/ops/updates') every = body.every_hours as number;
       for (const id of (body.ids as string[] | undefined) ?? []) {
         if (path === '/updates/archive' && held[id]) held[id] = { ...held[id], archived: body.archived as boolean };
-        if (path === '/updates/read' && held[id]) held[id] = { ...held[id], read: body.read !== false };
       }
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
@@ -82,11 +81,11 @@ function serve() {
         : path === '/goals/needs-you'
           ? ok({ items: needs })
           : path === '/updates' && u.searchParams.get('bot')
-            ? ok({ updates: [held.u1, U0], unread: 1 })
+            ? ok({ updates: [held.u1, U0] })
             : path === '/updates'
-              ? ok({ updates: [held.u1].filter((x) => !x!.archived), unread: 1, next_before: null, cadence: { ops: { every_days: every, may_edit: true } } })
+              ? ok({ updates: [held.u1].filter((x) => !x!.archived), next_before: null, cadence: { ops: { every_hours: every, may_edit: true } } })
               : path === '/updates/u1'
-                ? ok({ update: held.u1, thread: [] })
+                ? ok({ update: held.u1 })
                 : { status: 404, body: {} };
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
@@ -118,7 +117,7 @@ beforeEach(() => {
   posts.length = 0;
   needs = [];
   tree = structuredClone(TREE);
-  every = 7;
+  every = 168;
   held = { u1: { ...U1 } };
   queryClient.setQueryData(['me'], { id: 'human:bo', email: '', role: 'person', slug: null });
   const byId: Record<string, Actor> = {};
@@ -135,10 +134,10 @@ describe('Alignment', () => {
     // My team: the viewer and everyone under them; Ana and Cy are outside it.
     await screen.findByText('Ops', { selector: '.al-name' });
     expect(named()).toEqual(['Bo', 'Dev', 'Ops']);
-    expect(within(row('Bo')).getByText('No update yet')).toBeTruthy();
+    // A person writes no update: their row has no update or cadence.
+    expect(within(row('Bo')).queryByText('No update yet')).toBeNull();
     expect(await within(row('Ops')).findByText('Invoices sent')).toBeTruthy();
     expect(within(row('Ops')).getByRole('button', { name: /Writes every 7 days/ }).textContent).toBe('7-day');
-    expect(within(row('Ops')).getByRole('img', { name: 'Unread' })).toBeTruthy();
     expect(screen.queryByRole('tab')).toBeNull();
     // A company goal is not the viewer's to change: its dot and title stay still.
     expect((within(strip()).getByRole('button', { name: 'Green' }) as HTMLButtonElement).disabled).toBe(true);
@@ -264,12 +263,12 @@ describe('Alignment', () => {
     show();
     const ops = await waitFor(() => row('Ops'));
     fireEvent.click(await within(ops).findByRole('button', { name: /Writes every 7 days/ }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: '14-day' }));
-    await waitFor(() => expect(posts).toContainEqual({ path: '/bots/ops/updates', body: { every_days: 14 } }));
-    expect(await within(row('Ops')).findByRole('button', { name: /Writes every 14 days/ })).toBeTruthy();
+    fireEvent.click(await screen.findByRole('menuitem', { name: '4-hour' }));
+    await waitFor(() => expect(posts).toContainEqual({ path: '/bots/ops/updates', body: { every_hours: 4 } }));
+    expect(await within(row('Ops')).findByRole('button', { name: /Writes every 4 hours/ })).toBeTruthy();
   });
 
-  it('opens an update beside its author: the whole update, check-ins, past updates; reading it marks it read; Escape closes', async () => {
+  it('opens an update beside its author: the whole update, check-ins, past updates; Escape closes', async () => {
     const router = show('/alignment?scope=all');
     const ops = await waitFor(() => row('Ops'));
     fireEvent.click(await within(ops).findByRole('button', { name: /Invoices sent/ }));
@@ -279,7 +278,7 @@ describe('Alignment', () => {
     expect(within(panel).getByText('Twelve invoices')).toBeTruthy();
     expect(within(panel).getByText('7-day')).toBeTruthy();
     expect(await within(panel).findByText('Ledger checked')).toBeTruthy();
-    await waitFor(() => expect(posts).toContainEqual({ path: '/updates/read', body: expect.objectContaining({ ids: ['u1'] }) }));
+    expect(posts.some((p) => p.path === '/updates/read')).toBe(false);
     act(() => void fireEvent.keyDown(panel, { key: 'Escape' }));
     await waitFor(() => expect(router.state.location.search).toEqual({ scope: 'all' }));
   });
