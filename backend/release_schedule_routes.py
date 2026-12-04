@@ -123,14 +123,17 @@ def technical_writer(c: Any, cfg: dict[str, Any] | None = None) -> str | None:
 def pending(c: Any, visible_sql: str | None = None) -> list[str]:
     """The open tasks waiting for a release: in a stage with an "In a release" requirement, oldest first. With
     `visible_sql`, only those a reader may read: what a person is shown. A release itself moves them all.
-    Read from the few release stages to their open tasks, pinned to tasks_stage: never a scan of every open task, which
-    the planner picks once most tasks have no stage, under the scheduler's write lock at the release hour
-    (test_scheduler_lock)."""
+    Read only the open tasks in a pipeline (a task in a stage is in its pipeline), pinned to the partial index
+    tasks_open_pipeline whose predicate this repeats word for word: never a read of every task, under the scheduler's
+    write lock at the release hour (test_scheduler_lock). Not tasks_stage: once most tasks have no stage, ANALYZE says
+    a stage matches every row, and SQLite 3.45 (Ubuntu 24.04's, CI's) then scans all of tasks_stage even when pinned
+    to it; 3.51 seeks. This index holds no task outside a pipeline, so even its full scan stays off that history."""
     seen = f" AND t.id IN (SELECT id FROM tasks WHERE {visible_sql})" if visible_sql else ""
     return [
         r[0]
         for r in c.execute(
-            "SELECT t.id FROM tasks t INDEXED BY tasks_stage WHERE t.status='open' AND t.stage_id IN "
+            "SELECT t.id FROM tasks t INDEXED BY tasks_open_pipeline WHERE t.pipeline_id IS NOT NULL "
+            "AND t.status='open' AND t.stage_id IN "
             "(SELECT r.stage_id FROM requirements r WHERE r.stage_id IS NOT NULL AND r.kind='item' "
             "AND r.source='github' AND r.condition='in_release' AND r.withdrawn_at IS NULL)"
             + seen
