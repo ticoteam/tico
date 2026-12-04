@@ -1,5 +1,0 @@
-{
-  "web/src/features/team/Lists.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

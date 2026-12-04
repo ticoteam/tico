@@ -28,7 +28,6 @@ import { FilesSection } from './Files';
 import { LastRun } from './LastRun';
 import { DecisionsSection, DreamSection } from './Learnings';
 import { AddToolDialog, ToolsSection } from './Tools';
-import { ListEditor, ListSections, useLists } from './Lists';
 import { AllTasks, EditDialog, Foot, Fold, OwnRow, OwnRows, PickLine, waitsOn } from './parts';
 import {
   agentFilesQuery,
@@ -151,13 +150,11 @@ function AgentHead({
   const dream = useAction('agents.dream');
   const rename = useAction('agents.rename');
   const [archiving, setArchiving] = useState(false);
-  const [listing, setListing] = useState(false);
   const [addingTool, setAddingTool] = useState(false);
   const [stopOpen, setStopOpen] = useState(false);
   const [copying, setCopying] = useState(false);
   const canCopy = useCanMakeCopy(slug);
   const { data: stop } = useQuery(lastStopQuery(slug));
-  const { canEdit } = useLists(slug);
   const head: Head = {
     title: actor.name,
     path,
@@ -196,14 +193,12 @@ function AgentHead({
           )}
           <MenuItem label="Dream" icon="asleep" onSelect={() => void dream.run({ slug })} />
           {stop && <MenuItem label="Last run" icon="clock" onSelect={() => setStopOpen(true)} />}
-          {canEdit && !settings && <MenuItem label="New list" icon="list" onSelect={() => setListing(true)} />}
           {row?.can_manage !== false && !settings && <MenuItem label="Add tool" icon="plus" onSelect={() => setAddingTool(true)} />}
           {canCopy && <MenuItem label="Make my copy" icon="plus" onSelect={() => setCopying(true)} />}
           <MenuRule />
           <MenuItem label={`Archive ${actor.name}`} icon="archive" disabled={row?.can_manage === false} onSelect={() => setArchiving(true)} />
         </PageMore>
         {archiving && <ArchiveDialog open onOpenChange={setArchiving} slug={slug} name={actor.name} row={row} />}
-        {listing && <ListEditor open onOpenChange={setListing} slug={slug} />}
         {addingTool && <AddToolDialog slug={slug} name={actor.name} onClose={() => setAddingTool(false)} />}
       </>
     ),
@@ -223,7 +218,6 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
   const update = useQuery(latestUpdateQuery(slug));
   const detail = useQuery(agentQuery(slug));
   const dream = useQuery(dreamQuery(slug));
-  const { lists } = useLists(slug);
   // Made recently shows once either read has something: its pictures and videos (a short read) never wait on its files.
   const files = useInfiniteQuery(agentFilesQuery(slug));
   const made = useQuery(agentMediaQuery(slug));
@@ -279,17 +273,14 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
       ) : null;
     if (id === 'tasks')
       return (
-        <>
-          <Section name="Tasks" actions={<AllTasks owner={actor.id} />}>
-            <OwnRows tasks={rest} needs={needs} label="Open tasks" />
-            {doneN > 0 && (
-              <Fold label="Done" text={`${doneN} this week`}>
-                <OwnRows tasks={done.data?.tasks ?? []} needs={needs} label="Done tasks" list={`rows:${actor.id}:done`} />
-              </Fold>
-            )}
-          </Section>
-          <ListSections slug={slug} needs={needs} />
-        </>
+        <Section name="Tasks" actions={<AllTasks owner={actor.id} />}>
+          <OwnRows tasks={rest} needs={needs} label="Open tasks" />
+          {doneN > 0 && (
+            <Fold label="Done" text={`${doneN} this week`}>
+              <OwnRows tasks={done.data?.tasks ?? []} needs={needs} label="Done tasks" list={`rows:${actor.id}:done`} />
+            </Fold>
+          )}
+        </Section>
       );
     if (id === 'files') return fileN > 0 ? <FilesSection slug={slug} list={actor.id} /> : null;
     if (id === 'tools') return toolN > 0 ? <ToolsSection slug={slug} name={actor.name} manage={manage} /> : null;
@@ -304,7 +295,7 @@ function Widgets({ slug, actor, head }: { slug: string; actor: Actor; head: Head
     !waits.length &&
     !waiting.length &&
     !(on('updates') && (lines.length || dream.data)) &&
-    !(on('tasks') && (rest.length || doneN || lists.length)) &&
+    !(on('tasks') && (rest.length || doneN)) &&
     !(on('files') && fileN) &&
     !(on('tools') && toolN) &&
     !shownPins.length &&

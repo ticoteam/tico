@@ -37,7 +37,7 @@ MOVED = [(module, name) for module in DOMAINS for name in defined(module)]
 
 
 def test_the_domains_hold_the_moved_requests():
-    assert [len(defined(m)) for m in DOMAINS] == [10, 57, 36, 69]
+    assert [len(defined(m)) for m in DOMAINS] == [10, 57, 36, 67]
     names = [name for _, name in MOVED]
     assert len(names) == len(set(names))
     for wanted in ("Contract", "TaskCreate", "GoalCreate", "StrategyDraft", "BotRegister", "SeatHire", "AccessRules"):

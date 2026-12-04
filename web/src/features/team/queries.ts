@@ -616,19 +616,12 @@ export const doneTasksQuery = (actor: string, since: string) => {
   });
 };
 
-/* ---------------------------------------------------------------- its own lists (task tabs) */
+/* ---------------------------------------------------------------- its sidebar */
 
-/** One row of a list's filter (backend/bot_task_tabs.py FIELDS): a task must match every row; a list value is "any of". */
-export type ListRow = NonNullable<BotSidebar['tabs'][number]['conditions']>[number];
-/** A list on an agent's page: a default (`builtin`) or one of its own, a saved filter. A list being made has no
-    `show_count` yet. */
-export type TaskTab = Omit<BotSidebar['tabs'][number], 'show_count'> & { show_count?: boolean };
-export type TaskTabs = Omit<BotSidebar, 'tabs'> & { tabs: TaskTab[] };
 /** One thing on its sidebar, in its order: a built-in (`updates`, `tasks`, `files`), `page:<file id>` or `card:<id>`. */
 export type SidebarWidget = BotSidebar['widgets'][number];
 
-/** Its sidebar and its lists in order (GET /api/v2/bots/{bot}/task-tabs). A list's key is its builtin name, else
-    `c<place>`. */
+/** Its sidebar: its widgets in order and its fixed task tabs (GET /api/v2/bots/{bot}/task-tabs). */
 export const taskTabsQuery = (slug: string) =>
   queryOptions({
     queryKey: ['team', 'tabs', slug] as const,
@@ -668,65 +661,6 @@ export const isPinned = (id: string) => id.startsWith('page:') || id.startsWith(
 
 /** Whether its sidebar shows any pinned page or card (its pins are read only then). */
 export const showsPins = (widgets: SidebarWidget[] | undefined) => !!widgets?.some((w) => !w.hidden && isPinned(w.id));
-
-export const listKey = (tabs: TaskTab[], i: number) => tabs[i]?.builtin ?? `c${i}`;
-
-export interface ListTasks {
-  tasks: OwnTask[];
-  count: number;
-  /** The next page's cursor (`before`), when it has more. */
-  next?: string | null;
-}
-
-async function listPage(slug: string, tab: string, before: string, signal?: AbortSignal): Promise<ListTasks> {
-  const out = await api.get<{ tabs?: { key: string; count: number; ids: string[]; next?: string | null }[]; tasks?: OwnTask[] }>(
-    `/api/v2/bots/${at(slug)}/task-tabs/tasks?${q({ tab, ...(before ? { before } : {}) })}`,
-    { signal },
-  );
-  const one = out.tabs?.find((t) => t.key === tab);
-  const byId = new Map((out.tasks ?? []).map((t) => [t.id, t]));
-  return { tasks: (one?.ids ?? []).flatMap((id) => byId.get(id) ?? []), count: one?.count ?? 0, next: one?.next ?? null };
-}
-
-/** A list's next 200, after a page's `next` (Show more: ui bot-tasks read `next`). */
-export const listTasksAfter = (slug: string, tab: string, before: string) => listPage(slug, tab, before);
-
-/**
- * What one of its lists shows the viewer: the count and the newest 200 (GET /api/v2/bots/{bot}/task-tabs/tasks?tab=).
- * Under the tasks root so the stream patches its rows; the filter is the server's, so a task event reads it again.
- */
-export const listTasksQuery = (slug: string, tab: string) =>
-  queryOptions({
-    queryKey: keys.tasks.list({ bot_tab: slug, tab }),
-    queryFn: ({ signal }) => listPage(slug, tab, '', signal),
-  });
-
-/** The layout as the server takes it back: a default keeps its own filter; Done recently has none. */
-const sendable = (t: TaskTab): TaskTab =>
-  t.builtin
-    ? { builtin: t.builtin, name: t.name, show_count: t.show_count ?? true, ...(t.builtin !== 'done' && t.conditions ? { conditions: t.conditions } : {}) }
-    : { name: t.name, show_count: t.show_count ?? true, conditions: t.conditions ?? [] };
-
-/**
- * Save its lists: the whole list in order (PUT /api/v2/bots/{bot}/task-tabs, widgets left as they are). Each list's
- * tasks are read again, since a key is a place and places move.
- */
-export async function saveTabs(slug: string, change: (tabs: TaskTab[]) => TaskTab[]) {
-  const key = taskTabsQuery(slug).queryKey;
-  const held = queryClient.getQueryData(key) ?? (await queryClient.fetchQuery(taskTabsQuery(slug)));
-  const tabs = change(held.tabs).map(sendable);
-  const out = await write<TaskTabs>({
-    key,
-    optimistic: (cur: TaskTabs | undefined) => (cur ? { ...cur, tabs } : cur),
-    send: (idempotencyKey) => api.put<TaskTabs>(`/api/v2/bots/${at(slug)}/task-tabs`, { tabs }, { idempotencyKey }),
-    settle: (_cur: TaskTabs | undefined, answer) => answer,
-  });
-  void queryClient.invalidateQueries({
-    queryKey: ['tasks', 'list'],
-    predicate: (qy) => (qy.queryKey[2] as { bot_tab?: string } | undefined)?.bot_tab === slug,
-  });
-  return out;
-}
 
 /* ---------------------------------------------------------------- its files */
 

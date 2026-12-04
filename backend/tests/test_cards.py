@@ -255,7 +255,7 @@ def test_sidebar_pages_and_cards_follow_the_saved_widgets(api):
         {"id": "files", "hidden": True},
         {"id": "tools", "hidden": True},
     ]
-    saved = put(api, "bots/ops/task-tabs", {"tabs": get(api, "bots/ops/task-tabs")["tabs"], "widgets": widgets})
+    saved = put(api, "bots/ops/task-tabs", {"widgets": widgets})
     assert [w["id"] for w in saved["widgets"]] == [w["id"] for w in widgets]  # a sidebar all of pages
     assert [p["item"] for p in place(api, "bot:ops")["pins"]] == ["page:" + ops, "page:" + mail]
     # Cara reads ops but not the inbox's page: it is not on her sidebar, and her save keeps it.
@@ -264,27 +264,25 @@ def test_sidebar_pages_and_cards_follow_the_saved_widgets(api):
     assert mail not in str(place(api, "bot:ops", "cara-test"))
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
-    put(api, "bots/ops/task-tabs", {"tabs": seen["tabs"], "widgets": [{"id": "tasks"}]}, "cara-test")
+    put(api, "bots/ops/task-tabs", {"widgets": [{"id": "tasks"}]}, "cara-test")
     assert [p["item"] for p in place(api, "bot:ops")["pins"]] == ["page:" + mail]
     # The Assistant's sidebar is each person's own: no pages there.
-    put(api, "bots/assistant/task-tabs", {"tabs": seen["tabs"], "widgets": [{"id": "page:" + ops}]}, expected=422)
+    put(api, "bots/assistant/task-tabs", {"widgets": [{"id": "page:" + ops}]}, expected=422)
 
 
 def test_a_runner_reads_no_sidebar_and_one_who_only_sees_the_bot_gets_its_defaults(api):
     """GET /bots/{bot}/task-tabs guards as GET /bots/{bot} does: a runner's credential is refused, and one who may see
-    the bot but not read it gets the default lists and built-ins, none of its saved lists, pages or cards."""
+    the bot but not read it gets the default built-ins, none of its saved pages or cards."""
     from backend.tests.helpers.api import runner
 
     ops = page(api, "ops", "Ops page")
     card = post(api, "cards", {"template": "tasks_by_status", "place": "bot:ops"})["card"]
-    lists = [{"name": "Launch", "conditions": [{"field": "stage", "value": ["general-todo"]}]}]
-    put(api, "bots/ops/task-tabs", {"tabs": lists, "widgets": [{"id": "page:" + ops}, {"id": "card:" + card["id"]}]})
+    put(api, "bots/ops/task-tabs", {"widgets": [{"id": "page:" + ops}, {"id": "card:" + card["id"]}]})
     get(api, "bots/ops/task-tabs", runner(api)["token"], expected=403)
     with api.app.state.store.transaction() as c:
         restrict(c, "ops", see={"people": ["ana", "cara"]}, read={"people": ["ana"]}, write={"people": ["ana"]})
     seen = get(api, "bots/ops/task-tabs", "cara-test")
     assert [w["id"] for w in seen["widgets"]] == ["updates", "tasks", "files", "tools"]
-    assert "Launch" not in [t["name"] for t in seen["tabs"]]
     assert (seen["saved"], seen["can_edit"]) == (False, False)
     mine = get(api, "bots/ops/task-tabs")
     assert [w["id"] for w in mine["widgets"]] == [
@@ -295,17 +293,6 @@ def test_a_runner_reads_no_sidebar_and_one_who_only_sees_the_bot_gets_its_defaul
         "files",
         "tools",
     ]
-    assert [t["name"] for t in mine["tabs"]] == ["Launch"]
-
-
-def test_one_who_only_sees_the_bot_counts_its_default_lists_not_its_saved_ones(api):
-    lists = [{"name": "Launch", "conditions": [{"field": "stage", "value": ["general-todo"]}]}]
-    put(api, "bots/ops/task-tabs", {"tabs": lists})
-    with api.app.state.store.transaction() as c:
-        restrict(c, "ops", see={"people": ["ana", "cara"]}, read={"people": ["ana"]}, write={"people": ["ana"]})
-    seen = get(api, "bots/ops/task-tabs/tasks", "cara-test")["tabs"]
-    assert "Launch" not in [t["name"] for t in seen] and "c0" not in [t["key"] for t in seen]
-    assert [t["name"] for t in get(api, "bots/ops/task-tabs/tasks")["tabs"]] == ["Launch"]
 
 
 def test_the_sidebar_layout_reads_its_pages_rows_and_access_only(api, monkeypatch):
@@ -321,8 +308,7 @@ def test_the_sidebar_layout_reads_its_pages_rows_and_access_only(api, monkeypatc
     monkeypatch.setattr(cards, "prime_pins", lambda ctx, pins, **kw: primed.append(pins) or real(ctx, pins, **kw))
     get(api, "bots/ops/task-tabs")
     assert primed == []  # nothing pinned, nothing to read
-    lists = [{"name": "Launch", "conditions": [{"field": "stage", "value": ["general-todo"]}]}]
-    put(api, "bots/ops/task-tabs", {"tabs": lists, "widgets": [{"id": "page:" + ops}]})
+    put(api, "bots/ops/task-tabs", {"widgets": [{"id": "page:" + ops}]})
     assert [w["id"] for w in get(api, "bots/ops/task-tabs")["widgets"]][0] == "page:" + ops
     assert primed and all(pins == [{"item": "page:" + ops}] for pins in primed) and calls == []
 
@@ -474,22 +460,19 @@ def test_an_agent_hides_and_moves_its_built_in_sections_with_tico_pin_update(api
     assert mcp(api, "tico_pin_update", {"pin": "tasks", "place": "bot:cpo", "hidden": True}, bot)[0] is True
 
 
-def test_a_built_in_hidden_while_a_pin_and_tabs_are_saved_loses_neither(api):
-    """The hide is one write on the server: a card pinned and tabs saved between the tool's start and its write stay."""
+def test_a_built_in_hidden_while_a_pin_is_saved_loses_neither(api):
+    """The hide is one write on the server: a card pinned between the tool's start and its write stays."""
     from backend.tests.helpers.settings_assistant import mcp
 
     _, _, attempt = setup_attempt(api, "ops")
-    lists = [{"name": "Launch", "conditions": [{"field": "stage", "value": ["general-todo"]}]}]
-    put(api, "bots/ops/task-tabs", {"tabs": lists})
     meanwhile = []
 
     class Racing:
-        """The test app, with another writer's pin and tabs landing just before the tool's first write."""
+        """The test app, with another writer's pin landing just before the tool's first write."""
 
         def request(self, method, path, **kw):
             if method != "GET" and not meanwhile:
                 card = post(api, "cards", {"template": "tasks_by_status", "place": "bot:ops"})["card"]
-                put(api, "bots/ops/task-tabs", {"tabs": [*lists, {**lists[0], "name": "Later"}]})
                 meanwhile.append("card:" + card["id"])
             return api.request(method, path, **kw)
 
@@ -505,7 +488,6 @@ def test_a_built_in_hidden_while_a_pin_and_tabs_are_saved_loses_neither(api):
         ("tools", False),
         (meanwhile[0], False),
     ]
-    assert [t["name"] for t in sidebar["tabs"]] == ["Launch", "Later"]
 
 
 def test_a_position_on_an_agents_sidebar_counts_its_built_ins(api):
@@ -561,8 +543,7 @@ def test_a_page_its_reader_may_not_read_moves_no_position_on_an_agents_sidebar(a
     _, _, attempt = setup_attempt(api, "ops")
     bot = attempt["token"]
     card = "card:" + post(api, "cards", {"template": "tasks_by_status"})["card"]["id"]
-    tabs = get(api, "bots/ops/task-tabs")["tabs"]
-    put(api, "bots/ops/task-tabs", {"tabs": tabs, "widgets": [{"id": w} for w in ("updates", "tasks", "files", card)]})
+    put(api, "bots/ops/task-tabs", {"widgets": [{"id": w} for w in ("updates", "tasks", "files", card)]})
 
     def listed():
         return {p["item"]: p["position"] for p in mcp(api, "tico_card_list", {"place": "bot:ops"}, bot)[1]["pins"]}
@@ -575,7 +556,7 @@ def test_a_page_its_reader_may_not_read_moves_no_position_on_an_agents_sidebar(a
 
     monkeypatch.setattr(F, "file_visible", unread_by_the_agent)
     saved = ["updates", "page:" + hidden, "tasks", "files", card, "tools"]
-    put(api, "bots/ops/task-tabs", {"tabs": tabs, "widgets": [{"id": w} for w in saved]})
+    put(api, "bots/ops/task-tabs", {"widgets": [{"id": w} for w in saved]})
     assert listed() == {card: 3}
     pin = next(p["id"] for p in place(api, "bot:ops")["pins"] if p["item"] == card)
     for position in (3, 1, 3, 0, 3):
@@ -599,8 +580,7 @@ def test_a_pin_moved_to_where_its_reader_sees_it_stays_before_a_page_they_may_no
 
     monkeypatch.setattr(F, "file_visible", unread_by_the_agent)
     saved = [card, "page:" + hidden, "updates", "tasks", "files", "tools"]
-    tabs = get(api, "bots/ops/task-tabs")["tabs"]
-    put(api, "bots/ops/task-tabs", {"tabs": tabs, "widgets": [{"id": w} for w in saved]})
+    put(api, "bots/ops/task-tabs", {"widgets": [{"id": w} for w in saved]})
     pin = next(p["id"] for p in place(api, "bot:ops")["pins"] if p["item"] == card)
     assert mcp(api, "tico_pin_update", {"pin": pin, "position": 0}, bot)[0] is False
     assert [w for w, _ in widgets_of()(api)] == saved
@@ -610,22 +590,21 @@ def test_the_last_pin_on_the_fullest_sidebar_a_layout_saves_moves_to_where_it_is
     """Every position listed is one a pin may be moved to: the full-layout save holds no more widgets than that."""
     from backend.models import SIDEBAR_ITEMS, SIDEBAR_WIDGETS
 
-    tabs = get(api, "bots/ops/task-tabs")["tabs"]
     built_ins = ["updates", "tasks", "files", "tools"]
     made = [post(api, "cards", {"template": "tasks_by_status"})["card"]["id"] for _ in range(SIDEBAR_WIDGETS)]
     cards, more = ["card:" + c for c in made[4:]], ["card:" + c for c in made[:4]]
     full = built_ins + cards
-    put(api, "bots/ops/task-tabs", {"tabs": tabs, "widgets": [{"id": w} for w in full]})
+    put(api, "bots/ops/task-tabs", {"widgets": [{"id": w} for w in full]})
     last = place(api, "bot:ops")["pins"][-1]
     assert (last["item"], last["position"]) == (cards[-1], SIDEBAR_WIDGETS - 1)
     patch(api, "pins/" + last["id"], {"position": last["position"]})
     assert [w for w, _ in widgets_of()(api)] == full
     # Built-ins left out of a save come back after it: a layout that would run past the furthest position is refused.
-    put(api, "bots/ops/task-tabs", {"tabs": tabs, "widgets": [{"id": w} for w in more + cards]}, expected=422)
+    put(api, "bots/ops/task-tabs", {"widgets": [{"id": w} for w in more + cards]}, expected=422)
     assert [w for w, _ in widgets_of()(api)] == full
     # A layout saved before the Tools widget, as full as it could be then, still saves: Tools joins it, last.
     old = ["updates", "tasks", "files"] + ["card:" + c for c in made[: SIDEBAR_ITEMS + 1]]  # 64, its most then
-    put(api, "bots/ops/task-tabs", {"tabs": tabs, "widgets": [{"id": w} for w in old]})
+    put(api, "bots/ops/task-tabs", {"widgets": [{"id": w} for w in old]})
     assert [w for w, _ in widgets_of()(api)] == old + ["tools"]
 
 

@@ -248,17 +248,15 @@ describe("An agent's own sidebar", () => {
     expect(previews()).toEqual([{ file: 'f1', version: 2 }]);
   });
 
-  it('draws the default sidebar and none of its lists once a read of its layout is refused', async () => {
+  it('draws the default sidebar and none of its pins once a read of its layout is refused', async () => {
     let refused = false;
-    const launch = { name: 'Launch', show_count: true, conditions: [{ field: 'stage', value: ['general-todo'] }] };
-    const layout = { bot: '0190-ana', tabs: [launch], widgets: [w('page:f1'), w('tasks'), w('updates')], saved: true, can_edit: true, personal: false, updated_at: null, updated_by: null };
+    const layout = { bot: '0190-ana', tabs: [], widgets: [w('page:f1'), w('tasks'), w('updates')], saved: true, can_edit: true, personal: false, updated_at: null, updated_by: null };
     open(undefined, (u) => (u.endsWith('/bots/ana/task-tabs') ? (refused ? { status: 403, body: { error: { code: 'forbidden', detail: 'No' } } } : { body: layout }) : undefined));
-    await screen.findByRole('region', { name: 'Launch' });
     await screen.findByRole('region', { name: 'Videos by stage' });
     refused = true;
     await act(() => queryClient.invalidateQueries({ queryKey: ['team', 'tabs'] }));
     await waitFor(() => expect(order()).toEqual(['Latest update', 'Tasks', 'Made recently']));
-    expect(screen.queryByRole('region', { name: 'Launch' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Videos by stage' })).toBeNull();
   });
 
   it('leaves the age of a row without a time empty', async () => {

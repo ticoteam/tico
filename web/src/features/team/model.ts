@@ -1,6 +1,6 @@
 // Pure rules for the teammate pages: which teammate an address names, who manages a team, the model line, the figures.
 import type { Actor, Directory } from '@/data';
-import type { AgentFile, AgentRow, Change, Group, Learned, ListRow, Model, PersonRow, Run, Runtime, SlackThread } from './queries';
+import type { AgentFile, AgentRow, Change, Group, Learned, Model, PersonRow, Run, Runtime, SlackThread } from './queries';
 
 /** A team address key uses the directory's team name and a prefix reserved for teams. */
 export const teamSlug = (name: string) => `team:${name}`;
@@ -349,49 +349,6 @@ export function dreamCards(text: string): { n: string; text: string }[] {
 /** The answers as one reply, numbered to match the questions. */
 export const dreamReply = (cards: { n: string }[], answers: string[]) =>
   cards.length === 1 ? (answers[0] ?? '').trim() : cards.map((c, i) => `${c.n}. ${(answers[i] ?? '').trim() || 'No answer'}`).join('\n');
-
-/* ---------------------------------------------------------------- its own lists */
-
-/** The filter fields a list's rows take here (backend/bot_task_tabs.py FIELDS, less Stage and Pipeline: see below). */
-export const LIST_FIELDS = ['status', 'assigned_to', 'asked_by', 'waiting_on', 'needs', 'created_within', 'updated_within', 'done_within', 'due', 'label'] as const;
-export type ListField = (typeof LIST_FIELDS)[number];
-/** A row as a person or Tico writes it: the value in words ("open,done", "7", "overdue", "this_bot"). */
-export interface ListLine {
-  field: ListField;
-  value: string;
-}
-
-export const FIELD_NAME: Record<string, string> = {
-  status: 'Status',
-  assigned_to: 'Assigned to',
-  asked_by: 'Asked by',
-  waiting_on: 'Waiting on',
-  needs: 'Needs',
-  created_within: 'Created within',
-  updated_within: 'Updated within',
-  done_within: 'Done within',
-  due: 'Due',
-  label: 'Label',
-  stage: 'Stage',
-  pipeline: 'Pipeline',
-};
-const DAYS = new Set<string>(['created_within', 'updated_within', 'done_within']);
-
-/** A written row as the server stores it: a list for Status, whole days for the day fields and Due. */
-export function rowOf(l: ListLine): ListRow {
-  const v = l.value.trim();
-  if (l.field === 'status') return { field: l.field, value: v.split(',').map((x) => x.trim()).filter(Boolean) };
-  if (DAYS.has(l.field) || (l.field === 'due' && v !== 'overdue')) return { field: l.field, value: Number(v) };
-  return { field: l.field, value: v };
-}
-
-/** A stored row in words, for the editor. */
-export const lineOf = (r: ListRow): { field: string; value: string } => ({
-  field: r.field,
-  value: Array.isArray(r.value) ? r.value.join(',') : String(r.value),
-});
-
-export const isListField = (f: string): f is ListField => (LIST_FIELDS as readonly string[]).includes(f);
 
 /* ---------------------------------------------------------------- its files */
 
