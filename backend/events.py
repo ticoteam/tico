@@ -1527,6 +1527,19 @@ def _tool_label(event, shown):
     return tool_label(payload) if status in TOOL_START else None
 
 
+# Terminal non-success tool statuses carried on compact signals (never arbitrary text from untrusted payloads).
+TOOL_FAIL_STATUS = frozenset({"failed", "error", "cancelled", "canceled", "declined", "interrupted"})
+
+
+def _tool_status(event, shown):
+    """A failed or interrupted tool step's status on a compact signal, from a fixed allowlist; None otherwise."""
+    payload = (shown[0] or {}).get("payload") if event["kind"] == "tool" else None
+    if not isinstance(payload, dict):
+        return None
+    status = str(payload.get("status") or payload.get("state") or payload.get("phase") or "").lower()
+    return status if status in TOOL_FAIL_STATUS else None
+
+
 def _step_output(event, compact, shown, sizes=None):
     """A run step as a `runs` event's `output`: the whole stored step, or its compact signal (still truthy). `shown` is
     what `_step_shown` gave for it; `sizes` the round's stored sizes (_within_budget), so a compact step's byte count
@@ -1541,7 +1554,8 @@ def _step_output(event, compact, shown, sizes=None):
 
 
 def _step_signal(event, shown, size=None):
-    """A run step's compact signal: which step, its kind and stored size, and a starting tool call's label."""
+    """A run step's compact signal: which step, its kind and stored size, a starting tool call's label, and a failed or
+    interrupted tool call's status."""
     step = {
         **{key: event[key] for key in COMPACT_STEP},
         "bytes": size if size is not None else len((event["payload"] or "").encode()),
@@ -1550,6 +1564,9 @@ def _step_signal(event, shown, size=None):
     label = _tool_label(event, shown)
     if label:
         step["label"] = label  # what the live reply says it is doing ("Filing a task"), not "Working"
+    status = _tool_status(event, shown)
+    if status:
+        step["status"] = status
     return step
 
 
@@ -1638,7 +1655,7 @@ def _run_read(c, auth, who, run_id):
         view.privacy.require_message(c, who, message)
     except Problem:
         return None
-    attempt = dict(attempt) | {"conversation_id": message["conversation_id"]}
+    attempt = dict(attempt) | {"conversation_id": message["conversation_id"], "request_text": message["body"]}
     if attempt["conversation_id"] and not view.conversation(attempt["conversation_id"]):
         return None
     if not view.bot_readable(attempt["bot_id"]) or not view.privacy.attempt_readable(c, view.principal, run_id):
@@ -1671,6 +1688,7 @@ RUN_STEPS_BYTES = 256 * 1024
 RUN_STEP_WHOLE_MAX = 64 * 1024
 RUN_STEPS_BATCH = 50
 RUN_STEPS_LOAD_BYTES = 4 * 1024 * 1024
+RUN_REQUEST_TEXT_MAX = 64 * 1024
 RUN_FINAL_TEXT_MAX = 64 * 1024
 SEQ_MAX = (1 << 63) - 1  # SQLite's largest integer
 
@@ -1734,10 +1752,18 @@ def run_steps(c, auth, who, run_id, after=0, limit=100, compact=True):
         "state": runs.state(attempt["state"]),
         "started_at": attempt["started_at"],
         "finished_at": attempt["finished_at"],
+        "request_text": None,
         "final_text": None,
         "steps": steps,
         "next_after": last if more else None,
     }
+    req = attempt.get("request_text") if after == 0 else None
+    if req is not None:
+        whole = req.encode()
+        if len(whole) > RUN_REQUEST_TEXT_MAX:
+            req = whole[:RUN_REQUEST_TEXT_MAX].decode(errors="ignore")
+            page["request_text_clipped"] = True
+        page["request_text"] = req
     final = attempt["final_text"] if not more and attempt["state"] == "completed" and not hidden else None
     if final and view.privacy.content_readable(c, view.principal, {"kind": "message", "payload": {"text": final}}):
         whole = final.encode()
@@ -2694,12 +2720,14 @@ router = api_routing.router()
         "Conversations",
         "listRunSteps",
         "A run's steps in order, a page at a time, for a person who may read the run: after=<seq> resumes from a "
-        "page's next_after, limit 1-200 (100). output=compact (the default) sends each step's kind, size and a "
-        "starting tool call's label, never its contents, but the reply's own words whole; output=full sends each "
-        "step whole. A step over 64 KB is always its compact signal (read it whole from "
-        "GET /api/v2/runs/{run_id}/steps/{seq}), and a page stops at about 256 KB of steps. final_text (at most 64 KB, "
-        "final_text_clipped past that) comes on the last page of a completed run; a reply still under an org rule's "
-        "check, or a run that failed or was stopped, leaves out its words or its final_text",
+        "page's next_after, limit 1-200 (100). output=compact (the default) sends each step's kind, size, a "
+        "starting tool call's label and a failed or interrupted tool call's status, never its contents, but the "
+        "reply's own words whole; output=full sends each step whole. A step over 64 KB is always its compact signal "
+        "(read it whole from GET /api/v2/runs/{run_id}/steps/{seq}), and a page stops at about 256 KB of steps. "
+        "request_text (the originating prompt, at most 64 KB, request_text_clipped past that) comes on the first page "
+        "(after=0); final_text (at most 64 KB, final_text_clipped past that) comes on the last page of a completed "
+        "run; a reply still under an org rule's check, or a run that failed or was stopped, leaves out its words or "
+        "its final_text",
         RunStepPage,
         parameters={
             "after": "A step's seq: the steps after it (a page's next_after); 0 starts at the first",

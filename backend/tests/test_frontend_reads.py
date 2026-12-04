@@ -361,3 +361,67 @@ def test_a_link_write_whose_task_names_one_now_unreadable_still_answers(api):
     assert api.get(f"/api/v2/tasks/{secret['id']}", headers=headers("cara-test")).status_code == 404
     added = post(api, f"tasks/{mine['id']}/links", {"url": "https://x.example/a", "title": "A"}, token="cara-test")
     assert [link["url"] for link in added["links"]] == ["https://x.example/a"] and "task" not in added
+
+
+def test_run_steps_returns_request_text_on_the_first_page_only_and_clips_long_prompts(api):
+    r, msg, aid = started_run(api)
+    write(api, r, aid, (1, "tool", {"output": "a"}), (2, "tool", {"output": "b"}))
+    pages, seqs = walk(api, aid, "limit=1")
+    schema_check(api, "listRunSteps", pages[0])
+    assert seqs == [1, 2]
+    assert pages[0]["request_text"] == msg["body"] and "request_text_clipped" not in pages[0]
+    assert pages[1]["request_text"] is None
+    # A prompt over RUN_REQUEST_TEXT_MAX is clipped cleanly on UTF-8 boundaries.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE messages SET body=? WHERE id=?", ("é" * 40_000, msg["id"]))
+    clipped = steps(api, aid)
+    schema_check(api, "listRunSteps", clipped)
+    assert clipped["request_text_clipped"] is True and len(clipped["request_text"].encode()) <= E.RUN_REQUEST_TEXT_MAX
+
+
+def test_compact_tool_signals_keep_failure_status_from_allowlist_only(api):
+    r, _, aid = started_run(api)
+    write(
+        api,
+        r,
+        aid,
+        (1, "tool", {"name": "Bash", "summary": "tico task create", "status": "running"}),
+        (2, "tool", {"name": "Bash", "summary": "tico task create", "status": "completed"}),
+        (3, "tool", {"name": "Bash", "summary": "tico task create", "status": "failed", "output": MARKER}),
+        (4, "tool", {"name": "Bash", "status": "error", "parent_id": "p1", "output": MARKER}),
+        (5, "tool", {"name": "Bash", "status": "cancelled"}),
+        (6, "tool", {"name": "Bash", "status": "declined"}),
+        (7, "tool", {"name": "Bash", "status": "interrupted"}),
+        (8, "tool", {"name": "Bash", "status": "secret failure detail " + MARKER}),
+        (9, "delta", {"text": "Private thought " + MARKER, "delta_kind": "thought"}),
+    )
+    page = steps(api, aid)
+    schema_check(api, "listRunSteps", page)
+    assert MARKER not in json.dumps(page)
+    by_seq = {s["seq"]: s for s in page["steps"]}
+    assert by_seq[1]["label"] == "Filing a task" and "status" not in by_seq[1]
+    assert "label" not in by_seq[2] and "status" not in by_seq[2]
+    assert [by_seq[n]["status"] for n in (3, 4, 5, 6, 7)] == ["failed", "error", "cancelled", "declined", "interrupted"]
+    assert all("label" not in by_seq[n] and "payload" not in by_seq[n] for n in (3, 4, 5, 6, 7))
+    assert "status" not in by_seq[8]
+    assert by_seq[9]["compact"] is True and "payload" not in by_seq[9]
+    # Full mode still returns thinking deltas whole.
+    full = {s["seq"]: s for s in steps(api, aid, "output=full")["steps"]}
+    assert full[9]["payload"]["text"] == "Private thought " + MARKER
+
+
+def test_automations_owner_filter_resolves_bot_slug_without_leaking_unknown_or_hidden_bots(api):
+    from backend.store import H
+    from backend.tests.helpers.automation_api import make
+
+    with api.app.state.store.transaction() as c:
+        H.rename_bot(c, "ops", "ops-desk")
+    made = make(api, owner="bot:ops-desk")
+    assert made["owner_id"] == "bot:ops"
+    by_slug = get(api, "automations?owner=bot:ops-desk")
+    by_id = get(api, "automations?owner=bot:ops")
+    assert [a["id"] for a in by_slug["automations"]] == [made["id"]]
+    assert [a["id"] for a in by_id["automations"]] == [made["id"]]
+    # Unknown bot slug and a bot the caller cannot manage both answer an empty list (no 404 existence leak).
+    assert get(api, "automations?owner=bot:no-such-bot") == {"automations": [], "next": None}
+    assert get(api, "automations?owner=bot:ops-desk", token="cara-test") == {"automations": [], "next": None}

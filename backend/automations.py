@@ -2466,6 +2466,16 @@ def _found(auth: "Auth", c, who, aid, what="see this automation", rule=None):
     return row
 
 
+def _owner_filter(c, owner: str) -> str:
+    """Resolve an `owner` query value the same way save stores it (`_bot_ids`): `human:<id>` -> `person:<id>` and
+    `bot:<slug>` -> `bot:<uuid>` (an unknown slug stays as-is so the query matches nothing without leaking existence)."""
+    ref = F.owner_ref(owner)
+    if ref.startswith("bot:"):
+        found = H.resolve_bot(c, ref)
+        return "bot:" + found["id"] if found else ref
+    return ref
+
+
 @router.get(
     "/api/v2/automations",
     **api_v2(
@@ -2492,7 +2502,7 @@ def automations_list(
             + (" AND owner_id=?" if owner else "")
             + (" AND trigger_type=?" if trigger else "")
             + " ORDER BY created_at DESC",
-            (*((F.owner_ref(owner),) if owner else ()), *((trigger,) if trigger else ())),
+            (*((_owner_filter(c, owner),) if owner else ()), *((trigger,) if trigger else ())),
         ).fetchall()
         pending = {
             r[0]: r[1]
