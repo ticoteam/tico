@@ -206,9 +206,12 @@ def problem(got):
 
 
 def no_calls_left(monkeypatch):
+    """The day's rule-check calls spent: the shared cap a Warn-only check reads, and a bot's enforcing room."""
+    from backend import limits
     from backend import org_rule_check as K
 
     monkeypatch.setattr(K.B, "daily_cap", lambda *a, **k: 0)
+    monkeypatch.setattr(K, "reserve_gate", lambda *a, **k: limits.Limited("full", 0))
 
 
 def all_slots_busy(monkeypatch):
@@ -294,9 +297,9 @@ def test_a_bots_ask_a_warn_rule_finds_broken_is_asked_with_the_warning(ruled):
 def test_a_bot_spending_the_days_calls_cannot_then_ask_unchecked(ruled, monkeypatch):
     api, judge = ruled
     color_rule(api)
-    from backend import org_rule_check as K
+    from backend import limits
 
-    monkeypatch.setattr(K.B, "daily_cap", lambda settings, who: 1)
+    monkeypatch.setitem(limits.CEILINGS, "decide.gate_author", {"day": 1})
     task = task_for_ops(api)
     bots_ask(api, task, "OK the launch day plan?")  # the day's one call
     assert len(judge.calls) == 1

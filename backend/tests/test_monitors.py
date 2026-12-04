@@ -589,6 +589,23 @@ def test_a_typed_gate_reads_a_long_write_whole_not_its_first_quote(store):
     assert K._typed(store, fake, rule, "message", output, "ops", ["ana"]) == (True, None)
 
 
+def test_a_bots_typed_gate_spends_its_reserved_call_not_monitor_call(store, monkeypatch):
+    from backend import limits
+    from backend import org_rule_check as K
+
+    rule = {
+        "id": "r1",
+        "text": "Never share a customer's address.",
+        "questions": json.dumps([{"id": "address", "type": "yes_no", "ask": "Does it share a customer's address?"}]),
+    }
+    monkeypatch.setitem(limits.CEILINGS, "monitor.call", {"day": 1})
+    with store.transaction() as c:
+        limits.record(c, "flood", {"monitor:r1": "monitor.call"})
+    fake = Decide(lambda blob: {"address": "yes"})
+    assert K._typed(store, fake, rule, "message", "1 Acme Way", "ops", ["ana"], gate=True) == (True, None)
+    assert K._typed(store, fake, rule, "message", "1 Acme Way", "ops", ["ana"])[0] is None  # not a gate: limited
+
+
 def test_a_task_write_that_met_no_rule_looks_again_as_it_commits(api):
     from backend.tests.helpers.org_rules import org, rule
 
@@ -709,6 +726,36 @@ def test_a_monitor_that_acts_is_previewed_by_the_same_person_before_it_is_saved(
     listed = api.get("/api/v2/monitors?on=pipeline:general", headers=headers("ana-test"))
     assert listed.status_code == 200, listed.text
     assert "Vendor watch" in json.dumps(listed.json())
+
+
+def test_typed_monitor_fields_are_written_by_a_person_on_an_internal_route_only(api):
+    """No bot, outside agent or stable-API caller writes typed questions: saving and previewing are not in the v2
+    document, a bot's save is refused, and the stable stage-rule routes refuse the Monitor fields."""
+    from backend.tests.helpers.api import headers
+    from backend.tests.helpers.org_rules import as_bot
+
+    with api.app.state.store.transaction() as c:
+        X.bot(c, "builder")
+        X.bot(c, "manager")
+        X.pipeline(c, manager=MANAGER)
+    as_bot(api, "builder", "builder-test")
+    r = api.post("/api/v2/monitors/pipeline:general", json=DRAFT, headers=headers("builder-test"))
+    assert r.status_code == 403, r.text
+    paths = api.get("/api/v2/openapi.json", headers=headers()).json()["paths"]
+    assert "/api/v2/monitors" in paths and not any(p.startswith("/api/v2/monitors/") for p in paths)
+    timer = {"name": "Vendor watch", "pipeline": "general", "event": "timer", "timer": DRAFT["timer"]}
+    for extra in (
+        {"questions": DRAFT["questions"]},
+        {"then_map": DRAFT["then_map"]},
+        {"every_minutes": 30},
+        {"recheck_minutes": 60},
+        {"limits": {"hr": 1}},
+        {"then": "monitor"},
+    ):
+        r = api.post("/api/v2/stage-rules", json={**timer, "then": "tell_owner", **extra}, headers=headers())
+        assert r.status_code == 422, (extra, r.text)
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM stage_rules WHERE name='Vendor watch'").fetchone()[0] == 0
 
 
 def test_a_conditioned_draft_previews_only_the_tasks_its_if_holds_for(api, monkeypatch):

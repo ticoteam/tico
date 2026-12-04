@@ -327,12 +327,14 @@ def ask(
     *,
     preview: bool = False,
     scope: str | None = None,
+    charge: bool = True,
 ) -> Asked:
     """Ask Decide the Monitor's questions about every target, with no transaction held. Private targets go alone, the
     rest up to decide_groups.MOST to a call, grouped by reader. Each call is charged first (`monitor.call` on the
     Monitor, `monitor.preview` on `scope` for a preview: a call over the limit is not sent and its targets get
-    `Limited`) and audited after (`judge.call`, with `monitor_id`). `engine` None is Decide unconfigured: every target
-    gets JudgeError("unconfigured")."""
+    `Limited`) and audited after (`judge.call`, with `monitor_id`). `charge` False: the caller reserved the calls on its
+    own limit already (a bot's enforcing rule check, org_rule_check.reserve_gate). `engine` None is Decide
+    unconfigured: every target gets JudgeError("unconfigured")."""
     qset = cast(Row, _J.load_set(QSET))
     label = str(qset["label"])
     questions = built(check_questions(monitor.get("questions")), qset)
@@ -347,6 +349,8 @@ def ask(
     def charged(state: Any, asked: Row, called: str | None = None) -> Any:
         from . import limits
 
+        if not charge:
+            return engine(state, asked, called)
         action_id = f"{action}:{uuid.uuid4().hex}"
         with store.transaction() as c:
             taken = limits.take(c, action_id, {charge_on: action})

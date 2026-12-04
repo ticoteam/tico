@@ -2189,10 +2189,9 @@ EXACT_FIELD = (
 )
 
 
-QUESTIONS_FIELD = (
-    "Typed Decide questions the rule asks of each output instead of its text alone (backend/monitor_core.py): a list "
-    "(a yes/no answered yes breaks it) or {questions, then_map} over pass, warn, hold and refuse"
-)
+# Typed questions are not a stable API: a rule's create takes none, and its edit only takes off the ones it has, so the
+# v2 document and the MCP tool table never write them.
+QUESTIONS_FIELD = "Only [], which takes off the typed Decide questions a rule already has; new ones are not taken here"
 
 
 def _questions_json(value):
@@ -2239,7 +2238,6 @@ class RuleCreate(Contract):
     toward_scope: list[str] = Field(default_factory=list, max_length=WHERE_MAX)
     applies_when: str | None = Field(default=None, max_length=200)
     exact_check: dict | None = Field(default=None, description=EXACT_FIELD)
-    questions: list[dict] | dict | None = Field(default=None, description=QUESTIONS_FIELD)
 
 
 class RuleEdit(Contract):
@@ -2253,7 +2251,7 @@ class RuleEdit(Contract):
     reviewer: str | None = Field(default=None, max_length=200)
     where: list[str] | None = Field(default=None, max_length=WHERE_MAX)
     exact_check: dict | None = Field(default=None, description=EXACT_FIELD + "; {} takes it off")
-    questions: list[dict] | dict | None = Field(default=None, description=QUESTIONS_FIELD + "; [] takes them off")
+    questions: list[dict] | None = Field(default=None, max_length=0, description=QUESTIONS_FIELD)
 
 
 class RuleOk(Contract):
@@ -2480,9 +2478,6 @@ def rules_add(request: Request, body: RuleCreate, deps: Injected):
     blobs = request.app.state.blobs
 
     def work(c):
-        needs_decide(
-            c, store.settings, request.app.state.judge, _questions_json(data.get("questions")), data.get("if_broken")
-        )
         if data.get("cite"):
             cite = counsel.check_cite(c, auth, who, blobs, data["cite"])
             if cite is None:

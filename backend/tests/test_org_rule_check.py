@@ -1501,6 +1501,73 @@ def test_rule_checks_and_ask_ingest_count_their_own_daily_calls(ruled):
         assert B.used_today(c, H.TICO_ACTOR) == 1
 
 
+# ---- a bot's enforcing checks have their own Decide calls ---------------------------------------------------------
+
+
+def test_spent_shared_calls_never_leave_a_bots_block_rule_unchecked(ruled):
+    """Drafts, Warn-only checks and Monitors spending the day's shared calls never make a Block rule unchecked."""
+    from backend import limits
+
+    api, judge = ruled
+    color_rule(api)
+    store = api.app.state.store
+    store.settings.decisions_daily_calls_bot = 1
+    with store.transaction() as c:
+        for _ in range(3):
+            H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"draft": True})
+        for n in range(limits.CEILINGS["monitor.call"]["day"]):
+            limits.record(c, f"flood-{n}", {"monitor:flood": "monitor.call"})
+    got = say(api, "My favorite color is blue")
+    assert got["held"]["outcome"] == "blocked" and len(judge.calls) == 1
+    assert "held" not in say(api, "The deploy is green.") and len(judge.calls) == 2
+    assert events(api, "rules.unchecked") == []
+    with store.read() as c:
+        assert K.calls_today(c) == 3  # the enforcing calls left the shared count alone
+        assert limits.count(c, "bot:ops", K.GATE_AUTHOR, 0) == 2
+
+
+def test_two_checks_racing_for_the_last_enforcing_call_admit_one(ruled, monkeypatch):
+    from backend import limits
+
+    api, _ = ruled
+    store = api.app.state.store
+    monkeypatch.setitem(limits.CEILINGS, K.GATE_AUTHOR, {"day": 1})
+    start, got = threading.Barrier(2), []
+
+    def reserve():
+        start.wait()
+        got.append(K.reserve_gate(store, "bot:ops", 1))
+
+    racers = [threading.Thread(target=reserve) for _ in range(2)]
+    for racer in racers:
+        racer.start()
+    for racer in racers:
+        racer.join()
+    assert sorted(isinstance(g, list) for g in got) == [False, True]
+    # All or none: a check that needs two calls with one left takes neither.
+    monkeypatch.setitem(limits.CEILINGS, K.GATE_AUTHOR, {"day": 2})
+    assert isinstance(K.reserve_gate(store, "bot:ops", 2), limits.Limited)
+    with store.read() as c:
+        assert limits.count(c, "bot:ops", K.GATE_AUTHOR, 0) == 1
+        assert limits.count(c, K.GATE_COMPANY, K.GATE_CALL, 0) == 1
+
+
+def test_a_flooding_bot_spends_only_its_own_enforcing_room_and_is_then_held(ruled, monkeypatch):
+    from backend import limits
+
+    api, judge = ruled
+    rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops", "finance"]}})
+    monkeypatch.setitem(limits.CEILINGS, K.GATE_AUTHOR, {"day": 2})
+    for n in range(2):
+        assert "held" not in say(api, f"Build {n} is green.")
+    assert len(judge.calls) == 2
+    # Out of room: never let through unchecked, and no call is made.
+    assert say(api, "Build 3 is green.")["held"] and bodies(api, "Build 3") == [] and len(judge.calls) == 2
+    assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["day_cap"]
+    # Another bot's room is its own.
+    assert "held" not in say(api, "Build 4 is green.", token="finance-test") and len(judge.calls) == 3
+
+
 # ---- Send anyway: privacy, snapshot, full inputs, a new Warn ------------------------------------------------------
 
 
@@ -2415,18 +2482,35 @@ def test_a_bots_ask_a_rule_covers_is_refused_with_the_rules_words(ruled):
     assert r.status_code == 200 and "held" in r.json() and "requirement_id" not in r.json(), r.text
 
 
-def test_a_suggested_block_rule_with_questions_is_not_accepted_while_decide_is_off(ruled):
+def test_a_stored_suggestion_with_questions_is_not_accepted_while_decide_is_off(ruled):
     api, judge = ruled
     asked = [{"id": "color", "type": "yes_no", "ask": "Does it tell Acme's favorite color?"}]
-    body = {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block", "questions": asked}
+    body = {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block"}
     suggested = rule(api, body, token="ops-test")
     assert suggested["status"] == "suggested"
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE org_rules SET questions=? WHERE id=?", (json.dumps(asked), suggested["id"]))
     api.app.state.judge = None
     r = api.post(f"/api/v2/rules/{suggested['id']}/accept", json={"version": 1}, headers=headers("ana-test"))
     assert r.status_code == 409 and r.json()["error"]["code"] == "decide_unconfigured", r.text
     api.app.state.judge = judge
     r = api.post(f"/api/v2/rules/{suggested['id']}/accept", json={"version": 1}, headers=headers("ana-test"))
     assert r.status_code == 200, r.text
+
+
+def test_no_caller_writes_new_typed_questions_on_a_rule_but_one_can_take_them_off(ruled):
+    """Typed questions are not a stable API: create refuses them, edit takes only [] (off), reads still show a rule."""
+    api, _ = ruled
+    asked = [{"id": "color", "type": "yes_no", "ask": "Does it tell Acme's favorite color?"}]
+    body = {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block"}
+    rule(api, {**body, "questions": asked}, expected=422)
+    rule(api, {**body, "questions": {"questions": asked, "then_map": {"else": "hold"}}}, expected=422)
+    made = rule(api, body)
+    edit(api, made["id"], {"version": made["version"], "questions": asked}, expected=422)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE org_rules SET questions=? WHERE id=?", (json.dumps(asked), made["id"]))
+    edit(api, made["id"], {"version": made["version"], "questions": []})
+    assert sql(api, "SELECT questions FROM org_rules WHERE id=?", (made["id"],))[0]["questions"] == "[]"
 
 
 def test_a_hold_past_its_expiry_is_never_sent_and_is_kept(ruled):

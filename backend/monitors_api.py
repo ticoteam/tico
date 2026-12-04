@@ -3,14 +3,15 @@
 
 - `GET /api/v2/monitors?on=<kind>:<id>`: every sweep rule that watches it (backend/stage_rules.py: Monitors, with
   `questions`, and facts-only timers), grouped by where it comes from, narrowest first: the task's own, its stage's,
-  its pipeline's, the company's. Every teammate reads them; `on=task:<id>` needs the task to be readable.
+  its pipeline's, the company's. Every teammate reads them; `on=task:<id>` needs the task to be readable. Only this
+  listing is in the stable v2 API: previewing and saving are internal routes the web app calls.
 - `POST /api/v2/monitors/{kind}:{id}/preview`: a saved Monitor of that place (`monitor_id`), a draft, or a draft of a
   change to a saved one (both) asked about a few open tasks it would watch, with nothing done: no action, no check
   written. It needs both the right to change the Monitor's rules (stage_rules_api.may_change) and the right to read
   each task. Charged to the caller's `monitor.preview` limit and written as one `monitor.preview` event with the
   place and the digest (monitor_core.preview_digest); a preview whose every answer failed writes none.
-- `POST /api/v2/monitors/{kind}:{id}`: save a sweep Monitor there (new, or `monitor_id` at its `revision`, which must
-  be a Monitor of that same place). A Monitor that can change a task (anything but leave_alone,
+- `POST /api/v2/monitors/{kind}:{id}`: a person saves a sweep Monitor there (new, or `monitor_id` at its `revision`,
+  which must be a Monitor of that same place). A Monitor that can change a task (anything but leave_alone,
   monitor_actions.MUTATING) is saved only after the same person previewed that same Monitor at that place within
   monitor_core.PREVIEWED_S.
 """
@@ -238,15 +239,9 @@ def _preview_tasks(c: Any, auth: Any, who: Any, place: Row, limit: int, cond: An
     return out
 
 
-@router.post(
-    "/api/v2/monitors/{on}/preview",
-    **api_v2(
-        "Rules",
-        "previewMonitor",
-        "Ask a saved Monitor or a draft about a few open tasks it would watch, doing nothing",
-        idempotency="Not needed: a preview changes nothing but its own event and the caller's preview limit.",
-    ),
-)
+# Internal, as is saving one: the typed questions, then_map and timings are not a stable API, so they never enter the
+# v2 document or the MCP tool table, and only the web app writes them.
+@router.post("/api/v2/monitors/{on}/preview")
 def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Injected) -> Row:
     """What the Monitor would answer and do on up to `limit` open tasks it watches. Nothing is done."""
     from . import stage_rule_timers
@@ -310,21 +305,20 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
     return {"results": results, "event": event["id"], "digest": sealed}
 
 
-@router.post(
-    "/api/v2/monitors/{on}",
-    **api_v2("Rules", "saveMonitor", "Add or change a sweep Monitor on a task, stage, pipeline or the company"),
-)
+@router.post("/api/v2/monitors/{on}")
 def monitors_save(request: Request, on: str, body: MonitorSave, deps: Injected) -> Row:
     """Save the Monitor where `on` says. One that can change a task needs a preview of the same draft by the same
-    person within the hour. A bot's save is a suggestion (stage_rules.add)."""
+    person within the hour. Only a person saves one: no bot or outside agent writes typed questions."""
     store = deps.store
     who: Any = request.state.identity
     deps.auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    if not H.is_human(who.actor):
+        raise Problem("forbidden", "Only a person saves a Monitor.", 403)
     fields = body.model_dump()
 
     def work(c: Any) -> Row:
         place = _on(c, deps.auth, who, on)
-        if not H.is_bot(who.actor) and not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
+        if not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
             raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Monitors.", 403)
         monitor = _draft_monitor(fields)
         data: Row = {

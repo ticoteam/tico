@@ -22,9 +22,10 @@ are on it:
   person's request is not held in a by-hand stage: it moves on when the next stage has room (`_requests`). Nobody
   is told that a stage has room.
 - A snooze whose date came ends, and the owner is woken once.
-- Stage rules whose When is a timer (N h in the stage, N h quiet, N h waiting on a person) are judged after the
-  tasks (backend/stage_rule_timers.py), blocked tasks included: they tell the manager bot, in one wake an hour, tell the
-  owner bot or move the task back. Support's reply-time alerts are such rules; a stage has no expected time of its own.
+- Stage rules whose When is a timer (N h in the stage, N h quiet, N h waiting on a person) and the Monitors are judged
+  after the tasks (backend/stage_rule_timers.py), blocked tasks included: a timer rule tells the manager bot (one wake
+  an hour), tells the owner bot or moves the task back, and a Monitor does what its answers say. Support's reply-time
+  alerts are such rules; a stage has no expected time of its own.
 - A snooze the owner bot set on its own task ends when everything is met and there is room, and the task moves
   (`_ready_snoozes`).
 - Each task's open wait span (backend/wait_spans.py) is compared with the waits the pass read, and the spans of tasks

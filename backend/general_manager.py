@@ -1,7 +1,7 @@
 """The General Manager (docs/general-manager.md): a built-in helper bot that tidies tasks, never the work.
 
-It is the manager of the General pipeline, so the never-stuck check hands it a General task whose owner bot tried three
-times, that is Late, or that has no assignee (backend/never_stuck.py). Its rights on a task are narrow
+It is the manager of the General pipeline, so a General task's Monitors (the Stuck check, backend/stage_rule_timers.py)
+tell it when one stalls, and the engine hands it one with no assignee. Its rights on a task are narrow
 (`H.general_manager_acts`): notes, a move and a reassignment within the owner's department (`same_department`). A
 department is one of the org chart's fixed departments (templates/groups.yaml), a group inside one counting as it; an
 owner in none is in "Company"."""
