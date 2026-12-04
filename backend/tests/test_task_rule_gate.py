@@ -187,13 +187,13 @@ def test_a_fault_in_the_rule_lookup_is_a_503_and_writes_nothing(ruled, monkeypat
     assert row(api, task["id"])["status"] != "done" and judge.calls == []
 
 
-def test_the_judge_being_out_lets_the_write_go_with_an_unchecked_event(ruled):
+def test_the_judge_being_out_holds_a_bots_write_fail_closed(ruled):
     api, judge = ruled
     color_rule(api)
     judge.fail = RuntimeError("provider down")
     task = task_for_ops(api)
     got = done_by_ops(api, task, "Our favorite color is red.")
-    assert "held" not in got and row(api, task["id"])["status"] == "done"
+    assert "held" in got and row(api, task["id"])["status"] != "done"
     assert reasons(api) == ["error"]
 
 
