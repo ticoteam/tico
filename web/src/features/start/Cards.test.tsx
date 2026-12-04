@@ -11,6 +11,9 @@ describe('Before the app opens @s1155 @s1156 @s1157 @s1194 @s1195', () => {
     const main = await showPage(<StartScreen screen="signin" error={new ApiError(401, 'auth', '', false, '/auth/sign-in')} retry={retry} />);
     expect(within(main).getByRole('heading', { level: 1, name: 'Sign in to Tico' })).toBeTruthy();
     expect(within(main).getByRole('link', { name: 'Sign in' }).getAttribute('href')).toBe(`/auth/sign-in?next=${encodeURIComponent(location.pathname)}`);
+    expect(within(main).getByRole('link', { name: 'Use another account' }).getAttribute('href')).toBe(
+      `/auth/login?prompt=select_account&next=${encodeURIComponent(location.pathname)}`,
+    );
     expect(within(main).queryByLabelText(/password/i)).toBeNull();
     expect(signInHref('/auth/login?x=1', '/tasks')).toBe('/auth/login?x=1&next=%2Ftasks');
   });

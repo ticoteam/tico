@@ -564,33 +564,37 @@ export class Shell {
   async addPicks(picks: Picks, from: Session): Promise<void> {
     const host = new URL(picks.issuer).hostname;
     const cookies = (await from.cookies.get({})).filter((c) => issuerCookie(c.domain, host));
+    const copyCookies = async (partition: string, origin: string): Promise<void> => {
+      const target = session.fromPartition(partition);
+      for (const k of cookies) {
+        await target.cookies
+          .set({
+            url: `${picks.issuer}${k.path ?? '/'}`,
+            name: k.name,
+            value: k.value,
+            domain: k.hostOnly ? undefined : k.domain,
+            path: k.path,
+            secure: k.secure,
+            httpOnly: k.httpOnly,
+            expirationDate: k.expirationDate,
+            sameSite: k.sameSite,
+          })
+          .catch(() => log('warn', `could not copy a sign-in cookie for ${origin}`));
+      }
+    };
     let first: string | null = null;
     for (const origin of picks.servers) {
       const existing = C.findByOrigin(this.file, origin);
-      const company =
-        existing ??
-        (await this.addOrigin(
-          origin,
-          async (c) => {
-            const target = session.fromPartition(c.partition);
-            for (const k of cookies) {
-              await target.cookies
-                .set({
-                  url: `${picks.issuer}${k.path ?? '/'}`,
-                  name: k.name,
-                  value: k.value,
-                  domain: k.hostOnly ? undefined : k.domain,
-                  path: k.path,
-                  secure: k.secure,
-                  httpOnly: k.httpOnly,
-                  expirationDate: k.expirationDate,
-                  sameSite: k.sameSite,
-                })
-                .catch(() => log('warn', `could not copy a sign-in cookie for ${origin}`));
-            }
-          },
-          false,
-        ));
+      if (existing) {
+        const entry = this.entries.get(existing.id);
+        if (entry?.signedOut) {
+          await copyCookies(existing.partition, origin);
+          if (entry.loaded) this.loadEntry(entry, appUrl(existing.url));
+        }
+        first ??= existing.id;
+        continue;
+      }
+      const company = await this.addOrigin(origin, (c) => copyCookies(c.partition, origin), false);
       first ??= company.id;
     }
     if (first && this.entries.has(first)) this.switchTo(first);

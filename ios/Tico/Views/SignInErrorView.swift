@@ -8,9 +8,10 @@ struct SignInErrorView: View {
     @Environment(\.dismiss) private var dismiss
     let companyId: String
     let kind: SignInErrorKind
+    let rejectedEmail: String?
 
     private var name: String { Companies.displayName(app.store.company(companyId)?.name ?? "") }
-    private var email: String { app.store.company(companyId)?.email ?? "" }
+    private var email: String { rejectedEmail ?? app.store.company(companyId)?.email ?? "" }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -31,6 +32,9 @@ struct SignInErrorView: View {
                     Button { retry(prompt: "select_account") } label: { Text("Use another account").frame(maxWidth: .infinity) }
                         .buttonStyle(.bordered)
                 }
+                Button { retry(prompt: "login") } label: { Text("Private sign-in").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderless)
+                    .font(.footnote)
                 Button("Not now") { dismiss() }
             }
             .controlSize(.large)
