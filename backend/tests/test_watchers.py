@@ -17,15 +17,17 @@ def test_a_task_is_opened_once_per_key_and_a_message_wakes_the_bot_once_per_ref(
     assert wakes(api) >= 1
     report(api, r, task("hq:TK-1"))  # the same key again: nothing new
     assert len(tasks(api)) == 1
-    before = wakes(api)
     comment = {"op": "comment", "key": "hq:TK-1", "ref": "msg:2", "text": "It still fails after the restart."}
     report(api, r, comment)
-    assert len(tasks(api)) == 1 and wakes(api) > before
-    after = wakes(api)
     report(api, r, comment)  # a retry of the same report adds nothing
-    assert wakes(api) == after
+    # One run: the bot's wake still queued carries the message (task_wakes.add folds it in).
+    assert len(tasks(api)) == 1 and wakes(api) == 1
     with api.app.state.store.read() as c:
-        assert c.execute("SELECT count(*) FROM messages WHERE body LIKE 'It still fails%'").fetchone()[0] == 1
+        assert c.execute("SELECT count(*) FROM messages WHERE body LIKE '%It still fails%'").fetchone()[0] == 1
+        assert c.execute(
+            "SELECT count(*) FROM jobs j JOIN messages m ON m.id=j.message_id "
+            "WHERE j.state='queued' AND m.body LIKE '%It still fails%'"
+        ).fetchone()[0]
     # Hostile text is stored as text, and a protected path is redacted without losing the event.
     body = "<script>alert(1)</script> read secrets/prod.env and emp-agent-ops/AGENTS.md"
     report(api, r, task("hq:TK-9", title="Support: <b>hi</b>", body=body))
