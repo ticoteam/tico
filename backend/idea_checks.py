@@ -6,13 +6,15 @@ Product's Ideas is an ordinary stage: what is not snoozed moves on to Spec by it
     filed(conn, row, by, ts)       a task entered Ideas new: its duplicate check is owed, and a bot's own idea is snoozed
     holds(conn, row) -> bool       Jev has not answered for this idea yet, and WAIT_S has not passed: it does not move
     filed_snooze(snooze) -> bool   the snooze was written as a bot filed its own idea; nothing automatic ends it
+    person_said_go(conn, row) -> bool   a person spoke on that idea (or a task linked to it) since it was filed
     run(store, now) -> int         the Heartbeat's duplicate pass: one Jev call for up to BATCH owed ideas
 
 Filing. A person's idea, or one a bot filed for a person from their message (`--for` and `--from-message`, checked in
 app.task_create), has that person as its requester and is not snoozed. Any other idea (a bot's own) is snoozed with no
 end in the same write, marked `filed`: grayed at the bottom of Ideas, its why on the card, until someone ends it. Nothing
-automatic does (task_engine.own_snooze): a person clicks its moon, or the bot unsnoozes it once a person said it should
-go on. It is an ordinary snooze otherwise, so a bot told yes in chat is never locked out of sending it on.
+automatic does (task_engine.own_snooze): a person clicks its moon, or a bot that works the idea ends or replaces it once
+a person has spoken on it since it was filed (`person_said_go`: a message or an answer from a person on the idea or a
+task linked to it). Without that, a bot is refused (`idea_filed_snoozed`), so no bot starts an idea nobody asked for.
 
 The duplicate check. Every idea filed into Ideas is owed one check (`idea_checks` row). The never-stuck pass reads
 tables only, so the check is its own Heartbeat step (`run`): one call on `questions/idea-check.json` for up to BATCH
@@ -25,6 +27,7 @@ is asked. While the check is owed and younger than WAIT_S the idea waits on Jev 
 moves whatever happened to the call.
 """
 
+import json
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -67,6 +70,43 @@ def is_ideas(stage_row: Row | None) -> bool:
 
 def filed_snooze(snooze: Row | None) -> bool:
     return bool(snooze) and bool((snooze or {}).get("filed"))
+
+
+def person_said_go(conn: "sqlite3.Connection", row: Row) -> bool:
+    """Whether a person has spoken on a bot's idea filed snoozed (`row`, its snooze `filed`) since it was filed: a
+    message from a person on the idea or a task linked to it (a sub-task, a handoff, a relation), or a person's answer
+    on the idea. That is the go-ahead a bot needs to end or replace the filed snooze (task_engine)."""
+    snooze: Row = row.get("snooze") or {}
+    since = str(snooze.get("created_at") or "")
+    tid = str(row["id"])
+    tasks = [tid] + [
+        str(r[0])
+        for r in conn.execute(
+            "SELECT to_task_id FROM links WHERE from_task_id=:t UNION SELECT from_task_id FROM links WHERE to_task_id=:t "
+            "UNION SELECT to_task FROM task_relations WHERE from_task=:t "
+            "UNION SELECT from_task FROM task_relations WHERE to_task=:t",
+            {"t": tid},
+        ).fetchall()
+    ]
+    marks = json.dumps(tasks)
+    said = conn.execute(
+        "SELECT 1 FROM messages m WHERE m.sender_id LIKE 'human:%' AND m.deleted_at IS NULL AND m.created_at >= :since "
+        "AND (m.conversation_id IN (SELECT conversation_id FROM tasks WHERE id IN (SELECT value FROM json_each(:ids)) "
+        "AND conversation_id IS NOT NULL) "
+        "OR json_extract(CASE WHEN json_valid(m.refs) THEN m.refs END, '$.task') IN (SELECT value FROM json_each(:ids))) "
+        "LIMIT 1",
+        {"since": since, "ids": marks},
+    ).fetchone()
+    if said:
+        return True
+    return (
+        conn.execute(
+            "SELECT 1 FROM answers a JOIN visits v ON v.id = a.visit_id WHERE v.task_id=? AND a.by_id LIKE 'human:%' "
+            "AND a.undone_at IS NULL AND a.created_at >= ? LIMIT 1",
+            (tid, since),
+        ).fetchone()
+        is not None
+    )
 
 
 def asks_a_person(conn: "sqlite3.Connection", stage_id: object) -> bool:

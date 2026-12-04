@@ -144,15 +144,25 @@ def test_a_word_that_starts_like_a_zone_is_not_one():
 
 
 def test_a_time_in_the_past_or_on_a_busy_calendar_is_refused_and_any_hours_or_zone_pass():
-    """One team's habits (two times, in order, weekdays, 08:00-18:00 Pacific, a named zone, no confirmation without an
-    invite) are not core rules: a single evening time on a Saturday in another zone passes. A time already gone, or
-    one the calendar has taken, still fails."""
-    assert lint(CLEAN + "\nDoes Sat Sep 5, 7pm ET work? You're all set.\n\nAna\n").ok
+    """One team's habits (two times, in order, weekdays, 08:00-18:00 Pacific, a named zone) are not core rules: a
+    single evening time on a Saturday in another zone passes. A time already gone, or one the calendar has taken,
+    still fails."""
+    assert lint(CLEAN + "\nDoes Sat Sep 5, 7pm ET work?\n\nAna\n").ok
     assert lint(CLEAN + "\nDoes Sep 3 at 6:30am work?\n\nAna\n").ok
     assert "L062" in ids(lint(CLEAN + "\nDoes Sep 1, 1pm PT or Sep 3, 1pm PT work?\n\nAna\n"))
     busy = [(datetime(2026, 9, 3, 13, 0, tzinfo=TZ), datetime(2026, 9, 3, 14, 0, tzinfo=TZ))]
     held = lint(CLEAN + "\nDoes Sep 3, 1pm PT or Sep 4, 1pm PT work?\n\nAna\n", busy=busy, check_calendar=True)
     assert [f["id"] for f in held["errors"]] == ["L066"] and "Sep 3, 1pm PT" in held["errors"][0]["message"]
+
+
+def test_confirming_a_meeting_needs_the_invite_that_books_it():
+    """A message that confirms a meeting with no invite behind it (no --slot: nothing on the calendar) is L067, so a
+    bot never tells someone a meeting is booked that nobody booked. The same words with the invite's slot pass, and a
+    request to confirm details is not a confirmation."""
+    for said in ("See you on Dec 8, 1pm PT.", "You're all set for Sep 3, 1pm PT.", "I've booked us a call."):
+        assert "L067" in ids(lint(CLEAN + f"\n{said}\n\nAna\n")), said
+    assert "L067" not in ids(lint(CLEAN + "\nYou're all set for Sep 3, 1pm PT.\n\nAna\n", slot="2026-09-03T13:00"))
+    assert "L067" not in ids(lint(CLEAN + "\nPlease confirm the conference details.\n\nAna\n"))
 
 
 def test_a_placeholder_is_refused():

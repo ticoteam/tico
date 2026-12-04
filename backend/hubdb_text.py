@@ -149,14 +149,23 @@ def person_ask_of_body(body, title=""):
 ASK_MAX_CHARS = 4000
 
 
-def plain_ask_refusal(text: object) -> str:
+def plain_ask_refusal(text: object, *, plan: bool = False) -> str:
     """What must change before a bot's ask goes in front of a person, "" when nothing must: it says something, fits
-    ASK_MAX_CHARS, and carries nothing lint_plain finds. One sentence the bot can act on in one rewrite."""
+    ASK_MAX_CHARS, holds no key (task_text_keys.found: the refusal never repeats it), and carries nothing lint_plain
+    finds. One sentence the bot can act on in one rewrite. `plan`: the line is the server's, projected from an action
+    plan's own fields (finance.store.tico.ok_line), whose amounts, accounts and dates are not a bot's ids: it keeps
+    every check but lint_plain."""
+    from . import task_text_keys
+
     text = str(text or "").strip()
     if not text:
         return "Write what you need from them."
     if len(text) > ASK_MAX_CHARS:
         return f"Keep the ask under {ASK_MAX_CHARS} characters, with detail in a page you show."
+    if task_text_keys.found(text):
+        return task_text_keys.REFUSED
+    if plan:
+        return ""
     problems = [f"the ask {p}" for p in lint_plain(text)]
     return f"Say it in plain words, with detail in a page you show: {'; '.join(problems)}." if problems else ""
 

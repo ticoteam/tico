@@ -13,6 +13,7 @@ Pure: text in, findings out. No network, no Google, no model. Tico runs it on ev
     L041  warn      what looks like a hub Issue reference (#123)
     L062  error     a time offered is in the past
     L066  error     a time offered is not free (--check-calendar, 30-minute buffer)
+    L067  error     confirmation language with no invite (no --slot)
     L070  error     a reply without --reply-to
     L071  error     the recipient is not on the thread being replied to
 
@@ -23,9 +24,9 @@ signature, tone) and which hours a team offers are the team's own rules, not thi
 
 Retired: L001 (forbidden phrases), L012 (a standing allowance's required CTA; allowances are gone), L050-L055
 (subject, body length, exclamation marks, signature), L056 (more than one outside recipient; Tico's sending policy
-asks a person about that on the queued send), and L060, L061, L063-L065 and L067 (one team's scheduling habits:
-two times offered, in order, on weekdays, in its business hours, with the zone named, never confirmed without an
-invite).
+asks a person about that on the queued send), and L060, L061 and L063-L065 (one team's scheduling habits: two
+times offered, in order, on weekdays, in its business hours, with the zone named). L067 stays: a message that
+confirms a meeting no invite exists for is a promise nobody booked.
 """
 
 import re
@@ -52,6 +53,11 @@ ISSUE_REF = re.compile(r"(?<![\w/])#\d+\b")
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"'`]+", re.I)
 BUFFER_MINUTES = 30
 DEFAULT_MEETING_MINUTES = 20
+
+CONFIRM_RE = re.compile(
+    r"(?i)\b(confirm(?:ed|ing|s)?|is locked|locked in|booked you|i(?:'ve| have) booked|"
+    r"invite is on its way|see you (?:then|on)|you(?:'re| are) (?:all )?set)\b"
+)
 
 MONTHS = {
     "jan": 1,
@@ -218,6 +224,7 @@ def run(
     tz_name: str = DEFAULT_TZ,
     busy: Iterable[tuple[datetime, datetime]] | None = None,
     check_calendar: bool = False,
+    slot: object = None,
     minutes: int = DEFAULT_MEETING_MINUTES,
 ) -> Result:
     """Every rule, in id order. Returns a Result; nothing here raises on a bad draft."""
@@ -367,4 +374,22 @@ def run(
                     "(policies/shared-rules.md). Take the times from `mail slots`.",
                 )
             )
+    # A confirmation confirms a time. "Please confirm the conference details" is a request; it
+    # only counts when the body also names a clock time or uses the unmistakable phrases.
+    strong = re.search(
+        r"(?i)\b(is locked|locked in|booked you|i(?:'ve| have) booked|"
+        r"invite is on its way|see you (?:then|on)|you(?:'re| are) (?:all )?set)\b",
+        body,
+    )
+    if (strong or (CONFIRM_RE.search(body) and times)) and not slot:
+        f.append(
+            finding(
+                "L067",
+                "error",
+                "confirmation without invite: the body confirms a time but no --slot was passed",
+                "Never confirm before the invite exists. `mail schedule --thread <id> "
+                "--slot <iso>` creates the event and sends the confirmation together, "
+                "or does neither.",
+            )
+        )
     return result(f)

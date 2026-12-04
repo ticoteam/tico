@@ -1670,11 +1670,29 @@ def test_a_bank_row_ok_names_its_amount_who_and_day_so_two_read_apart(books):
     first, rest = line.split("\n", 1)
     assert first == "OK in Finance: " + said["txn-dep", False] + "; Bot bookkeeping over $5,000?"
     assert rest == "It is done once you OK it."
-    # The approver reads the exact action, however long and whatever names it holds; only an empty plan is generic.
+    # The line is a bounded, safe projection of the plan's words; the bound preview keeps the exact action.
     long = "Post " + "the very long payee name " * 10
     assert tico.ok_line(long).split("\n")[0] == f"OK in Finance: {long.strip()}?"
-    assert tico.ok_line("Post to /var/data/feeds/x.csv").startswith("OK in Finance: Post to /var/data/feeds/x.csv?")
+    longer = tico.ok_line("Post " + "the very long payee name " * 40).split("\n")[0]
+    assert len(longer) <= len("OK in Finance: ?") + tico.LINE_WORDS_MAX and longer.endswith("\u2026?")
     assert tico.ok_line("") == tico.OK_LINE
+
+
+def test_a_recipient_name_with_a_path_or_a_key_never_reaches_the_ok_line_as_written():
+    """A caller names the recipient: an s3:// link, a local path or a key in that name is marked on the ask's line
+    (finance/store/tico.ok_line), which then passes the shared ask checks a bot's line does (hubdb_text.plain_ask_refusal
+    with `plan`). The exact name stays in the OK's bound content."""
+    from backend import hubdb_text
+    from backend.modules.finance.finance.store import tico
+
+    key = "sk-" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9fG1hJ"
+    line = tico.ok_line(f"Add recipient s3://books/payees.csv /Users/ana/secrets/vendor.txt {key} for 500.00 USD")
+    assert "s3://" not in line and "/Users/ana" not in line and key not in line
+    assert line.startswith("OK in Finance: Add recipient \u2026 \u2026 [key removed] for 500.00 USD?")
+    assert hubdb_text.plain_ask_refusal(line, plan=True) == ""
+    # Without the projection, the same words are refused even as a plan's line: no key, and the shared bound.
+    assert hubdb_text.plain_ask_refusal(f"OK in Finance: {key}?", plan=True) != ""
+    assert hubdb_text.plain_ask_refusal("x" * (hubdb_text.ASK_MAX_CHARS + 1), plan=True) != ""
 
 
 def test_feed_reads_of_many_rows_carry_every_column_but_the_providers_raw_record(books):

@@ -447,3 +447,27 @@ def test_a_reply_reaches_the_bot_that_asked_when_it_does_not_own_the_task(ruled)
     assert said["recipient_id"] == "bot:finance"
     assert [j["state"] for j in jobs_for(api, "finance", said["id"])] == ["queued"]
     assert jobs_for(api, "ops", said["id"]) == []
+
+
+# A synthetic key: the OpenAI shape the key detector knows (backend/secret_rules.json), never a real one.
+SYNTHETIC_KEY = "sk-" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9fG1hJ"
+
+
+def test_an_ask_holding_a_key_is_refused_without_repeating_it(ruled):
+    """Given a bot's question or OK line to a person holding a key, then plain code refuses it (hubdb_text.
+    plain_ask_refusal, the key detector's check) before it is posted, and neither the refusal nor anything stored
+    repeats the key."""
+    from backend import task_text_keys
+
+    text = f"Can you confirm the vendor key {SYNTHETIC_KEY} is the live one?"
+    refused = H.plain_ask_refusal(text)
+    assert refused == task_text_keys.REFUSED and SYNTHETIC_KEY not in refused
+    assert SYNTHETIC_KEY not in H.plain_ask_refusal(text, plan=True)
+    api, _ = ruled
+    task = task_for_ops(api)
+    r = question(api, task, text)
+    assert r.status_code == 422, r.text
+    assert SYNTHETIC_KEY not in r.text
+    stored = sql(api, "SELECT body FROM messages WHERE body LIKE ?", (f"%{SYNTHETIC_KEY[:12]}%",))
+    assert stored == []
+    assert all(SYNTHETIC_KEY not in str(row["detail"]) for row in sql(api, "SELECT detail FROM refusals"))

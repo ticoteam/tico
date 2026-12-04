@@ -2849,6 +2849,7 @@ def snooze(
     count_snooze = is_bot(by) and not customer_wait
     _refuse_over(conn, by, row, snooze_limit(row, until, ts) if count_snooze else "")
     if row.get("snooze"):
+        _filed_needs_a_person(conn, row, by)
         _end_snooze(conn, row["snooze"], by, ts)
     conn.execute(
         "INSERT INTO snoozes (id, task_id, visit_id, by_id, why, until_at, created_at, "
@@ -2865,6 +2866,20 @@ def snooze(
     if not until and is_bot(by):
         _tell_manager(conn, out, f"On ice, with no end date: {why}", f"on_ice:{out['snooze']['id']}")
     return out
+
+
+def _filed_needs_a_person(conn: "sqlite3.Connection", row: Row, by: str) -> None:
+    """A bot's idea filed snoozed into Product's Ideas (idea_checks.filed) starts only once a person said so: a bot
+    ends or replaces that snooze only after a person spoke on the idea since it was filed (idea_checks.person_said_go).
+    A person's own unsnooze, and Tico's, are not held."""
+    if is_bot(by) and idea_checks.filed_snooze(row.get("snooze")) and not idea_checks.person_said_go(conn, row):
+        _refuse(
+            conn,
+            by,
+            "idea_filed_snoozed",
+            "A bot's idea stays snoozed until a person says it should go on. Ask the person on the task.",
+            row["id"],
+        )
 
 
 def _keep_customer_wait(conn: "sqlite3.Connection", row: Row, by: str) -> NoReturn:
@@ -2970,6 +2985,7 @@ def unsnooze(
             return row
         if not is_human(by):
             _keep_customer_wait(conn, row, by)
+    _filed_needs_a_person(conn, row, by)
     return _resume_snooze(conn, row, by, why, consequence)
 
 

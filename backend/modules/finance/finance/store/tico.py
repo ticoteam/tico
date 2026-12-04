@@ -178,12 +178,31 @@ def audit(c: sqlite3.Connection, actor: str, action: str, target: str, detail: M
 OK_LINE = "OK this in Finance? It is done once you OK it."
 
 
+# The most of a plan's words an ask's line carries; the bound preview (the OK's content) keeps the whole action.
+LINE_WORDS_MAX = 500
+CUT = "\u2026"
+
+
 def ok_line(what: str) -> str:
-    """The ask's line: exactly what the action does, in its plan's own words (the summary and the reasons it needs an
-    OK, finance.actions._what), then that the OK does it. OK_LINE only when the plan says nothing. Only the OK's parties
-    read it (task_asks.PRIVATE_LINE is everyone else's), so the approver sees the action they authorize, whole."""
-    what = " ".join(str(what or "").split()).rstrip(".")
+    """The ask's line: what the action does, in its plan's own words (the summary and the reasons it needs an OK,
+    finance.actions._what), then that the OK does it. OK_LINE only when the plan says nothing. The words are names a
+    caller gave (a payee, a memo), so the line is a projection of them (`_projected`): a key, an s3:// link or a file
+    path in them becomes a mark, and it is cut at a word past LINE_WORDS_MAX. The approver reads the exact action in
+    the bound preview; only the OK's parties read the line (task_asks.PRIVATE_LINE is everyone else's)."""
+    what = _projected(" ".join(str(what or "").split()).rstrip("."))
     return f"OK in Finance: {what}?\nIt is done once you OK it." if what else OK_LINE
+
+
+def _projected(what: str) -> str:
+    """`what` safe to show on an ask's line: each key (task_text_keys.masked), s3:// link and file path
+    (hubdb_text.LINT_S3, LINT_PATH) replaced by a mark, then cut at a word to LINE_WORDS_MAX characters."""
+    from ..... import hubdb_text, task_text_keys
+
+    what = task_text_keys.masked(what)[0]
+    what = hubdb_text.LINT_PATH.sub(CUT, hubdb_text.LINT_S3.sub(CUT, what))
+    if len(what) > LINE_WORDS_MAX:
+        what = what[: LINE_WORDS_MAX - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + CUT
+    return what.strip()
 
 
 def ok_ask(c: sqlite3.Connection, requester: str, person: str, title: str, subject: str, content: object) -> str:
@@ -199,7 +218,7 @@ def ok_ask(c: sqlite3.Connection, requester: str, person: str, title: str, subje
         content=content,
         title=title[:200],
         opening=OK_LINE,  # the task's chat reaches more than the OK's parties: what it does is the ask's line alone
-        from_plan=True,  # the line is built from the plan's own fields, never a bot's words
+        from_plan=True,  # the line is projected from the plan's own fields (ok_line), never a bot's words
     )
     return str(asked["requirement_id"])
 

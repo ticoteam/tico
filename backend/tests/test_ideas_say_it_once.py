@@ -137,15 +137,45 @@ def test_a_bot_told_yes_sends_its_filed_idea_on_without_a_refusal(product, jev):
     _pass(product)  # Jev's duplicate check first
     with product.transaction() as c:
         assert E.task(c, brief["id"])["snooze"]["filed"] == 1
+        H.task_comment(c, ANA, brief["id"], "Yes, send it on")
         assert E.unsnooze(c, brief["id"], "bot:pm", "Ana said yes in chat").get("snooze") is None
         N.check(c)
         assert not c.execute("SELECT 1 FROM refusals WHERE actor='bot:pm'").fetchone()
     assert _stage(product, brief) == "product-spec"
 
 
+def test_no_bot_starts_a_filed_idea_before_a_person_spoke_on_it(product, jev):
+    """Given a bot's idea filed snoozed and no person has said anything on it, when its owner bot ends the snooze, or
+    replaces it with a dated one that would end by itself, or another bot that only reads it ends it, then each is
+    refused and the idea stays snoozed in Ideas."""
+    brief = _file(product, "bot:pm", "Runner heartbeat replies are half a megabyte")
+    with product.transaction() as c:
+        with pytest.raises(H.Refused) as refused:
+            E.unsnooze(c, brief["id"], "bot:pm", "Looks good to me")
+        assert refused.value.rule == "idea_filed_snoozed"
+    with product.transaction() as c:
+        row = E.task(c, brief["id"])
+        with pytest.raises(H.Refused) as refused:
+            E.snooze(c, brief["id"], "bot:pm", "Park it a day", "2026-11-13T07:00:00Z", row["version"])
+        assert refused.value.rule == "idea_filed_snoozed"
+    with product.transaction() as c:
+        H.task_comment(c, "bot:builder", brief["id"], "I can build this")  # a bot's word is no go-ahead
+        with pytest.raises(H.Refused) as refused:
+            H.task_unsnooze(c, "bot:builder", brief["id"], "Starting it")
+        assert refused.value.rule == "identity"  # a reader alone does not end someone else's snooze
+    with product.transaction() as c:
+        with pytest.raises(H.Refused) as refused:
+            H.task_unsnooze(c, "bot:pm", brief["id"], "Starting it")
+        assert refused.value.rule == "idea_filed_snoozed"
+        assert E.task(c, brief["id"])["snooze"]["filed"] == 1
+    _pass(product)
+    assert _stage(product, brief) == "product-ideas"
+
+
 def test_a_bot_may_replace_its_filed_ideas_snooze_with_a_dated_one(product, jev):
     brief = _file(product, "bot:pm", "Runner heartbeat replies are half a megabyte")
     with product.transaction() as c:
+        H.task_comment(c, ANA, brief["id"], "Not this week, maybe next")
         row = E.task(c, brief["id"])
         E.snooze(c, brief["id"], "bot:pm", "Park it a week", "2026-11-19T07:00:00Z", row["version"])
         snooze = E.task(c, brief["id"])["snooze"]

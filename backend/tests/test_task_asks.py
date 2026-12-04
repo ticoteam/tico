@@ -326,3 +326,28 @@ def test_an_open_ok_of_the_retired_company_page_is_taken_back_and_others_wait_as
         left = [r["requirement_id"] for r in H.task_view(c, asked["task_id"], ANA)["to_leave"]]
         assert asked["requirement_id"] not in left
     assert K.standing(c, kept["requirement_id"]) == K.WAITING
+
+
+def test_a_wake_to_a_bot_no_party_of_a_sent_back_ok_never_carries_its_line_or_notes(c):
+    """Given a bound OK whose line names an invoice, sent back by the person with a note naming it again, when the
+    ladder hands the task to a manager bot that is no party of the OK, then its wake says only that the task waits on a
+    person's OK (task_asks.PRIVATE_LINE): neither the line nor the note. The asker, a party, still reads both."""
+    from backend import never_stuck as N
+    from backend import task_engine as E
+    from backend import task_wakes
+
+    asked = K.ask_ok(
+        c,
+        SENDER,
+        ANA,
+        "OK in Finance: Pay invoice INV-7731-ACME 1,250.00 USD to Acme?",
+        shows=["email:e1"],
+        subject=SUBJECT,
+        content=EMAIL,
+        title="Pay an invoice",  # a filed task's title says the kind of action, never the OK's words
+    )
+    H.task_answer(c, ANA, asked["task_id"], asked["requirement_id"], "no", "INV-7731-ACME is the wrong amount")
+    row = E.task(c, asked["task_id"])
+    managers = task_wakes.body(c, row, f"Escalated. {N.MANAGER_HAS_IT}", to=OTHER)
+    assert "INV-7731-ACME" not in managers and K.PRIVATE_LINE in managers
+    assert "INV-7731-ACME" in task_wakes.body(c, row, to=SENDER)

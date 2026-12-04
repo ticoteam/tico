@@ -326,7 +326,7 @@ def facts(c: Any, auth: Any, who: Any, bot: str, task_id: str) -> list[str]:
     repos: list[str] = stage_inputs.repositories(
         c, task_id, lambda other: bool(calls._readable(c, who.actor, other, visible))
     )
-    levels = _repo_access(c, slug)
+    levels = _repo_access(c, auth, slug, getattr(who, "attempt_id", None))
     said: list[str] = []
     if repos:
         named = [r if levels is None else f"{r} ({_access_said(levels.get(r.lower(), ''))})" for r in repos]
@@ -340,20 +340,21 @@ def _access_said(level: str) -> str:
     return ACCESS_SAID.get(level, f"{level} access")
 
 
-def _repo_access(c: Any, slug: str) -> dict[str, str] | None:
-    """{owner/name lowercased: "write" | "read"} for every repository the bot reaches through the GitHub App; None
-    when there is no App (or no such bot) to say it."""
-    from . import repositories as _repositories
+def _repo_access(c: Any, auth: Any, slug: str, attempt_id: str | None) -> dict[str, str] | None:
+    """{owner/name lowercased: "write" | "read"} for every repository this turn's GitHub token would cover, read by
+    the token route's own check (github_app.writes_with_token), so "you can push to it" is said only when the token
+    would carry push (never on a home the App cannot reach). None when no token says it: no App, the bot's repository
+    outside it, or a person's own Assistant chat."""
+    from . import github_app as _github_app
 
-    repositories: Any = _repositories
+    github_app: Any = _github_app
     row = c.execute("SELECT org FROM github_app WHERE id='app'").fetchone() if H._has_table(c, "github_app") else None
     if not row or not row["org"]:
         return None
     try:
-        grants: list[Row] = repositories.access(c, slug, row["org"])["effective"]
+        return github_app.writes_with_token(c, auth.settings, slug, row["org"], attempt_id)
     except Problem:
         return None
-    return {str(g["full_name"]).lower(): str(g["access"]) for g in grants}
 
 
 GOALS_NAMED = 3  # the bot's own goals a task with none names, so linking it is one command

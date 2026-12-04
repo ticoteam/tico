@@ -324,8 +324,9 @@ and a fix, and the ids are stable enough to quote on a task:
 ```
 
 The rules, in short: links on the team's own domains only; no placeholders, key-shaped strings, `s3://`, `emp-`,
-`bot-<slug>/` or Tico task numbers; a reply names its thread and goes to the people on it; and a time offered is in the
-future. How the message reads and which hours to offer are the team's own rules, checked by the second reviewer, not
+`bot-<slug>/` or Tico task numbers; a reply names its thread and goes to the people on it; a time offered is in the
+future; and confirmation language before the invite exists is an error (L067) - **never confirm a time before the
+invite exists.** How the message reads and which hours to offer are the team's own rules, checked by the second reviewer, not
 by this lint.
 
 Tico runs the same lint, and a second reviewer, on every send of a bot's own writing; `lint` here is the quick
