@@ -1131,7 +1131,14 @@ def readable_sql(
     if v.is_bot:
         internal = v.runner_turn
         grant = _grant_sql(v, x + "id", x + "root_id", t) if internal else "0"
-        terms = f"({grant} OR ({x}kind='task' AND {x}task_id IS NOT NULL))"
+        part_each = f"json_each(CASE WHEN json_valid({x}participants) THEN {x}participants END)"
+        own_ask = (
+            f"({x}kind='ask' AND {x}task_id IS NULL AND {x}participants IS NOT NULL AND json_valid({x}participants) "
+            f"AND json_array_length({x}participants)=2 AND EXISTS (SELECT 1 FROM {part_each} "
+            f"WHERE value={me}) AND (SELECT count(*) FROM {part_each} "
+            f"WHERE value LIKE 'human:%')=1)"
+        )
+        terms = f"({grant} OR {own_ask} OR ({x}kind='task' AND {x}task_id IS NOT NULL))"
         slug = _q(H.actor_id(v.actor))
         hidden = v.hidden_read(c)
         home_bot = (
@@ -1151,7 +1158,8 @@ def readable_sql(
         terms = (
             f"({terms} OR {root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE "
             f"{standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
-            f"OR (r.audience IN ('members','personal') AND {_member_sql_term(t, 'r', names)})))"
+            f"OR (r.audience IN ('members','personal') AND {_member_sql_term(t, 'r', names)}) "
+            f"OR (r.audience='personal' AND {_LEGACY_ROOM_BOT.format(r='r')}={slug})))"
         )
         return scoped(f"({terms}) AND {fence}")
     owner = v.role == "owner"
@@ -1240,7 +1248,7 @@ def message_sql(c: Any, v: Any, alias: Any = "messages", *, legacy_slugs: Any = 
     new = f"{x}legacy_audience IS NULL"
     if blocked:
         new += (
-            f" AND {x}conversation_id NOT IN (SELECT lx.id FROM conversations lx JOIN conversations lr ON "
+            f" AND {x}conversation_id NOT IN (SELECT lx.id FROM {t('conversations')} lx JOIN {t('conversations')} lr ON "
             f"lr.id=COALESCE(lx.root_id,lx.id) WHERE lr.audience='home' AND lr.owner_id IN {_qlist(blocked)})"
         )
     return f"(({new}) OR substr({x}legacy_audience,8) IN {_qlist(sorted(legacy_slugs))})"

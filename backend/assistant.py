@@ -876,7 +876,9 @@ def valid_operation(method, path, settings=None, proposer="assistant"):
     from . import agent_ops_act
 
     return (
-        proposer == "botops" and method != "GET" and any(m == method and p.fullmatch(path) for m, p in agent_ops_act.DO)
+        proposer == "botops"
+        and method != "GET"
+        and any(m == method and p.fullmatch(path) for m, p in agent_ops_act.DO + agent_ops_act.CONFIRM)
     )
 
 
