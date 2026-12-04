@@ -21,7 +21,7 @@ def known_person(api, workspace_key):
 
 def test_a_bot_on_any_computer_gets_no_access_to_a_workspace_mailbox_it_was_not_granted(api, known_person):
     _, _, attempt = setup_attempt(api, "ops")
-    assert attempt["mailbox_levels"] == {} and attempt["mailboxes"] == []
+    assert attempt["mailbox_levels"] == {}
     turn = attempt["token"]
     answer = get(api, "mail/access?mailbox=" + PERSONAL, turn)
     assert answer["level"] == "none" and answer["mailboxes"] == []
@@ -40,7 +40,7 @@ def test_the_owners_assistant_and_mail_page_read_live_mail_without_a_message_bot
         )
         mailbox_access.ensure_mailbox(c, BOX)
     _, attempt = assistant_turn(api, "ana-test", "Read my inbox")
-    assert attempt["mailbox_levels"] == {BOX: "read_write"} and attempt["mailboxes"] == [BOX]
+    assert attempt["mailbox_levels"] == {BOX: "read_write"}
     with api.app.state.store.read() as c:
         assert routines.message_bot_mailboxes(c) == []
     for credential in ("ana-test", attempt["token"]):

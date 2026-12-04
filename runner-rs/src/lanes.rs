@@ -393,7 +393,7 @@ mod tests {
         (known.iter().map(text_of).collect(), max)
     }
 
-    /// The current server, then every kept release (contracts/runner/releases/<version>, the supported floor 0.6.0).
+    /// The current server, then every kept release (contracts/runner/releases/<version>, from the supported floor).
     fn servers() -> Vec<(String, Vec<String>, usize)> {
         let mut found = vec![("current".to_string(), contract().join("requests.json"))];
         let mut kept: Vec<PathBuf> = std::fs::read_dir(contract().join("releases"))

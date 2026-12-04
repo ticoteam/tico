@@ -432,13 +432,6 @@ def test_the_computer_no_longer_finishes_sign_ins(app):
     machine = runner(app)
     r = app.post("/api/v2/connectors/mail/google/gc_x/exchange", json={}, headers=headers(machine["token"]))
     assert r.status_code == 405, r.text
-    # A token ask is refused with where mail went (backend/connectors_floor.py).
-    r = app.post("/api/v2/connectors/mail/google/token", json={}, headers=headers(machine["token"]))
-    assert r.status_code == 403 and "tico email" in r.json()["error"]["code"], r.text
-    # An rc.1 computer still polls for a sign-in to finish: it is handed none (backend/connectors_floor.py).
-    claimed = app.post("/api/v2/connectors/mail/google/claim", json={}, headers=headers(machine["token"]))
-    assert claimed.json() == {"connect": None}
-    assert get(app, "runners/connectors", machine["token"]) == {"connectors": []}  # no computer runs mail or calendar
 
 
 def test_the_migration_ends_computer_held_grants_with_one_reconnect_and_drops_the_handoff():

@@ -2299,14 +2299,6 @@ def _install_features(
     cards.wire(app, task_view)
     api_routing.include(app, cards.router)
 
-    @app.get("/api/v2/runners/me/memory-tidy-keeps")
-    def retired_memory_tidy_keeps(request: Request):
-        """The retired Nightly memory tidy pilot's Keep queue: always empty. Today's runner never asks, but 0.6.x
-        runners ask every 15 seconds; remove this once 0.6.0 leaves the supported window."""
-        if request.state.identity.role != "runner":
-            raise Problem("identity", "A registered computer is required", 403)
-        return {"keeps": []}
-
     api_routing.include(app, turn_work.router)
     from . import run_view
 
@@ -2405,11 +2397,10 @@ def _install_features(
     from .modules.channels.calls import meeting_task_links
 
     api_routing.include(app, meeting_task_links.router)
-    from . import connectors, connectors_floor, google_connect
+    from . import connectors, google_connect
 
     google_connect.wire(app)
     api_routing.include(app, google_connect.router)
-    api_routing.include(app, connectors_floor.router)  # until the floor moves past 0.6's connectors job
     api_routing.include(app, connectors.router)
     from .modules.channels.calendar import calendar_api
 

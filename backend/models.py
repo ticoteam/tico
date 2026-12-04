@@ -737,43 +737,6 @@ class ScreenReadiness(Contract):
     reason: Annotated[str, BeforeValidator(lambda v: v[:200] if isinstance(v, str) else v), Field(max_length=200)] = ""
 
 
-AppState = Literal[
-    "ready", "no_permission", "not_installed", "not_signed_in", "needs_foreground", "ui_changed", "no_driver", "error"
-]
-APP_STATES = AppState.__args__
-
-
-# The retired desktop-app driver's readiness: today's runner never sends it, but a 0.6.x runner may
-# (contracts/runner/releases/0.6.0), so it is accepted and ignored until 0.6.0 leaves the supported window.
-class AppDriverApp(Contract):
-    """One desktop app the computer's app driver could operate for a synced bot."""
-
-    installed: StrictBool = False
-    version: Annotated[str, _cut(100), Field(max_length=100)] = ""
-    running: StrictBool = False
-    signed_in: StrictBool = False
-    background_ok: StrictBool = False
-    ready: StrictBool = False
-    # A state a newer driver names that this server does not know yet reads as `error`, not as a refused report.
-    state: Annotated[AppState, BeforeValidator(lambda v: v if v in APP_STATES else "error")] = "error"
-    detail: Annotated[str, _cut(300), Field(max_length=300)] = ""
-
-
-APP_DRIVER_APPS = 10
-
-
-class AppDriverReadiness(Contract):
-    """The computer's desktop-app driver: whether macOS trusts it, and each app's state by app id (`grok`)."""
-
-    trusted: StrictBool = False
-    macos: Annotated[str, _cut(50), Field(max_length=50)] = ""
-    detail: Annotated[str, _cut(300), Field(max_length=300)] = ""
-    apps: Annotated[
-        dict[Annotated[str, Field(pattern=r"^[a-z0-9_-]{1,40}$")], AppDriverApp],
-        BeforeValidator(lambda v: dict(list(v.items())[:APP_DRIVER_APPS]) if isinstance(v, dict) else v),
-    ] = Field(default_factory=dict)
-
-
 class BrowserReadiness(Contract):
     """Google Chrome for website tools on this computer (runner-rs/src/browser/): found, its version, how many open."""
 
@@ -815,7 +778,6 @@ class StructuredReadiness(Contract):
     browser_launch: ContainerExecReadiness | None = None
     engine: EngineReadiness | None = None
     screen: ScreenReadiness | None = None
-    appdriver: AppDriverReadiness | None = None  # retired: accepted from 0.6.x runners, read by nothing
     browser: BrowserReadiness | None = None
     # The runner's last WARN/ERROR-like log lines, for a support bundle a person chooses to send (backend/diagnostics.py).
     # Long lines are cut, never refused: a refused report would hide the computer (0.3.2 runners sent 301 characters).
@@ -836,7 +798,6 @@ class StructuredReadiness(Contract):
             "browser_launch",
             "engine",
             "screen",
-            "appdriver",
             "browser",
         ):
             if data.get(field) is None:
@@ -940,14 +901,8 @@ class Heartbeat(Contract):
     platform: str = Field(max_length=100)
     device_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     capacity: int = Field(default=4, ge=1, le=256)
-    # The assignment_* values name the retired temporary assignments (#420), and memory_tidy_packets_v1 and
-    # memory_tidy_keep_v1 the retired Nightly memory tidy pilot: today's runner sends neither, but the 0.6.x runners
-    # (contracts/runner/releases/0.6.0) do, so they are accepted and ignored until 0.6.0 leaves the supported window
-    # (docs/runner-wire-contract.md).
     capabilities: list[
         Literal[
-            "assignment_instances_v1",
-            "assignment_cleanup_v1",
             "task_lanes_v1",
             "task_lanes_v2",
             "session_roots_v1",
@@ -981,10 +936,8 @@ class Heartbeat(Contract):
             "voice_sessions_v1",
             "voice_session_resume_v1",
             "voice_inputs_v1",
-            "memory_tidy_packets_v1",
             "harness_allocation_v1",
             "make_page",
-            "memory_tidy_keep_v1",
             "browser_v1",  # website tools' browser commands (backend/browser_commands.py)
             "plan_switch_resume_v1",  # a Claude thread resumes on the plan a set moves to (backend/model_subscriptions.py)
             "push_hints_v1",  # a push to a bot's repository is told to its computer at once (backend/github.py tell_pushed)

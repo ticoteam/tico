@@ -1,10 +1,17 @@
 {
  "answer": {
-  "error": {
-   "code": "validation",
-   "detail": "body.from_the_future: Extra inputs are not permitted",
-   "retryable": false
-  }
+  "browser_exit": false,
+  "browser_exit_bots": [],
+  "performance": true,
+  "runtime_credential_source": true,
+  "server_time": "2026-01-01T00:00:00.000000Z",
+  "start_places": true,
+  "subscription_accounts": true,
+  "subscription_usage_models": true,
+  "subscription_usage_sources": true,
+  "turns_at_once": null,
+  "worktree_actions": [],
+  "worktree_record_stamp": true
  },
  "endpoint": "heartbeat",
  "request": {
@@ -20,11 +27,17 @@
    "model_switch_type_v1",
    "model_remove_v1",
    "model_switch_to_key_v1",
+   "model_connect_v1",
    "turns_at_once_v1",
-   "private_lanes_v1"
+   "private_lanes_v1",
+   "model_subscriptions_v1",
+   "model_subscription_activation_v1",
+   "browser_exit_v1",
+   "threads_v1",
+   "harness_allocation_v1",
+   "make_page"
   ],
   "capacity": 4,
-  "from_the_future": true,
   "kind": "docker",
   "mail_agent_instructions": {},
   "platform": "Linux-6.8-x86_64",
@@ -49,14 +62,14 @@
    "schema_version": 1,
    "worktrees": true
   },
-  "release": "0.5.0",
+  "release": "0.0.9",
   "update": {
    "error": "",
    "state": "idle",
    "target": ""
   },
-  "version": "0.5.0",
+  "version": "0.5.4",
   "worktrees": []
  },
- "status": 422
+ "status": 200
 }

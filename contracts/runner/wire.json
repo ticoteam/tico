@@ -56,7 +56,6 @@
     "heartbeat.request.capabilities[]=\"fork_session_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it that computer is handed no fork_thread, so such a job runs as an ordinary turn (backend/execution.py FORK_SESSION)",
     "heartbeat.request.capabilities[]=\"fresh_session_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it that computer is not told and resumes as usual (backend/execution.py FRESH_SESSION)",
     "heartbeat.request.capabilities[]=\"plan_usage_v1\"": "runner-rs/src/lanes.rs refused_field drops it after an older server's 422 for ten minutes; without it no plan read is asked of that computer",
-    "heartbeat.request.capabilities[]=\"memory_tidy_keep_v1\"": "today's runner never sends it (runner-rs/src/lanes.rs CAPABILITIES); the server keeps the value for 0.6.x runners",
     "heartbeat.request.readiness.trust": "runner-rs/src/readiness.rs trust_field: sent only once GET config says readiness_trust (fallback.rs server_takes_trust)",
     "heartbeat.request.readiness.relationship_lanes": "runner-rs/src/runner.rs sends it once GET config says readiness_relationship_lanes",
     "heartbeat.request.readiness.bots.*.harness": "runner-rs/src/readiness.rs sends it for the relationship worker once GET config says readiness_relationship_lanes, or for a prepared Burst candidate once runners/desired says burst_preparation",
@@ -114,7 +113,7 @@
     "HeartbeatAnswer": {
       "type": "object", "additionalProperties": false,
       "required": ["server_time", "start_places", "runtime_credential_source", "subscription_accounts",
-                   "worktree_record_stamp", "worktree_actions", "performance", "turns_at_once", "assignments"],
+                   "worktree_record_stamp", "worktree_actions", "performance", "turns_at_once"],
       "properties": {
         "server_time": {"type": "string"},
         "start_places": {"type": "boolean", "x-note": "The server takes start_places on claims (Claim.start_places)."},
@@ -132,8 +131,7 @@
         "browser_exit": {"type": "boolean", "x-note": "This computer's owner shares its internet with bots: the runner holds its exit link open (backend/browser_exit.py)."},
         "browser_exit_bots": {"type": "array", "items": {"type": "string"}, "x-note": "The bots on this computer with a browser exit set (backend/browser_exit.py bots_on): the runner stops every other bot's proxy. Absent from older servers: the runner then keeps its proxies."},
         "turns_at_once": {"type": ["integer", "null"], "minimum": 1},
-        "restart": {"const": true},
-        "assignments": {"type": "array", "items": {"type": "object", "additionalProperties": true}, "x-note": "Always empty: a runner reads its bots from GET runners/assignments when a runner change of kind assignments tells it to; no runner since 0.4.0 reads this. Kept because the 0.5.0 and 0.6.0 contracts require it."}
+        "restart": {"const": true}
       }
     },
     "ClaimAnswer": {
@@ -156,8 +154,8 @@
     "Attempt": {
       "type": "object", "additionalProperties": false,
       "required": ["id", "job_id", "bot", "lane", "generation", "lease_until", "lease_seconds", "token", "message",
-                   "conversation", "task", "history", "principal", "config", "chat_goal", "routine", "login_class",
-                   "recovery", "computer_label", "computer_logins_v1", "onboarding", "mailboxes", "next_run", "notes",
+                   "conversation", "task", "history", "principal", "config", "chat_goal", "routine",
+                   "recovery", "computer_label", "computer_logins_v1", "onboarding", "notes",
                    "credential_vault", "gateway", "worktrees", "learned", "updates", "session_epoch", "bot_session_epoch"],
       "properties": {
         "id": {"type": "string"},
@@ -181,14 +179,11 @@
         "config": {"type": "object", "additionalProperties": true},
         "chat_goal": {"oneOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}]},
         "routine": {"oneOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}]},
-        "login_class": {"type": "string", "enum": ["release", "review", "other"], "x-open-enum": true, "x-note": "Always other: the one-turn-per-login queue it ordered is retired. Kept because the 0.5.0 and 0.6.0 contracts require it."},
         "recovery": {"oneOf": [{"type": "object", "additionalProperties": true}, {"type": "null"}]},
         "computer_label": {"type": "string"},
         "computer_logins_v1": {"type": "boolean"},
         "onboarding": {"type": "string"},
-        "mailboxes": {"type": "array", "items": {"type": "string"}},
-        "mailbox_levels": {"type": "object", "x-note": "Each of `mailboxes` with this bot's level on it, read or read_write (backend/modules/channels/mail/mailbox_access.py levels_for). An older server omits it; a runner that ignores it mints full scope for `mailboxes` as before.", "additionalProperties": {"type": "string", "enum": ["read", "read_write"]}},
-        "next_run": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+        "mailbox_levels": {"type": "object", "x-note": "Each mailbox the turn may ask for mail access to, with this bot's level on it, read or read_write (backend/modules/channels/mail/mailbox_access.py levels_for).", "additionalProperties": {"type": "string", "enum": ["read", "read_write"]}},
         "notes": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
         "deferred": {"type": "string", "x-note": "The prompt's block on what was deferred to this turn: its count line (\"Deferred since your last turn: 2 comments, 1 task\"), then the deferred comments and messages themselves, one a line, a bounded page; empty when nothing; an older server omits it."},
         "finance": {"oneOf": [{"type": "object", "additionalProperties": false, "required": ["lines", "as_of", "changed_since"], "properties": {"lines": {"type": "array", "items": {"type": "string"}}, "as_of": {"type": ["string", "null"]}, "changed_since": {"type": ["string", "null"]}}}, {"type": "null"}], "x-note": "The bot's Finance brief (backend/modules/finance/finance/brief.py turn_start, filled in by the claim route after its write): its lines, as_of and changed_since, sent only when they changed since the brief it last got; null otherwise. The runner puts the lines in the prompt's standing part. An older server omits it."},

@@ -57,8 +57,7 @@ def test_a_heartbeat_from_a_computer_with_53_bots_answers_under_10_kb(api):
 
     assert len(response.content) < 10_000, len(response.content)
     answer = response.json()
-    # Kept, empty, because older runners' recorded contract requires the field; none of them reads it.
-    assert answer["assignments"] == []
+    assert "assignments" not in answer  # the bot list is read apart, never sent with a beat
     assert answer["server_time"] and "worktree_actions" in answer
 
 
@@ -73,7 +72,7 @@ def test_a_changed_setting_still_reaches_the_computer_through_its_bot_list(api):
     assert "assignments" in told(api, computer, after)
     row = listed(api, computer)[slugs[0]]
     assert row["config"]["model"] == "changed-model" and row["config"]["instructions"] == "Shorter now."
-    assert beat(api, computer).json()["assignments"] == []
+    assert "assignments" not in beat(api, computer).json()
 
 
 def test_a_bot_moved_between_computers_reaches_both_through_their_bot_lists(api):
@@ -88,4 +87,4 @@ def test_a_bot_moved_between_computers_reaches_both_through_their_bot_lists(api)
     assert "assignments" in told(api, computer, after) and "assignments" in told(api, other, after)
     assert slugs[1] not in listed(api, computer)
     assert listed(api, other)[slugs[1]]["generation"] == 2
-    assert beat(api, other).json()["assignments"] == []
+    assert "assignments" not in beat(api, other).json()

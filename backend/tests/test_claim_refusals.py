@@ -125,7 +125,7 @@ def test_a_limited_bots_turn_carries_no_waiting_notes_until_released(api, monkey
     run = lambda: post(api, "jobs/claim", {"next_run": True}, token=machine["token"])["attempt"]  # noqa: E731
     limited = run()
     assert limited["lane"] == "task:" + task["id"]
-    assert limited["next_run"] == [] and limited["notes"] == [] and backlog == []
+    assert limited["notes"] == [] and backlog == []
     with api.app.state.store.read() as c:  # the held note is left exactly as it was
         assert c.execute("SELECT carried_by FROM notes WHERE id=?", (note["id"],)).fetchone()[0] is None
     post(api, "bots/ops/control", {"action": "unscope", "expected_revision": get(api, "bots/ops")["revision"]})

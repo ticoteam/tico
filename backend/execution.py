@@ -30,7 +30,7 @@ from . import (
     models_preset,
     providers,
     run_triggers,
-    runner_versions,
+    runner_versions as runner_versions,
     screen as screen,
     task_models,
     usage_limits as usage_limits,
@@ -1908,7 +1908,7 @@ class Execution:
             )
         )
         # The mailboxes this turn may ask its runner for mail access to (backend/modules/channels/mail/mailbox_access.py): the bot's own, or
-        # for a person's own Assistant turn, exactly that person's. `mailboxes` is the list older runners read.
+        # for a person's own Assistant turn, exactly that person's.
         from . import channel_hooks
 
         # The Assistant's voice session in a call that is its person's alone, or its turn's own job on a runner with no
@@ -1953,7 +1953,7 @@ class Execution:
                 "ON CONFLICT(attempt_id) DO UPDATE SET offered=excluded.offered",
                 (aid, ",".join(learned_here)),
             )
-        wire_config = runner_versions.wire_template(rooms.session_config(conv, row["bot_id"], config))
+        wire_config = rooms.session_config(conv, row["bot_id"], config)
         session_fence = None
         moved_history = None
         if not (
@@ -1998,8 +1998,6 @@ class Execution:
                     "routine": routine,
                     "id": aid,
                     "deferred": deferred,
-                    # The retired login queue's class: 0.6.x runners require the field (contracts/runner/wire.json).
-                    "login_class": "other",
                     "recovery": {
                         "resume_session": not fresh_recovery
                         and (
@@ -2023,9 +2021,7 @@ class Execution:
                     "browser_exit": browser_exit.for_turn(c, row["bot_id"]),
                     # A starter bot's chat while it is `needs_setup` is its setup (runner prompt).
                     "onboarding": (parked["onboarding_state"] if parked else "") or "",
-                    "mailboxes": list(mail_levels),
                     "mailbox_levels": mail_levels,
-                    "next_run": [],  # next-run tasks are gone; the 0.6.0 contract still has the list
                     "notes": notes,
                     "job_id": row["id"],
                     "bot": row["bot_id"],

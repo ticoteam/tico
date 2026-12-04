@@ -16,6 +16,7 @@ import uuid
 import pytest
 
 from backend import models as M
+from backend import releases, runner_versions
 from backend import task_privacy as privacy
 from backend.store import H
 from backend.tests.helpers.api import assign, headers, post, runner  # noqa: F401  (the api fixture)
@@ -174,7 +175,7 @@ def heartbeat_body(bot):
         "readiness": readiness(bot),
         "mail_agent_instructions": {},
         "agent_instructions": {},
-        "release": "0.6.0",
+        "release": runner_versions.MIN_RUNNER_RELEASE,
         "kind": "docker",
         "update": {"state": "idle", "target": "", "error": ""},
         "profiles": [],
@@ -184,16 +185,6 @@ def heartbeat_body(bot):
 
 CLAIM = {"next_run": True, "busy_bots": [], "busy_lanes": [], "start_places": True}
 SNAPSHOT = {"at": 1767225600.0, "cpu_pct": 12.5, "mem_pct": 40.0, "running_turns": 1}
-
-
-def test_the_retired_packet_capability_is_still_accepted_on_a_heartbeat(api):
-    computer = runner(api)
-    assign(api, computer, "ops")
-    body = heartbeat_body("ops")
-    # The retired Nightly memory tidy pilot's: a runner of the previous release in the window still sends it.
-    body["capabilities"].append("memory_tidy_packets_v1")
-    assert not W.errors(body, ref("Heartbeat"), REQUESTS)
-    post(api, "runners/heartbeat", body, token=computer["token"])
 
 
 def test_claim_keeps_attempt_credentials_behind_the_advertised_capability(api):
@@ -223,7 +214,7 @@ def test_claim_keeps_attempt_credentials_behind_the_advertised_capability(api):
 
 def test_todays_runner_no_longer_advertises_or_gates_the_retired_packet_capability():
     """The packet path is gone from runner-rs: its capability is neither advertised (lanes.rs CAPABILITIES) nor listed
-    under the contract's `gated` (what today's runner may send), so the server accepts it only from older runners."""
+    under the contract's `gated` (what today's runner may send), and the server no longer takes it."""
     lanes = (W.ROOT / "runner-rs" / "src" / "lanes.rs").read_text()
     advertised = re.search(r"pub const CAPABILITIES: &\[&str\] = &\[(.*?)\n\];", lanes, re.S)
     assert advertised and '"task_lanes_v2"' in advertised.group(1)
@@ -624,8 +615,6 @@ def test_a_completion_whose_access_ends_after_it_settled_does_not_send_the_answe
 
 def test_a_too_old_runner_is_told_why_in_the_claim_answer(api):
     """The server's floor (runner_versions.MIN_RUNNER_RELEASE) pauses an older runner through the claim answer."""
-    from backend import runner_versions
-
     computer = runner(api)
     assign(api, computer, "ops")
     exchange(api, "heartbeat", computer["token"], {**heartbeat_body("ops"), "release": "0.0.9"}, "old-release")
@@ -658,8 +647,9 @@ def test_the_committed_requests_are_the_servers_models():
 
 
 def kept():
-    # A copy below the minimum runner release is not served any more (runner_versions.MIN_RUNNER_RELEASE, 0.6.0).
-    return [path for version, path in W.window(W.releases()) if version >= (0, 6, 0)]
+    # A copy below the minimum runner release is not served any more (runner_versions.MIN_RUNNER_RELEASE).
+    floor = releases.parse(runner_versions.MIN_RUNNER_RELEASE)[:3]
+    return [path for version, path in W.window(W.releases()) if version >= floor]
 
 
 def test_the_contract_is_compatible_both_ways_with_every_release_in_the_window():
@@ -694,8 +684,7 @@ def test_an_old_runners_requests_still_drive_this_server(api):
             recorded = json.loads((path / W.FIXTURES / ("%s.%s.json" % (name, case))).read_text())
             request = recorded["request"]
             if name == "heartbeat":
-                # The copy's heartbeat was recorded on that line's release candidate (0.6.0's on 0.6.0-rc.1, below the
-                # floor); the runner the copy stands for reports the release itself.
+                # The runner the copy stands for reports that release, whatever its recorded heartbeat said.
                 request = {**request, "release": path.name}
             if name == "claim":
                 post(api, "chat/ops", {"text": "Please summarize the current work."})
@@ -761,7 +750,8 @@ def test_this_runner_reads_every_answer_a_kept_release_recorded():
 def test_one_hour_cache_writes_are_an_optional_field_a_new_runner_sends_only_when_the_server_says_so(api):
     """`cache_write_1h_tokens` (RunUsagePart): an old runner never sends it and is still priced (the server guesses the
     split), and a new runner sends it only once the server's features name `usage_cache_write_1h` (runner-rs
-    execute.rs `served`), so an older server never sees it. Without that gate the field would break 0.6.0."""
+    execute.rs `served`), so an older server never sees it. Without that gate the field would break a server from
+    before it."""
     for name in ("RunUsagePart", "RunUsage"):
         model = REQUESTS["$defs"][name]
         assert "cache_write_1h_tokens" in model["properties"] and "cache_write_1h_tokens" not in model.get(
@@ -772,12 +762,13 @@ def test_one_hour_cache_writes_are_an_optional_field_a_new_runner_sends_only_whe
         "complete.request.usage.cache_write_1h_tokens",
         "complete.request.usage.segments[].cache_write_1h_tokens",
     ]
-    ungated = copy.deepcopy(CONTRACT)
+    ungated, older = copy.deepcopy(CONTRACT), copy.deepcopy(W.load(kept()[0]))
     for key in gated:
         del ungated["wire"]["gated"][key]
+    for name in ("RunUsagePart", "RunUsage"):  # a server from before the field
+        del older["requests"]["$defs"][name]["properties"]["cache_write_1h_tokens"]
     assert any(
-        p.startswith("new runner, old server") and "complete.request.usage" in p
-        for p in W.breaks(ungated, W.load(kept()[0]))
+        p.startswith("new runner, old server") and "complete.request.usage" in p for p in W.breaks(ungated, older)
     )
     computer, attempt = turn(api)
     features = api.get("/api/v2/runners/desired", headers=headers(computer["token"])).json()["features"]

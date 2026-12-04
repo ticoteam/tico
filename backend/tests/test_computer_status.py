@@ -220,25 +220,6 @@ def test_replacement_also_requires_same_owner_name_platform_newer_enrollment_and
     assert {other_owner["runner_id"], other_name["runner_id"]} <= {r["id"] for r in get(api, "computers")["computers"]}
 
 
-def test_retirement_keeps_a_reported_grok_desktop_sign_in(api):  # noqa: F811
-    old, _ = replaced_computer(api)
-    store, rid = api.app.state.store, old["runner_id"]
-    for signed_in in (True, False):
-        post(
-            api,
-            "runners/heartbeat",
-            {
-                "version": "test",
-                "platform": "test",
-                "readiness": {"schema_version": 1, "appdriver": {"apps": {"grok": {"signed_in": signed_in}}}},
-            },
-            token=old["token"],
-        )
-        with store.transaction() as c:
-            runner_states.save(c, rid, last_seen_at=H.shift(H.now(), hours=-72))
-        assert computers.sweep(store, H.now()) == ([] if signed_in else [rid])
-
-
 @pytest.mark.parametrize(
     "field,report",
     [

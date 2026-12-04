@@ -53,9 +53,9 @@ and receives an attach ticket. The exit redeems its one-use ticket with its runn
 `model_exit_offline` for a missing link or `model_exit_stale` for a stale binding.
 
 A runner and a server work together when each is on the current or the previous minor release, in either direction.
-The server's floor (`MIN_RUNNER_RELEASE`, 0.6.0) pauses any runner below it (a 0.6.0 release candidate included), and
-it can still read the update feed to update; the supported window starts at 0.6.0. `scripts/check_wire_contract.py` checks the current contract against each kept release copy in both
-directions and fails on any break.
+The server's floor (`MIN_RUNNER_RELEASE`, 0.6.450, and the standing window below) pauses any runner below it, and it can
+still read the update feed to update; the kept release copies start at 0.6.450. `scripts/check_wire_contract.py` checks
+the current contract against each kept release copy in both directions and fails on any break.
 
 ## Compatibility rules
 
@@ -125,11 +125,20 @@ Older runners ignore the field. Newer runners can use the ordinary history page 
 
 ## A runner older than the server takes
 
-`MIN_RUNNER_RELEASE` in `backend/runner_versions.py` is the oldest runner release the server gives work to. A runner
-below it is paused: its claims answer `{"attempt": null, "paused": "<why>"}`, it logs the reason, and Computers shows it
-as incompatible. It is not refused outright. A runner that does not report a release (a development checkout) is never
-paused. The floor is 0.6.0-rc.1, the first release candidate of 0.6, the oldest version Tico supports. Raise it with
-the window at each new minor release.
+The oldest runner release the server gives work to (`floor` in `backend/runner_versions.py`) is the later of two:
+
+- `MIN_RUNNER_RELEASE` (0.6.450), a fixed floor, its release candidates below it. Raise it in the release that breaks
+  the contract.
+- The standing window: at most `MAX_RUNNER_LAG` (15) patch releases behind the server's own release, on the server's
+  minor line. A runner on an older minor or major release than the server's is outside it. The window compares
+  release numbers only, so a release candidate server takes a runner on its own candidate.
+
+A runner below the floor is paused: its claims answer `{"attempt": null, "paused": "<why>"}`, it logs the reason, and
+Computers shows it as incompatible. It is not refused outright, and `GET runners/desired` still gives it the release to
+update to. A runner that does not report a release (a development checkout) is never paused, and a development
+server, which has no release, applies `MIN_RUNNER_RELEASE` alone. Because no runner more than `MAX_RUNNER_LAG` releases
+behind gets work, a path kept only for older runners can go once that many releases have shipped since the runner
+stopped needing it.
 
 ## Changing the contract
 

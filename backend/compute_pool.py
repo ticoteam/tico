@@ -20,7 +20,6 @@ from . import (
     providers,
     readiness,
     runner_online,
-    runner_versions,
     store,
     task_reads,
 )
@@ -342,7 +341,7 @@ def _offer(
         return None  # Task lanes can create a local worktree.
     followed = shares.follow(c, bot, work.assignment_name(declared, bot, job["slug"]))
     record = _provider_settings.load(c, settings)
-    checkout = runner_versions.wire_template(_provider_settings.fill(record, followed))
+    checkout = _provider_settings.fill(record, followed)
     config, payment = work.queued_payer(c, settings, runner, job, followed, message, room, None, None)
     if not allowed_payment(c, payment) or not config.get("runtime"):
         return None

@@ -413,15 +413,11 @@ def assigned(self: Any, c: Any, who: Any):
         # runner already out there. A bot.yaml naming the id still matches, as the runner also accepts the id.
         original = stored
         stored = E.assignment_name(stored, row["bot"], row["slug"])
-        config = E.runner_versions.wire_template(
-            E.providers.fill(company, follow(c, row['bot'], dict(stored), configs.get))
-        )
-        # Runner wire (backend/runner_wire.py): the stored text under its old name, beside the decoded `config`, with
-        # the same template name.
+        config = E.providers.fill(company, follow(c, row['bot'], dict(stored), configs.get))
+        # Runner wire (backend/runner_wire.py): the stored text under its old name, beside the decoded `config`.
         wired = E.runner_wire.assignment(row)
-        sent = E.runner_versions.wire_template(stored)
-        if stored is not original or sent is not stored:
-            wired["config_json"] = json.dumps(sent)
+        if stored is not original:
+            wired["config_json"] = json.dumps(stored)
         assignment = dict(row)
         burst_guest = assignment.pop("burst_guest")
         result.append(
