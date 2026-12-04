@@ -182,6 +182,7 @@ def file_task(c: Connection, auth: Any, who: Identity, row: Record, bot: str, as
         requester_actor=person if who.role == "bot" else None,
         routine_for=person,  # the Assistant may keep it, private, as the person's own (hubdb.task_create)
     )
+    task_caps.record(c, task["id"], who.actor, owner, at=task["created_at"])
     c.execute("INSERT INTO call_follow_ups(task_id,call_id,bot_id) VALUES(?,?,?)", (task["id"], row["id"], bot))
     return {"task_id": task["id"]}
 

@@ -205,7 +205,7 @@ describe("Tico's head", () => {
     expect(rows().map((r) => [r.querySelector('.as-line')?.textContent, r.getAttribute('href')])).toEqual([
       ['Make a change in Tico', null],
       ['Which DSN for production?', '/threads/dm1'],
-      ['Ops: over its daily limit', '/company/usage?view=limits&open=ops&limit=daily'],
+      ['Ops: over its daily limit', '/limits?scope=bot%3Aops&period=daily'],
       ['Fix the login bug', '/task/1'],
     ]);
     fireEvent.click(rows()[0]!);

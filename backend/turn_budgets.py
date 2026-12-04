@@ -167,11 +167,11 @@ def held(c):
 
 
 def refusal(c, bot, message):
-    """Why the claim passes over one queued job for the bot's budget: "budget" while the bot is held, for any job but a
-    person's message, else None. Read only (execution.job_refusal)."""
+    """Why the claim passes over one queued job for the bot's runaway hold: "runaway" while the bot is held, for any job
+    but a person's message, else None. Read only (execution.job_refusal)."""
     if H.typed_by_person(message):
         return None
-    return "budget" if get(c, bot).get("held_at") else None
+    return holds.RUNAWAY if get(c, bot).get("held_at") else None
 
 
 def enforce(c, settings, job, message, now=None):
@@ -218,8 +218,8 @@ def _hold(c, settings, bot, window, runs, budget, now):
         settings,
         bot,
         f"{name} stopped: {runs} runs in the last {window}",
-        f"{_sentence(name, runs, window)}\n\nIts budget is {budget} runs per {window}. If those runs were needed, "
-        f"press Release here, or raise its budget on {name}'s page. Everything queued for it is kept and starts after "
+        f"{_sentence(name, runs, window)}\n\nIts runaway guard is {budget} runs per {window}. If those runs were needed, "
+        f"press Release here, or raise its limit in Limits. Everything queued for it is kept and starts after "
         f"the release.",
     )
     holds.put(

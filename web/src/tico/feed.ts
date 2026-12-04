@@ -99,9 +99,9 @@ function when(day: string, now: Date): string {
 
 const taskHref = (t: { id: string; number: number | null }) => `/task/${t.number ?? encodeURIComponent(t.id)}`;
 
-/** Where a spending hold is lifted: Usage › Limits, the bot's row open at the limit that holds it. */
+/** Where a spending hold is lifted: Limits scoped to that agent and period. */
 export const limitHref = (bot: string, period: string | null | undefined) =>
-  `/company/usage?view=limits&open=${encodeURIComponent(bot)}${period ? `&limit=${encodeURIComponent(period)}` : ''}`;
+  `/limits?scope=${encodeURIComponent(`bot:${bot}`)}${period ? `&period=${encodeURIComponent(period)}` : ''}`;
 
 /** What the chat draws of the feed: each day's own ✓ lines (`extra`, among the messages as Tico's other ✓ lines are),
     and the typed `lines` (Conversation `lines`): each day's groups at their newest row, and each hold with Fix. */
