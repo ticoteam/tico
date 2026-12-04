@@ -508,16 +508,23 @@ def test_sql_provenance_work_does_not_scale_with_unrelated_historical_blobs(api)
                 conn.close()
         return rows, len(statements), time.monotonic() - started
 
+    def historical(start, stop):
+        with api.app.state.store.transaction() as c:
+            c.executemany(
+                "INSERT INTO blobs VALUES(?,'human:ana',?,0,'old.txt','text/plain',?)",
+                ((f"historical-{n}", f"{n:064x}", H.now()) for n in range(start, stop)),
+            )
+
     before = measure("SELECT id FROM tasks")
-    with api.app.state.store.transaction() as c:
-        c.executemany(
-            "INSERT INTO blobs VALUES(?,'human:ana',?,0,'old.txt','text/plain',?)",
-            ((f"historical-{n}", f"{n:064x}", H.now()) for n in range(54_000)),
-        )
+    # Reading blobs at all reads each table that names a blob once (privacy_index.ReadIndex); from ten blobs to 54k,
+    # not one statement more.
+    historical(0, 10)
+    few = measure("SELECT count(*) FROM blobs")
+    historical(10, 54_000)
     after = measure("SELECT id FROM tasks")
     blobs = measure("SELECT count(*) FROM blobs")
     assert before[0] == after[0] == [] and after[1] <= before[1] + 5
-    assert blobs[0] == [[54_000]] and blobs[1] <= after[1] + 10
+    assert few[0] == [[10]] and blobs[0] == [[54_000]] and blobs[1] == few[1]
     with api.app.state.store.transaction() as c:
         c.executemany("INSERT INTO task_assets VALUES(?,?)", ((hidden["id"], f"historical-{n}") for n in range(2000)))
     linked = measure("SELECT count(*) FROM blobs")

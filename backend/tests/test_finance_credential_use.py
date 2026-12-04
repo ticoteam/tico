@@ -234,7 +234,9 @@ def test_an_archived_bot_may_use_no_key_and_its_connection_stops_syncing(books: 
 
 def test_the_check_reads_by_key_and_scans_no_table(books: Store):
     """Run at connect and for every connection on every sync: each statement it runs is a seek (no scan of credentials,
-    humans, grants or bots, as the owner-by-email lookup and `owned` once were)."""
+    humans, grants or bots, as the owner-by-email lookup and `owned` once were). A delegated grant's co-owner check
+    walks json_each over its one bot's `bot_owners` (credentials._PARENT_OWNER_SQL): a virtual table over a value
+    already sought, never a table."""
     with books.read() as c:
         seen: list[str] = []
         c.set_trace_callback(seen.append)
@@ -249,5 +251,9 @@ def test_the_check_reads_by_key_and_scans_no_table(books: Store):
             if sql.lstrip().upper().startswith("SELECT")
         }
     assert plans
-    scanned = {sql: plan for sql, plan in plans.items() if any(p.startswith("SCAN") for p in plan)}
+    scanned = {
+        sql: plan
+        for sql, plan in plans.items()
+        if any(p.startswith("SCAN") and " VIRTUAL TABLE INDEX " not in p for p in plan)
+    }
     assert not scanned, scanned
