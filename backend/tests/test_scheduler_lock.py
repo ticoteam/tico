@@ -17,7 +17,7 @@ from backend import routines
 from backend.scheduler import Scheduler, stamp
 from backend.store import H
 
-AT = datetime(2026, 9, 10, 17, 0, tzinfo=timezone.utc)
+AT = datetime(2026, 9, 10, 17, 0, tzinfo=timezone.utc)  # 10:00 Pacific: the default release hour (release_hour.py)
 TASKS = 40000
 ROUTINES = 80
 # Instructions a single write transaction may run, in units of STEP. A full scan of the seeded tasks table
@@ -104,13 +104,19 @@ def test_tick_holds_the_write_lock_only_briefly_per_step(api, monkeypatch):
     store = api.app.state.store
     seed(store)
     scheduler = Scheduler(store, api.app.state.execution)
-    scheduler.tick(AT)  # first tick: every routine gets its next_due
+    # The first tick, just before the release hour: every routine gets its next_due. The release hour then fires in
+    # the timed tick, every run: fired in the first tick it was never timed, and timed only when that tick failed to
+    # fire it, which made its scan of every open task (280 steps) a red now and then.
+    scheduler.tick(AT - timedelta(seconds=10))
     seen = watch(store, monkeypatch)
     started = time.monotonic()
     result = scheduler.tick(AT + timedelta(seconds=10))
     tick_ms = (time.monotonic() - started) * 1000
     assert not result["failures"]
     assert seen, "the tick writes its health row"
+    with store.read() as c:
+        fired = c.execute("SELECT value FROM registry_metadata WHERE key='release-schedule-fired'").fetchone()
+    assert fired and "2026-09-10T10:00" in json.loads(fired[0]), "the release hour did not fire in the timed tick"
     worst = max(seen, key=lambda e: e["steps"])
     print(
         f"tick {tick_ms:.0f} ms, {len(seen)} write transactions, longest hold {max(e['ms'] for e in seen):.0f} ms, "

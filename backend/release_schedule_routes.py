@@ -122,14 +122,19 @@ def technical_writer(c: Any, cfg: dict[str, Any] | None = None) -> str | None:
 
 def pending(c: Any, visible_sql: str | None = None) -> list[str]:
     """The open tasks waiting for a release: in a stage with an "In a release" requirement, oldest first. With
-    `visible_sql`, only those a reader may read: what a person is shown. A release itself moves them all."""
+    `visible_sql`, only those a reader may read: what a person is shown. A release itself moves them all.
+    Read from the few release stages to their open tasks, pinned to tasks_stage: never a scan of every open task, which
+    the planner picks once most tasks have no stage, under the scheduler's write lock at the release hour
+    (test_scheduler_lock)."""
     seen = f" AND t.id IN (SELECT id FROM tasks WHERE {visible_sql})" if visible_sql else ""
     return [
         r[0]
         for r in c.execute(
-            "SELECT t.id FROM tasks t WHERE t.status='open' AND EXISTS (SELECT 1 FROM requirements r "
-            "WHERE r.stage_id=t.stage_id AND r.kind='item' AND r.source='github' AND r.condition='in_release' "
-            "AND r.withdrawn_at IS NULL)" + seen + " ORDER BY t.created_at, t.id"
+            "SELECT t.id FROM tasks t INDEXED BY tasks_stage WHERE t.status='open' AND t.stage_id IN "
+            "(SELECT r.stage_id FROM requirements r WHERE r.stage_id IS NOT NULL AND r.kind='item' "
+            "AND r.source='github' AND r.condition='in_release' AND r.withdrawn_at IS NULL)"
+            + seen
+            + " ORDER BY t.created_at, t.id"
         )
     ]
 
