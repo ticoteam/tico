@@ -136,6 +136,8 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
             )
         if not may_edit_person(c, who, pid, deps.auth):
             raise Problem("forbidden", "You cannot edit this person's profile", 403)
+        old_boss = str(person.get("reports_to") or "")
+        changing_boss = body.reports_to is not None and body.reports_to.strip() != old_boss
         if body.reports_to is not None:
             boss = body.reports_to.strip()
             if boss == pid:
@@ -149,16 +151,19 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
                     raise Problem("hierarchy", "A person cannot report to someone below them", 422)
                 seen.add(at)
                 at = str((P.person(at, roster) or {}).get("reports_to") or "")
-            # A manager may move their own reports, and may move them only under people they manage.
-            if (
-                who.role != "owner"
-                and boss
-                and not deps.auth.manages(c, who, "person", boss)
-                and H.actor_id(who.actor) != boss
-            ):
-                raise Problem("forbidden", "You can only move people under yourself or your own reports", 403)
-            if who.role != "owner" and not boss:
-                raise Problem("forbidden", "Only the owner puts someone at the top of the chart", 403)
+            if changing_boss:
+                # Guard S2: human `reports_to` changes grant org-chain read authority, so only Owner/Admin may make
+                # them (and bots/delegated turns require a Confirm card).
+                if caller.role == "bot" or (who.via and not who.confirmed):
+                    raise Problem(
+                        "forbidden",
+                        "Changing who a person reports to requires a Confirm card from an owner or Admin",
+                        403,
+                    )
+                if not ((who.role == "owner" or deps.auth.bot_admin(who)) and not who.support):
+                    raise Problem("forbidden", "Only the owner or an Admin can change who a person reports to", 403)
+                if who.role != "owner" and not boss:
+                    raise Problem("forbidden", "Only the owner puts someone at the top of the chart", 403)
         login = body.github.strip().lstrip("@").lower() if body.github is not None else None
         # A review request names one login (backend/github.py), so two people never share one.
         if login and any(
@@ -226,6 +231,45 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
                     "left": bool(body.left),
                 },
             )
+            if changing_boss:
+                from . import assistant as _assistant
+                from . import audit_log
+
+                new_boss = body.reports_to.strip() if body.reports_to is not None else ""
+                audit_log.write(
+                    c,
+                    who.actor,
+                    f"human:{pid}:reports_to",
+                    {"reports_to": old_boss},
+                    {"reports_to": new_boss},
+                    who.via or None,
+                )
+                H.event(
+                    c,
+                    who.actor,
+                    "person.reports_to_changed",
+                    pid,
+                    {"from": old_boss, "to": new_boss, "target": "human:" + pid, "notified": "human:" + pid},
+                )
+                # Guard S2: notify the moved person in their Assistant room when available.
+                if H.human(c, pid) and H.bot(c, deps.settings.assistant_bot):
+                    boss_name = (
+                        ((P.person(new_boss, roster) or {}).get("name") or new_boss)
+                        if new_boss
+                        else "the top of the org chart"
+                    )
+                    room = _assistant.ensure_room(c, "human:" + pid, deps.settings.assistant_bot, allow_held=True)
+                    H._write_message(
+                        c,
+                        H.TICO_ACTOR,
+                        "human:" + pid,
+                        f"Your manager on the org chart was updated to {boss_name}.",
+                        room,
+                        "notice",
+                        {"reports_to_changed": {"from": old_boss, "to": new_boss, "by": who.actor}},
+                        None,
+                        None,
+                    )
             if body.on_behalf_of:  # a delegated edit (fresh_identity rebuilds even a direct caller)
                 H.event(
                     c,

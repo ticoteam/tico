@@ -84,6 +84,8 @@ CUTOVER_PREREQUISITES = {
     "20261203210802_retire_while_here": ("20261123192023_late_stage_rules.py",),
     # Drops call_voice_options: on a company at the floor, run newest first, the table is made first, so none is left.
     "20261204064009_drop_dead_tables_and_collect": ("20261118201928_voice_call_sessions.sql",),
+    # `conversations.entity_id` and `connection_id` exist before `personal_tainted` is appended.
+    "20261204220000_acl_epoch_and_personal_taint": ("20261122133157_outside_intake.sql",),
 }
 RETIRED_LIST = "retired.txt"
 # Older releases recorded their pre-file history as `legacy_user_version_<N>` and `legacy_cloud_<N>` rows with this

@@ -66,7 +66,16 @@ SCHEMAS.update(
             actors=ACTORS,
         ),
         "AssistantInfo": obj(
-            {"available": "b", "state": "s", "bot": "s", "name": "s", "can_turn_on": "b", "room_id": "n"},
+            {
+                "available": "b",
+                "state": "s",
+                "bot": "s",
+                "name": "s",
+                "can_turn_on": "b",
+                "room_id": "n",
+                "personal_tainted": "b",
+                "visibility_label": {"type": ["string", "null"]},
+            },
             required=["available", "state", "bot", "name", "can_turn_on", "room_id"],
         ),
         "AssistantSent": obj({"message": ref("Message")}, required=["message"]),

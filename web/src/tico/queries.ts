@@ -16,8 +16,15 @@ export type TicoPower = Omit<TicoInfo, 'room_id'>;
 export const ticoPowerQuery = queryOptions({
   queryKey: ['tico', 'power'] as const,
   queryFn: async (): Promise<TicoPower> => {
-    const { available, bot, can_turn_on, state } = await readTicoInfo();
-    return { available, bot, can_turn_on, state };
+    const { available, bot, can_turn_on, state, personal_tainted, visibility_label } = await readTicoInfo();
+    return {
+      available,
+      bot,
+      can_turn_on,
+      state,
+      ...(personal_tainted !== undefined && { personal_tainted }),
+      ...(visibility_label !== undefined && { visibility_label }),
+    };
   },
 });
 

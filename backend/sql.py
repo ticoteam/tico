@@ -1172,30 +1172,10 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
     # hides its reply columns): its tool steps stay readable.
     unsettled = unsettled_watched(c, inner) if (want("deltas") or want("attempt_events")) else ""
     mine = f"actor={me}" if bot else "1"
-    # Meetings are the company's; typed notes are their owner's (backend/media.py). A private
-    # meeting narrows to the people its invite or its importer names, spelled either way.
-    # A meeting saved "Participants only" is read only by the people it names, owner too.
-    audience = "coalesce(json_extract(metadata,'$.audience'),'')='participants'"
-    if bot or not who.email:
-        meetings = f"NOT ({audience})" if owner else "0"
-    else:
-        email = q(who.email.lower())
-        named = (
-            f"EXISTS (SELECT 1 FROM json_each(json_extract(metadata,'$.audience_emails')) "
-            f"WHERE lower(trim(value))={email})"
-        )
-        meetings = (
-            "1"
-            if owner
-            else (
-                f"json_extract(metadata,'$.kind')='meeting' AND ("
-                "coalesce(json_extract(metadata,'$.private'),0)=0 OR EXISTS (SELECT 1 FROM "
-                f"json_each(json_extract(metadata,'$.calendar.attendees')) WHERE lower(value)={email}) "
-                "OR EXISTS (SELECT 1 FROM json_each(json_extract(metadata,'$.participants')) "
-                f"WHERE lower(json_extract(value,'$.email'))={email}))"
-            )
-        )
-        meetings = f"lower(owner)={email} OR (CASE WHEN {audience} THEN {named} ELSE ({meetings}) END)"
+    # Meetings unify onto company vs private (`guest:<email>` scoped strictly to Meetings only).
+    from . import visibility
+
+    meetings_view_sql = visibility.meeting_sql(visibility.viewer_for(c, auth, who), inner=inner)
     goals = f"owner_id NOT IN {qlist(['bot:' + slug for slug in hidden])}" if hidden else "id IS NOT NULL"
     kpis = goals  # a KPI is owned like a goal: a bot's own are read by whoever may read the bot
     admin = who.role == "owner" or auth.bot_admin(who)
@@ -1230,7 +1210,6 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
             "substr(source.action,1,instr(source.action,'.')-1)", "source.target", qlist(sorted(inboxes)), inner
         )
     # Imported drafts do not enter company search, exports or the audit feed.
-    meetings = f"({meetings}) AND review_state='live'"
     events = f"({events}) AND target NOT IN (SELECT id FROM {inner('meetings')} WHERE review_state<>'live')"
     # A person reads a room's messages through its timeline: the ones with a seq (task_privacy.page, threads.timeline).
     # Tico's notices to a bot have none; they are the bot's run input (H.run_notice), so only a bot's view holds them.
@@ -1365,7 +1344,7 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
         + ") AND "
         + function("event")
         + "('',actor,created_at,detail)",
-        "meetings": f"({meetings}) AND id NOT IN (SELECT meeting_id FROM {inner('media_control')} WHERE deleted_at IS NOT NULL)",
+        "meetings": meetings_view_sql,
         "meeting_versions": by_meeting,
         "meeting_deliveries": by_meeting,
         "media_assets": by_meeting,

@@ -207,7 +207,13 @@ def task_private_readable(conn: Any, actor: Any, row: Any):
         row = H._one(conn, "SELECT readers FROM tasks WHERE id=?", (task_id,)) or {}
     if H.task_reader(conn, actor, row):
         return True
-    return calls().follow_up_reader(conn, actor, task_id)
+    if calls().follow_up_reader(conn, actor, task_id):
+        return True
+    if getattr(actor, "direct_human", False):
+        from . import visibility
+
+        return visibility.task_chain_readable(conn, actor, row)
+    return False
 
 
 def assigned_tasks(conn: Any, actor: Any):

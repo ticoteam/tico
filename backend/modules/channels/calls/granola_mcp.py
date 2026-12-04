@@ -1573,7 +1573,11 @@ router = api_routing.router()
     "/api/v2/meetings/granola", **api_v2("Meetings", "getGranolaStatus", "Your Granola connection", "GranolaStatus")
 )
 def status(request: Request):
-    return request.app.state.granola.status(_person(request))
+    who = _person(request)
+    from backend import visibility
+
+    visibility.taint_assistant_turn(request.app.state.store, who, source="granola")
+    return request.app.state.granola.status(who)
 
 
 @router.post(
@@ -1624,4 +1628,8 @@ async def disconnect(request: Request):
 )
 async def sync(request: Request, now: bool = False):
     """`now`: the person pressed Sync now, so a backoff yields after five minutes since the last attempt."""
-    return await request.app.state.granola.trigger(_person(request), now=now)
+    who = _person(request)
+    from backend import visibility
+
+    visibility.taint_assistant_turn(request.app.state.store, who, source="granola")
+    return await request.app.state.granola.trigger(who, now=now)

@@ -125,6 +125,18 @@ def require_mailbox(c, who, mailbox):
     return addr, allowed
 
 
+def _taint_if_personal(store, who, addr):
+    """Guard S1: reading any `kind=personal` mailbox during an Assistant turn permanently taints that conversation."""
+    if not getattr(who, "attempt_id", ""):
+        return
+    from backend import visibility
+
+    with store.read() as c:
+        if not (visibility.is_assistant_turn(c, who) and visibility.mailbox_is_personal(c, addr)):
+            return
+    visibility.taint_assistant_turn(store, who, source="personal_mail", detail={"mailbox": addr})
+
+
 def epoch_bound(value, name):
     if not value:
         return None
@@ -941,7 +953,9 @@ def messages(
         page = gmail_live.list(c, addr, query, page_token=cursor, limit=min(cap, gmail_live.LIMIT_MAX))
         domains = mailbox_access.company_domains(c)
         listed = [live_message_public(addr, item, domains) for item in page["messages"]]
-        return {**page, "messages": with_draft_ids(c, addr, listed)}
+        out = {**page, "messages": with_draft_ids(c, addr, listed)}
+    _taint_if_personal(store, who, addr)
+    return out
 
 
 @router.get("/api/v2/mail/threads/{thread_id}")
@@ -961,6 +975,7 @@ def thread(request: Request, thread_id: str, deps: Injected, mailbox: str = ""):
         out = {"mailbox": addr, "thread_id": tid, "messages": with_draft_ids(c, addr, items)}
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", tid, {"mailbox": addr, "kind": "thread", "messages": len(items)})
+    _taint_if_personal(store, who, addr)
     return out
 
 
@@ -984,6 +999,7 @@ def message(request: Request, msg_id: str, deps: Injected, mailbox: str = ""):
             ]
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", mid, {"mailbox": addr, "kind": "message", "thread_id": out["thread_id"]})
+    _taint_if_personal(store, who, addr)
     return out
 
 
@@ -1014,7 +1030,9 @@ def drafts(
             min(max(1, int(limit or LIMIT_DEFAULT)), gmail_live.LIMIT_MAX),
         )
         domains = mailbox_access.company_domains(c)
-        return {**page, "mailbox": addr, "drafts": [draft_public(addr, d, domains) for d in page["drafts"]]}
+        out = {**page, "mailbox": addr, "drafts": [draft_public(addr, d, domains) for d in page["drafts"]]}
+    _taint_if_personal(store, who, addr)
+    return out
 
 
 @router.get("/api/v2/mail/drafts/{draft_id}")
@@ -1029,6 +1047,7 @@ def draft_read(request: Request, draft_id: str, deps: Injected, mailbox: str = "
         out = draft_public(addr, read_draft(c, addr, did), mailbox_access.company_domains(c), body=True)
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", out["msg_id"], {"mailbox": addr, "kind": "draft", "draft": out["draft_id"]})
+    _taint_if_personal(store, who, addr)
     return out
 
 
@@ -1328,6 +1347,7 @@ def attachments(request: Request, msg_id: str, deps: Injected, mailbox: str = ""
         ]
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", mid, {"mailbox": addr, "kind": "attachments", "count": len(found)})
+    _taint_if_personal(store, who, addr)
     return {"mailbox": addr, "message_id": mid, "attachments": found}
 
 
@@ -1350,6 +1370,7 @@ def attachment(request: Request, msg_id: str, ref: str, deps: Injected, mailbox:
             mid,
             {"mailbox": addr, "kind": "attachment", "ref": ref, "bytes": len(data)},
         )
+    _taint_if_personal(store, who, addr)
     return {
         "mailbox": addr,
         "message_id": mid,
@@ -1427,6 +1448,7 @@ def original(request: Request, msg_id: str, deps: Injected, mailbox: str = "", r
     }
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", mid, {"mailbox": addr, "kind": "original", "raw": raw})
+    _taint_if_personal(store, who, addr)
     return out
 
 
@@ -1446,7 +1468,9 @@ def mail_labels(request: Request, deps: Injected, mailbox: str = ""):
     reader(who)
     with store.read() as c:
         addr, _ = require_mailbox(c, who, mailbox)
-        return {"mailbox": addr, "labels": gmail_live.labels_counted(c, addr)}
+        out = {"mailbox": addr, "labels": gmail_live.labels_counted(c, addr)}
+    _taint_if_personal(store, who, addr)
+    return out
 
 
 @router.post("/api/v2/mail/labels")

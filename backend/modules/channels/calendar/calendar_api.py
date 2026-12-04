@@ -863,6 +863,33 @@ def _sorted(occurrences: list[Row]) -> list[Row]:
     return sorted(occurrences, key=lambda o: (_occ_start(o), str(o.get("occurrence_id"))))
 
 
+def _personal_calendar_refs(c: Any, cals: list[Row], viewer: str | None = None) -> list[str]:
+    """Calendars among `cals` backed by a personal integration (`kind=personal` mailbox or personal Google)."""
+    from backend import visibility
+
+    refs: list[str] = []
+    for cal in cals:
+        ctype = cal.get("type")
+        email = str(cal.get("email") or "").strip().lower()
+        if ctype == "human" and (cal.get("home") == "google" or visibility.mailbox_is_personal(c, email)):
+            refs.append(str(cal.get("ref") or email))
+        elif ctype == "google" and (
+            visibility.mailbox_is_personal(c, email or str(cal.get("id") or ""))
+            or (viewer and visibility.mailbox_is_personal(c, viewer))
+        ):
+            refs.append(str(cal.get("ref") or cal.get("id") or ""))
+    return refs
+
+
+def _taint_personal_calendar(store: Any, who: Any, refs: list[str]) -> None:
+    """Guard S1: reading a personal calendar during an Assistant turn permanently taints that conversation."""
+    if not refs or not getattr(who, "attempt_id", ""):
+        return
+    from backend import visibility
+
+    visibility.taint_assistant_turn(store, who, source="personal_calendar", detail={"calendars": refs})
+
+
 # ----------------------------------------------------------------------------- the read
 def _gather(
     store: Any,
@@ -875,10 +902,12 @@ def _gather(
     group: bool = False,
 ) -> Row:
     now = datetime.now(timezone.utc)
+    personal_refs: list[str] = []
     with store.read() as c:
         caller = _caller(c, who)
         cals, errors = _resolve_all(c, caller, refs)
         viewer = _viewer_google(c, caller)
+        personal_refs = _personal_calendar_refs(c, cals, viewer)
         people = _people_map(c)
         found: list[Row] = []
         sources: list[Row] = []
@@ -945,7 +974,8 @@ def _gather(
         }
         if month_counts is not None:
             answer["month_counts"] = month_counts
-        return answer
+    _taint_personal_calendar(store, who, personal_refs)
+    return answer
 
 
 # ----------------------------------------------------------------------------- search
@@ -998,6 +1028,7 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
     run_words = any(k in tokens for k in ("automation", "trigger", "longer", "bot")) or tokens.get("kind") == ["run"]
     text = " ".join(words)
     partial = False
+    personal_refs: list[str] = []
     with store.read() as c:
         caller = _caller(c, who)
         cals, errors = _resolve_all(c, caller, who_refs)
@@ -1008,6 +1039,7 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
             elif bot["ref"] not in {cal["ref"] for cal in cals}:
                 cals.append(bot)
         viewer = _viewer_google(c, caller)
+        personal_refs = _personal_calendar_refs(c, cals, viewer)
         people = _people_map(c)
         found: list[Row] = []
         if text and "event" in kinds:
@@ -1080,6 +1112,7 @@ def _search(store: Any, auth: Any, who: Any, q: str, who_refs: list[str], start:
         merged.sort(key=lambda o: abs((_occ_start(o) - now).total_seconds()))
         merged = merged[:SEARCH_LIMIT]
     elapsed = int((clock.monotonic() - began) * 1000)
+    _taint_personal_calendar(store, who, personal_refs)
     with store.transaction() as c:
         # Latency and empty answers per search (decision 4: no Google index until the numbers say otherwise).
         H.event(
@@ -1223,6 +1256,7 @@ def _free(store: Any, who: Any, refs: list[str], minutes: int, within: str, star
     lo = lo.replace(second=0, microsecond=0)
     lo += timedelta(minutes=(-lo.minute) % 15)
     hi = lo + _span(within)
+    personal_refs: list[str] = []
     with store.read() as c:
         caller = _caller(c, who)
         cals, errors = _resolve_all(c, caller, refs)
@@ -1233,6 +1267,7 @@ def _free(store: Any, who: Any, refs: list[str], minutes: int, within: str, star
                     if not allowed:
                         raise Problem("book_rule", reason, 403)
         viewer = _viewer_google(c, caller)
+        personal_refs = _personal_calendar_refs(c, cals, viewer)
         busy: list[tuple[datetime, datetime]] = []
         open_hours: list[list[tuple[datetime, datetime]]] = []
         google_ids: dict[str, Row] = {}
@@ -1270,6 +1305,7 @@ def _free(store: Any, who: Any, refs: list[str], minutes: int, within: str, star
                         errors.append({"ref": google_ids[cid]["ref"], "reason": "Google Calendar would not say when"})
                         continue
                     busy += [(_instant(a, "start"), _instant(b, "end")) for a, b in answered[cid]]
+    _taint_personal_calendar(store, who, personal_refs)
     if errors:
         # A calendar whose busy times are unknown would make every slot a guess.
         return {"slots": [], "errors": errors}

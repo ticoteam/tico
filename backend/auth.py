@@ -137,6 +137,9 @@ class Identity:
     support: str = ""
     # A bot's read-only view of the app (backend/app_view.py): the view's id. `app_view.gate` lets it read only.
     view: str = ""
+    # Guard S4: True ONLY for live signed-in human browser sessions stamped in Auth.authenticate (cookies/proxy session).
+    # NEVER set on bots, personal API tokens (tico_pt_*), service keys, identity_for_actor, run_viewer, webhooks, or Support.
+    direct_human: bool = False
 
 
 def delegated_unconfirmed(who: Identity) -> bool:
@@ -890,7 +893,7 @@ class Auth:
                     elif not (who := self.identity_from_personal_token(c, token)):
                         raise Problem("identity", "Invalid credential", 401)
             elif self.local_session(cookies(headers)):
-                who = self.owner_identity(c)
+                who = replace(self.owner_identity(c), direct_human=True)
             else:
                 if self.proxy and getattr(self.proxy, "sessions", False):
                     email = self.proxy.email(headers, c)
@@ -920,7 +923,11 @@ class Auth:
                 if not row:
                     raise Problem("identity", "This account is not on the " + self.settings.app_name + " roster", 403)
                 who = Identity(
-                    "human:" + row["id"], "owner" if email == self.owner_email else "human", email=email, via_proxy=True
+                    "human:" + row["id"],
+                    "owner" if email == self.owner_email else "human",
+                    email=email,
+                    via_proxy=True,
+                    direct_human=True,
                 )
             validate_identity(c, who)
             from . import relationship_runs
@@ -967,6 +974,7 @@ class Auth:
                     ),
                     confirmed=True,
                     action_id=aid,
+                    direct_human=False,
                 )
             return who
 
@@ -1260,10 +1268,14 @@ class Auth:
         # nothing, and nor does anyone's manager.
         assignee = assignee_sql(who.actor) + " OR " if H.is_human(who.actor) else ""
         # A private task's readers (hubdb.task_reader: by name or through a group) read it as its two parties do.
+        from . import visibility
+
+        chain_sql = visibility.task_chain_sql(c, visibility.viewer_for(c, self, who))
+        chain_term = f" OR ({chain_sql})" if chain_sql != "0" else ""
         audience = (
             f"({assignee}owner_id IN {inherited_private} OR requester_id IN {inherited_private} "
             f"OR (coalesce(private,1)<>0 AND ({reader_sql(c, who.actor)} OR ({participant}) "
-            f"OR {calls.follow_up_reader_sql(c, who.actor)})) "
+            f"OR {calls.follow_up_reader_sql(c, who.actor)}{chain_term})) "
             f"OR (coalesce(private,1)=0 AND (owner_id IN {parties} OR requester_id IN {parties} OR ({clear}))))"
         )
         if who.attempt_id and H.assistant_actor(c) in (who.actor, who.task_actor):
@@ -1543,14 +1555,24 @@ class Auth:
         row = H.conversation(c, conversation_id)
         if not row:
             raise Problem("not_found", "Conversation not found", 404)
-        from . import threads
+        from . import threads, visibility
         from .live_privacy import sources
 
-        if threads.denial(c, threads.Viewer(self, who), row) is not None:
+        tv = threads.Viewer(self, who)
+        if threads.denial(c, tv, row) is not None:
             raise Problem("not_found", "Conversation not found", 404)
         index = sources(c)
         if write and (index.bound_conversation(conversation_id) or index.conversation(conversation_id)):
             raise Problem("forbidden", "Use live meeting chat for scoped meeting replies", 403)
+        if threads.chain_only(c, tv, row):
+            root = threads.root_of(c, row) or row
+            visibility.record_chain_read(
+                getattr(self, "store", None),
+                c,
+                tv.vis(c),
+                "thread:" + row["id"],
+                target_owner=root.get("owner_id"),
+            )
         return row
 
     def tico_principal(self, c, who):
@@ -1621,19 +1643,19 @@ class Auth:
         except Problem:
             return NOBODY
 
-    def task_row(self, c, who, row):
+    def task_row(self, c, who, row, *, audit=True):
         if self.task_snapshot(c) and row:
             row = H.task(c, row["id"])
         self.domain(who)
         if not row:
             raise Problem("not_found", "Task not found", 404)
-        from . import counsel, relationship_runs, task_privacy
+        from . import counsel, relationship_runs, task_privacy, visibility
 
         if who.actor == relationship_runs.ACTOR:
             bound = self.relationship_scope(c, who)
             if not bound or not relationship_runs.task_matches(c, bound, row):
                 raise Problem("not_found", "Task not found", 404)
-            return self.task_row(c, self.identity_for_actor(c, bound.sponsor), row)
+            return self.task_row(c, self.identity_for_actor(c, bound.sponsor), row, audit=audit)
 
         copied = counsel.page_copies(c).get(row["id"])
         if (
@@ -1653,10 +1675,11 @@ class Auth:
         assigned = H.is_human(who.actor) and (
             who.actor == row["assignee_id"] if "assignee_id" in row else row["id"] in H.assigned_tasks(c, who.actor)
         )
+        private = H.task_private(c, row)
         if (
             not assigned
             and not H.task_participant(c, who.actor, row)
-            and not (H.task_private(c, row) and H.task_private_readable(c, me, row))
+            and not (private and H.task_private_readable(c, me, row))
         ):
             # A party to a task, or a private task's reader, always sees it; anyone else needs Read on every bot it
             # involves.
@@ -1666,6 +1689,14 @@ class Auth:
                     raise Problem("not_found", "Task not found", 404)
                 if not level["read"]:
                     raise Problem("forbidden", f"This task involves {slug}, whose activity you cannot read", 403)
+        if audit and private and visibility.is_direct_human(who) and not H.task_private_readable(c, who.actor, row):
+            visibility.record_chain_read(
+                getattr(self, "store", None),
+                c,
+                visibility.viewer_for(c, self, who),
+                "task:" + row["id"],
+                target_owner=row.get("owner_id") or row.get("requester_id"),
+            )
         return row
 
     def task(self, c, who, task_id, *, tags=True):
@@ -1693,7 +1724,7 @@ class Auth:
             found = []
             for row in rows:
                 try:
-                    self.task_row(c, who, row)
+                    self.task_row(c, who, row, audit=False)
                 except Problem:
                     continue
                 found.append(row)

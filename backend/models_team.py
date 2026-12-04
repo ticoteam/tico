@@ -49,12 +49,13 @@ class BotAccess(Contract):
 
 
 class TeammateAccess(Contract):
-    """A person's or a group's See, Read and Write (backend/teammate_access.py), in a bot's shape. `revision` is the
-    one the editor read: 0 while they still have the defaults."""
+    """A person's or a group's access (backend/teammate_access.py). Groups also accept the simplified 1-setting
+    `visibility` ("everyone" | "members"). `revision` is the one the editor read: 0 while they still have defaults."""
 
-    see: AccessAudience
-    read: AccessAudience
-    write: AccessAudience
+    see: AccessAudience | None = None
+    read: AccessAudience | None = None
+    write: AccessAudience | None = None
+    visibility: Literal["everyone", "members"] | None = None
     revision: int = Field(ge=0)
     on_behalf_of: ID | None = None
 

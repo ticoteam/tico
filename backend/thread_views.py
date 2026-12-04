@@ -291,6 +291,8 @@ def view(
     row = T.thread_row(c, row)
     root = T.root_of(c, row)
     path = [p for p in str(row.get("path") or f"/{row['id']}/").split("/") if p]
+    from . import visibility
+
     out = {
         "id": row["id"],
         "title": T._shown_title(c, v, row),
@@ -310,6 +312,8 @@ def view(
         "last_unread_seq": int(row.get("last_unread_seq") or 0),
         "retention_days": root.get("retention_days"),
         "pinned_for_everyone": bool(root.get("pinned_for_everyone_at")),
+        "personal_tainted": bool(root.get("personal_tainted")),
+        "visibility_label": visibility.thread_visibility_label(root),
     }
     # The thread's live call, for its row's mark; the row is only built for a reader of the thread.
     out["live_call"] = (calls if calls is not None else T.live_calls(c, [out["id"]])).get(out["id"])

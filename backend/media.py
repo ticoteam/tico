@@ -345,6 +345,8 @@ def effective_audience(meta):
     """The explicit participant restriction wins over a historical private:false flag."""
     if meta.get("audience") == "participants":
         return "participants"
+    if str(meta.get("audience") or "").strip().lower() in ("company", "team"):
+        return "team"
     return "private" if meta.get("private") else "team"
 
 
@@ -353,27 +355,16 @@ def shared_meeting(record, who):
 
     Typed notes are never shared: they are one person's own material. Attendees are the calendar
     snapshot's invitees and the participants an importer named; an importer can write any
-    spelling, so compare without case.
+    spelling, so compare without case. `guest:<email>` principals are scoped strictly to Meetings.
     """
-    meta = record["metadata"]
-    if record.get("review_state", "live") != "live":
-        return False
-    if meta.get("kind") != "meeting":
-        return False
-    email = (who.email or "").lower()
-    audience = effective_audience(meta)
-    if audience == "participants":
-        return bool(email) and email in {str(a).strip().lower() for a in meta.get("audience_emails") or []}
-    if audience == "team":
-        return True
-    attendees = [
-        *((meta.get("calendar") or {}).get("attendees") or []),
-        *(p.get("email", "") for p in meta.get("participants") or [] if isinstance(p, dict)),
-    ]
-    return bool(email) and any(str(a).strip().lower() == email for a in attendees)
+    from . import visibility
+
+    return visibility.saved_meeting_readable(record, who)
 
 
 def authorized(c, who, rid, *, include_deleted=False, write=False):
+    from . import visibility
+
     if who.role == "bot" and not write:
         from .context_search import readable
 
@@ -388,7 +379,11 @@ def authorized(c, who, rid, *, include_deleted=False, write=False):
         raise Problem("not_found", "Note or meeting not found", 404)
     if may_write(who, record):
         return record
-    if not write and who.role in ("human", "owner") and shared_meeting(record, who):
+    if (
+        not write
+        and (who.role in ("human", "owner", "guest") or visibility.is_guest_actor(who.actor))
+        and shared_meeting(record, who)
+    ):
         return record
     raise Problem("forbidden", "This source belongs to another person", 403)
 
@@ -396,6 +391,12 @@ def authorized(c, who, rid, *, include_deleted=False, write=False):
 def view(c, who, rid, *, auth, include_transcripts=False):
     record = authorized(c, who, rid)
     meta = record["metadata"]
+    if meta.get("source") == "granola" and getattr(who, "attempt_id", ""):
+        from . import visibility
+
+        visibility.taint_assistant_turn(
+            getattr(auth, "store", None) or c, who, source="granola", detail={"meeting_id": rid}
+        )
     state = c.execute("SELECT * FROM media_control WHERE meeting_id=?", (rid,)).fetchone()
     delivery = record["delivery"]
     if delivery and delivery["task_id"]:
