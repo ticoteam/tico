@@ -26,7 +26,7 @@ from backend.tests.helpers.bot_access import EVERYONE
 from backend.tests.helpers.cards import task as make_task
 from backend.tests.helpers.credentials import create as create_cred, setup as setup_vault
 
-MIGRATION = importlib.import_module("backend.migrations.20261204213406_permissions_w3a_vault_reach_requests")
+MIGRATION = importlib.import_module("backend.migrations.20261204233500_permissions_w3a_vault_reach_requests")
 
 
 # --------------------------------------------------------------------------- 1. Vault, parent_id sunset, repo map

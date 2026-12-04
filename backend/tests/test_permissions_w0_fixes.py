@@ -11,13 +11,28 @@ from backend.tests.helpers.member_bots import agent_ops, turn  # noqa: F401  (fi
 
 
 def test_co_owner_parent_id_credential_delegation_is_effective(api):
-    """Co-owners in bot_config.bot_owners can pass on a held credential and all three read paths recognize it."""
+    """Under Wave 3a (`parent_id` sunset), a co-owner in bot_config.bot_owners cannot delegate someone else's credential
+    (403), but CAN directly grant a company credential they added, and all three read paths recognize it."""
     local(api)
-    cred = jira(api)
+    other = jira(api)
     # Base fixture: ana (owner, token ana-test), cara (member, token cara-test).
-    post(api, f"credentials/{cred['id']}/grants", {"subject": "human:cara"})
+    post(api, f"credentials/{other['id']}/grants", {"subject": "human:cara"})
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET owner_id='ana', bot_owners=? WHERE bot='ops'", (json.dumps(["cara"]),))
+    refused = api.post(
+        f"/api/v2/credentials/{other['id']}/grants",
+        json={"subject": "bot:ops"},
+        headers=headers("cara-test"),
+    )
+    assert refused.status_code == 403
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='finance'")
+    cred = post(
+        api,
+        "credential-set",
+        {"name": "Cara Jira", "env": "CARA_JIRA", "for_bot": "finance", "value": "s3cr3t-cara-jira-token"},
+        "cara-test",
+    )
     resp = api.post(
         f"/api/v2/credentials/{cred['id']}/grants",
         json={"subject": "bot:ops"},
