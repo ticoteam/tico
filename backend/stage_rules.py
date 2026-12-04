@@ -15,6 +15,12 @@ which a stage rule is.
 - **Then** (`then`): `block` (the write is refused with the rule's reason; an owner the rule refuses as a task enters is
   cleared and the task still enters), `tell_manager`, `tell_owner`, `move_back` (`then_params.stage`). Tell and Move
   back need a timer When until action events carry them out (`NEEDS_TIMER`).
+- **Skip this stage when** (`then` = `skip`): the one rule that asks the decision model, never inside a write. On one
+  stage, When `enters`, its plain-English question in `jev`; `then_params` may name `trusted_reviewers` (GitHub actor
+  ids), `protected_paths` and `repos`. The question is asked on the Heartbeat (backend/task_verdicts.py), and the task
+  skips the stage only on a pass for what it is now and when no check in code says no (backend/stage_skips.py). Never
+  on a pipeline's first stage, a stage that does something on enter, or one with a requirement nobody pushes past or
+  only a person OKs (`skip_problem`), and at most one such rule a stage.
 
 Every Block, Tell and Move back is written on the task's history (kind `stage_rule`), naming the rule and the reason,
 and published as `stage_rule.refused` / `stage_rule.told` / `stage_rule.moved_back`. A rule's own change sets off no
@@ -41,7 +47,9 @@ _core: Any = _hubdb_core  # untyped module, through Any as in pipeline_judges.py
 ACTIONS = ("enters", "owner_changes", "bot_snoozes")
 EVENTS = (*ACTIONS, "timer")
 TIMERS = ("in_stage", "quiet", "waiting_person")
-THENS = ("block", "tell_manager", "tell_owner", "move_back")
+THENS = ("block", "tell_manager", "tell_owner", "move_back", "skip")
+SKIP = "skip"
+SKIP_PARAMS = ("trusted_reviewers", "protected_paths", "repos")
 # Step 1 carries out Tell and Move back on timers alone: owner_check and snooze_rules read Block. A rule with an action
 # When and another Then would save and never act, so it is refused; one saved before is listed as not acting.
 NEEDS_TIMER = "Tell and Move back need a timer in step 1: pick N h in the stage, quiet or waiting on a person"
@@ -197,8 +205,11 @@ def view(row: Any) -> dict[str, Any]:
 
 
 def not_acting(rule: Any) -> str:
-    """Why a rule never acts ('' when it does): a decision model question (`NO_MODEL`), Tell or Move back on an action
-    When, which only timers carry out, or a condition nothing reads on its When (`unread`)."""
+    """Why a rule never acts ('' when it does): a decision model question (`NO_MODEL`) on any rule but a Skip this
+    stage when (whose question it is), Tell or Move back on an action When, which only timers carry out, or a
+    condition nothing reads on its When (`unread`)."""
+    if rule.get("then") == SKIP:
+        return ""
     if str(rule.get("jev") or "").strip():
         return NO_MODEL
     events = [e for e in str(rule.get("event") or "").split(",") if e]
@@ -222,8 +233,9 @@ def unread(rule: Any) -> str:
 
 
 def cost(row: Any) -> str:
-    """What the rule costs to run: always free, since no stage rule calls a model (`NO_MODEL`)."""
-    return "free"
+    """What the rule costs to run: free, but for a Skip this stage when, which asks the decision model once for each
+    task that may skip the stage and again when that task changes (backend/task_verdicts.py)."""
+    return "decision_model" if row.get("then") == SKIP else "free"
 
 
 def _scope_rank(rule: Any) -> int:
@@ -641,6 +653,8 @@ def _check(fields: Any, retiring: bool = False) -> dict[str, Any]:
             raise _problem("validation", f"A timer is a kind ({', '.join(TIMERS)}) and a number of hours")
     if out.get("then") not in THENS:
         raise _problem("validation", f"Then is one of {', '.join(THENS)}")
+    if out["then"] == SKIP:
+        _skip_shape(out, retiring)
     if out["then"] == "block" and not set(events) & {"enters", "owner_changes", "bot_snoozes"}:
         raise _problem("validation", "Block needs an action to refuse: enters, owner changes or a bot snoozes")
     unknown = set(out.get("cond") or {}) - set(CONDITIONS)
@@ -652,6 +666,80 @@ def _check(fields: Any, retiring: bool = False) -> dict[str, Any]:
     if not str(out.get("name") or "").strip():
         raise _problem("validation", "A rule has a name")
     return out
+
+
+def _skip_shape(out: dict[str, Any], retiring: bool = False) -> None:
+    """A Skip this stage when, as fields alone: When the task enters, on one stage of one pipeline, a plain-English
+    question for the decision model, no fixed conditions, and only the settings it reads (SKIP_PARAMS); a bot's
+    suggestion to retire one (`retiring`) also carries `retire`."""
+    if [e for e in str(out.get("event") or "").split(",") if e] != ["enters"]:
+        raise _problem("validation", "Skip this stage when runs as the task enters the stage: When is enters, alone")
+    if not str(out.get("jev") or "").strip():
+        raise _problem("validation", "Skip this stage when needs its question for the decision model")
+    stages: Any = out.get("stages") or []
+    if not out.get("pipeline_id") or not isinstance(stages, list) or len(cast(list[Any], stages)) != 1:
+        raise _problem("validation", "Skip this stage when is on one stage of one pipeline")
+    if out.get("cond"):
+        raise _problem("validation", "Skip this stage when asks its question alone: remove the fixed conditions")
+    params: Any = out.get("then_params") or {}
+    allowed = {*SKIP_PARAMS, *(("retire",) if retiring else ())}
+    extra = sorted(set(cast(dict[str, Any], params)) - allowed) if isinstance(params, dict) else ["?"]
+    if extra:
+        raise _problem("validation", f"Skip this stage when has no setting {', '.join(extra)}")
+    for key in SKIP_PARAMS:
+        value: Any = cast(dict[str, Any], params).get(key)
+        if value is not None and (
+            not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in cast(list[Any], value))
+        ):
+            raise _problem("validation", f"{key} on Skip this stage when is a list of names")
+
+
+def skip_problem(conn: Any, pipeline_id: str, stage_id: str, rule_id: str | None = None) -> str:
+    """Why a stage may not carry a Skip this stage when ('' when it may): the pipeline's first work stage (a new task
+    would fly out of it), a stage that does something on enter (it would be left undone), a stage with a requirement
+    nobody may push past or only a person OKs (a gate a model never opens), or a stage that has one already."""
+    from . import task_engine as _E_mod
+    from . import task_requirements as _R_mod
+
+    E: Any = _E_mod
+    R: Any = _R_mod
+    work: list[dict[str, Any]] = E.main_work(E.stages(conn, pipeline_id))
+    stage = next((s for s in work if s["id"] == stage_id), None)
+    if stage is None:
+        return "Skip this stage when is on a main work stage of the pipeline"
+    if stage["id"] == work[0]["id"]:
+        return f"{stage['name']} is the pipeline's first stage: a new task would skip it as it is filed"
+    if acts_on_enter(stage):
+        return f"{stage['name']} does something when a task enters it: a skip would leave that undone"
+    for requirement in R.on_stage(conn, stage_id):
+        if R.never_pushed_past(requirement):
+            return f"{stage['name']} has {R.name_of(requirement)}, which nobody moves a task past"
+        if R.people_only(requirement):
+            return f"{stage['name']} has {R.name_of(requirement)}, which only a person OKs"
+    for rule in applying(conn, pipeline_id, stage_id, "enters"):
+        if rule["then"] == SKIP and rule["id"] != rule_id and rule["stages"]:
+            return f"{stage['name']} already has a Skip this stage when rule ({rule['name']})"
+    return ""
+
+
+def acts_on_enter(stage: Any) -> bool:
+    """Whether a stage does something when a task enters it (`on_enter`: a filing or a source's action)."""
+    action: Any = (stage or {}).get("on_enter")
+    if isinstance(action, str):
+        try:
+            action = json.loads(action)
+        except ValueError:
+            return True  # unreadable: assume it acts
+    return bool(action)
+
+
+def _skip_checked(conn: Any, fields: dict[str, Any], rule_id: str | None = None) -> None:
+    """`skip_problem` for a Skip this stage when about to be saved or accepted, as a 422."""
+    if fields.get("then") != SKIP:
+        return
+    problem = skip_problem(conn, str(fields.get("pipeline_id") or ""), str((fields.get("stages") or [""])[0]), rule_id)
+    if problem:
+        raise _problem("validation", problem)
 
 
 def _columns(fields: Any) -> dict[str, Any]:
@@ -682,6 +770,8 @@ def add(conn: Any, by: str, fields: Any, *, suggests: str = "", retiring: bool =
         "reason": "",
     }
     data = _check({**base, **fields}, retiring=retiring)
+    if not retiring:
+        _skip_checked(conn, data, suggests or None)
     ts, rid = H.now(), "sr_" + uuid.uuid4().hex[:12]
     status = "active" if _core.is_human(by) else "suggested"
     cols = _columns(data)
@@ -704,6 +794,7 @@ def edit(conn: Any, by: str, rule_id: str, fields: Any, revision: int | None = N
     if revision is not None and int(revision) != int(rule["revision"]):
         raise _problem("rule_changed", "The rule changed since you read it. Read it again.", 409)
     data = _check({**_fields(rule), **fields})
+    _skip_checked(conn, data, rule_id)
     if not _core.is_human(by):
         return add(conn, by, data, suggests=rule_id)
     cols = _columns(data)
@@ -760,7 +851,7 @@ def accept(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
             out = edit(conn, person, rule["suggests"], {**_fields(rule), "then_params": params})
         conn.execute("UPDATE stage_rules SET retired_at=?, updated_at=? WHERE id=?", (ts, ts, rule_id))
         return out
-    _check(_fields(rule))  # a suggestion saved before a check came in goes live only if it would save today
+    _skip_checked(conn, _check(_fields(rule)), rule_id)  # a suggestion goes live only if it would save today
     conn.execute("UPDATE stage_rules SET status='active', updated_at=? WHERE id=?", (ts, rule_id))
     out = get(conn, rule_id) or {}
     _logged(conn, person, rule, out)

@@ -287,6 +287,44 @@ SCHEMAS.update(
                 "can_edit",
             ],
         ),
+        "StagePreviewAnswer": obj(
+            {
+                "pipeline_id": "s",
+                "stage_id": "s",
+                "items": items(
+                    obj(
+                        {
+                            "task_id": "s",
+                            "title": "s",
+                            "status": "s",
+                            "current_stage_id": "n",
+                            "gates_met": {"type": ["boolean", "null"]},
+                            "skip_result": {"enum": ["skips", "runs", "vetoed", None]},
+                            "skip_reason": "n",
+                            "veto_reason": "n",
+                            "previous_skip_result": {"enum": ["skips", "runs", "vetoed", None]},
+                            "exit_result": {"enum": ["ready", "not_yet", None]},
+                            "exit_reason": "n",
+                            "failed_parts": items("s"),
+                            "previous_exit_result": {"enum": ["ready", "not_yet", None]},
+                        }
+                    )
+                ),
+                "open_impact": obj(
+                    {
+                        "open_tasks_in_stage": "i",
+                        "could_leave_now": "i",
+                        "open_tasks_before_stage": "i",
+                        "could_skip_now": "i",
+                        "evaluated": obj(
+                            {"tasks": "i", "skips": "i", "runs": "i", "vetoed": "i", "ready": "i", "not_yet": "i"}
+                        ),
+                    }
+                ),
+                "truncated_or_capped": "b",
+                "notices": items("s"),
+            }
+        ),
         "StageRuleList": obj(
             {
                 "items": items(ref("StageRuleView")),

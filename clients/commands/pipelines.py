@@ -89,6 +89,7 @@ def requirement_line(req):
         "owner_done": "its owner says the work is done",
         "linked_done": "the tasks it filed are done",
         "related_input": "the bots the decision model picks have commented, or its wait ran out",
+        "check": "the decision model finds: " + str((req.get("settings") or {}).get("rubric") or ""),
         "item": " ".join(str(x) for x in (req.get("source"), req.get("condition")) if x).replace("_", " ")
         or "a linked item is ready",
     }.get(kind, kind or "")
@@ -833,7 +834,7 @@ REQUIREMENT_FIELDS = {
         "description": "With one --person: a document approval that names a list goes back to that one approver",
     },
     "can_push_past": {"type": "boolean", "description": "Whether a task may be moved on without it"},
-    "rubric": _s("A page: what the decision model checks it against"),
+    "rubric": _s("A page or a check: what the decision model checks it against (a check needs one)"),
     "document": _s("A page: the task document it approves (Spec, QA report); only that can name several people"),
 }
 
@@ -890,14 +891,15 @@ def requirement_list(api, args):
     "tico_requirement_add",
     "Add a requirement to a stage. Kinds: page (a page someone OKs), ok (an OK from a named person), owner_done (its "
     "holder says done), linked_done (the tasks it filed are done), related_input (the decision model picks 1-2 related bots to comment "
-    "once; settings bar, most, wait_hours), item (a linked item's condition, with source and condition, e.g. github "
+    "once; settings bar, most, wait_hours), check (the decision model checks the whole task against --rubric, a "
+    "plain-English question, once the rest of the stage is met), item (a linked item's condition, with source and condition, e.g. github "
     "pr_merged). `who_oks people_only` keeps the OK for people. Who may change the pipeline. "
     'Example: tico requirement add product-spec --kind page --line "Spec page" --who-oks people_only --person me',
     {
         "stage": STAGE,
         "kind": {
             "type": "string",
-            "enum": ["page", "ok", "owner_done", "linked_done", "related_input", "item"],
+            "enum": ["page", "ok", "owner_done", "linked_done", "related_input", "check", "item"],
             "description": "What it asks for: a page, an OK, the owner done, the linked tasks done, or a source's item",
         },
         "source": _s("An item: its source (github)"),
@@ -1519,8 +1521,8 @@ CLI = (
     ),
     Command(
         "requirement add",
-        "add a requirement to a stage: page, ok, owner_done, linked_done, related_input, or item (a source's condition)"
-        + CHANGERS,
+        "add a requirement to a stage: page, ok, owner_done, linked_done, related_input, check (a plain-English rubric "
+        "the decision model checks), or item (a source's condition)" + CHANGERS,
         args=(Arg("kind", "--kind"), _either("can_push_past")),
         example='tico requirement add product-spec --kind page --line "Spec page" --who-oks people_only --person me',
     ),

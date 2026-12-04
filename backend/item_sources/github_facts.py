@@ -394,10 +394,18 @@ def _failed(conn: "sqlite3.Connection", repo: str, number: int, version: int, no
 def changed_files(files: object) -> tuple[list[Row], bool]:
     """([{path, previous_path, status}], paths_truncated) of GitHub's PR `files`. Truncated, failing closed, when the
     list is missing, at DIFF_FILES_MAX, or has an entry with no path or a rename with no old path."""
+    found, capped, incomplete = _files_read(files)
+    return found, capped or incomplete
+
+
+def _files_read(files: object) -> tuple[list[Row], bool, bool]:
+    """(files, capped, incomplete) of GitHub's PR `files`: `capped` when the list reached DIFF_FILES_MAX (the PR may
+    have more, and reading it again gives the same cut list), `incomplete` when the answer was not a list or an entry
+    had no path or a rename no old path (a partial answer, which a later read may give whole)."""
     if not isinstance(files, list):
-        return [], True
+        return [], False, True
     listed = cast("list[object]", files)
-    truncated = len(listed) >= DIFF_FILES_MAX
+    incomplete = False
     out: list[Row] = []
     for raw in listed:
         found = _obj(raw)
@@ -405,17 +413,20 @@ def changed_files(files: object) -> tuple[list[Row], bool]:
         previous = str(found.get("previous_filename") or "") or None
         status = str(found.get("status") or "") or None
         if not path or (status == "renamed" and not previous):
-            truncated = True
+            incomplete = True
             if not path:
                 continue
         out.append({"path": path, "previous_path": previous, "status": status})
-    return out, truncated
+    return out, len(listed) >= DIFF_FILES_MAX, incomplete
 
 
 def pr_files_read_of(before: object, after: object, files: object, sha: str) -> Row:
     """`pr_paths`'s answer from the PR as GitHub gave it before and after reading its files (`/pulls/{n}/files`):
     keyed by the PR's base and head commits. Truncated, failing closed, when the head is not `sha`, the base or head
-    moved during the read, or the file list was cut short (`changed_files`)."""
+    moved during the read, or the file list was cut short (`changed_files`). `paths_incomplete` says the read itself
+    fell short (a moved or missing base or head, a partial or malformed file list), which a later read may not:
+    `refresh_facts` reads it again after a backoff. A list cut at DIFF_FILES_MAX alone is not incomplete: reading it
+    again gives the same list, so it is saved as it is, truncated."""
     first, last = _obj(before), _obj(after)
     base = str(_obj(first.get("base")).get("sha") or "").lower() or None
     head = str(_obj(first.get("head")).get("sha") or "").lower() or None
@@ -424,13 +435,15 @@ def pr_files_read_of(before: object, after: object, files: object, sha: str) -> 
         or head != (str(_obj(last.get("head")).get("sha") or "").lower() or None)
         or head != str(sha).lower()
     )
-    found, truncated = changed_files(files)
+    found, capped, partial = _files_read(files)
+    incomplete = partial or moved or not base
     return {
         "base_ref": _obj(first.get("base")).get("ref"),
         "base_sha": base,
         "head_sha": str(sha).lower(),
         "files": found,
-        "paths_truncated": truncated or moved or not base,
+        "paths_truncated": capped or incomplete,
+        "paths_incomplete": incomplete,
     }
 
 
@@ -448,7 +461,8 @@ def paths_meta(read: Row, *, version: int, now: str) -> Row:
         "files": files,
         "paths": paths,
         "paths_truncated": bool(read.get("paths_truncated")) or not read.get("base_sha") or not read.get("head_sha"),
-        "dirty": False,
+        # A read that fell short (`pr_files_read_of`) is saved failing closed and still stale, so it is read again.
+        "dirty": bool(read.get("paths_incomplete")),
         "dirty_version": None,
     }
 
@@ -608,8 +622,9 @@ def facts_wanted(conn: "sqlite3.Connection", now: str, limit: int | None = None)
 def refresh_facts(store: Any, github: object, now: str | None = None, *, budget_s: float = FACTS_BUDGET_S) -> int:
     """Read the wanted facts (`facts_wanted`), at most FACTS_BATCH PRs a pass and no new read after `budget_s`, with no
     transaction held, and save each with the version taken before its read. A read that fails or finds no PR marks
-    the labels untrusted and backs the PR off (`_failed`); a GitHub without the calls, or no demand, reads nothing.
-    Returns how many facts were saved."""
+    the labels untrusted and backs the PR off (`_failed`); so does a paths read that fell short (`paths_incomplete`),
+    saved failing closed and stale. A GitHub without the calls, or no demand, reads nothing. Returns how many facts
+    were saved."""
     from . import github as GS
 
     if not _DEMANDS or not (hasattr(github, "read_pr_labels") and hasattr(github, "pr_paths")):
@@ -650,6 +665,11 @@ def refresh_facts(store: Any, github: object, now: str | None = None, *, budget_
                     saved += save_labels(conn, repo, number, meta)
                 else:
                     saved += save_paths(conn, repo, number, paths_meta(read, version=version, now=H.now()))
+                    if read.get("paths_incomplete"):
+                        # Saved failing closed, and backed off: a moved head, a missing base or a partial list is
+                        # read again later, never kept as the PR's paths. A list cut at DIFF_FILES_MAX is not.
+                        failed = True
+                        _failed(conn, repo, number, version, H.now(), labels=False)
         if not failed:
             with store.transaction() as conn:
                 found = _fields(conn, repo, number)

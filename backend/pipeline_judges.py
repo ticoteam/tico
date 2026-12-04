@@ -1193,8 +1193,17 @@ def judge_once(
     if not attachment.get("id"):
         return _ask(base, requirement, attachment, None)  # no evidence is not met, whatever the model or the cap
     if settings is not None and judge.over_spend_cap(c, settings) is not None:
-        return _failed(base, "Decide has reached the team's monthly spend cap")
+        return _capped(base)
     return _ask(base, requirement, attachment, engine or _default_engine())
+
+
+CAPPED = "Decide has reached the team's monthly spend cap"
+
+
+def _capped(base: dict[str, Any]) -> dict[str, Any]:
+    """A call not made because the month's decision spend is at the cap: a failure like any other, marked `spend_cap`
+    so a caller answering a person (the stage preview) can say 429."""
+    return {**_failed(base, CAPPED), "spend_cap": True}
 
 
 def _failed(base: dict[str, Any], why: str) -> dict[str, Any]:
@@ -1218,7 +1227,7 @@ def judge_outside(
         capped = judge.over_spend_cap(c, store.settings) is not None
     base = _base(requirement, attachment, chosen)
     if capped and attachment.get("id"):
-        return _failed(base, "Decide has reached the team's monthly spend cap")
+        return _capped(base)
     return _ask(base, requirement, attachment, engine or _default_engine())
 
 
@@ -1326,7 +1335,27 @@ def _finish(
         "cost_usd": float(result.get("cost_usd") or 0.0),
         "latency_ms": int(result.get("latency_ms") or 0),
         "reason": reason,
+        "failed_parts": failed_parts(requirement.get("rubric"), parts, verdict),
     }
+
+
+WHOLE = "whole"  # the part a rubric asked as one question fails as (`failed_parts`)
+
+
+def failed_parts(rubric: object, parts: dict[str, float], verdict: str) -> list[str]:
+    """The keys of the parts a verdict did not find (no or can't tell), sorted: a check's own parts, or the sentences a
+    rubric asked whole is explained by (`explain_parts`); WHOLE when no part was answered. Empty on met. A caller keys
+    what it says about a failure by them (task_verdicts: one wake per visit and set of failed parts)."""
+    if verdict == "met":
+        return []
+    check, added = _split(rubric)
+    asked = parts_of(check, added) if check is not None else explain_parts(rubric)
+    bar = BARS.get(check or "", (MET_AT, NOT_MET_AT))
+    missing = sorted(
+        part.key for part in asked if part.key not in parts or _band(parts[part.key], part_bar(part, bar)) != "yes"
+    )
+    answered = [part for part in asked if part.key in parts]
+    return missing if answered and missing else [WHOLE]
 
 
 NAME = "requirement{}"
@@ -1386,7 +1415,7 @@ def judge_many(store: Any, pairs: "list[tuple[dict[str, Any], dict[str, Any]]]")
         if not attachment.get("id"):
             out[n] = _ask(bases[n], requirement, attachment, None)
         elif capped:
-            out[n] = _failed(bases[n], "Decide has reached the team's monthly spend cap")
+            out[n] = _capped(bases[n])
         elif (moved := _moved(bases[n], requirement, shared)) is not None:
             out[n] = moved
         elif shared is None:
@@ -1420,7 +1449,7 @@ def judge_many(store: Any, pairs: "list[tuple[dict[str, Any], dict[str, Any]]]")
         if capped:
             for i in run:
                 for n, _qid in holds[i]:
-                    out[n] = _failed(bases[n], "Decide has reached the team's monthly spend cap")
+                    out[n] = _capped(bases[n])
             continue
         replies = DG.ask_run(ask, [items[i] for i in run], QUESTION_SET, None, run)
         for i, reply in zip(run, replies, strict=True):

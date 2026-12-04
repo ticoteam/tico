@@ -359,8 +359,8 @@ def status_check(status: Row) -> Row:
 
 
 def prs_of(conn: "sqlite3.Connection", task_id: str) -> list[Row]:
-    """The PRs linked to a task, oldest link first: [{repo, number, url, created_at, metadata}] where `metadata` is
-    `pr()` or None."""
+    """The PRs linked to a task, oldest link first: [{repo, number, url, title, created_at, metadata}] where `metadata`
+    is `pr()` or None and `title` is the link's (what its author wrote, untrusted)."""
     out: list[Row] = []
     for link in IM.of_task(conn, task_id, SOURCE, PR):
         repo, number = split_key(str(link["item_key"]))
@@ -369,6 +369,7 @@ def prs_of(conn: "sqlite3.Connection", task_id: str) -> list[Row]:
                 "repo": repo,
                 "number": number,
                 "url": link["url"],
+                "title": link.get("title"),
                 "created_at": link["created_at"],
                 "metadata": _flat(link["metadata"]),
             }
@@ -1413,6 +1414,12 @@ def _owe_queue(conn: "sqlite3.Connection", visit_id: str, link: Row) -> Row | No
     return SA.owe(conn, visit_id, SA.ACT, SOURCE, QUEUE, PR, key, str(metadata["head_sha"]))
 
 
+def _skips() -> Any:
+    from .. import stage_skips
+
+    return stage_skips
+
+
 def queue(conn: "sqlite3.Connection", task: Row, by: str) -> list[Row]:
     """Owe a `queue` action for each open linked PR of the task at its saved head (`stage_effects.enter`). Returns
     the actions owed now. A PR whose metadata is not read yet is owed when it comes in (`metadata_changed`)."""
@@ -1421,6 +1428,8 @@ def queue(conn: "sqlite3.Connection", task: Row, by: str) -> list[Row]:
         return []
     if MO.stops_queue(conn, task):
         return []  # it goes after a task that has not merged (merge_order.release queues it then), or one that closed
+    if _skips().pull_back(conn, str(task["id"])):
+        return []  # a stage it skipped no longer holds (a newer commit, a label gone): it runs first
     owed = [_owe_queue(conn, str(visit["id"]), link) for link in prs_of(conn, str(task["id"]))]
     return [e for e in owed if e]
 
@@ -1513,6 +1522,8 @@ def requeue(conn: "sqlite3.Connection", task_id: str, by: str, *, seen_version: 
             again.append({**link, "ref": ref})
     if not again:
         refuse("task_requirement", "Nothing was taken out of the merge queue")
+    if _skips().pull_back(conn, task_id):
+        return []  # a stage it skipped no longer holds: the task went back to it, and nothing is queued
     for link in again:
         metadata, ref = link["metadata"], link["ref"]
         first = effects(conn, visit_id, ref)
@@ -1961,6 +1972,8 @@ def metadata_changed(conn: "sqlite3.Connection", task_ids: list[str], after: Row
     for row in _on_queueing_stage(conn, task_ids):
         visit_id = str(row["visit"]["id"])
         if not effects(conn, visit_id, ref) and not MO.stops_queue(conn, row):
+            if _skips().pull_back(conn, str(row["id"])):
+                continue  # a stage it skipped no longer holds with this PR: it runs first
             _owe_queue(conn, visit_id, {"repo": repo, "number": number, "metadata": after})
         head = after.get("head_sha")
         if before and before.get("head_sha") and head and head != before["head_sha"] and after["state"] == "open":

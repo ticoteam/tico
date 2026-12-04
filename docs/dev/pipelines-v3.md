@@ -236,7 +236,7 @@ That gives three kinds of stage, and no others:
 - **By hand:** tasks leave when someone moves them. Product's Ideas is one; a person's request is not held there.
   Growth's Ideas and Monitoring's Watching are others, where it is.
 
-### The six requirement kinds
+### The seven requirement kinds
 
 1. **Owner says done.** The owner marks the stage's work finished. This is the whole of General.
 2. **OK from someone.** A named person or bot approves. Nothing is attached.
@@ -255,6 +255,8 @@ That gives three kinds of stage, and no others:
    tasks stop blocking when another task filed during the same visit ends Done.
 6. **Related input.** Jev picks the one or two bots the work touches, and each comments once. It never blocks. See
    [Related input](#related-input).
+7. **Decision model check.** Kind `check` (backend/task_verdicts.py): a plain-English question (`settings.rubric`)
+   the decision model answers about the task. See [Decision model checks and stage skips](#decision-model-checks-and-stage-skips).
 
 Two switches sit on a requirement:
 
@@ -292,6 +294,38 @@ spec, the bots whose areas the work touches get one say.
   per visit and requirement.
 - **Settings** on the requirement: `bar` (over 0, up to 1), `most` (1 to 5) and `wait_hours` (over 0, up to 72). A
   value out of range is refused at save.
+
+### Decision model checks and stage skips
+
+Both ask the decision model one plain-English question about a task, shown as its snapshot
+(backend/task_snapshots.py): its stage, labels, the request and the messages on its own chat that every reader of the
+task reads, its linked PRs and the titles of its pages. Every written word is fenced as untrusted. Four security fields
+are worked out in code from the PR facts, never by the model, and each fails closed: `trusted_reviewer`,
+`fresh_for_head`, `paths_truncated` and `protected_paths_touched`. A verdict (`task_verdicts`) is kept under the
+visit, the snapshot's digest (its read times left out) and a hash of the question, so a changed task or question is
+asked again. The Heartbeat's `task_verdicts` step owes and asks them, a few a beat, with no transaction held.
+
+- **A check** is judged last: once everything else on the visit (pages and other checks aside) is met. Until then it
+  waits on the decision model. Met on a pass; a fail, an unsure or an error (three failed calls) is on the owner, who
+  is woken once per visit and set of failed parts (`task_verdict_wakes`), apart from quiet notes. It can be pushed past.
+- **Skip this stage when** is a stage rule (`then: skip`, event `enters`): a ready task in the stage before passes over
+  this one when the decision model says the question holds. It is refused at save (422) on the first stage, a stage
+  that acts on enter, a stage with a requirement nobody pushes past or only a person OKs, and a second on the same
+  stage; a pipeline edit that adds such a conflict is refused too. For code work (a linked PR, or a pipeline that
+  queues PRs or asks GitHub of them) Tico's own checks come first: an open PR, read for its head, touching no
+  protected path. The task waits up to ten minutes for the verdict, then enters as usual. A skip writes no visit:
+  a `stage_skips` row and a history line, one stage at most per move, and only on a move by Next or the engine; a jump
+  by name is held to the stages it jumps. A move back takes the right to skip those stages away until the task is done
+  or closed. Whenever a PR is about to be queued (entering that stage, a merge-order release, a PR's details coming
+  in, a person queuing again), a skip whose PR has new commits, a new PR, a protected path, labels or paths not read
+  again since a change, or a trusted reviewer's label gone sends the task back to the stage it skipped. A repo list on
+  the rule makes it PR work: no PR, or any linked PR outside the list, and it never skips.
+- **Preview.** `POST /api/v2/pipelines/{id}/stages/{sid}/preview` tries a draft question or check on the stage's
+  five most recent tasks the caller reads, beside the stage's saved ones, shown only the pages and messages the
+  caller reads. `open_impact` counts the open tasks the caller reads that Tico's own checks would let a save move
+  (`could_leave_now`, `could_skip_now`: before the decision model is asked, so not decisions), and `evaluated` the
+  model's answers on the tasks shown. It writes nothing but the Decide spend and answers 429 at the Decide cap, before
+  a call or during one.
 
 ### A requirement on one task
 

@@ -957,6 +957,11 @@ def _people_in(item: Row, stage_name: str, problems: list[str]) -> Row:
 BAD_PEOPLE = "Each person who approves a page is a person here, human:<id>"
 # Only a stage's document approval (task_requirements.document_of) takes a list of approvers: also a 422.
 DOCUMENT_ONLY = "Only a document approval names a list of people who approve it"
+# A decision model check asks its rubric of the task: one with none, or only spaces, is a 422.
+CHECK_NEEDS_RUBRIC = "A decision model check needs its question: write what the decision model checks"
+# A stage with a Skip this stage when rule (stage_rules.skip_problem) cannot take what a skip would leave undone or
+# open: an on-enter action, a requirement nobody pushes past or only a person OKs, or the first place. Also a 422.
+SKIP_CONFLICT = "Retire the stage's Skip this stage when rule first"
 
 
 def _stored_people(req: Row) -> str | None:
@@ -1109,6 +1114,8 @@ def _check_requirement(conn: "sqlite3.Connection", stage: Row, req: Row, problem
     _check_settings(req, label, problems)
     if R.never_pushed_past(req) and req["can_push_past"]:
         problems.append(f"{name} can't be pushed past (C3), on {label}.")
+    if kind == "check" and not str(req["settings"].get("rubric") or "").strip():
+        problems.append(f"{CHECK_NEEDS_RUBRIC} (on {label}).")
     if req["who_oks"] not in WHO_OKS:
         problems.append(f"Who OKs on {label} is people only or people, with exceptions.")
     elif req["who_oks"] != "none" and kind not in OK_KINDS:
@@ -1325,6 +1332,7 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
             if req["id"]:
                 req_ids.add(req["id"])
             _check_requirement(conn, stage, req, problems)
+        _check_skip_rule(conn, pid, stage, position, label, problems)
     if existing:
         for gone in task_engine.stages(conn, pid or ""):
             if gone["kind"] == "work" and gone["id"] not in ids:
@@ -1335,6 +1343,32 @@ def _problems(conn: "sqlite3.Connection", record: Row) -> list[str]:
     if loop:
         problems.append(loop)
     return problems
+
+
+def _check_skip_rule(
+    conn: "sqlite3.Connection", pid: str | None, stage: Row, position: int, label: str, problems: list[str]
+) -> None:
+    """A stage that keeps a Skip this stage when rule stays one it may be skipped: not first, no on-enter action, no
+    requirement nobody pushes past or only a person OKs (stage_rules.skip_problem, read off the record as saved)."""
+    from . import stage_skips
+
+    if not pid or not stage["id"]:
+        return
+    rule = stage_skips.rule_on(conn, pid, stage["id"])
+    if rule is None:
+        return
+    why = ""
+    if position == 0:
+        why = "it would be the pipeline's first stage"
+    elif stage["on_enter"]:
+        why = "it would do something when a task enters it"
+    else:
+        for req in stage["requirements"]:
+            if R.never_pushed_past(req) or (req["kind"] in OK_KINDS and req["who_oks"] == "people_only"):
+                why = f"it would have {_kind_name(req)}, which a skip never opens"
+                break
+    if why:
+        problems.append(f"{SKIP_CONFLICT} ({rule['name']} on {label}): {why}.")
 
 
 def _has_tasks(conn: "sqlite3.Connection", pipeline_id: str) -> bool:
@@ -1852,7 +1886,9 @@ def save(
         if gone:
             _move_out(conn, by, str(existing["id"]), gone, move_tasks_to)
     problems += _problems(conn, parsed)
-    malformed = next((p for p in problems if p.startswith((BAD_PEOPLE, DOCUMENT_ONLY))), None)
+    malformed = next(
+        (p for p in problems if p.startswith((BAD_PEOPLE, DOCUMENT_ONLY, CHECK_NEEDS_RUBRIC, SKIP_CONFLICT))), None
+    )
     if malformed:
         from .store import Problem
 
