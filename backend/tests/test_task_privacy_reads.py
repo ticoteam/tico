@@ -508,23 +508,30 @@ def test_sql_provenance_work_does_not_scale_with_unrelated_historical_blobs(api)
                 conn.close()
         return rows, len(statements), time.monotonic() - started
 
+    def seed_blobs(start, stop):
+        with api.app.state.store.transaction() as c:
+            c.executemany(
+                "INSERT INTO blobs VALUES(?,'human:ana',?,0,'old.txt','text/plain',?)",
+                ((f"historical-{n}", f"{n:064x}", H.now()) for n in range(start, stop)),
+            )
+
     before = measure("SELECT id FROM tasks")
-    with api.app.state.store.transaction() as c:
-        c.executemany(
-            "INSERT INTO blobs VALUES(?,'human:ana',?,0,'old.txt','text/plain',?)",
-            ((f"historical-{n}", f"{n:064x}", H.now()) for n in range(54_000)),
-        )
+    # One row makes the count exercise the same lazy provenance reads as the larger result.
+    seed_blobs(0, 1)
+    one_blob = measure("SELECT count(*) FROM blobs")
+    seed_blobs(1, 54_000)
     after = measure("SELECT id FROM tasks")
     blobs = measure("SELECT count(*) FROM blobs")
     assert before[0] == after[0] == [] and after[1] <= before[1] + 5
-    assert blobs[0] == [[54_000]] and blobs[1] <= after[1] + 10
+    assert one_blob[0] == [[1]] and blobs[0] == [[54_000]] and blobs[1] == one_blob[1]
     with api.app.state.store.transaction() as c:
         c.executemany("INSERT INTO task_assets VALUES(?,?)", ((hidden["id"], f"historical-{n}") for n in range(2000)))
     linked = measure("SELECT count(*) FROM blobs")
     assert linked[0] == [[52_000]] and linked[1] == blobs[1]
     print(
         f"privacy scaling: tasks before {before[1]} source queries/{before[2]:.4f}s, "
-        f"54k blobs {after[1]} queries/{after[2]:.4f}s; count blobs {blobs[1]} queries/{blobs[2]:.4f}s; "
+        f"54k blobs {after[1]} queries/{after[2]:.4f}s; "
+        f"count 1 blob {one_blob[1]} queries/{one_blob[2]:.4f}s, 54k blobs {blobs[1]} queries/{blobs[2]:.4f}s; "
         f"2000 private associations {linked[1]} queries/{linked[2]:.4f}s"
     )
 
