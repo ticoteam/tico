@@ -4,9 +4,7 @@
 //! memory/ and knowledge/, stamping its commits `Tico-Run:` and rebasing them onto the upstream, so the push lands
 //! beside what the other lanes pushed. A push the remote refused as behind is caught up and pushed again.
 //!
-//! Meeting turns use the normal checkout and the server gives them their own conversation session. A previous hub
-//! release can still send the retired `private:<conversation>` lane. Keep its isolated checkout until the hub
-//! upgrades, and sweep its old worktrees when their meetings end.
+//! Meeting turns use the normal checkout and the server gives them their own conversation session.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,15 +24,12 @@ use crate::runner::Runner;
 use crate::util::{log, text_of, truthy};
 
 pub const BRANCH: &str = "tico-session/";
-const LEGACY_MEETING_LANE: &str = "private:";
-pub const PRIVATE: &str = "private-";
 pub const CLOSED: &[&str] = &["done", "closed", "declined"];
 pub const SESSION_SWEEP_S: u64 = 600;
 const RULES_CAP: usize = 16 * 1024;
 const MEMORY_FOLDERS: &[&str] = &["memory", "knowledge"];
 /// Problems no wait clears: the bot has no checkout, or one Git confirms has no upstream for a worktree to share. A
-/// task's turn then runs in the main checkout; any other problem is worth waiting out first (WORKTREE_WAIT_S). A
-/// private meeting's copy needs no upstream (ensure), and its turn never falls back to the checkout.
+/// task's turn then runs in the main checkout; any other problem is worth waiting out first (WORKTREE_WAIT_S).
 pub const MISSING: &str = "the bot's checkout is missing";
 pub const NO_UPSTREAM: &str = "the bot's checkout has no upstream to share between tasks";
 /// The checkout's upstream could not be read: not proof that it has none, so a task's turn with no worktree of its own
@@ -43,9 +38,6 @@ pub const UPSTREAM_LOOKUP_FAILED: &str = "the bot's checkout's upstream could no
 /// How long a task turn that is not a person's waits for its worktree, retrying, before it runs in the bot's
 /// checkout: in the checkout it would hold every chat with the bot behind it for its whole turn.
 const WORKTREE_WAIT_S: u64 = 120;
-/// How a private meeting's turn with no copy of its own fails: the server ends that turn and says so in the meeting
-/// (backend/modules/channels/calls/live_meetings.py `meeting.bot_turn_failed`) rather than resuming it, since every retry would fail alike.
-pub const PRIVATE_COPY_FAILED: &str = "A private meeting's turn runs in a copy of the bot's repository kept for that meeting alone, and none could be made here";
 const WORKTREE_RETRY_S: u64 = 10;
 
 /// Session worktrees a bot may hold on one computer. Each is a full checkout of the bot's repository, and a bot that
@@ -78,24 +70,9 @@ pub fn task_of(lane: &str) -> String {
     }
 }
 
-/// A private meeting's checkout folder and branch name (`private-<conversation>`) for its `private:<conversation>` lane,
-/// or "" for any other lane or an id unfit for a path.
-pub fn private_of(lane: &str) -> String {
-    let id = lane.strip_prefix(LEGACY_MEETING_LANE).unwrap_or("");
-    let name = format!("{PRIVATE}{id}");
-    if !id.is_empty() && slug_ok(&name) && !name.contains("..") {
-        name
-    } else {
-        String::new()
-    }
-}
-
-/// The lane a session folder is the checkout of: a private meeting's, else a task's.
+/// The lane a session folder is the checkout of: its task's.
 fn lane_of_folder(name: &str) -> String {
-    match name.strip_prefix(PRIVATE) {
-        Some(id) => format!("{LEGACY_MEETING_LANE}{id}"),
-        None => format!("task:{name}"),
-    }
+    format!("task:{name}")
 }
 
 /// The lane a turn runs in: the server's word when it sent one, else its session key when task-keyed.
@@ -312,12 +289,7 @@ pub fn prompt_head(attempt: &Value, lines: &mut Vec<(Part, String)>) {
         lines.insert(0, (Part::Turn, text_of(&attempt["repo_sync_problem"])));
     }
     let session = &attempt["_session"];
-    if session.is_object() && truthy(session.get("private")) {
-        lines.push((Part::Standing, format!(
-            "This private meeting has its own copy of your repository, `{}`, kept for this meeting alone: what you change there stays in it for the rest of the meeting, is never committed for you, pushed or seen by your other work, and is deleted when the meeting ends.",
-            text_of(&session["path"])
-        )));
-    } else if session.is_object() && crate::continuity::memory_pass(config) {
+    if session.is_object() && crate::continuity::memory_pass(config) {
         // A nightly memory tidy pass commits and pushes nothing: its checkout is discarded when the turn ends (discard_pass).
         lines.push((Part::Standing, format!(
             "This task has its own checkout of your repository, `{}` on branch `{}`. This is a nightly memory tidy pass: read your memory and knowledge, and change nothing in the checkout. Do not commit or push; what you change there is discarded when the turn ends.",
@@ -563,8 +535,8 @@ pub async fn upstream(main: &Path, env: &Env) -> Result<String, Fault> {
     Err(failed(git_reason(&done)))
 }
 
-/// `upstream`, where a lookup that failed reads as no upstream: a task's own worktree, or a private meeting's copy, is
-/// never the shared checkout, so not knowing its upstream is no reason to stop its turn.
+/// `upstream`, where a lookup that failed reads as no upstream: a task's own worktree is never the shared checkout,
+/// so not knowing its upstream is no reason to stop its turn.
 async fn upstream_or_none(path: &Path, env: &Env) -> Result<String, Fault> {
     match upstream(path, env).await {
         Err(Fault::Io(why)) if why.starts_with(UPSTREAM_LOOKUP_FAILED) => Ok(String::new()),
@@ -731,8 +703,6 @@ pub async fn ensure(
         crate::repo_safety::outside_installation(parent)?;
     }
     let env = crate::safegit::environment(turn);
-    // A private meeting's branch tracks nothing: a bare `git push` there has nowhere to go.
-    let private = task.starts_with(PRIVATE);
     if !main
         .join(".git")
         .symlink_metadata()
@@ -804,19 +774,8 @@ pub async fn ensure(
             return Ok((tracked, String::new()));
         }
 
-        let tracked = if private {
-            upstream_or_none(main, &env).await?
-        } else {
-            upstream(main, &env).await?
-        };
-        // A private meeting's copy is never pushed, so it needs no upstream: without one it starts from the checkout's
-        // own HEAD (a repository made on this computer with no remote yet).
-        let base = if tracked.is_empty() && private {
-            "HEAD".to_string()
-        } else {
-            tracked.clone()
-        };
-        if base.is_empty() {
+        let tracked = upstream(main, &env).await?;
+        if tracked.is_empty() {
             return Ok((String::new(), NO_UPSTREAM.into()));
         }
         if path.exists()
@@ -864,17 +823,6 @@ pub async fn ensure(
         let p = path.display().to_string();
         let args: Vec<&str> = if exists {
             vec!["worktree", "add", "--quiet", &p, &branch]
-        } else if private {
-            vec![
-                "worktree",
-                "add",
-                "--quiet",
-                "--no-track",
-                "-b",
-                &branch,
-                &p,
-                &base,
-            ]
         } else {
             vec!["worktree", "add", "--quiet", "-b", &branch, &p, &tracked]
         };
@@ -889,7 +837,7 @@ pub async fn ensure(
                     "rev-parse",
                     "--verify",
                     "--quiet",
-                    &format!("{base}^{{commit}}"),
+                    &format!("{tracked}^{{commit}}"),
                 ],
                 15,
             )
@@ -922,20 +870,17 @@ pub async fn ensure(
                 format!("could not add the task's worktree: {last}"),
             ));
         }
-        if !private {
-            g(
-                path,
-                &env,
-                &["branch", "--quiet", &format!("--set-upstream-to={tracked}")],
-                15,
-            )
-            .await?;
-        }
+        g(
+            path,
+            &env,
+            &["branch", "--quiet", &format!("--set-upstream-to={tracked}")],
+            15,
+        )
+        .await?;
         // A branch named unlike its upstream is refused by a bare `git push` under the default push.default.
-        if !private
-            && !g(main, &env, &["config", "--get", "push.default"], 15)
-                .await?
-                .ok()
+        if !g(main, &env, &["config", "--get", "push.default"], 15)
+            .await?
+            .ok()
         {
             g(main, &env, &["config", "push.default", "upstream"], 15).await?;
         }
@@ -1197,7 +1142,7 @@ pub const IDLE_EVICT_S: f64 = 24.0 * 3600.0;
 /// The session worktrees of open tasks a low disk may take away, as (bot, task) in the order they go: those whose
 /// bot's last turn in the task's lane here ended `IDLE_EVICT_S` or more ago and none of whose turns runs, other bots'
 /// tasks before the bot's own, then the longest idle first. Read from the server's `session-tasks` rows; a row
-/// without an owner or a last turn (an older server) never goes, nor does a private meeting's.
+/// without an owner or a last turn (an older server) never goes.
 pub fn idle_order(
     rows: &[Value],
     now: f64,
@@ -1210,8 +1155,7 @@ pub fn idle_order(
             text_of(&row["owner"]),
             crate::util::parse_iso(&text_of(&row["last_turn_at"])),
         );
-        if task.starts_with(PRIVATE)
-            || CLOSED.contains(&text_of(&row["status"]).as_str())
+        if CLOSED.contains(&text_of(&row["status"]).as_str())
             || owner.is_empty()
             || last <= 0.0
             || now - last < IDLE_EVICT_S
@@ -1334,50 +1278,6 @@ pub async fn evict_one(
         return None;
     }
     remove_idle(main, path, task, env).await.then_some(bytes)
-}
-
-/// Take an ended private meeting's worktree and branch away, whatever is in it: nothing there is ever kept. True when gone.
-pub async fn remove_private(main: &Path, path: &Path, name: &str, turn: &Env) -> bool {
-    if crate::repo_safety::outside_installation(main).is_err()
-        || crate::repo_safety::outside_installation(path).is_err()
-    {
-        return false;
-    }
-    let env = crate::safegit::environment(turn);
-    if !name.starts_with(PRIVATE) {
-        return false;
-    }
-    let gone: Result<bool, Fault> = async {
-        if path.exists()
-            && !g(
-                main,
-                &env,
-                &[
-                    "worktree",
-                    "remove",
-                    "--force",
-                    "--force",
-                    &path.display().to_string(),
-                ],
-                60,
-            )
-            .await?
-            .ok()
-        {
-            return Ok(false);
-        }
-        g(main, &env, &["worktree", "prune"], 15).await?;
-        g(
-            main,
-            &env,
-            &["branch", "-D", &format!("{BRANCH}{name}")],
-            15,
-        )
-        .await?;
-        Ok(true)
-    }
-    .await;
-    gone.unwrap_or(false)
 }
 
 // ----------------------------------------------------------------------------- shared checkouts and pushes
@@ -1980,8 +1880,8 @@ pub struct Place {
     pub execution_path: PathBuf,
     pub add_dirs: Vec<String>,
     pub rules_digest: String,
-    /// Make page, a person's own Assistant chat (PersonalCopy) and a retired lane from a previous hub release use a
-    /// disposable checkout: nothing in it is pushed or reported.
+    /// Make page, a relationship turn and a person's own Assistant chat (PersonalCopy) use a disposable checkout:
+    /// nothing in it is pushed or reported.
     pub disposable: bool,
     /// A person's own Assistant chat (`personal` on the claim): it runs in its PersonalCopy.
     pub personal: bool,
@@ -2339,7 +2239,7 @@ impl Place {
 
 /// Whether the turn may start on the runner's recent fetch of its checkout (crate::fetch_fresh): a person waits for it,
 /// on the bot's main lane, in the bot's own repository. A task turn (it builds and pushes from its worktree), a shared
-/// checkout (others push to it all day), a private meeting's copy and a turn no person waits for fetch first, as before.
+/// checkout (others push to it all day) and a turn no person waits for fetch first, as before.
 /// A task's turn on the main lane (`session: bot`) is a task's all the same. A person's own Assistant chat is a chat: its
 /// PersonalCopy is cloned from the checkout once refreshed, and the fetch behind it writes only the checkout's
 /// refs/tico/fetched/ ref, which the clone does not take.
@@ -2368,19 +2268,13 @@ impl Runner {
         let lane = turn_lane(attempt);
         let make_page = attempt["make_page"]["task"].is_object();
         let relationship = relationship_claim(attempt);
-        let legacy_meeting = lane.starts_with(LEGACY_MEETING_LANE);
         // A person's own Assistant chat, a task's turn there included, works in its PersonalCopy, never a worktree.
         let personal = personal_claim(attempt) && !make_page && !relationship;
         let task = if !slug_ok(&bot) || make_page || personal {
             String::new()
-        } else if legacy_meeting {
-            private_of(&lane)
         } else {
             task_of(&lane)
         };
-        if legacy_meeting && !make_page && task.is_empty() {
-            return Err(format!("this private meeting's lane ({lane}) names no checkout this computer can keep for it"));
-        }
         let person = crate::drive::from_person(&attempt["message"]);
         let lane_guard = hold(self.lanes.lane(&bot, &lane), lost).await?;
         // A task turn skips its refresh of the checkout while a person waits for it.
@@ -2429,7 +2323,7 @@ impl Runner {
             session_path: None,
             add_dirs: vec![],
             rules_digest: String::new(),
-            disposable: legacy_meeting || make_page || personal || relationship,
+            disposable: make_page || personal || relationship,
             personal,
             person,
             _copy: None,
@@ -2517,10 +2411,6 @@ impl Runner {
             let session = path_for(&self.config.projects_dir(), &place.bot, &place.task);
             let (mut tracked, mut problem) =
                 self.task_worktree(place, &session, attempt, env).await?;
-            if place.disposable && !problem.is_empty() {
-                // Never in the bot's checkout: what it wrote there would reach its other work.
-                return Err(format!("{PRIVATE_COPY_FAILED} ({problem})"));
-            }
             if !problem.is_empty() && !place.person && problem != MISSING && problem != NO_UPSTREAM
             {
                 // In the checkout this turn would hold the bot's chats behind it for the whole turn, so it waits for
@@ -2591,7 +2481,7 @@ impl Runner {
             } else {
                 place.checkout = None;
                 ensure_reads(&self.config.projects_dir(), &session).await?;
-                attempt["_session"] = json!({"path": session.display().to_string(), "branch": format!("{BRANCH}{}", place.task), "upstream": tracked, "private": place.disposable});
+                attempt["_session"] = json!({"path": session.display().to_string(), "branch": format!("{BRANCH}{}", place.task), "upstream": tracked});
                 place.execution_path = session.clone();
                 place.session_path = Some(session);
                 // Claude finds a session to resume by its working directory: the worktree keeps threads of its own.
@@ -2621,7 +2511,7 @@ impl Runner {
         env: &Env,
     ) -> Result<(String, String), String> {
         crate::repo_safety::outside_installation(session)?;
-        if !place.disposable && crate::product_files::unpushed(&place.bot) {
+        if crate::product_files::unpushed(&place.bot) {
             // The worktree would sync from an upstream without the refreshed product files.
             return Ok((
                 String::new(),
@@ -2635,8 +2525,7 @@ impl Runner {
             .await
             .map_err(|e| e.text)?;
         let (tracked, problem) = ensure(&place.main_path, session, &place.task, env).await?;
-        // A private meeting's copy keeps what the meeting changed: it is not moved onto the upstream mid-meeting.
-        if problem.is_empty() && !place.disposable {
+        if problem.is_empty() {
             attempt["branch_sync_problem"] = json!(sync_shared(session, env).await);
         }
         Ok((tracked, problem))
@@ -2824,8 +2713,7 @@ impl Runner {
                     && !path
                         .symlink_metadata()
                         .is_ok_and(|m| m.file_type().is_symlink())
-                    && (task_of(&format!("task:{name}")) == name
-                        || private_of(&lane_of_folder(&name)) == name)
+                    && task_of(&format!("task:{name}")) == name
                 {
                     found.push(((bot.clone(), name), path));
                 }
@@ -2844,10 +2732,6 @@ impl Runner {
     ) -> Vec<(PathBuf, u64)> {
         let mut gone = vec![];
         let (configs, found) = self.session_folders(&self.assignments_seen());
-        let found: Vec<_> = found
-            .into_iter()
-            .filter(|((_, task), _)| !task.starts_with(PRIVATE))
-            .collect();
         if found.is_empty() || enough() {
             return gone;
         }
@@ -2973,11 +2857,7 @@ impl Runner {
                 continue;
             }
             let _git = self.lanes.git_lock(&main).lock_owned().await;
-            if task.starts_with(PRIVATE) {
-                if remove_private(&main, path, &task, &crate::env::process_environment()).await {
-                    log(&format!("Tico runner: {bot}: deleted {task}, the checkout of a private meeting that ended"));
-                }
-            } else if remove(&main, path, &task, &crate::env::process_environment()).await {
+            if remove(&main, path, &task, &crate::env::process_environment()).await {
                 log(&format!(
                     "Tico runner: {bot}: task {task} is finished; removed its worktree"
                 ));
@@ -3075,13 +2955,6 @@ mod tests {
             // An older server says neither the owner nor the last turn: kept.
             json!({"bot": "qa", "task": "older-server", "status": "open"}),
             row("qa", "no-owner", "open", "", "2026-11-01T12:00:00+00:00"),
-            row(
-                "qa",
-                "private-abc",
-                "open",
-                "bot:dev",
-                "2026-11-01T12:00:00+00:00",
-            ),
         ];
         let running = HashSet::from([("qa".to_string(), "task:running".to_string())]);
         let got: Vec<String> = idle_order(&rows, now, &running)
@@ -3317,22 +3190,10 @@ mod tests {
         assert_eq!(task_of("task:abc-1"), "abc-1");
         assert_eq!(task_of("task:../x"), "");
         assert_eq!(task_of("main"), "");
-        assert_eq!(private_of("private:c-1"), "private-c-1");
+        assert_eq!(lane_of_folder("t1"), "task:t1");
         assert_eq!(
-            (
-                private_of("private:../x"),
-                private_of("private:"),
-                private_of("task:t1")
-            ),
-            (String::new(), String::new(), String::new())
-        );
-        assert_eq!(
-            (lane_of_folder("private-c-1"), lane_of_folder("t1")),
-            ("private:c-1".to_string(), "task:t1".to_string())
-        );
-        assert_eq!(
-            turn_lane(&json!({"bot": "ops", "lane": "private:c-1", "config": {}})),
-            "private:c-1"
+            turn_lane(&json!({"bot": "ops", "lane": "entity:e-1", "config": {}})),
+            "entity:e-1"
         );
         let a =
             json!({"bot": "ops", "config": {}, "task": {"id": "t1"}, "conversation": {"id": "c"}});

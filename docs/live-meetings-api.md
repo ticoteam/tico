@@ -134,7 +134,7 @@ schemas; nullable values are present as JSON `null` where noted:
 | `meeting.chat` | `{id:<chat-id>,actor:<actor>,role:"human",text:<string>,at_ms:<integer|null>,transcript_seq:<integer|null>}` |
 | `meeting.bot_turn` | `{turns:[{id:<turn-id>,bot:<slug>,window_index:<integer|null>,transcript_seq:<integer|null>},...],source_key:<string>}` |
 | `meeting.bot_turn_claimed` | `{turn_id:<turn-id>,bot:<slug>}` |
-| `meeting.bot_turn_failed` | `{turn_id:<turn-id>,bot:<slug>,reason:"private_checkout",detail:<string>}` for an attempt still on the retired private lane after a hub upgrade. That attempt also emits `meeting.bot_turn_skipped` with reason `bot_execution_private_checkout`. |
+| `meeting.bot_turn_failed` | Retired. |
 | `meeting.bot_turn_skipped` | `{turn_id:<turn-id>,bot:<slug>,reason:<string>}`; `steered_into_turn` means the bot took the turn in as a follow-up to the reply it was giving, which answers it; `claim_abandoned` means a turn claimed through the API got no reply within 5 minutes. |
 | `meeting.bot_turn_waiting` | Retired. |
 | `meeting.bot_turn_deferred` | `{turn_id:<turn-id>,bot:<slug>,reason:"replying_in_meeting"|"busy",behind:<turn-id|null>,source_key:<string>}`: a bot named while busy keeps its turn; it runs after the current work (see Router timing). |
@@ -229,9 +229,6 @@ Both private and team meeting turns use the bot's normal checkout, memory and to
 The meeting audience controls who can read its transcript, chat, run and content that explicitly
 references them. A bot can create new work under its usual permissions. A reply that quotes a
 private meeting message still requires the destination to be able to read the quoted content.
-
-Older hubs can still send the retired `private:<conversation id>` lane. Runners keep those
-worktrees isolated, and the hub reports them finished after their meeting ends so they can be removed.
 
 Each selected bot gets a durable normal Tico runner job containing only that meeting's title,
 transcript (up to 20 latest chunks through the routed sequence), and recent chat (up to 12 messages);

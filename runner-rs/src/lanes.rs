@@ -49,7 +49,7 @@ pub const CAPABILITIES: &[&str] = &[
     // Full Claude logins: a turn's own credentials file, refreshes and usage reads (claude_login.rs).
     crate::claude_login::CAPABILITY,
     "turns_at_once_v1",
-    // A previous hub release can still send the retired meeting lane (sessions.rs).
+    // Still accepted by every supported server (backend/models.py); nothing on this runner keys on it.
     "private_lanes_v1",
     "model_subscriptions_v1",
     ATTEMPT_CREDENTIALS,
