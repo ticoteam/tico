@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { reasonIn } from '@/actions';
 import {
   retireMonitor,
   saveMonitor,
@@ -136,11 +135,13 @@ export async function syncWatchRules(
       return { ...prev, edited, removed };
     });
   };
+  const isRuleChanged = (e: unknown): boolean =>
+    typeof e === 'object' && e !== null && 'code' in e && (e as { code?: unknown }).code === 'rule_changed';
   for (const [id, revision] of Object.entries(edits.removed)) {
     try {
       await retireMonitor(id, revision);
     } catch (e) {
-      if (reasonIn(e) === 'rule_changed') await syncRevisions();
+      if (isRuleChanged(e)) await syncRevisions();
       throw e;
     }
     onCommit((prev) => {
@@ -162,7 +163,7 @@ export async function syncWatchRules(
         cond: { ...cur.cond },
       });
     } catch (e) {
-      if (reasonIn(e) === 'rule_changed') await syncRevisions();
+      if (isRuleChanged(e)) await syncRevisions();
       throw e;
     }
     onCommit((prev) => {

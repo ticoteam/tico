@@ -34,8 +34,6 @@ const REC: PipelineSettingsRecord = {
   manager_id: 'bot:ops',
   owner_id: 'human:maya',
   factory_id: null,
-  max_snoozes: null,
-  max_snooze_hours: null,
   settings_version: 5,
   may_change: true,
   may_choose_owner: true,
