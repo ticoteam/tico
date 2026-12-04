@@ -71,7 +71,7 @@ def test_every_write_is_refused_and_changes_nothing(api):
         ("PATCH", f"/api/v2/tasks/{task['id']}", {"title": "Renamed from a view"}),
         ("POST", f"/api/v2/tasks/{task['id']}/comments", {"body": "Said from a view"}),
         ("DELETE", f"/api/v2/tasks/{task['id']}", None),
-        ("POST", "/api/v2/updates/read", {}),
+        ("POST", "/api/v2/updates/archive", {"ids": [], "archived": True}),
         ("POST", "/api/v2/app-view", {}),
     ):
         r = api.request(method, path, json=body, headers=headers(token))

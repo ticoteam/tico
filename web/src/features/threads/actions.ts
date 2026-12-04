@@ -17,7 +17,6 @@ import {
   forgetLearned,
   joinThread,
   markMailUnread,
-  markUpdatesRead,
   openEarlier,
   readAll,
   setCadence,
@@ -357,16 +356,6 @@ export const closeUpdate = defineAction({
   did: () => 'Closed the update',
 });
 
-export const markUpdatesReadAction = defineAction({
-  id: 'updates.markRead',
-  title: 'Mark updates read',
-  kind: 'change',
-  input: z.strictObject({ ids: z.optional(z.array(id('an update id')).check(z.maxLength(200))), read: z.optional(z.boolean()) }),
-  run: (_ctx, { ids, read = true }) => markUpdatesRead(ids ?? 'all', read),
-  did: ({ read = true }) => (read ? 'Marked read' : 'Marked unread'),
-  target: ({ ids }) => (ids?.length === 1 ? { kind: 'update', id: ids[0]! } : { kind: 'page', id: '/alignment' }),
-});
-
 export const archiveUpdatesAction = defineAction({
   id: 'updates.archive',
   title: 'Archive updates',
@@ -381,9 +370,9 @@ export const setCadenceAction = defineAction({
   id: 'updates.setCadence',
   title: 'Set how often a bot writes its update',
   kind: 'change',
-  input: z.strictObject({ bot: id('a bot id'), every_days: z.number().check(z.int(), z.minimum(1), z.maximum(30), z.describe('days between updates, 1 to 30')) }),
-  run: (_ctx, { bot, every_days }) => setCadence(bot, every_days),
-  did: ({ every_days }) => `Set to ${every_days}-day`,
+  input: z.strictObject({ bot: id('a bot id'), every_hours: z.number().check(z.int(), z.minimum(0), z.maximum(720), z.describe('hours between updates, 0 (off) to 720')) }),
+  run: (_ctx, { bot, every_hours }) => setCadence(bot, every_hours),
+  did: ({ every_hours }) => (every_hours ? `Set to every ${every_hours === 1 ? 'hour' : `${every_hours} hours`}` : 'Updates off'),
   target: ({ bot }) => ({ kind: 'cadence', id: bot }),
 });
 

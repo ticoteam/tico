@@ -1507,7 +1507,6 @@ RENAMED = [
     (("people",), ("human",), (), None),
     (("person",), ("human",), (), None),
     (("update", "post"), ("update", "create"), (), None),
-    (("update", "read"), ("update", "mark-read"), (), None),
     (("updates",), ("update", "list"), (), None),
     (("batch",), ("needs-you",), (), None),
     (("live", "brief"), ("brief",), (), None),

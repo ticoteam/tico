@@ -25,7 +25,7 @@ const asMessage = (u: Update, by: { id: string; name: string }): ChatMessage => 
   refs: { update: u },
 });
 
-/** An update's card: what kind, its headline, and Replies when it has some. It opens the update. */
+/** An update's card: what kind and its headline. It opens the update. */
 function UpdateCard({ u }: { u: Update }) {
   return (
     <Link className="kcard" to="/alignment" search={{ open: u.id }} data-target={`update:${u.id}`}>
@@ -34,7 +34,6 @@ function UpdateCard({ u }: { u: Update }) {
         Update
       </span>
       <p>{u.headline || updateTitle(u)}</p>
-      {u.replies ? <span className="kf">Replies</span> : null}
     </Link>
   );
 }

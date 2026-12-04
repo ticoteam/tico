@@ -721,7 +721,7 @@ class Builder:
     def updates(self):
         """A week of updates, posted from mid-morning Pacific. Every bot posts each day (its cadence is a day), and
         each bot posts after the bots that report to it, so a lead's summary reads its reports' same-day updates.
-        Older ones are read. Eight days, so last Friday's is still there on a Friday morning."""
+        Eight days, so last Friday's is still there on a Friday morning."""
         parent = {slug: reports_to for slug, _, reports_to in D.BOTS}
         depth = {}
 
@@ -733,11 +733,8 @@ class Builder:
 
         roster = {slug: position for position, (slug, _, _) in enumerate(D.BOTS)}
         order = sorted(D.BOTS, key=lambda bot: -level(bot[0]))  # stable: roster order within each level
-        # People post after every bot, leads before Ana, so her update reads her leads' same-day words.
-        people = [f"human:{person['id']}" for person in [*D.PEOPLE[1:], D.PEOPLE[0]]]
 
         def work(c):
-            posted = []
             for back in range(7, -1, -1):
                 day = updates.local_now(self.ago(days=back)).date()
                 when = datetime.combine(day, datetime.min.time(), updates.ZONE).replace(hour=7, minute=10)
@@ -750,26 +747,9 @@ class Builder:
                     _, first, second, _, _ = D.UPDATES[bot]
                     self.clock.at = at
                     lines = (first, second)[(7 - back + roster[bot]) % 2]
-                    row = updates.post(c, bot, "\n".join("- " + line for line in lines), day=day.isoformat())
-                    posted.append((row, at))
-                for position, person in enumerate(people):
-                    at = when.astimezone(timezone.utc) + timedelta(minutes=(len(order) + position) * 2)
-                    if at > self.now - timedelta(minutes=5):
-                        continue
-                    self.clock.at = at
-                    content = D.PEOPLE_UPDATES[person]
-                    lines = content["daily"][(7 - back + position) % 2]
-                    body = "\n".join("- " + line for line in lines)
-                    row = updates.post(c, person, body, day=day.isoformat(), drafted_by="assistant")
-                    posted.append((row, at))
-            # Everything older than yesterday is read; the last day's stays unread so the page has a badge.
-            edge = self.now - timedelta(hours=30)
-            for row, at in posted:
-                if at < edge:
-                    self.clock.at = at + timedelta(hours=1)
-                    updates.mark(c, "human:ana", [row["id"]])
+                    updates.post(c, bot, "\n".join("- " + line for line in lines), day=day.isoformat())
             for slug, _, _ in D.BOTS:
-                updates.set_settings(c, slug, every_days=1)
+                updates.set_settings(c, slug, 24)
 
         self.write(work)
 

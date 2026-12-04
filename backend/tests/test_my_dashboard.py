@@ -32,7 +32,7 @@ def test_its_cards_show_each_reader_only_their_own(api):
     # Her own task's thread may be unread for her; Ana's private task and Ana's bot's work never show.
     assert {t["title"] for t in cards["unread_threads"]["data"]["threads"]} <= {"Cara's report"}
     assert cards["needs_attention"]["data"]["count"] >= 0
-    assert set(cards["updates"]["data"]) == {"unread", "updates"}
+    assert set(cards["updates"]["data"]) == {"updates"}
     ana = own_cards(api)
     assert "Ana's private thing" in [t["title"] for t in ana["my_tasks"]["data"]["tasks"]]
     assert "Cara's report" not in [t["title"] for t in ana["my_tasks"]["data"]["tasks"]]

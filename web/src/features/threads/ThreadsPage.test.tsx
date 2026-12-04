@@ -192,7 +192,7 @@ describe("An agent's question in a thread", () => {
     serve((url) => {
       if (url.includes('/api/v2/groups')) return ok([{ id: 'g1', name: 'Growth', parent: '', people: [], bots: ['qa'] }]);
       if (url.includes('/threads/home/')) return ok(home);
-      if (url.includes('/api/v2/updates')) return ok({ updates: [], unread: 0, next_before: null });
+      if (url.includes('/api/v2/updates')) return ok({ updates: [], next_before: null });
       if (url.includes('/timeline')) return ok({ messages: [{ ...asks(), thread_id: 'h1', conversation_id: 'h1' }], next_cursor: null, read_marks: {} });
       return ok();
     });
@@ -603,13 +603,13 @@ describe('A team\'s thread', () => {
   it('opens the team\'s Home and sets its teammates\' updates among its messages as cards', async () => {
     const home = { ...row('h1', 'Growth', 5), audience: 'home', home: { actor: 'group:g1' }, me: { can_post: true } };
     const ups = [
-      { id: 'u1', bot: 'gm', kind: 'weekly', headline: 'Orders 1,284. Cedar beds sold out.', body: 'Orders 1,284. Cedar beds sold out.', replies: 2, created_at: ago(30) },
+      { id: 'u1', bot: 'gm', kind: 'weekly', headline: 'Orders 1,284. Cedar beds sold out.', body: 'Orders 1,284. Cedar beds sold out.', created_at: ago(30) },
       { id: 'u2', bot: 'ops', kind: 'daily', body: 'Not this team', created_at: ago(20) },
     ];
     serve((url) => {
       if (url.includes('/api/v2/groups')) return ok([{ id: 'g1', name: 'Growth', parent: '', people: [], bots: ['gm'] }]);
       if (url.includes('/threads/home/')) return ok(home);
-      if (url.includes('/api/v2/updates')) return ok({ updates: ups, unread: 1, next_before: null });
+      if (url.includes('/api/v2/updates')) return ok({ updates: ups, next_before: null });
       if (url.includes('/timeline')) return ok({ messages: [{ id: 'm1', seq: 1, sender_id: 'human:jo', body: 'Proofs are in.', created_at: ago(40) }, { id: 'm2', seq: 2, sender_id: 'human:jo', body: 'Page 6 fixed.', created_at: ago(10) }], next_cursor: null, read_marks: {} });
       return ok();
     });

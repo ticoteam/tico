@@ -338,7 +338,10 @@ def pending(c, bot, batch_id=None):
         if bound
         else c.execute("SELECT * FROM suggestions WHERE status='new' ORDER BY created_at,id").fetchall()
     )
-    # Planning and sending both call this inside a write transaction.
+    if not rows:
+        return []
+    # Planning and sending both call this inside a write transaction, so the snapshot (which counts every open task)
+    # is read only when a suggestion waits to be checked against it.
     facts, now, out = snapshot(c, None, local=True), H.now(), []
     for row in rows:
         owns = owner(c, row["owner_role"]) == bot

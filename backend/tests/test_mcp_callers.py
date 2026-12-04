@@ -13,7 +13,6 @@ HUMANS_ONLY = {
     "tico_needs_you_start",
     "tico_needs_you_commit",
     "tico_proposal_decide",
-    "tico_update_reply",
     "tico_assistant_read",
     "tico_assistant_send",
     "tico_changelog_list",

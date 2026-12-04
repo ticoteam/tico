@@ -19,7 +19,7 @@ snoozed that are not on the list now in their places (a snoozed ask comes back w
 cleared, and a `needs` change sent, so open pages read the list again (the existing event stream). No timer: a list
 nobody opens is never sorted. A claim left by a process that died runs out after CLAIM_SECONDS (`sorting_until`).
 
-The model is the daily-update drafts' writer (backend/updates.py `writer_for`) on the Gateway's Low tier, metered into
+The model is the server's writer (backend/updates.py `writer_for`) on the Gateway's Low tier, metered into
 Decide's monthly spend as LABEL at the provider's reported usage. No writer, demo mode or the cap reached: the shown
 order is saved and nothing is called."""
 

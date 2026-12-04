@@ -800,7 +800,7 @@ def test_learnings_night_counts_one_item_in_the_singular(api):
 
 def test_a_slow_cadence_binds_every_item_its_request_shows(api):
     with api.app.state.store.transaction() as c:
-        updates.set_settings(c, "ops", every_days=14)
+        updates.set_settings(c, "ops", 14 * 24)
         task = H.task_create(
             c, "human:ana", "Invoice rules", "Friday is the cutoff.", "bot:ops", lint=False, private=False
         )
@@ -812,3 +812,32 @@ def test_a_slow_cadence_binds_every_item_its_request_shows(api):
         assert bound == row["id"], "what the prompt showed is bound to its batch, so its saved count lands"
         learnings.record_saved(c, "ops", row["id"], 1)
         assert c.execute("SELECT learnings_saved FROM learning_deliveries WHERE run_id=?", (old,)).fetchone()[0] == 1
+
+
+def test_each_cadence_occurrence_is_its_own_batch_and_a_retry_keeps_it(api):
+    """An hourly bot asked twice in one day: the second request hands over what is pending now, not the first
+    request's learnings again, and its retry keeps the second batch."""
+    with api.app.state.store.transaction() as c:
+        updates.set_settings(c, "ops", 1)
+        task = H.task_create(
+            c, "human:ana", "Invoice rules", "Friday is the cutoff.", "bot:ops", lint=False, private=False
+        )
+        keep_items(c, [{"key": "first-rule", "source": "task", "ref": {"task": task["id"]}}])
+        row = queue(c)
+        first = updates.send_request(c, row)["body"]
+        assert "first-rule" in first
+        updates.post(c, "ops", "- Kept the first rule", learnings_saved=1, delivery_batch_id=row["id"])
+        c.execute("UPDATE update_queue SET state='posted' WHERE id=?", (row["id"],))
+        old = H.shift(H.now(), hours=-2)
+        c.execute("UPDATE updates SET created_at=?, updated_at=? WHERE bot='ops'", (old, old))
+        c.execute("UPDATE update_queue SET sent_at=?, asked_at=? WHERE id=?", (old, old, row["id"]))
+        keep_items(c, [{"key": "second-rule", "source": "task", "ref": {"task": task["id"]}}])
+        again = queue(c)
+        assert again["id"] == row["id"], "the same day's row, asked again"
+        second = updates.send_request(c, again)["body"]
+        assert "second-rule" in second and "first-rule" not in second
+        batch = c.execute("SELECT batch_id FROM update_queue WHERE id=?", (row["id"],)).fetchone()[0]
+        assert batch != row["id"]
+        c.execute("UPDATE update_queue SET state='queued', tries=1 WHERE id=?", (row["id"],))
+        retry = c.execute("SELECT * FROM update_queue WHERE id=?", (row["id"],)).fetchone()
+        assert "delivery_batch_id=" + batch in updates.send_request(c, retry)["body"]
