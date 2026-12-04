@@ -359,6 +359,9 @@ def _no_table(exc, *also):
         raise exc  # standalone hubdb and pre-pages migration databases have none
 
 
+_PAGE_ACCESS_COLS = "f.id,f.bot_id,f.scope,f.task_id,f.conversation_id,f.state,f.archived,f.current_version"
+
+
 def page_audience_pages(c):
     """All pages with a non-NULL `audience` (both `own_permissions=1` owned pages and legacy `own_permissions=0`
     container-bounded Listed pages), read once per snapshot."""
@@ -369,7 +372,8 @@ def page_audience_pages(c):
             return {
                 r["id"]: dict(r)
                 for r in c.execute(
-                    "SELECT f.*,p.audience FROM pages p JOIN bot_files f ON f.id=p.file_id WHERE p.audience IS NOT NULL"
+                    f"SELECT {_PAGE_ACCESS_COLS},p.audience FROM pages p JOIN bot_files f ON f.id=p.file_id "
+                    "WHERE p.audience IS NOT NULL"
                 )
             }
         except sqlite3.OperationalError as exc:
@@ -391,7 +395,7 @@ def page_audience_rows(c, ids):
         found = {}
         try:
             for r in c.execute(
-                "SELECT f.*,p.audience FROM pages p JOIN bot_files f ON f.id=p.file_id "
+                f"SELECT {_PAGE_ACCESS_COLS},p.audience FROM pages p JOIN bot_files f ON f.id=p.file_id "
                 f"WHERE p.audience IS NOT NULL AND p.file_id IN {ANY_OF}",
                 (json.dumps(wanted),),
             ):
@@ -413,7 +417,7 @@ def owned_pages(c):
             return {
                 r["id"]: dict(r)
                 for r in c.execute(
-                    "SELECT f.*,p.audience FROM pages p JOIN bot_files f ON f.id=p.file_id "
+                    f"SELECT {_PAGE_ACCESS_COLS},p.audience FROM pages p JOIN bot_files f ON f.id=p.file_id "
                     "WHERE p.own_permissions=1 AND p.audience IS NOT NULL"
                 )
             }
@@ -440,7 +444,7 @@ def owned_page_rows(c, ids):
         found = {}
         try:
             for r in c.execute(
-                "SELECT f.*,p.audience FROM pages p JOIN bot_files f ON f.id=p.file_id "
+                f"SELECT {_PAGE_ACCESS_COLS},p.audience FROM pages p JOIN bot_files f ON f.id=p.file_id "
                 f"WHERE p.own_permissions=1 AND p.audience IS NOT NULL AND p.file_id IN {ANY_OF}",
                 (json.dumps(wanted),),
             ):

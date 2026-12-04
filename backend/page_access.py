@@ -417,7 +417,8 @@ def _input_page_audience(c: Any, file_id: str, *, seen_pages: set[str], seen_att
     seen_pages.add(file_id)
     try:
         row = c.execute(
-            "SELECT f.*,p.audience,p.own_permissions FROM pages p JOIN bot_files f ON f.id=p.file_id WHERE p.file_id=?",
+            "SELECT f.id,f.bot_id,f.scope,f.task_id,f.conversation_id,p.audience,p.own_permissions "
+            "FROM pages p JOIN bot_files f ON f.id=p.file_id WHERE p.file_id=?",
             (file_id,),
         ).fetchone()
     except sqlite3.OperationalError:
@@ -701,7 +702,9 @@ def target_references_page(c: Any, auth: Any, who: Any, target: str, fid: str) -
             messages = [
                 dict(m)
                 for m in c.execute(
-                    "SELECT * FROM messages WHERE conversation_id=? AND deleted_at IS NULL "
+                    "SELECT id,conversation_id,sender_id,recipient_id,kind,body,refs,in_reply_to,created_at,"
+                    "answered_by_id,restricted,legacy_audience,deleted_at,hidden_at "
+                    "FROM messages WHERE conversation_id=? AND deleted_at IS NULL "
                     "AND (instr(COALESCE(body,''), ?) > 0 OR instr(COALESCE(refs,''), ?) > 0)",
                     (cid, fid, fid),
                 )

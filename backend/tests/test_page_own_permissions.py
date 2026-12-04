@@ -469,11 +469,15 @@ def test_raw_attachment_binds_to_container_preserving_blobs_owner_and_dedup(api)
     assert sql(api, f"SELECT id FROM blobs WHERE id='{unattached['id']}'", "ben-test") == [[unattached["id"]]]
 
     # Derivative blobs (thumb/poster in blob_media) inherit their parent blob's container binding in REST AND SQL.
+    # Use a parent blob registered without a pending file_metadata background job so the test is deterministic.
+    msg_id = chat.json()["message"]["id"]
     with api.app.state.store.transaction() as c:
+        parent_blob = blobs_mod.register(c, Identity("human:ben", "human"), digest, len(data), "img.png", "image/png")
+        c.execute("INSERT INTO message_assets(message_id,blob_id) VALUES(?,?)", (msg_id, parent_blob["id"]))
         thumb = blobs_mod.register(c, Identity("human:ben", "human"), digest, len(data), "thumb.png", "image/png")
         c.execute(
             "INSERT OR REPLACE INTO blob_media(blob_id,thumb_blob_id,media_state) VALUES(?,?,'ready')",
-            (bid, thumb["id"]),
+            (parent_blob["id"], thumb["id"]),
         )
     assert api.get(thumb["url"], headers=headers("ben-test")).status_code == 403
     assert api.get(thumb["url"], headers=headers("cara-test")).status_code == 200
