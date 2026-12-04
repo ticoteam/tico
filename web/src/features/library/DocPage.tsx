@@ -13,6 +13,7 @@ import { Face, press, when } from './parts';
 import { docQuery, docVersionQuery, docVersionsQuery, externalDocAtQuery, externalDocQuery, type Doc } from './queries';
 import type { DocSearch } from './search';
 import './library.css';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
 
 /* One doc (files.js docPage): its text at the reading measure, an outline beside it, the version in the head. There is
    no edit mode: the title renames in place, and pressing the text types in it; leaving it saves. `/library/new` is a
@@ -139,6 +140,8 @@ function TypeHere({ doc }: { doc: Doc }) {
   const [typing, setTyping] = useState<{ from: Doc; text: string } | null>(null);
   const textRef = useRef('');
   const focusedRef = useRef(false);
+  // text the iPhone keyboard's drag left unsaved stays on screen, and is saved when the doc is left
+  const { hold, release } = useKeyboardHold();
   if (!typing)
     return (
       <div
@@ -177,6 +180,7 @@ function TypeHere({ doc }: { doc: Doc }) {
       value={typing.text}
       onFocus={() => {
         focusedRef.current = true;
+        release();
       }}
       onChange={(e) => {
         const v = e.target.value;
@@ -185,7 +189,11 @@ function TypeHere({ doc }: { doc: Doc }) {
       }}
       onBlur={() => {
         focusedRef.current = false;
-        void done();
+        const from = typing.from;
+        const later = () => {
+          if (textRef.current !== from.body) void keep(from, { body: textRef.current });
+        };
+        if (!hold(later)) void done();
       }}
       autoFocus
       spellCheck

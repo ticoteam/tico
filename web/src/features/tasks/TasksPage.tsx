@@ -58,6 +58,7 @@ import { filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type PipelinePill, type Tas
 import { StepSwipe } from './swipe';
 import { Chips, TaskFind } from './TaskFind';
 import './tasks.css';
+import { closingKeyboard } from '@/lib/keyboard';
 
 const FOLD_PREF = 'tasks.fold.v1';
 
@@ -348,7 +349,7 @@ function RenameBox({ p, stage, onDone }: { p: Pipeline; stage: Stage; onDone: ()
       autoFocus
       onChange={(e) => setName(e.target.value)}
       onKeyDown={onKeyDown}
-      onBlur={onDone}
+      onBlur={() => closingKeyboard() || onDone()}
     />
   );
 }

@@ -9,6 +9,7 @@ import type { DocSource } from '@/api/schema';
 import { bind } from '@/actions/bind';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
+import { closeKeyboard } from '@/lib/keyboard';
 import { PagePending } from '@/pagekinds';
 // eslint-disable-next-line no-restricted-imports -- the router's error component, as the app wires it
 import { PageFault } from '@/shell/PageFault';
@@ -412,6 +413,24 @@ describe('a doc', () => {
     expect(writes(sent)[0]).toMatchObject({ url: '/api/v2/docs/d1', method: 'PATCH', body: { version: 3, body: 'Grow fast.' } });
     expect(await screen.findByText('Grow fast.')).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: 'Text' })).toBeNull();
+  });
+
+  it('the iPhone keyboard closed by a drag saves nothing yet; leaving the doc then saves what was typed', async () => {
+    const sent = serve((url) => (url === '/api/v2/docs/d1' ? { doc: full({ body: 'Grow fast.', version: 4 }) } : { docs: [], next_cursor: null, versions: [] }));
+    queryClient.setQueryData(docQuery('d1').queryKey, full());
+    queryClient.setQueryData(docVersionsQuery('d1').queryKey, []);
+    const router = at('/library/d1', <DocPage doc="d1" search={{}} />);
+    fireEvent.focus(await screen.findByLabelText('Text'));
+    const text = await screen.findByRole('textbox', { name: 'Text' });
+    fireEvent.change(text, { target: { value: 'Grow fast.' } });
+    act(() => text.focus());
+    act(() => closeKeyboard());
+    expect(document.activeElement).not.toBe(text);
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Text' }).value).toBe('Grow fast.');
+    expect(writes(sent)).toEqual([]);
+    await act(() => router.navigate({ to: '/library' }));
+    await waitFor(() => expect(writes(sent)).toHaveLength(1));
+    expect(writes(sent)[0]).toMatchObject({ url: '/api/v2/docs/d1', method: 'PATCH', body: { version: 3, body: 'Grow fast.' } });
   });
 
   it('keeps editing and updates base version when the user refocuses and types while a blur save is in flight', async () => {

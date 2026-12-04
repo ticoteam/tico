@@ -28,6 +28,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     private(set) var failure: String?
     private var themeObservation: NSKeyValueObservation?
     private var bridge: Bridge?
+    private var keyboard: KeyboardControls?
     private var crashes = CrashLoop()
     /// The load the app started for a sign-in (POST /auth/session), and what to do once it has loaded.
     private var signInLoad: (navigation: WKNavigation, finished: () -> Void)?
@@ -71,6 +72,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         view.underPageBackgroundColor = lastColor
         view.scrollView.backgroundColor = lastColor
         view.scrollView.contentInsetAdjustmentBehavior = .automatic
+        keyboard = KeyboardControls(view)
         themeObservation = view.observe(\.themeColor, options: [.new]) { [weak self] view, _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -105,6 +107,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         webView?.configuration.userContentController.removeAllScriptMessageHandlers()
         webView?.removeFromSuperview()
         webView = nil
+        keyboard = nil
         bridge = nil
         bridgeReady = false
         signInLoad = nil
@@ -228,6 +231,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
             signInLoad = nil
             load.finished()
         }
+        keyboard?.pageLoaded()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -464,6 +468,90 @@ struct CompanyWebContainer: UIViewRepresentable {
                 webView.bottomAnchor.constraint(equalTo: bottomAnchor),
             ])
         }
+    }
+}
+
+/// Takes the grey previous, next and Done bar off the keyboard for this web view's fields, and closes the keyboard on a
+/// drag down the page instead, keeping the field's draft unsaved (TicoCore KeyboardBar). WebKit has no setting for the
+/// bar: it is the `inputAccessoryView` of WebKit's content view, the fields' first responder, so that view's class is
+/// swapped for a subclass whose bar is nil. Only a page that can close the keyboard itself loses the bar: each loaded
+/// page is asked, and a page from an older server keeps its Done.
+@MainActor
+final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
+    private weak var webView: WKWebView?
+    private var closedThisDrag = false
+
+    init(_ webView: WKWebView) {
+        self.webView = webView
+        super.init()
+        let drag = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
+        drag.cancelsTouchesInView = false
+        drag.delaysTouchesBegan = false
+        drag.delaysTouchesEnded = false
+        drag.delegate = self
+        webView.addGestureRecognizer(drag)
+    }
+
+    /// A page finished loading: the bar comes off when it can close the keyboard itself, and is back when it cannot.
+    func pageLoaded() {
+        webView?.evaluateJavaScript(KeyboardBar.probeScript) { [weak self] answer, _ in
+            let closes = KeyboardBar.pageCloses(answer)
+            MainActor.assumeIsolated {
+                guard let self, let webView = self.webView else { return }
+                Self.showBar(!closes, in: webView)
+            }
+        }
+    }
+
+    @objc private func dragged(_ drag: UIPanGestureRecognizer) {
+        switch drag.state {
+        case .began:
+            closedThisDrag = false
+        case .changed:
+            guard !closedThisDrag, let webView, Self.contentView(of: webView)?.isFirstResponder == true else { return }
+            let moved = drag.translation(in: webView)
+            guard KeyboardBar.closes(dx: Double(moved.x), dy: Double(moved.y)) else { return }
+            closedThisDrag = true
+            webView.evaluateJavaScript(KeyboardBar.closeScript, completionHandler: nil)
+        default:
+            break
+        }
+    }
+
+    /// The page keeps scrolling under the drag.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool
+    {
+        true
+    }
+
+    private static func contentView(of webView: WKWebView) -> UIView? {
+        webView.scrollView.subviews.first { KeyboardBar.isContentView(NSStringFromClass(type(of: $0))) }
+    }
+
+    /// Swaps the content view between WebKit's own class (the bar) and its barless subclass, made once per class.
+    private static func showBar(_ show: Bool, in webView: WKWebView) {
+        guard let content = contentView(of: webView) else { return }
+        let now: AnyClass = type(of: content)
+        let name = NSStringFromClass(now)
+        if show {
+            // the barless subclass's superclass is WebKit's own
+            if KeyboardBar.barless(name) == nil, let base = class_getSuperclass(now) { object_setClass(content, base) }
+            return
+        }
+        guard let barless = KeyboardBar.barless(name) else { return }
+        if let made: AnyClass = NSClassFromString(barless) {
+            object_setClass(content, made)
+            return
+        }
+        let getter = #selector(getter: UIResponder.inputAccessoryView)
+        guard let method = class_getInstanceMethod(UIResponder.self, getter),
+              let made = objc_allocateClassPair(now, barless, 0) else { return }
+        let noBar: @convention(block) (AnyObject) -> UIView? = { _ in nil }
+        class_addMethod(made, getter, imp_implementationWithBlock(unsafeBitCast(noBar, to: AnyObject.self)),
+                        method_getTypeEncoding(method))
+        objc_registerClassPair(made)
+        object_setClass(content, made)
     }
 }
 

@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
 import { act } from './parts';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
 
 /** The company's name, written in place (the mock's General › Name): press it, type, and Enter or leaving the field
     saves; Escape puts it back. The owner's only (the server lets only the owner save setup). */
 export function CompanyName({ name }: { name: string }) {
   const [open, setOpen] = useState(false);
+  const { hold, release } = useKeyboardHold();
   const done = useRef(false);
   const finish = (value: string | null) => {
     if (done.current) return;
@@ -43,7 +45,11 @@ export function CompanyName({ name }: { name: string }) {
             maxLength={100}
             autoComplete="organization"
             autoFocus
-            onBlur={(e) => finish(e.currentTarget.value)}
+            onFocus={release}
+            onBlur={(e) => {
+              const v = e.currentTarget.value;
+              if (!hold(() => finish(v))) finish(v);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') finish(e.currentTarget.value);
               else if (e.key === 'Escape') finish(null);
