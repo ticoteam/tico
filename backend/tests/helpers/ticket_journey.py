@@ -288,6 +288,8 @@ class Company:
             assert sent.status_code == 200, sent.text
             attempt = sent.json()["attempt"]
             if not attempt:
+                if self.wait_out_limit(slug):
+                    continue
                 return None
             started = self.api.post(
                 f"/api/v2/attempts/{attempt['id']}/started",
@@ -299,6 +301,25 @@ class Company:
                 return Turn(self, slug, attempt)
             assert started.status_code == 409, f"{slug}: the start of a run was refused: {started.text}"
         raise AssertionError(f"{slug}: twenty claims in a row could not start")
+
+    def wait_out_limit(self, slug):
+        """A run of the bot's that a limit paused (a task's automatic runs a minute or an hour, limits.CEILINGS): time
+        passes, the computer checking in, until its wait is over, and the scheduler lets it go to the claim again
+        (limits.readmit_due). False when none of its runs waits on a limit."""
+        from backend import limits
+
+        found = self.rows(
+            "SELECT min(hold_until) AS until FROM jobs WHERE bot_id=? AND state='queued' AND held=1 AND hold_kind=?",
+            (self.bot(slug), limits.LIMITED),
+        )
+        until = found[0]["until"] if found else None
+        if not until:
+            return False
+        wait = (H.parse_ts(until) - H.parse_ts(H.now())).total_seconds()
+        self.later(max(wait, 0) / 60 + 1)
+        with self.api.app.state.store.transaction() as c:
+            limits.readmit_due(c)
+        return True
 
     def turn_on(self, slug, task_id, what=""):
         """The bot's run for `task_id`: runs for its other tasks are ended as they come. Fails when none is queued."""
