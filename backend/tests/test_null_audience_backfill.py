@@ -62,11 +62,56 @@ def test_null_audience_backfill_migration_covers_every_shape_and_is_idempotent(a
             "p-key": ("personal", "human:ben"),
             "p-nokey": ("personal", "human:cara"),
             "s-key": ("shared", f"bot:{cpo_id}"),
-            "s-key-sub": ("shared", f"bot:{cpo_id}"),
+            "s-key-sub": ("shared", None),
             "s-part": ("shared", f"bot:{ops_id}"),
-            "s-empty": ("participants", None),  # narrowest fallback when shared room has no bot
+            "s-empty": ("shared", None),  # fail-closed when shared room has no identifiable bot
             "d-room": ("participants", None),
         }
+        # Shared room with no identifiable bot is unreadable by everyone (including Owner).
+        assert threads.readable(c, threads.actor_viewer(c, "human:ana"), "s-empty") is False
+        # Special personal room (with room_key) ignores stray thread_members rows.
+        c.execute(
+            "INSERT OR IGNORE INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) "
+            "VALUES('stray-m','p-key','human:cara','member','human:ana','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')"
+        )
+        assert threads.readable(c, threads.actor_viewer(c, "human:cara"), "p-key") is False
+        assert threads.readable(c, threads.actor_viewer(c, "human:ben"), "p-key") is True
+        # Personal child sharing parent's room_key with NULL owner_id does not trigger UNIQUE collision.
+        c.execute(
+            "INSERT INTO conversations(id,kind,scope,room_key,parent_id,root_id,created_at) "
+            "VALUES('p-key-child','chat','personal',?,'p-key','p-key',?)",
+            (ops_id, H.now()),
+        )
+        assert c.execute("SELECT audience,owner_id FROM conversations WHERE id='p-key-child'").fetchone()[:] == (
+            "personal",
+            None,
+        )
+        # threads.home() never returns a child reply over the root shared room.
+        assert threads.home(c, f"bot:{cpo_id}", create=False)["id"] == "s-key"
+        # Private task child with NULL task_id stays hidden from bots in BOTH Python and guarded SQL.
+        priv = H.task_create(c, "human:ana", "Secret", "Private.", "human:ana", private=True, lint=False)
+        c.execute(
+            "INSERT INTO conversations(id,kind,parent_id,root_id,created_at) VALUES('priv-sub','chat',?,?,?)",
+            (priv["conversation_id"], priv["conversation_id"], H.now()),
+        )
+        bot_v = threads.actor_viewer(c, f"bot:{ops_id}")
+        assert threads.readable(c, bot_v, "priv-sub") is False
+        sql_priv = threads.readable_sql(c, bot_v, "c", tasks="SELECT id FROM tasks WHERE private=0")
+        assert c.execute(f"SELECT id FROM conversations c WHERE c.id='priv-sub' AND {sql_priv}").fetchone() is None
+        # Task-scoped row with NULL task_id stays unreadable in Python (matches SQL).
+        c.execute(
+            "INSERT INTO conversations(id,kind,scope,audience,created_at) VALUES('orphan-t','task','task','task',?)",
+            (H.now(),),
+        )
+        assert threads.readable(c, threads.actor_viewer(c, "human:cara"), "orphan-t") is False
+        # Shared-room reader with read=True, write=False cannot post (`can_post` checks write on bot).
+        c.execute(
+            "UPDATE bot_config SET access=? WHERE bot=?",
+            ('{"see":{"everyone":true},"read":{"everyone":true},"write":{"people":["ana"]}}', ops_id),
+        )
+        c.execute("UPDATE conversations SET room_key=?,owner_id=? WHERE id='s-part'", (ops_id, f"bot:{ops_id}"))
+        ben_v = threads.viewer(api.app.state.auth, api.app.state.auth.settings.test_identities["ben-test"])
+        assert threads.can_post(c, ben_v, "s-part") is False
         # Personal room with no room_key gets an owner thread_members row so cara still reads it.
         members = {r[0] for r in c.execute("SELECT actor FROM thread_members WHERE thread_id='p-nokey'")}
         assert members == {"human:cara"}

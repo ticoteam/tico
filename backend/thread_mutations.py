@@ -470,7 +470,7 @@ def delete_problem(c: Any, actor: Any, row: Any):
     T = _T()
     if row.get("parent_id"):
         return "Delete the whole thread, not one of its replies"
-    if T.audience_of(T.root_of(c, row)) == "home":
+    if T.audience_of(T.root_of(c, row)) in T.HOME_AUDIENCES:
         return "A Home can't be deleted"
     live = c.execute(
         "SELECT 1 FROM messages m JOIN conversations s ON s.id=m.conversation_id "

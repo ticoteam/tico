@@ -461,8 +461,8 @@ def home(c: Any, owner_id: Any, *, create: Any = True):
     if owner.startswith("bot:"):
         owner = H.resolve_actor(c, owner) or owner  # a bot named by its slug: the Home is stored under its id
     row = c.execute(
-        "SELECT id FROM conversations WHERE audience IN ('home','shared') AND owner_id=? AND closed_at IS NULL "
-        "AND archived_at IS NULL ORDER BY CASE audience WHEN 'home' THEN 0 ELSE 1 END, "
+        "SELECT id FROM conversations WHERE audience IN ('home','shared') AND parent_id IS NULL AND owner_id=? "
+        "AND closed_at IS NULL AND archived_at IS NULL ORDER BY CASE audience WHEN 'home' THEN 0 ELSE 1 END, "
         "COALESCE(last_message_at,created_at) DESC LIMIT 1",
         (owner,),
     ).fetchone()

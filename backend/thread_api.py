@@ -337,7 +337,7 @@ def _bot_across(c, v, thread_id, members=None):
     if row is None or row.get("parent_id"):
         return None
     audience = threads.audience_of(row)
-    if audience == "home":
+    if audience in threads.HOME_AUDIENCES:
         owner = str(threads.home_owner(row) or "")
         return owner if owner.startswith("bot:") else None
     if audience in ("personal", "participants"):

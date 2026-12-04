@@ -68,7 +68,7 @@ def up(conn):
         rkey = str(room_key or "")
         if rkey.startswith(MEETING_PREFIX):
             audience, new_owner = "meeting", owner_id
-        elif kind == "task" and (task_id or scope == "task"):
+        elif kind == "task" and task_id:
             audience, new_owner = "task", owner_id
         elif scope == "personal":
             audience = "personal"
@@ -97,10 +97,9 @@ def up(conn):
                     )
         elif scope == "shared":
             bot = _shared_bot(rkey, parts)
-            if bot:
-                audience, new_owner = "shared", owner_id or ("bot:" + bot)
-            else:
-                audience, new_owner = "participants", owner_id
+            # No identifiable bot: keep audience='shared' with NULL owner_id (fail-closed, never widen to participants).
+            audience = "shared"
+            new_owner = owner_id or ("bot:" + bot) if bot else None
         else:
             audience, new_owner = "participants", owner_id
         conn.execute(
@@ -108,16 +107,13 @@ def up(conn):
             (audience, new_owner, cid),
         )
 
-    # 2. Backfill sub-threads from their root (defaulting to narrowest 'participants').
+    # 2. Backfill sub-threads from their root (audience & group only; never copy owner_id onto children
+    # to avoid colliding with UNIQUE INDEX one_active_personal_room).
     conn.execute(
         "UPDATE conversations SET "
         "audience = COALESCE("
         "  (SELECT NULLIF(r.audience, '') FROM conversations r WHERE r.id = COALESCE(conversations.root_id, conversations.parent_id)), "
         "  'participants'"
-        "), "
-        "owner_id = COALESCE("
-        "  owner_id, "
-        "  (SELECT r.owner_id FROM conversations r WHERE r.id = COALESCE(conversations.root_id, conversations.parent_id))"
         "), "
         "audience_group_id = COALESCE("
         "  audience_group_id, "
@@ -145,30 +141,34 @@ def up(conn):
             f"SELECT 'tm-'||NEW.id, NEW.id, COALESCE(NEW.owner_id,{first_human_sql}), 'owner', "
             f"COALESCE(NEW.owner_id,{first_human_sql}), COALESCE(NEW.created_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')), "
             "COALESCE(NEW.created_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) "
-            "WHERE NEW.parent_id IS NULL AND NOT (NEW.kind='task' AND (NEW.task_id IS NOT NULL OR NEW.scope='task')) "
+            "WHERE NEW.parent_id IS NULL AND NOT (NEW.kind='task' AND NEW.task_id IS NOT NULL) "
             f"AND NEW.scope='personal' AND COALESCE(NEW.room_key,'')='' "
             f"AND COALESCE(NEW.owner_id,{first_human_sql}) IS NOT NULL;"
         )
+    parent_root_sql = "COALESCE((SELECT COALESCE(p.root_id,p.id) FROM conversations p WHERE p.id=NEW.parent_id),NEW.root_id,NEW.parent_id)"
     conn.execute(
         "CREATE TRIGGER threads_conversations_audience_stamp "
         "AFTER INSERT ON conversations WHEN COALESCE(NEW.audience,'')='' BEGIN "
         "UPDATE conversations SET "
         "audience = CASE "
-        "  WHEN NEW.parent_id IS NOT NULL THEN COALESCE("
-        "    (SELECT NULLIF(r.audience,'') FROM conversations r WHERE r.id=COALESCE(NEW.root_id,NEW.parent_id)),"
+        f"  WHEN NEW.parent_id IS NOT NULL THEN COALESCE("
+        f"    (SELECT NULLIF(r.audience,'') FROM conversations r WHERE r.id={parent_root_sql}),"
         "    'participants') "
         f"  WHEN substr(COALESCE(NEW.room_key,''),1,{len(MEETING_PREFIX)})='{MEETING_PREFIX}' THEN 'meeting' "
-        "  WHEN NEW.kind='task' AND (NEW.task_id IS NOT NULL OR NEW.scope='task') THEN 'task' "
+        "  WHEN NEW.kind='task' AND NEW.task_id IS NOT NULL THEN 'task' "
         "  WHEN NEW.scope='personal' THEN 'personal' "
-        f"  WHEN NEW.scope='shared' AND COALESCE({shared_bot_sql},'')<>'' THEN 'shared' "
+        "  WHEN NEW.scope='shared' THEN 'shared' "
         "  ELSE 'participants' END, "
+        "audience_group_id = CASE "
+        f"  WHEN NEW.parent_id IS NOT NULL THEN COALESCE(NEW.audience_group_id,"
+        f"    (SELECT r.audience_group_id FROM conversations r WHERE r.id={parent_root_sql})) "
+        "  ELSE NEW.audience_group_id END, "
         "owner_id = CASE "
-        "  WHEN NEW.parent_id IS NOT NULL THEN COALESCE(NEW.owner_id,"
-        "    (SELECT r.owner_id FROM conversations r WHERE r.id=COALESCE(NEW.root_id,NEW.parent_id))) "
-        f"  WHEN NEW.scope='personal' AND NOT (NEW.kind='task' AND (NEW.task_id IS NOT NULL OR NEW.scope='task')) THEN "
-        f"    CASE WHEN NEW.owner_id IS NOT NULL THEN NEW.owner_id "
-        f"    WHEN NEW.closed_at IS NULL AND NEW.room_key IS NOT NULL AND EXISTS ("
-        f"      SELECT 1 FROM conversations o WHERE o.id<>NEW.id AND o.scope='personal' AND o.closed_at IS NULL "
+        "  WHEN NEW.parent_id IS NOT NULL THEN NEW.owner_id "
+        "  WHEN NEW.scope='personal' AND NOT (NEW.kind='task' AND NEW.task_id IS NOT NULL) THEN "
+        "    CASE WHEN NEW.owner_id IS NOT NULL THEN NEW.owner_id "
+        "    WHEN NEW.closed_at IS NULL AND NEW.room_key IS NOT NULL AND EXISTS ("
+        "      SELECT 1 FROM conversations o WHERE o.id<>NEW.id AND o.scope='personal' AND o.closed_at IS NULL "
         f"      AND o.owner_id={first_human_sql} AND o.room_key=NEW.room_key) THEN NULL "
         f"    ELSE {first_human_sql} END "
         f"  WHEN NEW.scope='shared' AND COALESCE({shared_bot_sql},'')<>'' THEN COALESCE(NEW.owner_id,'bot:'||({shared_bot_sql})) "

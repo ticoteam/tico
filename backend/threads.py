@@ -59,6 +59,7 @@ from . import read_cache
 from .store import H, Problem
 
 AUDIENCES = ("company", "team", "members", "task", "home", "shared", "personal", "participants", "meeting", "entity")
+HOME_AUDIENCES = ("home", "shared")
 PRIVATE_AUDIENCES = ("members", "personal", "participants", "meeting", "entity")
 PUBLIC_AUDIENCES = ("company", "team")
 # refs keys that cannot name a private task, a meeting or another message: a message carrying only these skips the
@@ -554,7 +555,7 @@ def denial(c: Any, v: Any, row: Any):
         return _MISSING
     audience = audience_of(root)
     if audience == "task":
-        return None
+        return None if task_id else _MISSING
     if audience == "entity":
         return None if v.is_person and _entity_readable(c, v, root) else _MISSING
     if v.is_bot:
@@ -577,10 +578,12 @@ def denial(c: Any, v: Any, row: Any):
         bot = H.actor_id(home_owner(root) or "")
         return None if bot and v.shared_slugs(c, [bot]) else _MISSING
     if audience == "personal":
-        # A DM reads by its membership, so whoever leaves it stops reading, its starter too. A special room (room_key: a
-        # bot's personal chat, Strategy) has no member rows and stays its owner's.
-        owns = bool(root.get("room_key")) and v.actor == personal_owner(root)
-        if not owns and not _is_member(c, v, root["id"]):
+        # A special room (room_key: a bot's personal chat, Strategy) is strictly its owner's; a DM (no room_key)
+        # reads by its membership, so whoever leaves it stops reading, its starter too.
+        if root.get("room_key"):
+            if v.actor != personal_owner(root):
+                return _MISSING
+        elif not _is_member(c, v, root["id"]):
             return _MISSING
         return _MISSING if _strategy_refused(v, root) else None
     # participants
@@ -883,7 +886,7 @@ def can_post(c: Any, v: Any, thread: Any):
     root = root_of(c, row)
     if row.get("archived_at") or root.get("archived_at") or row.get("closed_at"):
         return False
-    if audience_of(root) == "home":
+    if audience_of(root) in HOME_AUDIENCES:
         from . import teammate_access
 
         owner = home_owner(root)
@@ -906,9 +909,9 @@ def can_manage(c, v, thread):
     root = root_of(c, row) or row  # a thread's root is never None
     if v.is_person and v.admin(c):
         return True
-    if root.get("owner_id") == v.actor and audience_of(root) != "home":
+    if root.get("owner_id") == v.actor and audience_of(root) not in HOME_AUDIENCES:
         return True
-    if audience_of(root) == "home":
+    if audience_of(root) in HOME_AUDIENCES:
         from . import teammate_access
 
         owner = home_owner(root)
@@ -1080,7 +1083,8 @@ def readable_sql(
             standing = f"{participant} OR (r.audience='shared' AND r.owner_id={me})"
         terms = (
             f"({grant} OR {root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE "
-            f"r.audience='task' OR {standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
+            f"(r.audience='task' AND r.task_id IS NOT NULL AND r.task_id IN ({tasks})) "
+            f"OR {standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
             f"OR (r.audience IN ('members','personal') AND {_member_sql_term(t, 'r', names)})))"
         )
         return scoped(f"({terms}) AND {fence}")
@@ -1099,16 +1103,17 @@ def readable_sql(
     strategy = _strategy_sql(r, owner)
     shared = sorted(v.shared_slugs(c, [b["id"] for b in H.bot_roster(c)])) if person and shared_needed else []
     first_human = _FIRST_HUMAN.format(r=r)
+    task_root = f"{r}.task_id IS NOT NULL" if per_row else f"({r}.task_id IS NOT NULL AND {r}.task_id IN ({tasks}))"
     root = (
         f"CASE COALESCE({r}.audience,'participants') "
         f"WHEN 'company' THEN {1 if person else 0} "
         f"WHEN 'team' THEN {'1' if owner else (f'{r}.audience_group_id IN ' + chain)} "
         f"WHEN 'members' THEN {member} "
-        f"WHEN 'task' THEN {r}.task_id IS NOT NULL "
+        f"WHEN 'task' THEN {task_root} "
         f"WHEN 'home' THEN {home} "
         f"WHEN 'shared' THEN substr(COALESCE({r}.owner_id,''),5) IN {_qlist(shared)} "
-        f"WHEN 'personal' THEN ((COALESCE({r}.room_key,'')<>'' AND COALESCE({r}.owner_id,{first_human})={me}) "
-        f"OR {member}) "
+        f"WHEN 'personal' THEN (CASE WHEN COALESCE({r}.room_key,'')<>'' THEN COALESCE({r}.owner_id,{first_human})={me} "
+        f"ELSE {member} END) "
         f"AND {strategy} "
         f"WHEN 'participants' THEN {participant} "
         f"WHEN 'meeting' THEN {meeting_term} "
