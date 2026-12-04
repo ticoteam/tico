@@ -723,6 +723,7 @@ def ask_ok(
     why: str = "Asked again",
     renew: bool = False,
     opening: str | None = None,
+    from_plan: bool = False,
 ) -> Row:
     """Ask `person` (always a person by name) to OK `content` before `subject` is done. The OK goes on `task_id`, the
     task the work belongs to; with none, a task is filed in General first, asked for by `by`: owned by `by` when that is
@@ -732,7 +733,8 @@ def ask_ok(
     asker's on the same task), so the task never moves on between the two; `renew` asks anew even for the same content
     (its old ask is no longer good: whom it waits on may not approve it now). `opening` is a filed task's first message
     when it must say less than `line`: the task's chat reaches its readers, who may be more than the OK's parties, and
-    only the ask's own line is kept to its parties. Returns {task_id, requirement_id}."""
+    only the ask's own line is kept to its parties. `from_plan`: `line` is built by the server from the action's plan
+    (task_calls.task_ask). Returns {task_id, requirement_id}."""
     H = _h()
     subject = str(subject or "").strip()
     if not kind_of(subject) or ":" not in subject:
@@ -818,6 +820,7 @@ def ask_ok(
         shows=shows,
         seen_version=row.get("version"),
         for_action=True,
+        from_plan=from_plan,
     )
     requirement_id = str(asked["requirement_id"])
     conn.execute(

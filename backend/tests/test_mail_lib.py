@@ -75,7 +75,6 @@ Founder, Acme
 def lint(body, **kw):
     kw.setdefault("subject", "Ava, 6 months of Acme on us")
     kw.setdefault("now", NOW)
-    kw.setdefault("signature_names", ["ana"])
     return ln.run(body, **kw)
 
 
@@ -113,11 +112,12 @@ def test_L010_only_the_company_domains_may_be_linked():
     assert "L010" not in ids(lint(CLEAN + "\nhttps://www.tico.example/x\n\nAna\n", internal_domains=("tico.example",)))
 
 
-def test_the_server_skips_the_signature_rule_and_an_issue_ref_only_warns():
-    unsigned = "Thanks for the note, the order ships Tuesday. Invoice #4471 is attached."
-    assert "L055" in ids(lint(unsigned))
-    res = lint(unsigned, signature_names=None)
+def test_ordinary_style_passes_and_an_issue_ref_only_warns():
+    """Subject, length, exclamation marks, signature and wording are the team's own rules, never this lint's."""
+    unsigned = "Thanks!!!! The order ships Tuesday!!! Invoice #4471 is attached. We guarantee it."
+    res = lint(unsigned, subject="")
     assert res.ok and [f["id"] for f in res["warnings"]] == ["L041"]
+    assert lint("Ok.", subject="x" * 200).ok
 
 
 def test_a_named_zone_sets_the_instant_and_meet_is_not_a_zone():
@@ -127,12 +127,10 @@ def test_a_named_zone_sets_the_instant_and_meet_is_not_a_zone():
     assert t["start"].hour == 10  # the same instant, read in the lint's own zone
     (t,) = ln.parse_times("Happy to meet Sep 8, 1pm.", now=NOW)
     assert not t["tz_named"]
-    assert "L065" in ids(lint(CLEAN + "\nHappy to meet Sep 8 at 1pm or Sep 9 at 1pm.\n\nAna\n"))
 
 
 def test_an_impossible_end_minute_is_a_finding_not_a_crash():
-    res = lint(CLEAN + "\nSep 8, 1pm-2:99pm PT or Sep 9, 1pm PT.\n\nAna\n")
-    assert "L065" not in ids(res)
+    assert lint(CLEAN + "\nSep 8, 1pm-2:99pm PT or Sep 9, 1pm PT.\n\nAna\n").ok
     (t,) = ln.parse_times("Sep 8, 1pm-2:99pm PT", now=NOW)
     assert t["end"] is None
 
@@ -145,16 +143,20 @@ def test_a_word_that_starts_like_a_zone_is_not_one():
     assert not t["tz_named"]  # the window may begin inside "meet"
 
 
-def test_offered_times_must_be_two_ordered_future_weekday_business_hours_and_a_confirmation_needs_a_slot():
-    assert "L060" in ids(lint(CLEAN + "\nDoes Thu Sep 3, 1pm PT work?\n\nAna\n"))
-    found = ids(
-        lint(CLEAN + "\nSep 4, 1pm PT or Sep 3, 1pm PT or Sep 1, 1pm PT or Sep 5, 1pm PT or Sep 7, 7pm PT\n\nAna\n")
-    )
-    assert {"L061", "L062", "L063", "L064"} <= set(found)
-    assert "L067" in ids(lint(CLEAN + "\nYou're all set for Sep 3, 1pm PT.\n\nAna\n"))
-    assert {"L060", "L067"}.isdisjoint(
-        ids(lint(CLEAN + "\nYou're all set for Sep 3, 1pm PT.\n\nAna\n", slot="2026-09-03T13:00"))
-    )
+def test_a_time_in_the_past_or_on_a_busy_calendar_is_refused_and_any_hours_or_zone_pass():
+    """One team's habits (two times, in order, weekdays, 08:00-18:00 Pacific, a named zone, no confirmation without an
+    invite) are not core rules: a single evening time on a Saturday in another zone passes. A time already gone, or
+    one the calendar has taken, still fails."""
+    assert lint(CLEAN + "\nDoes Sat Sep 5, 7pm ET work? You're all set.\n\nAna\n").ok
+    assert lint(CLEAN + "\nDoes Sep 3 at 6:30am work?\n\nAna\n").ok
+    assert "L062" in ids(lint(CLEAN + "\nDoes Sep 1, 1pm PT or Sep 3, 1pm PT work?\n\nAna\n"))
+    busy = [(datetime(2026, 9, 3, 13, 0, tzinfo=TZ), datetime(2026, 9, 3, 14, 0, tzinfo=TZ))]
+    held = lint(CLEAN + "\nDoes Sep 3, 1pm PT or Sep 4, 1pm PT work?\n\nAna\n", busy=busy, check_calendar=True)
+    assert [f["id"] for f in held["errors"]] == ["L066"] and "Sep 3, 1pm PT" in held["errors"][0]["message"]
+
+
+def test_a_placeholder_is_refused():
+    assert "L020" in ids(lint(CLEAN + "\nHi [NAME], see you soon.\n\nAna\n"))
 
 
 # ---------------------------------------------------------------- compose

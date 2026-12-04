@@ -12,17 +12,17 @@ questions, never Tico (`author`): the bot that holds the task or filed it asks w
 built-in bot that owns Tico's own notices. The ❓ clears once the task ends, so nothing a person is meant to act on is
 left out of Needs you, and nothing holds them once it is done.
 
-The question is the message's first line, short and plain, the way the ❓ checks want it (backend/ask_shape.py): it
-says what is asked, with no paths or hashes; the why follows it, and the task's body keeps the detail. It is worded so
-that whichever bot asks can say it. A line or why that would fail those checks (a name with a path in it) is replaced
-by a plain one (`shaped`).
+The question is the message's first line, short and plain: it says what is asked, with no paths or hashes
+(hubdb_text.plain_ask_refusal); the why follows it, and the task's body keeps the detail. It is worded so that
+whichever bot asks can say it. A line or why that would fail that check (a name with a path in it) is replaced by a
+plain one (`shaped`).
 """
 
 import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from . import ask_shape, hubdb_core
+from . import hubdb_core, hubdb_text
 
 if TYPE_CHECKING:
     import sqlite3
@@ -33,6 +33,7 @@ _core: Any = hubdb_core
 is_bot: Callable[[object], bool] = _core.is_bot
 is_human: Callable[[object], bool] = _core.is_human
 
+LINE_MAX = 140  # the question line, as a row in the person's Needs you shows it whole
 WHY_MAX = 200  # the why line under the question
 # What a feature's question says when its own words would fail the ask checks (`shaped`).
 PLAIN_ASK = "Can you take a look at this?"
@@ -139,18 +140,19 @@ def ask_on(
 
 
 def shaped(question: str, why: str) -> tuple[str, str]:
-    """`question` and `why` as one line each that the ask checks pass (ask_shape.line_refusal): a line past the limit is
-    cut at a word; one that still fails (a path or an id in a name) is PLAIN_ASK, and a failing why is PLAIN_WHY."""
+    """`question` and `why` as one line each that the ask check passes (hubdb_text.plain_ask_refusal): a line past
+    LINE_MAX is cut at a word; one that still fails (a path or an id in a name) is PLAIN_ASK, and a failing why is
+    PLAIN_WHY."""
     line = " ".join(str(question or "").split())
-    if len(line) > ask_shape.LINE_MAX:
-        line = line[: ask_shape.LINE_MAX - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "\u2026"
+    if len(line) > LINE_MAX:
+        line = line[: LINE_MAX - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "\u2026"
     said = " ".join(str(why or "").split())
     if len(said) > WHY_MAX:
         said = said[: WHY_MAX - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "\u2026"
-    if ask_shape.line_refusal(line):
+    if hubdb_text.plain_ask_refusal(line):
         log.warning("A feature's question failed the ask checks; asked in plain words instead")
         line = PLAIN_ASK
-    if not said or ask_shape.line_refusal(f"{PLAIN_ASK}\n{said}"):
+    if not said or hubdb_text.plain_ask_refusal(f"{PLAIN_ASK}\n{said}"):
         said = PLAIN_WHY
     return line, said
 

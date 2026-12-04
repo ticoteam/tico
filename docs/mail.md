@@ -318,17 +318,15 @@ and a fix, and the ids are stable enough to quote on a task:
 
 ```json
 { "ok": false, "summary": "1 error(s), 0 warning(s)",
-  "findings": [ { "id": "L001", "severity": "error",
-                  "message": "forbidden phrase: 'we guarantee'",
-                  "fix": "Team writing rules: do not promise outcomes. Say
-                          'we will look into it', ..." } ] }
+  "findings": [ { "id": "L020", "severity": "error",
+                  "message": "placeholder left in: [NAME]",
+                  "fix": "Fill every hole before drafting. ..." } ] }
 ```
 
-The rules, in short: no forbidden phrases (for example `we guarantee`); links on the team's own domains only; no placeholders, key-shaped strings, `s3://`, `emp-`, `bot-<slug>/` or Tico
-task numbers; a subject under 120 characters, a body of 20-2500, at most three exclamation
-marks, a signature naming Ana; and for times offered: at least two, in
-order, in the future, on a weekday, in business hours, with the zone spelled out. Confirmation
-language before the invite exists is an error - **never confirm a time before the invite exists.**
+The rules, in short: links on the team's own domains only; no placeholders, key-shaped strings, `s3://`, `emp-`,
+`bot-<slug>/` or Tico task numbers; a reply names its thread and goes to the people on it; and a time offered is in the
+future. How the message reads and which hours to offer are the team's own rules, checked by the second reviewer, not
+by this lint.
 
 Tico runs the same lint, and a second reviewer, on every send of a bot's own writing; `lint` here is the quick
 check before you queue it.

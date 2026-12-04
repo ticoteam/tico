@@ -302,10 +302,10 @@ def test_a_bots_draft_meets_the_lint_first(api, box):
     grant(api, "ops", "read_write")
     refused = api.post(
         "/api/v2/mail/drafts",
-        json={"mailbox": BOX, "to": [SENDER], "subject": "Hi", "body": "Paid."},
+        json={"mailbox": BOX, "to": [SENDER], "subject": "Hi", "body": "Paid, [NAME]."},
         headers=headers(token),
     )
-    assert refused.status_code == 422 and "L052" in refused.json()["error"]["lint"]
+    assert refused.status_code == 422 and "L020" in refused.json()["error"]["lint"]
     assert box.drafts(BOX) == {}
 
 
@@ -697,7 +697,7 @@ def test_a_draft_is_changed_in_place_and_stays_a_reply_with_its_files(api, box):
     )
     before = box.drafts(BOX)[made["draft"]]
     refused = api.patch(
-        f"/api/v2/mail/drafts/{made['draft']}", json={"mailbox": BOX, "body": "Paid."}, headers=headers(token)
+        f"/api/v2/mail/drafts/{made['draft']}", json={"mailbox": BOX, "body": "Paid, [NAME]."}, headers=headers(token)
     )
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "lint"
     assert box.drafts(BOX)[made["draft"]] == before and len(box.drafts(BOX)) == 1
@@ -714,7 +714,7 @@ def test_the_assistants_draft_change_meets_the_lint_and_the_reviewer_and_a_disca
     _, attempt = assistant_turn(api, "ana-test", "Tidy my reply to the invoice.")
     made = post(api, "mail/drafts", {"mailbox": BOX, "reply_to": "t1", "body": "Thanks, paid today."})
     path = f"/api/v2/mail/drafts/{made['draft']}"
-    refused = api.patch(path, json={"mailbox": BOX, "body": "Paid."}, headers=headers(attempt["token"]))
+    refused = api.patch(path, json={"mailbox": BOX, "body": "Paid, [NAME]."}, headers=headers(attempt["token"]))
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "lint"
     assert b"Thanks, paid today." in box.drafts(BOX)[made["draft"]]
     reviewed = []

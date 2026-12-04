@@ -1517,8 +1517,8 @@ def seed_external(c, who, text, source_name, source_kind):
 # The built-in rule "Asks to a person" (Tasks spec "Bots ask people a question with choices", AC-7 and AC-8): added
 # once to every team, on, followed by all bots and met only by a bot's question to a person (`kind:ask`). The team edits
 # it or turns it off on the Rules page like any rule; the marker stays, so it is never added again.
-# Its tone only: the ask's shape (a short first line that stands on its own, no paths or ids) is checked in code
-# (backend/ask_shape.py). It only warns: a style rule never stops a question reaching its person (the ask is delivered
+# It is the one judge of whether an ask is clear and short; code checks only that it carries no paths, ids or hashes
+# (hubdb_text.plain_ask_refusal). It only warns: a style rule never stops a question reaching its person (the ask is delivered
 # and the bot is told the rule). A team's stored copy still in earlier built-in words is brought up to date by
 # migrations 20261116234252_asks_to_a_person_choices_optional and 20261120223442_asks_to_a_person_warns; one the team
 # edited keeps its words and its setting.

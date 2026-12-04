@@ -642,7 +642,7 @@ class Question(Contract):
 
     to: ID
     text: Text
-    # A question Tico answered itself (backend/ask_known.py), sent again because the answer did not cover it.
+    # Sent by older clients to ask past an answer Tico no longer gives; accepted and ignored.
     not_known: bool = False
     # Up to three suggested answers: the person taps one (sent as their reply) or types their own.
     choices: list[Annotated[StrictStr, Field(min_length=1, max_length=60)]] = Field(default_factory=list, max_length=3)

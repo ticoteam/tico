@@ -174,23 +174,16 @@ def audit(c: sqlite3.Connection, actor: str, action: str, target: str, detail: M
     _H.event(c, actor, action, target, dict(detail))
 
 
+# The task's public opening: its chat may reach more readers than the OK's parties, so it never says what the action is.
 OK_LINE = "OK this in Finance? It is done once you OK it."
 
 
 def ok_line(what: str) -> str:
-    """The ask's line: what the action does, in its plan's words, as a first line an ask may have (ask_shape: one short
-    line, cut at a word), then that the OK does it. OK_LINE when the words could not be an ask's (an id or a path in
-    them). Only the OK's parties read it (task_asks.PRIVATE_LINE is everyone else's); their Needs you row says it whole."""
-    from backend import ask_shape
-
+    """The ask's line: exactly what the action does, in its plan's own words (the summary and the reasons it needs an
+    OK, finance.actions._what), then that the OK does it. OK_LINE only when the plan says nothing. Only the OK's parties
+    read it (task_asks.PRIVATE_LINE is everyone else's), so the approver sees the action they authorize, whole."""
     what = " ".join(str(what or "").split()).rstrip(".")
-    if not what:
-        return OK_LINE
-    first = f"OK in Finance: {what}?"
-    if len(first) > ask_shape.LINE_MAX:
-        first = first[: ask_shape.LINE_MAX - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "\u2026"
-    line = f"{first}\nIt is done once you OK it."
-    return OK_LINE if ask_shape.line_refusal(line) else line
+    return f"OK in Finance: {what}?\nIt is done once you OK it." if what else OK_LINE
 
 
 def ok_ask(c: sqlite3.Connection, requester: str, person: str, title: str, subject: str, content: object) -> str:
@@ -206,6 +199,7 @@ def ok_ask(c: sqlite3.Connection, requester: str, person: str, title: str, subje
         content=content,
         title=title[:200],
         opening=OK_LINE,  # the task's chat reaches more than the OK's parties: what it does is the ask's line alone
+        from_plan=True,  # the line is built from the plan's own fields, never a bot's words
     )
     return str(asked["requirement_id"])
 

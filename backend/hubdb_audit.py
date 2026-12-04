@@ -12,7 +12,6 @@ moved ones too) through `_H()` when it runs, so a test that patches `H.event` pa
 
 import contextvars
 import logging
-import re
 from contextlib import contextmanager
 from collections.abc import Callable
 from typing import Any, NoReturn, cast
@@ -44,8 +43,6 @@ __all__ = [
     "_task_facts",
     "writing_refusal",
     "refuse",
-    "require_person_ask",
-    "style_problems",
     "_clip",
 ]
 
@@ -268,14 +265,8 @@ def _task_facts(conn: Any, task_id: Any, actor: Any, **more: Any) -> dict[str, A
 
 
 def writing_refusal(rule: Any, detail: Any):
-    """Only diagnostics produced by human-item formatting."""
-    return rule == "lint" and bool(
-        re.match(
-            r'^(give it a title|start the title with a verb|internal codes|internal jargon|'
-            r'write a concrete human decision|write the ask in the first line|\d+ words outside the quoted draft)',
-            detail,
-        )
-    )
+    """A refusal for a missing title: fixed by rewriting, never by asking a person to waive it."""
+    return rule == "lint" and str(detail).startswith("give it a title")
 
 
 def refuse(
@@ -342,7 +333,7 @@ def refuse(
         except Exception:  # an escalation must never hide the refusal it came from
             pass
     if H.writing_refusal(rule, detail):
-        detail += ". Rewrite the title/body to fix these writing errors and retry. Do not ask the human to waive formatting rules."
+        detail += ". Add the title and retry."
     refused = H.Refused(rule, detail, severity, task)
     refused.scope = scope  # survives the domain-write rollback (store.refused)
     refused.extra = dict(extra or {})
@@ -350,29 +341,8 @@ def refuse(
     raise refused
 
 
-def require_person_ask(conn: Any, actor: Any, person: Any, text: Any, where: Any):
-    """Refuse a bot's write that leaves `person` without a plain ask. A writing refusal (rule `lint`) is recorded
-    but never counts toward a quarantine (_escalate): it is corrected by rewriting, not a sign the bot reaches
-    where it should not."""
-    H = _H()
-    detail = H.person_ask_refusal(person, text, where)
-    if detail:
-        H.refuse(conn, actor, "lint", detail)
-
-
-def style_problems(conn: Any, actor: Any, problems: Any, severity: Any = "normal") -> list[Any]:
-    """Rule 7's writing problems as warnings: returned for the write to carry, so the bot does
-    better next time, and refused only when TICO_STYLE_LINT=refuse."""
-    H = _H()
-    if not problems or H.STYLE_LINT == "off":
-        return []
-    if H.STYLE_LINT == "refuse":
-        H.refuse(conn, actor, "lint", "; ".join(problems), severity)
-    return list(problems)
-
-
 def _clip(text: Any, limit: Any = 180):
     """A refused body, safe to quote inside a task a human will read."""
     H = _H()
     one = " ".join(str(text or "").split())[:limit]
-    return H.LINT_JARGON.sub("[code]", H.LINT_CODES.sub("[code]", one))
+    return H.LINT_CODES.sub("[code]", one)

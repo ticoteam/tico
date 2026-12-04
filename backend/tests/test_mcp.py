@@ -209,19 +209,19 @@ def test_tools_write_through_the_same_rules_as_http(api):
     err, out = call(api, "tico_message_send", {"to": "ops", "text": "Talking to myself"}, token=token)
     assert err and out["error"] == "self"
 
-    # A person's task opens with a plain ask, or it is refused with the rule and an example the bot can act on.
-    wordy = " ".join(["word"] * 150)
-    err, out = call(api, "tico_task_create", {"owner": "ana", "title": "The thing", "message": wordy}, token=token)
-    assert err and "Your ask to ana is 150 words" in json.dumps(out) and "Example:" in json.dumps(out)
-    # Other writing problems on it are warnings: the task is made and the bot told how to improve.
-    wordy = "Approve the thing? If yes, I'll ship it.\n\n" + wordy
+    # A person's task opens with an ask a person can read: one with a file path in it is refused in plain code.
+    shorthand = "Approve the fix in reports/q3-close.md? If yes, I'll ship it."
+    err, out = call(api, "tico_task_create", {"owner": "ana", "title": "The thing", "message": shorthand}, token=token)
+    assert err and "file path" in json.dumps(out) and "reports/q3-close.md" in json.dumps(out)
+    # Its length or wording is never refused or warned about here: the org rule check judges that once.
+    wordy = "Approve the thing? If yes, I'll ship it.\n\n" + " ".join(["word"] * 150)
     err, out = call(
         api, "tico_task_create", {"owner": "ana", "title": "The thing", "message": wordy, "dry_run": True}, token=token
     )
-    assert not err and out["ok"] is True and any("verb" in w for w in out["warnings"])
+    assert not err and out["ok"] is True and "warnings" not in out
     err, out = call(api, "tico_task_create", {"owner": "ana", "title": "The thing", "message": wordy}, token=token)
     # The bot's own task, with its question to Ana (backend/person_asks.py).
-    assert not err and out["task"]["owner_id"] == "bot:ops" and any("words outside" in w for w in out["warnings"])
+    assert not err and out["task"]["owner_id"] == "bot:ops" and "warnings" not in out
     wordy_task = out["task"]["id"]
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM tasks WHERE requester_id='bot:ops'").fetchone()[0] == 1

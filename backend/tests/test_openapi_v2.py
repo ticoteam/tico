@@ -908,9 +908,8 @@ def test_the_file_mentions_answer_matches_its_contract(api):
 
 
 def test_a_sends_warnings_are_declared_as_both_shapes_it_has(api):
-    """A send's `warnings` holds a person's style-lint problems (plain words, hubdb.style_problems) beside the post's
-    objects (an @mention that reached nobody, the unsolicited cap): the message and the thread message both declare
-    both."""
+    """A send's `warnings` may hold plain words beside the post's objects (an @mention that reached nobody, the
+    unsolicited cap): the message and the thread message both declare both."""
     document = api.get("/api/v2/openapi.json", headers=headers()).json()
     warnings = [
         "Say what you need in the first line.",

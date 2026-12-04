@@ -24,7 +24,7 @@ import re
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any, Concatenate, NoReturn, ParamSpec, TypeVar, cast
 
-from . import ask_shape, hubdb_core, task_effects
+from . import hubdb_core, task_effects
 
 if TYPE_CHECKING:
     import sqlite3
@@ -482,10 +482,13 @@ def task_ask(
     seen_version: int | str | None = None,
     mover: bool | None = None,
     for_action: bool = False,
+    from_plan: bool = False,
 ) -> Row:
     """Ask someone on the task for an OK of what it shows (a question is a message marked ❓, backend/question_marks.py,
     and task_engine.add_requirement refuses any other kind). The task stays in its stage until they answer, the ask is
-    withdrawn, or someone pushes past it. The result carries `requirement_id`."""
+    withdrawn, or someone pushes past it. `from_plan`: the line is the server's, built from an action plan's own
+    fields (an amount, a payee, an account), not a bot's words, so it is shown as built. The result carries
+    `requirement_id`."""
     from . import task_engine as E
 
     H = _h()
@@ -506,14 +509,12 @@ def task_ask(
         who = SimpleNamespace(role="bot", actor=actor)
         reach.check(conn, who, target, "task", task_id=task_id, ask=not for_action)
     bring_in(conn, actor, row, target)
-    if is_bot(actor) and is_human(target):
-        # What a bot puts in front of a person is plain: a first line of one or two short sentences, no ids or paths
-        # (rule 7), that stands on its own. Every path that asks a person comes through here, whatever the bot was told
-        # (backend/ask_shape.py).
-        H.require_person_ask(conn, actor, target, str(line or "").strip().split("\n", 1)[0], "ask")
-        shape = ask_shape.line_refusal(line)
-        if shape:
-            H.refuse(conn, actor, "lint", shape)
+    if is_bot(actor) and is_human(target) and not from_plan:
+        # What a bot puts in front of a person carries nothing only the bot can read (paths, ids, hashes). Every path
+        # that asks a person comes through here; whether it is clear is the org rule check's to judge.
+        plain = H.plain_ask_refusal(line)
+        if plain:
+            H.refuse(conn, actor, "lint", plain)
     return E.add_requirement(
         conn,
         task_id,

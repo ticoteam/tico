@@ -121,7 +121,6 @@ def _say(
     # A note is kept only when held_for says so.
     target = H._reach(conn, actor, to_actor, allow_held=True)
     refs = dict(refs or cast("dict[Any, Any]", {}))
-    warnings: list[Any] = []
     from . import threads
 
     if cast(Any, threads).never_wakes(refs, target):
@@ -147,7 +146,7 @@ def _say(
 
     H._message_writer(conn, actor, {"refs": refs}, conv)
 
-    # rules 4 and 7: what a person has to read
+    # rule 4: what a person has to read
     if H.is_bot(actor) and H.is_human(target) and kind in ("say", "notice"):
         if not cast(Any, threads).solicited(conn, conv["id"], actor, target, refs, in_reply_to):
             # Counted per delivery (backend/threads.py): what reached this person, addressed or not.
@@ -161,7 +160,6 @@ def _say(
                     f"{H.UNSOLICITED_PER_DAY}. File a task instead.",
                     severity,
                 )
-            warnings = H.style_problems(conn, actor, H.lint_human_item(body), severity)
             refs["unsolicited"] = True
 
     # Token saving (Dev 149): a plain bot-to-bot message waits for the target's next run unless flagged.
@@ -179,9 +177,6 @@ def _say(
     )
     if waits:
         cast(Any, bot_to_bot).hold(conn, msg, H.task(conn, on_task) if isinstance(on_task, str) and on_task else None)
-    if warnings:
-        H.event(conn, actor, "message.lint", msg["id"], {"problems": warnings})
-        return {**msg, "warnings": list(msg.get("warnings") or cast("list[Any]", [])) + warnings}
     return msg
 
 

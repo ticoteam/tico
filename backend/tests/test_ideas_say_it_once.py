@@ -1,6 +1,7 @@
 """Ideas: say it once (Product task #209, Engineering #227): Product's Ideas is an ordinary stage. An idea that is not
 snoozed moves on to Spec by itself when Spec has room, after Jev's duplicate check (one call per pass, two questions
-an idea); a bot's own idea is filed snoozed, and only a person unsnoozes it.
+an idea); a bot's own idea is filed snoozed, nothing automatic ends that snooze, and a person or the bot (once a person
+said yes) does.
 
 Synthetic rows only (backend/tests/helpers/engine.py): the fictional company, where Ana owns it, and a few bots.
 """
@@ -114,7 +115,7 @@ def test_with_spec_full_ideas_wait_and_go_in_oldest_first(product, jev):
     assert _stage(product, second) == "product-spec"
 
 
-def test_a_bots_own_idea_is_filed_snoozed_and_only_a_person_unsnoozes_it(product, jev):
+def test_a_bots_own_idea_is_filed_snoozed_and_a_person_unsnoozes_it(product, jev):
     brief = _file(product, "bot:pm", "Runner heartbeat replies are half a megabyte")
     with product.read() as c:
         row = E.task(c, brief["id"])
@@ -124,21 +125,37 @@ def test_a_bots_own_idea_is_filed_snoozed_and_only_a_person_unsnoozes_it(product
     _pass(product)
     assert _stage(product, brief) == "product-ideas"  # snoozed: it does not move
     with product.transaction() as c:
-        with pytest.raises(H.Refused) as refused:
-            E.unsnooze(c, brief["id"], "bot:pm")
-        assert refused.value.rule == "idea_filed_snoozed"
-        with pytest.raises(H.Refused):
-            row = E.task(c, brief["id"])
-            E.snooze(c, brief["id"], "bot:pm", "Park it a week", "2026-11-19T07:00:00Z", row["version"])
-    with product.transaction() as c:
         E.unsnooze(c, brief["id"], ANA)  # one click on the moon
         N.check(c)
     assert _stage(product, brief) == "product-spec"
 
 
+def test_a_bot_told_yes_sends_its_filed_idea_on_without_a_refusal(product, jev):
+    """A person said yes in chat: the bot ends the filed snooze itself, once, and the idea moves on. No refusal loop
+    keeps it waiting for a click the person already gave in words."""
+    brief = _file(product, "bot:pm", "Export the board to CSV")
+    _pass(product)  # Jev's duplicate check first
+    with product.transaction() as c:
+        assert E.task(c, brief["id"])["snooze"]["filed"] == 1
+        assert E.unsnooze(c, brief["id"], "bot:pm", "Ana said yes in chat").get("snooze") is None
+        N.check(c)
+        assert not c.execute("SELECT 1 FROM refusals WHERE actor='bot:pm'").fetchone()
+    assert _stage(product, brief) == "product-spec"
+
+
+def test_a_bot_may_replace_its_filed_ideas_snooze_with_a_dated_one(product, jev):
+    brief = _file(product, "bot:pm", "Runner heartbeat replies are half a megabyte")
+    with product.transaction() as c:
+        row = E.task(c, brief["id"])
+        E.snooze(c, brief["id"], "bot:pm", "Park it a week", "2026-11-19T07:00:00Z", row["version"])
+        snooze = E.task(c, brief["id"])["snooze"]
+    assert (snooze["until_at"], snooze["filed"]) == ("2026-11-19T07:00:00Z", 0)
+
+
 def test_a_bots_filed_idea_it_owns_is_not_moved_on_as_its_own_wait(product, jev):
     """Given a bot's idea filed snoozed that the same bot owns, and Spec has room, when the passes run and its checks
-    end its owner's own snoozes, then the snooze stays and the idea stays in Ideas: only a person ends a filed snooze."""
+    end its owner's own snoozes, then the snooze stays and the idea stays in Ideas: nothing automatic ends a filed
+    snooze."""
     brief = _file(product, "bot:pm", "Runner heartbeat replies are half a megabyte")
     with product.transaction() as c:
         assert E.task(c, brief["id"])["owner_id"] == "bot:pm"  # the preset gives Ideas to the Product Manager

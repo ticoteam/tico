@@ -710,19 +710,6 @@ def test_the_cli_refuses_a_move_place_it_cannot_read_before_it_sends(place, why)
     assert api.writes() == []
 
 
-def test_not_known_is_sent_only_when_given():
-    """`tico task ask ... --not-known`: past Tico's own answer to the person (Tasks spec "Tico answers what it already
-    knows", criterion 9)."""
-    argv = ["task", "ask", "T1", "Which repo is this in?", "--to", "chris", "--version", "3"]
-    for extra, sent in ((["--not-known"], True), ([], None)):
-        args = {k: v for k, v in vars(hubcli.parser().parse_args([*argv, *extra])).items()}
-        args = {k: v for k, v in args.items() if k != "fn" and v is not None}
-        api = Recorder()
-        hubtools.task_ask(api, args)
-        [(_, path, body)] = api.writes()
-        assert path == "tasks/T1/questions" and body.get("not_known") is sent
-
-
 def test_a_question_sends_its_choices_and_context_and_take_back_takes_the_open_question_back():
     """`tico task ask ... --choice --context`: one question, up to 3 answers to tap, and what the person needs to decide;
     `--take-back` takes the bot's open ❓ back and nothing else (backend/question_marks.py take_back)."""
@@ -835,3 +822,16 @@ def test_agent_ops_approves_as_the_person_with_the_whole_key():
         )
     ]
     assert api.delegated == [("GET", "tasks/T1", True), ("POST", "tasks/T1/asks/r1/answer", True)]
+
+
+def test_the_dry_run_refuses_only_an_ask_a_person_cannot_read_and_a_missing_title():
+    """`tico task create --dry-run` runs the server's own ask check: a path in a person's ask is refused, a long or
+    oddly worded one is not (the org rule check judges that), and a task needs a title."""
+    long_ask = "Approve the launch plan? " + " ".join(["word"] * 150)
+    assert hubcli.task_problems("bot:ops", "human:ana", "launch plan", long_ask) == ("human:ana", [])
+    _, problems = hubcli.task_problems("bot:ops", "human:ana", "Sign it", "Sign /Users/ops/nda.pdf today?")
+    assert len(problems) == 1 and "file path" in problems[0]
+    assert hubcli.task_problems("bot:ops", "human:ana", "", "x")[1] == [
+        "give it a title that says what you are asking for"
+    ]
+    assert hubcli.task_problems("bot:ops", "human:ana", "Sign it", "Sign /Users/ops/nda.pdf?", "sales")[1] == []

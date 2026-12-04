@@ -1401,12 +1401,12 @@ def browser_needs_you(request: Request, body: BrowserNeedsYou, deps: Injected) -
                 "Nobody who can read this task can take over the browser; ask an admin to assign a person to help.",
                 409,
             )
-        from . import ask_shape, question_marks
+        from . import question_marks
 
         # The bot's own line, checked as any ❓'s words are; the rest of the message is Tico's.
-        shape = ask_shape.line_refusal(body.line)
-        if shape:
-            H.refuse(c, who.actor, "lint", shape)
+        plain = H.plain_ask_refusal(body.line)
+        if plain:
+            H.refuse(c, who.actor, "lint", plain)
         marked = question_marks.ask(
             c,
             who.actor,

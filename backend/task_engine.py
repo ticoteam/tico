@@ -2238,7 +2238,8 @@ def log_refused_move(task_id: str, to: str, refused: Exception) -> None:
 
 def own_snooze(row: Row) -> bool:
     """The task's snooze is one its owner bot set on its own task: how it waits for something (its PR's checks). A bot's
-    idea filed snoozed into Product's Ideas is not: only a person ends that one (idea_checks.filed)."""
+    idea filed snoozed into Product's Ideas is not: it waits for a person's go-ahead, never for checks, so nothing
+    automatic ends it (idea_checks.filed)."""
     snooze: Row = row.get("snooze") or {}
     owner = row.get("owner_id")
     if snooze.get("wait_thread_id") or idea_checks.filed_snooze(snooze or None):
@@ -2848,7 +2849,6 @@ def snooze(
     count_snooze = is_bot(by) and not customer_wait
     _refuse_over(conn, by, row, snooze_limit(row, until, ts) if count_snooze else "")
     if row.get("snooze"):
-        _person_ends_filed(conn, row, by)
         _end_snooze(conn, row["snooze"], by, ts)
     conn.execute(
         "INSERT INTO snoozes (id, task_id, visit_id, by_id, why, until_at, created_at, "
@@ -2865,19 +2865,6 @@ def snooze(
     if not until and is_bot(by):
         _tell_manager(conn, out, f"On ice, with no end date: {why}", f"on_ice:{out['snooze']['id']}")
     return out
-
-
-def _person_ends_filed(conn: "sqlite3.Connection", row: Row, by: str) -> None:
-    """A bot's idea filed snoozed into Product's Ideas (idea_checks.filed) waits for a person: no bot ends or replaces
-    that snooze, its own filer included. Tico's own (a person's move out of the stage) still may."""
-    if is_bot(by) and idea_checks.filed_snooze(row.get("snooze")):
-        _refuse(
-            conn,
-            by,
-            "idea_filed_snoozed",
-            "A bot's idea stays snoozed until a person unsnoozes it. Ask the person on the task if it should go on.",
-            row["id"],
-        )
 
 
 def _keep_customer_wait(conn: "sqlite3.Connection", row: Row, by: str) -> NoReturn:
@@ -2983,7 +2970,6 @@ def unsnooze(
             return row
         if not is_human(by):
             _keep_customer_wait(conn, row, by)
-    _person_ends_filed(conn, row, by)
     return _resume_snooze(conn, row, by, why, consequence)
 
 

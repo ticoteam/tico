@@ -52,9 +52,8 @@ call wins. No `Idempotency-Key` header is needed.
 - The task is filed in General ([Pipelines and stages](tasks.md#pipelines-and-stages)).
 
 The answer is `{"task": {...}, "created": true|false, "changed": true|false}`, with only `{"id": "..."}` acknowledging the task, or
-`"task": null` for a close that filed nothing. A new task gets the checks any new task gets: one for a person must read
-as a request (a title that starts with a verb, the ask first, under 120 words; see [How Tico works](how-it-works.md)),
-and a bot must be active. A refusal is `422` with a code naming what to fix: `owner`, `date`,
+`"task": null` for a close that filed nothing. A new task gets the checks any new task gets: one for a person must say
+the ask in plain words (no file paths, ids or hashes; see [How Tico works](how-it-works.md)), and a bot must be active. A refusal is `422` with a code naming what to fix: `owner`, `date`,
 `validation` or `lint`. An unknown or revoked key is `401`.
 
 ```sh

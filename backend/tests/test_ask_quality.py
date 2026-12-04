@@ -42,7 +42,7 @@ def thumbs_down(c, task_id, requirement_id, reason):
     )
 
 
-def refused(c, at, rule="task_ask_shape"):
+def refused(c, at, rule="task_rule"):
     try:
         H.refuse(c, "bot:ops", rule, "An ask to a person needs: why it matters")
     except H.Refused:

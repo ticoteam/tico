@@ -5,13 +5,14 @@ Product's Ideas is an ordinary stage: what is not snoozed moves on to Spec by it
 
     filed(conn, row, by, ts)       a task entered Ideas new: its duplicate check is owed, and a bot's own idea is snoozed
     holds(conn, row) -> bool       Jev has not answered for this idea yet, and WAIT_S has not passed: it does not move
-    filed_snooze(snooze) -> bool   the snooze was written as a bot filed its own idea; only a person ends it
+    filed_snooze(snooze) -> bool   the snooze was written as a bot filed its own idea; nothing automatic ends it
     run(store, now) -> int         the Heartbeat's duplicate pass: one Jev call for up to BATCH owed ideas
 
 Filing. A person's idea, or one a bot filed for a person from their message (`--for` and `--from-message`, checked in
 app.task_create), has that person as its requester and is not snoozed. Any other idea (a bot's own) is snoozed with no
-end in the same write, marked `filed`: grayed at the bottom of Ideas until a person clicks its moon. A bot never ends
-that snooze (task_engine.unsnooze, snooze).
+end in the same write, marked `filed`: grayed at the bottom of Ideas, its why on the card, until someone ends it. Nothing
+automatic does (task_engine.own_snooze): a person clicks its moon, or the bot unsnoozes it once a person said it should
+go on. It is an ordinary snooze otherwise, so a bot told yes in chat is never locked out of sending it on.
 
 The duplicate check. Every idea filed into Ideas is owed one check (`idea_checks` row). The never-stuck pass reads
 tables only, so the check is its own Heartbeat step (`run`): one call on `questions/idea-check.json` for up to BATCH
@@ -46,7 +47,7 @@ RECENT_DAYS = 30  # a Product task that ended this recently is still offered as 
 OPTIONS = 100  # tasks offered as the ones an idea may repeat, newest first
 TEXT = 1200  # characters of an idea's text Jev reads
 TITLE = 200
-FILED_WHY = "A bot's idea: unsnooze to send it on."
+FILED_WHY = "A bot's idea: it goes on once a person says so."
 # Outcomes kept on the row: the idea is new or Jev was unsure, it was closed as a duplicate, it closed a bot's idea that
 # repeated it, the call failed or was not made, the idea was not checked (private, left Ideas, ended).
 NEW, DUPLICATE, KEPT, FAILED, SKIPPED = "new", "duplicate", "kept", "failed", "skipped"

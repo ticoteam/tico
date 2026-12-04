@@ -82,14 +82,6 @@ def body_of(args):
 # The rules are the server's own functions (backend/hubdb.py) run client-side, so a dry run
 # reads exactly as the real create would. They are imported only here: the module is pure
 # stdlib, opens no database, and the rest of the CLI never touches backend/.
-def words_outside_quotes(text):
-    """What rule 7 counts: hubdb's own helper, so the number a dry run prints is the number the
-    lint would refuse on (quoted `>` lines and URLs do not count)."""
-    from backend import hubdb as H
-
-    return len(H._outside_quotes(text).split())
-
-
 def owner_from_registry(name):
     """The owner as an actor string, read from the registry files the cloud seeds its roster
     from; None when it is in neither. The CLI has no database to resolve against (§3) and
@@ -113,17 +105,15 @@ def owner_from_registry(name):
 
 
 def task_problems(actor, owner, title, body, pipeline=None):
-    """(resolved owner, the problems the server's `task_create` would refuse on, the writing
-    warnings it would accept with), writing none.
+    """(resolved owner, the problems the server's `task_create` would refuse on), writing none.
 
-    The owner's kind comes from the registry files; the lint (`lint_human_item`) is hubdb's own
-    function run here. Reach against live state, the
-    duplicate check and whether a named pipeline exists are the hub's to decide at the real create.
-    The lints shape asks in General only, not another pipeline's tasks.
+    The owner's kind comes from the registry files; the ask check (`plain_ask_refusal`) is hubdb's own function run
+    here. Reach against live state, the duplicate check and whether a named pipeline exists are the hub's to decide at
+    the real create. The ask check applies in General only, not another pipeline's tasks.
     """
     from backend import hubdb as H
 
-    problems, warnings = [], []
+    problems = []
     title, body = str(title or "").strip(), str(body or "")
     general = str(pipeline or "").strip().lower() in ("", "general")
     target = owner_from_registry(owner)
@@ -131,16 +121,10 @@ def task_problems(actor, owner, title, body, pipeline=None):
     # built from that template on the server, which this client cannot see. cmd_task_dry_run says so.
     if not title:
         problems.append("give it a title that says what you are asking for")
-    elif H.is_human(target) and general and H.STYLE_LINT != "off":
-        # writing problems: the create is accepted with these as warnings unless TICO_STYLE_LINT=refuse
-        (problems if H.STYLE_LINT == "refuse" else warnings).extend(H.lint_human_item(body, title=title))
-    if H.is_bot(actor) and H.is_human(target) and general and title:
-        # the ask that opens a person's task is always refused when it is missing or unclear
-        problems += list(filter(None, [H.person_ask_refusal(target, H.person_ask_of_body(body, title), "assign")]))
-    if H.is_bot(actor) and general:
-        # plain-English titles: a warning this week, a refusal once TICO_TITLE_LINT=refuse
-        problems += [f"{p} (title lint, {H.TITLE_LINT})" for p in H.lint_title(title)]
-    return target, problems, warnings
+    elif H.is_bot(actor) and H.is_human(target) and general:
+        # the ask that opens a person's task carries nothing only the bot can read (paths, ids, hashes)
+        problems += list(filter(None, [H.plain_ask_refusal(H.person_ask_of_body(body, title))]))
+    return target, problems
 
 
 def readers_of(args):
@@ -209,12 +193,10 @@ def cmd_task_dry_run(args, who):
     slug = (os.environ.get("HUB_BOT") or os.environ.get("HUB_EMPLOYEE") or "").strip()
     actor = H.bot_actor(slug) if slug else None
     body = body_of(args)
-    owner, problems, warnings = task_problems(actor, args.owner, args.title, body, getattr(args, "pipeline", None))
+    owner, problems = task_problems(actor, args.owner, args.title, body, getattr(args, "pipeline", None))
     if problems:
-        print("\n".join(f"- {p}" for p in problems + [f"{w} (warning)" for w in warnings]))
+        print("\n".join(f"- {p}" for p in problems))
         return 1
-    for w in warnings:
-        print(f"- {w} (warning: the create is accepted)")
     private_readers_line(args, body)
     if not args.owner:
         print(
@@ -228,10 +210,7 @@ def cmd_task_dry_run(args, who):
             "(a template name reaches the one live bot built from that template)"
         )
         return 0
-    print(
-        f'ok: would create "{args.title.strip()}" for {owner} '
-        f'({words_outside_quotes(body)} words outside quoted drafts)'
-    )
+    print(f'ok: would create "{args.title.strip()}" for {owner}')
     return 0
 
 
@@ -819,13 +798,6 @@ def parser(off=frozenset()):
         "--take-back", dest="take_back", action="store_true", default=None, help="take back your open ❓ here"
     )
     s.add_argument("--requirement", help="with --withdraw: the ask's requirement id, when several may be withdrawn")
-    s.add_argument(
-        "--not-known",
-        dest="not_known",
-        action="store_true",
-        default=None,
-        help="send it to the person even though Tico answered it (its answer did not cover your question)",
-    )
     s.add_argument("-m", "--why", help="with --withdraw: why")
     s.add_argument("--version", type=int, help=version_help)
     s.set_defaults(fn="task ask")

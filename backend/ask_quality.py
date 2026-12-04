@@ -5,8 +5,8 @@ person sent back as "Badly written" (a 👎 on the ask, as asks had until ❓ qu
 count), and the share (the target is under 1 in 20, read three weeks after the release: `tico decision readout --days
 21`). A 👎 counts on the day it was last set.
 
-The guard: refusing badly written asks must not stop a bot asking at all. Each refusal of a bot's ask to a person (its
-shape, `task_ask_shape`; a rule that covers it, `task_rule`; a decision filed as a to-do, ask ingest's `decision`) is
+The guard: refusing badly written asks must not stop a bot asking at all. Each refusal of a bot's ask to a person (a
+rule that covers it, `task_rule`; a decision filed as a to-do, ask ingest's `decision`) is
 followed within a day by an ask of that bot's that got through. A refusal with none is `stuck`; one too recent to tell
 (less than a day before the window's end) is not counted either way.
 
@@ -21,7 +21,7 @@ from . import hubdb as _hubdb
 H: Any = _hubdb
 BADLY_WRITTEN = "Badly written"  # the chip's words, which the 👎 reason starts with (ui/app/decide.ts DEC_CHIPS)
 TARGET = 1 / 20
-REFUSED_RULES = ("task_ask_shape", "task_rule")
+REFUSED_RULES = ("task_rule",)
 DAY = timedelta(days=1)
 # A bot's asks to people made in [?, ?): its questions, each a message marked ❓ (question_marks), then its OKs on a
 # task's visit (requirements). The bounds go in twice, once per table.
