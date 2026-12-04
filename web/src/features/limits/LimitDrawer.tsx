@@ -102,8 +102,13 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
     edit.kind === 'money' && isAlerts && numAmount !== null && Number.isFinite(numAmount) && !Number.isInteger(numAmount);
   const runawayHourNum = runsHour.trim() === '' ? null : Number(runsHour);
   const runawayDayNum = runsDay.trim() === '' ? null : Number(runsDay);
-  const runawayZeroHour = edit.kind === 'runaway' && !noLimitRunaway && runawayHourNum === 0;
-  const runawayZeroDay = edit.kind === 'runaway' && !noLimitRunaway && runawayDayNum === 0;
+  const isBotRunaway = edit.kind === 'runaway' && edit.scopeKind === 'bot';
+  const hourChanged = edit.kind === 'runaway' && runsHour !== initHour;
+  const dayChanged = edit.kind === 'runaway' && runsDay !== initDay;
+  const checkHour = !isBotRunaway || hourChanged || catalog.safety.origin_hour === 'own';
+  const checkDay = !isBotRunaway || dayChanged || catalog.safety.origin_day === 'own';
+  const runawayZeroHour = edit.kind === 'runaway' && !noLimitRunaway && checkHour && runawayHourNum === 0;
+  const runawayZeroDay = edit.kind === 'runaway' && !noLimitRunaway && checkDay && runawayDayNum === 0;
 
   const canSave = (() => {
     if (edit.kind === 'money') {
@@ -116,14 +121,10 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
     }
     if (edit.kind === 'runaway') {
       if (noLimitRunaway) return true;
-      return (
-        runawayHourNum !== null &&
-        Number.isInteger(runawayHourNum) &&
-        runawayHourNum >= 1 &&
-        runawayDayNum !== null &&
-        Number.isInteger(runawayDayNum) &&
-        runawayDayNum >= 1
-      );
+      if (isBotRunaway && !hourChanged && !dayChanged) return false;
+      const hourOk = !checkHour || (runawayHourNum !== null && Number.isInteger(runawayHourNum) && runawayHourNum >= 1);
+      const dayOk = !checkDay || (runawayDayNum !== null && Number.isInteger(runawayDayNum) && runawayDayNum >= 1);
+      return hourOk && dayOk;
     }
     if (!sender || !receiver) return false;
     if (noLimitTask) return true;
@@ -147,12 +148,8 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
         };
       } else if (edit.kind === 'runaway') {
         if (edit.scopeKind === 'bot') {
-          const hourChanged = runsHour !== initHour;
-          const dayChanged = runsDay !== initDay;
-          const sendHour =
-            !useDefault && !noLimitRunaway && (hourChanged || catalog.safety.origin_hour === 'own' || !dayChanged);
-          const sendDay =
-            !useDefault && !noLimitRunaway && (dayChanged || catalog.safety.origin_day === 'own' || !hourChanged);
+          const sendHour = !useDefault && !noLimitRunaway && (hourChanged || catalog.safety.origin_hour === 'own');
+          const sendDay = !useDefault && !noLimitRunaway && (dayChanged || catalog.safety.origin_day === 'own');
           body = {
             target: 'runaway_bot',
             scope: currentScope ?? null,
@@ -217,7 +214,9 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
   })();
 
   const showUseDefault =
-    (edit.kind === 'money' && edit.row.target === 'ai_agent' && edit.row.origin === 'own') ||
+    (edit.kind === 'money' &&
+      edit.row.target === 'ai_agent' &&
+      (currentPeriodObj ? currentPeriodObj.origin === 'own' : edit.row.origin === 'own')) ||
     (edit.kind === 'runaway' && edit.scopeKind === 'bot' && (catalog.safety.origin_hour === 'own' || catalog.safety.origin_day === 'own'));
 
   return (

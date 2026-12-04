@@ -1384,8 +1384,14 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
             raise Problem("forbidden", "Only an owner or an admin sets the runaway guard defaults", 403)
         payload: dict[str, Any] = {}
         if body.no_limit:
-            payload["turns_per_hour"] = 0
-            payload["turns_per_day"] = 0
+            if body.turns_per_hour is None and body.turns_per_day is None:
+                payload["turns_per_hour"] = 0
+                payload["turns_per_day"] = 0
+            else:
+                if body.turns_per_hour is not None:
+                    payload["turns_per_hour"] = 0
+                if body.turns_per_day is not None:
+                    payload["turns_per_day"] = 0
         else:
             if body.turns_per_hour is not None:
                 if body.turns_per_hour < 1:
@@ -1414,8 +1420,14 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
             payload["turns_per_hour"] = None
             payload["turns_per_day"] = None
         elif body.no_limit:
-            payload["turns_per_hour"] = 0
-            payload["turns_per_day"] = 0
+            if body.turns_per_hour is None and body.turns_per_day is None:
+                payload["turns_per_hour"] = 0
+                payload["turns_per_day"] = 0
+            else:
+                if body.turns_per_hour is not None:
+                    payload["turns_per_hour"] = 0
+                if body.turns_per_day is not None:
+                    payload["turns_per_day"] = 0
         else:
             if body.turns_per_hour is not None:
                 if body.turns_per_hour < 1:
