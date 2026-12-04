@@ -56,9 +56,10 @@ def can_assign(auth: Any, who: Identity, person: str) -> bool:
     return not who.support and (person == who.actor or MS._may_manage(auth, who))
 
 
+# A pick on a retired runtime (`musecode`) is not read: no turn runs there, and the Paid by list has no line for it.
 PICKS = (
     "SELECT bot,runtime,kind,person,subscription_id,set_by,updated_at "
-    "FROM agent_subscriptions WHERE bot=? ORDER BY runtime"
+    f"FROM agent_subscriptions WHERE bot=? AND runtime IN ({MS.KNOWN_RUNTIMES_SQL}) ORDER BY runtime"
 )
 
 
@@ -110,14 +111,14 @@ def save(c: Connection, auth: Any, who: Identity, bot: str, changes: dict[str, P
         raise Problem("forbidden", "You may change Paid by only for agents you manage", 403)
     current = picks(c, bot)
     for runtime, pick in changes.items():
+        if pick is None:
+            # Clearing works for a retired runtime's pick too, which `picks` no longer reads.
+            if c.execute("DELETE FROM agent_subscriptions WHERE bot=? AND runtime=?", (bot, runtime)).rowcount:
+                H.event(c, who.actor, "agent_subscription.cleared", bot, {"runtime": runtime})
+            continue
         if runtime not in MS.RUNTIMES:
             raise Problem("wrong_runtime", "Choose a supported AI tool", 422)
         had = current.get(runtime)
-        if pick is None:
-            if had:
-                c.execute("DELETE FROM agent_subscriptions WHERE bot=? AND runtime=?", (bot, runtime))
-                H.event(c, who.actor, "agent_subscription.cleared", bot, {"runtime": runtime})
-            continue
         if pick.kind == "pool":
             if runtime not in plan_runtimes():
                 raise Problem("wrong_runtime", "This AI tool has no plans", 422)
@@ -166,9 +167,9 @@ def exact(c: Connection, sid: str) -> list[tuple[str, str]]:
 
 def for_removal(c: Connection, sub: Row) -> list[tuple[str, str]]:
     sid, owner = sub["id"], sub["owner_id"]
-    spec = MS.KINDS[sub["kind"]]
+    spec = MS.KINDS.get(sub["kind"]) or {}  # a retired kind (`meta_key`) has exact picks only
     affected = exact(c, sid)
-    if owner and spec["billing"] == "subscription":
+    if owner and spec.get("billing") == "subscription":
         siblings = [
             k for k, v in MS.KINDS.items() if v["runtime"] == spec["runtime"] and v["billing"] == "subscription"
         ]
@@ -292,7 +293,9 @@ def read(c: Connection, bots: list[str], job: str | None = None) -> Inputs:
     result = Inputs({bot: {} for bot in bots}, {})
     for batch in H.chunks(bots):
         marks = ",".join("?" for _ in batch)
-        for row in c.execute(f"SELECT * FROM agent_subscriptions WHERE bot IN ({marks})", batch):
+        for row in c.execute(
+            f"SELECT * FROM agent_subscriptions WHERE bot IN ({marks}) AND runtime IN ({MS.KNOWN_RUNTIMES_SQL})", batch
+        ):
             result.picks[row["bot"]][row["runtime"]] = dict(row)
     chosen = [pick for bot in bots for pick in result.picks[bot].values()]
     if not chosen:

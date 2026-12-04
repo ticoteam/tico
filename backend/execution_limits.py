@@ -903,14 +903,14 @@ def fallback_uses_primary_login(config: Any, named: Any, primary: Any):
 def without_unknown_fallback(config: Any, readiness: Any):
     """`config` without its named Antigravity fallback on a computer whose runner does not report the antigravity
     runtime: a runner from before Antigravity had a runtime of its own takes that harness for the Gemini CLI and would
-    run Neon or Hydrogen there. Its other fallbacks stay."""
+    run Neon or Hydrogen there. Nor a fallback named on a retired harness (Muse Code), which no runner runs: the
+    company's fallbacks take its place. Its other fallbacks stay."""
+    from .harnesses import retired  # pyright: ignore[reportUnknownVariableType] - untyped module
+
     named = config.get("fallback")
     runtimes = (readiness or cast("dict[Any, Any]", {})).get("runtimes") or cast("dict[Any, Any]", {})
-    if (
-        isinstance(named, dict)
-        and cast("dict[Any, Any]", named).get("harness") == "antigravity"
-        and "antigravity" not in runtimes
-    ):
+    harness = cast("dict[Any, Any]", named).get("harness") if isinstance(named, dict) else None
+    if (harness == "antigravity" and "antigravity" not in runtimes) or cast(Any, retired)(harness):
         return {key: value for key, value in config.items() if key != "fallback"}
     return config
 

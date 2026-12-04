@@ -119,9 +119,12 @@ KINDS: dict[str, dict[str, Any]] = {
     },
 }
 # A kind saved before its tool was retired (a `meta_key` row from Muse Code) reads as absent: every read of the plans
-# goes through SUBS or the grants' join below, and both keep the current kinds only.
+# goes through SUBS, the grants' join below or KEY_SQL, and each keeps the current kinds only. Removing one (`remove`,
+# `owner_left`, `before_delete`) still finds it (`_retired_row`), so it never blocks a cleanup.
 _KNOWN_KINDS = ",".join(f"'{kind}'" for kind in KINDS)
 RUNTIMES: tuple[str, ...] = tuple(dict.fromkeys(k["runtime"] for k in KINDS.values()))
+# The same for a Paid by pick or a computer's grant on a retired runtime (`musecode`).
+KNOWN_RUNTIMES_SQL = ",".join(f"'{runtime}'" for runtime in RUNTIMES)
 RUNTIME_LABELS = {
     "claude": "Claude Code",
     "codex": "Codex",
@@ -375,11 +378,19 @@ def row(c, sid):
     return H._one(c, f"SELECT * FROM {SUBS} WHERE id=?", (sid,)) if _present(c) else None
 
 
+def _retired_row(c, where, value):
+    """The saved row of a retired kind (`meta_key`) that SUBS leaves out, for the paths that remove it."""
+    if not _present(c):
+        return None
+    return H._one(c, f"SELECT * FROM model_subscriptions WHERE {where}=? AND kind NOT IN ({_KNOWN_KINDS})", (value,))
+
+
 # The computers' grants as _given reads them: the FROM and WHERE, with `{runners}` an extra filter on g.runner_id.
 _GIVEN_FROM = (
     "FROM computer_subscriptions g "
     f"LEFT JOIN model_subscriptions s ON s.id=g.subscription_id AND s.kind IN ({_KNOWN_KINDS}) "
     "LEFT JOIN claude_logins l ON l.subscription_id=s.id WHERE (s.id IS NOT NULL OR g.person<>'') "
+    f"AND g.runtime IN ({KNOWN_RUNTIMES_SQL}) "
     # A computer's key follows its login: not while a person cleared it or signed it out there
     # (backend/model_login.py model_login_cleared), as GET runner-model-credentials does (`keys_for`).
     f"AND NOT ({KEPT_KEY.format('s.')} AND EXISTS (SELECT 1 FROM model_login_cleared m "
@@ -1711,7 +1722,8 @@ def assignments(c, settings=None, *, who=None, auth=None):
     rows = c.execute(
         "SELECT a.runner_id,p.* FROM agent_subscriptions p JOIN assignments a ON a.bot=p.bot "
         "JOIN runners r ON r.id=a.runner_id AND r.revoked_at IS NULL "
-        "JOIN bots b ON b.id=p.bot AND b.state<>'archived' ORDER BY a.runner_id,p.runtime,p.bot"
+        f"JOIN bots b ON b.id=p.bot AND b.state<>'archived' WHERE p.runtime IN ({KNOWN_RUNTIMES_SQL}) "
+        "ORDER BY a.runner_id,p.runtime,p.bot"
     )
     placements = c.execute(
         "SELECT a.runner_id,a.bot FROM assignments a JOIN bots b ON b.id=a.bot AND b.state<>'archived'"
@@ -2336,7 +2348,7 @@ def remove(c, settings, who, sid, confirm=False, *, auth=None):
     from . import agent_subscriptions, claude_login, login_holds, quarantine_stops
     from .execution import lift_limited_on_computer
 
-    sub = row(c, sid)
+    sub = row(c, sid) or _retired_row(c, "id", sid)
     if not sub:
         raise Problem("not_found", "Subscription not found", 404)
     computers = c.execute("SELECT count(*) FROM computer_subscriptions WHERE subscription_id=?", (sid,)).fetchone()[0]
@@ -2695,7 +2707,7 @@ OWN = "computer:"
 # The key a computer is given for a runtime: its subscription and its vault credential (`id` is the credential's).
 KEY_SQL = (
     "SELECT cr.*, s.id AS subscription_id, s.revision AS subscription_revision, g.updated_at AS given_at, g.runtime "
-    "FROM computer_subscriptions g JOIN model_subscriptions s ON s.id=g.subscription_id "
+    f"FROM computer_subscriptions g JOIN model_subscriptions s ON s.id=g.subscription_id AND s.kind IN ({_KNOWN_KINDS}) "
     "JOIN credentials cr ON cr.id=s.credential_id WHERE g.person='' AND cr.ciphertext IS NOT NULL "
     "AND cr.kind<>'service'"
 )
@@ -2721,7 +2733,9 @@ def before_delete(c, who, credential_id):
     key made, which a v0.6.0-rc.1 runner keeps for Codex until told so."""
     if not _present(c):
         return
-    sub = H._one(c, f"SELECT * FROM {SUBS} WHERE credential_id=?", (credential_id,))
+    sub = H._one(c, f"SELECT * FROM {SUBS} WHERE credential_id=?", (credential_id,)) or _retired_row(
+        c, "credential_id", credential_id
+    )
     if not sub:
         return
     given = c.execute(

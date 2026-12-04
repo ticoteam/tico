@@ -17,7 +17,7 @@ from clients import harness_manifests as manifests
 
 from . import gateway_tiers, models_preset
 from .batch_work import shared_check
-from .harnesses import attach_harnesses, normalize_fallback
+from .harnesses import RETIRED_RUNTIMES, attach_harnesses, normalize_fallback, retired
 from .store import Problem
 from . import bot_settings as BS
 
@@ -1004,9 +1004,14 @@ def complete_choice(enabled, runtime="", model="", kept=""):
 
 
 # ----------------------------------------------------------------------------- stored choice
-# Runtimes whose CLI Tico no longer runs (Muse Code). A company default saved on one reads as no default, so its bots
-# follow the first enabled provider's recommended model instead of a runtime no computer can start.
-RETIRED_RUNTIMES = frozenset({"musecode"})
+# Muse Code's models, retired with its runtime (harnesses.RETIRED_RUNTIMES). A company default saved or seeded on one
+# reads as no default, so its bots follow the first enabled provider's recommended model instead of a runtime no
+# computer can start.
+RETIRED_MODELS = frozenset({"muse-spark-1.3", "muse-wonder-1.0", "muse-wonder-full-1.0"})
+
+
+def retired_default(runtime, model):
+    return str(runtime or "") in RETIRED_RUNTIMES or str(model or "") in RETIRED_MODELS
 
 
 def _record(value):
@@ -1015,12 +1020,12 @@ def _record(value):
     except ValueError:
         stored = None
     stored = stored if isinstance(stored, dict) else {}
-    retired = str(stored.get("runtime") or "") in RETIRED_RUNTIMES
+    gone = retired_default(stored.get("runtime"), stored.get("model"))
     return {
         "enabled": [p for p in stored.get("enabled") or [] if p in PROVIDER_BY_ID],
-        "runtime": "" if retired else str(stored.get("runtime") or ""),
+        "runtime": "" if gone else str(stored.get("runtime") or ""),
         # A retired id saved before (`mercury-3`, an older Gateway id) reads as the id it is now (gateway_tiers.new_id).
-        "model": "" if retired else gateway_tiers.new_id(str(stored.get("model") or "")),
+        "model": "" if gone else gateway_tiers.new_id(str(stored.get("model") or "")),
         "revision": int(stored.get("revision") or 0),
         "updated_at": str(stored.get("updated") or ""),
         "updated_by": str(stored.get("updated_by") or ""),
@@ -1050,6 +1055,8 @@ def env_seed(settings):
     """What the environment asks for on first boot; empty when it asks for nothing."""
     enabled = normalize_enabled(getattr(settings, "enabled_providers", ()))
     runtime, model = getattr(settings, "default_runtime", ""), getattr(settings, "default_model", "")
+    if retired_default(runtime, model):
+        runtime, model = "", ""
     preset = models_preset.normalize(getattr(settings, "models_preset", ""))
     if not enabled and not (runtime or model) and preset in (models_preset.RECOMMENDED, "subscriptions"):
         # The installer's subscription choices mean Claude and ChatGPT (scripts/install.sh --recommended).
@@ -1442,6 +1449,10 @@ def resolve(record, config=None, *, what="This bot"):
 def fill(record, config):
     """`config` with its runtime and model made concrete, or unchanged when nothing resolves."""
     fallback = config.get("fallback")
+    if isinstance(fallback, dict) and retired(fallback.get("harness")):
+        # Saved on Muse Code, which no computer runs: the company's fallbacks take its place.
+        config = {key: value for key, value in config.items() if key != "fallback"}
+        fallback = None
     if isinstance(fallback, dict) and fallback.get("model"):
         # A fallback saved on a retired id (`mercury-3`) runs on the id it is now: the runner never gets the old one.
         config = {**config, "fallback": {**fallback, "model": gateway_tiers.new_id(fallback["model"])}}

@@ -258,6 +258,42 @@ def test_a_meta_key_saved_for_retired_muse_code_reads_as_absent(environment):
     assert chosen["subscription_id"] == cursor["id"]
 
 
+def test_a_retired_meta_key_on_a_computer_leaves_its_listings_and_its_credential_deletes(environment):
+    """A Meta key moved from a computer (migration 20261117061243) and the Paid by pick and grant made for Muse Code: no
+    Operations key line, Paid by or computer assignment shows them, the pick clears, and deleting the key's credential
+    removes the retired subscription with it instead of failing on its reference."""
+    api = setup(environment)
+    add_bot(api, "mailer")
+    machine = computer(api, "Acme box")
+    key = store(api, "META_API_KEY", "meta-synthetic-key-0123456789")
+    retired = call(
+        api, "POST", "model-subscriptions", {"name": "Meta", "kind": "cursor_key", "secret": "meta-01234567"}
+    )["id"]
+    with api.app.state.store.transaction() as c:
+        bot = H.resolve_bot(c, "mailer")["id"]
+        c.execute(
+            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'human:ana')",
+            (bot, machine["runner_id"], H.now()),
+        )
+        c.execute("UPDATE model_subscriptions SET kind='meta_key',credential_id=? WHERE id=?", (key, retired))
+        c.execute("UPDATE credentials SET source=? WHERE id=?", ("computer:" + machine["runner_id"], key))
+        MS._set(c, machine["runner_id"], "musecode", retired, "human:ana")
+        c.execute(
+            "INSERT INTO agent_subscriptions(bot,runtime,kind,subscription_id,set_by,updated_at) "
+            "VALUES(?,'musecode','key',?,'human:ana',?)",
+            (bot, retired, H.now()),
+        )
+        assert machine["runner_id"] not in MS.key_listing(c)
+        given = MS.assignments(c, api.app.state.store.settings)["assignments"]
+        assert not [g for g in given if g["runtime"] == "musecode"]
+    assert "musecode" not in call(api, "GET", "bots/mailer/subscriptions")["subscriptions"]
+    call(api, "PUT", "bots/mailer/subscriptions", {"subscriptions": {"musecode": None}})
+    call(api, "DELETE", f"credentials/{key}")
+    with api.app.state.store.read() as c:
+        assert not c.execute("SELECT 1 FROM agent_subscriptions WHERE runtime='musecode'").fetchone()
+        assert not c.execute("SELECT 1 FROM model_subscriptions WHERE id=?", (retired,)).fetchone()
+
+
 def given_to(api, machine, runtime="codex"):
     with api.app.state.store.read() as c:
         found = c.execute(

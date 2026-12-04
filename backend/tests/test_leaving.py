@@ -97,6 +97,19 @@ def test_remove_records_the_bots_the_preview_listed(api):
     assert manager(api, "cara") == manager(api, "dee") == "ana"
 
 
+def test_a_meta_key_saved_for_retired_muse_code_goes_with_its_owner(api):
+    """Ben still owns the Meta key he saved for Muse Code, a kind Tico no longer lists: Remove takes it with his plans
+    instead of failing the roster write on it."""
+    plan = ben_leaves_with_a_plan_and_two_reports(api)
+    meta = add(api, token="ben-test", name="Ben's Meta")["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET kind='meta_key' WHERE id=?", (meta,))
+    post(api, "humans/ben", {"left": True})
+    with api.app.state.store.read() as c:
+        assert not c.execute("SELECT 1 FROM model_subscriptions WHERE id IN (?,?)", (plan, meta)).fetchone()
+        assert c.execute("SELECT 1 FROM events WHERE action='person.left' AND target='ben'").fetchone()
+
+
 def test_restore_moves_the_reports_back_except_one_moved_by_hand_and_names_the_plan(api):
     ben_leaves_with_a_plan_and_two_reports(api)
     post(api, "humans/ben", {"left": True})

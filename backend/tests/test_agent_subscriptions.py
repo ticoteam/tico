@@ -771,6 +771,30 @@ def test_legacy_pool_keeps_its_usable_binding_and_rotates_with_scoped_reads(api)
         assert limit_lifted(c, store.settings, "ops", turn["id"], now) is None
 
 
+def test_a_fallback_saved_on_retired_muse_code_leaves_the_company_fallbacks(api):
+    """A bot whose named fallback is Muse Code, which no computer runs, falls back as one that names none: on the
+    company's next provider signed in here (Codex), never waiting on Muse."""
+    from backend import bot_settings, harnesses, login_holds
+    from backend.execution import fallback_choice
+
+    setup(api)
+    company(api)
+    plan = add(api)["id"]
+    box = machine(api, signed_in=True)
+    report(api, box, ["ops"], codex=True)
+    on(api, "ops", "claude", "claude-sonnet-5-5")
+    choose(api, "ops", {"kind": "plan", "subscription_id": plan})
+    saved = {"harness": "musecode", "model": "muse-spark-1.3"}
+    assert harnesses.normalize_fallback(saved) is None
+    store = api.app.state.store
+    with store.transaction() as c:
+        bot_settings.update(c, "ops", {"fallback": saved})
+        now = H.now()
+        login_holds.record(c, "", login_holds.subscription_login(plan), "claude", now, reset=H.shift(now, hours=2))
+        config = bot_settings.read(c, "ops")
+        assert fallback_choice(c, store.settings, box["runner_id"], "ops", config) == ("", "codex")
+
+
 def test_pool_uses_next_readable_plan_and_health_reports_only_an_exhausted_pool(api):
     setup(api)
     company(api)
