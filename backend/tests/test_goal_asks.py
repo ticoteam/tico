@@ -93,6 +93,25 @@ def test_a_retired_ask_closes_as_tico_with_its_question_even_when_the_strategy_o
     assert task not in needs_tasks(api, "ana-test")
 
 
+@pytest.mark.parametrize(("kind", "ref"), [("kpi_stale", GA.KPIS_REF), ("why", GA.WHY_REF)])
+def test_a_retired_asks_question_leaves_needs_you_at_upgrade_with_the_goal_asks_job_off(api, kind, ref):
+    """Migration 20261204183113_retire_goal_nag_questions: an older release's stale-KPI or Why ask is not listed as an
+    ordinary question in its person's Needs you, though no pass has closed its task yet."""
+    import importlib
+
+    migration = importlib.import_module("backend.migrations.20261204183113_retire_goal_nag_questions")
+    goal_manager(api)
+    task = filed_by_an_older_release(api, kind, ref)
+    assert task in needs_tasks(api, "ana-test")
+    with api.app.state.store.transaction() as c:
+        migration.up(c)
+        migration.up(c)
+        assert H.task(c, task)["status"] == "open"
+        reasons = c.execute("SELECT cleared_reason FROM question_marks WHERE task_id=?", (task,)).fetchall()
+        assert [r[0] for r in reasons] == ["retired"]
+    assert task not in needs_tasks(api, "ana-test")
+
+
 def bens_proposal(api):
     """A target proposal on Ben's goal, which Ben decides, and its ask."""
     goal_manager(api)

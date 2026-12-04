@@ -1,12 +1,12 @@
 # System routines
 
-System routines are the jobs Tico runs on its own, such as the General Manager report. They appear in one list, separate from bot routines, which are [Automations](routines.md) now. Learn runs in [Maintenance](maintenance.md), with its switch and schedule there; its nightly timer and read-only Automations mirror are retired.
+System routines are the jobs Tico runs on its own, such as Goal asks and the Books check. They appear in one list, separate from bot routines, which are [Automations](routines.md) now. Learn runs in [Maintenance](maintenance.md), with its switch and schedule there; its nightly timer and read-only Automations mirror are retired.
 
-Open **Automations → System jobs** (`#/automations/system-jobs`), a built-in row beside Maintenance; old `#/settings/system`, `#/settings/rules` and `#/settings/routines` links land there too. **General Manager** is on the General Manager's **Settings** tab. The same jobs also show read-only on the Automations page. Everyone who can open Automations sees the flat list of built-in jobs, without group headings. The General Manager's report shows its schedule as **Hourly on weekdays, 08:00–18:00**, and its row says when the General Manager is paused.
+Open **Automations → System jobs** (`#/automations/system-jobs`), a built-in row beside Maintenance; old `#/settings/system`, `#/settings/rules` and `#/settings/routines` links land there too. The same jobs also show read-only on the Automations page. Everyone who can open Automations sees the flat list of built-in jobs, without group headings.
 
 Wake rules are automations now: **What wakes bots** (the built-in rules, read-only) and one **What wakes ...** automation per bot, team, department or task, on the Automations page. A task that is a bot's turn, a person's message, an ask, an answer, an OK asked or given, a needs-action flag and a reply always wake.
 
-**General Manager** shows whether it is on, its last run, and each department's last check, item count and open check task. The owner pauses and resumes it.
+The General Manager runs no job of its own: it is a bot the owner turns on or off on its **Settings** tab, and it acts on tasks only when asked ([General Manager](general-manager.md)).
 
 Search by name, trigger (**WHEN**), action (**THEN**), or department.
 
@@ -34,7 +34,6 @@ The list refreshes when you open the tab and at most once a minute while it stay
 | Row | Who can change it | Available controls |
 |---|---|---|
 | **Goal asks**, **Books check** | Owner or admin | On or off, schedule presets, **Run now** |
-| **General Manager report** | Owner or admin | On or off, schedule presets, **Run now** |
 | **Start fresh when the topic changes** | Owner or admin | On or off |
 | Housekeeping and other fixed built-ins | No switch or schedule editor on this page | Fixed operation; housekeeping cannot be switched off |
 
@@ -47,7 +46,6 @@ Choose from the presets offered on the row:
 | Row | Presets |
 |---|---|
 | **Goal asks**, **Books check** | Every 15 minutes, Hourly, Every 4 hours, Daily at a time |
-| **General Manager report** | Hourly on weekdays 08:00 to 18:00 (the default), Hourly, Every 4 hours, Daily at a time |
 
 Times use company time (Pacific). Leave the time field or press Enter to save it. These rows offer no cron expressions or custom intervals.
 
