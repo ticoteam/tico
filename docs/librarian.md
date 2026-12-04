@@ -75,8 +75,9 @@ the same answer the Market page has always given, which needs no computer): the 
 pages it drew on, which open the note and light up on the graph. Docs and Market each keep their own thread while the page
 is open. The sentence is written by Gemini (`gemini-3.7-flash`) with the server's `GEMINI_API_KEY`; without a key, when the
 call fails, or in rehearsal, the answer is the rows that were pulled. Each model call is a `market.ask` event (the model,
-latency, how many excerpts and how long the question was; never its text) and counts per person per day under the decision
-caps (`TICO_DECISIONS_DAILY_CALLS_*`, counted apart from decisions); over the cap the ask is a 429.
+latency, how many excerpts and how long the question was; never its text) and counts per actor in a sliding 24-hour
+window under `decide.call` (`backend/limits.py`, on its own `market:<actor>` scope apart from decisions); over the limit
+the ask is a 429.
 
 **Bots and the Assistant.** `tico doc ask "question" [--wait 120]`, or the MCP tool `tico_doc_ask`, returns
 `{answer, citations: [{type, title, url_or_id}], covered}`. A bot's question is a direct message to the Librarian flagged

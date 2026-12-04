@@ -579,7 +579,7 @@ describe('A stage’s rules, saved with the pipeline', () => {
     expect(off(within(step(packing, 'Skip this stage when…')).getByRole('textbox', { name: 'Skip this stage when…' }))).toBe(true);
     expect(off(within(step(packing, 'Ready to leave when…')).getByRole('textbox', { name: 'Ready to leave when…' }))).toBe(true);
     expect(within(packing).queryByRole('button', { name: 'Add hard gate' })).toBeNull();
-    expect(off(screen.getByRole('spinbutton', { name: 'Max snoozes' }))).toBe(true);
+    expect(off(screen.getByRole('textbox', { name: 'Prefix' }))).toBe(true);
     land(new Response(JSON.stringify({ pipeline: { ...REC, goal: 'Faster', settings_version: 6 } }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     await waitFor(() => expect(posts).toHaveLength(1));
   });

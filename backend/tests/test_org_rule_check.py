@@ -1573,6 +1573,33 @@ def test_spent_shared_calls_never_leave_a_bots_block_rule_unchecked(ruled, monke
         assert limits.count(c, K.GATE_COMPANY, K.GATE_CALL, 0) == 2
 
 
+def test_advisory_link_checks_use_decide_rules_and_never_spend_reserved_gate_budget(ruled):
+    """Advisory tool/link checks draw from `decide.rules` and non-gate monthly headroom, never `decide.gate`."""
+    from backend import limits, rule_links
+
+    api, judge = ruled
+    color_rule(api)  # Block rule
+    store = api.app.state.store
+    out = rule_links.check_as(
+        store, judge, "bot:ops", "bot:ops", "tool", "tool:crm", "tool_call", "Our favorite color is blue"
+    )
+    assert out["outcome"] == "refused" and len(judge.calls) == 1
+    with store.read() as c:
+        assert limits.count(c, "rules:bots", K.RULES_CALL, 0) == 1
+        assert limits.count(c, K.GATE_COMPANY, K.GATE_CALL, 0) == 0
+        assert limits.count(c, "bot:ops", K.GATE_AUTHOR, 0) == 0
+    # At 80% monthly spend, advisory link checks stop while enforcing Block checks still run in the reserved 20%.
+    store.settings.decisions_monthly_usd = 10.0
+    with store.transaction() as c:
+        H.event(c, H.TICO_ACTOR, "judge.spend", "other@1", {"cost_usd": 8.0})
+    advisory = rule_links.check_as(
+        store, judge, "bot:ops", "bot:ops", "tool", "tool:crm", "tool_call", "Our favorite color is red"
+    )
+    assert advisory["unchecked"] == "budget" and len(judge.calls) == 1
+    enforced = say(api, "Our favorite color is red")
+    assert enforced["held"]["outcome"] == "blocked" and len(judge.calls) == 2
+
+
 def test_two_checks_racing_for_the_last_enforcing_call_admit_one(ruled, monkeypatch):
     from backend import limits
 

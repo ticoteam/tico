@@ -263,16 +263,30 @@ def spent_this_month(c, at=None):
     return round(total, 6)  # a float sum of cents can land a hair under the cap
 
 
-def over_spend_cap(c, settings, at=None):
-    """(spent, cap) when the month's decision spend has reached the cap, else None. A cap of 0 is no cap."""
+# Non-gate Decide callers stop at 80% of the team's monthly USD cap, reserving the top 20% headroom strictly for
+# enforcing Block/Escalate org-rule gates (`gate=True`).
+NON_GATE_SPEND_SHARE = 0.8
+
+
+def spend_limit(c, settings, *, gate: bool = False):
+    """The USD monthly spend limit in force for this caller: 100% of `budget_cap` for enforcing gates (`gate=True`),
+    80% for every non-gate caller so non-gate traffic never starves Block/Escalate gates. 0 is no cap."""
     cap = budget_cap(c, settings)
     if cap <= 0:
+        return 0.0
+    return cap if gate else round(cap * NON_GATE_SPEND_SHARE, 6)
+
+
+def over_spend_cap(c, settings, at=None, *, gate: bool = False):
+    """(spent, limit) when the month's decision spend has reached the caller's cap, else None. A cap of 0 is no cap."""
+    limit = spend_limit(c, settings, gate=gate)
+    if limit <= 0:
         return None
     spent = spent_this_month(c, at)
-    if spent < cap:
+    if spent < limit:
         return None
-    _skip("every caller", f"the month's decision spend ${spent:.2f} has reached the ${cap:.2f} cap")
-    return spent, cap
+    _skip("every caller", f"the month's decision spend ${spent:.2f} has reached the ${limit:.2f} cap")
+    return spent, limit
 
 
 # Calls in flight in this process, as USD reserved for them: a request or batch thread that checks the cap counts
@@ -288,21 +302,24 @@ def reservation(settings, models, state, questions):
     return sum(cost_usd(settings, model, usage) for model in models or [""])
 
 
-def metered(store, models, state, questions, label, call):
+def metered(store, models, state, questions, label, call, *, gate: bool = False):
     """One paid decision call under the team's monthly cap, for every caller (server and Slack gateway alike).
 
+    Non-gate callers (`gate=False`) stop at `NON_GATE_SPEND_SHARE` (80%) of the monthly cap, reserving 20% headroom
+    for enforcing Block/Escalate gates (`gate=True`).
+
     Under one lock per process: read the month's spend from the audit, add the reservations of calls in flight here
-    and this call's own most, refuse `spend_cap` if that is over the cap, else reserve it. After the call its real cost
-    is written as `judge.spend` rows before the reservation is released, so the next check sees one or the other: one
-    for the answer, and one for each answer before it that came back unusable (`paid`), even when no step answered.
-    Another process (the Slack gateway's container) sees this one's calls once they are written, and admits its own
-    only if they fit too; so the cap can be passed by at most one process's calls in flight, each at most its
-    reservation. That bound is for the two processes that ask today, the server and the Slack gateway: each further
-    process with its own meter can add its own calls in flight on top. A call stays within its reservation because
-    every transport caps the answer at MAX_OUTPUT_TOKENS; a provider's own reported cost can still be higher."""
+    and this call's own most, refuse `spend_cap` if that is over the caller's limit, else reserve it. After the call
+    its real cost is written as `judge.spend` rows before the reservation is released, so the next check sees one or
+    the other: one for the answer, and one for each answer before it that came back unusable (`paid`), even when no
+    step answered. Another process (the Slack gateway's container) sees this one's calls once they are written, and
+    admits its own only if they fit too; so the cap can be passed by at most one process's calls in flight, each at
+    most its reservation. That bound is for the two processes that ask today, the server and the Slack gateway: each
+    further process with its own meter can add its own calls in flight on top. A call stays within its reservation
+    because every transport caps the answer at MAX_OUTPUT_TOKENS; a provider's own reported cost can still be higher."""
     settings = store.settings
     with store.read() as c:
-        cap = budget_cap(c, settings)
+        cap = spend_limit(c, settings, gate=gate)
     reserved = reservation(settings, models, state, questions) if cap > 0 else 0.0
     with _METER:
         if cap > 0:
@@ -314,7 +331,7 @@ def metered(store, models, state, questions, label, call):
                 )
                 raise J.JudgeError(
                     "spend_cap",
-                    f"Decide has cost ${spent:.2f} this month; the team's cap is ${cap:.2f} until the 1st (UTC)",
+                    f"Decide has cost ${spent:.2f} this month; the cap is ${cap:.2f} until the 1st (UTC)",
                     429,
                 )
         _RESERVED[0] += reserved
@@ -534,18 +551,19 @@ def primary_engine(settings, store=None, vault=None):
     return ordered([gateway(settings, store, vault), jev(settings)])
 
 
-def server_engine(store, c, primary=None, first_only=False):
+def server_engine(store, c, primary=None, first_only=False, *, gate: bool = False):
     """The decision model every server-side caller uses, or None for "carry on as if Decide were off": rehearsal, no
     model at all, a demo, or the month's spend at the cap. `primary` is Jev (`primary_engine(settings)`, or the test's
     fake). If all configured decision providers fail, the call raises `J.JudgeError` and the caller
     treats it as no answer. Each call goes through `metered`, so a batch that reuses one engine (listening, learnings)
     stops at the cap call by call; each result carries `cost_usd`. `first_only`: ask only the first provider, never
-    another after it fails (a link check's one call, backend/rule_links.py: a failure is unchecked)."""
+    another after it fails (a link check's one call, backend/rule_links.py: a failure is unchecked). `gate`: True only
+    for a bot's enforcing Block/Escalate org-rule check, which may draw from the top 20% reserved monthly headroom."""
     settings = store.settings
     # A demo's provider keys are made up (demo_sections/services.py): asking with them is a refused key or a timeout,
     # never an answer, and a seed that waits on either builds a different company from run to run. The seed's own app
     # runs with `demo` off (it takes writes), so it says `demo_build`.
-    if settings.rehearsal or settings.demo or settings.demo_build or over_spend_cap(c, settings):
+    if settings.rehearsal or settings.demo or settings.demo_build or over_spend_cap(c, settings, gate=gate):
         return None
     steps = live(primary, c, settings)[: 1 if first_only else None]
     chain = ordered(steps)
@@ -554,7 +572,7 @@ def server_engine(store, c, primary=None, first_only=False):
     asks_as = step_models(steps)
 
     def engine(state, questions, label=None):
-        return metered(store, asks_as, state, questions, label, lambda: chain(state, questions, label))
+        return metered(store, asks_as, state, questions, label, lambda: chain(state, questions, label), gate=gate)
 
     engine.model, engine.provider = asks_as[0], getattr(chain, "provider", "")
     return engine

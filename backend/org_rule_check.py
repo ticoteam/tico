@@ -367,10 +367,13 @@ def _cached(raw):
     return list(data), []
 
 
-def gates(rules, draft, is_person):
-    """Whether a check is a bot's enforcing check: not a draft, not a person's own write, and a Block or Escalate rule
-    among `rules`. Only such a check fails closed, so only it spends the reserved `decide.gate` room and slots."""
-    return not draft and not is_person and any(r.get("if_broken") in ("block", "escalate") for r in rules)
+def gates(rules, draft, is_person, advisory=False):
+    """Whether a check is a bot's enforcing check: not a draft, not a person's own write, not advisory (log-only), and
+    a Block or Escalate rule among `rules`. Only such a check fails closed, so only it spends the reserved
+    `decide.gate` room, reserved monthly spend headroom, and enforcing slots."""
+    return (
+        not draft and not is_person and not advisory and any(r.get("if_broken") in ("block", "escalate") for r in rules)
+    )
 
 
 def _gate_scope(author):
@@ -619,6 +622,7 @@ def check_as(
     origin=None,
     most_calls=None,
     first_only=False,
+    advisory=False,
     matched_rules: list[tuple[str, int]] | None = None,
 ):
     """Check one output held as `principal` (a person or a bot). `sender` is who made it and `via` the route
@@ -715,11 +719,11 @@ def check_as(
                 return {**verdict, "outcome": "too_large", "broken": [r["id"] for r in rules]}
             if most_calls is not None and len(batches) > most_calls:
                 return {**verdict, "outcome": "unchecked", "error": "too_many_calls"}
-            engine = B.server_engine(store, c, primary, first_only=first_only)
+            gate = gates(rules, draft, is_person, advisory=advisory)
+            engine = B.server_engine(store, c, primary, first_only=first_only, gate=gate)
             if engine is None:
-                capped = B.over_spend_cap(c, store.settings)
+                capped = B.over_spend_cap(c, store.settings, gate=gate)
                 return {**verdict, "outcome": "unchecked", "error": "budget" if capped else "no_engine"}
-            gate = gates(rules, draft, is_person)
         reserved = reserve_gate(store, author, len(batches)) if gate else reserve_rules(store, is_person, len(batches))
         if not isinstance(reserved, list):
             return {**verdict, "outcome": "unchecked", "error": "day_cap"}
