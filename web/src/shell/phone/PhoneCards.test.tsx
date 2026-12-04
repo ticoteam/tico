@@ -7,6 +7,7 @@ import { queryClient } from '@/data';
 import { Dock } from '@/kit/Dock';
 import { useCards } from '@/kit/Popover';
 import { forgetPlaces } from '@/lib';
+import { closeKeyboard } from '@/lib/keyboard';
 import { arrangementFor } from '@/shell/arrangement';
 import { Frame, foldSheet } from '@/shell/Frame';
 import { Sheet } from '@/shell/Sheet';
@@ -510,6 +511,22 @@ describe('phone: the bar while typing', () => {
       act(() => box.focus());
       expect(typing()).toBe('page');
       act(() => box.blur());
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(typing()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the iPhone app closing the keyboard with a drag brings the bar back, though the page is not told of the blur', () => {
+    vi.useFakeTimers();
+    try {
+      render(cards({ page: <div className="chat-page"><textarea aria-label="Message the page" /></div> }));
+      act(() => screen.getByRole('textbox', { name: 'Message the page' }).focus());
+      expect(typing()).toBe('page');
+      act(() => closeKeyboard());
       act(() => {
         vi.advanceTimersByTime(100);
       });
