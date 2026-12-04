@@ -8,7 +8,6 @@ def seed(b):
     task = b.tasks["paid-budget"]
     pages = b.call("GET", "pages?bot=growth-manager")["pages"]
     b.call("PATCH", "pages/" + pages[0]["file_id"], {"audience": {"people": ["ana"]}})
-    b.call("POST", "pins", {"place": "task:" + task, "item": "page:" + pages[0]["file_id"]})
     b.call("POST", "pages/" + pages[0]["file_id"] + "/links", {"target": "task:" + task, "role": "Spec"})
     sent = b.call("POST", f"tasks/{task}/make-page", {"text": "Make a page for the holiday ad-budget review."})[
         "message"

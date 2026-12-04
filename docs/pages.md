@@ -218,14 +218,13 @@ live blocks' job.
   **Chat** opens first. **Files** lists linked pages and task files and offers **Link a page or file** and **New page**.
   Other page documents and Markdown files have their own tabs.
   **Make page** sends a description to your Assistant in a fresh session and temporary workspace. It acts with
-  your normal rights, reads task references through the normal tools, and publishes and pins the page with you as
-  author. The page gets the normal task audience; copying source content is accepted and does not narrow it.
+  your normal rights, reads task references through the normal tools, and publishes the page linked to the task with
+  you as author. The page gets the normal task audience; copying source content is accepted and does not narrow it.
   The request shows progress or **Not made · Open chat**. An older runner leaves it queued with
-  **Update this computer to make pages · Retry** until updated. A full task (60 pins) refuses the request or
-  publication without storing a page. Publishing unchanged HTML adds no version.
+  **Update this computer to make pages · Retry** until updated. Publishing unchanged HTML adds no version.
 - **Library › Files** shows page links and writers. Filter by **Kind**, **Linked to** or **Written by**.
-- **Pinned** to the Dashboard, a team page or a bot's sidebar ([Company](overview.md)), a page shows as a card there.
-  The full view lists where it is pinned, among the places the reader may open.
+- **Pinned** to a bot's sidebar ([Company](overview.md#sidebar-cards-and-pins)), a page shows as a card there. Pinning
+  never changes who may read it. The full view lists the sidebars it is pinned to that the reader may open.
 
 Pages show inline when the install has a visual address (`TICO_VISUAL_ORIGIN`) or Tico file hosting
 ([Visuals in replies](visuals.md#self-hosting)). Without either, a page is an **Open** card with its title and status

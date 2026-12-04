@@ -304,65 +304,6 @@ def test_external_page_changes_check_the_pages_stored_task(api, external_work, m
     assert result.status_code == 200, result.text
 
 
-def _external_task_pins_and_cards_check_their_stored_place(api, external_work, mutation):
-    token, task, other = external_work
-    cards = [
-        post(
-            api,
-            "cards",
-            {"template": "tasks_by_status", **({} if mutation == "add" else {"place": "task:" + row["id"]})},
-            token,
-        )
-        for row in (task, other)
-    ]
-    page = (
-        post(api, "pages", {"name": "report.html", "scope": "bot", "text": "<h1>Report</h1>"}, token)["page"]
-        if mutation == "add_page"
-        else None
-    )
-    hold_external(api, task)
-
-    def write(row, card):
-        place = "task:" + row["id"]
-        cid, pid = card["card"]["id"], card.get("pin")
-        if mutation in ("add", "add_page"):
-            item = "page:" + page["file_id"] if mutation == "add_page" else "card:" + cid
-            path, body, method = "pins", {"place": place, "item": item}, "post"
-        elif mutation in ("edit", "remove"):
-            path, body, method = (
-                "pins/" + pid,
-                {"size": "large"} if mutation == "edit" else {},
-                "patch" if mutation == "edit" else "delete",
-            )
-        elif mutation == "order":
-            path, body, method = "places/" + place + "/order", {"ids": [pid]}, "post"
-        elif mutation in ("card_edit", "card_delete"):
-            path, body, method = (
-                "cards/" + cid,
-                {"title": "Updated"} if mutation == "card_edit" else {},
-                "patch" if mutation == "card_edit" else "delete",
-            )
-        else:
-            path, body, method = "cards", {"template": "done_per_week", "place": place}, "post"
-        return api.request(method, "/api/v2/" + path, json=body, headers=headers(token))
-
-    with api.app.state.store.read() as c:
-        before = {
-            table: [tuple(r) for r in c.execute(f"SELECT * FROM {table} ORDER BY id")] for table in ("cards", "pins")
-        }
-    result = write(task, cards[0])
-    assert result.status_code == 403, result.text
-    assert result.json()["error"]["code"] == "quarantined"
-    with api.app.state.store.read() as c:
-        for table, rows in before.items():
-            assert [tuple(r) for r in c.execute(f"SELECT * FROM {table} ORDER BY id")] == rows
-    result = write(other, cards[1])
-    assert result.status_code == 200, result.text
-    post(api, "bots/scout/quarantine/clear", {})
-    result = write(task, cards[0])
-    assert result.status_code == 200, result.text
-
-
 def test_external_requester_add_and_message_backed_note_cancel_respect_the_task_hold(api, external_work):
     token, task, other = external_work
     notes = []
@@ -391,11 +332,12 @@ def test_external_requester_add_and_message_backed_note_cancel_respect_the_task_
 
 
 def test_external_page_pins_check_the_files_task_even_at_an_unheld_place(api, external_work):
+    """Pinning a held task's page to the bot's own sidebar is a write on that task's file: refused, nothing written."""
     from backend.tests.helpers.cards import page
 
     token, task, other = external_work
     fid = page(api, H.actor_id(task["owner_id"]), task=task["id"])
-    body = {"place": "task:" + other["id"], "item": "page:" + fid}
+    body = {"place": task["owner_id"], "item": "page:" + fid}
     hold_external(api, task)
     with api.app.state.store.read() as c:
         before = c.execute("SELECT count(*) FROM bot_file_activity WHERE file_id=?", (fid,)).fetchone()[0]
@@ -1096,16 +1038,6 @@ def test_external_thread_mutations_check_the_stored_thread_task(api, external_wo
         external_work,
         ["create", "subthread", "rename", "read", "read-all", "follow", "unfollow", "pin", "unpin"],
         _external_thread_mutations_check_the_stored_thread_task,
-    )
-
-
-def test_external_task_pins_and_cards_check_their_stored_place(api, external_work):
-    """Every task pins and cards route is fenced for a held task, one fresh task and hold per route."""
-    _every(
-        api,
-        external_work,
-        ["add", "add_page", "edit", "remove", "order", "card_edit", "card_delete", "card_add"],
-        _external_task_pins_and_cards_check_their_stored_place,
     )
 
 

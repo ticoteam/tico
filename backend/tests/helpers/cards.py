@@ -40,3 +40,15 @@ def patch(api, path, body, token="ana-test", expected=200):
     r = api.patch("/api/v2/" + path, json=body, headers=headers(token))
     assert r.status_code == expected, r.text
     return r.json()
+
+
+def legacy_pin(api, place, item):
+    """A pin at a place retired since (the Dashboard, a team, task, Growth or Company page), as an old database holds
+    it: no route makes one any more (backend/cards.py)."""
+    pid = H.new_id()
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO pins(id,place,item,position,size,made_by,created_at) VALUES(?,?,?,0,'medium','human:ana',?)",
+            (pid, place, item, H.now()),
+        )
+    return pid

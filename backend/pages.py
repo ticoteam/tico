@@ -243,6 +243,23 @@ def forget_audience_member(c, actor, field, ident):
     api_tools.forget_audience_member(c, actor, field, ident)  # tools' Who can see it, the same audience shape
 
 
+def drop_task_pin(c, fid, place):
+    """Take the page's pin at a task (from before a task was no place) off with its related link: the pin lists the page
+    in the task's files (page_links.TASK_FILE_IDS). Old exact-title labels on the task found the page through it, so they
+    are tied to the page first (files.retain_page_label_sources) and stay hidden from whoever may not read it."""
+    from .file_library import has_pins
+    from .files import retain_page_label_sources
+
+    item = "page:" + fid
+    if not has_pins(c) or not c.execute("SELECT 1 FROM pins WHERE place=? AND item=?", (place, item)).fetchone():
+        return False
+    row = c.execute("SELECT id,title,task_id,state FROM bot_files WHERE id=?", (fid,)).fetchone()
+    if row and row["state"] != "deleted":  # deletion tied them already, before it erased the title
+        retain_page_label_sources(c, row, {place.partition(":")[2]})
+    c.execute("DELETE FROM pins WHERE place=? AND item=?", (place, item))
+    return True
+
+
 class Pages:
     def __init__(self, app, store, auth, files):
         self.app, self.store, self.auth, self.files = app, store, auth, files
@@ -553,15 +570,6 @@ class Pages:
                 H._writer(c, editor.actor, task_id=old["task_id"])
                 c.execute("UPDATE pages SET replaced_by_id=?,updated_at=? WHERE file_id=?", (row["id"], now, old["id"]))
                 self.files.activity(c, old["id"], editor.actor, "modified", now=now, detail={"replaced_by": row["id"]})
-            if linked_task and row["task_id"] == linked_task:
-                if (
-                    who.via == "assistant"
-                    and not c.execute(
-                        "SELECT 1 FROM pins WHERE place=? AND item=?", ("task:" + linked_task, "page:" + row["id"])
-                    ).fetchone()
-                ):
-                    self.require_pin_space(c, linked_task)
-                self.pin_to_task(c, row, linked_task, actor=who.actor if who.via == "assistant" else None)
             shown = self.view(
                 c,
                 editor,
@@ -734,6 +742,8 @@ class Pages:
                 changed = True  # taken off above
             elif remove:
                 changed = page_links.unlink(c, fid, selected, chosen_role, who.actor)
+                if kind == "task" and chosen_role == "related":
+                    changed = drop_task_pin(c, fid, selected) or changed
             else:
                 changed = page_links.link(c, fid, selected, chosen_role, who.actor)
             if changed and kind == "task" and chosen_role not in ("related", "writer"):
@@ -802,36 +812,16 @@ class Pages:
                 raise
             raise missing from None
         selected = "task:" + ident
-        if not page_links.unlink(c, fid, selected, chosen_role, who.actor):
+        removed = page_links.unlink(c, fid, selected, chosen_role, who.actor)
+        if chosen_role == "related":
+            removed = drop_task_pin(c, fid, selected) or removed
+        if not removed:
             raise missing
         from . import task_pages
 
         task_pages.submit(c, ident, chosen_role, fid, None, who.actor)
         H.event(c, who.actor, "page.unlink", fid, {"target": selected, "role": chosen_role, "unread": True})
         return {"page": None}
-
-    @staticmethod
-    def require_pin_space(c, task):
-        if c.execute("SELECT count(*) FROM pins WHERE place=?", ("task:" + task,)).fetchone()[0] >= cards.PLACE_MAX:
-            raise Problem("conflict", f"This task has {cards.PLACE_MAX} pins", 409)
-
-    @staticmethod
-    def pin_to_task(c, row, task, *, actor=None):
-        """A page published with --task is pinned at the top of that task, by its bot, once. A task place never
-        widens who reads the page (backend/cards.py WIDENING)."""
-        actor = actor or "bot:" + row["bot_id"]
-        place, item = "task:" + task, "page:" + row["id"]
-        count = c.execute("SELECT count(*) FROM pins WHERE place=?", (place,)).fetchone()[0]
-        if (
-            count >= cards.PLACE_MAX
-            or c.execute("SELECT 1 FROM pins WHERE place=? AND item=?", (place, item)).fetchone()
-        ):
-            return
-        c.execute(
-            "INSERT INTO pins(id,place,item,position,size,made_by,created_at) VALUES(?,?,?,?,?,?,?)",
-            (H.new_id(), place, item, count, "medium", actor, H.now()),
-        )
-        cards.file_activity(c, row["id"], actor, "pinned", place)
 
     def may_manage(self, c, who, row):
         return may_manage(c, self.auth, who, row)

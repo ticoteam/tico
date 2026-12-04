@@ -167,12 +167,12 @@ def test_the_dates_are_written_once_each(api):
     assert done["source_at"] and done["month_at"] and done["done_at"] and not done["numbers_seen_at"]
     get(api, "growth/settings")  # not a numbers read
     assert not recorded(api)["numbers_seen_at"]
-    get(api, "places/growth", token="ben-test")
+    get(api, "growth/numbers", token="ben-test")
     seen = recorded(api)
     assert seen["numbers_seen_at"] and seen["numbers_seen_by"] == "human:ben"
     for path in READS:
         get(api, path)
-    get(api, "places/growth")
+    get(api, "growth/numbers")
     assert recorded(api) == seen
 
 

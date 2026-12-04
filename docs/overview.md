@@ -2,43 +2,26 @@
 
 Open Company from the desktop sidebar or the mobile More menu (it was called Overview; ⌘K still finds it by that name).
 It is where Tico opens. Strategy, Finance (for those who see it) and Growth sit under it in the sidebar; its chevron
-folds them, kept per browser. Company is one page (`#/home`), with no tabs: your own cards and pages, the
-[Floor](#floor) first. The addresses of the
+folds them, kept per browser. Company is one page (`#/home`), with no tabs: the company's figures across the top, then
+the [Floor](#floor). The addresses of the
 views it once had (`#/overview`, `#/overview/floor`, `#/overview/campus`, `#/overview/graph`, `#/overview/factories`)
 open it. The team chart is on Strategy › Org (`#/strategy/org`), goals by teammate on Strategy › Goals and rules by
 teammate on Rules › Company.
 
-## Your Company page
+## Sidebar cards and pins
 
-Company is yours alone: the place `person:<id>` (`person:me` in the API, CLI and tools). Only you read and arrange it;
-Agent Ops and the Assistant arrange it for you when you ask. Nobody else, an admin included, can open it or learn what is
-pinned there. A pin there widens nothing: every card and page on it is read with your own rights, so it never shows you
-something you could not already read. You pin only cards you made and pages you may read.
+An agent's sidebar is the one place pages and cards are pinned: the place `bot:<slug>` (`backend/cards.py`). Whoever may
+Read the bot sees it; the bot itself, or a person who manages it, arranges it. A bot's sidebar pins are its sidebar
+widgets: `page:<file id>` and `card:<id>` beside Tasks, Updates and Files, any number, and the built-ins may be hidden
+so the sidebar is only pages. The Assistant's sidebar keeps its own widgets. The places that came before it (the
+Dashboard, the Growth page, team pages, tasks and a person's Company page) are no place: reading or pinning to one is
+refused.
 
-Unarranged, it shows the **Floor**, full width, then **Needs attention** (your Needs you list), **Unread threads**, **My
-tasks** (open tasks you own, the soonest due first), **Updates** (the newest you may read, with your unread count) and
-**Latest pages**. A Company page saved before the Floor was a card got it once, first and full width. The Floor is a card
-like the others: **Edit** in ⋯ moves it, resizes it or removes it, and **+ Card** adds it back. It goes on Company only,
-once.
-
-## Team pages and cards
-
-A team page (`#/team/<group>`, opened from the team's name in the sidebar tree; its arrow still folds it) is a grid of
-pinned cards and pages for one group, arranged the same way as Company. Each is a place (`backend/cards.py`):
-
-| Place | Who sees it | Who arranges it |
-|---|---|---|
-| `dashboard` | Everyone, through the API only: no page in the app shows it | The owner and admins |
-| `growth` | Everyone (the [Growth page](growth.md), `#/growth`) | The owner, admins, and a bot acting as itself, which pins only its own cards there |
-| `team:<group>` | Whoever may Read the group: **Seen by** opens the group's Access (permissions.md, People and groups) | The owner, admins, and a person who leads the group or a group above it |
-| `bot:<slug>` | Whoever may Read the bot | The bot itself, or a person who manages it |
-| `task:<id>` | Whoever may read the task | The owner, requester, a person who can move tasks, or the org owner; a bot only tasks it owns or requested, acting as itself |
-| `person:<id>` | That person only (Company) | That person, or Agent Ops and the Assistant acting for them |
-
-A team page nobody arranged shows Tasks by status, Done per week and Needs you for its team; the Growth page shows its
-default growth cards (see [growth.md](growth.md)). The first change saves them as real pins. Arranging: drag a card by its grip, and its
-⋯ menu edits it, resizes it (small, medium, large) or removes it; **Add card** and **Add page** add one. On a phone the
-grid is one column.
+**Pinning never changes who may read a page.** Every card and page on a sidebar is read with the reader's own rights,
+so it never shows anyone something they could not already read. A bot pins only its own pages and cards; a person who
+manages it pins pages and cards they may read. Each pin and unpin of a page is in the file's activity (docs/files.md),
+and a page's full view lists the sidebars it is pinned to. Linking a page to a task is a page link (docs/pages.md),
+not a pin.
 
 **Cards** are Tico's own templates with settings Tico checks; none runs a query:
 
@@ -56,43 +39,20 @@ grid is one column.
 | Unread threads | Threads with something new for the reader: unread (a human message or one addressed to them) first, then bot activity | count (1 to 10) |
 | My tasks | Open tasks the reader owns, the soonest due first | count (1 to 10) |
 | Updates | The newest updates the reader may read, and how many are unread | count (1 to 10) |
-| Floor | The [Floor](#floor), drawn with the reader's rights; on Company only, once | none |
-| Growth number | One [Growth](growth.md) metric for the month picked on the Growth page, with its change and a sparkline | metric, channel (a slug; empty for all) |
-| Growth funnel | The five funnel stages' KPIs, their conversion, and the North Star | none |
-| Growth channels | Each channel's new customers, CAC and LTV:CAC for the month, with its open tests | count (1 to 20) |
-| Growth retention | Cohort retention at 30, 90 and 180 days | months (3 to 12) |
-| Growth board | Open growth ideas by their label: Live, Working, Measuring, In development, On deck | count per lane (1 to 5) |
-
-The growth cards go on the Growth page only; a growth card at any other place is refused.
 
 Every card is drawn for whoever reads it, from what they may already see: tasks they may read, their own Needs you, KPIs
 whose owner they may read, automations they may see. Spend shows to the owner and admins, and to a lead for a group they
 lead. A card that shows the reader nothing is hidden for them.
 
-**Pins** put a page (`page:<file id>`) or a card (`card:<id>`) at a place, in order and at a size. The pinning rule keeps
-a page's data from spreading on its own: a bot pins only its own pages to its sidebar, and its own cards to its sidebar
-or a task it holds or asked for. A person pins to a team page, and a page they pin there may be read by that place's
-audience; a private task's file is never pinned there. Each pin and unpin of a page is in the file's
-activity (docs/files.md).
-A page published with `--task` pins itself to the top of that task; a page's full view says where it is pinned.
-Any person or bot acting as itself who can read a task may link a page they can read there. Task pins widen nothing.
-This uses the task place's `can_link` flag; `can_edit` still controls arranging pins and creating cards.
-Unlinking is for whoever linked it, the task's owner or requester, or the org owner.
-A bot's sidebar pins are its sidebar widgets: `page:<file id>` and `card:<id>` beside Tasks, Updates and Files, any
-number, and the built-ins may be hidden so the sidebar is only pages. The Assistant's sidebar keeps its own widgets.
-
-People change cards from the ⋯ menu; bots and Agent Ops (with the rights of the person who asked) use `tico card
+People change a sidebar from its ⋯ menu; bots and Agent Ops (with the rights of the person who asked) use `tico card
 list|add|update|remove` and `tico pin add|update|remove`, the `tico_card_*` and `tico_pin_*` tools, or the API:
-`GET|PUT /api/v2/places/{place}`, `POST /api/v2/places/{place}/order`, `POST /api/v2/pins`,
+`GET /api/v2/places/{place}`, `POST /api/v2/places/{place}/order`, `POST /api/v2/pins`,
 `PATCH|DELETE /api/v2/pins/{id}`, `GET|POST /api/v2/cards`, `PATCH|DELETE /api/v2/cards/{id}` and
-`GET /api/v2/cards/choices`. `GET /api/v2/places/growth?month=YYYY-MM` reads the Growth page for one month and answers
-`month` and `months` for its picker; `GET /api/v2/cards/choices?place=growth` adds the growth templates, the metrics and
-the live channels, and `?place=person:me` adds the Floor. Tests: `backend/tests/test_cards.py`,
-`backend/tests/test_my_dashboard.py`, `backend/tests/test_growth_cards.py`.
+`GET /api/v2/cards/choices`. Tests: `backend/tests/test_cards.py`, `backend/tests/test_my_dashboard.py`.
 
 ## Floor
 
-The **Floor**, Company's first card, draws the work as it stands. Each factory you can see is a hall, with its name set large and faint and a dim
+The **Floor**, on Company, draws the work as it stands. Each factory you can see is a hall, with its name set large and faint and a dim
 org chart: its manager (the factory's own, else the one most of its pipelines have) over its reports on the
 org chart and the teammates holding its work. Each live pipeline is a line, and each work stage a small stack of boxes standing on it, as tall as the stage is
 full: relative, not one box a task, and never taller than eight (1, 3, 10 and 50 tasks stand at 1, 3, 6 and 8 boxes).

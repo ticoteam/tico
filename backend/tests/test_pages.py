@@ -139,16 +139,17 @@ def test_a_replaced_page_names_its_replacement_only_to_readers_who_may_see_it(ap
     assert page(api, other, name="f.html", replaces=old).status_code == 404
 
 
-def test_a_page_filed_on_a_task_is_pinned_to_its_top_and_says_where_it_is_pinned(api):
+def test_a_page_filed_on_a_task_lists_on_it_once_and_is_pinned_nowhere(api):
     _, attempt = turn(api)
     task = post(api, "tasks", {"owner": "ops", "title": "Q3 launch", "body": "x", "private": True}, token="ben-test")
     made = page(api, attempt, name="launch.html", task=task["id"])
     assert made.status_code == 200, made.text
     fid = made.json()["page"]["file_id"]
     page(api, attempt, name="launch.html", task=task["id"], data=HTML + b"<p>v2</p>")  # a new version: one pin
-    place = api.get("/api/v2/places/task:" + task["id"], headers=headers("ben-test")).json()
-    assert [(p["item"], p["page"]["version"]) for p in place["pins"]] == [("page:" + fid, 2)]
-    assert read(api, fid, "ben-test").json()["pinned"] == [{"place": "task:" + task["id"], "label": "Q3 launch"}]
+    listed = api.get("/api/v2/pages?task=" + task["id"], headers=headers("ben-test")).json()["pages"]
+    assert [p["file_id"] for p in listed] == [fid]
+    shown = read(api, fid, "ben-test").json()
+    assert shown["page"]["version"] == 2 and shown["pinned"] == []
     assert read(api, fid, "cara-test").status_code == 404  # a private task's page
 
 
@@ -157,8 +158,10 @@ def test_latest_pages_lists_current_pages_only(api):
     old = page(api, attempt).json()["page"]["file_id"]
     new = page(api, attempt, name="weekly-2.html", data=HTML + b"<p>v2</p>", replaces=old).json()["page"]["file_id"]
     publish(api, attempt, name="notes.html", text="<p>not a page</p>")  # an HTML file, never published as a page
-    pins = api.get("/api/v2/places/dashboard", headers=headers("ben-test")).json()["pins"]
-    latest = next(p["card"]["data"] for p in pins if p["card"]["template"] == "latest_pages")
+    card = api.post("/api/v2/cards", json={"template": "latest_pages", "place": "bot:ops"}, headers=headers())
+    assert card.status_code == 200, card.text
+    shown = api.get("/api/v2/cards?ids=" + card.json()["card"]["id"], headers=headers("ben-test")).json()
+    latest = shown["cards"][0]["data"]
     assert [p["file_id"] for p in latest["pages"]] == [new]
 
 

@@ -317,7 +317,7 @@ def write_widgets(ctx, bot, widgets):
 
     c, settings, who = ctx.c, ctx.settings, ctx.who
     if any(ITEM.fullmatch(w["id"]) for w in widgets) and personal(settings, bot):
-        raise bad("The Assistant's sidebar holds its own widgets; pin pages to a bot or a team page")
+        raise bad("The Assistant's sidebar holds its own widgets; pin pages to another agent's sidebar")
     was = stored(c, settings, who, bot)
     tabs = was["tabs"] if was else json.dumps([legacy(t) for t in DEFAULT])
     c.execute(

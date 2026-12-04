@@ -1,7 +1,7 @@
-"""Built-in cards and pins (backend/cards.py): a card shows each reader only what they may already see; the pinning
-rule (a bot pins only its own pages and cards to its own sidebar or task, a person who arranges the place pins to the
-Dashboard and team pages); a page pinned there by a person is readable by the place's audience, never a private
-task's file; a team page's audience; and pages and cards as bot sidebar widgets."""
+"""Built-in cards and an agent's sidebar pins (backend/cards.py): a card shows each reader only what they may already
+see; the pinning rule (a bot pins only its own pages and cards to its own sidebar, a person who manages the bot pins
+there); pinning a page widens nobody's read; the retired places are no place; and pages and cards as bot sidebar
+widgets."""
 
 import re
 from types import SimpleNamespace
@@ -10,33 +10,52 @@ import pytest
 
 from backend.tests.helpers.api import as_member, get, headers, post, put, restrict, setup_attempt  # noqa: F401
 from backend.tests.helpers.groups import send
-from backend.tests.helpers.cards import delete, page, patch, place, task
+from backend.tests.helpers.cards import delete, legacy_pin, page, patch, place, task
 
 
-def cards_of(view):
-    return [(p["card"]["template"], p["card"]["settings"].get("team", "")) for p in view["pins"] if "card" in p]
+def card_on(api, template, place="bot:ops", token="ana-test", **body):
+    return post(api, "cards", {"template": template, "place": place, **body}, token)["card"]
 
 
-def test_the_dashboard_starts_with_its_defaults_and_counts_only_what_each_reader_may_read(api):
+def shown(api, template, token="ana-test", where="bot:ops"):
+    return next(p["card"] for p in place(api, where, token)["pins"] if p.get("card", {}).get("template") == template)
+
+
+def test_a_card_on_a_sidebar_counts_only_what_each_reader_may_read(api):
     task(api, "bot:ops", "Ops work")
     task(api, "bot:inbox", "Mail work")  # inbox is Ana's alone
-    view = place(api, "dashboard", "cara-test")
-    assert view["saved"] is False and view["can_edit"] is False
-    assert cards_of(view) == [("tasks_by_status", ""), ("done_per_week", ""), ("needs_you", ""), ("latest_pages", "")]
-    assert all(p["id"] is None for p in view["pins"])
-    counts = lambda v: v["pins"][0]["card"]["data"]["counts"]  # noqa: E731
-    assert counts(view) == {"open": 1, "done": 0}
-    assert counts(place(api, "dashboard"))["open"] == 2
-    assert len(view["pins"][1]["card"]["data"]["weeks"]) == 8
-    # Saving makes the defaults real; a member arranges nothing.
-    put(api, "places/dashboard", {}, "cara-test", expected=403)
-    saved = put(api, "places/dashboard", {})
-    assert saved["saved"] is True and all(p["id"] for p in saved["pins"])
-    assert [p["item"].startswith("card:") for p in saved["pins"]] == [True] * 4
+    card_on(api, "tasks_by_status")
+    card_on(api, "done_per_week")
+    view = place(api, "bot:ops", "cara-test")
+    assert view["kind"] == "bot" and view["saved"] is True and view["can_edit"] is False
+    assert shown(api, "tasks_by_status", "cara-test")["data"]["counts"] == {"open": 1, "done": 0}
+    assert shown(api, "tasks_by_status")["data"]["counts"]["open"] == 2
+    assert len(shown(api, "done_per_week", "cara-test")["data"]["weeks"]) == 8
+
+
+@pytest.mark.parametrize("retired", ["dashboard", "growth", "team:product", "task:t1", "person:me", "person:ana"])
+def test_the_retired_places_are_no_place(api, retired):
+    """Only an agent's sidebar is a place: the Dashboard, Growth, team, task and Company places are gone, read or
+    written, and a pin left at one in the database is no pin."""
+    get(api, "places/" + retired, expected=404)
+    post(api, "pins", {"place": retired, "item": "page:" + page(api, "ops")}, expected=404)
+    post(api, "cards", {"template": "tasks_by_status", "place": retired}, expected=404)
+    post(api, "places/" + retired + "/order", {"ids": []}, expected=404)
+    assert api.put("/api/v2/places/" + retired, json={}, headers=headers()).status_code == 405
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO pins(id,place,item,position,size,made_by,created_at) "
+            "VALUES('old-pin',?,'page:x',0,'medium','human:ana','2026-01-01')",
+            (retired,),
+        )
+    patch(api, "pins/old-pin", {"size": "large"}, expected=404)
+    delete(api, "pins/old-pin", expected=404)
 
 
 def test_place_server_timing_names_only_card_kinds(api):
-    response = api.get("/api/v2/places/person%3Ame", headers=headers())
+    card_on(api, "tasks_by_status")
+    card_on(api, "updates")
+    response = api.get("/api/v2/places/bot%3Aops", headers=headers())
     assert response.status_code == 200, response.text
     entries = response.headers["Server-Timing"].split(", ")
     assert all(re.fullmatch(r"[a-z0-9-]+;dur=\d+\.\d", entry) for entry in entries)
@@ -49,23 +68,28 @@ def test_place_server_timing_names_only_card_kinds(api):
     assert re.fullmatch(r"auth;dur=\d+\.\d, app;dur=\d+\.\d", response.headers["Server-Timing"])
 
 
+def fake_pins(monkeypatch, cards, templates):
+    """The sidebar's pins as cards of these templates, without making them."""
+    pins = [{"id": f"p{i}", "item": "card:" + t, "position": i, "size": "medium"} for i, t in enumerate(templates)]
+    monkeypatch.setattr(cards, "pins_at", lambda c, place: [dict(p) for p in pins])
+
+
 @pytest.mark.parametrize("scale", [1, 1000])
 def test_place_server_timing_sums_kinds_and_bounds_the_slowest_entries(api, monkeypatch, scale):
     from backend import cards
 
     clock = [0]
     seconds = {kind: (i + 1) * scale for i, kind in enumerate(cards.TEMPLATES)}
-    kinds = [*seconds, "updates"]
-    monkeypatch.setitem(cards.DEFAULTS, "person", [(kind, "medium") for kind in kinds])
+    fake_pins(monkeypatch, cards, [*seconds, "updates"])
     monkeypatch.setattr(cards, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
 
     def build(ctx, pin, cache):
-        template = pin["card"]["template"]
+        template = pin["item"][5:]
         clock[0] += seconds[template]
-        return {"card": {"template": template}}
+        return {"item": pin["item"], "card": {"template": template}}
 
     monkeypatch.setattr(cards, "pin_view", build)
-    response = api.get("/api/v2/places/person%3Ame", headers=headers())
+    response = api.get("/api/v2/places/bot%3Aops", headers=headers())
     assert response.status_code == 200, response.text
     added = response.headers["Server-Timing"].split(", ")[2:]
     assert len((", " + ", ".join(added)).encode("ascii")) <= 300
@@ -84,17 +108,17 @@ def test_place_server_timing_keeps_access_cost_without_naming_hidden_pins(api, m
     from backend import cards
 
     clock = [0]
-    monkeypatch.setitem(cards.DEFAULTS, "person", [("updates", "medium"), ("updates", "medium")])
+    fake_pins(monkeypatch, cards, ["updates", "updates"])
     monkeypatch.setattr(cards, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
     calls = []
 
     def build(ctx, pin, cache):
         calls.append(pin)
         clock[0] += 2
-        return None if len(calls) == 1 else {"card": {"template": pin["card"]["template"]}}
+        return None if len(calls) == 1 else {"item": pin["item"], "card": {"template": pin["item"][5:]}}
 
     monkeypatch.setattr(cards, "pin_view", build)
-    response = api.get("/api/v2/places/person%3Ame", headers=headers())
+    response = api.get("/api/v2/places/bot%3Aops", headers=headers())
     assert response.status_code == 200, response.text
     durations = {
         name: float(ms)
@@ -104,42 +128,40 @@ def test_place_server_timing_keeps_access_cost_without_naming_hidden_pins(api, m
     assert durations["card-updates"] == 2000
     assert durations["cards"] == 4000
     assert len(response.json()["pins"]) == 1
-    assert response.json()["pins"][0]["position"] == 0
 
 
 def test_card_settings_are_checked_and_never_a_query(api):
-    put(api, "places/dashboard", {})
-    post(api, "cards", {"template": "sql", "settings": {}, "place": "dashboard"}, expected=422)
+    post(api, "cards", {"template": "sql", "settings": {}, "place": "bot:ops"}, expected=422)
     post(api, "cards", {"template": "done_per_week", "settings": {"query": "SELECT 1"}}, expected=422)
     post(api, "cards", {"template": "done_per_week", "settings": {"weeks": 99}}, expected=422)
     post(api, "cards", {"template": "tasks_by_status", "settings": {"team": "nowhere"}}, expected=422)
     post(api, "cards", {"template": "kpi", "settings": {"kpi": "missing"}}, expected=404)
-    made = post(
-        api, "cards", {"template": "done_per_week", "settings": {"weeks": 12}, "place": "dashboard", "size": "large"}
-    )
-    assert made["card"]["settings"] == {"team": "", "weeks": 12}
-    assert len(made["card"]["data"]["weeks"]) == 12
-    edited = patch(api, "cards/" + made["card"]["id"], {"settings": {"weeks": 4}, "title": "Last month"})["card"]
+    for retired in ("floor", "growth_funnel", "growth_board"):
+        post(api, "cards", {"template": retired, "place": "bot:ops"}, expected=422)
+    made = card_on(api, "done_per_week", settings={"weeks": 12}, size="large")
+    assert made["settings"] == {"team": "", "weeks": 12}
+    assert len(made["data"]["weeks"]) == 12
+    edited = patch(api, "cards/" + made["id"], {"settings": {"weeks": 4}, "title": "Last month"})["card"]
     assert edited["heading"] == "Last month" and len(edited["data"]["weeks"]) == 4
-    patch(api, "cards/" + made["card"]["id"], {"settings": {"weeks": 4}}, "cara-test", expected=403)
+    patch(api, "cards/" + made["id"], {"settings": {"weeks": 4}}, "cara-test", expected=403)
     # Removing a card takes its pins with it; unpinning a card's only pin removes the card.
-    delete(api, "cards/" + made["card"]["id"])
-    assert len(place(api, "dashboard")["pins"]) == 4
-    first = place(api, "dashboard")["pins"][0]
+    delete(api, "cards/" + made["id"])
+    assert place(api, "bot:ops")["pins"] == []
+    card_on(api, "tasks_by_status")
+    first = place(api, "bot:ops")["pins"][0]
     delete(api, "pins/" + first["id"])
     assert get(api, "cards?ids=" + first["item"][5:])["cards"] == []
 
 
 def test_needs_you_and_spend_show_only_their_own_reader(api):
-    view = place(api, "dashboard", "cara-test")
-    needs = next(p["card"] for p in view["pins"] if p["card"]["template"] == "needs_you")
+    card_on(api, "needs_you")
+    needs = shown(api, "needs_you", "cara-test")
     assert needs["hidden"] is False and needs["data"]["count"] == 0
-    put(api, "places/dashboard", {})
-    spend = post(api, "cards", {"template": "spend", "place": "dashboard"})["card"]
+    spend = card_on(api, "spend")
     assert spend["hidden"] is False and spend["data"]["spent"] == 0
     as_member(api, "ben@acme.example")
-    shown = get(api, "cards?ids=" + spend["id"], "ben-test")["cards"][0]
-    assert shown["hidden"] is True and shown["data"] is None  # a member sees no company spend
+    seen = get(api, "cards?ids=" + spend["id"], "ben-test")["cards"][0]
+    assert seen["hidden"] is True and seen["data"] is None  # a member sees no company spend
 
 
 def test_needs_you_rows_lead_with_the_task_and_carry_the_ask(api):
@@ -151,8 +173,8 @@ def test_needs_you_rows_lead_with_the_task_and_carry_the_ask(api):
     with api.app.state.store.transaction() as c:
         work = H.task_create(c, "human:ben", "Launch plan", "Plan it.", "human:ben", lint=False)
         ok_ask(c, work["id"], "human:ben", "human:ana", "OK the region?")
-    needs = next(p["card"] for p in place(api, "dashboard")["pins"] if p["card"]["template"] == "needs_you")
-    asks = [row for row in needs["data"]["items"] if row["kind"] == "ask"]
+    card_on(api, "needs_you")
+    asks = [row for row in shown(api, "needs_you")["data"]["items"] if row["kind"] == "ask"]
     assert [(row["title"], row["line"], row["act"], row["task_id"]) for row in asks] == [
         ("Launch plan", "OK the region?", "ok", work["id"])
     ]
@@ -172,34 +194,38 @@ def test_an_ask_reads_as_an_ok_a_question_as_a_reply_and_anything_else_as_a_fix(
     assert [needs_act(row) for row in rows] == ["ok", "ok", "reply", "fix"]
 
 
-def test_a_page_pinned_by_a_person_widens_to_the_places_audience_and_is_in_its_activity(api):
+def test_pinning_a_page_to_a_sidebar_widens_nobodys_read_and_is_in_its_activity(api):
+    """A page Ana pins to a sidebar Cara reads stays Ana's: Cara neither sees it there nor reads it anywhere, a
+    private task's page included, and old pins at the retired Dashboard or team places widen nothing either."""
     fid = page(api, "inbox", "Mail volume")
+    secret = page(api, "ops", "Private numbers", task=task(api, "bot:ops", "Private", private=True))
+    for item in (fid, secret):
+        post(api, "pins", {"place": "bot:ops", "item": "page:" + item})
+    assert [p["page"]["file_id"] for p in place(api, "bot:ops")["pins"]] == [fid, secret]
+    assert place(api, "bot:ops", "cara-test")["pins"] == []
+    for item in (fid, secret):
+        get(api, f"files/{item}/activity", "cara-test", expected=404)
+    with api.app.state.store.transaction() as c:
+        for old in ("dashboard", "growth", "team:everyone"):
+            c.execute(
+                "INSERT INTO pins(id,place,item,position,size,made_by,created_at) "
+                "VALUES(?,?,?,0,'medium','human:ana','2026-01-01')",
+                ("old-" + old, old, "page:" + fid),
+            )
     get(api, f"files/{fid}/activity", "cara-test", expected=404)
-    hidden = place(api, "dashboard", "cara-test")
-    assert "Mail volume" not in str(hidden)
-    pinned = post(api, "pins", {"place": "dashboard", "item": "page:" + fid})
-    assert pinned["pins"][-1]["page"]["title"] == "Mail volume"
-    log = get(api, f"files/{fid}/activity", "cara-test")["activity"]
-    assert [(r["action"], r["actor"]) for r in log][:1] == [("pinned", "human:ana")]
-    assert place(api, "dashboard", "cara-test")["pins"][-1]["page"]["file_id"] == fid
-    delete(api, "pins/" + pinned["id"])
-    get(api, f"files/{fid}/activity", "cara-test", expected=404)
+    assert fid not in str(get(api, "pages", "cara-test"))
+    pin = next(p for p in place(api, "bot:ops")["pins"] if p["item"] == "page:" + fid)
+    delete(api, "pins/" + pin["id"])
     with api.app.state.store.read() as c:
         assert [
             r[0] for r in c.execute("SELECT action FROM bot_file_activity WHERE file_id=? ORDER BY id", (fid,))
         ] == ["pinned", "unpinned"]
 
 
-def test_a_private_tasks_page_is_never_pinned_wider(api):
-    secret = page(api, "ops", "Private numbers", task=task(api, "bot:ops", "Private", private=True))
-    post(api, "pins", {"place": "dashboard", "item": "page:" + secret}, expected=403)
-
-
 def test_the_pinning_rule(api):
     own, other = page(api, "ops", "Ops page"), page(api, "cpo", "Product page")
     _, _, attempt = setup_attempt(api, "ops")
     bot = attempt["token"]
-    post(api, "pins", {"place": "dashboard", "item": "page:" + own}, bot, expected=403)
     post(api, "pins", {"place": "bot:cpo", "item": "page:" + own}, bot, expected=403)
     post(api, "pins", {"place": "bot:ops", "item": "page:" + other}, bot, expected=404)  # not its own
     post(api, "pins", {"place": "bot:ops", "item": "page:" + own}, bot)
@@ -215,8 +241,7 @@ def test_the_pinning_rule(api):
     post(api, "pins", {"place": "bot:ops", "item": "card:" + card["id"]}, bot, expected=403)
     post(api, "pins", {"place": "bot:ops", "item": "page:" + other})
     post(api, "pins", {"place": "bot:ops", "item": "page:" + other}, expected=409)
-    # A member arranges neither the Dashboard nor a bot they do not manage.
-    post(api, "pins", {"place": "dashboard", "item": "page:" + own}, "cara-test", expected=403)
+    # A member arranges no bot they do not manage.
     post(api, "pins", {"place": "bot:ops", "item": "page:" + own}, "cara-test", expected=403)
 
 
@@ -320,8 +345,7 @@ def test_automation_runs_count_the_whole_day_not_its_newest_500(api):
     runs += [(f"run_{i}", aid, ago(minutes=i + 1), "ok") for i in range(600)]
     with api.app.state.store.transaction() as c:
         c.executemany("INSERT INTO automation_runs(id,automation_id,version,started_at,status) VALUES(?,?,1,?,?)", runs)
-    put(api, "places/dashboard", {})
-    data = post(api, "cards", {"template": "automation_runs", "place": "dashboard"})["card"]["data"]
+    data = card_on(api, "automation_runs")["data"]
     assert (data["total"], data["failed"], data["running"]) == (601, 1, 0)
     assert data["runs"][0]["id"] == "run_early" and len(data["runs"]) == 5
 
@@ -637,22 +661,58 @@ def test_an_open_agent_page_hears_that_its_sidebar_changed(api):
     assert heard("cara") == []
 
 
-def test_a_team_page_has_its_audience_its_defaults_and_its_leads(api):
+def test_a_team_card_on_a_sidebar_counts_the_teams_work_only(api):
     send(
         api, "POST", "groups", {"name": "Product", "add": {"people": ["cara"], "bots": ["cpo"]}, "lead": "person:cara"}
     )
     gid = next(g["id"] for g in get(api, "groups"))
     task(api, "bot:cpo", "Product work")
     task(api, "bot:ops", "Ops work")
-    view = place(api, "team:" + gid, "cara-test")
-    assert view["name"] == "Product" and view["can_edit"] is True and view["audience"]["everyone"] is True
-    assert cards_of(view) == [("tasks_by_status", gid), ("done_per_week", gid), ("needs_you", gid)]
-    assert view["pins"][0]["card"]["data"]["counts"]["open"] == 1  # the team's bots' work only
-    # Its lead narrows it to herself; Ben, an admin, still arranges it; a member outside it is refused.
-    put(api, "places/team:" + gid, {"audience": {"everyone": False, "people": ["cara"]}}, "cara-test")
-    place(api, "team:" + gid, "ben-test")
-    as_member(api, "ben@acme.example")
-    place(api, "team:" + gid, "ben-test", expected=403)
-    put(api, "places/team:" + gid, {}, "ben-test", expected=403)
-    put(api, "places/dashboard", {"audience": {"everyone": False}}, expected=422)
-    place(api, "team:nowhere", expected=404)
+    card = card_on(api, "tasks_by_status", settings={"team": gid})
+    assert card["team_name"] == "Product" and card["data"]["counts"]["open"] == 1  # the team's bots' work only
+
+
+def test_retired_cards_take_no_room_and_a_retired_pin_keeps_no_card(api):
+    """Cards of a retired template are nobody's to remove, so they do not count toward the team's cards; a card
+    whose last sidebar pin goes is gone even while a pin at a retired place still names it."""
+    from backend import cards
+    from backend.store import H
+
+    with api.app.state.store.transaction() as c:
+        c.executemany(
+            "INSERT INTO cards(id,template,settings,title,made_by_id,created_at,updated_at,updated_by_id) "
+            "VALUES(?,'growth_funnel','{}','',?,?,?,?)",
+            [(f"old-{k}", "human:ana", H.now(), H.now(), "human:ana") for k in range(cards.CARDS_MAX)],
+        )
+    card = card_on(api, "tasks_by_status")
+    legacy_pin(api, "dashboard", "card:" + card["id"])
+    pin = next(p for p in place(api, "bot:ops")["pins"] if p["item"] == "card:" + card["id"])
+    delete(api, "pins/" + pin["id"])
+    with api.app.state.store.read() as c:
+        assert not c.execute("SELECT 1 FROM cards WHERE id=?", (card["id"],)).fetchone()
+        assert not c.execute("SELECT 1 FROM pins WHERE item=?", ("card:" + card["id"],)).fetchone()
+
+
+def test_a_card_on_an_old_company_page_leaves_events_that_name_nothing(api):
+    """A card pinned only to a person's own page from before that page was no place was its person's alone: changing
+    or removing it leaves an event with no card, template or fields in the company's log."""
+    from backend.store import H
+
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO cards(id,template,settings,title,made_by_id,created_at,updated_at,updated_by_id) "
+            "VALUES('mine','my_tasks','{}','',?,?,?,?)",
+            ("human:cara", H.now(), H.now(), "human:cara"),
+        )
+    legacy_pin(api, "person:cara", "card:mine")
+    patch(api, "cards/mine", {"title": "Private plans"}, token="cara-test")
+    delete(api, "cards/mine", token="cara-test")
+    with api.app.state.store.read() as c:
+        logged = [
+            tuple(r)
+            for r in c.execute(
+                "SELECT action,target,detail FROM events WHERE action IN ('card.changed','card.removed') ORDER BY rowid"
+            )
+        ]
+        assert not c.execute("SELECT 1 FROM cards WHERE id='mine'").fetchone()
+    assert logged == [("card.changed", "", "{}"), ("card.removed", "", "{}")], logged

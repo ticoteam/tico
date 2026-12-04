@@ -5,10 +5,11 @@ import contextlib
 
 from backend.tests.helpers import api as T
 from backend.tests.helpers.api_app import api_client
-from backend.tests.helpers.api import post, put  # noqa: F401  (the api fixture)
+from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
+from backend.tests.helpers.api import post
 from backend.tests.helpers.cards import page, patch, task
 
-# Card kinds a Dashboard can take, each read per card.
+# Card kinds an agent's sidebar can take, each read per card.
 KINDS = [
     ("tasks_by_status", {}),
     ("done_per_week", {"weeks": 4}),
@@ -55,18 +56,17 @@ def place_statements(api, monkeypatch, path, token="ana-test"):
 
 
 def fill(api, count):
-    """`count` more pins of each kind on the Dashboard: a page and a card of every kind, read by the owner. A place
-    holds 60 pins (PLACE_MAX), the four defaults among them."""
-    put(api, "places/dashboard", {})
+    """`count` more pins of each kind on the ops bot's sidebar: a page and a card of every kind, read by the owner. A
+    place holds 60 pins (PLACE_MAX)."""
     for k in range(count):
         task(api, "bot:ops", f"Ops work {k}")
         fid = page(api, "ops", f"Weekly numbers {k}")
-        post(api, "pins", {"place": "dashboard", "item": "page:" + fid})
+        post(api, "pins", {"place": "bot:ops", "item": "page:" + fid})
         for template, settings in KINDS:
-            post(api, "cards", {"template": template, "settings": settings, "place": "dashboard"})
+            post(api, "cards", {"template": template, "settings": settings, "place": "bot:ops"})
 
 
-def test_the_dashboard_takes_the_same_statements_however_many_pins_it_shows(tmp_path, monkeypatch):
+def test_a_sidebar_takes_the_same_statements_however_many_pins_it_shows(tmp_path, monkeypatch):
     counted = {}
     for name, count in (("small", 1), ("big", 4)):
         (tmp_path / name).mkdir()
@@ -74,14 +74,14 @@ def test_the_dashboard_takes_the_same_statements_however_many_pins_it_shows(tmp_
         api = next(install)
         try:
             fill(api, count)
-            body, counted[name] = place_statements(api, monkeypatch, "dashboard")
-            assert len(body["pins"]) == 4 + count * (1 + len(KINDS)), len(body["pins"])
+            body, counted[name] = place_statements(api, monkeypatch, "bot:ops")
+            assert len(body["pins"]) == count * (1 + len(KINDS)), len(body["pins"])
         finally:
             install.close()
     few, many = counted["small"], counted["big"]
     assert few > 0 and many > 0, (few, many)
     assert many - few <= 4, (
-        f"GET /api/v2/places/dashboard takes {many} statements with 4 pins a kind against {few} with 1: a read "
+        f"GET /api/v2/places/bot:ops takes {many} statements with 4 pins a kind against {few} with 1: a read "
         "runs once per pin again instead of once for the whole place. Batch it (see cards.prime_pins)."
     )
 

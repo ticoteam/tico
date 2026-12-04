@@ -44,12 +44,12 @@ def test_restriction_hides_lists_search_cards_pins_and_bytes_and_clearing_restor
     api.app.state.store.settings.visual_origin = 'https://visuals.acme.example'
     src = read(api, fid, 'cara-test').json()['page']['src']
     assert api.get(src).status_code == 200
-    post(api, 'pins', {'place': 'dashboard', 'item': 'page:' + fid})
-    assert fid in api.get('/api/v2/places/dashboard', headers=headers('cara-test')).text
+    post(api, 'pins', {'place': 'bot:ops', 'item': 'page:' + fid})
+    assert fid in api.get('/api/v2/places/bot:ops', headers=headers('cara-test')).text
     edit(api, fid, {'people': ['ben']})
     for path in ('pages/' + fid, 'files/' + fid, 'files/' + fid + '/versions', 'files/' + fid + '/meta'):
         assert api.get('/api/v2/' + path, headers=headers('cara-test')).status_code == 404, path
-    for path in ('pages', 'pages?ids=' + fid, 'files', 'files/search?q=deals', 'bots/ops/files', 'places/dashboard'):
+    for path in ('pages', 'pages?ids=' + fid, 'files', 'files/search?q=deals', 'bots/ops/files', 'places/bot:ops'):
         r = api.get('/api/v2/' + path, headers=headers('cara-test'))
         assert r.status_code == 200, r.text
         assert fid not in r.text, path
@@ -89,7 +89,7 @@ def test_task_pages_live_blocks_and_bot_context_do_not_bypass_audience(api):
     for token in (outside, 'cara-test'):
         assert api.get('/api/v2/tasks/' + tid, headers=headers(token)).status_code == 200
         assert read(api, fid, token).status_code == 404
-        for path in ('pages?task=' + tid, 'places/task:' + tid, 'tasks/' + tid + '/files', 'files/search?q=deals'):
+        for path in ('pages?task=' + tid, 'tasks/' + tid + '/files', 'files/search?q=deals'):
             r = api.get('/api/v2/' + path, headers=headers(token))
             assert r.status_code == 200, r.text
             assert fid not in r.text and 'Audience secret' not in r.text
@@ -259,15 +259,15 @@ def test_counsel_cannot_copy_a_restricted_page_into_its_task_context(api, monkey
 def test_linking_a_restricted_page_to_a_readable_task_never_widens_it(api):
     fid, _ = promoted(api)
     tid = post(api, 'tasks', {'owner': 'ops', 'title': 'Linked work', 'body': 'Plan', 'private': False})['id']
-    post(api, 'pins', {'place': 'task:' + tid, 'item': 'page:' + fid})
+    post(api, 'pages/' + fid + '/links', {'target': 'task:' + tid, 'role': 'related'})
     assert fid in api.get('/api/v2/pages?task=' + tid, headers=headers('cara-test')).text
     edit(api, fid, {'people': ['ben']})
-    for path in ('pages?task=' + tid, 'places/task:' + tid, 'files?task=' + tid):
+    for path in ('pages?task=' + tid, 'files?task=' + tid):
         response = api.get('/api/v2/' + path, headers=headers('cara-test'))
         assert response.status_code == 200, response.text
         assert fid not in response.text
     assert read(api, fid, 'cara-test').status_code == 404
-    post(api, 'pins', {'place': 'task:' + tid, 'item': 'page:' + fid}, token='cara-test', expected=404)
+    post(api, 'pages/' + fid + '/links', {'target': 'task:' + tid, 'role': 'related'}, token='cara-test', expected=404)
     edit(api, fid, None)
     assert fid in api.get('/api/v2/pages?task=' + tid, headers=headers('cara-test')).text
 

@@ -91,7 +91,7 @@ def raw_media(request, imported=False):
     return BF.is_media(raw_name(dict(request.query_params), imported))
 
 
-# pinned / unpinned: a page put on or taken off a place (backend/cards.py), with the place in its detail.
+# pinned / unpinned: a page put on or taken off an agent's sidebar (backend/cards.py), with the place in its detail.
 # reviewed: a verdict on one version from an answer to a review question (backend/file_reviews.py), in its detail.
 ACTIONS = (
     "created",
@@ -441,9 +441,9 @@ def page_audience_visible(c, auth, who, row, cache):
 
 
 def file_visible(c, auth, who, row, cache) -> bool:
-    """Whether `who` may know this file exists: its scope's visibility, or a person's pin of it to the Dashboard or a
-    team page they see (backend/cards.py widened), and never a runner's. A private task's file is never widened, except
-    to the Rules Owner run a person asked to read it (asked_to_read)."""
+    """Whether `who` may know this file exists: its scope's visibility, and never a runner's. Pinning a page anywhere
+    widens nothing. A private task's file is never widened, except to the Rules Owner run a person asked to read it
+    (asked_to_read)."""
     if who.role not in ("owner", "human", "bot"):
         return False
     from . import relationship_runs
@@ -457,7 +457,7 @@ def file_visible(c, auth, who, row, cache) -> bool:
         except Problem:
             return False
         return file_visible(c, auth, sponsor, row, cache)
-    # A page's own audience and its pins are read as the request sees (auth.run_viewer: a run of the shared Assistant in
+    # A page's own audience is read as the request sees (auth.run_viewer: a run of the shared Assistant in
     # a person's own chat as that person); its task, below, by the run's principal.
     reader = auth.run_viewer(c, who)
     if not page_audience_visible(c, auth, reader, row, cache):
@@ -490,11 +490,7 @@ def file_visible(c, auth, who, row, cache) -> bool:
             cache[key] = True
         except Problem:
             cache[key] = False
-    if cache[key]:
-        return True
-    from . import cards
-
-    return cards.widened(c, auth, reader, row["id"], cache)
+    return cache[key]
 
 
 def page_rows(c, ids):
@@ -1240,24 +1236,26 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
     return encode(shown) if isinstance(original, str) else shown
 
 
-def retain_page_label_sources(c, row):
-    """Before deletion erases a title, link legacy exact-title labels on this page's task to its identity."""
-    task_ids = {
-        r[0]
-        for r in c.execute(
-            "SELECT a.task_id FROM task_assets a JOIN bot_file_versions v ON v.blob_id=a.blob_id WHERE v.file_id=?",
-            (row["id"],),
-        )
-    }
-    if file_library.has_pins(c):
-        task_ids.update(
+def retain_page_label_sources(c, row, task_ids=None):
+    """Before deletion erases a title, or an unlink drops the legacy pin that lists the page on a task, link legacy
+    exact-title labels on this page's tasks (or on `task_ids` alone) to its identity, so redaction still finds them."""
+    if task_ids is None:
+        task_ids = {
             r[0]
             for r in c.execute(
-                "SELECT substr(place,6) FROM pins WHERE item=? AND place LIKE 'task:%'", ("page:" + row["id"],)
+                "SELECT a.task_id FROM task_assets a JOIN bot_file_versions v ON v.blob_id=a.blob_id WHERE v.file_id=?",
+                (row["id"],),
             )
-        )
-    if row["task_id"]:
-        task_ids.add(row["task_id"])
+        }
+        if file_library.has_pins(c):
+            task_ids.update(
+                r[0]
+                for r in c.execute(
+                    "SELECT substr(place,6) FROM pins WHERE item=? AND place LIKE 'task:%'", ("page:" + row["id"],)
+                )
+            )
+        if row["task_id"]:
+            task_ids.add(row["task_id"])
     if not task_ids:
         return
     source = {"file": row["id"]}

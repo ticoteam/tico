@@ -575,8 +575,8 @@ def test_the_feed_counts_replies_in_one_read_and_homes_card_shows_the_same_updat
     page = "/api/v2/updates?limit=40&include_archive=true"  # with history: older days of the same bots
     feed, few = counted(api, monkeypatch, page)
     assert {u["id"]: u["replies"] for u in feed["updates"]} == dict(zip(made, (2, 1, 0)))
-    get(api, "places/person:me")  # the first open saves the place
-    _, card_few = counted(api, monkeypatch, "/api/v2/places/person:me")
+    post(api, "cards", {"template": "updates", "place": "bot:ops"})
+    _, card_few = counted(api, monkeypatch, "/api/v2/places/bot:ops")
     with store.transaction() as c:
         now = H.now()
         c.executemany(
@@ -598,7 +598,7 @@ def test_the_feed_counts_replies_in_one_read_and_homes_card_shows_the_same_updat
     assert len(history["updates"]) == 33 and many == few, "thirty more updates on the page take no more statements"
     assert {u["id"]: u["replies"] for u in history["updates"] if u["id"] in made} == dict(zip(made, (2, 1, 0)))
     feed = get(api, "updates")
-    home, card_many = counted(api, monkeypatch, "/api/v2/places/person:me")
+    home, card_many = counted(api, monkeypatch, "/api/v2/places/bot:ops")
     assert card_many == card_few
     card = next(p["card"]["data"] for p in home["pins"] if p.get("card", {}).get("template") == "updates")
     shown = len(card["updates"])

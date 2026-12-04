@@ -18,8 +18,8 @@ def page(path, key=None, **query):
 
 # Nav page -> (list endpoint, key of the list in the body or None when the body is the list, query).
 PAGES = {
-    # Company (#/home), the reader's own cards (person:me), the Floor first.
-    "overview": page("places/person%3Ame", "pins"),
+    # Company (#/home): the Floor.
+    "overview": page("company/floor", "factories"),
     # Company's Floor card (ui/app/company-floor.ts): stacks in the Growth, Success and Product halls
     # (demo_sections/floor.py).
     "floor": page("company/floor", "factories"),
@@ -151,17 +151,18 @@ def _demo_task_has_an_editor_for_the_live_task_page(api):
 
 def _task_pages_have_demo_data(api):
     pages = api.get("/api/v2/pages?bot=growth-manager").json()["pages"]
-    shown = api.get("/api/v2/pages/" + pages[0]["file_id"]).json()
-    task_place = next(p["place"] for p in shown["pinned"] if p["place"].startswith("task:"))
-    pins = api.get("/api/v2/places/" + task_place).json()["pins"]
-    assert any(p.get("page", {}).get("file_id") == pages[0]["file_id"] for p in pins)
+    fid = pages[0]["file_id"]
+    with api.app.state.store.read() as c:
+        target = "SELECT substr(target,6) FROM page_links WHERE page_id=? AND target LIKE 'task:%'"
+        task = c.execute(target, (fid,)).fetchone()[0]
+    assert fid in [p["file_id"] for p in api.get("/api/v2/pages?task=" + task).json()["pages"]]
 
 
 def _a_demo_task_has_a_page_made_by_its_person(api):
     pages = api.get("/api/v2/pages?bot=assistant").json()["pages"]
     made = next(p for p in pages if p["updated_by"] == "human:ana")
-    pins = api.get("/api/v2/places/task:" + made["task_id"]).json()["pins"]
-    assert any(p.get("page", {}).get("file_id") == made["file_id"] for p in pins)
+    listed = api.get("/api/v2/pages?task=" + made["task_id"]).json()["pages"]
+    assert made["file_id"] in [p["file_id"] for p in listed]
     with api.app.state.store.read() as c:
         row = c.execute(
             "SELECT v.attempt_id,m.refs FROM bot_file_versions v JOIN attempts a ON a.id=v.attempt_id "

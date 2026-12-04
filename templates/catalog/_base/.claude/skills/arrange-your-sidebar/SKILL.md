@@ -26,4 +26,4 @@ is `bot:<your slug>`. A position counts everything there, built-ins too: 0 is th
 - Remove a page or card: `tico_pin_remove` with its pin id.
 
 A card shows each person only the tasks they may read, so two people can see different counts; a card with nothing to
-show someone stays out of their sight.
+show someone stays out of their sight. A pinned page is the same: pinning it changes nobody's read.

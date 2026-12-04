@@ -60,8 +60,7 @@ def _open(api, store, auth, who):
         for _ in range(4):
             with store.read_transaction() as c:
                 events.needs_baseline(c, auth, who, None)
-        for url in ("company/floor", "places/dashboard"):
-            assert api.get(f"/api/v2/{url}", headers=headers("ana-test")).status_code == 200
+        assert api.get("/api/v2/company/floor", headers=headers("ana-test")).status_code == 200
     finally:
         store._take, store._give = take, give
     return needs_share.builds - before, len(seen)

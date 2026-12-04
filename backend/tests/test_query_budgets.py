@@ -23,7 +23,6 @@ BUDGETS = {
     "GET /api/v2/health": 472,  # 392; moves by a few with the hash seed (holds._usage_limit judges the first two bots alone)
     "GET /api/v2/company/floor": 125,  # 104
     "GET /api/v2/bots": 95,  # 79
-    "GET /api/v2/places/person:me": 357,  # 297
     "GET /api/v2/tasks?status=open&limit=500": 114,  # 95
     "GET /api/v2/tasks?status=open&limit=500&counts=stage&brief=true": 122,  # 101: the board
     "GET /api/v2/tasks?owner=bot:bot001&status=open&brief=true&limit=200": 95,  # 79: a bot's open tasks
@@ -168,7 +167,6 @@ def requests(api, made):
         "GET /api/v2/health": (nothing, get("/api/v2/health")),
         "GET /api/v2/company/floor": (nothing, get("/api/v2/company/floor")),
         "GET /api/v2/bots": (nothing, get("/api/v2/bots")),
-        "GET /api/v2/places/person:me": (nothing, get("/api/v2/places/person:me")),
         "GET /api/v2/tasks?status=open&limit=500": (nothing, get("/api/v2/tasks?status=open&limit=500")),
         "GET /api/v2/tasks?status=open&limit=500&counts=stage&brief=true": (
             nothing,

@@ -94,7 +94,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Notices | Notices from Tico Team: the ones that came through the Gateway relay and the current one from the release check. |
 | Outbound actions | The outbound gate ([guide](outbound-actions.md)): one queue for sends and outside writes, each decided by the company's policy per channel and audience, approved once where it asks first, and settled from the provider's answer. |
 | Webhooks | Outgoing webhooks: endpoints a person owns, the events Tico sends them, and each send's log ([guide](webhooks.md)). |
-| Cards and pins | Tico's built-in cards and where pages and cards are pinned: the Dashboard, team pages, bot sidebars and tasks ([guide](overview.md)). A card shows each reader only what they may see. |
+| Cards and pins | Tico's built-in cards and the pages and cards pinned to a bot's sidebar ([guide](overview.md)). A card shows each reader only what they may see, and a pin widens nobody's read. |
 | Model subscriptions | Saved plans and keys in people's pools, and each agent's Paid by per runtime. People can add their own plans and API keys. Owners and admins can add for a teammate. The provider's owner or an admin can manage it. A value is sent only to add or reconnect a subscription. No answer carries it. |
 | Slack links | A thread's link to a Slack channel, both ways ([guide](slack.md)): asked for by an admin, checked by the gateway, then active, suspended or refused. Admins only. |
 | Threads | Threads: the sidebar, a thread and its timeline, read marks, search, members, follow, and the messages in a thread. A thread the viewer may not read answers 404, never 403. |

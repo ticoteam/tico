@@ -199,19 +199,10 @@ CARD_TEMPLATES = (
     "unread_threads",
     "my_tasks",
     "updates",
-    "growth_number",
-    "growth_funnel",
-    "growth_channels",
-    "growth_retention",
-    "growth_board",
-    "floor",
 )
 
 
-PLACE = _s(
-    "Where: dashboard, growth (the Growth page), team:<group id>, bot:<slug> (a sidebar), task:<id>, or person:me "
-    "(Company, the person's own landing page)"
-)
+PLACE = _s("An agent's sidebar: bot:<slug>")
 
 
 CARD_SETTINGS = {
@@ -220,17 +211,11 @@ CARD_SETTINGS = {
     "count": {
         "type": "integer",
         "description": "Latest pages, Unread threads, My tasks, Updates: how many, "
-        "1 to 10; Tasks by stage: titles per stage, 1 to 10; Growth channels 1 to 20; Growth board 1 to 5 per lane",
+        "1 to 10; Tasks by stage: titles per stage, 1 to 10",
     },
     "pipeline": _s("Tasks by stage (open, not snoozed): the pipeline, by id or name"),
     "agent": _s("Tasks by stage: only this agent's tasks (its slug); empty for everyone's"),
     "kpi": _s("KPI: the KPI id"),
-    "metric": _s(
-        "Growth number: new_customers, spend, bot_cost, cac, revenue_month, margin_pct, ltv, "
-        "ltv_cac, payback_months, kept_d30, kept_d90 or kept_d180"
-    ),
-    "channel": _s("Growth number: a channel slug; empty for all channels"),
-    "months": {"type": "integer", "description": "Growth retention: cohort months shown, 3 to 12"},
 }
 
 
@@ -243,7 +228,7 @@ def _card_settings(args):
 
 @tool(
     "tico_card_list",
-    "What is pinned at a place, in order: each card with what it shows you, and the pages you may "
+    "What is pinned to an agent's sidebar, in order: each card with what it shows you, and the pages you may "
     "read. Without a place, the cards you made or see, newest first, a page at a time (`next` reads on).",
     {
         "place": PLACE,
@@ -265,15 +250,14 @@ def card_list(api, args):
 
 @tool(
     "tico_card_add",
-    "Add one of Tico's built-in cards, pinned at a place you may arrange. A bot pins to its own "
-    "sidebar or its task; the Dashboard and team pages are a person's (Agent Ops: the person who asked). Growth cards go "
-    "on the Growth page only, which the owner, admins and bots arrange.",
+    "Add one of Tico's built-in cards, pinned to an agent's sidebar you may arrange: a bot its own, a person one of "
+    "a bot they manage (Agent Ops: the person who asked).",
     {
         "template": _s("The card", enum=list(CARD_TEMPLATES)),
         "title": _s("Its heading; empty uses the card's name"),
         "place": PLACE,
         "size": SIZE,
-        "position": {"type": "integer", "description": "Where it goes at the place: 0 is first; left out, last"},
+        "position": {"type": "integer", "description": "Where it goes on the sidebar: 0 is first; left out, last"},
         **CARD_SETTINGS,
     },
     required=("template",),
@@ -315,8 +299,8 @@ def card_remove(api, args):
 
 @tool(
     "tico_pin_add",
-    "Pin a page (page:<file id>) or a card (card:<id>) at a place. Pinning a page to the Dashboard "
-    "or a team page lets that place's audience read it; a private task's file is refused.",
+    "Pin a page (page:<file id>) or a card (card:<id>) to an agent's sidebar. Pinning never changes who may read "
+    "a page: each reader still sees only the pages they may read.",
     {
         "place": PLACE,
         "item": _s("page:<file id> or card:<id>"),
@@ -1326,24 +1310,26 @@ PAGE = (
 )
 
 CARD = (
-    Group("card", "Tico's built-in cards on the Dashboard, team pages, sidebars and tasks"),
+    Group("card", "Tico's built-in cards on agents' sidebars"),
     Command(
         "card list",
-        "what is pinned at a place, with what each card shows you",
-        example="tico card list --place dashboard",
+        "what is pinned to an agent's sidebar, with what each card shows you",
+        example="tico card list --place bot:scout",
     ),
     Command(
         "card add",
-        "add a built-in card, pinned at --place",
-        example="tico card add done_per_week --place dashboard",
+        "add a built-in card, pinned to the sidebar --place",
+        example="tico card add done_per_week --place bot:scout",
     ),
     Command("card update", "change a card's heading or settings", example="tico card update c1 --title Shipped"),
     Command("card remove", "remove a card and its pins", example="tico card remove c1"),
 )
 
 PIN = (
-    Group("pin", "pin a page or a card at a place"),
-    Command("pin add", "pin page:<file id> or card:<id> at a place", example="tico pin add dashboard card:c1"),
+    Group("pin", "pin a page or a card to an agent's sidebar"),
+    Command(
+        "pin add", "pin page:<file id> or card:<id> to an agent's sidebar", example="tico pin add bot:scout card:c1"
+    ),
     Command(
         "pin update",
         "resize or move a pin, or hide, show or move an agent sidebar's built-in",

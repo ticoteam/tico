@@ -28,14 +28,14 @@
   "tools": [],
   "http": [],
   "stdout": "",
-  "stderr": "Example: tico pin add <place> <item>\nplace: Where: dashboard, growth (the Growth page), team:<group id>, bot:<slug> (a sidebar), task:<id>, or person:me (Company, the person's own landing page)\nitem: page:<file id> or card:<id>\ntico pin add: error: the following arguments are required: place, item",
+  "stderr": "Example: tico pin add <place> <item>\nplace: An agent's sidebar: bot:<slug>\nitem: page:<file id> or card:<id>\ntico pin add: error: the following arguments are required: place, item",
   "exit": 64
  },
  {
   "argv": [
    "pin",
    "add",
-   "dashboard"
+   "bot:scout"
   ],
   "tools": [],
   "http": [],
@@ -47,7 +47,7 @@
   "argv": [
    "pin",
    "add",
-   "dashboard",
+   "bot:scout",
    "card:c1"
   ],
   "tools": [
@@ -56,7 +56,7 @@
     {
      "item": "card:c1",
      "operation_id": null,
-     "place": "dashboard"
+     "place": "bot:scout"
     }
    ]
   ],
@@ -70,7 +70,7 @@
     "POST",
     "pins",
     {
-     "place": "dashboard",
+     "place": "bot:scout",
      "item": "card:c1",
      "size": "medium"
     }
@@ -84,7 +84,7 @@
   "argv": [
    "pin",
    "add",
-   "dashboard",
+   "bot:scout",
    "page:f1",
    "--size",
    "small",
@@ -97,7 +97,7 @@
     {
      "item": "page:f1",
      "operation_id": null,
-     "place": "dashboard",
+     "place": "bot:scout",
      "position": 0,
      "size": "small"
     }
@@ -113,7 +113,7 @@
     "POST",
     "pins",
     {
-     "place": "dashboard",
+     "place": "bot:scout",
      "item": "page:f1",
      "size": "small",
      "position": 0
@@ -128,7 +128,7 @@
   "argv": [
    "pin",
    "add",
-   "dashboard",
+   "bot:scout",
    "page:f1",
    "--size",
    "huge"
@@ -143,7 +143,7 @@
   "argv": [
    "pin",
    "add",
-   "dashboard",
+   "bot:scout",
    "page:f1",
    "--position",
    "first"

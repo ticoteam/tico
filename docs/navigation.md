@@ -39,8 +39,8 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 | Find a bot, human or page | ⌘K, or Search in the sidebar: its icon at the end of the **Tico Assistant** row, or its own row on the Assistant page, during setup and where no person has loaded (phone: in More) |
 | Find a file or page any bot made | Library → Files (`#/library/files`); search finds text inside ([Files](files.md#library--files)) |
 | See every tool and connection, who uses it and its status | Tools (`#/tools`) ([Connect tools](connect-tools.md#tools-list)) |
-| Arrange your own landing page | Company (`#/home`): **Edit** in ⋯ ([Company](overview.md#your-company-page)) |
-| See how full each stage is and who holds it, by factory | Company's Floor card; a hall's name opens one factory (`#/overview/floor/<id>`) ([Company](overview.md#floor)) |
+| Pin a page or card to a bot's sidebar | The bot's sidebar ⋯, or `tico pin add bot:<slug>` ([Company](overview.md#sidebar-cards-and-pins)) |
+| See how full each stage is and who holds it, by factory | Company's Floor; a hall's name opens one factory (`#/overview/floor/<id>`) ([Company](overview.md#floor)) |
 | See the team chart and its factories, or make a factory | Company → Strategy → Org (`#/strategy/org`); **+** beside Factories makes one (owners and admins) |
 | Open a page full size | Tap its card, or `#/page/<id>` ([Pages](pages.md)) |
 | Read or write the team's strategy | Company → Strategy (`#/strategy`); the owner writes it, each save live, the Strategy Owner proposes ([Strategy](strategy.md)) |

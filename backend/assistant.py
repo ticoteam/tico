@@ -2381,13 +2381,11 @@ async def assistant_message(request: Request, body: M.AssistantMessage, deps: In
     **api_v2(
         "Tasks",
         "makeTaskPage",
-        "Ask the caller's Assistant to make and pin a task page with their normal rights; 409 at 60 pins",
+        "Ask the caller's Assistant to make a page linked to the task, with their normal rights",
         "AssistantSent",
     ),
 )
 async def make_page(request: Request, tid: str, body: M.MakePage, deps: Injected):
-    from .pages import Pages
-
     store, auth, settings = deps.store, deps.auth, _settings(request)
     who = _own(request, settings)
     text = body.text.strip()
@@ -2397,7 +2395,6 @@ async def make_page(request: Request, tid: str, body: M.MakePage, deps: Injected
     def admit():
         with store.read() as c:
             task = auth.task(c, who, auth.resolve_task(c, who, tid))
-            Pages.require_pin_space(c, task["id"])
             return task["id"], _chat_bot_for(auth, settings, c, who)
 
     task, bot = await asyncio.to_thread(admit)
@@ -2405,7 +2402,6 @@ async def make_page(request: Request, tid: str, body: M.MakePage, deps: Injected
 
     def work(c):
         auth.task(c, who, task)
-        Pages.require_pin_space(c, task)
         bot = _chat_bot_for(auth, settings, c, who)
         return _assistant_say(
             request.app,
@@ -2448,7 +2444,7 @@ def make_page_status(request: Request, tid: str, deps: Injected):
         ).fetchone()
         if not row:
             return {"make_page": None}
-        # Publish and pin commit together. Later unlinking or archiving keeps a successful request successful.
+        # Publish and link commit together. Later unlinking or archiving keeps a successful request successful.
         made = c.execute(
             "SELECT 1 FROM bot_files f JOIN pages p ON p.file_id=f.id "
             "WHERE f.scope=? "
@@ -2994,10 +2990,7 @@ def wire(app: "FastAPI", onboarding: "Onboarding") -> None:
             )
         target = (replay.get("refs") or {}).get("make_page")
         if target:
-            from .pages import Pages
-
-            task = auth.task(c, who, target["task"])
-            Pages.require_pin_space(c, task["id"])
+            auth.task(c, who, target["task"])
         return _assistant_say(
             app,
             auth,

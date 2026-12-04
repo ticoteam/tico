@@ -10,6 +10,7 @@ from backend.store import H
 from backend.tests.helpers.api import get, headers, post  # noqa: F401
 from backend.tests.helpers.automation_api import as_bot
 from backend.tests.helpers.automation_cli import Client
+from backend.tests.helpers.cards import legacy_pin
 from clients import cli_spec, hubcli, hubtools, remotecli
 from clients.tico import MultipartBody
 
@@ -386,7 +387,7 @@ def test_a_page_archived_by_either_flag_is_listed_again_on_every_task_it_is_on(a
             f"/api/v2/pages/{fid}/links", json={"target": "task:" + linked, "role": "related"}, headers=headers()
         )
         assert r.status_code == 200, r.text
-        post(api, "pins", {"place": "task:" + pinned, "item": "page:" + fid})
+        legacy_pin(api, "task:" + pinned, "page:" + fid)
         pages[fid] = name
 
     def heard(change):
@@ -438,7 +439,7 @@ def test_a_document_written_again_lists_its_archived_page_again_on_every_task_it
     fid = write("One").json()["file_id"]
     r = api.post(f"/api/v2/pages/{fid}/links", json={"target": "task:" + linked, "role": "related"}, headers=headers())
     assert r.status_code == 200, r.text
-    post(api, "pins", {"place": "task:" + pinned, "item": "page:" + fid})
+    legacy_pin(api, "task:" + pinned, "page:" + fid)
     for flags in (("pages",), ("pages", "files")):  # archived as a page, then as a page and a file: heard once
         for kind in flags:
             assert archive(api, kind, fid, True).status_code == 200

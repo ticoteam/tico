@@ -32,8 +32,8 @@ PIPELINE_STAGES = {
     ),
     MONITORING: (("watching", "scaling"), ("slipping", "scaling")),
 }
-# A test starts when it moves into Running, and Monitoring's Slipping is marked on the board.
-RUNNING, SLIPPING = "running", "slipping"
+# A test starts when it moves into Running.
+RUNNING = "running"
 # What a finished Experiments task found (its Results page tags it).
 RESULTS = ("result:failed", "result:worked-once", "result:watching")
 
@@ -56,69 +56,3 @@ def pipeline_stage(preset, pipeline_id, stage_id):
 # The old Marketing task type, by its id and names. Only the shipped migration 0035_growth_rethink reads them.
 TYPE_ID = "idea"
 TYPE_NAMES = ("Marketing", "Idea", "Growth idea")
-
-
-def open_tasks(ctx):
-    """The open marketing tasks the reader may read, for the Growth page's cards (backend/cards.py marketing_tasks,
-    whose `ctx` it reads with): each with its stage (idea, building, testing, scaling, measuring or paused), owner and
-    channel slugs, most recently updated first. A task in a work stage of the Growth Experiments or Growth Monitoring
-    pipeline stands where that stage says; any other stands at the furthest of its idea labels. A task with both is
-    listed once, at its pipeline stage."""
-    order = [stage for stage, _labels in STAGES]
-    marks = ",".join("?" * len(LABELS))
-    presets = ",".join("?" * len(PIPELINE_STAGES))
-    visible = ctx.visible()
-    found = {}
-
-    def task_of(r):
-        return found.setdefault(
-            r["id"],
-            {
-                "id": r["id"],
-                "title": r["title"] or "",
-                "owner_id": r["owner_id"],
-                "stage": None,
-                "updated_at": r["updated_at"] or "",
-                "channels": [],
-            },
-        )
-
-    piped = set()
-    for r in ctx.c.execute(
-        "SELECT t.id, t.title, t.owner_id, t.updated_at, t.stage_id, p.id AS pipeline_id, p.preset FROM tasks t "
-        "JOIN stages s ON s.id=t.stage_id JOIN pipelines p ON p.id=s.pipeline_id "
-        f"WHERE t.status='open' AND s.kind='work' AND p.preset IN ({presets}) "
-        f"AND t.id IN (SELECT id FROM tasks WHERE {visible})",
-        tuple(PIPELINE_STAGES),
-    ):
-        task = task_of(r)
-        task["stage"] = pipeline_stage(r["preset"], r["pipeline_id"], r["stage_id"])
-        if stage_key(r["preset"], r["pipeline_id"], r["stage_id"]) == SLIPPING:
-            task["slipping"] = True
-        piped.add(r["id"])
-    for r in ctx.c.execute(
-        "SELECT t.id, t.title, t.owner_id, t.updated_at, tg.key FROM tasks t "
-        "JOIN task_tags tt ON tt.task_id=t.id JOIN tags tg ON tg.id=tt.tag_id "
-        f"WHERE t.status='open' AND (tg.key IN ({marks}) OR tg.key LIKE 'channel:%') "
-        "AND t.id IN (SELECT x.task_id FROM task_tags x JOIN tags g ON g.id=x.tag_id "
-        f"WHERE g.key IN ({marks})) AND t.id IN (SELECT id FROM tasks WHERE {visible}) ORDER BY t.id, tg.key",
-        (*LABELS, *LABELS),
-    ):
-        task = task_of(r)
-        if r["key"] in LABELS:
-            stage = LABELS[r["key"]]
-            if r["id"] not in piped and (task["stage"] is None or order.index(stage) > order.index(task["stage"])):
-                task["stage"] = stage
-        else:
-            task["channels"].append(r["key"][len("channel:") :])
-    # A pipeline task with no stage label: its channels, read on their own.
-    bare = [tid for tid in piped if not found[tid]["channels"]]
-    for i in range(0, len(bare), 500):
-        part = bare[i : i + 500]
-        for tid, key in ctx.c.execute(
-            "SELECT tt.task_id, tg.key FROM task_tags tt JOIN tags tg ON tg.id=tt.tag_id "
-            f"WHERE tt.task_id IN ({','.join('?' * len(part))}) AND tg.key LIKE 'channel:%' ORDER BY tg.key",
-            part,
-        ):
-            found[tid]["channels"].append(key[len("channel:") :])
-    return sorted(found.values(), key=lambda t: (t["updated_at"], t["id"]), reverse=True)
