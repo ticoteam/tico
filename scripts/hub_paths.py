@@ -73,7 +73,6 @@ HAND_READ_PATHS = (
     "notes",
     "origin show",
     "recent",
-    "replay show",
     "repo list",
     "run list",
     "service-key list",

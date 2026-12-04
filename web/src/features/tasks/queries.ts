@@ -244,27 +244,42 @@ export async function refreshLoaded(params: TaskListParams): Promise<void> {
     (`loadMore` of its params), its count the server's for that same read (`counts`, stageCount). */
 export const stageTasksParams = (pipeline: string, stage: string, f: Filters): TaskListParams => ({ ...listParams(pipeline, f), stage });
 
-export const stageTasksQuery = (pipeline: string, stage: string, f: Filters) => {
-  const params = stageTasksParams(pipeline, stage, f);
-  return queryOptions({
-    queryKey: keys.tasks.list(params),
-    queryFn: async ({ signal }) => {
-      const page: TaskPage = await operation('GET /api/v2/tasks', { query: params }, { signal });
-      return page.counts ? { ...page, counted: perStage(page.tasks) } : page;
-    },
-  });
-};
+/** The server's most rows per stage in a board read (backend/task_list_routes.py `per_stage_limit`). */
+const STAGE_MOST = 200;
 
-export const pipelineTasksQuery = (pipeline: string, f: Filters) => {
-  const params = listParams(pipeline, f);
-  return queryOptions({
+/**
+ * A list read as deep as it was loaded: a change elsewhere (the stream's, the person's own) reads the list again, and
+ * the rows its More pages added stay. A board read takes as many rows a stage as its fullest stage held, up to the
+ * server's most; any other list reads its pages on until it holds as many rows as before.
+ */
+async function readLoaded(params: TaskListParams, signal: AbortSignal): Promise<TaskPage> {
+  const held = (queryClient.getQueryData<TaskPage>(keys.tasks.list(params))?.tasks ?? []).filter((t) => !t.id.startsWith('tmp:'));
+  if (params.per_stage_limit) {
+    const fullest = Math.max(0, ...Object.values(perStage(held)));
+    const per_stage_limit = Math.min(STAGE_MOST, Math.max(params.per_stage_limit, fullest));
+    return operation('GET /api/v2/tasks', { query: { ...params, per_stage_limit } }, { signal });
+  }
+  let page: TaskPage = await operation('GET /api/v2/tasks', { query: params }, { signal });
+  while (page.tasks.length < held.length && page.next_after) {
+    const more: TaskPage = await operation('GET /api/v2/tasks', { query: { ...params, after: page.next_after } }, { signal });
+    const seen = new Set(page.tasks.map((t) => t.id));
+    page = { ...page, tasks: [...page.tasks, ...more.tasks.filter((t) => !seen.has(t.id))], next_after: more.next_after ?? null };
+  }
+  return page;
+}
+
+const listQuery = (params: TaskListParams) =>
+  queryOptions({
     queryKey: keys.tasks.list(params),
-    queryFn: async ({ signal }) => {
-      const page: TaskPage = await operation('GET /api/v2/tasks', { query: params }, { signal });
+    queryFn: async ({ signal }): Promise<TaskPage> => {
+      const page = await readLoaded(params, signal);
       return page.counts ? { ...page, counted: perStage(page.tasks) } : page;
     },
   });
-};
+
+export const stageTasksQuery = (pipeline: string, stage: string, f: Filters) => listQuery(stageTasksParams(pipeline, stage, f));
+
+export const pipelineTasksQuery = (pipeline: string, f: Filters) => listQuery(listParams(pipeline, f));
 
 /** A task's id as a board shows it, with its pipeline's letters ("G35001", "E-12"): the number in it. */
 const BOARD_ID = /^#?[a-z]{1,2}-?(\d{2,})$/i;
@@ -593,13 +608,16 @@ export async function createTask(input: NewTask, lists: QueryKey[], key?: string
         return made;
       }
     },
-    // The stream's echo may already be in: replace by id so the row never shows twice.
+    // The stream's echo may already be in: replace by id so the row never shows twice. A read that landed while it was
+    // sent dropped the pending row (the task was not made yet): the made one goes first, as the pending row did.
     settle: (cur: TaskPage | undefined, answer) =>
       cur?.tasks && {
         ...cur,
         tasks: cur.tasks.some((t) => t.id === answer.task.id)
           ? cur.tasks.filter((t) => t.id !== tmp)
-          : cur.tasks.map((t) => (t.id === tmp ? answer.task : t)),
+          : cur.tasks.some((t) => t.id === tmp)
+            ? cur.tasks.map((t) => (t.id === tmp ? answer.task : t))
+            : [answer.task, ...cur.tasks],
       },
     revert: (cur: TaskPage | undefined) => cur?.tasks && { ...cur, tasks: cur.tasks.filter((t) => t.id !== tmp) },
   });
@@ -719,7 +737,7 @@ export const shelfQuery = (pipeline: string, shelf: Shelf, f: Filters) => {
   const params = shelfParams(pipeline, shelf, f);
   return queryOptions({
     queryKey: keys.tasks.list(params),
-    queryFn: ({ signal }): Promise<TaskPage> => operation('GET /api/v2/tasks', { query: params }, { signal }),
+    queryFn: ({ signal }): Promise<TaskPage> => readLoaded(params, signal),
   });
 };
 

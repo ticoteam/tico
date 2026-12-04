@@ -1029,6 +1029,7 @@ def callback(request: Request, deps: Injected):
     oidc = _active(auth)
     jar = cookies(request.headers)
     native = oidc.native_attempt(jar.get(oidc.login_cookie, ""))
+    target, challenge = "/", ""
     try:
         from . import access
 
@@ -1053,6 +1054,9 @@ def callback(request: Request, deps: Injected):
         if native:
             response = _native_error("not_on_roster", exc.email)
         else:
+            retry_params = {"prompt": "select_account"}
+            if not challenge and target and target != "/" and target.startswith("/"):
+                retry_params["next"] = target
             response = _page(
                 settings,
                 403,
@@ -1064,7 +1068,7 @@ def callback(request: Request, deps: Injected):
                 + "'s list for "
                 + html.escape(settings.app_name)
                 + ".",
-                (LOGIN_PATH + "?prompt=select_account", "Use another account"),
+                (LOGIN_PATH + "?" + urlencode(retry_params), "Use another account"),
             )
         response.delete_cookie(oidc.login_cookie, path="/", secure=oidc.secure, httponly=True)
         response.delete_cookie(oidc.cookie, path="/", secure=oidc.secure, httponly=True)
@@ -1074,13 +1078,16 @@ def callback(request: Request, deps: Injected):
         if native:
             response = _native_error("failed")
         else:
+            retry_params = {"prompt": "select_account"}
+            if not challenge and target and target != "/" and target.startswith("/"):
+                retry_params["next"] = target
             response = _page(
                 settings,
                 exc.status,
                 "Sign-in did not complete",
                 "Your sign-in could not be confirmed. Start again; if it keeps failing, "
                 "check that you are using your work account.",
-                (LOGIN_PATH, "Try again"),
+                (LOGIN_PATH + "?" + urlencode(retry_params), "Try again"),
             )
         response.delete_cookie(oidc.login_cookie, path="/", secure=oidc.secure, httponly=True)
         return response

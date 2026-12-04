@@ -8,7 +8,7 @@ questions (decisions) from `messages`.
 
 Every read goes through the reader's own SQL connection (backend/sql.py): each table there is the view of it that
 `POST /api/v2/sql` gives the same person, so the list never holds a row its reader could not already query. A filter
-only narrows it: by teammate or team (`bot=`, `person=`, `team=`, as Replay takes them; a team includes the groups
+only narrows it: by teammate or team (`bot=`, `person=` or `team=`; a team includes the groups
 nested under it), matching who acted or whom the row is about, and by `kind=`. A credential event on a key of a tool
 the reader may not see (backend/api_tools.py `visible`) is not in it at all, though the reader made it.
 """
@@ -18,16 +18,17 @@ import io
 import json
 import sqlite3
 import time
+from datetime import timezone
 
 from fastapi import Request
 from fastapi.responses import Response
 
 from . import api_routing
-from . import replay
 from . import sql
 from . import sources
+from . import views
 from .deps import Injected
-from .store import H, Problem
+from .store import H, P, Problem
 
 LIMIT = 100
 CSV_MAX = 5000
@@ -92,6 +93,40 @@ def cursor_of(before):
     return at, rid
 
 
+def stamp(at):
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+
+
+def scope_of(bot=None, person=None, team=None):
+    """One (kind, id) from the query's bot=, person= or team=; ("", "") is everyone."""
+    given = [(k, v) for k, v in (("bot", bot), ("person", person), ("team", team)) if v]
+    if len(given) > 1:
+        raise Problem("scope", "Pass one of bot, person or team", 422)
+    return given[0] if given else ("", "")
+
+
+def members(c, auth, who, kind, ident):
+    """The actors a scope covers, or None for everyone: a team is everyone in it and in the groups nested under it.
+    A bot scope needs Read on the bot, as its pages do."""
+    if not kind:
+        return None
+    if kind == "bot":
+        auth.require_read(c, who, ident)
+        return {"bot:" + ident}
+    if kind == "person":
+        if not H.human(c, ident):
+            raise Problem("not_found", "Person not found", 404)
+        return {"human:" + ident}
+    roster = views.roster(c)
+    groups = P.group_and_below(ident, roster)
+    if not groups:
+        raise Problem("not_found", "Team not found", 404)
+    entries = views.entries(c)
+    return {"human:" + p["id"] for p in roster.get("people") or [] if p.get("team") in groups} | {
+        "bot:" + slug for slug in entries if P.team_of(slug, entries, roster) in groups
+    }
+
+
 def moment(value):
     """A `from` or `to` as a stored timestamp; "" when not given."""
     if not value:
@@ -100,7 +135,7 @@ def moment(value):
     if not at or at.tzinfo is None:
         raise Problem("range", "from and to are ISO-8601 times with a zone", 422)
     try:
-        return replay.stamp(at)
+        return stamp(at)
     except OverflowError:
         raise Problem("range", "from and to are out of range", 422) from None
 
@@ -425,14 +460,14 @@ def _view(app, auth, c, who, rows):
 def _params(request):
     q = request.query_params
     kinds = kinds_of(q.get("kind"))
-    kind, ident = replay.scope_of(q.get("bot"), q.get("person"), q.get("team"))
+    kind, ident = scope_of(q.get("bot"), q.get("person"), q.get("team"))
     return kinds, kind, ident, moment(q.get("from")), moment(q.get("to"))
 
 
 def _actors_for(auth, c, who, kind, ident):
     if kind == "bot":
         ident = (H.resolve_bot(c, ident) or {}).get("id", ident)
-    return replay.members(c, auth, who, kind, ident)
+    return members(c, auth, who, kind, ident)
 
 
 router = api_routing.router()

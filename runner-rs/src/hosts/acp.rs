@@ -1,13 +1,18 @@
 //! ACP (Agent Client Protocol): JSON-RPC 2.0 over an agent's stdin and stdout, one message per line. The hosts that
-//! speak it (grok.rs, antigravity.rs) share what is the protocol's own here; what they do with a turn stays theirs.
+//! speak it (acp_host.rs, the generic one, and antigravity.rs) share what is the protocol's own here; what they do with
+//! a turn stays theirs.
 //!
+//! - The process: `command` (the agent alone in its environment, its streams piped, in a group of its own) and `own`
+//!   (owned by the shared process owner, its exit code watched once reaped, `exit` and `exit_within` waiting for it).
 //! - Framing: `write` puts one message on the agent's input as one line; `Reader` reads the agent's output a line at a
 //!   time, a JSON message or the text of a line that is not one (a banner, a sign-in link), and `classify` says
 //!   whether a message answers a request, asks the client something, or tells it something.
-//! - The messages: `request`, `answer` (to what the agent asks: a tool's permission given once or refused, a question
-//!   to the user, which `question` reads, cancelled, anything else unsupported), `cancel`, and the lifecycle's
-//!   parameters (`new_session`, `open_session`, `prompt`) with `resume_method` (how an agent resumes a saved
-//!   conversation, by what `initialize` said it can do).
+//! - The messages: `initialize`, `request`, `answer` (to what the agent asks: a tool's permission given once or
+//!   refused, a question to the user, which `question` reads, cancelled, anything else unsupported), `cancel`, and the
+//!   lifecycle's parameters (`new_session`, `open_session`, `prompt`) with `resume_method` (how an agent resumes a
+//!   saved conversation, by what `initialize` said it can do).
+//! - A turn's updates as its events: `chunk` and `new_message` (a chunk's text, and whether it starts a message),
+//!   `text_delta`, `thought_delta` and `tool_started`; `usage` (a prompt's token counts) and `completed_status`.
 //! - `Client`: requests in flight by id, each answered to its own waiter (`request`) or handed back to the host
 //!   (`Slot::Hold`, as a `session/prompt` whose answer ends a turn), for a host whose one reader runs in the
 //!   background. A host that reads in the turn's own task (antigravity.rs) uses the framing alone.
@@ -20,11 +25,79 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
+use super::event;
+use crate::env::Env;
 use crate::util::{text_of, truthy};
 
 pub const PROTOCOL_VERSION: i64 = 1;
+
+/// The agent `argv` runs, in `env` alone, its three streams piped, leading a process group of its own
+/// (super::new_group), so a stop reaches the tools and servers it starts as well as itself.
+pub fn command(argv: &[String], env: &Env) -> tokio::process::Command {
+    let mut command = super::harness_command(None, &argv[0]);
+    command
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .env_clear()
+        .envs(env);
+    super::new_group(&mut command);
+    command
+}
+
+/// Hand a started agent to the shared process owner (super::own): how to stop it, and its exit code once it is reaped
+/// and `then` has run on it (None until then). Take its pipes first. With `sweep`, whatever is left of its group when
+/// it exits, however it exits, is killed before it is reaped, while the group's number is still its own: a tool it
+/// started never outlives it.
+pub fn own<F, Fut>(
+    child: tokio::process::Child,
+    sweep: bool,
+    then: F,
+) -> (super::Stopper, watch::Receiver<Option<i32>>)
+where
+    F: FnOnce(i32) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    let group = child.id().map(|p| p as i32).filter(|_| sweep);
+    let swept = group.map(|g| {
+        move || {
+            // SAFETY: the agent leads group `g` (new_group) and is not reaped yet.
+            unsafe { libc::kill(-g, libc::SIGKILL) };
+        }
+    });
+    let (stopper, status) = super::own_with_before_reap(child, swept);
+    let (done, exited) = watch::channel(None);
+    tokio::spawn(async move {
+        let code = match status.await {
+            Ok(status) => super::return_code(&status),
+            Err(_) => -1,
+        };
+        then(code).await;
+        let _ = done.send(Some(code));
+    });
+    (stopper, exited)
+}
+
+/// The exit code `exited` (from `own`) gets once the agent has gone; None when its owner went first.
+pub async fn exit(mut exited: watch::Receiver<Option<i32>>) -> Option<i32> {
+    exited.wait_for(Option::is_some).await.ok().and_then(|e| *e)
+}
+
+/// `exit`, waited for up to `wait`: None when the agent has not gone by then.
+pub async fn exit_within(exited: watch::Receiver<Option<i32>>, wait: Duration) -> Option<i32> {
+    tokio::time::timeout(wait, exit(exited))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// `initialize`'s parameters: the client reads and writes no files for the agent.
+pub fn initialize() -> Value {
+    json!({"protocolVersion": PROTOCOL_VERSION, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}}})
+}
 
 /// A request's answer: its `result`, or its `error`.
 pub type Reply = Result<Value, Value>;
@@ -293,6 +366,81 @@ pub fn error_text(err: &Value) -> String {
         (Some(m), None) => m,
         (None, Some(d)) => d.to_string(),
         (None, None) => text_of(err),
+    }
+}
+
+/// The text a `session/update` (an `agent_message_chunk` or `agent_thought_chunk`) carries, as it came, when it carries
+/// any: an empty value is none. A host that takes text only reads `as_str` of it; the generic one takes any value.
+pub fn chunk(u: &Value) -> Option<&Value> {
+    Some(&u["content"]["text"]).filter(|t| truthy(Some(t)))
+}
+
+/// Whether text chunk `u` starts a new message: it names its message (`messageId`), and the chunk before it named
+/// another. `last` is the message the turn's last chunk named.
+pub fn new_message(last: &mut Option<String>, u: &Value) -> bool {
+    let Some(id) = u["messageId"].as_str().filter(|i| !i.is_empty()) else {
+        return false;
+    };
+    let moved = last.as_deref().is_some_and(|l| l != id);
+    *last = Some(id.into());
+    moved
+}
+
+/// A piece of the turn's reply as its `delta` event.
+pub fn text_delta(thread: Option<&str>, turn: Option<&str>, text: &str) -> Value {
+    event(
+        "delta",
+        thread,
+        turn,
+        json!({"text": text, "delta_kind": "text"}),
+    )
+}
+
+/// The model's thinking as a `delta` event.
+pub fn thought_delta(thread: Option<&str>, turn: Option<&str>, text: &Value) -> Value {
+    event(
+        "delta",
+        thread,
+        turn,
+        json!({"text": text, "delta_kind": "thought"}),
+    )
+}
+
+/// Tool call `u` as its `tool` event: reported by its kind (read, execute, ...), never its title or input.
+pub fn tool_started(thread: Option<&str>, turn: Option<&str>, u: &Value) -> Value {
+    let kind = u
+        .get("kind")
+        .filter(|k| truthy(Some(k)))
+        .map(text_of)
+        .unwrap_or_else(|| "tool".into());
+    let id = u.get("toolCallId").cloned().unwrap_or(Value::Null);
+    event(
+        "tool",
+        thread,
+        turn,
+        json!({"tool": kind, "status": "started", "item_id": id}),
+    )
+}
+
+/// A `session/prompt` answer's `usage` as the agent counts it, each number read by the host's `count`: input (cache
+/// reads and writes left out), cache reads, cache writes and output.
+pub fn usage(result: &Value, count: impl Fn(&Value) -> i64) -> (i64, i64, i64, i64) {
+    let u = &result["usage"];
+    let n = |k: &str| count(&u[k]);
+    (
+        n("inputTokens"),
+        n("cachedReadTokens"),
+        n("cachedWriteTokens"),
+        n("outputTokens"),
+    )
+}
+
+/// The `status` of a turn that completed with stop reason `stop`: a cancelled one was interrupted.
+pub fn completed_status(stop: &str) -> &'static str {
+    if stop == "cancelled" {
+        "interrupted"
+    } else {
+        "completed"
     }
 }
 

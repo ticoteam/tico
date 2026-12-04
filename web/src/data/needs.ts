@@ -65,8 +65,8 @@ export async function needsYouRead(
   return { items, sorting, sortingUntil, nextWake: wakeAt, version: cursor ? null : version };
 }
 
-/** Needs-you items gone (`ids`): a reply sent in a chat, or the live `needs` event's `removed` (answered in another tab,
-    taken back by its agent). Their asks leave the Agent bar now (Flow's list, under ['flow']), before it is read again.
+/** Needs-you items the person's own write took away (`ids`): a reply sent in a chat. Their asks leave the Agent bar now
+    (Flow's list, under ['flow']), before it is read again; one gone elsewhere goes with the read a `needs` event asks.
     Only a list holding one is written: any write, the same object too, clears a mark to read it again, and the list
     (read only on such marks, never for age) would then keep its old rows and snooze timer when next shown. */
 export function asksGone(ids: readonly string[]): void {

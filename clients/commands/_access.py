@@ -440,7 +440,6 @@ ASSISTANT_TOOLS = frozenset(
         "tico_message_list",
         "tico_message_send",
         "tico_conversation_show",
-        "tico_replay_show",
         "tico_run_list",
         "tico_bot_status_list",
         "tico_changelog_list",

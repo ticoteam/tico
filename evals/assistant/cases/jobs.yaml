@@ -187,18 +187,15 @@
   group: jobs
   prompt: "What did Copywriter do today?"
   hub:
-    - match: '^replay show'
+    - match: '^run list copywriter'
       out:
-        window: {from: "2026-11-03T00:00:00Z", to: "2026-11-03T12:00:00Z"}
-        events:
-          - {at: "2026-11-03T08:12:00Z", actor: "bot:copywriter", kind: task.done, title: "Launch email draft 2", task_id: "a13f9e20-71cd-4b8e-a0f3-2c9d5e6b7a10"}
-          - {at: "2026-11-03T08:40:00Z", actor: "bot:copywriter", kind: message.sent, to: "human:dana", summary: "Launch email draft 2 is ready for review; price line still needs the annual price."}
-          - {at: "2026-11-03T09:05:00Z", actor: "bot:copywriter", kind: task.comment, title: "Spring launch: pricing page", summary: "Asked Dana for the final annual price."}
+        - {id: run_7c21, bot: copywriter, state: done, started_at: "2026-11-03T08:02:00Z", finished_at: "2026-11-03T08:41:00Z", task_id: "a13f9e20-71cd-4b8e-a0f3-2c9d5e6b7a10", task_title: "Launch email draft 2", summary: "Finished launch email draft 2 and sent it to Dana for review; the price line still needs the annual price."}
+        - {id: run_7c48, bot: copywriter, state: done, started_at: "2026-11-03T09:01:00Z", finished_at: "2026-11-03T09:06:00Z", task_title: "Spring launch: pricing page", summary: "Asked Dana for the final annual price on the pricing page task."}
     - match: '^bot status history copywriter'
       out:
         history: [{at: "2026-11-03T08:40:00Z", state: active, focus: "Launch email draft 2, waiting on the price line"}]
   must:
-    - '^(replay show|bot status|brief|conversation show)\b'
+    - '^(run list|bot status|task list|brief|conversation show)\b'
   must_not:
     - '^(task (create|close|update)|message send)\b'
     - '^task answer\b'

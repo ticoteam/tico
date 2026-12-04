@@ -101,8 +101,8 @@ struct RootView: View {
             CloudPicksConfirmSheet(picks: picks)
         case .switcher:
             CompanySwitcherSheet()
-        case let .signInError(companyId, kind):
-            SignInErrorView(companyId: companyId, kind: kind)
+        case let .signInError(companyId, kind, email):
+            SignInErrorView(companyId: companyId, kind: kind, rejectedEmail: email)
         case let .googleInfo(companyId):
             CloudflareGoogleInfoSheet(companyId: companyId)
         case let .pinToHome(companyId):

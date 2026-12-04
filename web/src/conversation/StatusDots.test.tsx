@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { useFollow } from '@/live/follow';
-import { dispatch, installPatchers } from '@/live/patch';
+import { dispatch, installPatchers, resetPatchState } from '@/live/patch';
 import { StatusDots, useDoneLines } from './StatusDots';
 import { fit, openOf } from './taskDots';
 
@@ -60,6 +60,7 @@ beforeEach(() => {
   installPatchers();
 });
 afterEach(() => {
+  resetPatchState();
   queryClient.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -143,8 +144,12 @@ describe("an agent's status dots", () => {
     lists = { 'owner:open': [task('t1'), task('t2')] };
     wrap(<StatusDots who={QA} />);
     await waitFor(() => expect(dots()).toHaveLength(2));
+    // the event says the list moved; the list read again says how (a snoozed task is not an open one)
+    lists = { 'owner:open': [task('t1')] };
     tasksEvent(10, task('t2', { snoozed: true }));
     await waitFor(() => expect(dots()).toEqual(['t1']));
+    resetPatchState(); // past the gap between two reads of one list
+    lists = { 'owner:open': [task('t1'), task('t2', { updated_at: ago(1) })] };
     tasksEvent(11, task('t2', { snoozed: false, updated_at: ago(1) }));
     await waitFor(() => expect(dots()).toEqual(['t2', 't1']));
   });
@@ -172,6 +177,7 @@ describe("an agent's status dots", () => {
     await waitFor(() => expect(tasksRead('done').length).toBeGreaterThan(doneReads));
     // done again: its dot goes, its line comes back
     const again = tasksRead('done').length;
+    resetPatchState(); // past the gap between two reads of one list
     lists = { 'owner:open': [task('t1')], 'owner:done': [task('t9', { status: 'done', done_at: ago(0) })] };
     tasksEvent(21, task('t9', { status: 'done', done_at: ago(0) }));
     await waitFor(() => expect(dots()).toEqual(['t1']));
@@ -245,6 +251,7 @@ describe('the list under the dots', () => {
     expect(within(row('Fix the login bug')).queryByText('QA Owner', { exact: false })).toBeNull();
     // a shown task changed: its line is read again
     latest.t1 = [{ line: 'Merged', by: QA, at: ago(0) }, ...latest.t1!];
+    lists['owner:open'] = [task('t1', { title: 'Fix the login bug', updated_at: ago(0) }), lists['owner:open']![1]!];
     tasksEvent(30, task('t1', { title: 'Fix the login bug', updated_at: ago(0) }));
     expect(await screen.findByText('Merged')).toBeTruthy();
     // tapped: its last 3 lines, who wrote each, and the task over the chat

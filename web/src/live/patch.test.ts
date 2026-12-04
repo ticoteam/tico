@@ -5,7 +5,7 @@ import { queryClient } from '@/data/query-client';
 import { keys } from '@/data/keys';
 import { FakeEventSource, frame, message, messageFrame, opening, task, taskFrame, AT } from './fake-stream';
 import { flushFrame } from './frame';
-import { HEAVY_GAP_MS, type TaskList, type Timeline, onRefetch, patchTaskList, removeMessage, resetPatchState, taskMatches, upsertMessage } from './patch';
+import { HEAVY_GAP_MS, type TaskList, type Timeline, onRefetch, removeMessage, resetPatchState, upsertMessage } from './patch';
 import { startLive, stopLive } from './stream';
 
 beforeEach(() => {
@@ -25,33 +25,37 @@ afterEach(() => {
 });
 
 const open = ['tasks', 'list', { status: 'open', pipeline: 'p1' }];
-const done = ['tasks', 'list', { status: 'done', pipeline: 'p1' }];
 
-it('a shelf’s count reads again for any change on its pipeline but a status line, and for a move off another', () => {
+it('reads every list, Flow shelf and shelf count again on any change to a task on its pipeline but its status line', () => {
   const shelf = keys.tasks.shelfCount({ pipeline: 'p1', status: 'done', sort: 'finished', limit: 1 });
+  const flow = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
+  const held = [open, flow, shelf];
   let seq = 900;
   const reads = (kind: string, t: ReturnType<typeof task> | null, extra: Record<string, unknown> = {}) => {
     resetPatchState();
+    queryClient.setQueryData(open, { tasks: [task('t1')], cursor: '900.x' });
+    queryClient.setQueryData(flow, { pages: [{ tasks: [task('t1')], cursor: '900' }], pageParams: [null] });
     queryClient.setQueryData(shelf, { tasks: [], counts: { total: 3 } });
     seq++;
     FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: 't1', kind, kinds: [kind], ...(t && { task: t }), ...extra }));
     flushFrame();
-    return !!queryClient.getQueryState(shelf)?.isInvalidated;
+    return held.map((key) => !!queryClient.getQueryState(key)?.isInvalidated);
   };
-  const on = (over: Record<string, unknown> = {}) => task('t1', { pipeline_id: 'p1', stage_id: 's1', ...over });
-  expect(reads('run', on()), 'its status line').toBe(false);
-  // a title may leave a search, a relation may make it wait on someone, a task shared with the reader has no `was`
-  expect(reads('update', on({ title: 'Renamed' })), 'a title').toBe(true);
-  expect(reads('relation', on()), 'a dependency').toBe(true);
-  expect(reads('update', on({ status: 'done' })), 'shared with the reader').toBe(true);
-  expect(reads('snooze', on()), 'snoozed or woken').toBe(true);
-  expect(reads('delete', null, { gone: true }), 'gone').toBe(true);
-  expect(reads('tags', on({ pipeline_id: 'p2' })), 'labelled on another pipeline').toBe(false);
-  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'done' } }), 'moved to another pipeline: its old one may be this').toBe(true);
-  // the server says where it was: a task that was and is on other pipelines leaves this one's counts alone
-  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'done', pipeline: 'p1' } }), 'moved off this one').toBe(true);
-  expect(reads('update', on({ pipeline_id: 'p3' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p2' } }), 'moved between two others').toBe(false);
-  expect(reads('update', on({ pipeline_id: 'p2', status: 'done' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p2' } }), 'finished on another').toBe(false);
+  const on = (over: Record<string, unknown> = {}) => task('t1', { pipeline_id: 'p1', stage_id: 's1', version: 2, ...over });
+  expect(reads('run', on({ status_line: 'working' })), 'its status line').toEqual([false, false, false]);
+  expect(reads('status', on({ status_line: 'paused' })), 'what lets its agent run').toEqual([false, false, false]);
+  // which rows a list holds, their order and a shelf's count are the server's: whatever else moved, they read again
+  for (const [kind, over] of [['update', { title: 'Renamed' }], ['relation', {}], ['snooze', { snoozed: true }], ['insert', {}]] as const)
+    expect(reads(kind, on(over)), kind).toEqual([true, true, true]);
+  expect(reads('delete', null, { gone: true }), 'gone').toEqual([true, true, true]);
+  // a task on another pipeline moves nothing of this one's reads, only of those across every pipeline (Flow's)
+  expect(reads('tags', on({ pipeline_id: 'p2' })), 'labelled on another pipeline').toEqual([false, true, false]);
+  expect(reads('update', on({ pipeline_id: 'p3' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p2' } }), 'moved between two others').toEqual([false, true, false]);
+  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'moved off this one').toEqual([true, true, true]);
+  expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'open' } }), 'moved from a pipeline it does not name').toEqual([true, true, true]);
+  // the rows stay as the server last gave them until it answers: nothing is spliced in or out by a filter here
+  reads('update', on({ status: 'done' }), { was: { owner: 'bot:b1', status: 'open' } });
+  expect(queryClient.getQueryData<TaskList>(open)?.tasks).toEqual([task('t1')]);
   resetPatchState();
 });
 
@@ -151,43 +155,44 @@ it('refreshes only the agent whose run state changed', () => {
 });
 
 describe('tasks', () => {
-  it('keep a task’s children current: one filed is read again, one that ends or reopens lands in place', async () => {
+  it('read a task’s children again when one is filed under it or one of them changes, not for a status line', async () => {
     const parent = ['tasks', 'detail', 't1'];
-    const review = (status: string) => ({ id: 't2', status, role: 'review' });
-    // The server's children, read when a read starts; each read answers once released.
-    let server: unknown[] = [];
-    const reads: (() => void)[] = [];
-    const read = () => {
-      const kids = [...server];
-      return new Promise((done) => reads.push(() => done({ ...task('t1'), children: kids })));
-    };
+    let reads = 0;
     queryClient.setQueryData(parent, { ...task('t1'), children: [] });
-    const seen = new QueryObserver(queryClient, { queryKey: parent, queryFn: read, staleTime: Infinity });
+    const seen = new QueryObserver(queryClient, { queryKey: parent, queryFn: () => (reads++, { ...task('t1'), children: [] }), staleTime: Infinity });
     const stop = seen.subscribe(() => {});
-    const children = () => queryClient.getQueryData<{ children: unknown[] }>(parent)?.children;
+    const after = async (text: string) => {
+      FakeEventSource.last.feed(text);
+      flushFrame();
+      await act(() => vi.advanceTimersByTimeAsync(1000)); // past the gap between two reads of one key
+      return reads;
+    };
     try {
-      // A review filed: the relation's event, then the task's own update in the same frame, which must not hide it.
-      server = [review('open')];
-      FakeEventSource.last.feed(taskFrame(901, task('t1', { version: 2 }), 'relation'));
-      FakeEventSource.last.feed(taskFrame(902, task('t1', { version: 3 })));
+      // a review filed: the relation's event, then the task's own update in the same frame, which must not hide it
+      expect(await after(taskFrame(901, task('t1', { version: 2 }), 'relation') + taskFrame(902, task('t1', { version: 3 })))).toBe(1);
+      // the review ends, or reopens: the task above it, found by its parent_id, reads its children again
+      expect(await after(taskFrame(903, task('t2', { parent_id: 't1', status: 'done', version: 2 })))).toBe(2);
+      expect(await after(taskFrame(904, task('t2', { parent_id: 't1', status: 'open', version: 3 })))).toBe(3);
+      // its agent moved on: nothing the task above holds changed
+      expect(await after(taskFrame(905, task('t2', { parent_id: 't1', status: 'open', version: 4, status_line: 'working' }), 'run'))).toBe(3);
+    } finally {
+      stop();
+    }
+  });
+
+  it('read the task above once for a frame of its sub-tasks’ changes, never a read per sub-task', async () => {
+    const parent = ['tasks', 'detail', 't1'];
+    let reads = 0;
+    queryClient.setQueryData(parent, { ...task('t1'), children: [] });
+    const seen = new QueryObserver(queryClient, { queryKey: parent, queryFn: () => (reads++, { ...task('t1'), children: [] }), staleTime: Infinity });
+    const stop = seen.subscribe(() => {});
+    try {
+      let text = '';
+      for (let n = 2; n <= 9; n++) text += taskFrame(900 + n, task(`t${n}`, { parent_id: 't1', status: 'done', version: 2 }));
+      FakeEventSource.last.feed(text);
       flushFrame();
-      expect(reads).toHaveLength(1);
-      // It ends before that read answers: its event names a task no read knows yet, so the children are read again.
-      server = [review('done')];
-      FakeEventSource.last.feed(taskFrame(903, task('t2', { parent_id: 't1', status: 'done', version: 2 })));
-      flushFrame();
-      expect(reads).toHaveLength(2);
-      await act(async () => {
-        reads.forEach((go) => go());
-      });
-      expect(children()).toEqual([review('done')]);
-      // Reopened, and done again: each lands in place.
-      FakeEventSource.last.feed(taskFrame(904, task('t2', { parent_id: 't1', status: 'open', version: 3 })));
-      flushFrame();
-      expect(children()).toEqual([review('open')]);
-      FakeEventSource.last.feed(taskFrame(905, task('t2', { parent_id: 't1', status: 'done', version: 4 })));
-      flushFrame();
-      expect(children()).toEqual([review('done')]);
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(reads).toBe(1);
     } finally {
       stop();
     }
@@ -266,7 +271,7 @@ describe('tasks', () => {
     FakeEventSource.last.feed(taskFrame(901, task('t1'), 'sync'));
     flushFrame();
     expect(queryClient.getQueryState(sync)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);
   });
 
   it('a sync change during the pair’s first read reads it again once that read lands: it may predate a pause @live', async () => {
@@ -322,15 +327,14 @@ describe('tasks', () => {
       // a read starts (the task changed), and sees the review still open
       void queryClient.invalidateQueries({ queryKey: parent, exact: true });
       expect(reads).toHaveLength(1);
-      // the review ends before that read answers: it lands at once, and the read starts again
+      // the review ends before that read answers: it reads again once that read is in
       server = [review('done')];
       FakeEventSource.last.feed(taskFrame(901, task('t2', { parent_id: 't1', status: 'done', version: 2 })));
       flushFrame();
-      expect(queryClient.getQueryData<{ children: unknown[] }>(parent)?.children).toEqual([review('done')]);
-      expect(reads).toHaveLength(2);
-      await act(async () => {
-        reads.forEach((go) => go());
-      });
+      expect(reads).toHaveLength(1);
+      await act(async () => reads[0]!());
+      await vi.waitFor(() => expect(reads).toHaveLength(2));
+      await act(async () => reads[1]!());
       // the older read is dropped: the pill reads "Reviewed" (features/task reviewOf: no review open, one done)
       expect(queryClient.getQueryData<{ children: unknown[] }>(parent)?.children).toEqual([review('done')]);
     } finally {
@@ -338,32 +342,39 @@ describe('tasks', () => {
     }
   });
 
-  it('start a list in made order again from its first page for a new task while it has rows past its page, rather than add it past them', () => {
-    const event = { seq: 901, id: 't9', kind: 'create', kinds: ['create'], task: task('t9', { status: 'open', pipeline_id: 'p1' }) };
-    const held = { tasks: [task('t1'), task('t2')], cursor: '900.x' };
-    for (const sort of ['newest', 'oldest']) {
-      const paged = patchTaskList({ ...held, next_after: 'k' }, [event], { status: 'open', pipeline: 'p1', sort });
-      expect([paged.reset, paged.unsure]).toEqual([true, false]);
-      expect(paged.list.tasks.map((t) => t.id)).toEqual(['t1', 't2']);
-      // every row read: it lands (the list draws it in its place)
-      const whole = patchTaskList({ ...held, next_after: null }, [event], { status: 'open', pipeline: 'p1', sort });
-      expect([whole.reset, whole.unsure, whole.list.tasks.map((t) => t.id)]).toEqual([undefined, false, ['t1', 't2', 't9']]);
-    }
-    // the queue's order adds it as before
-    expect(patchTaskList({ ...held, next_after: 'k' }, [event], { status: 'open', pipeline: 'p1' }).list.tasks.map((t) => t.id)).toEqual(['t1', 't2', 't9']);
+  it('put a status line in place on a list holding its row, keeping every other row, and read nothing again', () => {
+    const [a, b, c] = [task('t1'), task('t2'), task('t3')];
+    queryClient.setQueryData<TaskList>(open, { tasks: [a, b, c], cursor: '900.x' });
+    FakeEventSource.last.feed(taskFrame(901, task('t2', { status_line: 'working', version: 2 }), 'run'));
+    flushFrame();
+    const list = queryClient.getQueryData<TaskList<ReturnType<typeof task>>>(open);
+    expect(list?.tasks.map((t) => t.id)).toEqual(['t1', 't2', 't3']);
+    expect(list?.tasks[0]).toBe(a);
+    expect(list?.tasks[2]).toBe(c);
+    expect((list?.tasks[1] as { status_line?: string }).status_line).toBe('working');
+    expect(queryClient.getQueryState(open)?.isInvalidated).toBe(false);
   });
 
-  it('read a stage by priority again for a task new to it, created or moved in, rather than add it at the end', () => {
-    const held = { tasks: [task('t2', { stage_id: 's1' }), task('t1', { stage_id: 's1' })], cursor: '900.x' };
-    const params = { status: 'open', pipeline: 'p1', stage: 's1', sort: 'priority' };
-    for (const kind of ['create', 'move']) {
-      const event = { seq: 901, id: 't9', kind, kinds: [kind], task: task('t9', { status: 'open', pipeline_id: 'p1', stage_id: 's1' }) };
-      const out = patchTaskList(held, [event], params);
-      expect([out.unsure, out.list]).toEqual([true, held]);
-    }
-    // a row it holds moved out leaves it, the order of the rest kept
-    const out = patchTaskList(held, [{ seq: 901, id: 't2', kind: 'move', kinds: ['move'], task: task('t2', { status: 'open', pipeline_id: 'p1', stage_id: 's2' }) }], params);
-    expect([out.unsure, out.list.tasks.map((t) => t.id)]).toEqual([false, ['t1']]);
+  it('skip a status line the list was read after, and one older than the row held', () => {
+    const held = { tasks: [task('t1', { version: 5 })], cursor: '950.x' };
+    queryClient.setQueryData<TaskList>(open, held);
+    FakeEventSource.last.feed(taskFrame(940, task('t1', { version: 6, status_line: 'working' }), 'status'));
+    FakeEventSource.last.feed(taskFrame(960, task('t1', { version: 4, status_line: 'paused' }), 'status'));
+    flushFrame();
+    expect(queryClient.getQueryData(open)).toBe(held);
+  });
+
+  it('take a task the reader lost out of every list and Flow page at once, and read them again', () => {
+    const flow = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
+    queryClient.setQueryData<TaskList>(open, { tasks: [task('t1'), task('t2')], cursor: '900.x' });
+    queryClient.setQueryData(flow, { pages: [{ tasks: [task('t2')], cursor: '900' }], pageParams: [null] });
+    queryClient.setQueryData(['tasks', 'detail', 't2'], task('t2'));
+    FakeEventSource.last.feed(frame(null, 'tasks', { task_id: 't2', gone: true }));
+    flushFrame();
+    expect(queryClient.getQueryData<TaskList>(open)?.tasks.map((t) => t.id)).toEqual(['t1']);
+    expect(queryClient.getQueryData<{ pages: TaskList[] }>(flow)?.pages[0]?.tasks).toEqual([]);
+    expect(queryClient.getQueryData(['tasks', 'detail', 't2'])).toBeUndefined();
+    expect([open, flow].map((key) => queryClient.getQueryState(key)?.isInvalidated)).toEqual([true, true]);
   });
 
   it('read a stage by priority again once its first read is in, when a task moved into it while that read was out', async () => {
@@ -403,31 +414,6 @@ describe('tasks', () => {
     }
   });
 
-  it("read a list in the board's queue order again when a row's rank or stage changes, as its place in the queue moves", () => {
-    const params = { status: 'open', pipeline: 'p1' };
-    const list: TaskList = { tasks: [task('t1', { stage_id: 's1', rank: 1 }), task('t2', { stage_id: 's1', rank: 2 })], cursor: '900.x' };
-    const reranked = patchTaskList(list, [{ seq: 901, id: 't2', task: task('t2', { stage_id: 's1', rank: 0.5, version: 2 }) }], params);
-    expect(reranked.unsure).toBe(true);
-    const moved = patchTaskList(list, [{ seq: 901, id: 't2', task: task('t2', { stage_id: 's2', rank: 2, version: 2 }) }], params);
-    expect(moved.unsure).toBe(true);
-    // a change that leaves its place alone is patched where it is, without a read
-    const renamed = patchTaskList(list, [{ seq: 901, id: 't2', task: task('t2', { stage_id: 's1', rank: 2, title: 'Renamed', version: 2 }) }], params);
-    expect(renamed.unsure).toBe(false);
-    // made order does not follow rank
-    const newest = patchTaskList(list, [{ seq: 901, id: 't2', task: task('t2', { stage_id: 's1', rank: 0.5, version: 2 }) }], { ...params, sort: 'newest' });
-    expect(newest.unsure).toBe(false);
-  });
-
-  it("show a task new to a list in the board's queue order at once, and read the list again for its place", () => {
-    const list: TaskList = { tasks: [task('t1', { stage_id: 's1', rank: 1 })], cursor: '900.x' };
-    const queued = patchTaskList(list, [{ seq: 901, id: 't9', task: task('t9', { stage_id: 's1', rank: 0.5 }) }], { status: 'open', pipeline: 'p1' });
-    expect(queued.list.tasks.map((t) => t.id)).toEqual(['t1', 't9']);
-    expect(queued.unsure).toBe(true);
-    // a list in no queue order (a person's own) keeps it where it lands
-    const own = patchTaskList(list, [{ seq: 901, id: 't9', task: task('t9', { stage_id: 's1', rank: 0.5 }) }], { status: 'open' });
-    expect(own.unsure).toBe(false);
-  });
-
   it("read a list in the board's queue order again after a read already out, when a row's rank changes meanwhile", async () => {
     const board = ['tasks', 'list', { status: 'open', pipeline: 'p1' }];
     queryClient.setQueryData<TaskList>(board, { tasks: [task('t1', { stage_id: 's1', rank: 1 }), task('t2', { stage_id: 's1', rank: 2 })], cursor: '900.x' });
@@ -448,76 +434,6 @@ describe('tasks', () => {
     } finally {
       stop();
     }
-  });
-
-  it('patch a row in place, keeping every row that did not change', () => {
-    const [a, b, c] = [task('t1'), task('t2'), task('t3')];
-    queryClient.setQueryData<TaskList>(open, { tasks: [a, b, c], cursor: '900.x' });
-    FakeEventSource.last.feed(taskFrame(901, task('t2', { title: 'Renamed', version: 2 })));
-    flushFrame();
-    const list = queryClient.getQueryData<TaskList<ReturnType<typeof task>>>(open);
-    expect(list?.tasks.map((t) => t.id)).toEqual(['t1', 't2', 't3']);
-    expect(list?.tasks[0]).toBe(a);
-    expect(list?.tasks[2]).toBe(c);
-    expect(list?.tasks[1]?.title).toBe('Renamed');
-  });
-
-  it('move a task between the lists whose filters it leaves and joins', () => {
-    queryClient.setQueryData<TaskList>(open, { tasks: [task('t1'), task('t2')], cursor: '900.x' });
-    queryClient.setQueryData<TaskList>(done, { tasks: [], cursor: '900.x' });
-    FakeEventSource.last.feed(
-      frame(901, 'tasks', {
-        seq: 901,
-        actor: 'bot:b1',
-        at: AT,
-        id: 't2',
-        kind: 'update',
-        kinds: ['update'],
-        task: task('t2', { parent_id: 't1', status: 'done', version: 2 }),
-        was: { owner: 'bot:b1', status: 'open' },
-      }) + frame(902, 'tasks', { seq: 902, actor: 'human:p1', at: AT, id: 't1', kind: 'delete', kinds: ['delete'], gone: true }),
-    );
-    flushFrame();
-    expect(queryClient.getQueryData<TaskList>(open)?.tasks).toEqual([]);
-    expect(queryClient.getQueryData<TaskList>(done)?.tasks.map((t) => t.id)).toEqual(['t2']);
-  });
-
-  it('skip a change the list was read after, and a version older than the one held', () => {
-    const list: TaskList = { tasks: [task('t1', { version: 5 })], cursor: '950.x' };
-    const before = patchTaskList(list, [{ seq: 940, id: 't1', task: task('t1', { version: 6, title: 'x' }) }], { status: 'open' });
-    expect(before.list).toBe(list);
-    const stale = patchTaskList(list, [{ seq: 960, id: 't1', task: task('t1', { version: 4, title: 'x' }) }], { status: 'open' });
-    expect(stale.list).toBe(list);
-  });
-
-  it('leave filters only the server can answer to the server', () => {
-    expect(taskMatches(task('t1'), { status: 'open,done', owner: 'bot:b1' })).toBe(true);
-    expect(taskMatches(task('t1', { snoozed: true }), { status: 'open' })).toBe(false);
-    expect(taskMatches(task('t1', { snoozed: true }), { status: 'all' })).toBe(true);
-    expect(taskMatches(task('t1'), { search: 'plan' })).toBeNull();
-    // a team's list: any of its members
-    expect(taskMatches(task('t1'), { status: 'open', owners: 'human:p1,bot:b1' })).toBe(true);
-    expect(taskMatches(task('t1'), { status: 'open', owners: 'human:p1,human:p2' })).toBe(false);
-    expect(taskMatches(task('t1'), { status: 'open', owners: 'b1' })).toBeNull();
-    // who a task is for: an agent's assignee list keeps it when its owner moves on, and drops it when it is for another
-    expect(taskMatches(task('t1', { owner_id: 'human:p1', assignee_id: 'bot:b1' }), { status: 'open', assignee: 'bot:b1' })).toBe(true);
-    expect(taskMatches(task('t1', { assignee_id: 'bot:b2' }), { status: 'open', assignee: 'bot:b1' })).toBe(false);
-    const { list, unsure } = patchTaskList({ tasks: [], cursor: '900.x' }, [{ seq: 901, id: 't9', task: task('t9') }], { search: 'plan' });
-    expect(list.tasks).toEqual([]);
-    expect(unsure).toBe(true);
-  });
-
-  it('match a board read with stage counts as one without, and put a status-only change in place on any list', () => {
-    expect(taskMatches(task('t1'), { status: 'open', counts: 'stage' })).toBe(true);
-    const held = task('t1');
-    const moved = { ...held, status_line: 'working' };
-    // A filter only the server answers would read the list again (resetting its pages); a status change does not.
-    const { list, unsure } = patchTaskList({ tasks: [held], cursor: '900.x' }, [{ seq: 901, id: 't1', kind: 'run', kinds: ['run'], task: moved }], { waiting: 'human:me' });
-    expect(unsure).toBe(false);
-    expect(list.tasks).toEqual([moved]);
-    const away = patchTaskList({ tasks: [], cursor: '900.x' }, [{ seq: 902, id: 't2', kind: 'status', kinds: ['status'], task: task('t2') }], { waiting: 'human:me' });
-    expect(away.unsure).toBe(false);
-    expect(away.list.tasks).toEqual([]);
   });
 
   it('mark every list stale on a bulk change', () => {
@@ -568,35 +484,24 @@ function onScreen(key: unknown[], auto = true) {
   return { reads: () => reads, answer: () => waiting.shift()?.(), stop };
 }
 
-describe('a claimable list (Needs you All)', () => {
-  it('reads again for a task that may join it, not for every edit of a task it does not hold', () => {
-    const all = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
-    let seq = 900;
-    const reads = (kind: string, over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => {
-      resetPatchState();
-      queryClient.setQueryData(all, { pages: [{ tasks: [task('held')], cursor: '900' }], pageParams: [null] });
-      seq++;
-      FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: 't1', kind, kinds: [kind], task: task('t1', over), ...extra }));
-      flushFrame();
-      return !!queryClient.getQueryState(all)?.isInvalidated;
-    };
-    expect(reads('update', { title: 'Renamed' }), 'an edit elsewhere').toBe(false);
-    expect(reads('tags'), 'a label elsewhere').toBe(false);
-    expect(reads('insert'), 'a new task').toBe(true);
-    expect(reads('snooze'), 'snoozed or woken').toBe(true);
-    expect(reads('update', { owner_id: 'human:p2' }, { was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'given to someone').toBe(true);
-    expect(reads('update', { status: 'done' }, { was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'finished: not open').toBe(false);
-    resetPatchState();
-    // a task it holds always reads it again
-    queryClient.setQueryData(all, { pages: [{ tasks: [task('t1')], cursor: '900' }], pageParams: [null] });
-    FakeEventSource.last.feed(frame(990, 'tasks', { seq: 990, actor: 'human:p1', at: AT, id: 't1', kind: 'update', kinds: ['update'], task: task('t1', { title: 'Renamed' }) }));
-    flushFrame();
-    expect(queryClient.getQueryState(all)?.isInvalidated).toBe(true);
-    resetPatchState();
-  });
-});
-
 describe("a Flow shelf's status lines", () => {
+  it('read a shelf again after its first read when a status line comes while that read is out: it may predate it', async () => {
+    const mine = keys.tasks.flow({ owner: 'human:p1', exact: true, status: 'open', limit: 100, brief: true });
+    const reads: ((v: unknown) => void)[] = [];
+    const seen = new QueryObserver(queryClient, { queryKey: mine, queryFn: () => new Promise((go) => reads.push(go)), staleTime: Infinity });
+    const stop = seen.subscribe(() => {});
+    try {
+      expect(reads).toHaveLength(1);
+      FakeEventSource.last.feed(taskFrame(901, task('t1', { status_line: 'working', version: 2 }), 'run'));
+      flushFrame();
+      await act(async () => reads[0]!({ pages: [{ tasks: [task('t1')], cursor: '900' }], pageParams: [null] }));
+      await vi.waitFor(() => expect(reads).toHaveLength(2));
+      await act(async () => reads[1]!({ pages: [{ tasks: [task('t1', { status_line: 'working', version: 2 })], cursor: '901' }], pageParams: [null] }));
+    } finally {
+      stop();
+    }
+  });
+
   it('take a run or status change to a row a loaded page holds in place, reading nothing again, and never go back', () => {
     const all = keys.tasks.flow({ claimable: true, status: 'open', limit: 100, brief: true });
     resetPatchState();
@@ -878,23 +783,23 @@ describe('read-again topics', () => {
       await vi.runAllTimersAsync();
     });
 
-    it('reads the list again when a marked thread has activity: a reply from elsewhere may have answered it', async () => {
-      queryClient.setQueryData(keys.threads.list(), list([{ ...brief, task_id: 'task-1', mentioned: true, me: { unread: 0 } }]));
+    it('reads the list again on activity, leaving its rows as the server gave them: a reply may have answered an @', async () => {
+      const held = list([{ ...brief, task_id: 'task-1', mentioned: true, me: { unread: 0 } }]);
+      queryClient.setQueryData(keys.threads.list(), held);
       send(901, { kind: 'activity', message_id: 'm2', unread: false, unread_count: 0, counters: { last_seq: 2, last_unread_seq: 1 }, thread: brief });
       flushFrame();
       expect(stale()).toBe(true);
+      expect(queryClient.getQueryData(keys.threads.list())).toBe(held);
       await vi.runAllTimersAsync();
-      queryClient.setQueryData(keys.threads.list(), list([{ ...brief, me: { unread: 0 } }]));
-      send(902, { kind: 'activity', message_id: 'm3', unread: false, unread_count: 0, counters: { last_seq: 3, last_unread_seq: 1 }, thread: brief });
-      flushFrame();
-      expect(stale()).toBe(false); // an unmarked thread's activity is patched in place, no read
     });
 
-    it("takes a DM read out of the menu's Dots at once, before Catch up's count is read again", () => {
-      queryClient.setQueryData(keys.threads.catchUp(), { count: 2, ids: ['k1', 'd2'], mentions: [], dms: [{ id: 'k1', with: 'human:p2' }, { id: 'd2', with: 'human:p3' }] });
+    it("reads Catch up again on a read, its Dots left to that read (the person's own read takes them at once)", () => {
+      const held = { count: 2, ids: ['k1', 'd2'], mentions: [], dms: [{ id: 'k1', with: 'human:p2' }, { id: 'd2', with: 'human:p3' }] };
+      queryClient.setQueryData(keys.threads.catchUp(), held);
       send(901, { kind: 'read', last_read_seq: 9 });
       flushFrame();
-      expect(queryClient.getQueryData<{ dms: unknown[] }>(keys.threads.catchUp())?.dms).toEqual([{ id: 'd2', with: 'human:p3' }]);
+      expect(queryClient.getQueryState(keys.threads.catchUp())?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryData(keys.threads.catchUp())).toBe(held);
     });
 
     it('removes the thread view and marks catch-up stale on members gone, and marks the list stale on ranked', async () => {
