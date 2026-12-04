@@ -22,28 +22,38 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     @ObservationIgnored private var timer: Task<Void, Never>?
     /// Sign-outs under way, each in its company's own website data store.
     @ObservationIgnored private var revokers: [ObjectIdentifier: SessionRevoker] = [:]
-    /// Cloud companies picked but not yet signed in: each signs in on its first switch.
-    private(set) var lazy: Set<String> = []
+    /// Cloud companies picked but not yet signed in, tagged with the Cloud picker generation they came from. If the
+    /// user switches Cloud accounts before opening a lazy company, it asks for `prompt=select_account` directly.
+    private(set) var lazy: [String: Int] = [:]
+    @ObservationIgnored private var pickerGeneration = 0
 
     let portal = Portal.origin(env: ProcessInfo.processInfo.environment["TICO_PORTAL_URL"])
     @ObservationIgnored private let log = Logger(subsystem: "team.tico.ios", category: "sign-in")
 
     // MARK: Cloud picker
 
-    func startCloudPicker() {
-        guard pickerSheet == nil, let url = URL(string: Portal.page(portal)), let host = WebURL(portal)?.host else { return }
+    func startCloudPicker(switchAccount: Bool = false) {
+        guard pickerSheet == nil,
+              let url = URL(string: switchAccount ? Portal.switchAccountPage(portal) : Portal.page(portal)),
+              let host = WebURL(portal)?.host
+        else { return }
         let session = ASWebAuthenticationSession(url: url, callback: .https(host: host, path: Portal.donePath)) { [weak self] callback, _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.pickerSheet = nil
                 guard let callback, let picks = Portal.parsePicks(self.portal, callback.absoluteString), !picks.servers.isEmpty else { return }
-                AppModel.shared.sheet = .cloudPicks(picks)
+                self.presentSheetAfterAuth(.cloudPicks(picks))
             }
         }
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = false
         pickerSheet = session
-        if !session.start() { pickerSheet = nil }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.waitForDismissalIfNeeded()
+            guard self.pickerSheet === session else { return }
+            if !session.start() { self.pickerSheet = nil }
+        }
     }
 
     /// The person confirmed the picks: each server is checked and added; Company 1 signs in now, the rest wait.
@@ -54,15 +64,21 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
             if let company = await app.addServer(server, show: false) { added.append(company) }
         }
         guard let first = added.first else { return }
-        lazy.formUnion(added.dropFirst().filter(\.signedOut).map(\.id))
+        pickerGeneration += 1
+        let gen = pickerGeneration
+        lazy.removeValue(forKey: first.id)
+        for company in added.dropFirst() where company.signedOut {
+            lazy[company.id] = gen
+        }
+        await waitForDismissalIfNeeded()
         app.show(first.id, url: nil)
         if first.signedOut, app.probe.caps(first.id).nativeSignIn { start(companyId: first.id, prompt: nil) }
     }
 
     /// A company shown for the first time since it was picked signs in now, with one tap on the system's prompt.
     func companyShown(_ id: String) {
-        guard lazy.remove(id) != nil, AppModel.shared.store.company(id)?.signedOut == true, AppModel.shared.probe.caps(id).nativeSignIn else { return }
-        start(companyId: id, prompt: nil)
+        guard let gen = lazy.removeValue(forKey: id), AppModel.shared.store.company(id)?.signedOut == true, AppModel.shared.probe.caps(id).nativeSignIn else { return }
+        start(companyId: id, prompt: gen == pickerGeneration ? nil : "select_account")
     }
 
     // MARK: A company's PKCE sign-in
@@ -108,9 +124,9 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
                 }
             case let .revoke(companyId):
                 revoke(companyId)
-            case let .showError(companyId, kind):
+            case let .showError(companyId, kind, email):
                 timer?.cancel()
-                app.sheet = .signInError(companyId: companyId, kind: kind)
+                presentSheetAfterAuth(.signInError(companyId: companyId, kind: kind, email: email))
             case let .signedIn(companyId):
                 timer?.cancel()
                 app.store.setSignedOut(companyId, false)
@@ -139,11 +155,43 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
             }
         }
         session.presentationContextProvider = self
-        session.prefersEphemeralWebBrowserSession = prompt == "select_account"
+        // Keep Safari's Google/Microsoft accounts available for 1-tap switching on `select_account`; reserve ephemeral
+        // (zero-cookie) sessions for explicit `prompt=login` ("Private sign-in").
+        session.prefersEphemeralWebBrowserSession = prompt == "login"
         sheet = session
-        if !session.start() {
-            sheet = nil
-            run(flow.handle(.sheetCancelled(authGen: gen)))
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.waitForDismissalIfNeeded()
+            guard self.sheet === session, self.flow.authGen == gen, self.flow.phase == .sheet else { return }
+            if !session.start() {
+                self.sheet = nil
+                self.run(self.flow.handle(.sheetCancelled(authGen: gen)))
+            }
+        }
+    }
+
+    /// Waits for ASWebAuthenticationSession's Safari modal to finish dismissing before presenting a SwiftUI sheet,
+    /// so UIKit never drops `.signInError` or `.cloudPicks` while a presentation is still winding down.
+    private func presentSheetAfterAuth(_ next: AppSheet) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.waitForDismissalIfNeeded()
+            // Give UIKit one extra beat after SFAuthenticationViewController leaves the hierarchy.
+            try? await Task.sleep(for: .milliseconds(100))
+            AppModel.shared.sheet = next
+        }
+    }
+
+    /// Waits briefly if a SwiftUI sheet or system Safari auth sheet is mid-dismissal so neither ASWebAuthenticationSession
+    /// nor SwiftUI `.sheet` races UIKit's modal transition.
+    private func waitForDismissalIfNeeded() async {
+        for _ in 0 ..< 24 {
+            guard var top = UIApplication.shared.keyWindow?.rootViewController?.presentedViewController else { return }
+            while let next = top.presentedViewController { top = next }
+            let name = String(describing: type(of: top))
+            let isAuthModal = name.contains("Authentication") || name.contains("Safari") || name.contains("SFSafari")
+            if !top.isBeingDismissed && !isAuthModal { return }
+            try? await Task.sleep(for: .milliseconds(50))
         }
     }
 

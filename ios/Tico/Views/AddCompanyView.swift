@@ -33,14 +33,27 @@ struct AddCompanyView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Button {
-                    app.signIn.startCloudPicker()
-                } label: {
-                    Label("Sign in to Tico Cloud", systemImage: "person.crop.circle.badge.checkmark")
-                        .frame(maxWidth: .infinity)
+                VStack(spacing: 10) {
+                    Button {
+                        app.signIn.startCloudPicker(switchAccount: false)
+                    } label: {
+                        Label("Sign in to Tico Cloud", systemImage: "person.crop.circle.badge.checkmark")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+
+                    if !welcome {
+                        Button {
+                            app.signIn.startCloudPicker(switchAccount: true)
+                        } label: {
+                            Label("Use another Cloud account", systemImage: "person.2.circle")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Or use a server address").font(.headline)

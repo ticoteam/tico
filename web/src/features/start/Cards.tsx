@@ -47,19 +47,29 @@ export interface StartScreenProps {
 
 export function StartScreen({ screen, error, retry, busy = false }: StartScreenProps) {
   const api = error instanceof ApiError ? error : null;
-  if (screen === 'signin')
+  if (screen === 'signin') {
+    const signIn = api?.signIn ?? '/auth/sign-in';
+    const oidc = signIn.startsWith('/auth/');
     return (
       <CenteredCard
         title="Sign in to Tico"
         path="/signin"
         actions={
-          <a className="btn btn-fill" href={signInHref(api?.signIn ?? '/auth/sign-in')}>
-            Sign in
-          </a>
+          <>
+            <a className="btn btn-fill" href={signInHref(signIn)}>
+              Sign in
+            </a>
+            {oidc ? (
+              <a className="btn" href={signInHref('/auth/login?prompt=select_account')}>
+                Use another account
+              </a>
+            ) : null}
+          </>
         }
         foot={<Support />}
       />
     );
+  }
   if (screen === 'signed-out')
     return (
       <CenteredCard

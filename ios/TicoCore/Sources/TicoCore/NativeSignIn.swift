@@ -35,7 +35,7 @@ public enum SignInErrorKind: String, Equatable, Sendable {
 
 public enum SignInCallback: Equatable, Sendable {
     case code(String)
-    case error(SignInErrorKind)
+    case error(SignInErrorKind, email: String? = nil)
     /// Not the sign-in callback at all.
     case invalid
 }
@@ -69,10 +69,13 @@ public enum NativeSignIn {
         return origin + Navigation.loginPath + "?" + query
     }
 
-    /// The `prompt` an intercepted /auth/login carried, when it is one the server forwards.
+    /// The `prompt` an intercepted /auth/login carried, when it is one the server forwards. Also honors `fresh=1`
+    /// (sent by /auth/signed-out's "Sign in again") as `select_account`, matching backend/oidc.py.
     public static func prompt(fromLoginURL raw: String) -> String? {
-        guard let value = WebURL(raw)?.queryValue("prompt"), prompts.contains(value) else { return nil }
-        return value
+        guard let url = WebURL(raw) else { return nil }
+        if let value = url.queryValue("prompt"), prompts.contains(value) { return value }
+        if let fresh = url.queryValue("fresh"), !fresh.isEmpty, fresh != "0" { return "select_account" }
+        return nil
     }
 
     /// The page an intercepted /auth/login was for (`next`), when the server would go there after sign-in: a path on
@@ -100,7 +103,9 @@ public enum NativeSignIn {
             return .code(code)
         }
         if let error = fields?.queryValue("error") {
-            return .error(SignInErrorKind(rawValue: error) ?? .failed)
+            let rawEmail = fields?.queryValue("email")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let email = (rawEmail?.isEmpty == false) ? rawEmail : nil
+            return .error(SignInErrorKind(rawValue: error) ?? .failed, email: email)
         }
         return .invalid
     }
@@ -178,7 +183,7 @@ public struct SignInFlow: Equatable, Sendable {
         /// GET /api/v2/logout in that company's website data store (its page loaded or not): a session the page never
         /// confirmed does not linger.
         case revoke(companyId: String)
-        case showError(companyId: String, SignInErrorKind)
+        case showError(companyId: String, SignInErrorKind, email: String? = nil)
         case signedIn(companyId: String)
     }
 
@@ -226,12 +231,12 @@ public struct SignInFlow: Equatable, Sendable {
                 phase = .finishing
                 return [.postSession(companyId: id, code: code, verifier: v, next: next, authGen: gen),
                         .startTimer(authGen: gen, seconds: NativeSignIn.finishTimeout)]
-            case let .error(kind):
+            case let .error(kind, email):
                 reset(to: .failed(kind))
-                return [.showError(companyId: id, kind)]
+                return [.showError(companyId: id, kind, email: email)]
             case .invalid:
                 reset(to: .failed(.failed))
-                return [.showError(companyId: id, .failed)]
+                return [.showError(companyId: id, .failed, email: nil)]
             }
 
         case let .sessionLoaded(gen):
@@ -248,7 +253,7 @@ public struct SignInFlow: Equatable, Sendable {
         case let .timeout(gen):
             guard gen == authGen, phase == .finishing || phase == .checking, let id = companyId else { return [] }
             reset(to: .failed(.failed))
-            return [.revoke(companyId: id), .showError(companyId: id, .failed)]
+            return [.revoke(companyId: id), .showError(companyId: id, .failed, email: nil)]
 
         case .dismissError:
             if case .failed = phase { phase = .idle }

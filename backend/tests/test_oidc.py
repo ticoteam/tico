@@ -601,3 +601,78 @@ def test_a_change_during_the_wait_does_not_send_early(signin, mirror, monkeypatc
     monkeypatch.setattr(mirror, "_next_allowed", 0.0)
     mirror.send()  # the wait is over: one send, with the newest list
     assert sent == [1]
+
+
+def test_not_on_roster_preserves_next_and_sign_in_error_prompts_account_choice(signin):
+    # NotOnRoster preserves a deep link's `next` on the "Use another account" retry button.
+    refused = signin.login(target="/tasks/42", claims={"email": "dan@other.example", "sub": "acct-dan"})
+    assert refused.status_code == 403
+    assert "/auth/login?prompt=select_account&amp;next=%2Ftasks%2F42" in refused.text
+
+    # Domain refusal (SignInError) offers prompt=select_account on "Try again" so a wrong issuer session never loops.
+    signin.start(oidc_allowed_domains=("tidy.example",))
+    wrong = signin.login(target="/threads/7", claims={"email": "chris@tico.example", "sub": "acct-tico"})
+    assert wrong.status_code == 400
+    assert "/auth/login?prompt=select_account" in wrong.text
+
+
+def test_three_accounts_stay_signed_into_three_companies_sharing_one_issuer(signin, tmp_path):
+    from starlette.testclient import TestClient
+    from backend.app import create_app
+    from backend.tests.helpers.api import api_settings
+
+    # Three separate Tico companies (Tico, TIDY, HotMic) sharing one OIDC issuer, each with a different email.
+    def make_company(name, public_url, email):
+        root = tmp_path / name
+        root.mkdir()
+        settings = api_settings(root)
+        settings.auth_proxy = "oidc"
+        settings.oidc_issuer = signin.fake.issuer
+        settings.oidc_client_id = CLIENT
+        settings.oidc_client_secret = SECRET
+        settings.session_secret = "s" * 40
+        settings.public_url = public_url
+        app = create_app(settings)
+        with app.state.store.transaction() as c:
+            c.execute("INSERT OR REPLACE INTO humans(id,name,email) VALUES('chris','Chris',?)", (email,))
+        return TestClient(app, base_url=public_url)
+
+    def do_login(client, claims, **query):
+        began = client.get("/auth/login", params={"next": "/", **query}, follow_redirects=False)
+        assert began.status_code == 302
+        code, state = signin.fake.approve(began.headers["location"], **claims)
+        return client.get("/auth/callback", params={"code": code, "state": state}, follow_redirects=False)
+
+    tico = make_company("tico", "https://co-tico-team.tico.team", "chris@tico.example")
+    tidy = make_company("tidy", "https://tidy.tico.team", "chris@tidy.example")
+    hotmic = make_company("hotmic", "https://hotmic.tico.team", "chris@hotmic.example")
+    try:
+        # 1) Sign into Tico as chris@tico.example.
+        assert do_login(tico, {"email": "chris@tico.example", "sub": "sub-tico"}).status_code == 302
+        assert me(tico).json()["actor"] == "human:chris"
+
+        # 2) Open TIDY while the shared issuer still holds chris@tico.example -> NotOnRoster -> switch to chris@tidy.example.
+        refused_tidy = do_login(tidy, {"email": "chris@tico.example", "sub": "sub-tico"})
+        assert refused_tidy.status_code == 403 and "/auth/login?prompt=select_account" in refused_tidy.text
+        assert (
+            do_login(tidy, {"email": "chris@tidy.example", "sub": "sub-tidy"}, prompt="select_account").status_code
+            == 302
+        )
+
+        # 3) Open HotMic while the shared issuer holds chris@tidy.example -> NotOnRoster -> switch to chris@hotmic.example.
+        refused_hotmic = do_login(hotmic, {"email": "chris@tidy.example", "sub": "sub-tidy"})
+        assert refused_hotmic.status_code == 403 and "/auth/login?prompt=select_account" in refused_hotmic.text
+        assert (
+            do_login(
+                hotmic, {"email": "chris@hotmic.example", "sub": "sub-hotmic"}, prompt="select_account"
+            ).status_code
+            == 302
+        )
+
+        # All 3 companies remain simultaneously signed in with their own isolated host-only session cookies.
+        for client in (tico, tidy, hotmic):
+            assert me(client).status_code == 200
+            assert me(client).json()["actor"] == "human:chris"
+    finally:
+        for client in (tico, tidy, hotmic):
+            client.close()

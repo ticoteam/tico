@@ -26,6 +26,12 @@ public enum Portal {
 
     public static func page(_ portal: String) -> String { "\(portal)/desktop/orgs" }
 
+    /// Starts the Cloud picker through the portal's account chooser so a second or third Tico Cloud account can be
+    /// picked without reusing an existing portal session cookie.
+    public static func switchAccountPage(_ portal: String) -> String {
+        "\(portal)/auth/login?next=%2Fdesktop%2Forgs&prompt=select_account"
+    }
+
     public static func isDone(_ portal: String, _ raw: String) -> Bool {
         guard let url = WebURL(raw) else { return false }
         return url.origin == portal && url.path == donePath

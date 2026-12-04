@@ -16,14 +16,20 @@ final class NativeSignInTests: XCTestCase {
         XCTAssertEqual(parsed.queryValue("next"), "tico://signin")
         XCTAssertNil(WebURL(NativeSignIn.loginURL(origin: "https://acme.tico.team", challenge: "abc", prompt: "evil"))!.queryValue("prompt"))
         XCTAssertEqual(NativeSignIn.prompt(fromLoginURL: "https://acme.tico.team/auth/login?prompt=select_account&next=/"), "select_account")
+        XCTAssertEqual(NativeSignIn.prompt(fromLoginURL: "https://acme.tico.team/auth/login?fresh=1"), "select_account")
+        XCTAssertNil(NativeSignIn.prompt(fromLoginURL: "https://acme.tico.team/auth/login?fresh=0"))
         XCTAssertNil(NativeSignIn.prompt(fromLoginURL: "https://acme.tico.team/auth/login?prompt=x"))
     }
 
     func testReadsOnlyTheSignInCallback() {
         XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#tico_code=Abc_123-xyz"), .code("Abc_123-xyz"))
-        XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=not_on_roster"), .error(.notOnRoster))
-        XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=unavailable"), .error(.unavailable))
-        XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=whatever"), .error(.failed))
+        XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=not_on_roster"), .error(.notOnRoster, email: nil))
+        XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=not_on_roster&email=chris%40tico.team"),
+                       .error(.notOnRoster, email: "chris@tico.team"))
+        XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=unavailable"), .error(.unavailable, email: nil))
+        XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=whatever"), .error(.failed, email: nil))
+        XCTAssertEqual(Portal.switchAccountPage("https://app.tico.dev"),
+                       "https://app.tico.dev/auth/login?next=%2Fdesktop%2Forgs&prompt=select_account")
         for bad in ["tico://signin?tico_code=Abc_123-xyz", "tico://open#tico_code=Abc_123-xyz", "https://signin#tico_code=Abc_123-xyz",
                     "tico://signin/x#tico_code=Abc_123-xyz", "tico://signin#tico_code=a\"b", "tico://signin#tico_code=short", "tico://signin"]
         {
@@ -165,11 +171,36 @@ final class NativeSignInTests: XCTestCase {
     func testShowsTheServersErrorAndDropsAStaleAttempt() {
         var flow = SignInFlow()
         _ = flow.handle(.start(companyId: "chotmic", prompt: nil))
-        XCTAssertEqual(flow.handle(.callback(.error(.notOnRoster), authGen: 7)), [])
-        XCTAssertEqual(flow.handle(.callback(.error(.notOnRoster), authGen: 1)), [.showError(companyId: "chotmic", .notOnRoster)])
+        XCTAssertEqual(flow.handle(.callback(.error(.notOnRoster, email: "chris@tico.team"), authGen: 7)), [])
+        XCTAssertEqual(flow.handle(.callback(.error(.notOnRoster, email: "chris@tico.team"), authGen: 1)),
+                       [.showError(companyId: "chotmic", .notOnRoster, email: "chris@tico.team")])
         XCTAssertFalse(flow.inFlight)
         XCTAssertEqual(flow.handle(.start(companyId: "chotmic", prompt: "select_account")).count, 1)
-        XCTAssertEqual(flow.handle(.callback(.invalid, authGen: 2)), [.showError(companyId: "chotmic", .failed)])
+        XCTAssertEqual(flow.handle(.callback(.invalid, authGen: 2)), [.showError(companyId: "chotmic", .failed, email: nil)])
+    }
+
+    func testSignsIntoThreeCompaniesAcrossThreeAccountsWithRecovery() {
+        var flow = SignInFlow()
+        // 1) Tico signs in directly.
+        _ = flow.handle(.start(companyId: "ctico", prompt: nil))
+        _ = flow.handle(.callback(.code("code-tico-1"), authGen: 1))
+        XCTAssertEqual(flow.handle(.reportSelf(companyId: "ctico", signedOut: false)), [.signedIn(companyId: "ctico")])
+
+        // 2) TIDY rejects Tico's account -> recovers with prompt=select_account.
+        _ = flow.handle(.start(companyId: "ctidy", prompt: nil))
+        XCTAssertEqual(flow.handle(.callback(.error(.notOnRoster, email: "chris@tico.team"), authGen: 2)),
+                       [.showError(companyId: "ctidy", .notOnRoster, email: "chris@tico.team")])
+        _ = flow.handle(.dismissError)
+        XCTAssertEqual(flow.handle(.start(companyId: "ctidy", prompt: "select_account")) { "v-tidy" },
+                       [.openSheet(companyId: "ctidy", challenge: PKCE.challenge(for: "v-tidy"), prompt: "select_account", authGen: 3)])
+        _ = flow.handle(.callback(.code("code-tidy-1"), authGen: 3))
+        XCTAssertEqual(flow.handle(.reportSelf(companyId: "ctidy", signedOut: false)), [.signedIn(companyId: "ctidy")])
+
+        // 3) HotMic signs in via prompt=login fallback.
+        XCTAssertEqual(flow.handle(.start(companyId: "chotmic", prompt: "login")) { "v-hotmic" },
+                       [.openSheet(companyId: "chotmic", challenge: PKCE.challenge(for: "v-hotmic"), prompt: "login", authGen: 4)])
+        _ = flow.handle(.callback(.code("code-hotmic-1"), authGen: 4))
+        XCTAssertEqual(flow.handle(.reportSelf(companyId: "chotmic", signedOut: false)), [.signedIn(companyId: "chotmic")])
     }
 }
 

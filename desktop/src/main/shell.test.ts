@@ -904,4 +904,52 @@ describe('Shell start and memory: the company on screen first, at most MAX_LIVE 
     win.emit('hide');
     expect(shell.find.isOpen).toBe(false);
   });
+
+  it('adds three companies from three separate Cloud accounts with isolated issuer cookies and refreshes a signed-out company', async () => {
+    const shell = makeShell(C.emptyFile());
+    const issuer = 'https://accounts.tico.dev';
+    const pick = async (origin: string, token: string) => {
+      const from = new mocks.FakeSession(`signin-${token}`);
+      from.cookies.get.mockResolvedValue([
+        { domain: 'accounts.tico.dev', hostOnly: true, name: '__Host-tico_account', value: token, path: '/', secure: true, httpOnly: true, sameSite: 'lax' },
+      ] as never);
+      await shell.addPicks({ issuer, servers: [origin] }, from as never);
+    };
+
+    await pick('https://co-tico-team.tico.team', 'acct-tico');
+    await pick('https://tidy.tico.team', 'acct-tidy');
+    await pick('https://hotmic.tico.team', 'acct-hotmic');
+
+    expect(shell.companies.map((c) => c.url)).toEqual([
+      'https://co-tico-team.tico.team',
+      'https://tidy.tico.team',
+      'https://hotmic.tico.team',
+    ]);
+    // Each company partition got only its own account's issuer cookie.
+    for (const [url, token] of [
+      ['https://co-tico-team.tico.team', 'acct-tico'],
+      ['https://tidy.tico.team', 'acct-tidy'],
+      ['https://hotmic.tico.team', 'acct-hotmic'],
+    ] as const) {
+      const company = shell.companies.find((c) => c.url === url)!;
+      const cookieSet = mocks.sessions.get(company.partition)!.cookies.set;
+      expect(cookieSet).toHaveBeenCalledTimes(1);
+      expect(cookieSet).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ url: `${issuer}/`, name: '__Host-tico_account', value: token, domain: undefined }),
+      );
+    }
+
+    // Re-picking an already-added company while signed out copies the fresh issuer cookie and reloads its page.
+    const tidy = shell.companies.find((c) => c.url === 'https://tidy.tico.team')!;
+    shell.signingOut(tidy.id);
+    const tidyWc = wcOf(shell, tidy.id)!;
+    const beforeLoads = tidyWc.loadedUrls.length;
+    await pick('https://tidy.tico.team', 'acct-tidy-2');
+    const cookieSet = mocks.sessions.get(tidy.partition)!.cookies.set;
+    expect(cookieSet).toHaveBeenCalledTimes(2);
+    expect(cookieSet).toHaveBeenNthCalledWith(2, expect.objectContaining({ name: '__Host-tico_account', value: 'acct-tidy-2' }));
+    expect(tidyWc.loadedUrls.length).toBeGreaterThan(beforeLoads);
+    expect(shell.activeId).toBe(tidy.id);
+  });
 });

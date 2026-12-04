@@ -7,7 +7,7 @@ enum AppSheet: Identifiable, Equatable {
     case add(prefill: String?)
     case cloudPicks(Picks)
     case switcher
-    case signInError(companyId: String, kind: SignInErrorKind)
+    case signInError(companyId: String, kind: SignInErrorKind, email: String?)
     case googleInfo(companyId: String)
     case pinToHome(companyId: String)
     case screenShare
@@ -17,7 +17,7 @@ enum AppSheet: Identifiable, Equatable {
         case let .add(prefill): "add-\(prefill ?? "")"
         case let .cloudPicks(picks): "picks-\(picks.servers.joined(separator: ","))"
         case .switcher: "switcher"
-        case let .signInError(id, kind): "signin-\(id)-\(kind.rawValue)"
+        case let .signInError(id, kind, email): "signin-\(id)-\(kind.rawValue)-\(email ?? "")"
         case let .googleInfo(id): "google-\(id)"
         case let .pinToHome(id): "pin-\(id)"
         case .screenShare: "screen"
