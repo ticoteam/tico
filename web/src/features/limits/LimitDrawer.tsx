@@ -57,13 +57,17 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
       : '';
   const isAlerts = edit.kind === 'money' && (edit.row.target === 'alerts_company' || edit.row.target === 'alerts_me');
   const isLetters = edit.kind === 'money' && edit.row.target === 'letters_monthly';
+  const isDecide = edit.kind === 'money' && edit.row.target === 'decide_monthly';
+  const isAgentCap = edit.kind === 'money' && edit.row.target === 'ai_agent';
   const maxAlerts = edit.kind === 'money' && edit.row.target === 'alerts_me' ? 10_000 : 100_000;
   const [amount, setAmount] = useState(initAmount);
-  const [noLimit, setNoLimit] = useState(edit.kind === 'money' ? !isAlerts && initAmount === '' : false);
+  const [noLimit, setNoLimit] = useState(edit.kind === 'money' ? !isAlerts && !isAgentCap && initAmount === '' : false);
 
   // Runaway editor state
-  const [runsHour, setRunsHour] = useState(String(catalog.safety.turns_per_hour));
-  const [runsDay, setRunsDay] = useState(String(catalog.safety.turns_per_day));
+  const initHour = String(catalog.safety.turns_per_hour);
+  const initDay = String(catalog.safety.turns_per_day);
+  const [runsHour, setRunsHour] = useState(initHour);
+  const [runsDay, setRunsDay] = useState(initDay);
   const [noLimitRunaway, setNoLimitRunaway] = useState(
     catalog.safety.turns_per_hour === 0 && catalog.safety.turns_per_day === 0,
   );
@@ -88,7 +92,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
       const found = edit.row.periods.find((p) => p.period === nextPeriod);
       const val = found?.cap_usd != null ? String(found.cap_usd) : '';
       setAmount(val);
-      setNoLimit(!isAlerts && val === '');
+      setNoLimit(!isAlerts && !isAgentCap && val === '');
     }
   };
 
@@ -96,20 +100,30 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
   const zeroWarning = edit.kind === 'money' && !isAlerts && !isLetters && !noLimit && numAmount === 0;
   const nonIntegerAlerts =
     edit.kind === 'money' && isAlerts && numAmount !== null && Number.isFinite(numAmount) && !Number.isInteger(numAmount);
+  const runawayHourNum = runsHour.trim() === '' ? null : Number(runsHour);
+  const runawayDayNum = runsDay.trim() === '' ? null : Number(runsDay);
+  const runawayZeroHour = edit.kind === 'runaway' && !noLimitRunaway && runawayHourNum === 0;
+  const runawayZeroDay = edit.kind === 'runaway' && !noLimitRunaway && runawayDayNum === 0;
 
   const canSave = (() => {
     if (edit.kind === 'money') {
-      if (noLimit) return !isAlerts;
+      if (noLimit) return !isAlerts && !isAgentCap;
       if (numAmount === null || !Number.isFinite(numAmount)) return false;
       if (isAlerts) return Number.isInteger(numAmount) && numAmount >= 0 && numAmount <= maxAlerts;
-      if (isLetters) return numAmount >= 0;
+      if (isLetters) return numAmount >= 0 && numAmount <= 1_000_000;
+      if (isDecide) return numAmount >= 0.01 && numAmount <= 100_000;
       return numAmount > 0;
     }
     if (edit.kind === 'runaway') {
       if (noLimitRunaway) return true;
-      const h = Number(runsHour);
-      const d = Number(runsDay);
-      return Number.isInteger(h) && h >= 0 && Number.isInteger(d) && d >= 0;
+      return (
+        runawayHourNum !== null &&
+        Number.isInteger(runawayHourNum) &&
+        runawayHourNum >= 1 &&
+        runawayDayNum !== null &&
+        Number.isInteger(runawayDayNum) &&
+        runawayDayNum >= 1
+      );
     }
     if (!sender || !receiver) return false;
     if (noLimitTask) return true;
@@ -132,25 +146,31 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
           use_default: useDefault,
         };
       } else if (edit.kind === 'runaway') {
-        body =
-          edit.scopeKind === 'bot'
-            ? {
-                target: 'runaway_bot',
-                scope: currentScope ?? null,
-                scope_id: edit.scopeId,
-                turns_per_hour: useDefault ? null : noLimitRunaway ? 0 : Number(runsHour),
-                turns_per_day: useDefault ? null : noLimitRunaway ? 0 : Number(runsDay),
-                no_limit: !useDefault && noLimitRunaway,
-                use_default: useDefault,
-                expected_revision: catalog.safety.revision ?? 1,
-              }
-            : {
-                target: 'runaway_default',
-                scope: currentScope ?? null,
-                turns_per_hour: noLimitRunaway ? 0 : Number(runsHour),
-                turns_per_day: noLimitRunaway ? 0 : Number(runsDay),
-                no_limit: noLimitRunaway,
-              };
+        if (edit.scopeKind === 'bot') {
+          const hourChanged = runsHour !== initHour;
+          const dayChanged = runsDay !== initDay;
+          const sendHour =
+            !useDefault && !noLimitRunaway && (hourChanged || catalog.safety.origin_hour === 'own' || !dayChanged);
+          const sendDay =
+            !useDefault && !noLimitRunaway && (dayChanged || catalog.safety.origin_day === 'own' || !hourChanged);
+          body = {
+            target: 'runaway_bot',
+            scope: currentScope ?? null,
+            scope_id: edit.scopeId,
+            ...(sendHour ? { turns_per_hour: Number(runsHour) } : {}),
+            ...(sendDay ? { turns_per_day: Number(runsDay) } : {}),
+            no_limit: !useDefault && noLimitRunaway,
+            use_default: useDefault,
+            expected_revision: catalog.safety.revision ?? 1,
+          };
+        } else {
+          body = {
+            target: 'runaway_default',
+            scope: currentScope ?? null,
+            ...(noLimitRunaway ? {} : { turns_per_hour: Number(runsHour), turns_per_day: Number(runsDay) }),
+            no_limit: noLimitRunaway,
+          };
+        }
       } else {
         body = {
           target: 'task_cap',
@@ -261,7 +281,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
               }
               autoFocus
             />
-            {!isAlerts && (
+            {!isAlerts && !isAgentCap && (
               <div className="lim-switch-row">
                 <Switch label="No limit" checked={noLimit} onCheckedChange={setNoLimit} />
               </div>
@@ -277,6 +297,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
               value={noLimitRunaway ? '' : runsHour}
               disabled={noLimitRunaway}
               onValueChange={setRunsHour}
+              error={runawayZeroHour ? 'Use No limit instead' : undefined}
               autoFocus
             />
             <Field
@@ -285,6 +306,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
               value={noLimitRunaway ? '' : runsDay}
               disabled={noLimitRunaway}
               onValueChange={setRunsDay}
+              error={runawayZeroDay ? 'Use No limit instead' : undefined}
             />
             <div className="lim-switch-row">
               <Switch label="No limit" checked={noLimitRunaway} onCheckedChange={setNoLimitRunaway} />

@@ -480,6 +480,8 @@ def allowed(method, path, body=None, store=None):
         return PERSON_VERDICT
     if _PERSON_EDIT.fullmatch(path) and any(fields.get(k) is not None for k in ROLE_FIELDS):
         return PERSON_VERDICT
+    if path == "/api/v2/limits" and fields.get("target") in ("alerts_company", "alerts_me"):
+        return PERSON_VERDICT
     # The team's rules: a turn changes the ordinary ones (`{"stale_review": false}`) itself, the ones that grant access
     # to credentials, tokens, the SQL page or support on a card, and never the Assistant's own (backend/team_rules.py).
     rules = path == "/api/v2/access/rules"

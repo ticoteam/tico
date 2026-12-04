@@ -1,8 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
+import { refusal } from '@/actions';
+import { run } from '@/actions/run';
 import { useDirectory, type Directory } from '@/data';
 import { Button } from '@/kit/Button';
+import { Dialog } from '@/kit/Dialog';
 import { Link } from '@/kit/Link';
 import { Select } from '@/kit/Select';
 import { Switch } from '@/kit/Switch';
@@ -39,6 +42,8 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
   const [editing, setEditing] = useState<DrawerEdit | null>(null);
   const [dismissedLink, setDismissedLink] = useState<string>('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [clearingQueue, setClearingQueue] = useState(false);
+  const [queueScope, setQueueScope] = useState('company');
 
   const linkKey = search.period || search.edit ? `${scope ?? 'company'}|${search.edit ?? ''}|${search.period ?? ''}` : '';
   const deepLinkEdit: DrawerEdit | null = (() => {
@@ -116,6 +121,17 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
           },
         });
       }
+    }
+  };
+
+  const doClearQueue = async () => {
+    setBusyId('clear_queue');
+    try {
+      const r = await run('usage.clearQueue', { scope: queueScope }, { via: 'click' });
+      setClearingQueue(false);
+      toast(r.ok ? { text: r.did ?? 'Cleared', kind: 'done' } : refusal(r, "Couldn't clear"));
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -353,6 +369,19 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
                     </div>
                   </div>
                   <div className="lim-safety-routine">{data.safety.routine_summary}</div>
+                  {data.money.can_toggle_subscription && (
+                    <div className="lim-foot-switch">
+                      <div>
+                        <div className="lim-title">Automatic queue</div>
+                        <div className="lim-desc">
+                          Cancel queued automatic wakes and waits while keeping tasks, messages, and running work.
+                        </div>
+                      </div>
+                      <Button className="btn-sm" variant="quiet" onClick={() => setClearingQueue(true)}>
+                        Clear queue
+                      </Button>
+                    </div>
+                  )}
                 </div>
               </div>
             </Section>
@@ -383,6 +412,37 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
             if (linkKey) setDismissedLink(linkKey);
           }}
         />
+      )}
+      {data && (
+        <Dialog
+          open={clearingQueue}
+          onOpenChange={setClearingQueue}
+          alert
+          title="Clear the automatic queue?"
+          description="Cancels queued automatic wakes and waits. Keeps tasks, people's messages and running work."
+          actions={
+            <>
+              <Button variant="quiet" onClick={() => setClearingQueue(false)}>
+                Cancel
+              </Button>
+              <Button variant="primary" busy={busyId === 'clear_queue'} onClick={() => void doClearQueue()}>
+                Clear queue
+              </Button>
+            </>
+          }
+        >
+          {data.scopes.teams.length > 0 && (
+            <Select
+              label="Applies to"
+              value={queueScope}
+              options={[
+                { value: 'company', label: 'Whole company' },
+                ...data.scopes.teams.map((t) => ({ value: `group:${t.id}`, label: t.name })),
+              ]}
+              onValueChange={setQueueScope}
+            />
+          )}
+        </Dialog>
       )}
     </>
   );

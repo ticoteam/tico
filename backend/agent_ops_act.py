@@ -413,7 +413,6 @@ DO = _routes(
     ("PUT", r"usage/limits"),
     ("PUT", rf"usage/limits/{_S}"),
     ("PUT", rf"usage/pools/(company|groups/{_S})"),
-    ("PATCH", r"limits"),
     ("POST", r"limits/release"),
     # The Tico AI Gateway address, off or back to automatic is a provider change too (the owner's, which the route
     # checks). Saving its key is a secret, refused in the request; checking it changes nothing.

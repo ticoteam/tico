@@ -174,6 +174,13 @@ def _parse_scope(raw: str | None) -> tuple[LimitScopeKind, str]:
     raise Problem("invalid_scope", "Scope must be company, team:<id>, or bot:<slug>", 422)
 
 
+def _can_set_task_cap(c: Any, auth: Any, who: Any, sender: str) -> bool:
+    try:
+        return task_caps.may_set(c, auth, who, sender) == "direct"
+    except Problem:
+        return False
+
+
 def _visible_bots(c: Any, auth: Any, who: Any) -> dict[str, dict[str, Any]]:
     roster = {str(row["id"]): dict(row) for row in H.bot_roster(c)}
     if auth.bot_admin(who):
@@ -268,14 +275,14 @@ def _build_active(
             }
         )
 
-    # 2. Runaway holds (per bot)
+    # 2. Runaway holds (per bot) — expose run counts only to managers/admins
     for row in turn_budgets.held(c):
         slug = str(row["bot"])
         if not _in_scope_bot(slug) or ("bot", slug) in seen_subjects:
             continue
         seen_subjects.add(("bot", slug))
         name = str(visible_bots[slug].get("display_name") or slug)
-        can_rel = slug in editable_bots or is_admin
+        is_mgr = is_admin or bool(auth.bot_manager(c, who, slug))
         window = str(row.get("window") or "hour")
         runs = row.get("runs")
         items.append(
@@ -285,14 +292,18 @@ def _build_active(
                 "subject_kind": "bot",
                 "subject_id": slug,
                 "subject_name": name,
-                "sentence": f"{name} stopped — {runs} runs in the last {window}",
+                "sentence": (
+                    f"{name} stopped — {runs} runs in the last {window}"
+                    if is_mgr
+                    else f"{name} stopped by the runaway guard"
+                ),
                 "detail": "Stopped for review. Queued work is kept until released.",
-                "action_label": "Release incident" if can_rel else None,
-                "action_kind": "release_runaway" if can_rel else "none",
-                "can_act": can_rel,
+                "action_label": "Release incident" if is_mgr else None,
+                "action_kind": "release_runaway" if is_mgr else "none",
+                "can_act": is_mgr,
                 "target": "runaway_bot",
                 "scope_id": slug,
-                "period": window,
+                "period": window if is_mgr else None,
                 "href": None,
             }
         )
@@ -336,12 +347,13 @@ def _build_active(
             )
         else:
             mscope = str(met.get("scope") or "bot")
-            cap_source = str(met.get("cap_source") or "")
             period = str(met.get("period") or blocked)
+            cap_source = str(met.get("cap_source") or (st.get("source") or {}).get(period) or "")
             spent = met.get("spent")
             lim = met.get("limit")
             plabel = _PERIOD_LABELS.get(period, (period, "UTC"))[0].lower()
             redacted_pool = False
+            can_see_bot = is_admin or slug in editable_bots
             if mscope == "company":
                 if not can_see_company_pool:
                     redacted_pool = True
@@ -368,15 +380,29 @@ def _build_active(
                     can_edit = is_admin or gid in groups.led_groups(c, who.actor)
                     sentence = f"{name} is at {_fmt_usd(spent)} of {_fmt_usd(lim)} {plabel} AI spend"
             elif mscope == "default" or (mscope == "bot" and cap_source == "company"):
-                target = "ai_default"
-                sid = "company"
-                can_edit = is_admin
-                sentence = f"{name} is at {_fmt_usd(spent)} of {_fmt_usd(lim)} {plabel} AI spend"
+                if not can_see_bot:
+                    redacted_pool = True
+                    target = None
+                    sid = None
+                    can_edit = False
+                    sentence = f"{name} paused by an AI spend limit"
+                else:
+                    target = "ai_default"
+                    sid = "company"
+                    can_edit = is_admin
+                    sentence = f"{name} is at {_fmt_usd(spent)} of {_fmt_usd(lim)} {plabel} AI spend"
             else:
-                target = "ai_agent"
-                sid = slug
-                can_edit = slug in editable_bots
-                sentence = f"{name} is at {_fmt_usd(spent)} of {_fmt_usd(lim)} {plabel} AI spend"
+                if not can_see_bot:
+                    redacted_pool = True
+                    target = None
+                    sid = None
+                    can_edit = False
+                    sentence = f"{name} paused by an AI spend limit"
+                else:
+                    target = "ai_agent"
+                    sid = slug
+                    can_edit = slug in editable_bots
+                    sentence = f"{name} is at {_fmt_usd(spent)} of {_fmt_usd(lim)} {plabel} AI spend"
             items.append(
                 {
                     "id": f"spend:{slug}:{period}",
@@ -605,7 +631,6 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
 
     default_spend = usage_limits.company(c)
     named_groups, _ = usage_limits.groups(c, default_spend)
-    all_roster_ids = {str(row["id"]) for row in H.bot_roster(c)}
 
     # Teams visible to this viewer (admin sees all groups; others see groups they lead or with visible members)
     team_choices: list[LimitTeamChoice] = []
@@ -658,12 +683,9 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
             }
         )
 
-    can_see_company_pool = is_admin or all_roster_ids.issubset(set(visible_bots))
-    can_see_team_pools: set[str] = {
-        gid
-        for gid, members in team_members_map.items()
-        if is_admin or gid in led_group_ids or members.issubset(set(visible_bots))
-    }
+    # Match usage.py `_pool_views` strictly: company pool is admins-only, team pools are admins + group leads.
+    can_see_company_pool = is_admin
+    can_see_team_pools: set[str] = {gid for gid in team_members_map if is_admin or gid in led_group_ids}
 
     active = _build_active(
         c,
@@ -778,17 +800,27 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
         )
 
     # Per-agent AI spend (company default, or effective agent row when scoped to a bot)
+    # Match usage.py `_usage_bots`: only admins, owners, and team leads see per-bot spend figures.
     if scope_kind == "bot":
-        own_sp = usage_limits.own(c, scope_id)
-        eff_caps = {k: (own_sp[k] if own_sp.get(k) is not None else default_spend.get(k)) for k in usage_limits.KEYS}
-        origins: dict[str, LimitOrigin] = {
-            p: ("own" if own_sp.get(p + "_usd") is not None else "company") for p, _ in usage_limits.PERIODS
-        }
-        bot_spent_map = usage_limits.spent_now(c, bot=scope_id, default=default_spend)
-        b_periods = _money_periods(eff_caps, bot_spent_map, origin_map=origins)
-        b_primary = _primary_money_period(b_periods)
-        b_cap = b_primary["cap_usd"] if b_primary else None
-        b_spent = b_primary["spent_usd"] if b_primary else None
+        can_see_bot_spend = is_admin or scope_id in editable_bots
+        if can_see_bot_spend:
+            own_sp = usage_limits.own(c, scope_id)
+            eff_caps = {
+                k: (own_sp[k] if own_sp.get(k) is not None else default_spend.get(k)) for k in usage_limits.KEYS
+            }
+            origins: dict[str, LimitOrigin] = {
+                p: ("own" if own_sp.get(p + "_usd") is not None else "company") for p, _ in usage_limits.PERIODS
+            }
+            bot_spent_map = usage_limits.spent_now(c, bot=scope_id, default=default_spend)
+            b_periods = _money_periods(eff_caps, bot_spent_map, origin_map=origins)
+            b_primary = _primary_money_period(b_periods)
+            b_cap = b_primary["cap_usd"] if b_primary else None
+            b_spent = b_primary["spent_usd"] if b_primary else None
+        else:
+            b_periods = []
+            b_primary = None
+            b_cap = None
+            b_spent = None
         money_rows.append(
             {
                 "id": f"ai.agent:{scope_id}",
@@ -797,9 +829,13 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
                 "title": f"AI runs, {scope_ref['label']}",
                 "subtitle": "Own cap, or inherits the company per-agent default",
                 "summary": (
-                    f"{_fmt_usd(b_cap)} a {b_primary['label'].lower()}"
-                    if b_primary and b_cap is not None
-                    else "No limit"
+                    "Hidden (managed by this agent's owner or team lead)"
+                    if not can_see_bot_spend
+                    else (
+                        f"{_fmt_usd(b_cap)} a {b_primary['label'].lower()}"
+                        if b_primary and b_cap is not None
+                        else "No limit"
+                    )
                 ),
                 "window_label": b_primary["reset_label"] if b_primary else "UTC month",
                 "behavior": "pauses new runs",
@@ -809,7 +845,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
                 "origin": b_primary["origin"] if b_primary else "company",
                 "overrides_count": 0,
                 "can_edit": scope_id in editable_bots,
-                "redacted": False,
+                "redacted": not can_see_bot_spend,
                 "supported_periods": ["monthly", "daily", "weekly", "per_30m"],
                 "periods": b_periods,
                 "href": None,
@@ -1030,7 +1066,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
             if not (sender.startswith("bot:") and H.actor_id(sender) in scope_team_members):
                 continue
         used = len(task_caps.counted(c, sender, receiver))
-        can_edit_pair = is_admin or (sender.startswith("bot:") and H.actor_id(sender) in editable_bots)
+        can_edit_pair = _can_set_task_cap(c, auth, who, sender)
         pairs.append(
             {
                 "sender": sender,
@@ -1077,7 +1113,11 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
             "window_label": "Team-local day",
             "behavior": "says_no",
             "behavior_label": "says no",
-            "can_edit": is_admin or bool(editable_bots),
+            "can_edit": (
+                is_admin
+                or any(p["can_edit"] for p in pairs)
+                or any(_can_set_task_cap(c, auth, who, H.bot_actor(slug)) for slug in visible_bots)
+            ),
             "target": "task_cap",
             "pairs": pairs,
         },
@@ -1132,33 +1172,56 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
     ]
 
     # ------------------------------------------------------------------ Safety net (runaway guard)
+    # Match turn_budgets.py `_manager`: only managers/admins see a bot's live run counts, own overrides, and held text.
     team_tb = turn_budgets.team(c)
     safety: LimitRunawaySection
     if scope_kind == "bot":
-        cfg_entry = bot_configs.get(scope_id, {"config": {}, "revision": 1})
-        declared = cfg_entry["config"]
-        own_tb = turn_budgets.own(declared)
-        eff_tb = turn_budgets.limits(c, declared)
-        runs_tb = turn_budgets.counts(c, scope_id)
-        held_tb = turn_budgets.get(c, scope_id)
-        safety = {
-            "turns_per_hour": int(eff_tb["turns_per_hour"]),
-            "turns_per_day": int(eff_tb["turns_per_day"]),
-            "own_hour": own_tb["turns_per_hour"],
-            "own_day": own_tb["turns_per_day"],
-            "team_hour": int(team_tb["turns_per_hour"]),
-            "team_day": int(team_tb["turns_per_day"]),
-            "origin_hour": "own" if own_tb["turns_per_hour"] is not None else "company",
-            "origin_day": "own" if own_tb["turns_per_day"] is not None else "company",
-            "runs_hour": int(runs_tb["hour"]),
-            "runs_day": int(runs_tb["day"]),
-            "held": bool(held_tb.get("held_at")),
-            "held_sentence": str(held_tb.get("reason") or "") or None,
-            "revision": int(cfg_entry["revision"]),
-            "can_edit": scope_id in editable_bots or is_admin,
-            "can_release": (scope_id in editable_bots or is_admin) and bool(held_tb.get("held_at")),
-            "routine_summary": "Routines stop on their own after 500 runs in 10 minutes, or 120 spread across 20 minutes.",
-        }
+        is_bot_manager = is_admin or bool(auth.bot_manager(c, who, scope_id))
+        if is_bot_manager:
+            cfg_entry = bot_configs.get(scope_id, {"config": {}, "revision": 1})
+            declared = cfg_entry["config"]
+            own_tb = turn_budgets.own(declared)
+            eff_tb = turn_budgets.limits(c, declared)
+            runs_tb = turn_budgets.counts(c, scope_id)
+            held_tb = turn_budgets.get(c, scope_id)
+            safety = {
+                "turns_per_hour": int(eff_tb["turns_per_hour"]),
+                "turns_per_day": int(eff_tb["turns_per_day"]),
+                "own_hour": own_tb["turns_per_hour"],
+                "own_day": own_tb["turns_per_day"],
+                "team_hour": int(team_tb["turns_per_hour"]),
+                "team_day": int(team_tb["turns_per_day"]),
+                "origin_hour": "own" if own_tb["turns_per_hour"] is not None else "company",
+                "origin_day": "own" if own_tb["turns_per_day"] is not None else "company",
+                "runs_hour": int(runs_tb["hour"]),
+                "runs_day": int(runs_tb["day"]),
+                "held": bool(held_tb.get("held_at")),
+                "held_sentence": str(held_tb.get("reason") or "") or None,
+                "revision": int(cfg_entry["revision"]),
+                "can_edit": True,
+                "can_release": bool(held_tb.get("held_at")),
+                "routine_summary": "Routines stop on their own after 500 runs in 10 minutes, or 120 spread across 20 minutes.",
+            }
+        else:
+            held_tb = turn_budgets.get(c, scope_id)
+            safety = {
+                "turns_per_hour": int(team_tb["turns_per_hour"]),
+                "turns_per_day": int(team_tb["turns_per_day"]),
+                "own_hour": None,
+                "own_day": None,
+                "team_hour": int(team_tb["turns_per_hour"]),
+                "team_day": int(team_tb["turns_per_day"]),
+                "origin_hour": "company",
+                "origin_day": "company",
+                "runs_hour": None,
+                "runs_day": None,
+                "held": bool(held_tb.get("held_at")),
+                "held_sentence": None,
+                "revision": None,
+                "can_edit": False,
+                "can_release": False,
+                "routine_summary": "Routines stop on their own after 500 runs in 10 minutes, or 120 spread across 20 minutes.",
+            }
     else:
         safety = {
             "turns_per_hour": int(team_tb["turns_per_hour"]),
@@ -1258,6 +1321,12 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
     if target == "ai_agent":
         if not body.scope_id:
             raise Problem("limit", "scope_id is required for an agent limit", 422)
+        if body.no_limit:
+            raise Problem(
+                "limit",
+                "Agent caps cannot bypass the company default; use use_default to clear an agent's own cap",
+                422,
+            )
         usage.save_limit(c, auth, who, body.scope_id, _usage_limit_body(body), via=via)
         return
 
@@ -1278,8 +1347,8 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
         if body.no_limit:
             cap_val = 0.0
         else:
-            if body.amount_usd is None or body.amount_usd <= 0:
-                raise Problem("limit", "Enter a positive dollar amount, or turn on No limit", 422)
+            if body.amount_usd is None or body.amount_usd < 0.01 or body.amount_usd > 100_000:
+                raise Problem("limit", "Enter between $0.01 and $100,000, or turn on No limit", 422)
             cap_val = float(body.amount_usd)
         maintenance.save_settings(c, who.actor, monthly_cap_usd=cap_val)
         return
@@ -1288,8 +1357,8 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
         if body.no_limit:
             cap_micros: int | None = None
         else:
-            if body.amount_usd is None or body.amount_usd < 0:
-                raise Problem("limit", "Enter a dollar amount ($0 blocks postage), or turn on No limit", 422)
+            if body.amount_usd is None or body.amount_usd < 0 or body.amount_usd > 1_000_000:
+                raise Problem("limit", "Enter between $0 and $1,000,000 ($0 blocks postage), or turn on No limit", 422)
             cap_micros = int(round(float(body.amount_usd) * 1_000_000))
         channel_hooks.mail().set_letters_cap(c, auth, who, cap_micros)
         return
@@ -1314,12 +1383,20 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
         if not auth.bot_admin(who):
             raise Problem("forbidden", "Only an owner or an admin sets the runaway guard defaults", 403)
         payload: dict[str, Any] = {}
-        if body.turns_per_hour is not None:
-            payload["turns_per_hour"] = 0 if body.no_limit else body.turns_per_hour
-        if body.turns_per_day is not None:
-            payload["turns_per_day"] = 0 if body.no_limit else body.turns_per_day
-        if not payload:
-            raise Problem("limit", "turns_per_hour or turns_per_day is required", 422)
+        if body.no_limit:
+            payload["turns_per_hour"] = 0
+            payload["turns_per_day"] = 0
+        else:
+            if body.turns_per_hour is not None:
+                if body.turns_per_hour < 1:
+                    raise Problem("limit", "Enter at least 1 run per hour, or turn on No limit", 422)
+                payload["turns_per_hour"] = body.turns_per_hour
+            if body.turns_per_day is not None:
+                if body.turns_per_day < 1:
+                    raise Problem("limit", "Enter at least 1 run per day, or turn on No limit", 422)
+                payload["turns_per_day"] = body.turns_per_day
+            if not payload:
+                raise Problem("limit", "turns_per_hour or turns_per_day is required", 422)
         turn_budgets.set_team(c, who.actor, turn_budgets.TeamBudgets(**payload))
         return
 
@@ -1336,11 +1413,18 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
         if body.use_default:
             payload["turns_per_hour"] = None
             payload["turns_per_day"] = None
+        elif body.no_limit:
+            payload["turns_per_hour"] = 0
+            payload["turns_per_day"] = 0
         else:
             if body.turns_per_hour is not None:
-                payload["turns_per_hour"] = 0 if body.no_limit else body.turns_per_hour
+                if body.turns_per_hour < 1:
+                    raise Problem("limit", "Enter at least 1 run per hour, or turn on No limit", 422)
+                payload["turns_per_hour"] = body.turns_per_hour
             if body.turns_per_day is not None:
-                payload["turns_per_day"] = 0 if body.no_limit else body.turns_per_day
+                if body.turns_per_day < 1:
+                    raise Problem("limit", "Enter at least 1 run per day, or turn on No limit", 422)
+                payload["turns_per_day"] = body.turns_per_day
             if "turns_per_hour" not in payload and "turns_per_day" not in payload:
                 raise Problem("limit", "turns_per_hour or turns_per_day is required", 422)
         turn_budgets.set_bot(admin, c, who, bot, turn_budgets.BotBudget(**payload))
@@ -1363,29 +1447,6 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
             per_day = body.count
         task_caps.apply(c, who.actor, sender, receiver, per_day)
         return
-
-
-def patch_only_lowers(c: Any, body: dict[str, Any]) -> bool:
-    """For backend/agent_ops_act.py: whether a PATCH /api/v2/limits body only lowers an AI spend limit."""
-    target = body.get("target")
-    if target not in ("ai_default", "ai_agent", "ai_company_pool", "ai_team_pool"):
-        return False
-    if body.get("no_limit") or body.get("use_default"):
-        return False
-    period = body.get("period") or "monthly"
-    amount = body.get("amount_usd")
-    if amount is None:
-        return False
-    mapped = {f"{period}_usd": amount}
-    if target == "ai_company_pool":
-        return bool(usage_limits.pool_only_lowers(c, usage_limits.COMPANY, mapped))
-    if target == "ai_team_pool":
-        sid = body.get("scope_id")
-        return bool(sid) and bool(usage_limits.pool_only_lowers(c, "group:" + str(sid), mapped))
-    if target == "ai_agent":
-        sid = body.get("scope_id")
-        return bool(sid) and bool(usage_limits.only_lowers(c, str(sid), mapped))
-    return bool(usage_limits.only_lowers(c, None, mapped))
 
 
 router = api_routing.router()

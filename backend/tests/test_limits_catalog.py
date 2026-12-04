@@ -316,3 +316,39 @@ def test_autonomous_bot_cannot_patch_limits_and_release_checks_visibility(api, m
 
     monkeypatch.setattr(api.app.state.auth, "require_see", _deny)
     post(api, "limits/release", {"bot": "ops"}, token=token, expected=404)
+
+
+def test_see_only_member_cannot_read_bot_spend_run_counts_or_pools_and_strict_bounds_hold(api):
+    from backend import assistant, usage_limits
+
+    store = api.app.state.store
+    with store.transaction() as c:
+        now = H.now()
+        usage_limits.save_default(c, {"monthly_usd": 1.0}, True, "human:ana")
+        c.execute(
+            "INSERT INTO attempts(id, bot_id, created_at, started_at, settled_at, est_cost_usd, billing) "
+            "VALUES('att-lim-see', 'ops', ?, ?, ?, 4.0, 'api')",
+            (now, now, now),
+        )
+
+    # Admin sees ops blocked by inherited company default -> Raise targets ai_default (not ai_agent).
+    owner_view = get(api, "limits")
+    ops_spend = next(i for i in owner_view["active"] if i["kind"] == "spend" and i["subject_id"] == "ops")
+    assert ops_spend["target"] == "ai_default" and ops_spend["scope_id"] == "company"
+
+    # Non-admin member (cara) who can see ops (not manage/own it) must get redacted spend, pools, and run counts.
+    cara_bot = get(api, "limits?scope=bot:ops", token="cara-test")
+    comp_row = next(r for r in cara_bot["money"]["rows"] if r["id"] == "ai.company_pool")
+    assert comp_row["redacted"] is True and comp_row["spent_usd"] is None
+    bot_row = next(r for r in cara_bot["money"]["rows"] if r["id"] == "ai.agent:ops")
+    assert bot_row["redacted"] is True and bot_row["spent_usd"] is None and bot_row["periods"] == []
+    assert cara_bot["safety"]["runs_hour"] is None and cara_bot["safety"]["runs_day"] is None
+    cara_active = [i for i in cara_bot["active"] if i["kind"] == "spend" and i["subject_id"] == "ops"]
+    assert cara_active and "$4" not in cara_active[0]["sentence"] and "$1" not in cara_active[0]["sentence"]
+
+    # Strict validation: ai_agent rejects no_limit=True; runaway rejects 0 without no_limit; Decide rejects <$0.01.
+    _patch(api, "limits", {"target": "ai_agent", "scope_id": "ops", "no_limit": True}, expected=422)
+    _patch(api, "limits", {"target": "runaway_default", "turns_per_hour": 0}, expected=422)
+    _patch(api, "limits", {"target": "decide_monthly", "amount_usd": 0.004}, expected=422)
+    assert assistant.allowed("PATCH", "/api/v2/limits", {"target": "alerts_company", "amount_usd": 10}) == "person"
+    assert assistant.allowed("PATCH", "/api/v2/limits", {"target": "ai_default", "amount_usd": 50}) == "card"
