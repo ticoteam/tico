@@ -243,7 +243,10 @@ def card(c: Any, auth: Any, who: Any, bot: str, task_id: str, *, making: bool = 
         stage: Row = view.get("stage") or {}
         where = f" in {stage['name']}" if stage.get("name") else ""
         out = [f"Card now: {title} is {plain.get('status') or 'open'}{where}; version {plain.get('version')}."]
-        return out + goal_line(c, auth, who, bot, plain) + _changes_since(c, auth, who, bot, plain, making)
+        out += goal_line(c, auth, who, bot, plain) + _changes_since(c, auth, who, bot, plain, making)
+        if rules:
+            out += _listed("Rules you always follow:", _org_rule_lines(c, bot[len("bot:") :]))
+        return out
     assert row is not None
     approved = {str(s.requirement["id"]): s.approved for s in R.standings(c, row) if s.met}
     pipeline: Row = view["pipeline"]

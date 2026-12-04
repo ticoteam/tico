@@ -486,3 +486,17 @@ def test_a_see_only_bots_goals_are_hidden_from_a_bot_listing_them_by_owner(api):
     listed = get(api, "goals?owner=inbox", token=attempt["token"])
     assert secret["id"] not in json.dumps(listed) and "NDAs" not in json.dumps(listed)
     assert [g["id"] for g in get(api, "goals?owner=inbox")["goals"]] == [secret["id"]]
+
+
+def test_stageless_task_card_includes_fallback_org_rules_when_standing_omits_them(api):
+    from backend import task_engine as E
+
+    with api.app.state.store.transaction() as c:
+        task = new_task(c, "human:ana", "Plain task without pipeline", assignee="bot:ops")
+        E.move(c, task["id"], E.CLOSED, "human:ana", "No longer needed")
+    with api.app.state.store.read() as c:
+        who = Identity("bot:ops", "bot")
+        with_rules = "\n".join(run_header.card(c, api.app.state.auth, who, "bot:ops", task["id"], rules=True))
+        without_rules = "\n".join(run_header.card(c, api.app.state.auth, who, "bot:ops", task["id"], rules=False))
+    assert "Rules you always follow:" in with_rules
+    assert "Rules you always follow:" not in without_rules
