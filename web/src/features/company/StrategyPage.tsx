@@ -10,7 +10,6 @@ import { FoldButton } from '@/kit/SectionHead';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { fmtDate } from '@/lib';
 import { Document, type PageTab, ReadFault } from '@/pagekinds';
-import { GoalsPage, type GoalsSearch } from './GoalsPage';
 import { MarketTab, spendOf } from './MarketPage';
 import { OrgTab } from './OrgPage';
 import { Face, Go, NameOf, readState, usdShort, useDo } from './parts';
@@ -25,14 +24,13 @@ import './company.css';
    versions: the version in the head opens a past one (`?v=`). */
 
 export { STRATEGY_TABS, type StrategyTab };
-export type StrategySearch = GoalsSearch & { v?: number; edit?: boolean };
+export type StrategySearch = { panel?: string; v?: number; edit?: boolean };
 const BASE = '/company/strategy';
 const tab = (t: StrategyTab, label: string): PageTab => ({ label, to: t === 'strategy' ? BASE : `${BASE}/${t}`, target: `tab:${t}` });
 export const strategyTabs: readonly PageTab[] = [
   tab('strategy', 'Strategy'),
   tab('market', 'Market'),
   tab('org', 'Org'),
-  tab('goals', 'Goals'),
   { label: 'Budget', to: '/company/usage', search: { view: 'limits' }, target: 'tab:budget' },
   tab('brand', 'Brand'),
 ];
@@ -44,8 +42,6 @@ export function StrategyPage({ tab: t, search = {} }: { tab: StrategyTab; search
       return <MarketTab head={head('market')} search={search} />;
     case 'org':
       return <OrgTab head={head('org')} search={search} />;
-    case 'goals':
-      return <GoalsPage head={head('goals')} search={search} />;
     case 'brand':
       return <BrandTab search={search} />;
     default:

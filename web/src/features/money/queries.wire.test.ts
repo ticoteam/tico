@@ -3,7 +3,9 @@ import type { OperationAnswer, OperationInput } from '@/api/client';
 import { queryClient } from '@/data';
 import {
   accessQuery,
+  addReading,
   addStripeHook,
+  archiveKpi,
   balanceQuery,
   billsQuery,
   briefQuery,
@@ -20,11 +22,14 @@ import {
   inboxQuery,
   invoicesQuery,
   journalChartQuery,
+  kpiQuery,
   lineQuery,
   lineShareQuery,
   mercuryUsersQuery,
   metricQuery,
   payFromQuery,
+  placedKpisQuery,
+  placeKpi,
   pnlQuery,
   previewStatement,
   rulesQuery,
@@ -34,6 +39,7 @@ import {
   taxQuery,
   transactionsQuery,
   tryDecision,
+  updateKpi,
   vendorsQuery,
   type Budget,
   type LineDetail,
@@ -272,6 +278,30 @@ describe('Finance writes by operation', () => {
       tools: [{ id: 't 1', name: 'Mercury', keys: [{ id: 'k1', name: 'Read', access_level: 'read', preview: '…a1', stored: true }] }],
     });
     expect(urls()).toEqual(['GET /api/v2/tool-index', 'GET /api/v2/api-tools/t%201']);
+  });
+});
+
+describe('KPIs on Growth', () => {
+  it('reads a KPI and the placed KPIs; logs a reading, edits, places and archives one', async () => {
+    answer = (url) => (url.includes('/growth/') ? { kpis: [] } : { kpi: { id: 'k 1', name: 'MRR', link: null }, readings: [] });
+    await queryClient.fetchQuery(kpiQuery('k 1'));
+    await queryClient.fetchQuery(placedKpisQuery);
+    await addReading('k/1', 4.5, 'human:ana');
+    const kpi = { name: 'MRR', unit: 'USD', direction: 'up', owner: 'human:ana', target: 100, deadline: '2026-12-31' } as never;
+    await updateKpi('k 1', 'g 1', kpi);
+    await updateKpi('k 2', null, kpi);
+    await archiveKpi('k/1');
+    await placeKpi('k1', 'k0', null);
+    expect(sent.map((x) => `${x.method} ${x.url} ${x.body === null ? '' : JSON.stringify(x.body)}`.trim())).toEqual([
+      'GET /api/v2/kpis/k%201',
+      'GET /api/v2/growth/kpis',
+      'POST /api/v2/kpis/k%2F1/readings {"value":4.5}',
+      'POST /api/v2/kpis/k%201 {"name":"MRR","unit":"USD","direction":"up","owner":"human:ana"}',
+      'POST /api/v2/goals/g%201/kpis/k%201 {"kind":"improve","target":100,"deadline":"2026-12-31"}',
+      'POST /api/v2/kpis/k%202 {"name":"MRR","unit":"USD","direction":"up","owner":"human:ana"}',
+      'POST /api/v2/kpis/k%2F1/archive {}',
+      'POST /api/v2/kpis/k1 {"parent_kpi_id":"k0","growth_role":null}',
+    ]);
   });
 });
 

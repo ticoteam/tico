@@ -20,6 +20,7 @@ import {
   markUpdatesRead,
   openEarlier,
   readAll,
+  setCadence,
   removeMember,
   removeViewer,
   renameThread,
@@ -330,22 +331,29 @@ export const markMailUnreadAction = defineAction({
   target: () => ({ kind: 'page', id: '/threads/mail' }),
 });
 
-/* ---------------------------------------------------------------- updates */
+/* ---------------------------------------------------------------- updates: read on Alignment, each beside its author */
 
-const openUpdateIn = (router: AnyRouter, { update, tab }: { update: string; tab?: string }) =>
-  tab
-    ? router.navigate({ to: '/updates/$tab', params: { tab }, search: { open: update } })
-    : router.navigate({ to: '/updates', search: { open: update } });
+const openUpdateIn = (router: AnyRouter, { update }: { update: string }) =>
+  router.navigate({ to: '/alignment', search: (prev: Record<string, unknown>) => ({ ...(router.state.location.pathname === '/alignment' ? prev : {}), open: update }) as never });
 
 export const openUpdate = defineAction({
   id: 'updates.open',
-  title: 'Open an update',
+  title: 'Open an update beside its author on Alignment',
   kind: 'view',
-  input: z.strictObject({ update: id('an update id'), tab: z.optional(z.string().check(z.regex(/^(daily|weekly|archive)$/), z.describe('daily, weekly or archive'))) }),
+  input: z.strictObject({ update: id('an update id') }),
   run: ({ router }, input) => openUpdateIn(router, input),
   show: ({ router }, input) => openUpdateIn(router, input),
   did: () => 'Opened the update',
   target: ({ update }) => ({ kind: 'update', id: update }),
+});
+
+export const closeUpdate = defineAction({
+  id: 'updates.close',
+  title: 'Close the open update',
+  kind: 'view',
+  input: z.strictObject({}),
+  run: ({ router }) => router.navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, open: undefined }) as never }),
+  did: () => 'Closed the update',
 });
 
 export const markUpdatesReadAction = defineAction({
@@ -355,7 +363,7 @@ export const markUpdatesReadAction = defineAction({
   input: z.strictObject({ ids: z.optional(z.array(id('an update id')).check(z.maxLength(200))), read: z.optional(z.boolean()) }),
   run: (_ctx, { ids, read = true }) => markUpdatesRead(ids ?? 'all', read),
   did: ({ read = true }) => (read ? 'Marked read' : 'Marked unread'),
-  target: ({ ids }) => (ids?.length === 1 ? { kind: 'update', id: ids[0]! } : { kind: 'page', id: '/updates' }),
+  target: ({ ids }) => (ids?.length === 1 ? { kind: 'update', id: ids[0]! } : { kind: 'page', id: '/alignment' }),
 });
 
 export const archiveUpdatesAction = defineAction({
@@ -363,24 +371,19 @@ export const archiveUpdatesAction = defineAction({
   title: 'Archive updates',
   kind: 'change',
   input: z.strictObject({ ids: z.array(id('an update id')).check(z.maxLength(200)), archived: z.optional(z.boolean()) }),
-  run: async ({ router }, { ids, archived = true }) => {
-    await archiveUpdates(ids, archived);
-    const open = (router.state.location.search as { open?: string }).open;
-    // The open update leaves the list it was opened from (archived from Updates, or moved back from Archive).
-    if (open && ids.includes(open)) await router.navigate({ to: router.state.location.pathname, search: {} });
-  },
+  run: (_ctx, { ids, archived = true }) => archiveUpdates(ids, archived),
   did: ({ archived = true }) => (archived ? 'Archived' : 'Moved back'),
-  target: () => ({ kind: 'page', id: '/updates' }),
+  target: ({ ids }) => (ids.length === 1 ? { kind: 'update', id: ids[0]! } : { kind: 'page', id: '/alignment' }),
 });
 
-export const openUpdatesArchive = defineAction({
-  id: 'updates.openArchive',
-  title: 'Open archived updates',
-  kind: 'view',
-  input: z.strictObject({}),
-  run: ({ router }) => router.navigate({ to: '/updates/$tab', params: { tab: 'archive' } }),
-  did: () => 'Opened the archive',
-  target: () => ({ kind: 'page', id: '/updates/archive' }),
+export const setCadenceAction = defineAction({
+  id: 'updates.setCadence',
+  title: 'Set how often a bot writes its update',
+  kind: 'change',
+  input: z.strictObject({ bot: id('a bot id'), every_days: z.number().check(z.int(), z.minimum(1), z.maximum(30), z.describe('days between updates, 1 to 30')) }),
+  run: (_ctx, { bot, every_days }) => setCadence(bot, every_days),
+  did: ({ every_days }) => `Set to ${every_days}-day`,
+  target: ({ bot }) => ({ kind: 'cadence', id: bot }),
 });
 
 /* ---------------------------------------------------------------- what Tico has learned */

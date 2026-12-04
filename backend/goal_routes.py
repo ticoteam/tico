@@ -207,6 +207,27 @@ def _may_colour(c, who, row):
     return who.actor in (row["owner_id"], _parent_owner(c, row)) or stands_above(c, who, row["owner_id"])
 
 
+def _colour_rights(c, who, rows):
+    """`_may_colour` for each of `rows`, with the org chart read once: the Alignment page draws a dot and a title
+    that edit in place only where the caller may change them."""
+    if is_manager(who):
+        return {row["id"]: False for row in rows}
+    if who.role == "owner":
+        return {row["id"]: True for row in rows}
+    owners = {row["id"]: row["owner_id"] for row in rows}
+    above = {}
+    if who.role in ("human", "bot"):
+        roster, entries, archived = org_shape(c)
+        for owner in set(owners.values()):
+            above[owner] = who.actor in G.above(owner, roster, entries, archived, True)
+    out = {}
+    for row in rows:
+        parent = row.get("parent_id")
+        parent_owner = owners.get(parent) if parent in owners else _parent_owner(c, row)
+        out[row["id"]] = who.actor in (row["owner_id"], parent_owner) or above.get(row["owner_id"], False)
+    return out
+
+
 def _may_log(c, who, record):
     """Whoever keeps the KPI, the Strategy Owner, or the owner of a goal that uses it."""
     if is_manager(who) or may_edit_kpi(c, who, record):
@@ -829,11 +850,13 @@ def goals_tree(request: Request, deps: Injected):
             said[row["goal_id"]] = dict(row)
         hidden = _hidden_owners(c, auth, who)
         secret = _hidden_names(c, hidden) if hidden else set()
+        rights = _colour_rights(c, who, rows)
         for row in rows:
             row["kpis"] = _readable_kpis(by_goal.get(row["id"], []), hidden)
             _scrub_status(row, secret)
             row["open_tasks"] = open_counts.get(row["id"], 0)
             row["checkin"] = said.get(row["id"])
+            row["may_edit"] = rights[row["id"]]
         unaligned = {
             r["owner_id"]: r["n"]
             for r in c.execute(

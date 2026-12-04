@@ -14,6 +14,7 @@ import { EmptyRow, Table } from '@/kit/Table';
 import { Dashboard, FiguresStrip, Section, type Figure, type PageTab } from '@/pagekinds';
 import { GROWTH } from './head';
 import { ChannelPanel } from './GrowthPanels';
+import { KpiPanels, kpiPanelOf } from './KpiPanels';
 import { axis, count, firstRead, growthMonths, isYm, loudHealth, monShort, monthName, pct, ratio, readDay, statusWord, valueKind } from './model';
 import { ActLink, usePhone, usePress } from './parts';
 import {
@@ -135,6 +136,7 @@ function GrowthBoard({ search }: { search: GrowthSearch }) {
   const thisMonth = day.slice(0, 7);
   const open = panelOf(search.panel);
   const opened = open?.[0] === 'channel' ? open[1] : undefined;
+  const kpiOpen = kpiPanelOf(search.panel)?.kid;
 
   const tiles = tilesOf(d);
   // Before revenue (every funnel tile 0 or left out), the company's own KPIs lead and the funnel folds below them.
@@ -171,6 +173,7 @@ function GrowthBoard({ search }: { search: GrowthSearch }) {
     value: metricValue(m) || <span className="gr-why">{statusWord('not_yet')}</span>,
     sub: m.estimate ? 'estimate' : m.vs_prior != null ? `was ${metricValue({ ...m, value: m.vs_prior })}` : '',
     target: `kpi:${m.id}`,
+    open: () => void press('kpis.open', { kpi: m.id }),
   }));
   const strip = (list: Figure[], label: string) =>
     list.length > 0 && (
@@ -242,11 +245,11 @@ function GrowthBoard({ search }: { search: GrowthSearch }) {
           <Channels read={d} selected={opened} phone={phone} cac={valueKind(d) !== 'retention'} />
           <Trends read={d} />
           <Retention rows={d.retention ?? []} phone={phone} />
-          {!kpisLead ? <Kpis metrics={metrics} /> : metrics.length > 6 && <Kpis metrics={metrics.slice(6)} />}
+          {!kpisLead ? <Kpis metrics={metrics} selected={kpiOpen} /> : metrics.length > 6 && <Kpis metrics={metrics.slice(6)} selected={kpiOpen} />}
           <HealthFoot health={d.health} quietOnly={loud.length > 0} />
         </div>
       }
-      panel={opened && <ChannelPanel slug={opened} month={month} row={row} />}
+      panel={opened ? <ChannelPanel slug={opened} month={month} row={row} /> : kpiOpen ? <KpiPanels panel={search.panel} /> : null}
     />
   );
 }
@@ -541,7 +544,7 @@ function Retention({ rows, phone }: { rows: readonly GrowthCohort[]; phone: bool
   );
 }
 
-function Kpis({ metrics }: { metrics: readonly GrowthMetric[] }) {
+function Kpis({ metrics, selected }: { metrics: readonly GrowthMetric[]; selected?: string }) {
   if (!metrics.length) return null;
   return (
     <Section name="KPIs" count={metrics.length} target="growth:kpis">
@@ -560,9 +563,11 @@ function Kpis({ metrics }: { metrics: readonly GrowthMetric[] }) {
         </thead>
         <tbody>
           {metrics.map((m) => (
-            <tr key={m.id} className={m.estimate ? 'is-quiet' : undefined}>
+            <tr key={m.id} className={m.id === selected ? 'is-selected' : m.estimate ? 'is-quiet' : undefined} data-target={`kpi:${m.id}`}>
               <td className="t-name">
-                {m.name}
+                <ActLink to={GROWTH} search={{ tab: undefined, panel: `kpi:${m.id}` }} action="kpis.open" input={{ kpi: m.id }} className="t-link">
+                  {m.name}
+                </ActLink>
                 {m.estimate && <span className="gr-est">estimate</span>}
               </td>
               <td className="num t-fig">{metricValue(m)}</td>

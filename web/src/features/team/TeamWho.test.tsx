@@ -264,7 +264,7 @@ describe('Team pages', () => {
     expect(await screen.findByText('Writes copy')).toBeTruthy();
   });
 
-  it('lists a person’s goals, each opening that goal’s sheet', async () => {
+  it('lists a person’s goals, each opening its row on Alignment', async () => {
     serve();
     const kpi = { id: 'k1', name: 'Signups', unit: '', latest: { value: 12 }, link: { target: 20 } };
     queryClient.setQueryData(goalsTreeQuery.queryKey, {
@@ -278,8 +278,7 @@ describe('Team pages', () => {
       unaligned: {},
     } as unknown as GoalTree);
     show(<TeamWho who="p1" />, '/team/p1');
-    await waitFor(() => expect(link('Grow signups')?.getAttribute('href')).toBe('/company/strategy/goals?panel=goal%3Ag1'));
-    expect(screen.getByText('12 of 20')).toBeTruthy();
+    await waitFor(() => expect(link('Grow signups')?.getAttribute('href')).toBe('/alignment?goal=g1'));
     expect(link('Ship kits')).toBeUndefined();
   });
 

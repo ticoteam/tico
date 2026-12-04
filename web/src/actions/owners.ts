@@ -4,6 +4,7 @@
 /** An id's area (before the dot) to the file, under src/, holding every lazy action of that area. */
 export const AREAS: Readonly<Record<string, string>> = {
   'agents': 'features/team',
+  'alignment': 'features/alignment',
   'brand': 'features/company',
   'browser': 'features/team',
   'budget': 'features/money',
@@ -17,7 +18,7 @@ export const AREAS: Readonly<Record<string, string>> = {
   'github': 'features/start',
   'goals': 'features/company',
   'growth': 'features/money',
-  'kpis': 'features/company',
+  'kpis': 'features/money',
   'learned': 'features/threads',
   'listening': 'features/routines',
   'mail': 'features/threads',

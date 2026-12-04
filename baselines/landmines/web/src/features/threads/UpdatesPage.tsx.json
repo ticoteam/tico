@@ -1,5 +1,0 @@
-{
-  "web/src/features/threads/UpdatesPage.tsx": {
-    "no-volatile-use-actor": 2
-  }
-}

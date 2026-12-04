@@ -202,8 +202,8 @@ export const ROWS: readonly Row[] = [
   { page: 'Decide', path: /^#\/decide$/, to: (_m, q) => (q.get('task') ? `/task/${seg(q.get('task') ?? '')}` : '/tasks') },
 
   /* redesignRoute (ui/app/redesign.ts), asked before the router's own list */
-  // Goals moved under Strategy; one goal opens in its panel. Same for #/strategy/goals below.
-  { page: 'Goals (old address)', path: /^#\/goals(?:\/([^/]+))?$/, to: ([id]) => at('/company/strategy/goals', { panel: id ? `goal:${dec(id)}` : null }) },
+  // Goals are on Alignment; one goal is marked on its row. Same for #/strategy/goals below.
+  { page: 'Goals (old address)', path: /^#\/goals(?:\/([^/]+))?$/, to: ([id]) => at('/alignment', { goal: id ? dec(id) : null }) },
   { page: 'Listening (old Settings tab and Market view)', path: /^#\/(?:settings\/listening|strategy\/market\/listening)$/, to: () => '/company/listening' },
   { page: 'Library', path: /^#\/library$/, to: () => '/library/docs' },
   { page: 'Growth (old Strategy tab)', path: new RegExp(`^#/strategy/growth${tail}$`), to: () => '/company/growth' },
@@ -264,7 +264,7 @@ export const ROWS: readonly Row[] = [
   { page: 'Library › Files', path: new RegExp(`^#/library/files${tail}$`), to: (_m, q) => at('/library/files', { kind: q.get('kind'), q: q.get('q') }) },
   // A page (a file of kind page) full view: opened in Library › Files.
   { page: 'Page full view', path: /^#\/page\/([^/]+)$/, to: ([id], q) => at('/library/pages', { file: dec(id), v: version(q) }) },
-  { page: 'Strategy › Goals', path: /^#\/strategy\/goals(?:\/([^/]+))?$/, to: ([id]) => at('/company/strategy/goals', { panel: id ? `goal:${dec(id)}` : null }) },
+  { page: 'Strategy › Goals', path: /^#\/strategy\/goals(?:\/([^/]+))?$/, to: ([id]) => at('/alignment', { goal: id ? dec(id) : null }) },
   { page: 'Strategy › Org', path: new RegExp(`^#/strategy/org${tail}$`), to: () => '/company/strategy/org' },
   // Budget is not a Strategy tab in the new design: budgets are Finance's Budgets tab.
   { page: 'Strategy › Budget', path: new RegExp(`^#/strategy/budget${tail}$`), to: () => at('/company/finance', { tab: 'budgets' }) },
@@ -337,12 +337,10 @@ export const ROWS: readonly Row[] = [
   // Tasks, and Needs you (view=foryou) on top of it. The old filters were across pipelines: dropped.
   { page: 'Tasks', path: /^#\/tasks$/, to: () => '/tasks' },
   {
+    // Updates is part of Alignment: the update named opens beside its author; the old tabs are gone.
     page: 'Updates',
     path: /^#\/updates$/,
-    to: (_m, q) => {
-      const tab = q.get('view') === 'archive' ? 'archive' : q.get('kind') === 'weekly' ? 'weekly' : q.get('kind') === 'daily' ? 'daily' : '';
-      return at(tab ? `/updates/${tab}` : '/updates', { open: q.get('update') });
-    },
+    to: (_m, q) => at('/alignment', { open: q.get('update') }),
   },
   { page: 'Settings', path: /^#\/settings$/, to: () => '/settings' },
   // Help was the Support pop-up over Company: the Support chat beside Company.

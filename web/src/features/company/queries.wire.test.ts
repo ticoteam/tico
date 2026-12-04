@@ -6,8 +6,6 @@ import {
   addMatter,
   addMatterDate,
   addMatterFile,
-  addReading,
-  archiveKpi,
   brandProposalsQuery,
   brandQuery,
   brandVersionQuery,
@@ -15,7 +13,6 @@ import {
   closeGoal,
   createFactory,
   createGoal,
-  createKpi,
   createProduct,
   createRisk,
   decideBrandProposal,
@@ -27,7 +24,9 @@ import {
   goalNeedsQuery,
   goalQuery,
   goalsTreeQuery,
-  kpiQuery,
+  handBackGoalColour,
+  moveGoal,
+  setGoalColour,
   listeningStatsQuery,
   loadMoreStageTasks,
   markDate,
@@ -40,8 +39,6 @@ import {
   matterFilesQuery,
   mattersQuery,
   partySearchQuery,
-  placedKpisQuery,
-  placeKpi,
   productsQuery,
   publishBrand,
   removeMatterDate,
@@ -62,7 +59,6 @@ import {
   strategyVersionQuery,
   strategyVersionsQuery,
   updateGoal,
-  updateKpi,
   updateProduct,
   updateRisk,
 } from './queries';
@@ -175,11 +171,9 @@ describe('company reads', () => {
     `);
   });
 
-  it('reads goals, KPIs, products, risks and their matters', async () => {
+  it('reads goals, products, risks and their matters', async () => {
     await queryClient.fetchQuery(goalsTreeQuery);
     await queryClient.fetchQuery(goalQuery('g/1'));
-    await queryClient.fetchQuery(kpiQuery('k 1'));
-    await queryClient.fetchQuery(placedKpisQuery);
     await queryClient.fetchQuery(goalNeedsQuery);
     await queryClient.fetchQuery(productsQuery);
     await expect(queryClient.fetchQuery(repositoriesQuery)).resolves.toEqual(['acme/app']);
@@ -196,8 +190,6 @@ describe('company reads', () => {
       [
         "GET /api/v2/goals/tree",
         "GET /api/v2/goals/g%2F1",
-        "GET /api/v2/kpis/k%201",
-        "GET /api/v2/growth/kpis",
         "GET /api/v2/goals/needs-you",
         "GET /api/v2/products",
         "GET /api/v2/repositories",
@@ -263,17 +255,15 @@ describe('company writes', () => {
     `);
   });
 
-  it('writes goals and KPIs', async () => {
+  it('writes goals: colour, hand back, move', async () => {
     await decideProposal('p 1', 'confirm');
     await createGoal({ title: 'Grow', owner: 'human:ana' } as never);
     await updateGoal('g/1', { title: 'Grow more' });
     await closeGoal('g 1', 'done');
-    await addReading('k/1', 4.5, 'human:ana');
-    const kpi = { name: 'MRR', unit: 'USD', direction: 'up', owner: 'human:ana', target: 100, deadline: '2026-12-31' } as never;
-    await createKpi('g1', kpi);
-    await updateKpi('k 1', 'g 1', kpi);
-    await archiveKpi('k/1');
-    await placeKpi('k1', 'k0', null);
+    await setGoalColour('g/1', 'yellow');
+    await handBackGoalColour('g 1');
+    queryClient.setQueryData(goalsTreeQuery.queryKey, { goals: [{ id: 'g1', owner_id: 'human:ana', rank: 1 }, { id: 'g2', owner_id: 'human:ana', rank: 2 }] } as never);
+    await moveGoal('g2', 'human:ana', ['g2', 'g1']);
     await decideNeed('p/2', 'reject');
     await decideNeed('p 3', 'confirm', 0);
     expect(writes()).toMatchInlineSnapshot(`
@@ -282,12 +272,10 @@ describe('company writes', () => {
         "POST /api/v2/goals {"title":"Grow","owner":"human:ana"} key",
         "POST /api/v2/goals/g%2F1 {"title":"Grow more"} key",
         "POST /api/v2/goals/g%201/status {"status":"done","note":""} key",
-        "POST /api/v2/kpis/k%2F1/readings {"value":4.5} key",
-        "POST /api/v2/kpis {"goal_id":"g1","name":"MRR","unit":"USD","direction":"up","kind":"improve","target":100,"deadline":"2026-12-31","owner":"human:ana"} key",
-        "POST /api/v2/kpis/k%201 {"name":"MRR","unit":"USD","direction":"up","owner":"human:ana"} key",
-        "POST /api/v2/goals/g%201/kpis/k%201 {"kind":"improve","target":100,"deadline":"2026-12-31"} key:target",
-        "POST /api/v2/kpis/k%2F1/archive {} key",
-        "POST /api/v2/kpis/k1 {"parent_kpi_id":"k0","growth_role":null} key",
+        "POST /api/v2/goals/g%2F1/status {"status":"yellow","note":""} key",
+        "POST /api/v2/goals/g%201/status/auto {} key",
+        "POST /api/v2/goals/g2 {"rank":1} key:g2",
+        "POST /api/v2/goals/g1 {"rank":2} key:g1",
         "POST /api/v2/proposals/p%2F2/decide {"decision":"reject"} key",
         "POST /api/v2/proposals/p%203/decide {"decision":"confirm","option":0} key",
       ]

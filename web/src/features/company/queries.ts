@@ -12,13 +12,6 @@ import type {
   GoalTree,
   GoalUpdate,
   Group,
-  Kpi,
-  KpiCreate,
-  KpiDetail,
-  KpiReadingResult,
-  KpiReadingView,
-  KpiTarget,
-  KpiUpdate,
   LibrarianMarketSetup,
   MatterList,
   MatterRow,
@@ -55,7 +48,7 @@ import type {
    own writes, on reconnect and on open when older than 60 s. Two figures on Company read other areas' endpoints
    under those areas' roots (finance, usage) and Market reads Listening's stats under `listening`. */
 
-for (const root of ['company', 'goals', 'kpis', 'strategy', 'brand', 'market', 'products', 'risks', 'groups', 'finance', 'usage', 'needs', 'listening']) quietRoot(root);
+for (const root of ['company', 'goals', 'strategy', 'brand', 'market', 'products', 'risks', 'groups', 'finance', 'usage', 'needs', 'listening']) quietRoot(root);
 
 const enc = encodeURIComponent;
 /* Typed by operation (src/api/client.ts) wherever the route is in the v2 contract. Outside it, so on `api`: Market's
@@ -500,12 +493,6 @@ export const goalQuery = (gid: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/goals/{gid}', { path: { gid } }, { signal }),
   });
 
-export const kpiQuery = (kid: string) =>
-  queryOptions({
-    queryKey: ['kpis', 'detail', kid],
-    queryFn: ({ signal }) => operation('GET /api/v2/kpis/{kid}', { path: { kid } }, { signal }),
-  });
-
 const treeKey = goalsTreeQuery.queryKey;
 
 /** A proposal on a goal or a KPI, as the tree sends it: what its card says, and whether this reader decides it. */
@@ -534,8 +521,6 @@ export function decideProposal(id: string, decision: 'confirm' | 'reject') {
 }
 const mapGoals = (tree: GoalTree | undefined, f: (g: TreeGoal) => TreeGoal | null): GoalTree | undefined =>
   tree && { ...tree, goals: tree.goals.map(f).filter((g): g is TreeGoal => g !== null) };
-const mapKpis = (tree: GoalTree | undefined, f: (k: Kpi) => Kpi | null): GoalTree | undefined =>
-  mapGoals(tree, (g) => ({ ...g, kpis: g.kpis.map(f).filter((k): k is Kpi => k !== null) }));
 
 export function createGoal(input: GoalCreate) {
   const id = tmpId();
@@ -586,111 +571,49 @@ export function closeGoal(gid: string, status: 'done' | 'dropped') {
   });
 }
 
-export function addReading(kid: string, value: number, by: string | null) {
-  const now = new Date().toISOString();
-  const shown: KpiReadingView = { id: tmpId(), value, period_end: now, created_at: now, actor_id: by, definition_version: 0, quality: 'measured' };
-  return write<KpiReadingResult>({
-    key: [kpiQuery(kid).queryKey, treeKey],
-    optimistic: (cur: KpiDetail | GoalTree | undefined) =>
-      cur &&
-      ('readings' in cur
-        ? { ...cur, readings: [shown, ...cur.readings], kpi: { ...cur.kpi, latest: shown } }
-        : mapKpis(cur, (k) => (k.id === kid ? { ...k, latest: shown, spark: [...k.spark, value] } : k))),
-    send: (idempotencyKey) => operation('POST /api/v2/kpis/{kid}/readings', { path: { kid }, body: { value } }, { idempotencyKey }),
-  });
-}
+export type GoalColour = 'green' | 'yellow' | 'red';
 
-export interface KpiFields {
-  name: string;
-  unit: string;
-  direction: 'up' | 'down';
-  target: number | null;
-  deadline: string | null;
-  owner: string | null;
-}
-
-export function createKpi(goal: string, f: KpiFields) {
-  const id = tmpId();
-  const body: KpiCreate = {
-    goal_id: goal,
-    name: f.name,
-    unit: f.unit,
-    direction: f.direction,
-    kind: f.target == null ? 'none' : 'improve',
-    target: f.target,
-    deadline: f.deadline,
-    owner: f.owner,
-  };
-  const shown: Kpi = {
-    id,
-    name: f.name,
-    unit: f.unit,
-    direction: f.direction,
-    cadence: 'weekly',
-    auto: false,
-    definition_version: 1,
-    freshness: 'missing',
-    latest: null,
-    owner_id: f.owner ?? '',
-    readings: 0,
-    reason: '',
-    spark: [],
-    status: 'none',
-    link: { goal_id: goal, kind: body.kind ?? 'none', target: f.target, deadline: f.deadline },
-  };
-  return write<KpiDetail>({
+/** A colour set by hand from a tap on its dot: no note, and it sticks until it is handed back (Auto). */
+export function setGoalColour(gid: string, status: GoalColour) {
+  return write<GoalResult>({
     key: treeKey,
-    optimistic: (t: GoalTree | undefined) => mapGoals(t, (g) => (g.id === goal ? { ...g, kpis: [...g.kpis, shown] } : g)),
-    send: (idempotencyKey) => operation('POST /api/v2/kpis', { body }, { idempotencyKey }),
-    settle: (t: GoalTree | undefined, r) => mapKpis(t, (k) => (k.id === id ? r.kpi : k)),
-    revert: (t: GoalTree | undefined) => mapKpis(t, (k) => (k.id === id ? null : k)),
+    optimistic: (t: GoalTree | undefined) => mapGoals(t, (g) => (g.id === gid ? { ...g, status, status_source: 'person' } : g)),
+    send: (idempotencyKey) => operation('POST /api/v2/goals/{gid}/status', { path: { gid }, body: { status, note: '' } }, { idempotencyKey }),
+    settle: (t: GoalTree | undefined, r) => mapGoals(t, (g) => (g.id === gid ? { ...g, ...r.goal, kpis: g.kpis } : g)),
   });
 }
 
-export function updateKpi(kid: string, goal: string, f: KpiFields) {
-  const update: KpiUpdate = { name: f.name, unit: f.unit, direction: f.direction, owner: f.owner };
-  const target: KpiTarget = { kind: f.target == null ? 'none' : 'improve', target: f.target, deadline: f.deadline };
-  const link = (k: Kpi): Kpi => ({ ...k, name: f.name, unit: f.unit, direction: f.direction, link: { goal_id: goal, ...k.link, kind: target.kind ?? 'none', target: f.target, deadline: f.deadline } });
+/** Hand the colour back: the automatic colour is worked out again at once, and the answer carries it. */
+export function handBackGoalColour(gid: string) {
+  return write<GoalResult>({
+    key: treeKey,
+    optimistic: (t: GoalTree | undefined) => t,
+    send: (idempotencyKey) => operation('POST /api/v2/goals/{gid}/status/auto', { path: { gid }, body: {} }, { idempotencyKey }),
+    settle: (t: GoalTree | undefined, r) => mapGoals(t, (g) => (g.id === gid ? { ...g, ...r.goal, kpis: g.kpis } : g)),
+  });
+}
+
+/** Move a goal to `owner` (or keep it) and put `order`, that owner's goals top to bottom, in that rank order: the
+    goal's owner first, then each rank that changed, one write each, so a refusal stops before the rest. */
+export function moveGoal(gid: string, owner: string, order: readonly string[]) {
+  const rank = new Map(order.map((id, i) => [id, i + 1]));
+  // what the tree held before the move is shown: which owner and ranks the server still has
+  const before = queryClient.getQueryData<GoalTree>(treeKey)?.goals ?? [];
   return write<unknown>({
-    key: [treeKey, kpiQuery(kid).queryKey],
-    optimistic: (cur: GoalTree | KpiDetail | undefined) => cur && ('goals' in cur ? mapKpis(cur, (k) => (k.id === kid ? link(k) : k)) : { ...cur, kpi: link(cur.kpi) }),
+    key: treeKey,
+    optimistic: (t: GoalTree | undefined) =>
+      mapGoals(t, (g) => (g.id === gid ? { ...g, owner_id: owner, rank: rank.get(g.id) ?? g.rank } : rank.has(g.id) ? { ...g, rank: rank.get(g.id)! } : g)),
     send: async (idempotencyKey) => {
-      await operation('POST /api/v2/kpis/{kid}', { path: { kid }, body: update }, { idempotencyKey });
-      return operation('POST /api/v2/goals/{gid}/kpis/{kid}', { path: { gid: goal, kid }, body: target }, { idempotencyKey: `${idempotencyKey}:target` });
+      const was = before.find((g) => g.id === gid);
+      if (was && was.owner_id !== owner)
+        await operation('POST /api/v2/goals/{gid}', { path: { gid }, body: { owner } }, { idempotencyKey: `${idempotencyKey}:owner` });
+      for (const [id, r] of rank) {
+        const g = before.find((x) => x.id === id);
+        if (g && g.rank === r && id !== gid) continue;
+        await operation('POST /api/v2/goals/{gid}', { path: { gid: id }, body: { rank: r } }, { idempotencyKey: `${idempotencyKey}:${id}` });
+      }
+      return null;
     },
-  });
-}
-
-export function archiveKpi(kid: string) {
-  return write<KpiDetail>({
-    key: treeKey,
-    optimistic: (t: GoalTree | undefined) => mapKpis(t, (k) => (k.id === kid ? null : k)),
-    send: (idempotencyKey) => operation('POST /api/v2/kpis/{kid}/archive', { path: { kid }, body: {} }, { idempotencyKey }),
-  });
-}
-
-/** A KPI's place in the KPI tree (GET /api/v2/growth/kpis; not in the schema): what it feeds and its role. */
-export type GrowthRole = NonNullable<KpiUpdate['growth_role']>;
-export interface PlacedKpi {
-  id: string;
-  name: string;
-  parent_kpi_id: string | null;
-  growth_role: GrowthRole | null;
-  may_edit?: boolean;
-}
-export const placedKpisQuery = queryOptions({
-  queryKey: ['kpis', 'placed'],
-  queryFn: async ({ signal }) => (await api.get<{ kpis?: PlacedKpi[] }>('/api/v2/growth/kpis', { signal })).kpis ?? [],
-});
-
-/** What a KPI feeds and its role; one North Star at a time, so naming one moves the role from the old. */
-export function placeKpi(kid: string, feeds: string | null, role: GrowthRole | null) {
-  const body: KpiUpdate = { parent_kpi_id: feeds, growth_role: role };
-  return write<unknown>({
-    key: placedKpisQuery.queryKey,
-    optimistic: (ks: PlacedKpi[] | undefined) =>
-      ks?.map((k) => (k.id === kid ? { ...k, parent_kpi_id: feeds, growth_role: role } : role === 'north_star' && k.growth_role === 'north_star' ? { ...k, growth_role: null } : k)),
-    send: (idempotencyKey) => operation('POST /api/v2/kpis/{kid}', { path: { kid }, body }, { idempotencyKey }),
   });
 }
 

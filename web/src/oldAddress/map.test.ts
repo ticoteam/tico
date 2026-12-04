@@ -7,8 +7,8 @@ const CASES: [old: string, now: string | null][] = [
   ['#/settings?recruit=%7B%22title%22%3A%22QA%22%2C%22brief%22%3A%22x%22%7D', '/settings/agents'],
   ['#/decide', '/tasks'],
   ['#/decide?task=41', '/task/41'],
-  ['#/goals', '/company/strategy/goals'],
-  ['#/goals/g_12', '/company/strategy/goals?panel=goal:g_12'],
+  ['#/goals', '/alignment'],
+  ['#/goals/g_12', '/alignment?goal=g_12'],
   ['#/settings/listening', '/company/listening'],
   ['#/strategy/market/listening', '/company/listening'],
   ['#/library', '/library/docs'],
@@ -74,7 +74,7 @@ const CASES: [old: string, now: string | null][] = [
   ['#/library/directory', '/library/contacts'],
   ['#/library/files?q=lease', '/library/files?q=lease'],
   ['#/page/pg_1?v=2', '/library/pages?file=pg_1&v=2'],
-  ['#/strategy/goals/g_12', '/company/strategy/goals?panel=goal:g_12'],
+  ['#/strategy/goals/g_12', '/alignment?goal=g_12'],
   ['#/strategy/org', '/company/strategy/org'],
   ['#/strategy/budget', '/company/finance?tab=budgets'],
   ['#/finance', '/company/finance'],
@@ -119,9 +119,9 @@ const CASES: [old: string, now: string | null][] = [
   ['#/tasks', '/tasks'],
   ['#/tasks?view=foryou', '/tasks'],
   ['#/tasks?owner=bot:qa&tag=bug', '/tasks'],
-  ['#/updates', '/updates'],
-  ['#/updates?kind=weekly&update=u_1', '/updates/weekly?open=u_1'],
-  ['#/updates?view=archive', '/updates/archive'],
+  ['#/updates', '/alignment'],
+  ['#/updates?kind=weekly&update=u_1', '/alignment?open=u_1'],
+  ['#/updates?view=archive', '/alignment'],
   ['#/settings', '/settings'],
   ['#/help', '/company?chat=support'],
   ['#/getting-started', '/tasks'],
@@ -225,13 +225,13 @@ describe('newAddressFor', () => {
     expect(newAddressFor('#/bot/qa%20agent/settings')).toBe('/team/qa%20agent?tab=settings');
     expect(newAddressFor('#/thread/th%2F9')).toBe('/threads/th%2F9');
     expect(newAddressFor('#/tag/needs%20design')).toBe('/tags/needs%20design');
-    expect(newAddressFor('#/goals/g%3A1')).toBe('/company/strategy/goals?panel=goal:g:1');
+    expect(newAddressFor('#/goals/g%3A1')).toBe('/alignment?goal=g:1');
     // a malformed escape typed by hand is used as it is
     expect(newAddressFor('#/task/%E0%A4%A')).toBe('/task/%25E0%25A4%25A');
   });
 
   it('quotes a search value the router would read as a number', () => {
-    expect(newAddressFor('#/updates?update=12345')).toBe('/updates?open=%2212345%22');
+    expect(newAddressFor('#/updates?update=12345')).toBe('/alignment?open=%2212345%22');
     expect(newAddressFor('#/computers/77/screen')).toBe('/settings/computers?open=%2277%22');
   });
 

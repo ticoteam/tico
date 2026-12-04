@@ -31,7 +31,7 @@ export const pages: ReadonlyArray<readonly [string, string]> = [
   ['/tasks', 'Tasks'],
   ['/calendar', 'Calendar'],
   ['/threads', 'Threads'],
-  ['/updates', 'Updates'],
+  ['/alignment', 'Alignment'],
   ['/company', 'Company'],
   ...['Strategy', 'Finance', 'Growth', 'Products', 'Risk', 'Routines', 'Listening', 'Rules', 'Usage'].map(
     (k) => [`/company/${k.toLowerCase()}`, `Company, ${k}`] as const,

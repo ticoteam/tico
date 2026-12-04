@@ -181,7 +181,7 @@ export function CardSection({ card }: { card: Card }) {
       return (
         <Section name={name}>
           {(d.updates ?? []).map((u) => (
-            <CardRow key={u.id} title={u.headline ?? ''} href="/updates" at={u.created_at} />
+            <CardRow key={u.id} title={u.headline ?? ''} href={`/alignment?open=${encodeURIComponent(u.id ?? "")}`} at={u.created_at} />
           ))}
         </Section>
       );

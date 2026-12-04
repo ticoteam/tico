@@ -5,29 +5,22 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { queryClient } from '@/data';
 // eslint-disable-next-line no-restricted-imports -- the router's error component, as the app wires it
 import { PageFault } from '@/shell/PageFault';
-import type { GoalTree, Kpi, KpiDetail, StrategySections } from '@/api/schema';
-import { goalLink } from './exports';
+import type { StrategySections } from '@/api/schema';
 import {
   brandProposalsQuery,
   brandQuery,
   brandVersionQuery,
-  goalNeedsQuery,
-  goalsTreeQuery,
-  kpiQuery,
   marketSpendQuery,
-  placedKpisQuery,
   strategyQuery,
   strategyVersionQuery,
   strategyVersionsQuery,
   type Brand,
-  type GoalNeed,
   type MarketSpend,
-  type PlacedKpi,
   type Strategy,
 } from './queries';
 import { StrategyPage, type StrategyTab } from './StrategyPage';
 
-/* Strategy's own tabs: the strategy and its versions, Goals and their KPIs, and the Brand book. Sample data only. */
+/* Strategy's own tabs: the strategy and its versions, and the Brand book. Sample data only. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 const toasts = vi.hoisted(() => vi.fn());
@@ -57,7 +50,6 @@ function serve(reply: (url: string, method: string) => Reply | Promise<Reply>): 
 }
 const nothing = (): Reply => ({ status: 404, body: { detail: 'not_found' } });
 const ok = (body: unknown = {}): Reply => ({ status: 200, body });
-const refused = (status: number, code: string): Reply => ({ status, body: { error: { code } } });
 
 /** A Strategy tab at its own address; with no `search` it reads the address's search, as the route does. */
 function show(tab: StrategyTab, at: string, search?: Record<string, unknown>) {
@@ -76,12 +68,6 @@ function show(tab: StrategyTab, at: string, search?: Record<string, unknown>) {
   return router;
 }
 const href = (el: HTMLElement) => decodeURIComponent(el.closest('a')?.getAttribute('href') ?? '');
-async function pick(box: HTMLElement, name: RegExp) {
-  fireEvent.click(box);
-  const option = await screen.findByRole('option', { name });
-  fireEvent.pointerDown(option, { pointerType: 'mouse' });
-  fireEvent.click(option);
-}
 
 // ---------------------------------------------------------------- Strategy
 
@@ -177,256 +163,6 @@ describe('Strategy: where we play @s304', () => {
     await waitFor(() => expect(asked).toBeGreaterThan(0));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Where we play' })).toBeNull());
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
-  });
-});
-
-// ---------------------------------------------------------------- Goals
-
-const kpi: Kpi = {
-  id: 'k1',
-  name: 'Weekly signups',
-  unit: '',
-  direction: 'up',
-  cadence: 'weekly',
-  auto: false,
-  definition_version: 1,
-  freshness: 'fresh',
-  latest: { id: 'r1', value: 12, period_end: '2026-11-10', created_at: '2026-11-10T10:00:00Z', definition_version: 1, quality: 'measured', source: 'Stripe' },
-  owner_id: 'bot:growth',
-  readings: 1,
-  reason: '',
-  spark: [8, 12],
-  status: 'green',
-  link: { goal_id: 'g1', kind: 'improve', target: 40, deadline: '2026-12-31' },
-} as Kpi;
-const tree = {
-  goals: [
-    { id: 'g0', title: 'Reach 1,000 customers', body: '', owner_id: 'company', parent_id: null, rank: 0, status: null, status_at: null, status_by_id: null, status_note: '', status_source: null, created_at: '2026-11-01T00:00:00Z', created_by_id: '', updated_at: '', kpis: [], open_tasks: 0 },
-    { id: 'g1', title: 'Grow signups', body: '', owner_id: 'bot:growth', parent_id: 'g0', rank: 1, status: 'red', status_at: null, status_by_id: null, status_note: '', status_source: null, created_at: '2026-11-01T00:00:00Z', created_by_id: '', updated_at: '', kpis: [kpi], open_tasks: 0 },
-  ],
-  other_kpis: [],
-  owners: {},
-  proposals: [],
-  unaligned: {},
-} as unknown as GoalTree;
-const detail = { kpi, readings: [kpi.latest], links: [{ goal_id: 'g1', goal_title: 'Grow signups', kind: 'improve', target: 40, status: 'ok', target_label: '→ 40 by Dec 31' }], checkins: [], definitions: [], proposals: [], may_edit: true, may_log: true } as unknown as KpiDetail;
-const growth = { id: 'bot:growth', kind: 'agent', name: 'Growth Lead', slug: 'growth' };
-
-describe('Goals', () => {
-  it('opens another goal with its own title while a rename is unfinished', async () => {
-    serve(nothing);
-    queryClient.setQueryData(goalsTreeQuery.queryKey, tree);
-    show('goals', '/company/strategy/goals?panel=goal:g1');
-    const first = within(await screen.findByRole('complementary', { name: 'Goal' }));
-    fireEvent.click(first.getByRole('button', { name: 'More' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }));
-    fireEvent.change(first.getByRole('textbox', { name: 'Title' }), { target: { value: 'Draft goal name' } });
-    fireEvent.click(first.getByRole('link', { name: 'Reach 1,000 customers' }));
-    const panel = within(await screen.findByRole('complementary', { name: 'Company' }));
-    expect(panel.queryByRole('textbox', { name: 'Title' })).toBeNull();
-    expect(panel.getByText('Reach 1,000 customers')).toBeTruthy();
-  });
-
-  it('lists each goal with its KPIs under the company goal, each opening its panel, as the tree only @s310 @s337 @s338 @s339', async () => {
-    serve(nothing);
-    queryClient.setQueryData(goalsTreeQuery.queryKey, tree);
-    show('goals', '/company/strategy/goals');
-    const goal = await screen.findByText('Grow signups');
-    // the company's own top goal is the headline over the tree
-    expect(href(screen.getByText('Reach 1,000 customers'))).toBe('/company/strategy/goals?panel=goal:g0');
-    expect(href(goal)).toBe('/company/strategy/goals?panel=goal:g1');
-    expect(screen.getByText('Behind')).toBeTruthy();
-    expect(href(screen.getByText('Weekly signups'))).toBe('/company/strategy/goals?panel=kpi:k1');
-    // the old Loops and Journey views are gone: Goals is the tree, with no view switch
-    expect(screen.queryByText(/Loops|Journey/)).toBeNull();
-    // Add KPI lives in a goal's panel, not on the tree
-    expect(screen.queryByText('Add KPI')).toBeNull();
-  });
-
-  it('narrows the tree to the goals whose title or KPI holds the words searched @s310', async () => {
-    serve(nothing);
-    queryClient.setQueryData(goalsTreeQuery.queryKey, tree);
-    show('goals', '/company/strategy/goals');
-    await screen.findByText('Grow signups');
-    // the head's search starts as a button and opens into the field
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search goals' }), { target: { value: 'weekly' } });
-    await waitFor(() => expect(screen.queryByText('Reach 1,000 customers')).toBeNull());
-    expect(screen.getByText('Grow signups')).toBeTruthy();
-  });
-
-  it('opens a goal from a teammate page in its panel: owner, KPIs and check-ins @s311 @s363 @s365 @s664', async () => {
-    const one = { goal: { ...tree.goals[1], checkins: [{ created_at: '2026-11-12T10:00:00Z', body: 'Signups held at 12 this week.' }] } };
-    serve((url) => (url.includes('/api/v2/goals/g1') ? ok(one) : nothing()));
-    queryClient.setQueryData(['directory'], { actors: [growth], byId: { 'bot:growth': growth } });
-    queryClient.setQueryData(goalsTreeQuery.queryKey, tree);
-    const link = goalLink('g1');
-    expect(link.href).toBe('/company/strategy/goals?panel=goal%3Ag1');
-    show('goals', link.href, link.search);
-    // the head is the goal's owner; the goal's title and flag stand under it, then what it feeds
-    const panel = await screen.findByRole('complementary', { name: 'Growth Lead' });
-    expect(within(panel).getByRole('heading', { name: /Grow signups/ }).textContent).toContain('Behind');
-    expect(within(panel).getByText('Feeds').nextElementSibling?.textContent).toBe('Reach 1,000 customers');
-    expect(href(within(within(panel).getByRole('region', { name: 'KPIs' })).getByText('Weekly signups'))).toBe('/company/strategy/goals?panel=kpi:k1');
-    expect(await within(panel).findByText('Signups held at 12 this week.')).toBeTruthy();
-    expect(within(panel).getByRole('button', { name: 'Archive' })).toBeTruthy();
-    fireEvent.click(within(panel).getByRole('button', { name: 'More' }));
-    expect(await screen.findByRole('menuitem', { name: 'Mark done' })).toBeTruthy();
-  });
-
-  it('shows a new reading at once with who recorded it, and takes it back when refused @s364', async () => {
-    let refuse: (r: Reply) => void = () => {};
-    serve((url, method) => {
-      if (method === 'POST') return new Promise<Reply>((done) => (refuse = done));
-      if (url.includes('/kpis/k1')) return ok(detail);
-      return nothing();
-    });
-    queryClient.setQueryData(goalsTreeQuery.queryKey, tree);
-    queryClient.setQueryData(kpiQuery('k1').queryKey, detail);
-    show('goals', '/company/strategy/goals?panel=kpi:k1');
-    const panel = await screen.findByRole('complementary', { name: 'Weekly signups' });
-    expect(within(panel).getByTitle('Reads it: Stripe').querySelector('.src-tool')).toBeTruthy();
-    fireEvent.click(within(panel).getByRole('button', { name: 'Add reading' }));
-    fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Reading' }), { target: { value: '31' } });
-    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(within(panel).getAllByText('31').length).toBeGreaterThan(0));
-    expect(within(panel).getByTitle('Reads it: me, by hand')).toBeTruthy();
-    refuse({ status: 403, body: { detail: 'forbidden' } });
-    await waitFor(() => expect(within(panel).queryAllByText('31')).toHaveLength(0));
-    expect(within(panel).getAllByText('12').length).toBeGreaterThan(0);
-  });
-
-  it('marks the goal with a proposal, asks on its KPI, and says yes with an idempotency key', async () => {
-    const proposal = {
-      id: 'pr1',
-      kind: 'kpi_target',
-      goal_id: 'g1',
-      kpi_id: 'k1',
-      payload: { target: 50 },
-      reason: 'Signups beat the plan two weeks running.',
-      proposed_by: 'bot:growth',
-      status: 'pending',
-      card: { target_label: '50', now_label: '40', measure: { name: 'Weekly signups' } },
-      may_decide: true,
-    };
-    const posts: { url: string; key: string | null; body: unknown }[] = [];
-    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-      if (init?.method === 'POST') posts.push({ url: String(url), key: new Headers(init.headers).get('Idempotency-Key'), body: JSON.parse(String(init.body)) });
-      const body = init?.method === 'POST' ? { proposal: { ...proposal, status: 'confirmed' } } : { detail: 'not_found' };
-      return new Response(JSON.stringify(body), { status: init?.method === 'POST' ? 200 : 404, headers: { 'Content-Type': 'application/json' } });
-    });
-    queryClient.setQueryData(goalsTreeQuery.queryKey, { ...tree, proposals: [proposal] } as unknown as GoalTree);
-    show('goals', '/company/strategy/goals?panel=goal:g1');
-    const card = await screen.findByRole('region', { name: 'Move the target from 40 to 50?' });
-    expect(document.querySelector('.gt-title .dot')).toBeTruthy();
-    fireEvent.click(within(card).getByRole('button', { name: 'Set 50' }));
-    await waitFor(() => expect(posts).toHaveLength(1));
-    expect(posts[0]?.url).toContain('/api/v2/proposals/pr1/decide');
-    expect(posts[0]?.body).toEqual({ decision: 'confirm' });
-    expect(posts[0]?.key).toBeTruthy();
-    await waitFor(() => expect(screen.queryByRole('region', { name: 'Move the target from 40 to 50?' })).toBeNull());
-  });
-});
-
-describe('Goals: Needs you @s366', () => {
-  const need = (over: Partial<GoalNeed> & Pick<GoalNeed, 'id' | 'kind' | 'title'>): GoalNeed => ({ actions: [], body: null, created_at: null, subject: null, ...over }) as GoalNeed;
-  const needs: GoalNeed[] = [
-    need({ id: 'n1', kind: 'proposal', title: 'Strategy Owner suggests', proposal: { id: 'p1', kind: 'brand_draft', reason: 'Say kit, not bundle', proposed_by: 'bot:strategy', payload: {} } }),
-    need({
-      id: 'n2',
-      kind: 'recovery',
-      title: 'A recovery',
-      goal_title: 'Grow refills',
-      proposal: { id: 'p2', kind: 'recovery', payload: { evidence: 'Refills fell two weeks running' } },
-      options: [{ label: 'Email lapsed buyers', pick: true, actions: [{ text: 'Write the email' }] }, { label: 'Cut the price', actions: [{ text: 'Lower refills to $9' }] }],
-    }),
-    need({ id: 'n3', kind: 'kpi_red', title: 'Refill orders is off track', kpi_id: 'k1', kpi_name: 'Refill orders', goal_title: 'Grow refills', reason: 'Below target three weeks' }),
-    need({ id: 'n4', kind: 'vision', title: 'Say what this company is for' }),
-  ];
-  beforeEach(() => {
-    queryClient.setQueryData(goalsTreeQuery.queryKey, { goals: [], proposals: [], other_kpis: [], owners: {} } as never);
-    queryClient.setQueryData(goalNeedsQuery.queryKey, needs);
-  });
-
-  it('shows one quiet line over the tree that opens what waits on you, each opening where it is done', async () => {
-    serve(nothing);
-    const router = show('goals', '/company/strategy/goals');
-    fireEvent.click(await screen.findByText('4 waiting on you'));
-    await waitFor(() => expect(router.state.location.search).toEqual({ panel: 'needs' }));
-    const panel = await screen.findByRole('complementary', { name: 'Needs you' });
-    expect(within(panel).getByRole('region', { name: 'A change to the brand book' })).toBeTruthy();
-    expect(within(panel).getByText('Refills fell two weeks running')).toBeTruthy();
-    expect(href(within(panel).getByText('Refill orders on Grow refills'))).toBe('/company/strategy/goals?panel=kpi:k1');
-    expect(href(within(panel).getByText('Say what this company is for'))).toBe('/company/strategy');
-  });
-
-  it('accepts a suggested brand change and approves the second option of a recovery, each leaving at once', async () => {
-    const sent = serve((_url, method) => (method === 'POST' ? ok({ proposal: { id: 'p' } }) : nothing()));
-    show('goals', '/company/strategy/goals?panel=needs');
-    const panel = await screen.findByRole('complementary', { name: 'Needs you' });
-    fireEvent.click(within(within(panel).getByRole('region', { name: 'A change to the brand book' })).getByRole('button', { name: 'Accept' }));
-    await waitFor(() => expect(within(panel).queryByRole('region', { name: 'A change to the brand book' })).toBeNull());
-    fireEvent.click(within(panel).getByRole('button', { name: 'Approve 2' }));
-    await waitFor(() =>
-      expect(sent).toEqual([
-        { url: '/api/v2/proposals/p1/decide', method: 'POST', body: { decision: 'confirm' } },
-        { url: '/api/v2/proposals/p2/decide', method: 'POST', body: { decision: 'confirm', option: 1 } },
-      ]),
-    );
-  });
-});
-
-describe('KPI place @s367', () => {
-  const placed: PlacedKpi[] = [
-    { id: 'k1', name: 'Weekly signups', parent_kpi_id: null, growth_role: null, may_edit: true },
-    { id: 'k2', name: 'Paying customers', parent_kpi_id: null, growth_role: 'north_star', may_edit: true },
-    { id: 'k3', name: 'Trial starts', parent_kpi_id: 'k1', growth_role: 'input', may_edit: true },
-  ];
-  const PLACE = '/company/strategy/goals?panel=kpi-place:k1';
-  beforeEach(() => queryClient.setQueryData(goalsTreeQuery.queryKey, { goals: [], other_kpis: [], owners: {}, proposals: [], unaligned: {} }));
-
-  it('offers Place in the KPI’s menu', async () => {
-    serve(nothing);
-    queryClient.setQueryData(placedKpisQuery.queryKey, placed);
-    const one = { kpi: { id: 'k1', name: 'Weekly signups', unit: '', latest: null, owner_id: 'bot:growth', status: 'none' }, readings: [], links: [], may_edit: true, may_log: false } as unknown as KpiDetail;
-    queryClient.setQueryData(kpiQuery('k1').queryKey, one);
-    show('goals', '/company/strategy/goals?panel=kpi:k1');
-    const panel = await screen.findByRole('complementary', { name: 'Weekly signups' });
-    fireEvent.click(within(panel).getByRole('button', { name: 'More' }));
-    expect(await screen.findByRole('menuitem', { name: 'Place in tree' })).toBeTruthy();
-  });
-
-  it('saves what it feeds and its role, never offering itself or a KPI under it', async () => {
-    const sent = serve((_url, method) => (method === 'POST' ? ok() : nothing()));
-    queryClient.setQueryData(placedKpisQuery.queryKey, placed);
-    show('goals', PLACE);
-    const panel = await screen.findByRole('complementary', { name: 'Weekly signups' });
-    fireEvent.click(within(panel).getByRole('combobox', { name: 'Feeds' }));
-    expect(await screen.findByRole('option', { name: /Paying customers/ })).toBeTruthy();
-    expect(screen.queryByRole('option', { name: /Trial starts/ })).toBeNull();
-    expect(screen.queryByRole('option', { name: /Weekly signups/ })).toBeNull();
-    const option = screen.getByRole('option', { name: /Paying customers/ });
-    fireEvent.pointerDown(option, { pointerType: 'mouse' });
-    fireEvent.click(option);
-    await pick(within(panel).getByRole('combobox', { name: 'Role' }), /Input/);
-    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/kpis/k1', method: 'POST', body: { parent_kpi_id: 'k2', growth_role: 'input' } }]));
-  });
-
-  it('takes a refused place back, saying why', async () => {
-    serve((_url, method) => (method === 'POST' ? refused(403, 'forbidden') : nothing()));
-    queryClient.setQueryData(placedKpisQuery.queryKey, placed);
-    show('goals', PLACE);
-    const panel = await screen.findByRole('complementary', { name: 'Weekly signups' });
-    await pick(within(panel).getByRole('combobox', { name: 'Role' }), /North Star/);
-    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(toasts).toHaveBeenCalledWith({ text: 'Not allowed', kind: 'failed' }));
-    expect(queryClient.getQueryData<PlacedKpi[]>(placedKpisQuery.queryKey)?.find((k) => k.id === 'k2')?.growth_role).toBe('north_star');
-  });
-
-  it('says so when the KPI tree does not load', async () => {
-    serve(nothing);
-    show('goals', PLACE);
-    expect(await screen.findByText("The KPI tree didn't load · not found")).toBeTruthy();
   });
 });
 

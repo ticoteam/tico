@@ -495,6 +495,39 @@ describe('Growth on a phone', () => {
   });
 });
 
+describe('A KPI on Growth', () => {
+  const reading = { id: 'r1', value: 340, period_end: '2026-10-31T00:00:00Z', created_at: '2026-10-31T00:00:00Z', actor_id: 'human:me', definition_version: 1, quality: 'measured' };
+  const DETAIL = {
+    kpi: { id: 'k1', name: 'Waitlist', unit: '', direction: 'up', owner_id: 'human:me', status: 'none', latest: reading },
+    readings: [reading],
+    links: [],
+    checkins: [],
+    definitions: [],
+    proposals: [],
+    may_edit: true,
+    may_log: true,
+  };
+
+  it('opens its panel from its tile, and a reading logged there is shown at once and sent', async () => {
+    serve({ '/growth/read': ok(empty({ metrics: [kpi('k1', 'Waitlist', 'count', 340)] })), '/kpis/k1': ok(DETAIL) });
+    const router = show('/company/growth?month=2026-10');
+    const tiles = await screen.findByRole('group', { name: 'KPIs' });
+    fireEvent.click(within(tiles).getByRole('button', { name: /Waitlist/ }));
+    const panel = await screen.findByRole('complementary', { name: 'Waitlist' });
+    expect(router.state.location.search).toMatchObject({ panel: 'kpi:k1' });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Add reading' }));
+    fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Reading' }), { target: { value: '351' } });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(within(panel).getAllByText('351').length).toBeGreaterThan(0));
+    await waitFor(() => expect(posts).toContainEqual({ path: '/kpis/k1/readings', body: { value: 351 } }));
+  });
+
+  it('opens at its old Goals address: a KPI panel is one of Growth\'s own', () => {
+    expect(validateGrowthSearch({ panel: 'kpi:k1' })).toEqual({ panel: 'kpi:k1' });
+    expect(validateGrowthSearch({ panel: 'kpi-place:k1' })).toEqual({ panel: 'kpi-place:k1' });
+  });
+});
+
 describe('Growth panel addresses', () => {
   it('a channel opens on the board; an old Sources address lands on the board; anything else is dropped', () => {
     expect(validateGrowthSearch({ tab: 'sources', panel: 'source:src1' })).toEqual({});

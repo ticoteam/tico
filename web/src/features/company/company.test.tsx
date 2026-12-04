@@ -6,10 +6,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { queryClient } from '@/data';
 // eslint-disable-next-line no-restricted-imports -- the router's error component, as the app wires it
 import { PageFault } from '@/shell/PageFault';
-import type { CompanyFloor, GoalTree, ProductList } from '@/api/schema';
+import type { CompanyFloor, ProductList } from '@/api/schema';
 import { CompanyPage } from './CompanyPage';
 import { ProductsPage } from './ProductsPage';
-import { floorQuery, goalsTreeQuery, productsQuery } from './queries';
+import { floorQuery, productsQuery } from './queries';
 import { RiskPage } from './RiskPage';
 import { loadCompany } from './routing';
 import { StrategyPage } from './StrategyPage';
@@ -252,12 +252,12 @@ const tabHrefs = (name: string) =>
 describe('Tabs', () => {
   it('sends every Strategy and Risk tab to an address the app has; an empty Risk list says so', async () => {
     serve((url) => (url.includes('/api/v2/risks') ? ok({ risks: [] }) : ok({ matters: [], next_offset: null })));
-    const goal = { id: 'g1', title: 'Grow signups', owner_id: 'company', parent_id: null, rank: 0, status: null, kpis: [], open_tasks: 0 };
-    queryClient.setQueryData(goalsTreeQuery.queryKey, { goals: [goal], other_kpis: [], owners: {}, proposals: [], unaligned: {} } as unknown as GoalTree);
-    show(<StrategyPage tab="goals" />, '/company/strategy/goals');
-    await screen.findByText('Grow signups');
+    show(<StrategyPage tab="market" />, '/company/strategy/market');
+    await screen.findByRole('navigation', { name: 'Strategy pages' });
     const strategy = tabHrefs('Strategy');
-    expect(strategy).toHaveLength(6);
+    // Goals are on Alignment now, not a Strategy tab
+    expect(strategy).toHaveLength(5);
+    expect(strategy.some((h) => h.includes('goals'))).toBe(false);
     // Budget is the agents' spend limits, in Usage (old #/strategy/budget)
     expect(strategy).toContain('/company/usage?view=limits');
     for (const h of [...strategy, '/company/risk', '/company/risk/disputes']) expect(addresses.some((re) => re.test(h.split('?')[0] ?? h)), h).toBe(true);

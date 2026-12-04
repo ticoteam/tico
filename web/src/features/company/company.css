@@ -54,10 +54,6 @@
 .pnl .went{min-height:30px;display:flex;align-items:center;justify-content:space-between;gap:var(--s-3)}
 .pnl .went>span:first-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink-2)}
 .pnl .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.pnl .pnl-chart{padding:var(--s-1h) 0 var(--s-2h)}
-.pnl .checkin{padding:var(--s-1h) 0}
-.pnl .checkin .row-age{display:block;text-align:left}
-.pnl .checkin p{margin-top:var(--s-0);color:var(--ink-2);line-height:20px}
 .pnl .pnl-fig{display:flex;align-items:baseline;gap:var(--s-2);margin:var(--s-0) 0 var(--s-3)}
 .pnl .pnl-fig b{font-family:var(--font-display);font-size:var(--t-fig);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";letter-spacing:var(--track-fig);font-variant-numeric:tabular-nums}
 .pnl .pnl-fig>span:not(.pill){color:var(--muted)}
@@ -65,25 +61,6 @@
 .pnl .fact{min-height:30px;height:auto;padding:var(--s-0) 0}
 .pnl .side-head .pnl-back{margin:0 calc(-1 * var(--s-1)) 0 calc(-1 * var(--s-2));transform:scaleX(-1)}
 
-/* a goal's KPIs: the reading of the target; under it who reads it and when it last did, and by when */
-.pnl .kr{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-3);row-gap:calc(var(--s-0) / 2);align-items:start;margin:0 calc(-1 * var(--s-2));padding:calc(var(--s-1h) + 1px) var(--s-2);border-radius:var(--r-row);line-height:20px;transition:background var(--dur-fast) var(--ease)}
-.pnl .kr:hover{background:var(--hover)}
-.pnl .kr-name{min-width:0;text-wrap:pretty}
-.pnl .kr-name .pill{display:inline-block;margin-left:var(--s-2);vertical-align:1px}
-.pnl .gt-fig{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.pnl .gt-fig b{color:var(--ink);font-weight:var(--w-strong)}
-.pnl .kr-src,.pnl .kr-by{font-size:var(--t-sm);line-height:18px;color:var(--muted);white-space:nowrap}
-.pnl .kr-src{display:flex;align-items:center;gap:var(--s-1h);min-width:0}
-.pnl .kr-src>span:not(.src-tool){min-width:0;overflow:hidden;text-overflow:ellipsis}
-.pnl .src-tool{width:16px;height:16px;flex:none;display:inline-grid;place-items:center;border-radius:var(--r-key);background:var(--well-2);color:var(--ink-2)}
-.pnl .src-tool .ico{width:11px;height:11px;stroke-width:2}
-.pnl .went .kr-src{flex:1}
-.pnl .kr-src i{font-style:normal;font-variant-numeric:tabular-nums}
-.pnl .kr-src i::before{content:"\00B7";margin-right:var(--s-1h);color:var(--faint)}
-.pnl .kr-by{text-align:right;font-variant-numeric:tabular-nums}
-.pnl .kr-add{display:inline-flex;align-items:center;gap:var(--s-1h);height:30px;margin:var(--s-1) calc(-1 * var(--s-2)) 0;padding:0 var(--s-2h) 0 var(--s-2);border-radius:var(--r-row);color:var(--ink-2);font-weight:var(--w-strong);transition:background var(--dur-fast) var(--ease)}
-.pnl .kr-add .ico{width:14px;height:14px}
-.pnl .kr-add:hover{background:var(--hover);color:var(--ink)}
 
 /* the KPI and goal forms: label, control */
 .pnl .kf{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-2) var(--s-3h);align-items:center}
@@ -256,39 +233,6 @@
   .co .oc-mate:nth-child(4n+1)::before{left:-14px;width:29px}
 }
 
-/* ---------- Goals: a goal sits under the goal it feeds; under its title each KPI is one quiet line ---------- */
-.co .gt{padding:var(--s-1) calc(var(--page-x) - var(--s-2)) 0;border-top:1px solid var(--line)}
-.co .gt-row{display:grid;grid-template-columns:auto var(--av-sm) minmax(0,1fr);column-gap:var(--s-2h);align-items:start;padding:var(--s-1h) var(--s-2);border-radius:var(--r-row);line-height:20px;transition:background var(--dur-fast) var(--ease)}
-.co .gt-row:hover{background:var(--hover)}
-.co .gt-row.is-selected{background:var(--selected)}
-.co .gt-row:not(:first-child):has(>.gt-g:empty){margin-top:var(--s-1)}
-.co .gt-main{display:grid;grid-template-columns:minmax(0,1fr);min-width:0}
-.co .gt-title{display:block;min-width:0;text-wrap:pretty}
-.co .gt-title .pill{display:inline-block;margin-left:var(--s-2);vertical-align:1px;font-weight:var(--w-text)}
-.co .gt-g:empty+*+.gt-main>.gt-title{font-weight:var(--w-strong)}
-.co .gt-g:not(:empty){width:22px;align-self:stretch;position:relative}
-.co .gt-g i{position:absolute;left:10px;top:-6px;bottom:-6px;width:12px;border-left:1.5px solid var(--line-strong)}
-.co .gt-g i::after{content:"";position:absolute;left:0;top:15px;width:10px;border-top:1.5px solid var(--line-strong)}
-.co .gt-g i.e{bottom:auto;height:17px;border-bottom:1.5px solid var(--line-strong);border-bottom-left-radius:var(--r-row)}
-.co .gt-g i.e::after{display:none}
-.co .av-none{width:var(--av-sm);height:var(--av-sm)}
-.co .gk{display:grid;grid-template-columns:minmax(0,1fr) auto 56px;column-gap:var(--s-3);align-items:center;height:22px;font-size:var(--t-sm);line-height:22px;color:var(--muted)}
-.co .gk-name{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;transition:color var(--dur-fast) var(--ease)}
-.co .gk:hover .gk-name{color:var(--ink)}
-.co .gk-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.co .gk-fig b{color:var(--ink);font-weight:var(--w-strong)}
-.co .gk-more{display:inline-flex;align-items:center;gap:var(--s-1h);justify-self:start}
-.co .gk-more:hover{color:var(--ink)}
-/* the company's top goal over the tree, with its reading on a thin meter (company.css goal-lead, meter) */
-.co .goal-lead{display:grid;grid-template-columns:minmax(0,1fr) 200px;column-gap:var(--s-6);align-items:end;padding:var(--s-1) var(--page-x) var(--s-3h);color:var(--ink)}
-.co .goal-name{display:flex;flex-direction:column;min-width:0}
-.co .goal-co{font-size:var(--t-sm);color:var(--muted)}
-.co .goal-title{margin-top:var(--s-1);font-family:var(--font-display);font-size:var(--t-lg);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";letter-spacing:var(--track-title)}
-.co .goal-fig{display:grid;gap:var(--s-2)}
-.co .goal-fig>span:first-child{display:flex;align-items:baseline;justify-content:space-between;font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
-.co .goal-fig b{font-family:var(--font-display);font-size:var(--t-fig);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";letter-spacing:var(--track-fig);color:var(--ink)}
-.co .meter{display:block;height:var(--s-1);border-radius:var(--r-pill);background:var(--line-strong);overflow:hidden}
-.co .meter i{display:block;width:var(--pct);height:100%;border-radius:var(--r-pill);background:var(--ink-2)}
 .pnl .pnl-title{font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);margin:var(--s-0) 0 var(--s-2h);text-wrap:balance}
 .pnl .pnl-title .pill{display:inline-block;margin-left:var(--s-2);vertical-align:1px;font-weight:var(--w-text)}
 .co .trend{display:block;width:56px;height:16px}
@@ -380,7 +324,6 @@
 }
 
 :where(html[data-layout="cards"]){
-  .co .goal-lead{grid-template-columns:minmax(0,1fr);row-gap:var(--s-3h)}
   .co .hall{grid-template-columns:minmax(0,1fr);padding:var(--s-3) 0 var(--s-1h)}
   .co .hall-head{flex-direction:row;justify-content:space-between;align-items:center;padding:0 0 var(--s-2)}
   /* The name takes its own line over the row, so the stage line gets the width between the two rates. The line is a
@@ -414,12 +357,8 @@
 .pnl .kp-ask{margin:var(--s-1) 0 var(--s-2)}
 .pnl .kp-why{display:flex;align-items:flex-start;gap:var(--s-1h);margin:var(--s-2) var(--s-0) 0;font-size:var(--t-sm);line-height:var(--lh-meta);color:var(--ink-2)}
 .pnl .kp-why b{font-weight:var(--w-strong);color:var(--ink)}
-.pnl .kr-name .dot{margin-right:var(--s-1h);vertical-align:-1px}
-.co .gt-title .dot{margin-left:var(--s-1h);vertical-align:-1px}
 
 /* ---------- tier 2: Needs you over the goal tree, a record's dates and files, the brand rail, a segment's asks ---------- */
-.co .gt-needs{height:var(--row);display:flex;align-items:center;gap:var(--s-2);padding:0 var(--s-2);border-radius:var(--r-row);font-size:var(--t-sm);color:var(--ink-2)}
-.co .gt-needs:hover,.co .gt-needs.is-selected{background:var(--hover)}
 .pnl .need-row{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);column-gap:var(--s-2)}
 .pnl .need-row .row-age{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right}
 .pnl .rec-opt{margin-top:var(--s-2);font-size:var(--t-sm);color:var(--ink-2)}

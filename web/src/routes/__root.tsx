@@ -294,8 +294,13 @@ function App() {
     [router],
   );
 
+  // The panel beside a page is its `?panel=`, or on a page whose panel is the item it opened (an update on
+  // Alignment), its `?open=`.
   const closePanel = () =>
-    void router.navigate({ to: '.', search: ({ panel: _, ...rest }: Record<string, unknown>) => rest } as never);
+    void router.navigate({
+      to: '.',
+      search: ({ panel, open, ...rest }: Record<string, unknown>) => (panel === undefined ? rest : { ...rest, ...(open !== undefined && { open }) }),
+    } as never);
 
   /* What each place holds in this arrangement (layout.md 6): a teammate's chat stretching, with their page as the
      column beside it; otherwise the page, and a second chat when one is open. */

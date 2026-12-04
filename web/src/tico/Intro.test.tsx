@@ -263,6 +263,7 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   // developers' pictures, not the product
   '[_]dev.dot.tsx': ['/_dev/dot', null],
   '[_]dev.kinds.tsx': ['/_dev/kinds', null],
+  'alignment.tsx': ['/alignment', 'alignment'],
   'calendar.tsx': ['/calendar', 'calendar'],
   // a call is a conversation under way: never interrupted
   'call.$room.tsx': ['/call/r1', null],
@@ -315,8 +316,8 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   'threads.index.tsx': ['/threads', 'threads'],
   'threads.mail.tsx': ['/threads/mail', 'threads'],
   'threads.messaging.tsx': ['/threads/messaging', 'threads'],
-  'updates.$tab.tsx': ['/updates/daily', 'updates'],
-  'updates.index.tsx': ['/updates', 'updates'],
+  'updates.$tab.tsx': ['/updates/daily', 'alignment'],
+  'updates.index.tsx': ['/updates', 'alignment'],
 };
 
 it('maps every route file to its intro, under /next too, and the org chart to Team', () => {

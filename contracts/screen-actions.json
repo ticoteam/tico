@@ -911,6 +911,50 @@
       }
     },
     {
+      "id": "alignment.closePanel",
+      "title": "Close the proposals beside Alignment",
+      "kind": "view",
+      "input": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "alignment.filter",
+      "title": "Filter Alignment: My team or All, only yellow and red goals, or words to find",
+      "kind": "view",
+      "input": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "enum": [
+              "team",
+              "all"
+            ]
+          },
+          "risk": {
+            "type": "boolean"
+          },
+          "q": {
+            "type": "string",
+            "maxLength": 120
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "alignment.openProposals",
+      "title": "Open the goal proposals that wait on you",
+      "kind": "view",
+      "input": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "brand.decide",
       "title": "Add a suggested brand change to the draft, or decline it",
       "kind": "change",
@@ -3936,6 +3980,25 @@
       }
     },
     {
+      "id": "goals.autoColour",
+      "title": "Hand a goal’s colour back to its check-ins",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "goal"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "goals.close",
       "title": "Close a goal",
       "kind": "change",
@@ -4020,6 +4083,44 @@
       }
     },
     {
+      "id": "goals.move",
+      "title": "Move a goal to a teammate, or within their goals",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "owner": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^((human|bot):\\S+|company)$",
+            "description": "company, human:<id> or bot:<slug>"
+          },
+          "order": {
+            "minItems": 1,
+            "maxItems": 100,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "required": [
+          "goal",
+          "owner",
+          "order"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "goals.open",
       "title": "Open a goal",
       "kind": "view",
@@ -4034,6 +4135,33 @@
         },
         "required": [
           "goal"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "goals.setColour",
+      "title": "Set a goal’s colour by hand",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "colour": {
+            "enum": [
+              "green",
+              "yellow",
+              "red"
+            ]
+          }
+        },
+        "required": [
+          "goal",
+          "colour"
         ],
         "additionalProperties": false
       }
@@ -4165,7 +4293,8 @@
           "kpi": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 200,
+            "description": "a KPI id"
           },
           "value": {
             "type": "number"
@@ -4188,87 +4317,12 @@
           "kpi": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 200,
+            "description": "a KPI id"
           }
         },
         "required": [
           "kpi"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "id": "kpis.create",
-      "title": "Add a KPI to a goal",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {
-          "goal": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "unit": {
-            "type": "string",
-            "maxLength": 20
-          },
-          "direction": {
-            "enum": [
-              "up",
-              "down"
-            ]
-          },
-          "target": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "deadline": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-                "description": "a date, 2026-12-31"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "owner": {
-            "anyOf": [
-              {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200,
-                "pattern": "^(human|bot):\\S+$",
-                "description": "human:<id> or bot:<slug>"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "goal",
-          "name",
-          "unit",
-          "direction",
-          "target",
-          "deadline",
-          "owner"
         ],
         "additionalProperties": false
       }
@@ -4283,7 +4337,8 @@
           "kpi": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 200,
+            "description": "a KPI id"
           }
         },
         "required": [
@@ -4294,22 +4349,41 @@
     },
     {
       "id": "kpis.openForm",
-      "title": "Add or edit a KPI",
+      "title": "Edit a KPI",
       "kind": "view",
       "input": {
         "type": "object",
         "properties": {
-          "goal": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          },
           "kpi": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 200,
+            "description": "a KPI id"
           }
         },
+        "required": [
+          "kpi"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "kpis.openPlace",
+      "title": "Place a KPI: what it feeds and its role",
+      "kind": "view",
+      "input": {
+        "type": "object",
+        "properties": {
+          "kpi": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "a KPI id"
+          }
+        },
+        "required": [
+          "kpi"
+        ],
         "additionalProperties": false
       }
     },
@@ -4323,14 +4397,16 @@
           "kpi": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 200,
+            "description": "a KPI id"
           },
           "feeds": {
             "anyOf": [
               {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 200
+                "maxLength": 200,
+                "description": "a KPI id"
               },
               {
                 "type": "null"
@@ -4365,7 +4441,7 @@
     },
     {
       "id": "kpis.update",
-      "title": "Change a KPI",
+      "title": "Change a KPI: its name, unit, direction and who reads it, and with a goal, its target and by-when",
       "kind": "change",
       "input": {
         "type": "object",
@@ -4373,12 +4449,21 @@
           "kpi": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 200,
+            "description": "a KPI id"
           },
           "goal": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "description": "a KPI id"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string",
@@ -4410,7 +4495,7 @@
               {
                 "type": "string",
                 "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-                "description": "a date, 2026-12-31"
+                "description": "a day, 2026-01-01"
               },
               {
                 "type": "null"
@@ -4421,10 +4506,9 @@
             "anyOf": [
               {
                 "type": "string",
-                "minLength": 1,
                 "maxLength": 200,
                 "pattern": "^(human|bot):\\S+$",
-                "description": "human:<id> or bot:<slug>"
+                "description": "a teammate, human:… or bot:…"
               },
               {
                 "type": "null"
@@ -13302,6 +13386,16 @@
       }
     },
     {
+      "id": "updates.close",
+      "title": "Close the open update",
+      "kind": "view",
+      "input": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "updates.markRead",
       "title": "Mark updates read",
       "kind": "change",
@@ -13327,7 +13421,7 @@
     },
     {
       "id": "updates.open",
-      "title": "Open an update",
+      "title": "Open an update beside its author on Alignment",
       "kind": "view",
       "input": {
         "type": "object",
@@ -13337,11 +13431,6 @@
             "minLength": 1,
             "maxLength": 200,
             "description": "an update id"
-          },
-          "tab": {
-            "type": "string",
-            "pattern": "^(daily|weekly|archive)$",
-            "description": "daily, weekly or archive"
           }
         },
         "required": [
@@ -13351,12 +13440,29 @@
       }
     },
     {
-      "id": "updates.openArchive",
-      "title": "Open archived updates",
-      "kind": "view",
+      "id": "updates.setCadence",
+      "title": "Set how often a bot writes its update",
+      "kind": "change",
       "input": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "bot": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "a bot id"
+          },
+          "every_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30,
+            "description": "days between updates, 1 to 30"
+          }
+        },
+        "required": [
+          "bot",
+          "every_days"
+        ],
         "additionalProperties": false
       }
     },

@@ -229,3 +229,31 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
   .money .rule.has-act{grid-template-columns:minmax(0,1fr) auto auto}
   .money .fold{height:var(--tap);padding:0 var(--s-2)}
 }
+
+/* a KPI opened beside Growth: its figure, chart, facts, readings and form (company.css's goal panel rules, kept here
+   since the KPI moved to Growth) */
+.kpi-pnl .rail-sec h3{display:flex;align-items:center;justify-content:space-between}
+.kpi-pnl .rail-sec h3 .ib{margin:calc(-1 * var(--s-2)) calc(-1 * var(--s-1h)) calc(-1 * var(--s-2)) 0}
+.kpi-pnl .fact{min-height:30px;height:auto;padding:var(--s-0) 0}
+.kpi-pnl .fact-clip{display:inline-flex;align-items:center;gap:calc(var(--s-1h) + 1px);min-width:0;white-space:nowrap}
+.kpi-pnl .pt-none{color:var(--muted)}
+.kpi-pnl .went{min-height:30px;display:flex;align-items:center;justify-content:space-between;gap:var(--s-3)}
+.kpi-pnl .went>span:first-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink-2)}
+.kpi-pnl .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.kpi-pnl .pnl-chart{padding:var(--s-1h) 0 var(--s-2h)}
+.kpi-pnl .pnl-fig{display:flex;align-items:baseline;gap:var(--s-2);margin:var(--s-0) 0 var(--s-3)}
+.kpi-pnl .pnl-fig b{font-family:var(--font-display);font-size:var(--t-fig);font-weight:var(--w-title);line-height:var(--lh-display);letter-spacing:var(--track-fig);font-variant-numeric:tabular-nums}
+.kpi-pnl .pnl-fig>span:not(.pill){color:var(--muted)}
+.kpi-pnl .pnl-fig .pill{margin-left:auto;align-self:center}
+.kpi-pnl .kr-src{display:flex;flex:1;align-items:center;gap:var(--s-1h);min-width:0;font-size:var(--t-sm);line-height:18px;color:var(--muted);white-space:nowrap}
+.kpi-pnl .kr-src>span:not(.src-tool){min-width:0;overflow:hidden;text-overflow:ellipsis}
+.kpi-pnl .kr-src i{font-style:normal;font-variant-numeric:tabular-nums}
+.kpi-pnl .kr-src i::before{content:"\00B7";margin-right:var(--s-1h);color:var(--faint)}
+.kpi-pnl .src-tool{width:16px;height:16px;flex:none;display:inline-grid;place-items:center;border-radius:var(--r-key);background:var(--well-2);color:var(--ink-2)}
+.kpi-pnl .src-tool .ico{width:11px;height:11px;stroke-width:2}
+.kpi-pnl .kf{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-2) var(--s-3h);align-items:center}
+.kpi-pnl .kf-l{color:var(--muted)}
+.kpi-pnl .kf-c{display:flex;gap:var(--s-2);min-width:0}
+.kpi-pnl .kf-c>*{min-width:0;flex:1}
+.kpi-pnl .kf-c>.kf-num{width:92px;flex:none}
+.kpi-pnl .kf-c .kf-num input{text-align:right;font-variant-numeric:tabular-nums}

@@ -78,10 +78,12 @@ function mapped(path: string): PageAt {
       return tico('needs-you', 'Needs you');
     case 'roadmap':
       return page('roadmap', 'Roadmap');
+    // Updates is part of Alignment: an old address lands there, and the page is Goals' (its owner key stays `goals`).
+    case 'alignment':
     case 'updates':
-      return page('updates', 'Updates');
+      return page('goals', 'Alignment');
     case 'company': {
-      if (a === 'strategy' && b === 'goals') return page('goals', 'Goals');
+      if (a === 'strategy' && b === 'goals') return page('goals', 'Alignment');
       const [key, label] = own(COMPANY, a) ?? ['company', 'Company'];
       return page(key, label);
     }

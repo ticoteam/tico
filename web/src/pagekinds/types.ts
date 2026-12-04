@@ -101,4 +101,6 @@ export interface Figure {
   /** A `<Sparkline>` from `@/kit/Chart`. */
   spark?: ReactNode;
   target?: string;
+  /** The figure opens its detail (a KPI's panel): the tile is a button. */
+  open?: () => void;
 }

@@ -132,7 +132,7 @@ function LinkLine({ text, goal = false }: { text: string; goal?: boolean }) {
     </>
   );
   return goal ? (
-    <Link className="lr-row" to="/company/strategy/$tab" params={{ tab: 'goals' }} title="Open Goals">
+    <Link className="lr-row" to="/alignment" title="Open Alignment">
       {inner}
     </Link>
   ) : (

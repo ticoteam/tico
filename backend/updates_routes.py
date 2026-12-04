@@ -118,6 +118,7 @@ def updates_list(
     archive: bool = False,
     include_archive: bool = False,
     scope: str | None = None,
+    cadence: bool = False,
 ):
     store = deps.store
     auth = deps.auth
@@ -126,10 +127,11 @@ def updates_list(
     # `kind` is accepted and not read: every update is one kind now, and older clients still send their tab's.
     with store.read() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-        return updates.listing(
+        readable = _update_visible(c, auth, who, mine, _update_scope(scope))
+        out = updates.listing(
             c,
             who.actor,
-            _update_visible(c, auth, who, mine, _update_scope(scope)),
+            readable,
             bot=bot,
             unread=unread,
             before=before,
@@ -139,6 +141,24 @@ def updates_list(
             may_read=_update_visible(c, auth, who),
             meetings=updates.meeting_reader(who),
         )
+        if cadence:
+            out["cadence"] = _cadence(c, request, who, readable)
+        return out
+
+
+def _cadence(c, request, who, readable):
+    """Every readable bot's `every_days` in one read, and whether the caller may change it (`may_edit_routines`):
+    the Alignment page draws one cadence tag per bot without a settings read each."""
+    may_edit_routines = _services(request).may_edit_routines
+    out = {}
+    for bot, every_days in updates.cadences(c, [a for a in readable if not updates.is_person(a)]).items():
+        try:
+            may_edit_routines(c, who, bot)
+            may_edit = True
+        except Problem:
+            may_edit = False
+        out[bot] = {"every_days": every_days, "may_edit": may_edit}
+    return out
 
 
 @router.get(

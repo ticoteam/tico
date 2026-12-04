@@ -101,7 +101,6 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
     pages = get(api, 'page-owners', 'cara-test')['pages']
     assert set(pages) >= {
         'tasks',
-        'updates',
         'company',
         'strategy',
         'goals',
@@ -122,7 +121,8 @@ def test_every_page_the_app_reaches_has_an_owner_in_a_new_company(api):
     }
     # A personal page (Calendar, Mail, Needs you, Learned, Flow) is Tico's: no page owner of its own. The dead
     # keys no page reaches (including old per-section Settings splits) are gone.
-    for gone in ('calendar', 'meetings', 'mail', 'learnings', 'replay', 'sql', 'seat', 'computers', 'changelog'):
+    # Updates is part of Alignment (the goals page) now.
+    for gone in ('calendar', 'meetings', 'mail', 'learnings', 'replay', 'sql', 'seat', 'computers', 'changelog', 'updates'):
         assert gone not in pages, gone
     put(api, 'page-owners/calendar', {'bot': 'general-manager'}, expected=404)
     assert {p['bot'] for p in pages.values()} == {'bot:general-manager'}
@@ -152,7 +152,7 @@ def test_goals_is_owned_by_the_strategy_owner_until_an_admin_changes_it(api):
             "INSERT INTO bots(id,slug,display_name,state) VALUES('strategy-owner','strategy-owner','Strategy Owner','active')"
         )
     goals = get(api, 'page-owners', 'cara-test')['pages']['goals']
-    assert (goals['bot'], goals['name']) == ('bot:strategy-owner', 'Goals')
+    assert (goals['bot'], goals['name']) == ('bot:strategy-owner', 'Alignment')
     setup(api)
     assert put(api, 'page-owners/goals', {'bot': 'ops'}, 'ben-test')['bot'] == 'bot:ops'
     assert get(api, 'page-owners')['pages']['goals']['bot'] == 'bot:ops'

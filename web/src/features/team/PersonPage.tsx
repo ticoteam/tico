@@ -2,7 +2,7 @@ import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { configQuery, meQuery, useActor, useActors, type Actor } from '@/data';
-import { goalFigure, goalLink, goalsTreeQuery } from '@/features/company/exports';
+import { goalLink, goalsTreeQuery } from '@/features/company/exports';
 import { useFollow } from '@/live/follow';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
@@ -126,7 +126,6 @@ function PersonWidgets({ actor, id, head }: { actor: Actor; id: string; head: He
                 <Row key={g.id} className="line" title={g.title} href={goalLink(g.id).href} target={`goal:${g.id}`}>
                   <span className="row-mark" />
                   <span className="row-title">{g.title}</span>
-                  <span className="row-age">{goalFigure(g)}</span>
                 </Row>
               ))}
             </Section>

@@ -620,8 +620,8 @@ describe('A team\'s thread', () => {
     ]);
     show(<TeamThread who="team:Growth" />, '/team/team%3AGrowth');
     const card = await screen.findByText('Orders 1,284. Cedar beds sold out.');
-    expect(card.closest('a')?.getAttribute('href')).toBe('/updates?open=u1');
-    expect(card.closest('.kcard')?.textContent).toContain('Weekly update');
+    expect(card.closest('a')?.getAttribute('href')).toBe('/alignment?open=u1');
+    expect(card.closest('.kcard')?.textContent).toContain('Update');
     expect(screen.queryByText('Not this team')).toBeNull();
     expect(asked().some((u) => u.includes('/api/v2/threads/home/group%3Ag1'))).toBe(true);
     // the update sits between the two messages, by time
