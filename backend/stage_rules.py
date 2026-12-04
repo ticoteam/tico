@@ -913,6 +913,12 @@ def edit(conn: Any, by: str, rule_id: str, fields: Any, revision: int | None = N
     if revision is not None and int(revision) != int(rule["revision"]):
         raise _problem("rule_changed", "The rule changed since you read it. Read it again.", 409)
     merged = {**_fields(rule), **fields}
+    if fields.get("then") == MONITOR and "then_params" not in fields and "do" not in fields:
+        # Caller explicitly chose `then='monitor'` (Wake owner) without specifying `do`: do not keep stale `tell_manager`.
+        raw_params = merged.get("then_params")
+        params: dict[str, Any] = dict(raw_params) if isinstance(raw_params, dict) else {}
+        params.pop("do", None)
+        merged["then_params"] = params
     if rule.get("on_kind") == SYSTEM:
         merged["on_kind"] = SYSTEM
     data = _check(merged)

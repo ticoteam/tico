@@ -416,9 +416,13 @@ export function useStageRuleForm({ rule, preset, onSaved, onCancel }: { rule?: S
   // A question saved on a non-monitor stage rule before stage rules stopped asking the decision model.
   const [legacy, setLegacy] = useState(isMonitor ? '' : (rule?.jev ?? ''));
   const [ask, setAsk] = useState(isMonitor ? (rule?.jev ?? '') : '');
-  const [then, setThen] = useState<Then>(
-    rule?.then && STAGE_THENS.some((t) => t.value === rule.then) ? (rule.then as Then) : 'monitor',
-  );
+  const initialThen: Then =
+    rule?.then === 'monitor' && rule?.then_params?.do === 'tell_manager'
+      ? 'tell_manager'
+      : rule?.then && STAGE_THENS.some((t) => t.value === rule.then)
+        ? (rule.then as Then)
+        : 'monitor';
+  const [then, setThen] = useState<Then>(initialThen);
   const [reason, setReason] = useState(rule?.reason ?? '');
   const [busy, setBusy] = useState(false);
   const pipe = pipelines.find((p) => p.id === pipeline);

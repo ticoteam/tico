@@ -373,18 +373,25 @@ def _sweep_facts_only(store: Any, at: str) -> dict[str, int]:
         facts_rules = [r for r in monitor_rules(conn) if not r.get("ask")]
         if not facts_rules:
             return done
-        candidates = _candidates(conn, facts_rules, at)
+        raw_candidates = _candidates(conn, facts_rules, at)
+        if not raw_candidates:
+            return done
+        candidates: list[tuple[Row, Row, str]] = []
+        for rule, task in raw_candidates:
+            snap = evidence_mark(conn, task["id"])
+            if snap and not snap[2]:
+                candidates.append((rule, task, snap[0]))
         if not candidates:
             return done
     # Group by rule in priority order (urgent rules first so quiet-period twin suppression sees urgent writes).
-    by_rule: dict[str, list[tuple[Row, Row]]] = {}
+    by_rule: dict[str, list[tuple[Row, Row, str]]] = {}
     rule_order: list[str] = []
-    for rule, task in candidates:
+    for rule, task, read_mark in candidates:
         rid = str(rule["id"])
         if rid not in by_rule:
             by_rule[rid] = []
             rule_order.append(rid)
-        by_rule[rid].append((rule, task))
+        by_rule[rid].append((rule, task, read_mark))
     for rid in rule_order:
         pairs = by_rule[rid]
         rule = pairs[0][0]
@@ -398,9 +405,9 @@ def _sweep_facts_only(store: Any, at: str) -> dict[str, int]:
                 continue
             if do == actions.TELL_MANAGER:
                 batches: dict[str, list[tuple[Row, str, str, str]]] = {}
-                for _, task in pairs:
+                for _, task, read_mark in pairs:
                     now = evidence_mark(conn, task["id"])
-                    if not now or now[2]:  # gone or snoozed since read
+                    if not now or now[2] or now[0] != read_mark:  # gone, snoozed, or moved since read
                         continue
                     raw_mark, visit_id, snooze_id, _version = now
                     mark = _facts_mark(rule, task, visit_id, raw_mark)
@@ -438,7 +445,7 @@ def _sweep_facts_only(store: Any, at: str) -> dict[str, int]:
                     retry_at = (
                         result.until
                         if result.outcome == "deferred"
-                        else (H.shift(at, minutes=1) if result.outcome == "refused" else None)
+                        else (H.shift(at, minutes=1) if result.outcome == "unavailable" else None)
                     )
                     for task, mark, visit_id, snooze_id in items:
                         _record_check(
@@ -460,9 +467,9 @@ def _sweep_facts_only(store: Any, at: str) -> dict[str, int]:
                         done["acted" if acted else "left_alone"] += 1
                 continue
             # Non-batch facts-only rule (e.g., wake_owner): run per task with 2-step escalation.
-            for _, task in pairs:
+            for _, task, read_mark in pairs:
                 now = evidence_mark(conn, task["id"])
-                if not now or now[2]:
+                if not now or now[2] or now[0] != read_mark:
                     continue
                 raw_mark, visit_id, snooze_id, _version = now
                 mark = _facts_mark(rule, task, visit_id, raw_mark)
@@ -483,7 +490,7 @@ def _sweep_facts_only(store: Any, at: str) -> dict[str, int]:
                     if result.outcome == "deferred"
                     else (
                         H.shift(at, minutes=1)
-                        if result.outcome == "refused"
+                        if result.outcome == "unavailable"
                         else (
                             H.shift(at, minutes=EVERY_MINUTES)
                             if acted and actions.escalation_action(do, next_step) != actions.LEAVE_ALONE
@@ -587,15 +594,22 @@ def _lease(store: Any, at: str) -> tuple[str, list[Row]]:
         found = [r for r in monitor_rules(conn) if r.get("ask")]
         if not found:
             return token, []
-        candidates = _candidates(conn, found, at)
+        raw_candidates = _candidates(conn, found, at)
+        if not raw_candidates:
+            return token, []
+        candidates: list[tuple[Row, Row, str]] = []
+        for rule, task in raw_candidates:
+            snap = evidence_mark(conn, task["id"])
+            if snap and not snap[2]:
+                candidates.append((rule, task, snap[0]))
         if not candidates:
             return token, []
     with store.transaction() as conn:
-        for rule, task in candidates:
+        for rule, task, read_mark in candidates:
             if len(taken) >= LEASE:
                 break
             now = evidence_mark(conn, task["id"])
-            if not now or now[2]:
+            if not now or now[2] or now[0] != read_mark:
                 continue
             mark, visit_id, snooze_id, version = now
             revision = int(rule.get("revision") or 1)

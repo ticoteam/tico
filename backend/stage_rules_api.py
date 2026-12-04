@@ -592,12 +592,17 @@ def stage_preview(request: Request, pipeline_id: str, stage_id: str, body: Stage
         _pipeline_row(c, pipeline_id)
         if not H.is_bot(who.actor):
             _refuse_unless(c, who.actor, pipeline_id)
-        watch_drafts = [r.model_dump() for r in (body.watch_rules or [])]
-        needs_decide = (
-            body.skip_rule is not None
-            or body.check_rubric is not None
-            or any(str(r.get("ask") or "").strip() for r in watch_drafts)
-        )
+        watch_drafts = [r.model_dump(exclude_unset=True) for r in (body.watch_rules or [])]
+        watch_needs_decide = False
+        for r in watch_drafts:
+            if "ask" in r:
+                if str(r.get("ask") or "").strip():
+                    watch_needs_decide = True
+            elif r.get("id"):
+                saved_w = SR.get(c, str(r["id"]))
+                if saved_w and str(saved_w.get("ask") or "").strip():
+                    watch_needs_decide = True
+        needs_decide = body.skip_rule is not None or body.check_rubric is not None or watch_needs_decide
         if needs_decide and judge.over_spend_cap(c, store.settings) is not None:  # pyright: ignore[reportUnknownMemberType]
             raise Problem("spend_cap", judge.FAILED["spend_cap"], 429)
         question = body.skip_rule.question if body.skip_rule else None

@@ -194,7 +194,7 @@ def _tell_manager(conn: Any, monitor: Row, row: Row, visit_id: str, mark: str, s
     )
     if not ok:
         limits.release_action(conn, tell_id)
-        return Outcome("refused", str(detail), action=TELL_MANAGER)
+        return Outcome("unavailable", str(detail), action=TELL_MANAGER)
     return Outcome("queued", action=TELL_MANAGER)
 
 
@@ -263,7 +263,7 @@ def tell_manager_batch(
     ok, detail = R._tell_bot(conn, str(rule["id"]), H.actor_id(manager), text, msg_refs, wake=True)
     if not ok:
         limits.release_action(conn, tell_id)
-        return Outcome("refused", str(detail), action=TELL_MANAGER)
+        return Outcome("unavailable", str(detail), action=TELL_MANAGER)
     name = str(H.actor_name(conn, manager))
     for row in listed:
         SR.record(conn, row["id"], rule, f"Rule {rule_name}: {name} was told", H.TICO_ACTOR, "told", {"to": manager})

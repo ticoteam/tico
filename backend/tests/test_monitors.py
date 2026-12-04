@@ -718,9 +718,57 @@ def test_stage_preview_evaluates_free_watch_rules_even_when_decide_is_down(api, 
     assert r.status_code == 200, r.text
     by_id = {item["task_id"]: item["watch_results"] for item in r.json()["items"]}
     assert by_id[due_id][0]["result"] == "fires" and by_id[due_id][0]["free"] is True
-    assert by_id[due_id][1]["result"] == "fires" and by_id[due_id][1]["name"] == "Saved 24h watch"
+    assert (
+        by_id[due_id][1]["result"] == "fires"
+        and by_id[due_id][1]["name"] == "Saved 24h watch"
+        and by_id[due_id][1]["do"] == "tell_manager"
+    )
     assert by_id[fresh_id][0]["result"] == "quiet" and "Timer not due" in by_id[fresh_id][0]["reason"]
-    assert by_id[fresh_id][1]["result"] == "quiet"
+    assert by_id[fresh_id][1]["result"] == "quiet" and by_id[fresh_id][1]["do"] == "tell_manager"
+
+    # Saved watch rule with Decide ask supplied by id alone inherits saved ask, timer, and do (not draft defaults!).
+    with api.app.state.store.transaction() as c:
+        saved_decide = SR.add(
+            c,
+            ANA,
+            {
+                "name": "Saved 24h Decide",
+                "pipeline_id": "general",
+                "stages": [stage_id],
+                "event": "timer",
+                "timer": {"kind": "quiet", "hours": 24},
+                "then": SR.MONITOR,
+                "ask": "Has it stalled?",
+                "then_params": {"do": "tell_manager"},
+            },
+        )
+        # Age fresh_id only 5 hours (< 24h): saved 24h timer must report quiet (NOT fires as a 2h draft default!).
+        five_h = H.shift(H.now(), hours=-5)
+        fresh_row = H.task(c, fresh_id)
+        c.execute("UPDATE visits SET entered_at=?, last_change_at=? WHERE task_id=?", (five_h, five_h, fresh_id))
+        c.execute("UPDATE messages SET created_at=? WHERE conversation_id=?", (five_h, fresh_row["conversation_id"]))
+    r2 = api.post(
+        f"/api/v2/pipelines/general/stages/{stage_id}/preview",
+        json={"watch_rules": [{"id": saved_decide["id"]}]},
+        headers=headers("ana-test"),
+    )
+    assert r2.status_code == 200, r2.text
+    by_id2 = {item["task_id"]: item["watch_results"][0] for item in r2.json()["items"]}
+    assert (
+        by_id2[fresh_id]["result"] == "quiet"
+        and by_id2[fresh_id]["do"] == "tell_manager"
+        and by_id2[fresh_id]["free"] is False
+    )
+    assert (
+        by_id2[due_id]["result"] == "unavailable"
+        and by_id2[due_id]["do"] == "tell_manager"
+        and by_id2[due_id]["free"] is False
+    )
+
+    # Editing a tell_manager monitor rule to then='monitor' (without then_params) switches do to wake_owner.
+    with api.app.state.store.transaction() as c:
+        switched = SR.edit(c, ANA, saved["id"], {"then": SR.MONITOR}, saved["revision"])
+        assert switched["do"] == "wake_owner"
 
 
 def test_private_task_rules_never_leak_via_edit_retire_log_or_wake_inventory(api):

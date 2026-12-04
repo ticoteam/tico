@@ -219,3 +219,62 @@ def test_timer_never_messages_a_human_manager(env, time_machine):
     time_machine.shift(timedelta(hours=3))
     assert T.monitor_sweep(env)["acted"] == 0
     assert _told(env) == []
+
+
+def test_human_owned_wake_owner_refusal_settles_once_without_spinning(env, time_machine):
+    """A deterministic refusal (e.g. human-owned task under wake_owner) settles with next_due_at=NULL so later sweeps
+    never spin writes every minute."""
+    rule = _add_free_rule(
+        env, name="Wake owner 2h", timer={"kind": "quiet", "hours": 2}, do="wake_owner", pipeline_id="eng"
+    )
+    with env.transaction() as c:
+        tid = X.new_task(c, ANA, "Person task", pipeline_id="eng", assignee=ANA)["id"]
+        H.task_move(c, ANA, tid, "eng-build", "start")
+    time_machine.shift(timedelta(hours=2, minutes=5))
+    first = T.monitor_sweep(env)
+    assert first["checked"] == 1 and first["acted"] == 0
+    with env.read() as c:
+        row = c.execute(
+            "SELECT next_due_at, last_outcome, checked_at FROM monitor_checks WHERE rule_id=? AND target_id=?",
+            (rule["id"], tid),
+        ).fetchone()
+    assert row["next_due_at"] is None and row["last_outcome"] == "refused"
+    first_checked = row["checked_at"]
+    time_machine.shift(timedelta(minutes=5))
+    second = T.monitor_sweep(env)
+    assert second["checked"] == 0
+    with env.read() as c:
+        after = c.execute(
+            "SELECT checked_at FROM monitor_checks WHERE rule_id=? AND target_id=?",
+            (rule["id"], tid),
+        ).fetchone()
+    assert after["checked_at"] == first_checked
+
+
+def test_sweep_skips_when_new_activity_arrives_between_read_and_write(env, time_machine):
+    """If a comment resets a task's quiet timer between the candidate read and the write transaction, the sweep
+    skips it instead of alerting on stale timer eligibility."""
+    _add_free_rule(env, name="SLA 2h", timer={"kind": "quiet", "hours": 2}, do="tell_manager", pipeline_id="eng")
+    with env.transaction() as c:
+        tid = X.new_task(c, ANA, "Active task", pipeline_id="eng", assignee="bot:builder")["id"]
+        H.task_move(c, ANA, tid, "eng-build", "start")
+        X.ran(c, tid, "bot:builder")
+    time_machine.shift(timedelta(hours=3))
+
+    orig_tx = env.transaction
+    injected = False
+
+    def racing_tx():
+        nonlocal injected
+        if not injected:
+            injected = True
+            with orig_tx() as c:
+                H.task_comment(c, ANA, tid, "Fresh update!", wake=False)
+        return orig_tx()
+
+    env.transaction = racing_tx
+    try:
+        assert T.monitor_sweep(env)["acted"] == 0
+        assert _told(env, "bot:lead") == []
+    finally:
+        env.transaction = orig_tx
