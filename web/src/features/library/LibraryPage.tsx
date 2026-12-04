@@ -18,7 +18,7 @@ import { Document, ReadFault } from '@/pagekinds';
 import { FileGet } from './FileViewer';
 import { Face, validAt, when } from './parts';
 import { PageActionDialog, type PageAction } from './PageActionDialog';
-import { fileUrl, fileVersionsQuery, libraryPageQuery, pageHref, type FileVersion, type PagesSearch } from './queries';
+import { convertPage, fileUrl, fileVersionsQuery, libraryPageQuery, pageHref, refreshPages, type FileVersion, type PagesSearch } from './queries';
 
 const sandbox = 'allow-popups allow-popups-to-escape-sandbox';
 const markedSandbox = `allow-scripts ${sandbox}`;
@@ -44,6 +44,16 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
   });
   const prior = useQuery({ ...pageVersionQuery(id, against ?? 0), enabled: !!against });
   const [action, setAction] = useState<PageAction | null>(null);
+  const [converting, setConverting] = useState(false);
+  const handleConvert = async () => {
+    setConverting(true);
+    try {
+      await convertPage(id);
+      await refreshPages(id);
+    } finally {
+      setConverting(false);
+    }
+  };
   const replace = (change: PagesSearch) => void router.navigate({ href: pageHref({ ...search, ...change }), replace: openedFromThread });
   const leave = () => router.navigate({ href: pageHref({ ...search, file: undefined, v: undefined, vs: undefined }), replace: true });
   const navigateTo = (file: string) => router.navigate({ href: pageHref({ file }) });
@@ -72,6 +82,18 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
         sub={
           <span className="page-meta">
             {writtenAt && <Ago at={writtenAt} />}
+            {page.audience_mode === 'inherit' && (
+              <>
+                <Pill>Same as {page.audience_container?.label ?? 'container'}</Pill>
+                {data.can_convert && (
+                  <Button variant="quiet" disabled={converting} busy={converting} onClick={() => void handleConvert()}>
+                    Convert
+                  </Button>
+                )}
+              </>
+            )}
+            {page.audience_mode === 'listed' && <Pill>Listed</Pill>}
+            {page.audience_mode === 'everyone' && <Pill>Everyone</Pill>}
             {page.archived && <Pill>Archived</Pill>}
           </span>
         }

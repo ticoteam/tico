@@ -18,9 +18,11 @@ from fastapi import Request
 from pydantic import Field
 
 from . import api_routing
+from . import auth as auth_mod
 from . import cards
 from . import models as M
 from . import names
+from . import page_access
 from . import read_cache
 from . import page_apps
 from . import page_links
@@ -28,7 +30,15 @@ from . import visuals
 from .store import H, Problem
 from . import visual_specs
 from .api_contract import api_v2
-from .api_answers.pages import PageList, PagePublished, PageShown, PageUnlinked
+from .api_answers.pages import (
+    PageAccessRequested,
+    PageConverted,
+    PageList,
+    PagePublished,
+    PageShared,
+    PageShown,
+    PageUnlinked,
+)
 from .live_blocks import has_live
 from clients import bot_files as BF
 
@@ -58,6 +68,15 @@ class PageEdit(M.Contract):
     replaced_by: str | None = Field(default=None, max_length=100)
     archived: bool | None = None
     audience: M.AccessAudience | None = None
+
+
+class PageShare(M.Contract):
+    target: str = Field(min_length=1, max_length=200)
+
+
+class PageAccessRequest(M.Contract):
+    target: str = Field(default="", max_length=200)
+    why: str = Field(default="", max_length=300)
 
 
 def check_cadence(value):
@@ -206,7 +225,7 @@ def checked_audience(c, value):
     if value is None:
         return None
     level = teammate_access.parse_audience(c, value)
-    return None if level["everyone"] else json.dumps(level, sort_keys=True, separators=(",", ":"))
+    return json.dumps(level, sort_keys=True, separators=(",", ":"))
 
 
 def access_reset(c):
@@ -286,6 +305,7 @@ class Pages:
                 replaced = None  # a replacement the reader may not see is not named
         by = v["actor"] if v else None
         manager = self.may_manage(c, who, row)
+        mode = page_access.audience_mode(page["audience"])
         names_ = names_ if names_ is not None else names.lookup(c, {"bot:" + row["bot_id"], *([by] if by else [])})
         return {
             "links": page_links.links_of(c, self.auth, who, row["id"]),
@@ -309,8 +329,10 @@ class Pages:
             if row["task_id"] and self.files.task_info(c, who, row["task_id"], cache)
             else None,
             "src": self.src(c, who, row, row["current_version"]) if v else None,
+            "audience_mode": mode,
+            **({"audience_container": page_access.container_info(c, row)} if mode == "inherit" else {}),
             **({"app": page_apps.declared(v["app"])} if v and v["app"] else {}),
-            **({"restricted": page["audience"] is not None} if manager else {}),
+            **({"restricted": mode == "listed"} if manager else {}),
             **({"audience": H._json(page["audience"], None)} if manager and include_audience else {}),
         }
 
@@ -343,10 +365,15 @@ class Pages:
             if not r or not self.files.visible(c, who, r, {}):
                 raise Problem("not_found", "Page not found", 404)
             # What the full view offers this reader: Archive for its managers, Delete for the owner.
+            mode = page_access.audience_mode(r["audience"])
+            can_share = page_access.can_human_share(c, self.auth, who, r)
             return {
                 "page": self.view(c, who, r, self.page_of(r), {}, include_audience=True),
                 "can_manage": self.may_manage(c, who, r),
                 "can_delete": who.role == "owner",
+                "can_share": can_share,
+                "can_convert": can_share and mode == "inherit",
+                "can_request_access": not can_share and mode == "listed",
                 "pinned": cards.pinned_places(cards.Ctx(c, self.auth, who, self.store.settings), fid),
             }
 
@@ -499,9 +526,22 @@ class Pages:
 
         def extra(c, row, changed, editor, linked_task):
             now = H.now()
-            was = c.execute("SELECT archived FROM pages WHERE file_id=?", (row["id"],)).fetchone()
+            was = c.execute("SELECT archived,audience FROM pages WHERE file_id=?", (row["id"],)).fetchone()
+            default_audience = None
+            if was is None and not audience_set:
+                ver = c.execute(
+                    "SELECT attempt_id FROM bot_file_versions WHERE file_id=? AND version=?",
+                    (row["id"], row["current_version"]),
+                ).fetchone()
+                attempt_id = str(ver["attempt_id"] or "") if ver else ""
+                default_audience = json.dumps(
+                    page_access.container_audience(c, row, attempt_id=attempt_id),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
             c.execute(
-                "INSERT INTO pages(file_id,cadence,as_of,created_at,updated_at,spec,live,live_version) VALUES(?,?,?,?,?,?,?,?) "
+                "INSERT INTO pages(file_id,cadence,as_of,audience,created_at,updated_at,spec,live,live_version) "
+                "VALUES(?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(file_id) DO UPDATE SET cadence=COALESCE(?,cadence),as_of=?,updated_at=?,"
                 "spec=COALESCE(?,spec),archived=CASE WHEN ? THEN 0 ELSE archived END,live=excluded.live,"
                 "live_version=excluded.live_version",
@@ -509,6 +549,7 @@ class Pages:
                     row["id"],
                     cadence or "none",
                     as_of,
+                    default_audience,
                     now,
                     now,
                     visual_specs.CARD if spec else None,
@@ -658,10 +699,13 @@ class Pages:
                 **app,
             )
             now = H.now()
+            src_aud = source["audience"]
+            if src_aud is None:
+                src_aud = json.dumps(page_access.container_audience(c, row), sort_keys=True, separators=(",", ":"))
             c.execute(
                 "INSERT INTO pages(file_id,cadence,as_of,created_at,updated_at,audience,live,live_version)"
-                " SELECT ?,cadence,as_of,?,?,audience,live,CASE WHEN live_version=? THEN 1 END FROM pages WHERE file_id=?",
-                (row["id"], now, now, original["version"], fid),
+                " SELECT ?,cadence,as_of,?,?,?,live,CASE WHEN live_version=? THEN 1 END FROM pages WHERE file_id=?",
+                (row["id"], now, now, src_aud, original["version"], fid),
             )
             file_details.set_parent(c, self.auth, who, row, fid)
             page_links.link(c, row["id"], who.actor, "writer", who.actor)
@@ -753,7 +797,30 @@ class Pages:
             H.event(
                 c, who.actor, "page.unlink" if remove else "page.link", fid, {"target": selected, "role": chosen_role}
             )
-            return {"page": self.view(c, who, row, self.page_of(row), {}, include_audience=True)}
+            share_offer = None
+            if not remove and kind == "task" and page_access.audience_mode(row["audience"]) == "listed":
+                aud = page_access.parse_stored_audience(row["audience"]) or {}
+                canonical, participants = page_access.target_participants(c, self.auth, who, selected)
+                missing = page_access.missing_participants(c, self.auth, row, aud, participants)
+                missing_count = len(missing["people"]) + len(missing["teams"]) + len(missing["bots"])
+                if missing_count > 0:
+                    can_share = page_access.can_human_share(c, self.auth, who, row)
+                    share_offer = {
+                        "target": canonical,
+                        "missing_count": missing_count,
+                        "can_share": can_share,
+                        "can_request_access": not can_share,
+                    }
+            can_share = page_access.can_human_share(c, self.auth, who, row)
+            mode = page_access.audience_mode(row["audience"])
+            return {
+                "page": self.view(c, who, row, self.page_of(row), {}, include_audience=True),
+                "can_manage": self.may_manage(c, who, row),
+                "can_share": can_share,
+                "can_convert": can_share and mode == "inherit",
+                "can_request_access": not can_share and mode == "listed",
+                **({"share_offer": share_offer} if share_offer is not None else {}),
+            }
 
         result = self.files.write(request, who, {"id": fid, "target": target, "role": role}, work)
         if not result.get("page"):
@@ -763,7 +830,16 @@ class Pages:
             row = self.rows(c, [fid]).get(fid)
             if not row or not self.files.visible(c, who, row, {}):
                 raise Problem("not_found", "Page not found", 404)
-            return {"page": self.view(c, who, row, self.page_of(row), {}, include_audience=True)}
+            can_share = page_access.can_human_share(c, self.auth, who, row)
+            mode = page_access.audience_mode(row["audience"])
+            return {
+                "page": self.view(c, who, row, self.page_of(row), {}, include_audience=True),
+                "can_manage": self.may_manage(c, who, row),
+                "can_share": can_share,
+                "can_convert": can_share and mode == "inherit",
+                "can_request_access": not can_share and mode == "listed",
+                **({"share_offer": result["share_offer"]} if "share_offer" in result else {}),
+            }
 
     @staticmethod
     def memory_of(c, fid):
@@ -829,10 +905,14 @@ class Pages:
     def set_audience(self, c, who, row, value):
         if not self.may_manage(c, who, row):
             raise Problem("forbidden", "Only page managers change access", 403)
+        if auth_mod.not_in_person(who, tap=True):
+            raise Problem("forbidden", "Changing page access requires confirmation", 403)
+        if who.role == "bot" and page_access.is_widening_beyond_container(c, row, value):
+            raise Problem("forbidden", "A bot cannot widen a private page beyond its container", 403)
         before = c.execute("SELECT audience FROM pages WHERE file_id=?", (row["id"],)).fetchone()[0]
         if before == value:
             return
-        if value is not None and self.memory_of(c, row["id"]):
+        if page_access.is_restricted_audience(value) and self.memory_of(c, row["id"]):
             raise Problem(
                 "conflict", "It's an entity's memory page, read by everyone who sees it; unlink it first", 409
             )
@@ -848,6 +928,121 @@ class Pages:
         if row["task_id"]:
             c.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now, row["task_id"]))
         access_reset(c)
+
+    def convert(self, request, fid):
+        """One-click Convert for a pre-migration inherited page (`audience IS NULL`): snapshots the
+        container's current readers into explicit `Everyone` or `Listed [...]`."""
+        who = request.state.identity
+
+        def work(c):
+            r = self.rows(c, [fid]).get(fid)
+            if not r or not self.files.visible(c, who, r, {}):
+                raise Problem("not_found", "Page not found", 404)
+            if who.role not in ("owner", "human") or auth_mod.not_in_person(who, tap=True):
+                raise Problem("forbidden", "Converting page access requires confirmation by a human maintainer", 403)
+            if not self.may_manage(c, who, r):
+                raise Problem("forbidden", "Only page maintainers can convert access", 403)
+            H._writer(c, who.actor, task_id=r["task_id"])
+            if page_access.audience_mode(r["audience"]) != "inherit":
+                return {
+                    "page": self.view(c, who, r, self.page_of(r), {}, include_audience=True),
+                    "converted": False,
+                    "can_manage": True,
+                    "can_share": True,
+                    "can_convert": False,
+                    "can_request_access": False,
+                }
+            container = page_access.container_info(c, r)
+            snapshot = page_access.container_audience(c, r)
+            self.set_audience(c, who, r, checked_audience(c, snapshot))
+            H.event(c, who.actor, "page.converted", fid, {"container": container, "after": snapshot})
+            r = self.rows(c, [fid])[fid]
+            return {
+                "page": self.view(c, who, r, self.page_of(r), {}, include_audience=True),
+                "converted": True,
+                "can_manage": True,
+                "can_share": True,
+                "can_convert": False,
+                "can_request_access": False,
+            }
+
+        return self.files.write(request, who, {"id": fid, "action": "convert"}, work)
+
+    def share(self, request, fid, body):
+        """Maintainer-only 1-click Share with participants: rechecks maintainer authority inside the
+        write transaction and adds the target container's current participants to the page's Listed audience."""
+        who = request.state.identity
+
+        def work(c):
+            r = self.rows(c, [fid]).get(fid)
+            if not r or not self.files.visible(c, who, r, {}):
+                raise Problem("not_found", "Page not found", 404)
+            if who.role not in ("owner", "human") or auth_mod.not_in_person(who, tap=True):
+                raise Problem(
+                    "forbidden",
+                    "Sharing a page with participants requires confirmation by a human page maintainer",
+                    403,
+                )
+            if not self.may_manage(c, who, r):
+                raise Problem(
+                    "forbidden",
+                    "Only page maintainers can share with participants",
+                    403,
+                    extra={"can_share": False, "can_request_access": True},
+                )
+            H._writer(c, who.actor, task_id=r["task_id"])
+            canonical, participants = page_access.target_participants(c, self.auth, who, body.target)
+            mode = page_access.audience_mode(r["audience"])
+            base = (
+                page_access.container_audience(c, r)
+                if mode == "inherit"
+                else (page_access.parse_stored_audience(r["audience"]) or dict(page_access.EVERYONE_AUDIENCE))
+            )
+            updated, added = page_access.merge_audience(base, participants)
+            self.set_audience(c, who, r, checked_audience(c, updated))
+            now = H.now()
+            detail = {"target": canonical, "added": added}
+            self.files.activity(c, fid, who.actor, "page.shared", now=now, detail=detail)
+            H.event(c, who.actor, "page.shared", fid, detail)
+            r = self.rows(c, [fid])[fid]
+            return {
+                "page": self.view(c, who, r, self.page_of(r), {}, include_audience=True),
+                "target": canonical,
+                "added": added,
+                "can_manage": True,
+                "can_share": True,
+                "can_convert": False,
+                "can_request_access": False,
+            }
+
+        return self.files.write(request, who, {"id": fid, "target": body.target}, work)
+
+    def request_access(self, request, fid, body):
+        """Non-maintainer access request for a private page; never confirms unseen page existence."""
+        who = request.state.identity
+        if who.role not in ("owner", "human", "bot"):
+            raise Problem("forbidden", "Sign in to request access", 403)
+
+        def work(c):
+            r = self.rows(c, [fid]).get(fid)
+            if not r:
+                raise Problem("not_found", "Page not found", 404)
+            readable = self.files.visible(c, who, r, {})
+            canonical = ""
+            if body.target:
+                found = page_access.target_references_page(c, self.auth, who, body.target, fid)
+                if found:
+                    canonical = found
+            if not readable and not canonical:
+                raise Problem("not_found", "Page not found", 404)
+            H._writer(c, who.actor, task_id=r["task_id"])
+            now = H.now()
+            detail = {"requester": who.actor, "target": canonical, "why": body.why.strip()[:300]}
+            self.files.activity(c, fid, who.actor, "page.access_requested", now=now, detail=detail)
+            H.event(c, who.actor, "page.access_requested", fid, detail)
+            return {"requested": True, "can_share": False, "can_request_access": True}
+
+        return self.files.write(request, who, {"id": fid, "target": body.target, "why": body.why}, work)
 
     def edit(self, request, fid, body):
         who = request.state.identity
@@ -1079,3 +1274,45 @@ def edit(request: Request, fid: str, body: PageEdit):
     """Change a page's cadence, data date or replacement, or archive (`archived: true`) or restore it."""
     pages: Pages = request.app.state.pages
     return pages.edit(request, fid, body)
+
+
+@router.post(
+    "/api/v2/pages/{fid}/convert",
+    **api_v2(
+        "Pages",
+        "convertPage",
+        "Convert a pre-migration inherited page (Same as container) into explicit Everyone or Listed permissions",
+        PageConverted,
+    ),
+)
+def convert(request: Request, fid: str):
+    pages: Pages = request.app.state.pages
+    return pages.convert(request, fid)
+
+
+@router.post(
+    "/api/v2/pages/{fid}/share",
+    **api_v2(
+        "Pages",
+        "sharePage",
+        "Add a task, thread or meeting's current participants to a page's Listed audience (human page maintainers only)",
+        PageShared,
+    ),
+)
+def share(request: Request, fid: str, body: PageShare):
+    pages: Pages = request.app.state.pages
+    return pages.share(request, fid, body)
+
+
+@router.post(
+    "/api/v2/pages/{fid}/request-access",
+    **api_v2(
+        "Pages",
+        "requestPageAccess",
+        "Request access to a private page from its maintainers",
+        PageAccessRequested,
+    ),
+)
+def request_access(request: Request, fid: str, body: PageAccessRequest):
+    pages: Pages = request.app.state.pages
+    return pages.request_access(request, fid, body)

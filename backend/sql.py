@@ -1411,21 +1411,31 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
             f"CASE WHEN id IN (SELECT file_id FROM {inner('pages')} WHERE audience IS NOT NULL) "
             "THEN "
             + function("file")
-            + "(id) ELSE 1 END AND "
+            + "(id) ELSE ("
             + file_gate
             + " AND "
             + (f"bot_id={q(H.actor_id(who.actor))} AND " if bot else "")
             + f"(CASE WHEN scope LIKE 'task:%' THEN substr(scope,6) IN (SELECT id FROM tasks) "
             "WHEN scope LIKE 'conversation:%' THEN substr(scope,14) IN (SELECT id FROM conversations) "
-            f"ELSE {bots_visible('bot_id')} END)"
+            f"ELSE {bots_visible('bot_id')} END)) END"
         ),
         "bot_file_versions": "file_id IN (SELECT id FROM bot_files)",
         "bot_file_activity": "file_id IN (SELECT id FROM bot_files) AND "
-        "(action<>'page.access_changed' OR " + function("page_manager") + "(file_id))",
-        # The company owner is not thereby the owner of everyone's private attachments (media.py).
+        "(action NOT IN ('page.access_changed','page.converted','page.shared','page.access_requested') OR "
+        + function("page_manager")
+        + "(file_id))",
+        # Container-bound raw attachments inherit container visibility via reference rows; unattached blobs keep uploader access.
         "blobs": blob_gate
         + " AND ("
-        + ("" if bot else f"owner={me} OR ")
+        + (
+            ""
+            if bot
+            else (
+                f"(owner={me} AND id NOT IN (SELECT blob_id FROM {inner('message_assets')}) "
+                f"AND id NOT IN (SELECT blob_id FROM {inner('task_assets')}) "
+                f"AND id NOT IN (SELECT blob_id FROM {inner('media_assets')})) OR "
+            )
+        )
         + "id IN (SELECT blob_id FROM message_assets) OR id IN (SELECT blob_id FROM task_assets) "
         "OR id IN (SELECT blob_id FROM media_assets))",
         "archives": "1" if owner else "0" if bot else f"owner={me}",
@@ -2026,22 +2036,28 @@ def connect(
                         }
                     )
                 if fn_refs & {"page_refs", "file", "page_manager", "event", "blob"}:
+                    from . import relationship_runs
                     from .files import (
+                        file_visible,
+                        owned_pages,
                         page_audience_visible,
                         page_blob_visible,
                         page_event_readable,
                         page_graph,
                         readable_page_refs,
-                        restricted_pages,
                     )
                     from .pages import may_manage as page_manager
 
                     audience_cache = {}
+                    effective_viewer = auth.run_viewer(source, who) if auth else who
 
                     def visible_file(fid):
-                        row = restricted_pages(source).get(fid)
-                        # SQL already enforces inherited scope/provenance below; only add the common narrowing.
-                        return not row or page_audience_visible(source, auth, who, row, audience_cache)
+                        row = owned_pages(source).get(fid)
+                        if not row:
+                            return True
+                        if who.actor == relationship_runs.ACTOR:
+                            return file_visible(source, auth, who, row, audience_cache)
+                        return page_audience_visible(source, auth, effective_viewer, row, audience_cache)
 
                     def manages_page(fid):
                         row = source.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()

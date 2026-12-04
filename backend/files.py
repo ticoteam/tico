@@ -297,6 +297,7 @@ def prime_visible(c, rows):
         ):
             versions[v["file_id"]].append(v)
     read_cache.prime_rows(c, VERSIONS_SQL, {(fid,): found for fid, found in versions.items()})
+    owned_page_rows(c, sorted(versions))
     restricted_page_rows(c, sorted(versions))
     privacy.prime_blobs(c, {v["blob_id"] for found in versions.values() for v in found})
     privacy.prime_attempts(c, {v["attempt_id"] for found in versions.values() for v in found})
@@ -358,8 +359,8 @@ def _no_table(exc, *also):
         raise exc  # standalone hubdb and pre-pages migration databases have none
 
 
-def restricted_pages(c):
-    """The restricted set is neutral input, read once in this snapshot, including for SQL callbacks."""
+def owned_pages(c):
+    """Pages that own their own explicit permissions (`audience IS NOT NULL`: Everyone or Listed)."""
     privacy.snapshot(c)
 
     def build():
@@ -375,17 +376,16 @@ def restricted_pages(c):
                 raise
             return {}  # standalone hubdb and pre-pages migration databases
 
-    return read_cache.value(c, ("restricted_pages",), build, shared=True)
+    return read_cache.value(c, ("owned_pages",), build, shared=True)
 
 
-def restricted_page_rows(c, ids):
-    """restricted_pages for only these ids, read by primary key and kept for the rest of this snapshot. A snapshot that
-    already read the whole set answers from it."""
+def owned_page_rows(c, ids):
+    """owned_pages for only these ids, read by primary key and kept for the rest of this snapshot."""
     values = read_cache.cache(c)
-    whole = values.get(("restricted_pages",)) if values is not None else None
+    whole = values.get(("owned_pages",)) if values is not None else None
     if whole is not None:
         return {i: whole[i] for i in ids if i in whole}
-    memo = _memo(c, "restricted_page_rows")
+    memo = _memo(c, "owned_page_rows")
     if wanted := _missing(memo, ids):
         found = {}
         try:
@@ -397,19 +397,44 @@ def restricted_page_rows(c, ids):
                 found[r["id"]] = dict(r)
         except sqlite3.OperationalError as exc:
             _no_table(exc, "no such column: p.audience")
-        # Only a finished read says "not restricted": a failed one leaves these ids to be read again.
         memo.update(dict.fromkeys(wanted))
         memo.update(found)
     return {i: memo[i] for i in ids if isinstance(i, str) and memo.get(i)}
 
 
+def restricted_pages(c):
+    """Pages with an explicit Listed audience (`everyone` is false). Explicit Everyone pages are not restricted."""
+    privacy.snapshot(c)
+
+    def build():
+        from . import page_access
+
+        return {fid: row for fid, row in owned_pages(c).items() if page_access.is_restricted_audience(row["audience"])}
+
+    return read_cache.value(c, ("restricted_pages",), build, shared=True)
+
+
+def restricted_page_rows(c, ids):
+    """restricted_pages for only these ids, read by primary key and kept for the rest of this snapshot. A snapshot that
+    already read the whole set answers from it."""
+    values = read_cache.cache(c)
+    whole = values.get(("restricted_pages",)) if values is not None else None
+    if whole is not None:
+        return {i: whole[i] for i in ids if i in whole}
+    from . import page_access
+
+    found = owned_page_rows(c, ids)
+    return {i: row for i, row in found.items() if page_access.is_restricted_audience(row["audience"])}
+
+
 def page_audience_visible(c, auth, who, row, cache):
-    """A page only narrows its inherited visibility, with management kept outside its audience. Nobody (auth.NOBODY, a
-    run whose person may no longer sign in) sees no page at all."""
+    """Check a page's own explicit audience (`Everyone` or `Listed`), with page managers always allowed.
+    Pre-migration pages (`audience IS NULL`) pass here and rely on live inherited checks in `file_visible`.
+    Nobody (auth.NOBODY, a run whose person may no longer sign in) sees no page at all."""
     if who.role == "none":
         return False
     privacy.snapshot(c)
-    page = restricted_page_rows(c, [row["id"]]).get(row["id"])
+    page = owned_page_rows(c, [row["id"]]).get(row["id"])
     if page:
         from . import pages, teammate_access
 
@@ -421,9 +446,8 @@ def page_audience_visible(c, auth, who, row, cache):
         )
         key = ("page_audience", row["id"], who.actor, getattr(who, "task_actor", ""))
         if key not in cache:
-            cache[key] = pages.may_manage(c, auth, who, row) or teammate_access.in_audience(
-                c, who, H._json(page["audience"], {}), auth
-            )
+            audience = H._json(page["audience"], {})
+            cache[key] = pages.may_manage(c, auth, who, row) or teammate_access.in_audience(c, who, audience, auth)
             other = getattr(who, "task_actor", "")
             if other and other != who.actor:
                 viewer = teammate_access._viewer_for(c, other)
@@ -431,8 +455,7 @@ def page_audience_visible(c, auth, who, row, cache):
                     cache[key]
                     and bool(viewer)
                     and (
-                        pages.may_manage(c, auth, viewer, row)
-                        or teammate_access.in_audience(c, viewer, H._json(page["audience"], {}), auth)
+                        pages.may_manage(c, auth, viewer, row) or teammate_access.in_audience(c, viewer, audience, auth)
                     )
                 )
         if not cache[key]:
@@ -441,9 +464,9 @@ def page_audience_visible(c, auth, who, row, cache):
 
 
 def file_visible(c, auth, who, row, cache) -> bool:
-    """Whether `who` may know this file exists: its scope's visibility, and never a runner's. Pinning a page anywhere
-    widens nothing. A private task's file is never widened, except to the Rules Owner run a person asked to read it
-    (asked_to_read)."""
+    """Whether `who` may know this file exists: never a runner's. Pages with an explicit audience (`Everyone` or
+    `Listed`) own their own permissions directly. Pre-migration pages (`audience IS NULL`) and non-page files keep
+    live inherited container checks. Pinning a page anywhere widens nothing."""
     if who.role not in ("owner", "human", "bot"):
         return False
     from . import relationship_runs
@@ -458,10 +481,10 @@ def file_visible(c, auth, who, row, cache) -> bool:
             return False
         return file_visible(c, auth, sponsor, row, cache)
     # A page's own audience is read as the request sees (auth.run_viewer: a run of the shared Assistant in
-    # a person's own chat as that person); its task, below, by the run's principal.
+    # a person's own chat as that person); inherited checks below use the run's principal.
     reader = auth.run_viewer(c, who)
-    if not page_audience_visible(c, auth, reader, row, cache):
-        return False
+    if owned_page_rows(c, [row["id"]]).get(row["id"]) is not None:
+        return page_audience_visible(c, auth, reader, row, cache)
     if asked_to_read(c, who, row["id"], cache=cache, auth=auth):
         return True
     if row["task_id"] and not privacy.task_readable(c, who, H.task(c, row["task_id"])):
@@ -590,7 +613,8 @@ def page_graph(c):
     rows, identities, deleted = _memo(c, "page_rows"), _memo(c, "page_identities"), _memo(c, "deleted_page_refs")
     if identities.get(WHOLE):
         return
-    restricted_pages(c)  # so restricted_page_rows answers from the whole set too
+    owned_pages(c)
+    restricted_pages(c)  # so owned_page_rows and restricted_page_rows answer from the whole set too
     try:
         rows.update({r["id"]: dict(r) for r in c.execute("SELECT f.* FROM bot_files f JOIN pages p ON p.file_id=f.id")})
     except sqlite3.OperationalError as exc:
@@ -792,7 +816,7 @@ def page_event_readable(c, auth, who, target, detail):
     data = H._json(detail, {}) if isinstance(detail, str) else detail
     if page_ref_denials(c, auth, who, [target, data]):
         return False
-    names_audience = isinstance(data, dict) and ("before" in data or "after" in data)
+    names_audience = isinstance(data, dict) and any(k in data for k in ("before", "after", "added", "requester"))
     # Audience-change details remain restricted to managers, including on tombstones.
     row = c.execute(
         "SELECT f.* FROM bot_files f LEFT JOIN pages p ON p.file_id=f.id WHERE f.id=? AND (p.file_id IS NOT NULL OR ?)",
@@ -2386,6 +2410,22 @@ class Files:
                     self.require_page_writer(c, page_who, existing)
                 elif who.via == "assistant" and not self.visible(c, who, existing, {}):
                     raise Problem("not_found", "Page not found", 404)
+            if existing and page_publish and attempt:
+                existing_page_row = c.execute(
+                    "SELECT audience FROM pages WHERE file_id=?", (existing["id"],)
+                ).fetchone()
+                if existing_page_row and existing_page_row["audience"] is not None:
+                    from . import page_access
+
+                    if any(
+                        H.task_private(c, H.task(c, tid))
+                        and existing["scope"] != "task:" + tid
+                        and page_access.is_widening_beyond_container(
+                            c, {**dict(existing), "scope": "task:" + tid, "task_id": tid}, existing_page_row["audience"]
+                        )
+                        for tid in privacy.attempt_tasks(c, attempt)
+                    ):
+                        raise Problem("privacy", "Private task files stay on their task", 403)
             stored_task = existing["task_id"] if existing else None
             H._writer(c, self.actor_of(who, bot), task_id=stored_task, attempt_id=attempt)
             with H.refusal_task(task or stored_task):
@@ -2725,6 +2765,16 @@ class Files:
             if "title" in fields:
                 file_library.retitle(c, fid, fields["title"])
             if body.promote:
+                page_row = c.execute("SELECT audience FROM pages WHERE file_id=?", (fid,)).fetchone()
+                if page_row is not None and page_row["audience"] is not None:
+                    from . import page_access, pages as pages_mod
+
+                    promoted_aud = json.dumps(
+                        page_access.bot_audience(c, row["bot_id"]), sort_keys=True, separators=(",", ":")
+                    )
+                    if promoted_aud != page_row["audience"]:
+                        c.execute("UPDATE pages SET audience=?,updated_at=? WHERE file_id=?", (promoted_aud, now, fid))
+                        pages_mod.access_reset(c)
                 self.activity(c, fid, actor, "promoted", task=row["task_id"], now=now, detail={"from": row["scope"]})
             elif body.archived is not None:
                 self.activity(c, fid, actor, "archived" if body.archived else "restored", now=now)

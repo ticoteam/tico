@@ -121,4 +121,43 @@ describe('LibraryPage sandbox', () => {
       await waitFor(() => expect(router.state.location.search).toEqual({ file: 'p1' }));
     });
   });
+
+  it('shows Same as <container> and a one-click Convert button for pre-migration pages', async () => {
+    seedPage();
+    const shown = queryClient.getQueryData(libraryPageQuery('p1').queryKey) as { page: Record<string, unknown> };
+    queryClient.setQueryData(libraryPageQuery('p1').queryKey, {
+      ...shown,
+      can_convert: true,
+      can_share: true,
+      page: {
+        ...shown.page,
+        file_id: 'p1',
+        audience: null,
+        audience_mode: 'inherit',
+        audience_container: { kind: 'bot', id: 'legal-desk', label: 'Legal desk' },
+      },
+    } as never);
+    const calls: Array<{ url: string; method: string }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method ?? 'GET' });
+      return new Response(
+        JSON.stringify({
+          converted: true,
+          can_manage: true,
+          can_share: true,
+          can_convert: false,
+          can_request_access: false,
+          page: { ...shown.page, file_id: 'p1', audience_mode: 'listed', audience: { everyone: false, people: ['ben'], teams: [], bots: [] } },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
+    expect(await screen.findByText('Same as Legal desk')).toBeTruthy();
+    const convertBtn = screen.getByRole('button', { name: 'Convert' });
+    fireEvent.click(convertBtn);
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.includes('/api/v2/pages/p1/convert') && c.method === 'POST')).toBe(true),
+    );
+  });
 });

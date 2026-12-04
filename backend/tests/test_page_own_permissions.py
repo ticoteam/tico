@@ -1,0 +1,689 @@
+"""Wave 1b: Pages own their own permissions, pre-migration Same as <container> + Convert,
+maintainer-only 1-click Share with participants, Request access, and container-bound raw attachments."""
+
+import json
+
+import pytest
+
+from backend import blobs as blobs_mod
+from backend import media, page_access, pages as pages_mod, sql as S
+from backend.auth import Identity
+from backend.store import H, Problem
+from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401
+from backend.tests.helpers.api import get, headers, post, restrict  # noqa: F401
+from backend.tests.helpers.files import turn
+from backend.tests.helpers.groups import send
+from backend.tests.helpers.page_audience import edit, promoted
+from backend.tests.helpers.pages import HTML, page, read
+
+
+def sql(api, query, token):
+    r = api.post("/api/v2/sql", json={"sql": query}, headers=headers(token))
+    assert r.status_code == 200, r.text
+    return r.json()["rows"]
+
+
+# --------------------------------------------------------------------------- 1. Pre-migration inherit + Convert
+
+
+def test_pre_migration_page_exposes_inherit_mode_container_and_one_click_convert(api):
+    legal = send(api, "POST", "groups", {"name": "Legal", "add": {"people": ["cara"]}})["id"]
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", see={"everyone": True}, read={"teams": [legal], "people": ["ben"]}, write={"everyone": True})
+    fid, _ = promoted(api)
+    # Simulate a pre-migration page (`audience IS NULL`).
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE pages SET audience=NULL WHERE file_id=?", (fid,))
+
+    shown = read(api, fid, "ben-test").json()
+    assert shown["page"]["audience_mode"] == "inherit"
+    assert shown["page"]["audience"] is None
+    assert shown["page"]["restricted"] is False
+    assert shown["page"]["audience_container"]["kind"] == "bot"
+    assert shown["page"]["audience_container"]["id"] == "ops"
+    assert shown["can_convert"] is True
+    assert shown["can_share"] is True
+
+    # Live inherited check: Cara reads via Legal group, and leaving Legal revokes immediately.
+    cara_view = read(api, fid, "cara-test")
+    assert cara_view.status_code == 200
+    assert cara_view.json()["page"]["audience_mode"] == "inherit"
+    assert cara_view.json()["can_convert"] is False
+    send(api, "PATCH", "groups/" + legal, {"remove": {"people": ["cara"]}})
+    assert read(api, fid, "cara-test").status_code == 404
+    send(api, "PATCH", "groups/" + legal, {"add": {"people": ["cara"]}})
+    assert read(api, fid, "cara-test").status_code == 200
+
+    # Non-maintainer cannot convert.
+    r = api.post(f"/api/v2/pages/{fid}/convert", headers=headers("cara-test"))
+    assert r.status_code == 403, r.text
+
+    # Maintainer one-click Convert snapshots bot's Read audience into explicit Listed.
+    converted = api.post(f"/api/v2/pages/{fid}/convert", headers=headers("ben-test"))
+    assert converted.status_code == 200, converted.text
+    body = converted.json()
+    assert body["converted"] is True
+    assert body["can_convert"] is False
+    assert body["page"]["audience_mode"] == "listed"
+    assert body["page"]["restricted"] is True
+    assert body["page"]["audience"]["teams"] == [legal]
+    assert body["page"]["audience"]["people"] == ["ben"]
+    assert "audience_container" not in body["page"]
+    assert read(api, fid, "cara-test").status_code == 200
+
+    # Repeat Convert is idempotent.
+    again = api.post(f"/api/v2/pages/{fid}/convert", headers=headers("ben-test"))
+    assert again.status_code == 200 and again.json()["converted"] is False
+
+
+def test_convert_open_container_snapshots_to_explicit_everyone_and_duplicate_snapshots_inherit(api):
+    fid, _ = promoted(api)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE pages SET audience=NULL WHERE file_id=?", (fid,))
+
+    # Duplicating a pre-migration inherited page gives the new copy explicit Everyone permissions.
+    dup = api.post(f"/api/v2/pages/{fid}/duplicate", json={"title": "Copy"}, headers=headers("ben-test"))
+    assert dup.status_code == 200, dup.text
+    assert dup.json()["page"]["audience_mode"] == "everyone"
+    assert dup.json()["page"]["audience"]["everyone"] is True
+
+    # Converting the original open page snapshots to explicit Everyone.
+    converted = api.post(f"/api/v2/pages/{fid}/convert", headers=headers("ben-test"))
+    assert converted.status_code == 200, converted.text
+    assert converted.json()["converted"] is True
+    assert converted.json()["page"]["audience_mode"] == "everyone"
+    assert converted.json()["page"]["restricted"] is False
+    assert read(api, fid, "cara-test").status_code == 200
+
+
+# --------------------------------------------------------------------------- 2. New pages own permissions
+
+
+def test_new_pages_default_to_everyone_in_open_space_and_snapshot_private_containers(api):
+    _, attempt = turn(api)  # ben's private DM with ops
+
+    # (a) Open task -> Everyone
+    open_tid = post(api, "tasks", {"owner": "ops", "title": "Open work", "body": "Plan", "private": False})["id"]
+    open_page = page(api, attempt, name="open.html", task=open_tid, title="Open doc").json()["page"]
+    assert open_page["audience_mode"] == "everyone"
+    assert open_page["audience"] == {"everyone": True, "people": [], "teams": [], "bots": []}
+    assert open_page["restricted"] is False
+    assert read(api, open_page["file_id"], "cara-test").status_code == 200
+
+    # (b) Private task -> Listed snapshot of task parties + readers (including groups)
+    eng = send(api, "POST", "groups", {"name": "Engineering", "add": {"people": ["ben"]}})["id"]
+    priv_tid = post(
+        api, "tasks", {"owner": "ops", "title": "Private work", "body": "Secret", "private": True}, token="ben-test"
+    )["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET readers=? WHERE id=?", (json.dumps(["group:" + eng]), priv_tid))
+    priv_page = page(api, attempt, name="priv.html", task=priv_tid, title="Private doc").json()["page"]
+    assert priv_page["audience_mode"] == "listed"
+    assert priv_page["restricted"] is True
+    assert "ben" in priv_page["audience"]["people"]
+    assert "ops" in priv_page["audience"]["bots"]
+    assert eng in priv_page["audience"]["teams"]
+    assert read(api, priv_page["file_id"], "ben-test").status_code == 200
+    assert read(api, priv_page["file_id"], "cara-test").status_code == 404
+
+    # (c) Private DM -> Listed snapshot of DM participants
+    dm_page = page(api, attempt, name="dm.html", title="DM doc").json()["page"]
+    assert dm_page["audience_mode"] == "listed"
+    assert dm_page["audience"]["people"] == ["ben"]
+    assert dm_page["audience"]["bots"] == ["ops"]
+    assert read(api, dm_page["file_id"], "ben-test").status_code == 200
+    assert read(api, dm_page["file_id"], "cara-test").status_code == 404
+
+    # (d) Bot cannot widen a private-task page to Everyone or outside its container
+    widen = api.patch(
+        f"/api/v2/pages/{priv_page['file_id']}",
+        json={"audience": {"everyone": True}},
+        headers=headers(attempt["token"]),
+    )
+    assert widen.status_code == 403, widen.text
+    widen_publish = api.post(
+        "/api/v2/pages",
+        json={"name": "priv.html", "task": priv_tid, "text": HTML.decode(), "audience": {"people": ["cara"]}},
+        headers=headers(attempt["token"]),
+    )
+    assert widen_publish.status_code == 403, widen_publish.text
+
+
+def test_new_page_in_private_thread_and_private_live_meeting_snapshots_readers(api):
+    # Private thread with Ben and ops
+    with api.app.state.store.transaction() as c:
+        cid = "conv-priv-thread"
+        now = H.now()
+        c.execute(
+            "INSERT INTO conversations(id,kind,subject,scope,owner_id,participants,audience,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                cid,
+                "thread",
+                "Secret thread",
+                "thread",
+                "human:ben",
+                json.dumps(["human:ben", "bot:ops"]),
+                "members",
+                now,
+                now,
+            ),
+        )
+        c.execute(
+            "INSERT INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+            (H.new_id(), cid, "human:ben", "owner", "human:ben", now, now),
+        )
+        c.execute(
+            "INSERT INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+            (H.new_id(), cid, "bot:ops", "member", "human:ben", now, now),
+        )
+        snap = page_access.container_audience(
+            c, {"scope": "conversation:" + cid, "task_id": None, "conversation_id": cid, "bot_id": "ops"}
+        )
+        assert snap == {"everyone": False, "people": ["ben"], "teams": [], "bots": ["ops"]}
+        info = page_access.container_info(
+            c, {"scope": "conversation:" + cid, "task_id": None, "conversation_id": cid, "bot_id": "ops"}
+        )
+        assert info == {"kind": "conversation", "id": cid, "label": "Secret thread"}
+
+        # Private live meeting
+        mid = "lm-priv-1"
+        c.execute(
+            "INSERT INTO live_meetings(id,title,owner_actor,visibility,state,window_ms,started_at,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (mid, "Exec sync", "human:ben", "private", "live", 30000, now, now, now),
+        )
+        c.execute(
+            "INSERT INTO live_meeting_access(meeting_id,actor,added_by,added_at) VALUES(?,?,?,?)",
+            (mid, "human:ana", "human:ben", now),
+        )
+        c.execute(
+            "INSERT INTO live_meeting_bots(meeting_id,bot,joined_by,joined_at) VALUES(?,?,?,?)",
+            (mid, "ops", "human:ben", now),
+        )
+        live_snap = page_access._live_meeting_audience(c, mid)
+        assert live_snap == {"everyone": False, "people": ["ana", "ben"], "teams": [], "bots": ["ops"]}
+
+
+# --------------------------------------------------------------------------- 3. 1-click Share + Request access
+
+
+def test_linking_private_page_never_widens_and_maintainer_one_click_share_adds_participants(api):
+    _, attempt = turn(api)
+    priv_tid = post(
+        api, "tasks", {"owner": "ops", "title": "Origin private", "body": "Origin", "private": True}, token="ben-test"
+    )["id"]
+    fid = page(api, attempt, name="redlines.html", task=priv_tid, title="Q4 contract redlines").json()["page"][
+        "file_id"
+    ]
+    assert read(api, fid, "cara-test").status_code == 404
+
+    # Shared task with Cara as requester & Ben as commenter
+    shared_tid = post(
+        api,
+        "tasks",
+        {"owner": "ops", "title": "Close Acme renewal", "body": "Work", "private": False},
+        token="cara-test",
+    )["id"]
+
+    # Linking private page to shared task NEVER auto-widens; returns share_offer for maintainer.
+    linked = post(api, f"pages/{fid}/links", {"target": "task:" + shared_tid, "role": "related"}, token="ben-test")
+    assert read(api, fid, "cara-test").status_code == 404
+    assert linked["share_offer"]["target"] == "task:" + shared_tid
+    assert linked["share_offer"]["missing_count"] >= 1
+    assert linked["share_offer"]["can_share"] is True
+    assert linked["share_offer"]["can_request_access"] is False
+
+    # Maintainer clicks 1-click Share with participants -> Cara is added to Listed audience!
+    shared = post(api, f"pages/{fid}/share", {"target": "task:" + shared_tid}, token="ben-test")
+    assert shared["target"] == "task:" + shared_tid
+    assert "cara" in shared["added"]["people"]
+    assert shared["page"]["audience_mode"] == "listed"
+    assert "cara" in shared["page"]["audience"]["people"]
+
+    # Cara now reads the page on REST, bytes, and SQL (even though origin task priv_tid is still private!).
+    assert read(api, fid, "cara-test").status_code == 200
+    assert api.get("/api/v2/files/" + fid, headers=headers("cara-test")).status_code == 200
+    assert sql(api, f"SELECT id FROM bot_files WHERE id='{fid}'", "cara-test") == [[fid]]
+    assert api.get("/api/v2/tasks/" + priv_tid, headers=headers("cara-test")).status_code == 404
+    assert read(api, fid, "cara-test").json()["page"]["task_id"] is None
+
+    # Unlinking from the task later does NOT remove Cara (page owns its own permissions).
+    unlinked = api.delete(
+        f"/api/v2/pages/{fid}/links",
+        params={"target": "task:" + shared_tid, "role": "related"},
+        headers=headers("ben-test"),
+    )
+    assert unlinked.status_code == 200
+    assert read(api, fid, "cara-test").status_code == 200
+
+
+def test_share_rechecks_maintainer_in_transaction_and_blocks_bots_and_unconfirmed_delegation(api):
+    _, attempt = turn(api)
+    fid = page(api, attempt, title="Private spec").json()["page"]["file_id"]
+    shared_tid = post(
+        api, "tasks", {"owner": "ops", "title": "Shared work", "body": "Work", "private": False}, token="cara-test"
+    )["id"]
+
+    # Direct bot call cannot auto-widen via /share or /convert.
+    r_bot = api.post(
+        f"/api/v2/pages/{fid}/share", json={"target": "task:" + shared_tid}, headers=headers(attempt["token"])
+    )
+    assert r_bot.status_code == 403, r_bot.text
+    r_bot_conv = api.post(f"/api/v2/pages/{fid}/convert", headers=headers(attempt["token"]))
+    assert r_bot_conv.status_code == 403, r_bot_conv.text
+    assert read(api, fid, "cara-test").status_code == 404
+
+    # Non-maintainer reader gets 403 with can_share=False, can_request_access=True.
+    edit(api, fid, {"people": ["ben", "cara"]})
+    other_tid = post(
+        api, "tasks", {"owner": "finance", "title": "Finance task", "body": "Work", "private": False}, token="cara-test"
+    )["id"]
+    r_non_mgr = api.post(
+        f"/api/v2/pages/{fid}/share", json={"target": "task:" + other_tid}, headers=headers("cara-test")
+    )
+    assert r_non_mgr.status_code == 403, r_non_mgr.text
+    assert r_non_mgr.json()["error"]["can_share"] is False
+    assert r_non_mgr.json()["error"]["can_request_access"] is True
+
+    # Unconfirmed delegated turn (bot acting on behalf of human without Confirm card) is refused!
+    pages_svc = api.app.state.pages
+    unconfirmed = Identity(
+        "human:ben", "human", "ben@acme.example", via="assistant", confirmed=False, task_actor="bot:assistant"
+    )
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
+        assert page_access.can_human_share(c, api.app.state.auth, unconfirmed, row) is False
+        confirmed = Identity(
+            "human:ben", "human", "ben@acme.example", via="assistant", confirmed=True, task_actor="bot:assistant"
+        )
+        assert page_access.can_human_share(c, api.app.state.auth, confirmed, row) is True
+        with pytest.raises(Problem) as refused:
+            pages_svc.set_audience(c, unconfirmed, row, page_access.EVERYONE_AUDIENCE_JSON)
+        assert refused.value.status == 403
+
+
+def test_share_with_thread_and_meeting_participants(api):
+    _, attempt = turn(api)
+    fid = page(api, attempt, title="Private brief").json()["page"]["file_id"]
+    assert read(api, fid, "cara-test").status_code == 404
+
+    # Share with a thread's participants
+    with api.app.state.store.transaction() as c:
+        cid = "conv-share-thread"
+        now = H.now()
+        c.execute(
+            "INSERT INTO conversations(id,kind,subject,scope,owner_id,participants,audience,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                cid,
+                "thread",
+                "Launch sync",
+                "thread",
+                "human:ben",
+                json.dumps(["human:ben", "human:cara"]),
+                "members",
+                now,
+                now,
+            ),
+        )
+        for actor, role in (("human:ben", "owner"), ("human:cara", "member")):
+            c.execute(
+                "INSERT INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                (H.new_id(), cid, actor, role, "human:ben", now, now),
+            )
+    shared = post(api, f"pages/{fid}/share", {"target": "thread:" + cid}, token="ben-test")
+    assert "cara" in shared["added"]["people"]
+    assert read(api, fid, "cara-test").status_code == 200
+
+    # Share with a recorded meeting's participants
+    edit(api, fid, {"people": ["ben"]})
+    assert read(api, fid, "cara-test").status_code == 404
+    with api.app.state.store.transaction() as c:
+        mid = "mtg-share-1"
+        now = H.now()
+        meta = json.dumps(
+            {
+                "kind": "meeting",
+                "audience": "participants",
+                "audience_emails": ["ben@acme.example", "cara@acme.example"],
+            }
+        )
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,metadata,created_at,updated_at,review_state) VALUES(?,?,?,?,?,?,?)",
+            (mid, "Q4 review", "ben@acme.example", meta, now, now, "live"),
+        )
+    shared_mtg = post(api, f"pages/{fid}/share", {"target": "meeting:" + mid}, token="ben-test")
+    assert shared_mtg["target"] == "meeting:" + mid
+    assert "cara" in shared_mtg["added"]["people"]
+    assert read(api, fid, "cara-test").status_code == 200
+
+
+def test_request_access_works_for_linked_non_maintainer_and_404s_unseen_probes(api):
+    _, attempt = turn(api)
+    fid = page(api, attempt, title="Secret doc").json()["page"]["file_id"]
+    shared_tid = post(
+        api, "tasks", {"owner": "ops", "title": "Shared task", "body": "Work", "private": False}, token="cara-test"
+    )["id"]
+
+    # Before linking, Cara cannot probe an unseen page id -> 404.
+    probe = api.post(f"/api/v2/pages/{fid}/request-access", json={"why": "Please"}, headers=headers("cara-test"))
+    assert probe.status_code == 404
+    probe_task = api.post(
+        f"/api/v2/pages/{fid}/request-access",
+        json={"target": "task:" + shared_tid, "why": "Please"},
+        headers=headers("cara-test"),
+    )
+    assert probe_task.status_code == 404
+
+    # Once linked to the task Cara reads, Cara can request access without seeing page content.
+    post(api, f"pages/{fid}/links", {"target": "task:" + shared_tid, "role": "related"}, token="ben-test")
+    req = post(
+        api,
+        f"pages/{fid}/request-access",
+        {"target": "task:" + shared_tid, "why": "Need to review redlines"},
+        token="cara-test",
+    )
+    assert req == {"requested": True, "can_share": False, "can_request_access": True}
+    # Access request audit activity is visible to maintainers in SQL, hidden from non-maintainers.
+    assert (
+        len(
+            sql(
+                api,
+                f"SELECT detail FROM bot_file_activity WHERE file_id='{fid}' AND action='page.access_requested'",
+                "ben-test",
+            )
+        )
+        == 1
+    )
+    assert (
+        len(sql(api, f"SELECT detail FROM events WHERE target='{fid}' AND action='page.access_requested'", "ana-test"))
+        == 1
+    )
+    assert (
+        sql(api, f"SELECT detail FROM events WHERE target='{fid}' AND action='page.access_requested'", "cara-test")
+        == []
+    )
+
+
+# --------------------------------------------------------------------------- 4. Raw attachment container binding
+
+
+def test_raw_attachment_binds_to_container_preserving_blobs_owner_and_dedup(api):
+    data = b"Confidential attachment bytes"
+    chat = api.post(
+        "/api/v2/uploads/chat/ops",
+        data={"text": "Attached file"},
+        files={"files": ("secret.txt", data, "text/plain")},
+        headers=headers("ben-test"),
+    )
+    assert chat.status_code == 200, chat.text
+    att = chat.json()["message"]["refs"]["attachments"][0]
+    bid = att["id"]
+    cid = chat.json()["conversation"]["id"]
+
+    # blobs.owner is preserved as uploader (human:ben), and Ben can download while in the conversation.
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT owner, digest FROM blobs WHERE id=?", (bid,)).fetchone()
+        assert row["owner"] == "human:ben"
+        digest = row["digest"]
+    assert api.get(att["url"], headers=headers("ben-test")).status_code == 200
+
+    # Uploading identical bytes to a second conversation deduplicates storage by digest while creating a separate blob row.
+    chat2 = api.post(
+        "/api/v2/uploads/chat/ops",
+        data={"text": "Same bytes"},
+        files={"files": ("copy.txt", data, "text/plain")},
+        headers=headers("cara-test"),
+    )
+    assert chat2.status_code == 200, chat2.text
+    bid2 = chat2.json()["message"]["refs"]["attachments"][0]["id"]
+    assert bid2 != bid
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT digest FROM blobs WHERE id=?", (bid2,)).fetchone()[0] == digest
+
+    # Remove Ben from the first conversation (clearing its DM room_key so owner reassigns cleanly) ->
+    # Ben loses download AND SQL access even though blobs.owner == human:ben!
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM thread_members WHERE thread_id=? AND actor='human:ben'", (cid,))
+        c.execute(
+            "INSERT OR IGNORE INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (H.new_id(), cid, "human:cara", "member", "human:cara", H.now(), H.now()),
+        )
+        c.execute(
+            "UPDATE conversations SET owner_id='human:cara', room_key=NULL, audience='members', participants=? WHERE id=?",
+            (json.dumps(["human:cara", "bot:ops"]), cid),
+        )
+    assert api.get(att["url"], headers=headers("ben-test")).status_code == 403
+    assert sql(api, f"SELECT id FROM blobs WHERE id='{bid}'", "ben-test") == []
+    # Cara (now in that conversation) CAN read it.
+    assert api.get(att["url"], headers=headers("cara-test")).status_code == 200
+
+    # Unattached blob (no container reference rows) remains readable by its uploader via blobs.owner.
+    with api.app.state.store.transaction() as c:
+        unattached = blobs_mod.register(c, Identity("human:ben", "human"), digest, len(data), "draft.txt", "text/plain")
+    assert api.get(unattached["url"], headers=headers("ben-test")).status_code == 200
+    assert api.get(unattached["url"], headers=headers("cara-test")).status_code == 403
+    assert sql(api, f"SELECT id FROM blobs WHERE id='{unattached['id']}'", "ben-test") == [[unattached["id"]]]
+
+    # Derivative blobs (thumb/poster in blob_media) inherit their parent blob's container binding too.
+    with api.app.state.store.transaction() as c:
+        thumb = blobs_mod.register(c, Identity("human:ben", "human"), digest, len(data), "thumb.png", "image/png")
+        c.execute(
+            "INSERT OR REPLACE INTO blob_media(blob_id,thumb_blob_id,media_state) VALUES(?,?,'ready')",
+            (bid, thumb["id"]),
+        )
+    assert api.get(thumb["url"], headers=headers("ben-test")).status_code == 403
+    assert api.get(thumb["url"], headers=headers("cara-test")).status_code == 200
+
+
+def test_page_access_container_branches_share_targets_and_reference_checks(api):
+    legal = send(api, "POST", "groups", {"name": "Legal", "add": {"people": ["cara"]}})["id"]
+    open_tid = post(api, "tasks", {"owner": "ops", "title": "Company task", "body": "Open", "private": False})["id"]
+    priv_tid = post(
+        api, "tasks", {"owner": "ops", "title": "Private task", "body": "Secret", "private": True}, token="ben-test"
+    )["id"]
+    _, attempt = turn(api)
+    fid = page(api, attempt, title="Shared target coverage").json()["page"]["file_id"]
+
+    with api.app.state.store.transaction() as c:
+        now = H.now()
+        # Company thread, team thread, bot home, human home, meeting thread, task thread, unknown audience thread
+        for cid, subject, aud, gid, owner_id, tid in (
+            ("c-company", "All hands", "company", None, "human:ana", None),
+            ("c-team", "Legal room", "team", legal, "human:ana", None),
+            ("c-bot-home", "", "home", None, "bot:ops", None),
+            ("c-human-home", "", "home", None, "human:ben", None),
+            ("c-task", "Task thread", "task", None, "human:ben", priv_tid),
+            ("c-entity", "Entity room", "entity", None, "human:ben", None),
+            ("c-plain", "", "members", None, "human:ben", None),
+        ):
+            c.execute(
+                "INSERT INTO conversations(id,kind,subject,scope,owner_id,participants,audience,audience_group_id,task_id,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (cid, "thread", subject, "thread", owner_id, json.dumps([owner_id]), aud, gid, tid, now, now),
+            )
+            c.execute(
+                "INSERT INTO thread_members(id,thread_id,actor,role,added_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                (H.new_id(), cid, "human:ben", "owner", "human:ben", now, now),
+            )
+
+        assert (
+            page_access.container_audience(
+                c, {"scope": "conversation:c-company", "task_id": None, "conversation_id": "c-company", "bot_id": "ops"}
+            )["everyone"]
+            is True
+        )
+        assert page_access.container_audience(
+            c, {"scope": "conversation:c-team", "task_id": None, "conversation_id": "c-team", "bot_id": "ops"}
+        )["teams"] == [legal]
+        assert (
+            page_access.container_audience(
+                c,
+                {"scope": "conversation:c-bot-home", "task_id": None, "conversation_id": "c-bot-home", "bot_id": "ops"},
+            )["everyone"]
+            is True
+        )
+        assert (
+            page_access.container_audience(
+                c,
+                {
+                    "scope": "conversation:c-human-home",
+                    "task_id": None,
+                    "conversation_id": "c-human-home",
+                    "bot_id": "ops",
+                },
+            )["everyone"]
+            is True
+        )
+        assert (
+            page_access.container_audience(
+                c, {"scope": "conversation:c-task", "task_id": None, "conversation_id": "c-task", "bot_id": "ops"}
+            )["everyone"]
+            is False
+        )
+        assert page_access.container_audience(
+            c, {"scope": "conversation:c-entity", "task_id": None, "conversation_id": "c-entity", "bot_id": "ops"}
+        )["people"] == ["ben"]
+        assert (
+            page_access.container_audience(
+                c, {"scope": "conversation:missing", "task_id": None, "conversation_id": None, "bot_id": "ops"}
+            )["people"]
+            == []
+        )
+        assert (
+            page_access.container_audience(
+                c, {"scope": "task:missing-task", "task_id": "missing-task", "conversation_id": None, "bot_id": "ops"}
+            )["people"]
+            == []
+        )
+
+        # container_info branches (task, home, fallback Private chat, bot)
+        assert (
+            page_access.container_info(
+                c, {"scope": "task:" + open_tid, "task_id": open_tid, "conversation_id": None, "bot_id": "ops"}
+            )["label"]
+            == "Company task"
+        )
+        assert (
+            page_access.container_info(c, {"scope": "", "task_id": open_tid, "conversation_id": None, "bot_id": "ops"})[
+                "kind"
+            ]
+            == "task"
+        )
+        assert (
+            page_access.container_info(
+                c,
+                {"scope": "conversation:c-bot-home", "task_id": None, "conversation_id": "c-bot-home", "bot_id": "ops"},
+            )["kind"]
+            == "conversation"
+        )
+        assert (
+            page_access.container_info(
+                c, {"scope": "conversation:c-plain", "task_id": None, "conversation_id": "c-plain", "bot_id": "ops"}
+            )["label"]
+            == "Private chat"
+        )
+
+        # Live meeting target_participants (both private and team) + thread-backed live meeting
+        c.execute(
+            "INSERT INTO live_meetings(id,title,owner_actor,visibility,state,window_ms,started_at,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            ("lm-team", "Team sync", "human:ben", "team", "live", 30000, now, now, now),
+        )
+        c.execute(
+            "INSERT INTO live_meeting_access(meeting_id,actor,added_by,added_at) VALUES(?,?,?,?)",
+            ("lm-team", "human:cara", "human:ben", now),
+        )
+        c.execute(
+            "INSERT INTO live_meeting_bots(meeting_id,bot,joined_by,joined_at) VALUES(?,?,?,?)",
+            ("lm-team", "ops", "human:ben", now),
+        )
+        c.execute(
+            "INSERT INTO live_meetings(id,title,owner_actor,visibility,state,window_ms,started_at,created_at,updated_at,thread_id) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("lm-threaded", "Thread call", "human:ben", "private", "live", 30000, now, now, now, "c-plain"),
+        )
+        assert page_access._live_meeting_audience(c, "lm-team")["everyone"] is True
+        assert page_access._live_meeting_audience(c, "lm-threaded")["people"] == ["ben"]
+        assert page_access._live_meeting_audience(c, "lm-missing")["people"] == []
+
+        ben = Identity("human:ben", "human", "ben@acme.example")
+        canonical, participants = page_access.target_participants(c, api.app.state.auth, ben, "meeting:lm-team")
+        assert canonical == "meeting:lm-team"
+        assert set(participants["people"]) == {"ben", "cara"} and participants["bots"] == ["ops"]
+
+        with pytest.raises(Problem) as bad_target:
+            page_access.target_participants(c, api.app.state.auth, ben, "invalid:123")
+        assert bad_target.value.status == 422
+        with pytest.raises(Problem) as missing_mtg:
+            page_access.target_participants(c, api.app.state.auth, ben, "meeting:no-such-meeting")
+        assert missing_mtg.value.status == 404
+
+        # target_references_page for thread, recorded meeting (via delivery task), and live meeting
+        c.execute(
+            "INSERT INTO messages(id,conversation_id,sender_id,body,refs,created_at,seq) VALUES(?,?,?,?,?,?,1)",
+            (H.new_id(), "c-plain", "human:ben", f"See {fid}", "{}", now),
+        )
+        assert page_access.target_references_page(c, api.app.state.auth, ben, "thread:c-plain", fid) == "thread:c-plain"
+        assert (
+            page_access.target_references_page(c, api.app.state.auth, ben, "meeting:lm-threaded", fid)
+            == "thread:c-plain"
+        )
+        assert page_access.target_references_page(c, api.app.state.auth, ben, "bad", fid) is None
+        meta = json.dumps({"kind": "meeting", "audience": "team"})
+        c.execute(
+            "INSERT INTO meetings(id,title,owner,metadata,created_at,updated_at,review_state) VALUES(?,?,?,?,?,?,?)",
+            ("mtg-ref", "Weekly", "ben@acme.example", meta, now, now, "live"),
+        )
+        c.execute(
+            "INSERT INTO meeting_deliveries(meeting_id,requested_by,sender_name,destination,instructions,task_id,status,requested_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            ("mtg-ref", "human:ben", "Ben", "task", "Follow up", open_tid, "delivered", now),
+        )
+        c.execute(
+            "INSERT OR IGNORE INTO page_links(id,page_id,target,role,created_by,created_at) VALUES(?,?,?,?,?,?)",
+            (H.new_id(), fid, "task:" + open_tid, "related", "human:ben", now),
+        )
+        assert (
+            page_access.target_references_page(c, api.app.state.auth, ben, "meeting:mtg-ref", fid) == "meeting:mtg-ref"
+        )
+
+        # merge_audience + missing_participants edge cases (everyone, teams, bots, person: prefix)
+        assert page_access.merge_audience(page_access.EVERYONE_AUDIENCE, {"people": ["cara"], "teams": [], "bots": []})[
+            1
+        ] == {
+            "people": [],
+            "teams": [],
+            "bots": [],
+        }
+        row = c.execute("SELECT * FROM bot_files WHERE id=?", (fid,)).fetchone()
+        assert page_access.missing_participants(
+            c,
+            api.app.state.auth,
+            row,
+            page_access.EVERYONE_AUDIENCE,
+            {"people": ["cara"], "teams": [legal], "bots": ["finance"]},
+        ) == {
+            "people": [],
+            "teams": [],
+            "bots": [],
+        }
+        missing = page_access.missing_participants(
+            c,
+            api.app.state.auth,
+            row,
+            {"everyone": False, "people": ["ben"], "teams": [], "bots": ["ops"]},
+            {"people": ["cara"], "teams": [legal], "bots": ["finance"]},
+        )
+        assert missing == {"people": ["cara"], "teams": [legal], "bots": ["finance"]}
+        assert page_access._actors_to_audience(c, {"person:ben", "group:" + legal, "bot:ops", ""}) == {
+            "everyone": False,
+            "people": ["ben"],
+            "teams": [legal],
+            "bots": ["ops"],
+        }
+        assert page_access._emails_to_human_actors(c, set()) == set()
+        assert page_access.is_widening_beyond_container(c, row, None) is False
+        assert page_access.audience_mode("not-json") == "inherit"
