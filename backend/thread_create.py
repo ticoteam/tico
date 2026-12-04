@@ -334,11 +334,13 @@ def _open_dm(c: Any, actor: Any, resolved: Any, legacy: Any = True):
             return r[0]
     if not legacy:
         return None
-    # A legacy direct DM (`audience='participants'`) has participants without thread_members rows.
-    # Modern `audience='personal'` threads are matched strictly by `thread_members` above.
+    # A legacy direct DM (`audience='participants'`) or keyed personal bot chat (`audience='personal'` with no
+    # `thread_members` rows) matches by participants. Modern `audience='personal'` member DMs are matched above.
     for r in c.execute(
         "SELECT c.id, c.participants, c.scope, c.owner_id FROM conversations c "
-        "WHERE c.audience='participants' AND c.kind='chat' AND c.task_id IS NULL AND c.parent_id IS NULL "
+        "WHERE (c.audience='participants' OR (c.audience='personal' AND NOT EXISTS ("
+        "SELECT 1 FROM thread_members tm WHERE tm.thread_id=c.id))) "
+        "AND c.kind='chat' AND c.task_id IS NULL AND c.parent_id IS NULL "
         "AND c.closed_at IS NULL AND c.archived_at IS NULL "
         "AND COALESCE(c.scope,'direct') IN ('direct','personal') "
         f"AND EXISTS (SELECT 1 FROM {T._PARTICIPANTS.format(r='c')} WHERE value=?) "  # pyright: ignore[reportPrivateUsage]
