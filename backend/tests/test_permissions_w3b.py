@@ -395,7 +395,7 @@ def test_confirm_card_batch_receipt_recovery_and_target_revision_guards(api, mon
         "ana-test",
     )["action"]
 
-    async def fail_batch(self, method, path, body=None, params=None, key=None):
+    async def fail_batch(self, method, path, body=None, params=None, key=None, step=None):
         raise httpx.ReadTimeout("batch interrupted")
 
     monkeypatch.setattr(assistant.Internal, "call", fail_batch)
@@ -422,3 +422,524 @@ def test_route_policy_helper_edge_cases():
     assert route_policy.assistant_verdict("POST", "/api/v2/tasks", b"not-json") == "run"
     assert route_policy.assistant_verdict("GET", "/api/v2/tasks") == "person"
     assert route_policy.support_allowed("full", "GET", "/api/v2/%2e%2e/bad")[0] is False
+
+
+# ---------------------------------------------------------------------------
+# 4. Sol Round 1 Regression Tests (Blockers 1-7 & Should-fix 1-8)
+# ---------------------------------------------------------------------------
+def test_blocker1_delegated_and_token_callers_cannot_clear_retired_overrides(api, agent_ops):
+    from backend.tests.helpers.agent_ops_parity import act
+    from backend.tests.helpers.assistant import assistant_turn
+
+    # Set a retired restriction first as owner.
+    put(api, "access/rules", {"admin_sql": False, "member_tokens": False}, "ana-test")
+
+    # 1. Owner personal API token is refused on both PUT clear and DELETE retired/{key}.
+    tok = post(api, "me/tokens", {"label": "owner-script"}, "ana-test")["token"]
+    assert api.delete("/api/v2/access/rules/retired/admin_sql", headers=headers(tok)).status_code == 403
+    assert (
+        api.put("/api/v2/access/rules", json={"clear_retired": ["admin_sql"]}, headers=headers(tok)).status_code == 403
+    )
+    assert api.put("/api/v2/access/rules", json={"admin_sql": True}, headers=headers(tok)).status_code == 403
+
+    # 2. Assistant turn cannot clear retired overrides directly OR propose a card for it.
+    _, attempt = assistant_turn(api, "ana-test", "Let admins see SQL again")
+    at = attempt["token"]
+    assert (
+        api.put(
+            "/api/v2/access/rules",
+            json={"admin_sql": True},
+            headers={**headers(at), "X-Tico-On-Behalf-Of": "turn"},
+        ).status_code
+        == 403
+    )
+    assert (
+        api.put(
+            "/api/v2/access/rules",
+            json={"clear_retired": ["admin_sql"]},
+            headers={**headers(at), "X-Tico-On-Behalf-Of": "turn"},
+        ).status_code
+        == 403
+    )
+    assert (
+        api.post(
+            "/api/v2/assistant/actions",
+            json={
+                "summary": "Clear admin_sql",
+                "method": "PUT",
+                "path": "/api/v2/access/rules",
+                "body": {"admin_sql": True},
+            },
+            headers=headers(at),
+        ).status_code
+        == 422
+    )
+    assert (
+        api.delete(
+            "/api/v2/access/rules/retired/admin_sql",
+            headers={**headers(at), "X-Tico-On-Behalf-Of": "turn"},
+        ).status_code
+        == 403
+    )
+
+    # 3. Agent Ops acting for Ana is refused on both PUT clear and DELETE retired/{key}.
+    ana = turn(api, agent_ops, person="ana-test", text="Clear admin_sql override")
+    assert act(api, ana, "PUT", "access/rules", {"admin_sql": True}).status_code == 403
+    assert act(api, ana, "PUT", "access/rules", {"clear_retired": ["admin_sql"]}).status_code == 403
+    assert act(api, ana, "DELETE", "access/rules/retired/admin_sql").status_code == 403
+    finish(api, agent_ops, ana)
+
+    # Restrictions are still intact!
+    assert {o["key"] for o in get(api, "access", "ana-test")["retired_overrides"]} == {"admin_sql", "member_tokens"}
+
+
+def test_blocker2_legacy_and_own_power_rule_names_cannot_bypass_assistant_gate(api):
+    from backend.tests.helpers.assistant import assistant_turn
+
+    # Every own-power rule & legacy spelling maps to "person" on Assistant turns.
+    for key in (
+        "delegated_bots_direct",
+        "assistant_direct",
+        "assistant_approvals",
+        "agent_ops_direct",
+        "botops_direct",
+        "agent_ops_manages_bots",
+        "botops_manages_bots",
+        "managers_manage_reports",
+        "support_access",
+    ):
+        assert assistant.allowed("PUT", "/api/v2/access/rules", {key: False}) == "person", key
+
+    # Live cited Assistant turn is refused 403 person_only for legacy & current own-power rule keys.
+    _, attempt = assistant_turn(api, "ana-test", "Change team rules")
+    at = attempt["token"]
+    for key in (
+        "agent_ops_direct",
+        "agent_ops_manages_bots",
+        "managers_manage_reports",
+        "delegated_bots_direct",
+        "support_access",
+    ):
+        resp = api.put(
+            "/api/v2/access/rules",
+            json={key: False},
+            headers={**headers(at), "X-Tico-On-Behalf-Of": "turn"},
+        )
+        assert resp.status_code == 403 and resp.json()["error"]["code"] == "person_only", (
+            key,
+            resp.status_code,
+            resp.text,
+        )
+
+
+def test_blocker3_delegated_bots_direct_off_gates_ordinary_agent_ops_and_tools_owner(api, agent_ops):
+    from backend import agent_ops_act, route_policy
+
+    off = {"delegated_bots_direct": False}
+    # Ordinary Agent Ops writes become confirm/cards when delegated_bots_direct is off.
+    assert agent_ops_act.classify("POST", "bots/ops/model", {"model": "m"}, off) == "confirm"
+    assert agent_ops_act.card_for_person("POST", "bots/ops/model", {"model": "m"}, off) is True
+    assert agent_ops_act.classify("POST", "threads", {"subject": "s"}, off) == "confirm"
+    assert agent_ops_act.card_for_person("POST", "threads", {"subject": "s"}, off) is True
+    # Tools Owner mutating writes also require confirmation when delegated_bots_direct is off.
+    assert route_policy.agent_ops_card_for_person("POST", "api-tools", {"name": "Stripe"}, off) is True
+    assert route_policy.agent_ops_card_for_person("POST", "bots/ops/tools", {"tool": "t1"}, off) is True
+
+    # Live test: turn delegated_bots_direct off, verify Agent Ops acting for Ana cards a bot model change instead of running directly.
+    put(api, "access/rules", {"delegated_bots_direct": False}, "ana-test")
+    from backend.tests.helpers.agent_ops_parity import act
+
+    bot_rev = get(api, "bots/ops", "ana-test")["revision"]
+    ana = turn(api, agent_ops, person="ana-test", text="Change ops model")
+    res = act(api, ana, "POST", "bots/ops/model", {"model": "gpt-4o-mini", "expected_revision": bot_rev})
+    assert res.status_code == 200 and res.json().get("needs_confirm") is True, res.text
+    finish(api, agent_ops, ana)
+
+
+def test_blocker4_former_owner_cannot_commit_confirmed_provider_write(api):
+    from backend import auth as auth_mod
+
+    # Ana creates a pending Confirm card for PUT /api/v2/providers, then transfers ownership to Ben.
+    with api.app.state.store.transaction() as c:
+        ana_id = api.app.state.auth.identity_for_actor(c, "human:ana")
+        room = assistant.chat_room(c, api.app.state.store.settings, ana_id)
+        card = assistant.create_proposal(
+            c,
+            api.app.state.store.settings,
+            ana_id,
+            room,
+            "botops",
+            "Update providers",
+            "PUT",
+            "/api/v2/providers",
+            {"enabled": []},
+            routes=api.app.routes,
+        )["action"]
+
+    rev = get(api, "access", "ana-test")["owner"]["revision"]
+    post(
+        api,
+        "access/owner",
+        {"person": "ben", "previous_owner_bot_admin": True, "expected_revision": rev, "confirm": True},
+        "ana-test",
+    )
+
+    # 1. Confirm claim invalidates immediately because Ana is no longer the live owner.
+    resp = api.post(f"/api/v2/assistant/actions/{card['id']}/confirm", json={}, headers=headers("ana-test"))
+    assert resp.status_code == 403 and resp.json()["error"]["code"] == "invalidated", resp.text
+
+    # 2. Even if an in-flight confirmed Identity already held role='owner', validate_identity fences it inside the write lock!
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE assistant_actions SET status='running', running_since=?, confirm_hash='h1' WHERE id=?",
+            (H.now(), card["id"]),
+        )
+        stale_owner = auth_mod.Identity(
+            "human:ana",
+            "owner",
+            email="ana@acme.example",
+            via="botops",
+            confirmed=True,
+            action_id=card["id"],
+            confirm_hash="h1",
+        )
+        try:
+            auth_mod.validate_identity(c, stale_owner)
+            raise AssertionError("Expected validate_identity to reject former owner")
+        except Exception as exc:
+            assert getattr(exc, "status", None) == 403
+
+
+def test_blocker5_and_blocker6_refusal_receipt_is_failed_and_inflight_writes_are_fenced(api):
+    from backend import auth as auth_mod
+
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Refusal receipt target", "Body.", "bot:ops")
+
+    # Blocker 5: A rolled-back _refusal receipt in idempotency MUST recover as `failed`, NEVER `done`!
+    card = post(
+        api,
+        "assistant/actions",
+        {"summary": "Refused write", "path": f"/api/v2/tasks/{task['id']}/comments", "body": {"text": "blocked"}},
+        "ana-test",
+    )["action"]
+    old_ts = H.shift(H.now(), seconds=-(assistant.RUNNING_TTL_S + 30))
+    refusal_payload = json.dumps(
+        {"_refusal": {"code": "version", "detail": "Stale version", "status": 409, "extra": {}}}
+    )
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE assistant_actions SET status='running', running_since=? WHERE id=?", (old_ts, card["id"]))
+        c.execute(
+            "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",
+            ("human:ana", card["path"], "assistant-" + card["id"], "h", refusal_payload, H.now()),
+        )
+    rec = post(api, f"assistant/actions/{card['id']}/reconcile", {"resolution": "check"}, "ana-test")
+    assert rec["outcome"] == "failed" and rec["action"]["status"] == "failed", rec
+    assert "Stale version" in (rec["action"]["result"]["error"] or "")
+
+    # Blocker 6: Running card refuses acknowledge_failed (409), and late write after expiry is fenced in validate_identity!
+    card2 = post(
+        api,
+        "assistant/actions",
+        {"summary": "In-flight write", "path": f"/api/v2/tasks/{task['id']}/comments", "body": {"text": "late"}},
+        "ana-test",
+    )["action"]
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE assistant_actions SET status='running', running_since=?, confirm_hash='secret-h' WHERE id=?",
+            (H.now(), card2["id"]),
+        )
+    # While still running, acknowledge_failed is refused 409.
+    refused_ack = api.post(
+        f"/api/v2/assistant/actions/{card2['id']}/reconcile",
+        json={"resolution": "acknowledge_failed"},
+        headers=headers("ana-test"),
+    )
+    assert refused_ack.status_code == 409, refused_ack.text
+
+    # Once card leaves running (e.g. expired to outcome_unknown), in-flight confirmed identity is fenced with 409.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE assistant_actions SET status='outcome_unknown', confirm_hash=NULL WHERE id=?", (card2["id"],))
+        in_flight = auth_mod.Identity(
+            "human:ana",
+            "owner",
+            email="ana@acme.example",
+            via="assistant",
+            confirmed=True,
+            action_id=card2["id"],
+            confirm_hash="secret-h",
+        )
+        try:
+            auth_mod.validate_identity(c, in_flight)
+            raise AssertionError("Expected validate_identity to fence non-running confirmed card")
+        except Exception as exc:
+            assert getattr(exc, "status", None) == 409
+
+    # If a 2xx receipt exists on outcome_unknown, even acknowledge_failed resolves to `done` (never overwrites committed receipt).
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",
+            ("human:ana", card2["path"], "assistant-" + card2["id"], "h", '{"ok": true}', H.now()),
+        )
+    late_done = post(
+        api, f"assistant/actions/{card2['id']}/reconcile", {"resolution": "acknowledge_failed"}, "ana-test"
+    )
+    assert late_done["outcome"] == "done" and late_done["action"]["status"] == "done", late_done
+
+
+def test_blocker7_tasks_delegation_origin_hidden_from_api_and_guarded_sql(api, agent_ops):
+    from backend.tests.helpers.agent_ops_parity import act
+
+    ben = turn(api, agent_ops, person="ben-test", text="Create a task")
+    tid = act(api, ben, "POST", "tasks", {"title": "Private origin task", "body": "Body.", "owner": "bot:ops"}).json()[
+        "task"
+    ]["id"]
+    finish(api, agent_ops, ben)
+
+    # Task JSON endpoints never expose `delegation_origin`.
+    shown = get(api, f"tasks/{tid}", "cara-test")["task"]
+    assert "delegation_origin" not in shown
+    listed = get(api, "tasks", "cara-test")["tasks"]
+    match = next(t for t in listed if t["id"] == tid)
+    assert "delegation_origin" not in match
+
+    # Guarded SQL hides `tasks.delegation_origin` from both explicit SELECT and SELECT *.
+    explicit_sql = api.post(
+        "/api/v2/sql",
+        json={"sql": f"SELECT delegation_origin FROM tasks WHERE id='{tid}'"},
+        headers=headers("ben-test"),
+    )
+    assert explicit_sql.status_code in (400, 403, 422), explicit_sql.text
+    star_sql = post(api, "sql", {"sql": f"SELECT * FROM tasks WHERE id='{tid}'"}, "ben-test")
+    assert "delegation_origin" not in (star_sql.get("columns") or [])
+
+
+def test_should_fix_1_2_3_batch_precheck_partial_reconcile_and_body_step_binding(api, monkeypatch):
+    with api.app.state.store.transaction() as c:
+        t1 = H.task_create(c, "human:ana", "Batch SF 1", "Body.", "bot:ops")
+        t2 = H.task_create(c, "human:ana", "Batch SF 2", "Body.", "bot:ops")
+
+    # Should-fix 1: Batch claim invalidates BEFORE step 0 runs if step 1 has a stale target version!
+    batch_stale = post(
+        api,
+        "assistant/actions",
+        {
+            "summary": "Batch with stale step 1",
+            "path": assistant.BATCH_PATH,
+            "body": {
+                "actions": [
+                    {"method": "POST", "path": f"/api/v2/tasks/{t1['id']}/comments", "body": {"text": "Must NOT run"}},
+                    {
+                        "method": "POST",
+                        "path": f"/api/v2/tasks/{t2['id']}",
+                        "body": {"title": "New", "version": t2["version"]},
+                    },
+                ]
+            },
+        },
+        "ana-test",
+    )["action"]
+    post(api, f"tasks/{t2['id']}", {"title": "Bumped", "version": t2["version"]}, "ana-test")
+    resp = api.post(f"/api/v2/assistant/actions/{batch_stale['id']}/confirm", json={}, headers=headers("ana-test"))
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "version_conflict", resp.text
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM messages WHERE body='Must NOT run'").fetchone()[0] == 0, (
+            "Step 0 should never have dispatched!"
+        )
+
+    # Should-fix 2: Batch _settle preserves known 4xx outcomes and reconcile(check) persists updated progress.
+    batch_prog = post(
+        api,
+        "assistant/actions",
+        {
+            "summary": "Batch partial progress",
+            "path": assistant.BATCH_PATH,
+            "body": {
+                "actions": [
+                    {"method": "POST", "path": f"/api/v2/tasks/{t1['id']}/comments", "body": {"text": "s0"}},
+                    {"method": "POST", "path": f"/api/v2/tasks/{t2['id']}/comments", "body": {"text": "s1"}},
+                    {"method": "POST", "path": f"/api/v2/tasks/{t2['id']}/comments", "body": {"text": "s2"}},
+                ]
+            },
+        },
+        "ana-test",
+    )["action"]
+    calls = {"n": 0}
+
+    async def partial_call(self, method, path, body=None, params=None, key=None, step=None):
+        idx = calls["n"]
+        calls["n"] += 1
+        if idx == 0:
+            return httpx.Response(422, json={"error": {"code": "bad", "detail": "Step 0 validation failed"}})
+        if idx == 1:
+            return httpx.Response(200, json={"ok": True})
+        raise httpx.ReadTimeout("Step 2 dropped")
+
+    monkeypatch.setattr(assistant.Internal, "call", partial_call)
+    settled = post(api, f"assistant/actions/{batch_prog['id']}/confirm", {}, "ana-test")["action"]
+    assert settled["status"] == "outcome_unknown"
+    assert settled["result"]["failed_steps"] == [0]
+    assert settled["result"]["completed_steps"] == [1]
+    assert settled["result"]["unknown_steps"] == [2]
+
+    # Step 2 later commits a receipt -> reconcile(check) discovers it and resolves to `done` while keeping step 0's error!
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",
+            (
+                "human:ana",
+                f"/api/v2/tasks/{t2['id']}/comments",
+                f"assistant-{batch_prog['id']}-2",
+                "h",
+                '{"ok":true}',
+                H.now(),
+            ),
+        )
+    rec = post(api, f"assistant/actions/{batch_prog['id']}/reconcile", {"resolution": "check"}, "ana-test")
+    assert rec["outcome"] == "done" and rec["action"]["status"] == "done"
+    assert rec["action"]["result"]["failed_steps"] == [0]
+    assert rec["action"]["result"]["completed_steps"] == [1, 2]
+
+    # Should-fix 3: Confirmed dispatch rejects mismatched JSON body or missing/wrong step index!
+    single = post(
+        api,
+        "assistant/actions",
+        {"summary": "Bound body", "path": f"/api/v2/tasks/{t1['id']}/comments", "body": {"text": "Exact text"}},
+        "ana-test",
+    )["action"]
+    secret = "test-confirm-secret-12345"
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE assistant_actions SET status='running', running_since=?, confirm_hash=? WHERE id=?",
+            (H.now(), assistant.digest(secret), single["id"]),
+        )
+    bad_body = api.post(
+        f"/api/v2/tasks/{t1['id']}/comments",
+        json={"text": "Tampered text"},
+        headers={**headers("ana-test"), "x-tico-assistant-action": f"{single['id']}.{secret}"},
+    )
+    assert bad_body.status_code == 403, bad_body.text
+    # Batch step mismatch rejected 403
+    batch_bind = post(
+        api,
+        "assistant/actions",
+        {
+            "summary": "Two same-path steps",
+            "path": assistant.BATCH_PATH,
+            "body": {
+                "actions": [
+                    {"method": "POST", "path": f"/api/v2/tasks/{t1['id']}/comments", "body": {"text": "Step A"}},
+                    {"method": "POST", "path": f"/api/v2/tasks/{t1['id']}/comments", "body": {"text": "Step B"}},
+                ]
+            },
+        },
+        "ana-test",
+    )["action"]
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE assistant_actions SET status='running', running_since=?, confirm_hash=? WHERE id=?",
+            (H.now(), assistant.digest(secret), batch_bind["id"]),
+        )
+    no_step = api.post(
+        f"/api/v2/tasks/{t1['id']}/comments",
+        json={"text": "Step A"},
+        headers={**headers("ana-test"), "x-tico-assistant-action": f"{batch_bind['id']}.{secret}"},
+    )
+    assert no_step.status_code == 403, no_step.text
+    wrong_step = api.post(
+        f"/api/v2/tasks/{t1['id']}/comments",
+        json={"text": "Step B"},
+        headers={
+            **headers("ana-test"),
+            "x-tico-assistant-action": f"{batch_bind['id']}.{secret}",
+            "x-tico-assistant-step": "0",
+        },
+    )
+    assert wrong_step.status_code == 403, wrong_step.text
+
+
+def test_should_fix_4_5_7_8_unverified_citation_filed_for_bot_rules_replay_and_get_expire(api):
+    from backend import agent_ops_act, store as store_mod
+    from backend.tests.helpers.assistant import assistant_turn
+
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "SF4578 target", "Body.", "bot:ops")
+
+    # Should-fix 4: Unverified X-Tico-On-Behalf-Of header is NEVER stamped into delegation_origin.cited!
+    _, attempt = assistant_turn(api, "ana-test", "Propose a comment")
+    forged = api.post(
+        "/api/v2/assistant/actions",
+        json={"summary": "Forged citation", "path": f"/api/v2/tasks/{task['id']}/comments", "body": {"text": "hi"}},
+        headers={**headers(attempt["token"]), "X-Tico-On-Behalf-Of": "forged-private-msg-999"},
+    )
+    assert forged.status_code == 200, forged.text
+    assert forged.json()["action"]["delegation_origin"]["cited"] == ""
+
+    # Should-fix 5: Tampering with tasks.delegation_origin NEVER influences agent_ops_act authority (write-only provenance)!
+    with api.app.state.store.transaction() as c:
+        spoofed = json.dumps({"principal": "bot:ops", "delegate": "bot:botops", "via": "botops", "kind": "carried"})
+        c.execute("UPDATE tasks SET delegation_origin=? WHERE id=?", (spoofed, task["id"]))
+        import inspect
+
+        src = inspect.getsource(agent_ops_act)
+        assert "SELECT delegation_origin" not in src
+        fb = src[src.index("def filed_for_bot") : src.index("def lending_carried")]
+        assert "delegation_origin" not in fb
+
+    # Should-fix 7: Pre-upgrade PUT /api/v2/access/rules idempotency receipt replays cleanly (200, not 409).
+    pre_upgrade_body = {
+        "assistant_direct": None,
+        "assistant_approvals": None,
+        "agent_ops_direct": None,
+        "agent_ops_manages_bots": None,
+        "admin_credentials": None,
+        "members_store_credentials": None,
+        "admin_sql": None,
+        "member_tokens": None,
+        "health_monitor_reports": None,
+        "bot_reports_direct": None,
+        "bots_go_ahead": None,
+        "support_access": None,
+        "topic_fresh": True,
+        "managers_manage_reports": None,
+        "org_rule_checks": None,
+        "go_ahead_days": None,
+        "task_stale_hours": None,
+        "report_creates_per_week": None,
+        "report_archives_per_week": None,
+    }
+    legacy_hash = store_mod.digest(store_mod.encode(pre_upgrade_body))
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",
+            (
+                "human:ana",
+                "/api/v2/access/rules",
+                "pre-upgrade-rules-key",
+                legacy_hash,
+                json.dumps({"replayed": True}),
+                H.now(),
+            ),
+        )
+    replay = api.put(
+        "/api/v2/access/rules",
+        json={"topic_fresh": True},
+        headers={**headers("ana-test"), "Idempotency-Key": "pre-upgrade-rules-key"},
+    )
+    assert replay.status_code == 200 and replay.json() == {"replayed": True}, replay.text
+
+    # Should-fix 8 (backend): GET /api/v2/assistant/actions/{aid} expires a stale running card to `outcome_unknown`.
+    stale_card = post(
+        api,
+        "assistant/actions",
+        {"summary": "Stuck running", "path": f"/api/v2/tasks/{task['id']}/comments", "body": {"text": "stuck"}},
+        "ana-test",
+    )["action"]
+    old_ts = H.shift(H.now(), seconds=-(assistant.RUNNING_TTL_S + 30))
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE assistant_actions SET status='running', running_since=? WHERE id=?",
+            (old_ts, stale_card["id"]),
+        )
+    shown = get(api, f"assistant/actions/{stale_card['id']}", "ana-test")["action"]
+    assert shown["status"] == "outcome_unknown", shown

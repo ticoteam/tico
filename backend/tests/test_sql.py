@@ -1189,8 +1189,13 @@ def test_materialized_visibility_matches_the_predicate_and_never_survives_a_requ
     def compare(who):
         with store.read() as c:
             predicate = auth.task_sql(c, who)
+            hidden = S.HIDDEN.get('tasks', ())
             expected = json.dumps(
-                [dict(r) for r in c.execute('SELECT * FROM tasks WHERE ' + predicate + ' ORDER BY id')], sort_keys=True
+                [
+                    {k: v for k, v in dict(r).items() if k not in hidden}
+                    for r in c.execute('SELECT * FROM tasks WHERE ' + predicate + ' ORDER BY id')
+                ],
+                sort_keys=True,
             )
             conn = S.connect(store.settings.db_path, c, auth, who)
             try:

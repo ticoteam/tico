@@ -35,12 +35,32 @@ def _sample_path(template: str) -> str:
     return _PARAM.sub(fill, template)
 
 
-def test_no_catchall_wildcard_in_route_policy():
-    """Neither ROUTE_POLICIES nor DOMAIN_POLICIES may contain a catch-all wildcard pattern."""
+def test_no_catchall_or_suffix_wildcards_in_route_policy():
+    """Neither ROUTE_POLICIES nor DOMAIN_POLICIES may contain catch-all or suffix wildcards (`.*`, `(?:/.*)?`)."""
     forbidden = {".*", ".+", ".*?", ".+?", "(?:/.*)?", "/.*"}
     for entry in (*route_policy.ROUTE_POLICIES, *route_policy.DOMAIN_POLICIES):
         assert entry.pattern not in forbidden, f"Catch-all pattern forbidden: {entry}"
-        assert not entry.pattern.startswith(".*"), f"Wildcard prefix forbidden: {entry}"
+        assert ".*" not in entry.pattern, f"Suffix/embedded `.*` wildcard forbidden in classify table: {entry}"
+        assert not entry.pattern.endswith("(?:/.*)?"), f"Suffix wildcard forbidden: {entry}"
+    for entry in route_policy.DOMAIN_POLICIES:
+        assert entry.method in ("POST", "PUT", "PATCH", "DELETE"), (
+            f"DOMAIN_POLICIES entries must declare an explicit mutating HTTP method: {entry}"
+        )
+
+
+def test_unknown_leaves_and_methods_fail_closed():
+    """Fabricated unknown leaves or wrong HTTP methods under existing namespaces MUST return None."""
+    for method, path in (
+        ("POST", "/api/v2/tasks/t1/nonexistent-action"),
+        ("DELETE", "/api/v2/bots/b1/nonexistent"),
+        ("POST", "/api/v2/providers/nonexistent"),
+        ("POST", "/api/v2/access/nonexistent"),
+        ("POST", "/api/v2/assistant/nonexistent"),
+        ("DELETE", "/api/v2/sql"),
+        ("DELETE", "/api/v2/access/rules"),
+        ("PATCH", "/api/v2/access/owner"),
+    ):
+        assert route_policy.classify_route(method, path) is None, f"Should fail closed: {method} {path}"
 
 
 def test_every_mutating_api_v2_route_is_classified(api):
@@ -107,13 +127,17 @@ def test_tools_delegation_and_support_access_zero_drift():
         ("app", "POST", "/api/v2/computers/r1/restart", True),
         ("app", "POST", "/api/v2/subscriptions/refresh", True),
         ("app", "GET", "/api/v2/attempts/a1/capture", False),
+        ("app", "HEAD", "/api/v2/attempts/a1/capture", False),
         ("app", "GET", "/api/v2/computers/r1/logins/l1", False),
         ("app", "POST", "/api/v2/tasks", False),
         ("full", "GET", "/api/v2/support/access", False),
         ("full", "POST", "/api/v2/access/owner", False),
         ("full", "POST", "/api/v2/me/tokens", False),
         ("full", "GET", "/api/v2/assistant", False),
+        ("full", "HEAD", "/api/v2/assistant", False),
         ("full", "GET", "/api/v2/calendar/upcoming", False),
+        ("full", "HEAD", "/api/v2/calendar/upcoming", False),
+        ("full", "DELETE", "/api/v2/access/rules/retired/admin_sql", False),
         ("full", "PUT", "/api/v2/access/rules", True),
     ):
         allowed, _ = route_policy.support_allowed(tier, method, path)
@@ -172,3 +196,8 @@ def test_dynamic_route_body_refiners_are_consistent():
     # 5. POST access/humans/{pid}
     assert assistant.allowed("POST", "/api/v2/access/humans/ben", {"role": "admin"}) == "person"
     assert assistant.allowed("POST", "/api/v2/access/humans/ben", {"team": "Ops"}) == "run"
+
+    # 6. /me/signature stays person-only and excluded from Agent Ops proposable routes
+    assert assistant.allowed("PUT", "/api/v2/me/signature", {"signature": "hi"}) == "person"
+    assert route_policy.is_proposable("PUT", "/api/v2/me/signature", None, "botops") is False
+    assert route_policy.is_proposable("PUT", "/api/v2/me/signature", None, "assistant") is False

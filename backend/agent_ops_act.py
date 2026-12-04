@@ -326,9 +326,9 @@ def classify(method, path, body=None, rules=None, to_bot=None):
     return route_policy.agent_ops_classify(method, path, body=body, rules=rules, to_bot=to_bot)
 
 
-def person_only(method, path):
-    """Why Agent Ops acting for a person may not make this call (the route hands a secret's value back), or ""."""
-    return route_policy.agent_ops_person_only(method, path)
+def person_only(method, path, body=None):
+    """Why Agent Ops acting for a person may not make this call (hands a secret back or clears a retired override), or ""."""
+    return route_policy.agent_ops_person_only(method, path, body=body)
 
 
 def owner_only(method, path, body=None):
@@ -616,7 +616,7 @@ def default_delegable(method, path, body=None, query=None, resolve=None):
         )
     # The person's own card or plain refusal (`card_for_person`, `person_only`) reaches a client that sends no
     # header too, not Agent Ops' own 403.
-    if route_policy.agent_ops_always(method, path) or person_only(method, path):
+    if route_policy.agent_ops_always(method, path) or person_only(method, path, body):
         return True
     return classify(method, path, body) in ("do", "confirm")
 
@@ -1166,12 +1166,7 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
     def filed_for_bot(c, task_id, who):
         """The bot a task was filed for, when Agent Ops filed it with rights that bot's hand-off lent (carried_request):
         it lends what that bot's rights do, never the person's, or a carried call could file itself a task that lends
-        everything. None for any other task."""
-        task = H.task(c, task_id)
-        stamped = H._json((task or {}).get("delegation_origin"), {})
-        if isinstance(stamped, dict) and stamped.get("kind") == "carried":
-            cited = H.message(c, stamped.get("cited") or "")
-            return cited["recipient_id"] if cited and H.is_bot(cited["recipient_id"]) else who.actor
+        everything. None for any other task. Uses only trusted task.create handoff records (never provenance)."""
         made = c.execute(
             "SELECT detail FROM events WHERE action='task.create' AND target=? ORDER BY created_at,id LIMIT 1",
             (task_id,),
@@ -1494,7 +1489,7 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
                 f"Name it by its id to act for a person (not by #number or an encoded address): {request.url.path}",
                 403,
             )
-        why = person_only(method, path)
+        why = person_only(method, path, body)
         if why:
             raise Problem(
                 "person_only",
@@ -1504,6 +1499,20 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             )
         body = {k: v for k, v in body.items() if k != "on_behalf_of"} if isinstance(body, dict) else {}
         rules = team_rules.load(c)
+
+        # When `delegated_bots_direct` is off, Tools Owner mutating calls must never run directly:
+        # propose a Confirm card if the route supports one, else refuse `confirm_required`.
+        if (
+            acting.via == tools_delegation.VIA
+            and method not in ("GET", "HEAD", "OPTIONS")
+            and not rules.get("delegated_bots_direct", True)
+        ):
+            if not assistant_valid(method, path, settings, AGENT_OPS):
+                raise Problem(
+                    "confirm_required",
+                    "Delegated direct writes are turned off; ask the person to make this Tools change themselves",
+                    403,
+                )
 
         def lowers():
             assert path is not None  # a route's path normalizes; lowers only runs for one
@@ -1531,6 +1540,12 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             method, path, body, rules, lowers, force_confirm=gateway_key_address_change or bool(moved)
         ):
             return None
+        if not assistant_valid(method, path, settings, AGENT_OPS):
+            raise Problem(
+                "confirm_required",
+                "Delegated direct writes are turned off; ask the person to make this change themselves",
+                403,
+            )
         # Told at once, not handed a card that fails on the tap: first in the catalogue's words, which know whose a
         # trigger, webhook or computer is (backend/settings_catalog.py).
         said = settings_catalog.raw_refusal(c, auth, acting, method, path, body, settings.public_url)

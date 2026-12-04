@@ -36,8 +36,8 @@ NO_READ = re.compile(
 
 DETAIL_PERSON_ONLY = ": its value never goes to a bot, so Agent Ops does not do this for you."
 
-# Team rules governing the Assistant's own direct-write power: never changed by an Assistant turn.
-ASSISTANT_RULES = ("delegated_bots_direct", "assistant_direct", "assistant_approvals")
+# Team rules governing delegated bots' own powers or inbound support access: never changed by an Assistant turn.
+ASSISTANT_RULES = (*team_rules.OWN_POWER_RULES, "support_access")
 
 # Fields on POST /api/v2/access/(humans|people)/{pid} that only the owner signed in may change on an Assistant turn.
 ROLE_FIELDS = ("role", "bot_admin")
@@ -119,21 +119,10 @@ def _p(
 # Declarative Route-Policy Table (specific routes across all 5 surfaces)
 # ---------------------------------------------------------------------------
 ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
-    # --- Support access & personal-only pages (refused to both support tiers) ---
-    _p(None, r"support/access(?:/.*)?", who_may="admin", default_tier="human_only", support_cap="none"),
-    _p("GET", r"assistant", who_may="caller", default_tier="exempt", support_cap="none"),
-    _p("GET", r"calendar/upcoming", who_may="caller", default_tier="exempt", support_cap="none"),
+    _p(None, r"assistant", who_may="caller", default_tier="exempt", support_cap="none"),
+    _p(None, r"calendar/upcoming", who_may="caller", default_tier="exempt", support_cap="none"),
     _p(None, r"logout", who_may="public", default_tier="public", support_cap="none"),
     _p(None, r"local-signin", who_may="public", default_tier="public", support_cap="none"),
-    _p(None, r"oauth(?:/.*)?", who_may="public", default_tier="public", support_cap="none", assistant="person"),
-    _p(None, r"mcp/oauth.*", who_may="public", default_tier="public", support_cap="none"),
-    _p(
-        None,
-        r"access/tokens(?:/.*)?",
-        who_may="admin",
-        default_tier="human_only",
-        support_cap="none",
-    ),
     _p("POST", r"oks/" + _S + r"/use", who_may="caller", default_tier="human_only", support_cap="none"),
     _p(
         None,
@@ -157,7 +146,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         default_tier="confirm",
         proposable=("assistant", "botops"),
     ),
-    # --- Access, ownership, company rules, people & groups ---
     _p(
         "POST",
         r"access/owner",
@@ -167,15 +155,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         always_card=True,
         assistant="person",
         proposable=("botops",),
-        owner_only=True,
-    ),
-    _p(
-        None,
-        r"access/owner(?:/.*)?",
-        who_may="owner",
-        default_tier="human_only",
-        support_cap="none",
-        assistant="person",
         owner_only=True,
     ),
     _p(
@@ -192,8 +171,11 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         rf"access/rules/retired/{_S}",
         who_may="owner",
         default_tier="human_only",
+        support_cap="none",
+        agent_ops="person_only",
         assistant="person",
         owner_only=True,
+        person_only_reason="Only the owner clears a retired rule override in Settings",
     ),
     _p(
         "PUT",
@@ -301,7 +283,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"groups", who_may="admin", default_tier="direct", agent_ops="do"),
     _p("PATCH", rf"groups/{_S}", who_may="admin", default_tier="direct", agent_ops="do"),
     _p("PUT", rf"org/order/{_S}", who_may="admin", default_tier="direct", agent_ops="do"),
-    # --- Personal tokens, service keys, signature ---
     _p(
         "POST",
         r"me/tokens",
@@ -320,7 +301,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         support_cap="none",
         proposable=("botops",),
     ),
-    _p(None, r"me/tokens(?:/.*)?", who_may="caller", default_tier="human_only", support_cap="none"),
     _p(
         "POST",
         r"service-keys",
@@ -329,9 +309,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         support_cap="none",
         assistant="person",
     ),
-    _p(None, r"service-keys(?:/.*)?", who_may="owner", default_tier="human_only", support_cap="none"),
-    _p(None, r"me/signature", who_may="caller", default_tier="confirm", proposable=("botops",)),
-    # --- Credentials, API tools, Website tools, MCP tools ---
+    _p(None, r"me/signature", who_may="caller", default_tier="human_only", assistant="person"),
     _p("GET", r"credentials", who_may="caller", default_tier="direct", tools_owner=True),
     _p("POST", r"credentials", who_may="caller", default_tier="direct", stores_secret=True),
     _p(
@@ -398,13 +376,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p(None, rf"api-tools/{_S}/sign-in", who_may="admin", default_tier="human_only", assistant="person"),
     _p("PATCH", r"api-tools/billing", who_may="admin", default_tier="confirm", assistant="card"),
-    _p(
-        None,
-        rf"api-tools(?:/{_S}(?:/(?:keys|paste|settings)(?:/.*)?)?)?",
-        who_may="admin",
-        default_tier="direct",
-        stores_secret=True,
-    ),
     _p("POST", r"mcp-tools", who_may="admin", default_tier="direct", tools_owner=True),
     _p(
         "GET",
@@ -417,13 +388,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p(
         "POST",
         rf"website-tools/{_S}/accounts/{_S}/code",
-        who_may="admin",
-        default_tier="human_only",
-        assistant="person",
-    ),
-    _p(
-        None,
-        rf"website-tools/{_S}/accounts/{_S}/browser(?:/.*)?",
         who_may="admin",
         default_tier="human_only",
         assistant="person",
@@ -442,7 +406,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         default_tier="direct",
         stores_secret=True,
     ),
-    # --- Providers, Gateway, Usage Limits, Pools, Subscriptions ---
     _p(
         "PUT",
         r"providers",
@@ -484,7 +447,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         owner_only=True,
         stores_secret=True,
     ),
-    _p(None, r"providers(?:/.*)?", who_may="owner", default_tier="direct", stores_secret=True),
     _p(
         "PUT",
         r"usage/limits",
@@ -518,8 +480,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         admin_only=True,
     ),
     _p("POST", r"subscriptions/refresh", who_may="admin", default_tier="confirm", support_cap="app", assistant="card"),
-    _p(None, r"subscriptions(?:/.*)?", who_may="admin", default_tier="confirm", assistant="card"),
-    _p(None, r"runner-subscription-refreshes(?:/.*)?", who_may="runner", default_tier="exempt", assistant="card"),
     _p(
         "DELETE",
         rf"model-subscriptions/{_S}",
@@ -528,9 +488,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         agent_ops="do",
         assistant="person",
     ),
-    _p(None, r"model-subscriptions(?:/.*)?", who_may="admin", default_tier="human_only", assistant="person"),
     _p(None, r"runner-model-subscription-refresh", who_may="runner", default_tier="exempt", assistant="person"),
-    # --- Bots, lifecycle, repos, tools, access ---
     _p(
         "POST",
         r"bots",
@@ -692,7 +650,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("PUT", rf"bots/{_S}/repositories", who_may="admin", default_tier="direct", agent_ops="do"),
     _p("PUT", rf"bots/{_S}/github-repos", who_may="admin", default_tier="direct", agent_ops="do"),
     _p("PUT", rf"bots/{_S}/subscriptions", who_may="bot", default_tier="direct", agent_ops="do"),
-    # --- Repositories & GitHub ---
     _p("PUT", rf"repositories/{_S}/{_S}", who_may="admin", default_tier="direct", agent_ops="do"),
     _p("PUT", r"repositories/settings", who_may="admin", default_tier="direct", agent_ops="do"),
     _p("POST", r"repositories/refresh", who_may="admin", default_tier="direct", agent_ops="do"),
@@ -710,7 +667,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p(None, r"github/app/replace-lost-key", who_may="owner", default_tier="human_only", assistant="person"),
     _p(None, r"github/token", who_may="admin", default_tier="human_only", support_cap="none", stores_secret=True),
-    # --- Computers, Runners, Enrollments, Pairings, Cloud Machines ---
     _p(
         "POST",
         r"enrollments",
@@ -731,14 +687,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         default_tier="human_only",
         support_cap="none",
         agent_ops="do",
-        assistant="person",
-    ),
-    _p(
-        None,
-        r"agents/pairings(?:/.*)?",
-        who_may="public",
-        default_tier="public",
-        support_cap="none",
         assistant="person",
     ),
     _p(
@@ -790,21 +738,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         assistant="person",
     ),
     _p(
-        None,
-        rf"computers/{_S}/logins(?:/.*)?",
-        who_may="admin",
-        default_tier="human_only",
-        support_read_refused=True,
-        assistant="person",
-    ),
-    _p(
-        None,
-        rf"computers/{_S}/(?:shared-key|logouts(?:/.*)?|keys(?:/.*)?)",
-        who_may="admin",
-        default_tier="human_only",
-        assistant="person",
-    ),
-    _p(
         "POST",
         rf"(?:runners|computers)/{_S}/(?:member-bots|browser-host)",
         who_may="admin",
@@ -821,21 +754,12 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         agent_ops="confirm",
         proposable=("botops",),
     ),
-    _p("GET", rf"attempts/{_S}/capture", who_may="caller", default_tier="exempt", support_read_refused=True),
+    _p(None, rf"attempts/{_S}/capture", who_may="caller", default_tier="exempt", support_read_refused=True),
     _p(
         None,
         rf"runner-logins/{_S}/(?:report|subscription)",
         who_may="runner",
         default_tier="exempt",
-        assistant="person",
-    ),
-    _p(None, r"runner-claude-logins(?:/.*)?", who_may="runner", default_tier="exempt", assistant="person"),
-    _p(
-        None,
-        r"runner-[a-z-]*credential[a-z-]*(?:/.*)?",
-        who_may="runner",
-        default_tier="exempt",
-        support_cap="none",
         assistant="person",
     ),
     _p(
@@ -862,7 +786,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         assistant="card",
         proposable=("botops",),
     ),
-    # --- Threads, Messages, Chat, Calls, Notes ---
     _p("POST", r"threads", who_may="caller", default_tier="direct", agent_ops="threads"),
     _p("PATCH", rf"threads/{_S}", who_may="caller", default_tier="direct", agent_ops="threads"),
     _p(
@@ -912,7 +835,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         agent_ops="do",
     ),
     _p("DELETE", rf"calls/{_S}/bots/{_S}", who_may="caller", default_tier="direct", agent_ops="do"),
-    # --- Tasks, Docs, Linked-Docs, Pages, Files, Tags ---
     _p(
         "POST",
         r"tasks",
@@ -995,7 +917,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p("POST", r"tags", who_may="caller", default_tier="direct", agent_ops="do"),
     _p("POST", rf"tags/{_S}(?:/instances)?", who_may="caller", default_tier="direct", agent_ops="do"),
-    # --- Automations, Triggers, Webhooks, Hooks, Rules, Screening, Releases ---
     _p(
         "POST",
         r"automations",
@@ -1087,7 +1008,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("PUT", rf"system-routines/{_S}", who_may="admin", default_tier="direct", agent_ops="do"),
     _p("POST", rf"system-routines/{_S}/run", who_may="admin", default_tier="direct", agent_ops="do"),
     _p("POST", r"general-manager/turn-(?:on|off)", who_may="owner", default_tier="direct", agent_ops="do"),
-    # --- Goals, KPIs, Proposals, Seats, Team-Build, Market ---
     _p("POST", r"goals", who_may="caller", default_tier="direct", agent_ops="do", carried=True),
     _p("POST", rf"goals/{_S}", who_may="caller", default_tier="direct", agent_ops="do", carried=True),
     _p(
@@ -1140,7 +1060,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         proposable=("assistant", "botops"),
     ),
     _p("POST", r"market/spend/research", who_may="caller", default_tier="confirm", assistant="card"),
-    # --- Mail, Letters, Postal, Inboxes, Slack, Directory, Google, Meetings, Finance ---
     _p(
         "PUT",
         r"letters/settings",
@@ -1279,18 +1198,9 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         support_cap="none",
         assistant="person",
     ),
-    _p(None, r"directory(?:/.*)?", who_may="owner", default_tier="human_only", assistant="person"),
     _p(None, r"mail/google/connect", who_may="caller", default_tier="human_only", assistant="person"),
-    _p(None, r"google/workspace(?:/.*)?", who_may="admin", default_tier="human_only", assistant="person"),
     _p(None, r"google/oauth-client", who_may="owner", default_tier="human_only", assistant="person"),
     _p(None, r"google/permissions", who_may="admin", default_tier="human_only", assistant="person"),
-    _p(
-        None,
-        r"finance/(?:connections|books/connect)(?:/.*)?",
-        who_may="admin",
-        default_tier="human_only",
-        assistant="person",
-    ),
     _p("POST", rf"meetings/{_S}/delete", who_may="caller", default_tier="direct", agent_ops="do"),
     _p("POST", r"meetings/granola/sync", who_may="caller", default_tier="direct", agent_ops="do"),
     _p("POST", rf"meetings/{_S}/review", who_may="caller", default_tier="direct", agent_ops="do"),
@@ -1306,7 +1216,6 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         agent_ops="do",
     ),
     _p("POST", r"health/bot-access/dismiss", who_may="caller", default_tier="direct", agent_ops="do"),
-    # --- Assistant, Support, System, Settings, Skills, SQL, Push ---
     _p("POST", r"assistant/batch", who_may="caller", default_tier="confirm", proposable=("assistant", "botops")),
     _p(None, r"assistant/settings", who_may="caller", default_tier="human_only", assistant="person"),
     _p(
@@ -1369,172 +1278,1821 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"settings/turn-budgets", who_may="admin", default_tier="direct", agent_ops="do"),
     _p("POST", r"settings/turn-levels", who_may="admin", default_tier="confirm", proposable=("botops",)),
     _p("POST", rf"settings/history/{_S}/undo", who_may="owner", default_tier="direct", agent_ops="do"),
-    _p(
-        None, r"skills/devices(?:/.*)?", who_may="public", default_tier="public", support_cap="none", assistant="person"
-    ),
     _p(None, r"push/subscriptions", who_may="caller", default_tier="human_only", assistant="person"),
     _p(None, r"sql", who_may="admin", default_tier="human_only", assistant="person"),
 )
 
-
 # ---------------------------------------------------------------------------
-# Explicit Domain Policies (covers remaining mutating `/api/v2/` families; NO catch-all!)
+# Fail-closed subtree security denials (evaluated by Support/Assistant/Agent Ops;
+# NEVER used by `classify_route` so unknown leaves under sensitive prefixes still fail completeness!)
 # ---------------------------------------------------------------------------
-DOMAIN_POLICIES: tuple[RoutePolicy, ...] = (
-    # Public / self-authenticated webhook & proxy endpoints
-    _p(None, r"hooks(?:/.*)?", who_may="public", default_tier="public", note="Signed incoming trigger hooks"),
-    _p("POST", r"github/webhook", who_may="public", default_tier="public", note="HMAC-signed GitHub webhook"),
-    _p("POST", r"growth/in(?:/.*)?", who_may="public", default_tier="public", note="HMAC-signed growth source ingest"),
-    _p(
-        "POST",
-        r"listening/sources/.+/items",
-        who_may="public",
-        default_tier="public",
-        note="Token-signed listening push",
-    ),
-    _p(None, r"tool-proxy/.+", who_may="public", default_tier="public", note="Run-signed tool proxy relay"),
-    # Runner / agent execution plumbing
-    _p(None, r"attempts(?:/.*)?", who_may="runner", default_tier="exempt", note="Runner attempt lifecycle"),
-    _p(None, r"jobs(?:/.*)?", who_may="runner", default_tier="exempt", note="Runner job leasing & reconciliation"),
-    _p(None, r"runners(?:/.*)?", who_may="runner", default_tier="exempt", note="Runner registration & telemetry"),
-    _p(None, r"runner-browser-commands(?:/.*)?", who_may="runner", default_tier="exempt", note="Runner browser relay"),
-    _p(None, r"runner-harness-actions(?:/.*)?", who_may="runner", default_tier="exempt", note="Runner harness reports"),
-    _p(None, r"runner-logins(?:/.*)?", who_may="runner", default_tier="exempt", note="Runner model login reports"),
-    _p(None, r"agents(?:/.*)?", who_may="runner", default_tier="exempt", note="Agent heartbeat & connector lifecycle"),
-    _p("PUT", r"heartbeat", who_may="runner", default_tier="exempt", note="Runner heartbeat"),
-    _p("POST", r"mcp", who_may="caller", default_tier="exempt", note="MCP HTTP envelope (inner tool calls checked)"),
-    # Explicitly classified domain families (route handlers enforce object-level rights)
-    _p(None, r"access-requests(?:/.*)?", who_may="caller", default_tier="direct", note="Access request workflow"),
-    _p(None, r"alerts(?:/.*)?", who_may="caller", default_tier="direct", note="User & company alert preferences"),
-    _p(None, r"answers(?:/.*)?", who_may="caller", default_tier="direct", note="Task answer undo"),
-    _p(None, r"api-tools(?:/.*)?", who_may="admin", default_tier="direct", note="API tool management"),
-    _p(None, r"app-view(?:/.*)?", who_may="admin", default_tier="human_only", note="Bot read-only app view"),
-    _p(None, r"ask-ingest(?:/.*)?", who_may="admin", default_tier="direct", note="Ask ingest settings"),
-    _p(None, r"assistant(?:/.*)?", who_may="caller", default_tier="direct", note="Assistant chat & actions"),
-    _p(None, r"automations(?:/.*)?", who_may="caller", default_tier="direct", note="Automations & held runs"),
-    _p(None, r"batch(?:/.*)?", who_may="caller", default_tier="direct", note="Batch task operations"),
-    _p(None, r"bots(?:/.*)?", who_may="bot", default_tier="direct", note="Bot configuration & runtime endpoints"),
-    _p(None, r"brand(?:/.*)?", who_may="admin", default_tier="direct", note="Brand draft & publishing"),
-    _p(None, r"browser(?:/.*)?", who_may="caller", default_tier="direct", note="Browser tool commands"),
-    _p(None, r"calendar(?:/.*)?", who_may="caller", default_tier="direct", note="Calendar events & settings"),
-    _p(None, r"calls(?:/.*)?", who_may="caller", default_tier="direct", note="Voice/video calls"),
-    _p(None, r"cards(?:/.*)?", who_may="caller", default_tier="direct", note="Structured cards"),
-    _p(None, r"changelog(?:/.*)?", who_may="caller", default_tier="direct", note="Changelog read marker"),
-    _p(None, r"chat(?:/.*)?", who_may="caller", default_tier="direct", note="Bot direct chats"),
-    _p(None, r"ci(?:/.*)?", who_may="caller", default_tier="direct", note="CI permits"),
-    _p(None, r"cloud-agents(?:/.*)?", who_may="admin", default_tier="confirm", note="Cloud agent provisioning"),
-    _p(None, r"cloud-machines(?:/.*)?", who_may="admin", default_tier="confirm", note="Cloud machine settings"),
-    _p(None, r"company(?:/.*)?", who_may="admin", default_tier="confirm", note="Company controls & server connection"),
+SECURITY_PREFIX_DENIALS: tuple[RoutePolicy, ...] = (
+    _p(None, r"support/access(?:/.*)?", who_may="admin", default_tier="human_only", support_cap="none"),
+    _p(None, r"oauth(?:/.*)?", who_may="public", default_tier="public", support_cap="none", assistant="person"),
+    _p(None, r"mcp/oauth.*", who_may="public", default_tier="public", support_cap="none"),
     _p(
         None,
-        r"computer-subscriptions(?:/.*)?",
+        r"access/tokens(?:/.*)?",
+        who_may="admin",
+        default_tier="human_only",
+        support_cap="none",
+    ),
+    _p(
+        None,
+        r"access/owner(?:/.*)?",
+        who_may="owner",
+        default_tier="human_only",
+        support_cap="none",
+        assistant="person",
+        owner_only=True,
+    ),
+    _p(None, r"me/tokens(?:/.*)?", who_may="caller", default_tier="human_only", support_cap="none"),
+    _p(None, r"service-keys(?:/.*)?", who_may="owner", default_tier="human_only", support_cap="none"),
+    _p(
+        None,
+        rf"api-tools(?:/{_S}(?:/(?:keys|paste|settings)(?:/.*)?)?)?",
         who_may="admin",
         default_tier="direct",
-        note="Computer subscription map",
+        stores_secret=True,
     ),
-    _p(None, r"computers(?:/.*)?", who_may="admin", default_tier="direct", note="Computer controls"),
-    _p(None, r"conversations(?:/.*)?", who_may="caller", default_tier="direct", note="Conversation management"),
-    _p(None, r"credential-requests(?:/.*)?", who_may="caller", default_tier="direct", note="Credential drop requests"),
-    _p(None, r"credentials(?:/.*)?", who_may="admin", default_tier="direct", note="Vault credential management"),
-    _p(None, r"databases(?:/.*)?", who_may="admin", default_tier="direct", note="Database audit"),
-    _p(None, r"decisions(?:/.*)?", who_may="caller", default_tier="direct", note="Decision records"),
-    _p(None, r"doc-sources(?:/.*)?", who_may="caller", default_tier="direct", note="Document sources"),
-    _p(None, r"docs(?:/.*)?", who_may="caller", default_tier="direct", note="Documents"),
-    _p(None, r"email(?:/.*)?", who_may="caller", default_tier="direct", note="Email send queue & policies"),
-    _p(None, r"entities(?:/.*)?", who_may="caller", default_tier="direct", note="Directory entities"),
-    _p(None, r"external(?:/.*)?", who_may="admin", default_tier="direct", note="External sync"),
-    _p(None, r"factories(?:/.*)?", who_may="caller", default_tier="direct", note="Factories"),
-    _p(None, r"feedback(?:/.*)?", who_may="caller", default_tier="direct", note="Bot work feedback"),
-    _p(None, r"file-reviews(?:/.*)?", who_may="caller", default_tier="direct", note="File reviews"),
-    _p(None, r"files(?:/.*)?", who_may="caller", default_tier="direct", note="Files & uploads"),
-    _p(None, r"finance(?:/.*)?", who_may="admin", default_tier="confirm", note="Finance module"),
-    _p(None, r"flow(?:/.*)?", who_may="caller", default_tier="direct", note="Flow opinions"),
-    _p(None, r"gateway(?:/.*)?", who_may="caller", default_tier="direct", note="Tico AI Gateway calls"),
-    _p(None, r"github(?:/.*)?", who_may="admin", default_tier="direct", note="GitHub integration"),
-    _p(None, r"goal-proposals(?:/.*)?", who_may="caller", default_tier="direct", note="Goal proposals"),
-    _p(None, r"goals(?:/.*)?", who_may="caller", default_tier="direct", note="Goals"),
-    _p(None, r"google(?:/.*)?", who_may="admin", default_tier="direct", note="Google integrations"),
-    _p(None, r"grokbot(?:/.*)?", who_may="admin", default_tier="direct", note="Grokbot sync"),
-    _p(None, r"groups(?:/.*)?", who_may="admin", default_tier="direct", note="Groups"),
-    _p(None, r"growth(?:/.*)?", who_may="caller", default_tier="direct", note="Growth module"),
-    _p(None, r"health(?:/.*)?", who_may="caller", default_tier="direct", note="Health checks & dismissals"),
-    _p(None, r"hosted-servers(?:/.*)?", who_may="admin", default_tier="confirm", note="Hosted server controls"),
-    _p(None, r"humans(?:/.*)?", who_may="caller", default_tier="direct", note="Human profile & availability"),
-    _p(None, r"imports(?:/.*)?", who_may="caller", default_tier="direct", note="Transcript & data imports"),
-    _p(None, r"inbound(?:/.*)?", who_may="caller", default_tier="direct", note="Inbound inboxes & phone requests"),
-    _p(None, r"issue-sync(?:/.*)?", who_may="admin", default_tier="direct", note="Issue sync maps"),
-    _p(None, r"kpis(?:/.*)?", who_may="caller", default_tier="direct", note="KPIs"),
-    _p(None, r"learnings(?:/.*)?", who_may="caller", default_tier="direct", note="Learnings"),
-    _p(None, r"letters(?:/.*)?", who_may="admin", default_tier="confirm", note="Physical letters"),
-    _p(None, r"librarian(?:/.*)?", who_may="admin", default_tier="direct", note="Librarian controls"),
-    _p(None, r"listening(?:/.*)?", who_may="caller", default_tier="direct", note="Listening sources"),
-    _p(None, r"live-meetings(?:/.*)?", who_may="caller", default_tier="direct", note="Live meeting sessions"),
-    _p(None, r"mail(?:/.*)?", who_may="caller", default_tier="direct", note="Mail drafts, labels & organization"),
-    _p(None, r"mailboxes(?:/.*)?", who_may="caller", default_tier="direct", note="Mailbox management"),
-    _p(None, r"maintenance(?:/.*)?", who_may="admin", default_tier="direct", note="Maintenance controls"),
-    _p(None, r"market(?:/.*)?", who_may="caller", default_tier="direct", note="Market module"),
-    _p(None, r"mcp-tools(?:/.*)?", who_may="admin", default_tier="direct", note="MCP tool probes"),
-    _p(None, r"me(?:/.*)?", who_may="caller", default_tier="direct", note="Self profile endpoints"),
-    _p(None, r"meetings(?:/.*)?", who_may="caller", default_tier="direct", note="Meetings"),
-    _p(None, r"messages(?:/.*)?", who_may="caller", default_tier="direct", note="Messages"),
-    _p(None, r"modules(?:/.*)?", who_may="admin", default_tier="direct", note="Module toggles"),
-    _p(None, r"monitors(?:/.*)?", who_may="caller", default_tier="direct", note="Monitor previews"),
-    _p(None, r"needs-you(?:/.*)?", who_may="caller", default_tier="direct", note="Needs-you inbox actions"),
-    _p(None, r"notes(?:/.*)?", who_may="caller", default_tier="direct", note="Notes"),
-    _p(None, r"outbound-actions(?:/.*)?", who_may="admin", default_tier="confirm", note="Outbound send gate"),
-    _p(None, r"outcome-stats(?:/.*)?", who_may="admin", default_tier="direct", note="Outcome stats readers"),
-    _p(None, r"page-chat(?:/.*)?", who_may="bot", default_tier="direct", note="Page owner chat cards"),
-    _p(None, r"page-history(?:/.*)?", who_may="caller", default_tier="direct", note="Page history"),
-    _p(None, r"page-owners(?:/.*)?", who_may="admin", default_tier="direct", note="Page owner assignments"),
-    _p(None, r"pages(?:/.*)?", who_may="caller", default_tier="direct", note="Pages & page data"),
-    _p(None, r"pins(?:/.*)?", who_may="caller", default_tier="direct", note="Pins"),
-    _p(None, r"pipeline-notes(?:/.*)?", who_may="caller", default_tier="direct", note="Pipeline notes"),
-    _p(None, r"pipelines(?:/.*)?", who_may="caller", default_tier="direct", note="Pipelines"),
-    _p(None, r"places(?:/.*)?", who_may="caller", default_tier="direct", note="Place ordering"),
-    _p(None, r"postal(?:/.*)?", who_may="admin", default_tier="confirm", note="Postal mail"),
-    _p(None, r"preferences(?:/.*)?", who_may="caller", default_tier="direct", note="User preferences"),
-    _p(None, r"presence(?:/.*)?", who_may="caller", default_tier="direct", note="Presence heartbeat"),
-    _p(None, r"products(?:/.*)?", who_may="caller", default_tier="direct", note="Products"),
-    _p(None, r"proposals(?:/.*)?", who_may="caller", default_tier="direct", note="Proposals"),
-    _p(None, r"push(?:/.*)?", who_may="caller", default_tier="human_only", note="Push subscriptions"),
-    _p(None, r"questions(?:/.*)?", who_may="caller", default_tier="direct", note="Question marks"),
-    _p(None, r"reach(?:/.*)?", who_may="admin", default_tier="direct", note="Bot reach rules"),
-    _p(None, r"repositories(?:/.*)?", who_may="admin", default_tier="direct", note="Repositories"),
-    _p(None, r"risks(?:/.*)?", who_may="caller", default_tier="direct", note="Risks"),
-    _p(None, r"rule-breaks(?:/.*)?", who_may="caller", default_tier="direct", note="Org rule break answers"),
-    _p(None, r"rule-due(?:/.*)?", who_may="caller", default_tier="direct", note="Org rule due reviews"),
-    _p(None, r"rule-holds(?:/.*)?", who_may="caller", default_tier="direct", note="Org rule holds"),
-    _p(None, r"rule-sources(?:/.*)?", who_may="admin", default_tier="direct", note="Org rule sources"),
-    _p(None, r"rules(?:/.*)?", who_may="caller", default_tier="direct", note="Org rules"),
-    _p(None, r"screen-actions(?:/.*)?", who_may="caller", default_tier="direct", note="Screen navigation actions"),
-    _p(None, r"seats(?:/.*)?", who_may="caller", default_tier="direct", note="Recruiting seats"),
-    _p(None, r"settings(?:/.*)?", who_may="caller", default_tier="direct", note="Settings catalog & history"),
-    _p(None, r"setup(?:/.*)?", who_may="owner", default_tier="direct", note="Initial setup & onboarding"),
-    _p(None, r"skills(?:/.*)?", who_may="caller", default_tier="direct", note="Skills catalog & installs"),
-    _p(None, r"slack(?:/.*)?", who_may="admin", default_tier="direct", note="Slack integration"),
-    _p(None, r"stage-rules(?:/.*)?", who_may="caller", default_tier="direct", note="Pipeline stage rules"),
-    _p(None, r"stages(?:/.*)?", who_may="caller", default_tier="direct", note="Pipeline stage sorting"),
-    _p(None, r"strategy(?:/.*)?", who_may="owner", default_tier="direct", note="Strategy drafts"),
-    _p(None, r"support(?:/.*)?", who_may="caller", default_tier="direct", note="Outbound support & diagnostics"),
-    _p(None, r"system(?:/.*)?", who_may="owner", default_tier="direct", note="System controls"),
-    _p(None, r"task-bulk(?:/.*)?", who_may="caller", default_tier="direct", note="Bulk task edits"),
-    _p(None, r"task-caps(?:/.*)?", who_may="admin", default_tier="direct", note="Task caps"),
-    _p(None, r"task-rules(?:/.*)?", who_may="caller", default_tier="direct", note="Task rules"),
-    _p(None, r"tasks(?:/.*)?", who_may="caller", default_tier="direct", note="Tasks"),
-    _p(None, r"team(?:/.*)?", who_may="owner", default_tier="human_only", note="Team icon upload"),
-    _p(None, r"team-build(?:/.*)?", who_may="caller", default_tier="direct", note="Team build suggestions"),
-    _p(None, r"threads(?:/.*)?", who_may="caller", default_tier="direct", note="Threads"),
-    _p(None, r"tool-guides(?:/.*)?", who_may="caller", default_tier="direct", note="Tool guides"),
-    _p(None, r"tool-templates(?:/.*)?", who_may="caller", default_tier="direct", note="Tool template classifier"),
-    _p(None, r"tools-chat(?:/.*)?", who_may="bot", default_tier="direct", note="Tools chat key-grant proposals"),
-    _p(None, r"triggers(?:/.*)?", who_may="caller", default_tier="direct", note="Incoming triggers"),
-    _p(None, r"updates(?:/.*)?", who_may="caller", default_tier="direct", note="Updates"),
-    _p(None, r"uploads(?:/.*)?", who_may="caller", default_tier="direct", note="File & chat uploads"),
-    _p(None, r"usage(?:/.*)?", who_may="admin", default_tier="confirm", note="Usage limits & queue controls"),
-    _p(None, r"wakes(?:/.*)?", who_may="caller", default_tier="direct", note="Wake retries"),
-    _p(None, r"web-timings(?:/.*)?", who_may="caller", default_tier="exempt", note="Client performance timings"),
-    _p(None, r"webhooks(?:/.*)?", who_may="caller", default_tier="direct", note="Outgoing webhooks"),
-    _p(None, r"website-tools(?:/.*)?", who_may="admin", default_tier="direct", note="Website tools"),
+    _p(
+        None,
+        rf"website-tools/{_S}/accounts/{_S}/browser(?:/.*)?",
+        who_may="admin",
+        default_tier="human_only",
+        assistant="person",
+    ),
+    _p(None, r"providers(?:/.*)?", who_may="owner", default_tier="direct", stores_secret=True),
+    _p(None, r"subscriptions(?:/.*)?", who_may="admin", default_tier="confirm", assistant="card"),
+    _p(None, r"runner-subscription-refreshes(?:/.*)?", who_may="runner", default_tier="exempt", assistant="card"),
+    _p(None, r"model-subscriptions(?:/.*)?", who_may="admin", default_tier="human_only", assistant="person"),
+    _p(
+        None,
+        r"agents/pairings(?:/.*)?",
+        who_may="public",
+        default_tier="public",
+        support_cap="none",
+        assistant="person",
+    ),
+    _p(
+        None,
+        rf"computers/{_S}/logins(?:/.*)?",
+        who_may="admin",
+        default_tier="human_only",
+        support_read_refused=True,
+        assistant="person",
+    ),
+    _p(
+        None,
+        rf"computers/{_S}/(?:shared-key|logouts(?:/.*)?|keys(?:/.*)?)",
+        who_may="admin",
+        default_tier="human_only",
+        assistant="person",
+    ),
+    _p(None, r"runner-claude-logins(?:/.*)?", who_may="runner", default_tier="exempt", assistant="person"),
+    _p(
+        None,
+        r"runner-[a-z-]*credential[a-z-]*(?:/.*)?",
+        who_may="runner",
+        default_tier="exempt",
+        support_cap="none",
+        assistant="person",
+    ),
+    _p(None, r"directory(?:/.*)?", who_may="owner", default_tier="human_only", assistant="person"),
+    _p(None, r"google/workspace(?:/.*)?", who_may="admin", default_tier="human_only", assistant="person"),
+    _p(
+        None,
+        r"finance/(?:connections|books/connect)(?:/.*)?",
+        who_may="admin",
+        default_tier="human_only",
+        assistant="person",
+    ),
+    _p(
+        None, r"skills/devices(?:/.*)?", who_may="public", default_tier="public", support_cap="none", assistant="person"
+    ),
+)
+
+SURFACE_POLICIES: tuple[RoutePolicy, ...] = ROUTE_POLICIES + SECURITY_PREFIX_DENIALS
+
+# ---------------------------------------------------------------------------
+# Explicit Endpoint Policies (covers every remaining mutating `/api/v2/` route;
+# explicit HTTP method + explicit endpoint shape only — ZERO suffix wildcards!)
+# ---------------------------------------------------------------------------
+
+
+def _domain_routes(
+    who_may: str,
+    default_tier: str,
+    note: str,
+    specs: tuple[tuple[str, str], ...],
+) -> tuple[RoutePolicy, ...]:
+    """Build explicit per-(method, shape) RoutePolicy entries for a domain family (no suffix wildcards)."""
+    return tuple(
+        _p(method, pattern, who_may=who_may, default_tier=default_tier, note=note) for method, pattern in specs
+    )
+
+
+DOMAIN_POLICIES: tuple[RoutePolicy, ...] = (
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'access routes',
+        (('POST', r"access/humans/[^/]+/invite"),),
+    ),
+    *_domain_routes(
+        'owner',
+        'human_only',
+        'access routes',
+        (('POST', r"access/owner/email"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Access request workflow',
+        (
+            ('POST', r"access-requests"),
+            ('POST', r"access-requests/[^/]+/decline"),
+            ('POST', r"access-requests/[^/]+/grant"),
+            ('POST', r"access-requests/[^/]+/take-back"),
+        ),
+    ),
+    *_domain_routes(
+        'public',
+        'public',
+        'agents routes',
+        (('POST', r"agents/pairings"),),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'Agent heartbeat & connector lifecycle',
+        (('POST', r"agents/heartbeat"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'User & company alert preferences',
+        (
+            ('DELETE', r"alerts/me/phone"),
+            ('POST', r"alerts/me/phone"),
+            ('POST', r"alerts/me/phone/confirm"),
+            ('POST', r"alerts/me/test"),
+            ('PUT', r"alerts/company"),
+            ('PUT', r"alerts/me"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Task answer undo',
+        (('POST', r"answers/[^/]+/undo"),),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'API tool management',
+        (
+            ('POST', r"api-tools/[^/]+/check"),
+            ('POST', r"api-tools/[^/]+/ungroup"),
+            ('PUT', r"api-tools/[^/]+/template"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'api-tools routes',
+        (
+            ('DELETE', r"api-tools/[^/]+"),
+            ('DELETE', r"api-tools/[^/]+/keys/[^/]+"),
+            ('PATCH', r"api-tools/[^/]+/keys/[^/]+"),
+            ('POST', r"api-tools/[^/]+/keys"),
+            ('POST', r"api-tools/[^/]+/paste"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'api-tools routes',
+        (('POST', r"api-tools/[^/]+/sign-in"),),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'Bot read-only app view',
+        (('POST', r"app-view"),),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Ask ingest settings',
+        (
+            ('DELETE', r"ask-ingest/settings"),
+            ('PUT', r"ask-ingest/settings"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Assistant chat & actions',
+        (
+            ('DELETE', r"assistant/learned/[^/]+"),
+            ('DELETE', r"assistant/viewers/[^/]+"),
+            ('PATCH', r"assistant/learned/[^/]+"),
+            ('POST', r"assistant/actions"),
+            ('POST', r"assistant/actions/[^/]+/cancel"),
+            ('POST', r"assistant/actions/[^/]+/confirm"),
+            ('POST', r"assistant/actions/[^/]+/withdraw"),
+            ('POST', r"assistant/changes/[^/]+/restore"),
+            ('POST', r"assistant/learned"),
+            ('POST', r"assistant/messages"),
+            ('POST', r"assistant/morning"),
+            ('POST', r"assistant/viewers"),
+            ('PUT', r"assistant/viewers/learned"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'human_only',
+        'assistant routes',
+        (('POST', r"assistant/settings"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'exempt',
+        'attempts routes',
+        (('POST', r"attempts/[^/]+/capture"),),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'Runner attempt lifecycle',
+        (
+            ('POST', r"attempts/[^/]+/background-done"),
+            ('POST', r"attempts/[^/]+/complete"),
+            ('POST', r"attempts/[^/]+/diagnostics"),
+            ('POST', r"attempts/[^/]+/events"),
+            ('POST', r"attempts/[^/]+/inputs"),
+            ('POST', r"attempts/[^/]+/inputs/[^/]+/ack"),
+            ('POST', r"attempts/[^/]+/late-reply"),
+            ('POST', r"attempts/[^/]+/renew"),
+            ('POST', r"attempts/[^/]+/skills/receipt"),
+            ('POST', r"attempts/[^/]+/start-place"),
+            ('POST', r"attempts/[^/]+/started"),
+            ('POST', r"attempts/[^/]+/thread"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Automations & held runs',
+        (('POST', r"automations/[^/]+/held"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Batch task operations',
+        (
+            ('POST', r"batch"),
+            ('POST', r"batch/[^/]+/abandon"),
+            ('POST', r"batch/[^/]+/commit"),
+            ('POST', r"batch/[^/]+/next"),
+            ('POST', r"batch/[^/]+/respond"),
+        ),
+    ),
+    *_domain_routes(
+        'bot',
+        'direct',
+        'Bot configuration & runtime endpoints',
+        (
+            ('DELETE', r"bots/[^/]+/cloud-machine"),
+            ('DELETE', r"bots/[^/]+/tool-guides/[^/]+"),
+            ('PATCH', r"bots/[^/]+/task-tabs/widgets/[^/]+"),
+            ('POST', r"bots/[^/]+/browser-exit"),
+            ('POST', r"bots/[^/]+/cloud-machine/wake"),
+            ('POST', r"bots/[^/]+/dream"),
+            ('POST', r"bots/[^/]+/mail-check"),
+            ('POST', r"bots/[^/]+/mail-settings"),
+            ('POST', r"bots/[^/]+/manages-reports"),
+            ('POST', r"bots/[^/]+/memory/report"),
+            ('POST', r"bots/[^/]+/memory/seen"),
+            ('POST', r"bots/[^/]+/output-style"),
+            ('POST', r"bots/[^/]+/profile"),
+            ('POST', r"bots/[^/]+/release"),
+            ('POST', r"bots/[^/]+/status"),
+            ('POST', r"bots/[^/]+/stop"),
+            ('POST', r"bots/[^/]+/template/refresh"),
+            ('POST', r"bots/[^/]+/turns-at-once"),
+            ('POST', r"bots/[^/]+/verbosity"),
+            ('PUT', r"bots/[^/]+/email-sending-policy"),
+            ('PUT', r"bots/[^/]+/task-tabs"),
+            ('PUT', r"bots/[^/]+/tool-guides/[^/]+"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Brand draft & publishing',
+        (
+            ('POST', r"brand/check"),
+            ('POST', r"brand/publish"),
+            ('PUT', r"brand/draft"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Browser tool commands',
+        (
+            ('POST', r"browser/commands"),
+            ('POST', r"browser/needs-you"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Calendar events & settings',
+        (
+            ('DELETE', r"calendar/events/.+"),
+            ('PATCH', r"calendar/events/.+"),
+            ('POST', r"calendar/absences"),
+            ('POST', r"calendar/appointments"),
+            ('POST', r"calendar/events"),
+            ('POST', r"calendar/events/.+/response"),
+            ('POST', r"calendar/shared"),
+            ('PUT', r"calendar/settings"),
+            ('PUT', r"calendar/shared/[^/]+/access"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Voice/video calls',
+        (
+            ('DELETE', r"calls/[^/]+/stage"),
+            ('PATCH', r"calls/[^/]+"),
+            ('POST', r"calls/[^/]+/bot-notes"),
+            ('POST', r"calls/[^/]+/follow-ups"),
+            ('POST', r"calls/[^/]+/join"),
+            ('POST', r"calls/[^/]+/ring"),
+            ('POST', r"calls/[^/]+/token"),
+            ('PUT', r"calls/[^/]+/stage"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Structured cards',
+        (
+            ('DELETE', r"cards/[^/]+"),
+            ('PATCH', r"cards/[^/]+"),
+            ('POST', r"cards"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Changelog read marker',
+        (('POST', r"changelog/read"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Bot direct chats',
+        (('POST', r"chat/[^/]+/new"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'CI permits',
+        (
+            ('POST', r"ci/extensions"),
+            ('POST', r"ci/permits"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'confirm',
+        'Cloud agent provisioning',
+        (
+            ('POST', r"cloud-agents/[^/]+/add"),
+            ('POST', r"cloud-agents/[^/]+/request"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'confirm',
+        'Company controls & server connection',
+        (
+            ('POST', r"company"),
+            ('POST', r"company/pause"),
+            ('POST', r"company/resume"),
+            ('POST', r"company/server-connection"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Computer subscription map',
+        (('PUT', r"computer-subscriptions"),),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Computer controls',
+        (
+            ('DELETE', r"computers/[^/]+/performance"),
+            ('POST', r"computers/[^/]+/browser-exit"),
+            ('POST', r"computers/[^/]+/gateway-fallback"),
+            ('POST', r"computers/[^/]+/harness-actions"),
+            ('POST', r"computers/[^/]+/harness-choices"),
+            ('POST', r"computers/[^/]+/performance"),
+            ('POST', r"computers/[^/]+/removals"),
+            ('POST', r"computers/[^/]+/screen/sessions"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'computers routes',
+        (
+            ('POST', r"computers/[^/]+/keys"),
+            ('POST', r"computers/[^/]+/keys/clear"),
+            ('POST', r"computers/[^/]+/logins/[^/]+/code"),
+            ('POST', r"computers/[^/]+/logouts"),
+            ('POST', r"computers/[^/]+/shared-key"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Conversation management',
+        (
+            ('POST', r"conversations"),
+            ('POST', r"conversations/[^/]+/goal"),
+            ('POST', r"conversations/[^/]+/messages"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'credential-imports routes',
+        (('POST', r"credential-imports"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Credential drop requests',
+        (
+            ('POST', r"credential-requests"),
+            ('POST', r"credential-requests/[^/]+/cancel"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'credential-requests routes',
+        (('POST', r"credential-requests/[^/]+/save"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'credential-set routes',
+        (('POST', r"credential-set"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'credentials routes',
+        (('POST', r"credentials/[^/]+"),),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Database audit',
+        (('POST', r"databases/audit"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Decision records',
+        (
+            ('POST', r"decisions"),
+            ('POST', r"decisions/outcome"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Document sources',
+        (
+            ('PATCH', r"doc-sources/[^/]+"),
+            ('POST', r"doc-sources"),
+            ('POST', r"doc-sources/[^/]+/refresh"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Documents',
+        (
+            ('POST', r"docs/ask"),
+            ('POST', r"docs/import"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Email send queue & policies',
+        (
+            ('DELETE', r"email/inboxes/[^/]+/suppressed-recipients/[^/]+"),
+            ('POST', r"email/sends"),
+            ('POST', r"email/sends/[^/]+/cancel"),
+            ('PUT', r"email/inboxes/[^/]+/sending-policy"),
+            ('PUT', r"email/sending-policy"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Directory entities',
+        (
+            ('POST', r"entities"),
+            ('POST', r"entities/external-refs"),
+            ('POST', r"entities/link-types"),
+            ('POST', r"entities/links"),
+            ('POST', r"entities/merge"),
+            ('POST', r"entities/names"),
+            ('POST', r"entities/notes"),
+            ('POST', r"entities/owner"),
+            ('POST', r"entities/status"),
+            ('POST', r"entities/types"),
+            ('POST', r"entities/types/[^/]+/attributes"),
+            ('POST', r"entities/unlink"),
+            ('POST', r"entities/unmerge"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'External sync',
+        (('POST', r"external/sync"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Factories',
+        (('POST', r"factories"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Bot work feedback',
+        (
+            ('DELETE', r"feedback/[^/]+"),
+            ('POST', r"feedback"),
+            ('POST', r"feedback/[^/]+/rule"),
+            ('POST', r"feedback/[^/]+/rule-draft"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'File reviews',
+        (('POST', r"file-reviews"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Files & uploads',
+        (
+            ('PATCH', r"files/[^/]+/metadata"),
+            ('PATCH', r"files/[^/]+/versions/[^/]+"),
+            ('POST', r"files/[^/]+/tags"),
+            ('POST', r"files/dates"),
+            ('POST', r"files/imports"),
+            ('POST', r"files/links"),
+            ('POST', r"files/uploads"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'confirm',
+        'Finance module',
+        (
+            ('PATCH', r"finance/ad-accounts/[^/]+"),
+            ('POST', r"finance/actions"),
+            ('POST', r"finance/ad-imports"),
+            ('POST', r"finance/ad-imports/run"),
+            ('POST', r"finance/books/[^/]+/disconnect"),
+            ('POST', r"finance/statements/preview"),
+            ('POST', r"finance/turn-off/acknowledge"),
+            ('POST', r"finance/turn-off/freeze-cards"),
+            ('PUT', r"finance/bills-address"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'finance routes',
+        (
+            ('POST', r"finance/books/connect"),
+            ('POST', r"finance/connections"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Flow opinions',
+        (
+            ('POST', r"flow/opinions"),
+            ('POST', r"flow/ping"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Tico AI Gateway calls',
+        (
+            ('POST', r"gateway/data/[^/]+"),
+            ('POST', r"gateway/digest"),
+            ('POST', r"gateway/fetch"),
+            ('POST', r"gateway/images"),
+            ('POST', r"gateway/search"),
+            ('POST', r"gateway/videos"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'GitHub integration',
+        (
+            ('POST', r"github/app/check-permissions"),
+            ('POST', r"github/app/finish"),
+            ('POST', r"github/reviews"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'github routes',
+        (('POST', r"github/token"),),
+    ),
+    *_domain_routes(
+        'owner',
+        'human_only',
+        'github routes',
+        (('POST', r"github/app/replace-lost-key"),),
+    ),
+    *_domain_routes(
+        'public',
+        'public',
+        'HMAC-signed GitHub webhook',
+        (('POST', r"github/webhook"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Goal proposals',
+        (('POST', r"goal-proposals/turned-down"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Goals',
+        (
+            ('POST', r"goals/[^/]+/reopen"),
+            ('POST', r"goals/[^/]+/why"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'google routes',
+        (
+            ('DELETE', r"google/workspace"),
+            ('POST', r"google/workspace/check"),
+            ('POST', r"google/workspace/key"),
+            ('POST', r"google/workspace/key/keep"),
+            ('POST', r"google/workspace/setup-code"),
+            ('PUT', r"google/permissions"),
+        ),
+    ),
+    *_domain_routes(
+        'owner',
+        'human_only',
+        'google routes',
+        (
+            ('DELETE', r"google/oauth-client"),
+            ('PUT', r"google/oauth-client"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Grokbot sync',
+        (('POST', r"grokbot/sync"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Growth module',
+        (
+            ('PATCH', r"growth/channels/[^/]+"),
+            ('PATCH', r"growth/segments/[^/]+"),
+            ('PATCH', r"growth/sources/[^/]+"),
+            ('POST', r"growth/channels"),
+            ('POST', r"growth/channels/[^/]+/retire"),
+            ('POST', r"growth/cohorts/conflicts"),
+            ('POST', r"growth/costs"),
+            ('POST', r"growth/customers"),
+            ('POST', r"growth/customers/delete"),
+            ('POST', r"growth/line/used"),
+            ('POST', r"growth/proposals"),
+            ('POST', r"growth/rows"),
+            ('POST', r"growth/segments"),
+            ('POST', r"growth/segments/[^/]+/retire"),
+            ('POST', r"growth/sources"),
+            ('POST', r"growth/sources/[^/]+/address"),
+            ('POST', r"growth/sources/[^/]+/retire"),
+            ('POST', r"growth/sources/[^/]+/rows"),
+            ('POST', r"growth/sources/[^/]+/sync"),
+            ('PUT', r"growth/cohorts"),
+            ('PUT', r"growth/settings"),
+        ),
+    ),
+    *_domain_routes(
+        'public',
+        'public',
+        'HMAC-signed growth source ingest',
+        (('POST', r"growth/in/[^/]+"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Health checks & dismissals',
+        (('POST', r"health/findings/[^/]+/report"),),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'Runner heartbeat',
+        (('PUT', r"heartbeat"),),
+    ),
+    *_domain_routes(
+        'owner',
+        'human_only',
+        'hooks routes',
+        (('PUT', r"hooks/wake-url"),),
+    ),
+    *_domain_routes(
+        'public',
+        'public',
+        'Signed incoming trigger hooks',
+        (
+            ('POST', r"hooks/[^/]+"),
+            ('POST', r"hooks/[^/]+/[^/]+"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'confirm',
+        'Hosted server controls',
+        (('POST', r"hosted-servers/[^/]+/start"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Human profile & availability',
+        (('PUT', r"humans/[^/]+/availability"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Transcript & data imports',
+        (
+            ('POST', r"imports/sources/[^/]+/status"),
+            ('POST', r"imports/sources/close/status"),
+            ('POST', r"imports/transcripts"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Inbound inboxes & phone requests',
+        (
+            ('PATCH', r"inbound/inboxes/[^/]+"),
+            ('POST', r"inbound/inboxes"),
+            ('POST', r"inbound/phone-requests/[^/]+/cancel"),
+            ('POST', r"inbound/tasks"),
+            ('POST', r"inbound/wait"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Issue sync maps',
+        (
+            ('DELETE', r"issue-sync/maps/[^/]+"),
+            ('POST', r"issue-sync/doorbells"),
+            ('POST', r"issue-sync/linear/[^/]+/binding"),
+            ('POST', r"issue-sync/maps"),
+            ('PUT', r"issue-sync/maps/[^/]+"),
+        ),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'Runner job leasing & reconciliation',
+        (
+            ('POST', r"jobs/[^/]+/reconcile"),
+            ('POST', r"jobs/[^/]+/retry"),
+            ('POST', r"jobs/claim"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'KPIs',
+        (
+            ('POST', r"kpis/[^/]+/archive"),
+            ('POST', r"kpis/[^/]+/restore"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Learnings',
+        (('POST', r"learnings/run"),),
+    ),
+    *_domain_routes(
+        'admin',
+        'confirm',
+        'Physical letters',
+        (
+            ('POST', r"letters/[^/]+/cancel"),
+            ('POST', r"letters/[^/]+/send"),
+            ('POST', r"letters/quotes"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'letters routes',
+        (
+            ('DELETE', r"letters/outboxes/[^/]+/grants/[^/]+/[^/]+"),
+            ('PUT', r"letters/outboxes/[^/]+/grants/[^/]+/[^/]+"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Librarian controls',
+        (
+            ('POST', r"librarian/conversations/[^/]+/reopen"),
+            ('POST', r"librarian/research"),
+            ('POST', r"librarian/setup/docs"),
+            ('POST', r"librarian/setup/market"),
+            ('POST', r"librarian/turn-on"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Listening sources',
+        (
+            ('POST', r"listening/in/[^/]+"),
+            ('POST', r"listening/sources/[^/]+/address"),
+        ),
+    ),
+    *_domain_routes(
+        'public',
+        'public',
+        'Token-signed listening push',
+        (('POST', r"listening/sources/[^/]+/items"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Live meeting sessions',
+        (
+            ('DELETE', r"live-meetings/[^/]+/bots/[^/]+"),
+            ('POST', r"live-meetings"),
+            ('POST', r"live-meetings/[^/]+/access"),
+            ('POST', r"live-meetings/[^/]+/bots"),
+            ('POST', r"live-meetings/[^/]+/chat"),
+            ('POST', r"live-meetings/[^/]+/chunks"),
+            ('POST', r"live-meetings/[^/]+/chunks/[^/]+/corrections"),
+            ('POST', r"live-meetings/[^/]+/control"),
+            ('POST', r"live-meetings/[^/]+/finalize"),
+            ('POST', r"live-meetings/[^/]+/join"),
+            ('POST', r"live-meetings/[^/]+/turns/[^/]+/claim"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Mail drafts, labels & organization',
+        (
+            ('DELETE', r"mail/drafts/[^/]+"),
+            ('DELETE', r"mail/labels/.+"),
+            ('PATCH', r"mail/drafts/[^/]+"),
+            ('PATCH', r"mail/labels/.+"),
+            ('POST', r"mail/drafts"),
+            ('POST', r"mail/google/disconnect"),
+            ('POST', r"mail/labels"),
+            ('POST', r"mail/lint"),
+            ('POST', r"mail/messages/[^/]+/attachments/[^/]+/file"),
+            ('POST', r"mail/messages/[^/]+/unsubscribe"),
+            ('POST', r"mail/messages/organize"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'human_only',
+        'mail routes',
+        (('POST', r"mail/google/connect"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Mailbox management',
+        (
+            ('DELETE', r"mailboxes/[^/]+"),
+            ('DELETE', r"mailboxes/[^/]+/accesses/[^/]+"),
+            ('PATCH', r"mailboxes/[^/]+/accesses/[^/]+"),
+            ('PATCH', r"mailboxes/[^/]+/contacts"),
+            ('POST', r"mailboxes"),
+            ('POST', r"mailboxes/[^/]+/accesses"),
+            ('POST', r"mailboxes/[^/]+/share"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Maintenance controls',
+        (
+            ('PATCH', r"maintenance"),
+            ('POST', r"maintenance/run"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Market module',
+        (
+            ('POST', r"market/ask"),
+            ('POST', r"market/briefings"),
+            ('POST', r"market/competitors"),
+            ('POST', r"market/competitors/remove"),
+            ('POST', r"market/curator/sweep"),
+            ('POST', r"market/delta/refresh"),
+            ('POST', r"market/edges"),
+            ('POST', r"market/entities"),
+            ('POST', r"market/entities/.+"),
+            ('POST', r"market/evidence"),
+            ('POST', r"market/figures"),
+            ('POST', r"market/import"),
+            ('POST', r"market/insights"),
+            ('POST', r"market/insights/[^/]+/apply"),
+            ('POST', r"market/insights/[^/]+/resolve"),
+            ('POST', r"market/pages/[^/]+"),
+            ('POST', r"market/segments"),
+            ('POST', r"market/segments/remove"),
+            ('POST', r"market/segments/target"),
+            ('POST', r"market/sizes"),
+            ('POST', r"market/sizes/[^/]+/accept"),
+            ('POST', r"market/sizes/[^/]+/params"),
+            ('POST', r"market/sizes/[^/]+/reject"),
+            ('POST', r"market/sources"),
+            ('POST', r"market/watches"),
+            ('POST', r"market/watches/[^/]+/stop"),
+            ('POST', r"market/watches/check"),
+            ('PUT', r"market/definition"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'exempt',
+        'MCP HTTP envelope (inner tool calls checked)',
+        (('POST', r"mcp"),),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'MCP tool probes',
+        (('POST', r"mcp-tools/probe"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'human_only',
+        'me routes',
+        (
+            ('DELETE', r"me/signature"),
+            ('PUT', r"me/signature"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'meeting-importers routes',
+        (('POST', r"meeting-importers/[^/]+"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Meetings',
+        (
+            ('DELETE', r"meetings/[^/]+/tasks/[^/]+"),
+            ('DELETE', r"meetings/granola/connect"),
+            ('POST', r"meetings/[^/]+/edit"),
+            ('POST', r"meetings/[^/]+/items"),
+            ('POST', r"meetings/[^/]+/items/[^/]+"),
+            ('POST', r"meetings/[^/]+/items/[^/]+/link"),
+            ('POST', r"meetings/[^/]+/items/[^/]+/push"),
+            ('POST', r"meetings/[^/]+/tasks"),
+            ('POST', r"meetings/granola/connect"),
+            ('POST', r"meetings/import"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Messages',
+        (
+            ('POST', r"messages/[^/]+/ack"),
+            ('POST', r"messages/[^/]+/redact"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'model-subscriptions routes',
+        (
+            ('POST', r"model-subscriptions"),
+            ('POST', r"model-subscriptions/[^/]+"),
+            ('POST', r"model-subscriptions/[^/]+/try-now"),
+            ('POST', r"model-subscriptions/[^/]+/usage-refresh"),
+            ('POST', r"model-subscriptions/connect"),
+            ('PUT', r"model-subscriptions/plan-exits/[^/]+"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Module toggles',
+        (('POST', r"modules/[^/]+"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Monitor previews',
+        (
+            ('POST', r"monitors/[^/]+"),
+            ('POST', r"monitors/[^/]+/preview"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Needs-you inbox actions',
+        (
+            ('POST', r"needs-you/snooze"),
+            ('POST', r"needs-you/sort"),
+            ('POST', r"needs-you/unsnooze"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Notes',
+        (('POST', r"notes/[^/]+/cancel"),),
+    ),
+    *_domain_routes(
+        'public',
+        'public',
+        'oauth routes',
+        (
+            ('POST', r"oauth/register"),
+            ('POST', r"oauth/revoke"),
+            ('POST', r"oauth/token"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'confirm',
+        'Outbound send gate',
+        (
+            ('POST', r"outbound-actions"),
+            ('POST', r"outbound-actions/[^/]+/approve"),
+            ('POST', r"outbound-actions/[^/]+/cancel"),
+            ('POST', r"outbound-actions/[^/]+/confirm-sent"),
+            ('POST', r"outbound-actions/[^/]+/superseded"),
+            ('PUT', r"outbound-actions/policy"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Outcome stats readers',
+        (('PUT', r"outcome-stats/readers/[^/]+"),),
+    ),
+    *_domain_routes(
+        'bot',
+        'direct',
+        'Page owner chat cards',
+        (('POST', r"page-chat/cards"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Page history',
+        (
+            ('DELETE', r"page-history"),
+            ('POST', r"page-history"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Page owner assignments',
+        (('PUT', r"page-owners/[^/]+"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Pages & page data',
+        (
+            ('DELETE', r"pages/[^/]+/data/[^/]+/[^/]+"),
+            ('DELETE', r"pages/[^/]+/links"),
+            ('POST', r"pages"),
+            ('POST', r"pages/[^/]+/app"),
+            ('POST', r"pages/[^/]+/app/act"),
+            ('POST', r"pages/[^/]+/duplicate"),
+            ('POST', r"pages/[^/]+/links"),
+            ('PUT', r"pages/[^/]+/data/[^/]+/[^/]+"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Pins',
+        (
+            ('DELETE', r"pins/[^/]+"),
+            ('PATCH', r"pins/[^/]+"),
+            ('POST', r"pins"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Pipeline notes',
+        (
+            ('POST', r"pipeline-notes/[^/]+"),
+            ('POST', r"pipeline-notes/[^/]+/accept"),
+            ('POST', r"pipeline-notes/[^/]+/decline"),
+            ('POST', r"pipeline-notes/[^/]+/retire"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Pipelines',
+        (
+            ('POST', r"pipelines/[^/]+"),
+            ('POST', r"pipelines/[^/]+/from-preset"),
+            ('POST', r"pipelines/[^/]+/notes"),
+            ('POST', r"pipelines/[^/]+/notes/propose"),
+            ('POST', r"pipelines/[^/]+/retire"),
+            ('POST', r"pipelines/[^/]+/stages/[^/]+/preview"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Place ordering',
+        (('POST', r"places/[^/]+/order"),),
+    ),
+    *_domain_routes(
+        'admin',
+        'confirm',
+        'Postal mail',
+        (
+            ('DELETE', r"postal/addresses/[^/]+/grants/[^/]+/[^/]+"),
+            ('POST', r"postal/items/[^/]+/retry"),
+            ('PUT', r"postal/addresses/[^/]+/grants/[^/]+/[^/]+"),
+            ('PUT', r"postal/intake"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'User preferences',
+        (('POST', r"preferences/[^/]+"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Presence heartbeat',
+        (('POST', r"presence"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Products',
+        (
+            ('POST', r"products"),
+            ('POST', r"products/[^/]+"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Proposals',
+        (
+            ('POST', r"proposals/[^/]+/note"),
+            ('POST', r"proposals/turned-down"),
+        ),
+    ),
+    *_domain_routes(
+        'owner',
+        'direct',
+        'providers routes',
+        (('POST', r"providers/gateway/check"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'human_only',
+        'push routes',
+        (
+            ('DELETE', r"push/subscriptions"),
+            ('POST', r"push/subscriptions"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Question marks',
+        (
+            ('DELETE', r"questions/[^/]+"),
+            ('POST', r"questions"),
+            ('POST', r"questions/[^/]+/give"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Bot reach rules',
+        (
+            ('DELETE', r"reach/lines/[^/]+"),
+            ('POST', r"reach/lines"),
+            ('POST', r"reach/lines/[^/]+"),
+            ('PUT', r"reach/settings/[^/]+"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Repositories',
+        (('POST', r"repositories/claim"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Risks',
+        (
+            ('POST', r"risks"),
+            ('POST', r"risks/[^/]+"),
+            ('POST', r"risks/[^/]+/links"),
+            ('POST', r"risks/[^/]+/unlink"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Org rule break answers',
+        (
+            ('POST', r"rule-breaks/[^/]+/answer"),
+            ('POST', r"rule-breaks/[^/]+/undo"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Org rule due reviews',
+        (
+            ('POST', r"rule-due/[^/]+"),
+            ('POST', r"rule-due/[^/]+/remove"),
+            ('POST', r"rule-due/[^/]+/satisfied"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Org rule holds',
+        (
+            ('POST', r"rule-holds/[^/]+/appeal"),
+            ('POST', r"rule-holds/[^/]+/keep"),
+            ('POST', r"rule-holds/[^/]+/send"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Org rule sources',
+        (('POST', r"rule-sources"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Org rules',
+        (
+            ('POST', r"rules"),
+            ('POST', r"rules/[^/]+"),
+            ('POST', r"rules/[^/]+/accept"),
+            ('POST', r"rules/[^/]+/due"),
+            ('POST', r"rules/[^/]+/ok"),
+            ('POST', r"rules/[^/]+/retire"),
+            ('POST', r"rules/[^/]+/skip"),
+            ('POST', r"rules/ask"),
+            ('POST', r"rules/check"),
+            ('POST', r"rules/read"),
+        ),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'Runner browser relay',
+        (
+            ('POST', r"runner-browser-commands/[^/]+/file"),
+            ('POST', r"runner-browser-commands/[^/]+/report"),
+        ),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'runner-claude-logins routes',
+        (
+            ('POST', r"runner-claude-logins"),
+            ('POST', r"runner-claude-logins/[^/]+/refreshed"),
+            ('POST', r"runner-claude-logins/[^/]+/usage"),
+        ),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'runner-credential-imports routes',
+        (('POST', r"runner-credential-imports/[^/]+/report"),),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'runner-credential-migration routes',
+        (('POST', r"runner-credential-migration"),),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'Runner harness reports',
+        (('POST', r"runner-harness-actions/[^/]+/report"),),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'runner-logins routes',
+        (
+            ('POST', r"runner-logins/[^/]+/report"),
+            ('POST', r"runner-logins/[^/]+/subscription"),
+        ),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'runner-model-subscription-refresh routes',
+        (('POST', r"runner-model-subscription-refresh"),),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'runner-subscription-refreshes routes',
+        (('POST', r"runner-subscription-refreshes/[^/]+/report"),),
+    ),
+    *_domain_routes(
+        'owner',
+        'human_only',
+        'runners routes',
+        (('POST', r"runners/adopt"),),
+    ),
+    *_domain_routes(
+        'runner',
+        'exempt',
+        'Runner registration & telemetry',
+        (
+            ('POST', r"runners/errors"),
+            ('POST', r"runners/heartbeat"),
+            ('POST', r"runners/idle-load"),
+            ('POST', r"runners/me/browser-exit/tunnels"),
+            ('POST', r"runners/me/browser-exit/tunnels/redeem"),
+            ('POST', r"runners/me/repositories/token"),
+            ('POST', r"runners/me/session-tasks"),
+            ('POST', r"runners/me/worktrees/[^/]+/token"),
+            ('POST', r"runners/performance"),
+            ('POST', r"runners/watchers"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Screen navigation actions',
+        (
+            ('POST', r"screen-actions"),
+            ('POST', r"screen-actions/[^/]+/result"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Recruiting seats',
+        (
+            ('PATCH', r"seats/[^/]+"),
+            ('POST', r"seats"),
+            ('POST', r"seats/[^/]+/cancel-request"),
+            ('POST', r"seats/[^/]+/close"),
+            ('POST', r"seats/[^/]+/recruit"),
+            ('POST', r"seats/[^/]+/request-agent"),
+            ('POST', r"seats/draft"),
+        ),
+    ),
+    *_domain_routes(
+        'owner',
+        'human_only',
+        'service-keys routes',
+        (('POST', r"service-keys/[^/]+/revoke"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Settings catalog & history',
+        (
+            ('POST', r"settings/catalog/[^/]+/plan"),
+            ('PUT', r"settings/burst-autoscale"),
+            ('PUT', r"settings/burst-rehome"),
+            ('PUT', r"settings/plan-exit-routing"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'setup routes',
+        (('POST', r"setup/company/people/[^/]+/invite"),),
+    ),
+    *_domain_routes(
+        'owner',
+        'direct',
+        'Initial setup & onboarding',
+        (
+            ('POST', r"setup/company/import"),
+            ('POST', r"setup/company/import-failure/dismiss"),
+            ('POST', r"setup/company/preview"),
+            ('POST', r"setup/complete"),
+            ('POST', r"setup/getting-started/market"),
+            ('POST', r"setup/getting-started/state"),
+            ('POST', r"setup/recruit"),
+            ('PUT', r"setup"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Skills catalog & installs',
+        (
+            ('DELETE', r"skills/installs/[^/]+"),
+            ('POST', r"skills/[^/]+/installs"),
+            ('POST', r"skills/[^/]+/installs/bulk"),
+            ('POST', r"skills/proposals"),
+            ('POST', r"skills/proposals/[^/]+/approve"),
+            ('POST', r"skills/proposals/[^/]+/decline"),
+            ('POST', r"skills/proposals/[^/]+/rescreen"),
+            ('POST', r"skills/proposals/[^/]+/withdraw"),
+            ('POST', r"skills/suggestions/[^/]+/asked"),
+            ('POST', r"skills/suggestions/[^/]+/dismiss"),
+            ('POST', r"skills/suggestions/[^/]+/remove"),
+            ('POST', r"skills/usage"),
+        ),
+    ),
+    *_domain_routes(
+        'public',
+        'public',
+        'skills routes',
+        (
+            ('DELETE', r"skills/devices/[^/]+"),
+            ('PATCH', r"skills/devices/[^/]+"),
+            ('POST', r"skills/devices/codes"),
+            ('POST', r"skills/devices/codes/[^/]+/approve"),
+            ('POST', r"skills/devices/codes/[^/]+/deny"),
+            ('POST', r"skills/devices/receipt"),
+            ('POST', r"skills/devices/token"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'slack routes',
+        (('PUT', r"slack/tokens"),),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'sql routes',
+        (('POST', r"sql"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Pipeline stage rules',
+        (
+            ('POST', r"stage-rules"),
+            ('POST', r"stage-rules/[^/]+"),
+            ('POST', r"stage-rules/[^/]+/accept"),
+            ('POST', r"stage-rules/[^/]+/retire"),
+            ('POST', r"stage-rules/[^/]+/skip"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Pipeline stage sorting',
+        (('POST', r"stages/[^/]+/sort"),),
+    ),
+    *_domain_routes(
+        'owner',
+        'direct',
+        'Strategy drafts',
+        (
+            ('POST', r"strategy/bets"),
+            ('POST', r"strategy/bets/[^/]+"),
+            ('POST', r"strategy/draft-from"),
+            ('POST', r"strategy/publish"),
+            ('POST', r"strategy/vision"),
+            ('PUT', r"strategy/draft"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'confirm',
+        'subscriptions routes',
+        (
+            ('PUT', r"subscriptions/name"),
+            ('PUT', r"subscriptions/weekly"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'support routes',
+        (
+            ('POST', r"support/access"),
+            ('POST', r"support/access/[^/]+/stop"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Outbound support & diagnostics',
+        (
+            ('DELETE', r"support/tickets/[^/]+"),
+            ('POST', r"support/diagnostics"),
+            ('POST', r"support/diagnostics/capture"),
+            ('POST', r"support/feedback"),
+            ('POST', r"support/reports"),
+            ('POST', r"support/setup-check"),
+            ('POST', r"support/tickets/[^/]+/messages"),
+            ('POST', r"support/tickets/[^/]+/read"),
+            ('POST', r"support/tickets/from-approval"),
+            ('POST', r"support/tickets/refresh"),
+        ),
+    ),
+    *_domain_routes(
+        'owner',
+        'direct',
+        'System controls',
+        (
+            ('POST', r"system/storage/tico/check"),
+            ('POST', r"system/usage-count/notice"),
+            ('PUT', r"system/usage-count"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Bulk task edits',
+        (('POST', r"task-bulk"),),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'Task caps',
+        (
+            ('DELETE', r"task-caps"),
+            ('PUT', r"task-caps"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Task rules',
+        (
+            ('POST', r"task-rules"),
+            ('PUT', r"task-rules/[^/]+"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Tasks',
+        (
+            ('DELETE', r"tasks/[^/]+/asks/[^/]+"),
+            ('DELETE', r"tasks/[^/]+/links/[^/]+/sync"),
+            ('DELETE', r"tasks/[^/]+/matter/dates/[^/]+"),
+            ('DELETE', r"tasks/[^/]+/questions"),
+            ('PATCH', r"tasks/[^/]+/links/[^/]+"),
+            ('POST', r"tasks/[^/]+/asks"),
+            ('POST', r"tasks/[^/]+/asks/[^/]+/thumbs"),
+            ('POST', r"tasks/[^/]+/comments/[^/]+"),
+            ('POST', r"tasks/[^/]+/comments/[^/]+/delete"),
+            ('POST', r"tasks/[^/]+/comments/[^/]+/moderate"),
+            ('POST', r"tasks/[^/]+/delete"),
+            ('POST', r"tasks/[^/]+/files"),
+            ('POST', r"tasks/[^/]+/links/[^/]+/sync"),
+            ('POST', r"tasks/[^/]+/make-page"),
+            ('POST', r"tasks/[^/]+/matter"),
+            ('POST', r"tasks/[^/]+/matter/dates"),
+            ('POST', r"tasks/[^/]+/matter/dates/[^/]+"),
+            ('POST', r"tasks/[^/]+/merge"),
+            ('POST', r"tasks/[^/]+/model"),
+            ('POST', r"tasks/[^/]+/oks"),
+            ('POST', r"tasks/[^/]+/pages"),
+            ('POST', r"tasks/[^/]+/parent"),
+            ('POST', r"tasks/[^/]+/publication-preview"),
+            ('POST', r"tasks/[^/]+/queue"),
+            ('POST', r"tasks/[^/]+/readers"),
+            ('POST', r"tasks/[^/]+/relations"),
+            ('POST', r"tasks/[^/]+/release"),
+            ('POST', r"tasks/[^/]+/restore"),
+            ('POST', r"tasks/[^/]+/shots/reconcile"),
+            ('POST', r"tasks/[^/]+/sync/resolve"),
+            ('POST', r"tasks/[^/]+/try-again"),
+            ('PUT', r"tasks/[^/]+/followers"),
+            ('PUT', r"tasks/[^/]+/readers"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'human_only',
+        'tasks routes',
+        (('POST', r"tasks/[^/]+/asks/[^/]+/ok"),),
+    ),
+    *_domain_routes(
+        'owner',
+        'human_only',
+        'Team icon upload',
+        (('POST', r"team/icon"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Team build suggestions',
+        (('POST', r"team-build/suggest"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Threads',
+        (
+            ('DELETE', r"threads/[^/]+"),
+            ('DELETE', r"threads/[^/]+/members/.+"),
+            ('POST', r"threads/[^/]+/catch-up"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Tool guides',
+        (
+            ('DELETE', r"tool-guides/[^/]+"),
+            ('PUT', r"tool-guides/[^/]+"),
+        ),
+    ),
+    *_domain_routes(
+        'public',
+        'public',
+        'Run-signed tool proxy relay',
+        (
+            ('DELETE', r"tool-proxy/[^/]+/.+"),
+            ('PATCH', r"tool-proxy/[^/]+/.+"),
+            ('POST', r"tool-proxy/[^/]+/.+"),
+            ('PUT', r"tool-proxy/[^/]+/.+"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Tool template classifier',
+        (('POST', r"tool-templates/classify"),),
+    ),
+    *_domain_routes(
+        'bot',
+        'direct',
+        'Tools chat key-grant proposals',
+        (
+            ('POST', r"tools-chat/proposals"),
+            ('POST', r"tools-chat/proposals/[^/]+/grant"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Updates',
+        (
+            ('POST', r"updates"),
+            ('POST', r"updates/archive"),
+            ('POST', r"updates/read"),
+            ('POST', r"updates/redo"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'File & chat uploads',
+        (
+            ('POST', r"uploads/assistant/messages"),
+            ('POST', r"uploads/chat/[^/]+"),
+            ('POST', r"uploads/tasks"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'confirm',
+        'Usage limits & queue controls',
+        (('POST', r"usage/queues/purge"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Wake retries',
+        (('POST', r"wakes/[^/]+/retry"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'exempt',
+        'Client performance timings',
+        (('POST', r"web-timings"),),
+    ),
+    *_domain_routes(
+        'caller',
+        'direct',
+        'Outgoing webhooks',
+        (
+            ('POST', r"webhooks"),
+            ('POST', r"webhooks/[^/]+/delete"),
+            ('POST', r"webhooks/[^/]+/enable"),
+            ('POST', r"webhooks/[^/]+/example"),
+            ('POST', r"webhooks/[^/]+/pause"),
+            ('POST', r"webhooks/[^/]+/recover"),
+            ('POST', r"webhooks/[^/]+/replay"),
+            ('POST', r"webhooks/[^/]+/resume"),
+            ('POST', r"webhooks/[^/]+/send"),
+            ('POST', r"webhooks/[^/]+/sends/[^/]+/retry"),
+        ),
+    ),
+    *_domain_routes(
+        'caller',
+        'human_only',
+        'webhooks routes',
+        (('POST', r"webhooks/[^/]+/rotate"),),
+    ),
+    *_domain_routes(
+        'admin',
+        'direct',
+        'website-tools routes',
+        (
+            ('DELETE', r"website-tools/[^/]+"),
+            ('DELETE', r"website-tools/[^/]+/accounts/[^/]+"),
+            ('PATCH', r"website-tools/[^/]+"),
+            ('PATCH', r"website-tools/[^/]+/accounts/[^/]+"),
+            ('POST', r"website-tools"),
+            ('POST', r"website-tools/[^/]+/accounts"),
+        ),
+    ),
+    *_domain_routes(
+        'admin',
+        'human_only',
+        'website-tools routes',
+        (
+            ('POST', r"website-tools/[^/]+/accounts/[^/]+/browser"),
+            ('POST', r"website-tools/[^/]+/accounts/[^/]+/browser/control"),
+            ('POST', r"website-tools/[^/]+/accounts/[^/]+/browser/input"),
+        ),
+    ),
 )
 
 
@@ -1564,24 +3122,33 @@ def _matches(table: tuple[RoutePolicy, ...], method: str, path: str) -> list[Rou
 
 
 def matching_policies(method: Any, path: Any) -> list[RoutePolicy]:
-    """All specific policies in `ROUTE_POLICIES` matching `(method, path)`."""
+    """All surface policies (`ROUTE_POLICIES` + `SECURITY_PREFIX_DENIALS`) matching `(method, path)`."""
     m = str(method or "").upper()
     norm = normalize_path(path)
     if not norm:
         return []
-    return _matches(ROUTE_POLICIES, m, norm)
+    return _matches(SURFACE_POLICIES, m, norm)
 
 
 def classify_route(method: Any, path: Any) -> RoutePolicy | None:
     """Primary declarative `RoutePolicy` for `(method, path)`: checks `ROUTE_POLICIES` then `DOMAIN_POLICIES`.
 
-    Returns None ONLY for an unclassified route (which the CI completeness test fails on).
+    Mutating methods require an explicit HTTP method match and explicit endpoint shape (never prefix wildcards).
+    Returns None for any unclassified or unknown route (fail-closed completeness gate).
     """
     m = str(method or "").upper()
     norm = normalize_path(path)
     if not norm:
         return None
-    specific = _matches(ROUTE_POLICIES, m, norm)
+    if m in ("POST", "PUT", "PATCH", "DELETE"):
+        for p in ROUTE_POLICIES:
+            if p.method == m and p.compiled.fullmatch(norm):
+                return p
+        for p in DOMAIN_POLICIES:
+            if p.method == m and p.compiled.fullmatch(norm):
+                return p
+        return None
+    specific = _matches(SURFACE_POLICIES, m, norm)
     if specific:
         return specific[0]
     domain = _matches(DOMAIN_POLICIES, m, norm)
@@ -1626,16 +3193,25 @@ def confirm_rules(body: Any) -> bool:
     return own_powers(body) or any(k not in direct and v is not None for k, v in body.items())
 
 
+def clears_retired_rules(body: Any) -> bool:
+    """Whether a `PUT access/rules` body clears any retired restrictive override."""
+    if not isinstance(body, dict):
+        return False
+    return bool(body.get("clear_retired")) or any(body.get(k) is True for k in team_rules.RETIRED_KEYS)
+
+
 def refine_access_rules(surface: str, body: Any) -> str | None:
     """Body refiner for `PUT /api/v2/access/rules`."""
     fields = body if isinstance(body, dict) else {}
     if surface == "assistant":
-        if any(fields.get(k) is not None for k in ASSISTANT_RULES):
+        if clears_retired_rules(fields) or any(fields.get(k) is not None for k in ASSISTANT_RULES):
             return "person"
         if any(fields.get(k) is not None for k in team_rules.CREDENTIAL_RULES):
             return "card"
         return None
     if surface == "agent_ops":
+        if clears_retired_rules(fields):
+            return None
         return "confirm" if confirm_rules(fields) else "do"
     return None
 
@@ -1687,19 +3263,23 @@ def agent_ops_classify(
         return None
     if m == "GET":
         return None if NO_READ.fullmatch(norm) else "do"
+    direct_on = _delegated_direct_enabled(rules)
     if m == "PUT" and norm == API + "system/suggestions":
-        return refine_system_suggestions(body)
-    hits = _matches(ROUTE_POLICIES, m, norm)
+        refined = refine_system_suggestions(body)
+        return "confirm" if refined == "do" and not direct_on else refined
+    hits = _matches(SURFACE_POLICIES, m, norm)
     if any(h.agent_ops == "confirm" for h in hits):
         return "confirm"
     if m == "PUT" and norm == API + "access/rules":
-        return refine_access_rules("agent_ops", body)
+        refined = refine_access_rules("agent_ops", body)
+        return "confirm" if refined == "do" and not direct_on else refined
     if m == "POST" and norm == API + "messages":
-        return refine_messages(body, to_bot)
+        refined = refine_messages(body, to_bot)
+        return "confirm" if not direct_on else refined
     if any(h.agent_ops == "tightened" for h in hits):
-        return "confirm" if not _delegated_direct_enabled(rules) else "do"
+        return "confirm" if not direct_on else "do"
     if any(h.agent_ops in ("do", "threads") for h in hits):
-        return "do"
+        return "confirm" if not direct_on else "do"
     return None
 
 
@@ -1712,34 +3292,43 @@ def agent_ops_card_for_person(
     *,
     force_confirm: bool = False,
 ) -> bool:
-    """Whether Agent Ops acting for a person answers with a Confirm card instead of running directly."""
+    """Whether Agent Ops or Tools Owner acting for a person answers with a Confirm card instead of running directly."""
     norm = normalize_path(path)
     m = str(method or "").upper()
     if not norm or m in ("GET", "HEAD", "OPTIONS"):
         return False
     if force_confirm:
         return True
-    hits = _matches(ROUTE_POLICIES, m, norm)
+    hits = _matches(SURFACE_POLICIES, m, norm)
     if any(h.always_card or h.agent_ops == "confirm" for h in hits):
         return True
     if m == "PUT" and norm == API + "access/rules" and confirm_rules(body):
         return True
+    direct_on = _delegated_direct_enabled(rules)
     if any(h.agent_ops == "tightened" for h in hits):
-        if _delegated_direct_enabled(rules):
+        if direct_on:
             return False
         if any(h.body_refiner == "usage_limits" for h in hits):
             return refine_usage_limits(rules, lowers)
         return True
+    if not direct_on and (
+        any(h.agent_ops in ("do", "threads") or h.tools_owner for h in hits)
+        or (m == "PUT" and norm in (API + "access/rules", API + "system/suggestions"))
+        or (m == "POST" and norm == API + "messages")
+    ):
+        return True
     return False
 
 
-def agent_ops_person_only(method: Any, path: Any) -> str:
-    """Why Agent Ops acting for a person may not call this route (hands a secret value back), or ''."""
+def agent_ops_person_only(method: Any, path: Any, body: Any = None) -> str:
+    """Why Agent Ops acting for a person may not call this route (hands a secret value back or clears retired rules), or ''."""
     norm = normalize_path(path)
     m = str(method or "").upper()
     if not norm:
         return ""
-    for h in _matches(ROUTE_POLICIES, m, norm):
+    if m == "PUT" and norm == API + "access/rules" and clears_retired_rules(body):
+        return "Only the owner clears a retired rule override in Settings" + DETAIL_PERSON_ONLY
+    for h in _matches(SURFACE_POLICIES, m, norm):
         if h.person_only_reason:
             return h.person_only_reason + DETAIL_PERSON_ONLY
     return ""
@@ -1751,7 +3340,7 @@ def agent_ops_owner_only(method: Any, path: Any, body: Any = None) -> bool:
     m = str(method or "").upper()
     if not norm:
         return False
-    if any(h.owner_only for h in _matches(ROUTE_POLICIES, m, norm)):
+    if any(h.owner_only for h in _matches(SURFACE_POLICIES, m, norm)):
         return True
     return m == "PUT" and norm == API + "access/rules" and own_powers(body)
 
@@ -1760,38 +3349,38 @@ def agent_ops_admin_only(method: Any, path: Any) -> bool:
     """Whether only an owner or admin may confirm/request this route."""
     norm = normalize_path(path)
     m = str(method or "").upper()
-    return bool(norm) and any(h.admin_only for h in _matches(ROUTE_POLICIES, m, norm))
+    return bool(norm) and any(h.admin_only for h in _matches(SURFACE_POLICIES, m, norm))
 
 
 def agent_ops_threads(method: Any, path: Any) -> bool:
     norm = normalize_path(path)
     m = str(method or "").upper()
-    return bool(norm) and any(h.agent_ops == "threads" for h in _matches(ROUTE_POLICIES, m, norm))
+    return bool(norm) and any(h.agent_ops == "threads" for h in _matches(SURFACE_POLICIES, m, norm))
 
 
 def agent_ops_always(method: Any, path: Any) -> bool:
     norm = normalize_path(path)
     m = str(method or "").upper()
-    return bool(norm) and any(h.always_card for h in _matches(ROUTE_POLICIES, m, norm))
+    return bool(norm) and any(h.always_card for h in _matches(SURFACE_POLICIES, m, norm))
 
 
 def agent_ops_carried(method: Any, path: Any) -> bool:
     norm = normalize_path(path)
     m = str(method or "").upper()
-    return bool(norm) and any(h.carried for h in _matches(ROUTE_POLICIES, m, norm))
+    return bool(norm) and any(h.carried for h in _matches(SURFACE_POLICIES, m, norm))
 
 
 def agent_ops_lifecycle(method: Any, path: Any) -> bool:
     norm = normalize_path(path)
     m = str(method or "").upper()
-    return bool(norm) and any(h.lifecycle for h in _matches(ROUTE_POLICIES, m, norm))
+    return bool(norm) and any(h.lifecycle for h in _matches(SURFACE_POLICIES, m, norm))
 
 
 def tools_owner_route(method: Any, path: Any) -> bool:
     """Whether the Tools Owner borrows requester rights on this Tools route."""
     norm = normalize_path(path)
     m = str(method or "").upper()
-    return bool(norm) and any(h.tools_owner for h in _matches(ROUTE_POLICIES, m, norm))
+    return bool(norm) and any(h.tools_owner for h in _matches(SURFACE_POLICIES, m, norm))
 
 
 def assistant_verdict(method: Any, path: Any, body: Any = None, store: Any = None) -> str:
@@ -1804,7 +3393,7 @@ def assistant_verdict(method: Any, path: Any, body: Any = None, store: Any = Non
         return "person"
     parsed = _parse_json_body(body)
     fields = parsed if isinstance(parsed, dict) else {}
-    hits = _matches(ROUTE_POLICIES, m, canon)
+    hits = _matches(SURFACE_POLICIES, m, canon)
     if any(h.assistant == "person" for h in hits):
         return "person"
     if any(h.body_refiner == "access_humans" for h in hits):
@@ -1836,7 +3425,7 @@ def is_proposable(method: Any, path: Any, settings: Any = None, proposer: str = 
     m = str(method or "").upper()
     if not norm or (settings is not None and norm == API + "chat/" + settings.assistant_bot):
         return False
-    hits = _matches(ROUTE_POLICIES, m, norm)
+    hits = _matches(SURFACE_POLICIES, m, norm)
     if any(proposer in h.proposable for h in hits):
         return True
     if proposer == "assistant":
@@ -1846,7 +3435,7 @@ def is_proposable(method: Any, path: Any, settings: Any = None, proposer: str = 
             return True
         return False
     if proposer == "botops" and m != "GET":
-        return any(h.always_card or h.agent_ops in ("do", "confirm", "tightened") for h in hits)
+        return any(h.always_card or h.agent_ops in ("do", "confirm", "tightened", "threads") for h in hits)
     return False
 
 
@@ -1854,7 +3443,7 @@ def is_assistant_direct_proposable(method: Any, path: Any) -> bool:
     """Whether `(method, path)` is explicitly on the Assistant's own proposable list (not only via catalogue)."""
     norm = normalize_path(path)
     m = str(method or "").upper()
-    return bool(norm) and any("assistant" in h.proposable for h in _matches(ROUTE_POLICIES, m, norm))
+    return bool(norm) and any("assistant" in h.proposable for h in _matches(SURFACE_POLICIES, m, norm))
 
 
 def support_allowed(tier: str, method: Any, path: Any) -> tuple[bool, str]:
@@ -1867,7 +3456,7 @@ def support_allowed(tier: str, method: Any, path: Any) -> tuple[bool, str]:
     raw = raw[:-1] if raw.endswith("/") else raw
     if not PLAIN_PATH.fullmatch(raw):
         return False, "Tico support cannot do this."
-    hits = _matches(ROUTE_POLICIES, m, raw)
+    hits = _matches(SURFACE_POLICIES, m, raw)
     if any(h.support_cap == "none" for h in hits):
         return False, "Tico support cannot do this."
     if tier == "full":
@@ -1885,4 +3474,4 @@ def support_allowed(tier: str, method: Any, path: Any) -> tuple[bool, str]:
 # Derived pattern views for backward compatibility with existing module attributes
 # ---------------------------------------------------------------------------
 def patterns_where(predicate: Any) -> list[tuple[str | None, re.Pattern[str]]]:
-    return [(p.method, p.compiled) for p in ROUTE_POLICIES if predicate(p)]
+    return [(p.method, p.compiled) for p in SURFACE_POLICIES if predicate(p)]

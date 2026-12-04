@@ -94,6 +94,21 @@ def access_limits(request: Request, body: M.AccessLimits, deps: Injected):
     return result
 
 
+def _direct_human_owner_only(owner_only: Callable[..., Any], who: Any, what: str) -> None:
+    """Direct signed-in human owner only: never a personal token, delegated bot, Confirm card, or Tico Support."""
+    owner_only(who, what)
+    if who.via or who.via_token or who.support:
+        raise Problem(
+            "forbidden",
+            "Clearing a retired rule override requires the owner signed in directly in a browser",
+            403,
+        )
+
+
+def _clears_retired(dumped: dict[str, Any]) -> bool:
+    return bool(dumped.get("clear_retired")) or any(dumped.get(k) is True for k in team_rules.RETIRED_KEYS)
+
+
 @router.put("/api/v2/access/rules")
 def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     """Turn the company's rules off, or back on (backend/team_rules.py). The owner; an admin may change only
@@ -106,13 +121,23 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     who = request.state.identity
     dumped = body.model_dump()
     sent = {name for name, value in dumped.items() if value is not None}
-    if sent and sent <= set(team_rules.ADMIN_RULES):
+    if _clears_retired(dumped):
+        gate = lambda w, what: _direct_human_owner_only(owner_only, w, what)
+        what = "clears a retired rule override"
+    elif sent and sent <= set(team_rules.ADMIN_RULES):
         gate, what = admin_only, "changes " + ", ".join(sorted(sent))
     else:
         gate, what = owner_only, "changes the team's rules"
     gate(who, what)
-    # A retry of a request made before the rename hashed the rules' old names (team_rules.OLD_NAMES).
+    # Pre-Wave-3b retries hashed AccessRules without the newly added None fields (Should-fix 7) and pre-rename
+    # retries hashed the old rule names (team_rules.OLD_NAMES).
     legacy = {new: old for old, new in team_rules.OLD_NAMES.items()}
+    new_fields = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
+    fingerprint = {k: v for k, v in dumped.items() if k not in new_fields or v is not None}
+
+    class _RulesReceipt:
+        def model_dump(self):
+            return fingerprint
 
     def work(c):
         saved = team_rules.save(c, who.actor, dumped)
@@ -124,10 +149,10 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
 
     result = mutate(
         request,
-        body,
+        _RulesReceipt(),
         work,
         check=_again(auth, gate, who, what),
-        retry_body=lambda _c, _result: {legacy.get(k, k): v for k, v in dumped.items()},
+        retry_body=lambda _c, _result: {legacy.get(k, k): v for k, v in fingerprint.items()},
     )
     with store.read() as c:
         auth.sync_access(c)  # who is a credential administrator follows the rule
@@ -137,13 +162,14 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
 @router.delete("/api/v2/access/rules/retired/{key}")
 def access_rules_clear_retired(request: Request, key: str, deps: Injected):
     """Explicitly clear one retired restrictive rule override (`admin_credentials`, `admin_sql`, `member_tokens`).
-    Owner only."""
+    Direct signed-in owner only (never delegated bots, Confirm cards, personal tokens, or Tico Support)."""
     store = deps.store
     auth = deps.auth
     mutate = deps.mutate
     owner_only = _services(request).owner_only
     who = request.state.identity
-    owner_only(who, "clears a retired rule override")
+    gate = lambda w, what: _direct_human_owner_only(owner_only, w, what)
+    gate(who, "clears a retired rule override")
 
     def work(c):
         saved = team_rules.clear_retired_override(c, who.actor, key)
@@ -157,7 +183,7 @@ def access_rules_clear_retired(request: Request, key: str, deps: Injected):
         request,
         M.Empty(),
         work,
-        check=_again(auth, owner_only, who, "clears a retired rule override"),
+        check=_again(auth, gate, who, "clears a retired rule override"),
     )
     with store.read() as c:
         auth.sync_access(c)

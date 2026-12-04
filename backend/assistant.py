@@ -252,7 +252,15 @@ def require_direct_setting(c, method, path, body, trial=None, base=""):
     as the person's own click, `trial`), with the same full link (`base`, the public URL)."""
     from . import settings_catalog
 
-    found = settings_catalog.stored_class(c, method, canonical(path) or "", _fields(body), trial)
+    p = canonical(path) or ""
+    fields = _fields(body)
+    found = settings_catalog.stored_class(c, method, p, fields, trial)
+    if allowed(method, p, fields) == PERSON_VERDICT:
+        e = found[0] if found else None
+        card = e.card if e else "#/settings/people"
+        link = (base.rstrip("/") + "/" + card) if base else card
+        why = (e.why if e and e.why else "") or PERSON_ONLY_HINT
+        raise Problem("person_only", why + ": open " + link, 403)
     if found and found[2] != "person":
         return
     e = found[0] if found else None
@@ -1296,12 +1304,72 @@ def teammate(who):
     return who.role in ("owner", "human", "bot")
 
 
-def covers(row, method, path):
-    """Whether a confirmed proposal covers this request: its own operation, or one step of a bulk card."""
+def _normalized_confirm_body(method, raw):
+    """Canonical JSON body for Confirm-card dispatch binding (strips confirm-stripped fields; empty for DELETE)."""
+    if method == "DELETE":
+        return {}
+    parsed = raw
+    if isinstance(raw, (bytes, str)):
+        if not raw or (isinstance(raw, bytes) and not raw.strip()) or (isinstance(raw, str) and not raw.strip()):
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return None
+    if parsed is None:
+        return {}
+    if isinstance(parsed, dict):
+        return {k: v for k, v in parsed.items() if k not in PERSON_ONLY_FIELDS and k != "on_behalf_of"}
+    return parsed
+
+
+def _confirmed_target(row, step=None):
+    """Resolve the exact (method, path, expected_body) for a running Confirm card (or one indexed batch step)."""
     if row["path"] == BATCH_PATH:
-        steps = json.loads(row["body"] or "{}").get("actions") or []
-        return any(s.get("method") == method and s.get("path") == path for s in steps)
-    return row["method"] == method and row["path"] == path
+        try:
+            steps = (json.loads(row["body"] or "{}") or {}).get("actions") or []
+        except ValueError:
+            return None
+        if step is None or not isinstance(step, int) or step < 0 or step >= len(steps):
+            return None
+        item = steps[step]
+        if not isinstance(item, dict):
+            return None
+        sm = str(item.get("method") or "POST")
+        sp = str(item.get("path") or "")
+        sb = _normalized_confirm_body(sm, item.get("body") or {})
+        return (sm, sp, sb)
+    if step is not None:
+        return None
+    rm = str(row["method"] or "")
+    rp = str(row["path"] or "")
+    rb = _normalized_confirm_body(rm, row["body"] or "{}")
+    return (rm, rp, rb)
+
+
+def covers(row, method, path, step=None):
+    """Whether a confirmed proposal covers this request: its own operation, or the exact indexed step of a bulk card."""
+    target = _confirmed_target(row, step=step)
+    if not target:
+        return False
+    return target[0] == method and target[1] == path
+
+
+def matches_confirmed_body(c, aid, step, method, path, raw_body):
+    """Verify that a confirmed Confirm-card dispatch carries the exact normalized body stored on the card/step."""
+    row = c.execute(
+        "SELECT method,path,body FROM assistant_actions WHERE id=? AND status='running'",
+        (aid,),
+    ).fetchone()
+    if not row:
+        return False
+    target = _confirmed_target(dict(row), step=step)
+    if not target or target[0] != method or target[1] != path:
+        return False
+    actual = _normalized_confirm_body(method, raw_body)
+    if actual is None or target[2] is None:
+        return False
+    return actual == target[2]
 
 
 # Where a task is and who has it are not field edits (models.TaskUpdate): a card that says close, done or a new owner goes
@@ -1429,6 +1497,12 @@ def create_proposal(
         raise Problem(
             "operation", "Phone alert caps are changed by the person directly in Limits, never through a proposal", 422
         )
+    if route_policy.agent_ops_person_only(method, path, body):
+        raise Problem(
+            "operation",
+            "Only the person does this themselves in Tico; it cannot be proposed on a card",
+            422,
+        )
     from . import assistant_routines
 
     routine_route = (method == "POST" and path == assistant_routines.CREATE) or (
@@ -1538,6 +1612,12 @@ def create_proposal(
         diff = [{"field": k, "new": v} for k, v in body.items()]
     if shown is not None:
         diff = shown
+    verified_cited = str((H.DELEGATION.get() or {}).get("cited") or "")
+    if not verified_cited and asked and getattr(who, "via", "") == "assistant":
+        try:
+            verified_cited = str((instruction(c, who, asked) or {}).get("cited") or "")
+        except Problem:
+            verified_cited = ""
     origin = H.DELEGATION_ORIGIN.get() or H.make_delegation_origin(
         principal=who.actor,
         delegate=(
@@ -1545,7 +1625,7 @@ def create_proposal(
         ),
         via="botops" if proposer == "botops" else "assistant" if proposer == "assistant" else "page_chat",
         kind="proposed",
-        cited=str(asked or (H.DELEGATION.get() or {}).get("cited") or ""),
+        cited=verified_cited,
         attempt_id=str(H.RUN.get() or getattr(who, "attempt_id", "") or ""),
         confirmed=False,
     )
@@ -1893,12 +1973,13 @@ class Internal:
                 "content-type",
                 "idempotency-key",
                 "x-tico-assistant-action",
+                "x-tico-assistant-step",
                 "accept-encoding",
                 "if-none-match",
             )
         }
 
-    async def call(self, method, path, body=None, params=None, key=None):
+    async def call(self, method, path, body=None, params=None, key=None, step=None):
         transport = httpx.ASGITransport(app=self.app)
         async with httpx.AsyncClient(transport=transport, base_url=self.base, timeout=60) as client:
             headers = dict(self.headers)
@@ -1906,6 +1987,8 @@ class Internal:
                 headers["content-type"] = "application/json"
             if method != "GET":
                 headers["idempotency-key"] = key or str(uuid.uuid4())
+            if step is not None:
+                headers["x-tico-assistant-step"] = str(step)
             target = path if path.startswith("/api/v2/") else "/api/v2/" + path.lstrip("/")
             return await client.request(
                 method,
@@ -2451,11 +2534,34 @@ def morning(request: Request, body: M.AssistantMorning, deps: Injected):
     return deps.mutate(request, body, work)
 
 
-def _receipt_outcome(c, row):
+def _classify_receipt(rec, path):
+    """Classify a single idempotency row as ('done', item), ('failed', item), or ('unknown', None).
+
+    `Store.mutate` stores `{"_refusal": {...}}` after rolling back a domain write; those receipts
+    represent a clean refusal/rollback (`failed`), NEVER a committed write (`done`).
+    """
+    if not rec:
+        return "unknown", None
+    try:
+        payload = json.loads(rec["response"] or "")
+    except (TypeError, ValueError):
+        return "unknown", None
+    if isinstance(payload, dict) and isinstance(payload.get("_refusal"), dict):
+        ref = payload["_refusal"]
+        status_code = int(ref.get("status") or 409)
+        detail = str(ref.get("detail") or ref.get("code") or f"HTTP {status_code}")[:300]
+        return "failed", {"path": path, "status_code": status_code, "error": detail, "recovered": True}
+    if isinstance(payload, (dict, list)):
+        return "done", {"path": path, "status_code": 200, "error": None, "recovered": True}
+    return "unknown", None
+
+
+def _receipt_outcome(c, row, observed_items=None):
     """Inspect durable idempotency receipts for an interrupted Confirm card without guessing.
 
-    Returns ("done", result_dict) if every underlying write has a committed idempotency receipt;
-    otherwise returns ("outcome_unknown", result_dict) so an interrupted card never falsely claims rollback.
+    Returns ("done", result_dict) if every underlying write committed, ("failed", result_dict) if every
+    underlying write cleanly recorded a rolled-back refusal (or failed), or ("outcome_unknown", result_dict)
+    so an interrupted card never falsely claims rollback or success.
     """
     if not H._has_table(c, "idempotency"):
         return (
@@ -2481,35 +2587,86 @@ def _receipt_outcome(c, row):
                     "outcome_unknown": True,
                 },
             )
-        found_steps, missing_steps = [], []
+        prior_items = observed_items
+        if prior_items is None:
+            try:
+                prior_items = (json.loads(row.get("result") or "{}") or {}).get("items") or []
+            except ValueError:
+                prior_items = []
+        items, completed_steps, failed_steps, unknown_steps = [], [], [], []
         for i, step in enumerate(steps):
             step_path = str((step or {}).get("path") or "")
+            prior = prior_items[i] if i < len(prior_items) and isinstance(prior_items[i], dict) else None
             rec = c.execute(
-                "SELECT 1 FROM idempotency WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
+                "SELECT response, request_hash, created_at FROM idempotency "
+                "WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
                 (owner, step_path, f"assistant-{aid}-{i}"),
             ).fetchone()
-            if rec:
-                found_steps.append(i)
+            rec_state, rec_item = _classify_receipt(rec, step_path)
+            if rec_state == "done":
+                items.append(rec_item)
+                completed_steps.append(i)
+            elif rec_state == "failed":
+                items.append(rec_item)
+                failed_steps.append(i)
+            elif prior and not prior.get("outcome_unknown") and int(prior.get("status_code") or 0) > 0:
+                items.append(prior)
+                if prior.get("error"):
+                    failed_steps.append(i)
+                else:
+                    completed_steps.append(i)
             else:
-                missing_steps.append(i)
-        if not missing_steps:
-            return "done", {"status_code": 200, "error": None, "recovered": True}
+                unknown_steps.append(i)
+                items.append(
+                    prior
+                    if prior
+                    else {"path": step_path, "status_code": 0, "error": "Outcome unknown", "outcome_unknown": True}
+                )
+        if not unknown_steps:
+            failed = [item for item in items if item.get("error")]
+            ok = len(completed_steps) > 0
+            return (
+                "done" if ok else "failed",
+                {
+                    "status_code": int(failed[0].get("status_code") or 409) if failed and not ok else 200,
+                    "error": (
+                        f"{len(failed)} of {len(items)} did not go through: "
+                        + "; ".join(str(item["error"]) for item in failed)
+                    )[:300]
+                    if failed
+                    else None,
+                    "recovered": True,
+                    "items": items,
+                    "completed_steps": completed_steps,
+                    "failed_steps": failed_steps,
+                },
+            )
         return (
             "outcome_unknown",
             {
                 "status_code": 0,
                 "error": "Some or all batch steps did not settle cleanly. Check targets before retrying.",
                 "outcome_unknown": True,
-                "completed_steps": found_steps,
-                "unknown_steps": missing_steps,
+                "items": items,
+                "completed_steps": completed_steps,
+                "failed_steps": failed_steps,
+                "unknown_steps": unknown_steps,
             },
         )
     rec = c.execute(
-        "SELECT 1 FROM idempotency WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
+        "SELECT response, request_hash, created_at FROM idempotency "
+        "WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
         (owner, path, "assistant-" + aid),
     ).fetchone()
-    if rec:
+    rec_state, rec_item = _classify_receipt(rec, path)
+    if rec_state == "done":
         return "done", {"status_code": 200, "error": None, "recovered": True}
+    if rec_state == "failed" and rec_item:
+        return "failed", {
+            "status_code": rec_item["status_code"],
+            "error": rec_item["error"],
+            "recovered": True,
+        }
     return (
         "outcome_unknown",
         {
@@ -2573,28 +2730,9 @@ def _check_target_revision(c, settings, method, path, body):
     return None
 
 
-def _precheck_authority_and_revision(c, auth, settings, who, method, path, body):
-    """Atomically recheck live caller authority and target revision under the claim write lock.
-
-    Returns (reason, status_code, detail) if the card must be invalidated, else None.
-    """
+def _precheck_single(c, auth, settings, live_who, method, path, body):
     from . import agent_ops_act, settings_catalog
 
-    try:
-        live_who = auth.fresh_identity(c, who)
-    except Problem as exc:
-        return "authority", exc.status, exc.detail
-    if path == BATCH_PATH:
-        steps = (body or {}).get("actions") if isinstance(body, dict) else ()
-        for step in steps or ():
-            if not isinstance(step, dict):
-                continue
-            sm, sp, sb = step.get("method") or "POST", normalize_path(step.get("path")), step.get("body") or {}
-            if agent_ops_act.owner_only(sm, sp, sb) and live_who.role != "owner":
-                return "authority", 403, "Only the owner can confirm this change"
-            if agent_ops_act.admin_only(sm, sp) and live_who.role != "owner" and not auth.bot_admin(live_who):
-                return "authority", 403, "Only the owner or an admin can confirm this change"
-        return None
     if path == "/api/v2/seats/batch" and live_who.role != "owner":
         return "authority", 403, "Only the owner may confirm a chart-model re-org"
     if agent_ops_act.owner_only(method, path, body) and live_who.role != "owner":
@@ -2610,6 +2748,29 @@ def _precheck_authority_and_revision(c, auth, settings, who, method, path, body)
     return None
 
 
+def _precheck_authority_and_revision(c, auth, settings, who, method, path, body):
+    """Atomically recheck live caller authority and target revision under the claim write lock.
+
+    Returns (reason, status_code, detail) if the card must be invalidated, else None.
+    """
+    try:
+        live_who = auth.fresh_identity(c, who)
+    except Problem as exc:
+        return "authority", exc.status, exc.detail
+    if path == BATCH_PATH:
+        steps = (body or {}).get("actions") if isinstance(body, dict) else ()
+        for step in steps or ():
+            if not isinstance(step, dict):
+                continue
+            sm = str(step.get("method") or "POST")
+            sp = normalize_path(step.get("path"))
+            sb = step.get("body") or {}
+            if err := _precheck_single(c, auth, settings, live_who, sm, sp, sb):
+                return err
+        return None
+    return _precheck_single(c, auth, settings, live_who, method, path, body)
+
+
 def _expiring(c):
     return c.execute(
         "SELECT 1 FROM assistant_actions WHERE status='running' AND running_since<? LIMIT 1",
@@ -2619,7 +2780,7 @@ def _expiring(c):
 
 def _expire(c):
     """A confirm that never settled (a restart, a dropped connection) is never guessed as rolled back:
-    check idempotency receipts first (`done`), otherwise mark `outcome_unknown`."""
+    check idempotency receipts first (`done`/`failed`), otherwise mark `outcome_unknown`."""
     cutoff = H.shift(H.now(), seconds=-RUNNING_TTL_S)
     rows = c.execute("SELECT * FROM assistant_actions WHERE status='running' AND running_since<?", (cutoff,)).fetchall()
     now = H.now()
@@ -2633,7 +2794,9 @@ def _expire(c):
         )
         if cur.rowcount == 1:
             event_name = (
-                "assistant.action.reconciled" if resolved_status == "done" else "assistant.action.outcome_unknown"
+                "assistant.action.reconciled"
+                if resolved_status in ("done", "failed")
+                else "assistant.action.outcome_unknown"
             )
             H.event(
                 c,
@@ -2658,6 +2821,11 @@ def _load(c, who, aid):
 def action_show(request: Request, aid: str, deps: Injected):
     who = _person(request, _settings(request))
     with deps.store.read() as c:
+        if not _expiring(c):
+            return {"action": action_view(_load(c, who, aid), c)}
+    with deps.store.transaction() as c:
+        _expire(c)
+    with deps.store.read() as c:
         return {"action": action_view(_load(c, who, aid), c)}
 
 
@@ -2665,9 +2833,12 @@ def _settle(store: "Store", settings: "Settings", aid, who, status, result, note
     with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         row = _load(c, who, aid)
         if status == "outcome_unknown":
-            status, result = _receipt_outcome(c, row)
+            observed_items = result.get("items") if isinstance(result, dict) else None
+            status, result = _receipt_outcome(c, row, observed_items=observed_items)
             if status == "done":
-                note = "Done: " + row["summary"]
+                note = "Done: " + row["summary"] + (". " + str(result["error"]) if result.get("error") else "")
+            elif status == "failed":
+                note = "That did not go through: " + str(result.get("error") or "Refused")[:300]
         if confirm_hash is not None:
             cur = c.execute(
                 "UPDATE assistant_actions SET status=?, decided_at=?, result=?, confirm_hash=NULL "
@@ -2814,15 +2985,24 @@ def action_reconcile(request: Request, aid: str, deps: Injected, body: M.Assista
     resolution = body.resolution if body else "check"
 
     with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
+        who = deps.auth.fresh_identity(c, who)
         _expire(c)
         row = _load(c, who, aid)
+        if row["status"] == "running":
+            if resolution == "acknowledge_failed":
+                raise Problem(
+                    "state",
+                    "This proposal is still running; wait for it to finish or expire before marking it failed",
+                    409,
+                )
+            return {"action": action_view(row, c), "outcome": "running", "recovered": False}
         if row["status"] == "outcome_unknown":
             resolved_status, result = _receipt_outcome(c, row)
-            if resolved_status == "done":
+            if resolved_status in ("done", "failed"):
                 cur = c.execute(
-                    "UPDATE assistant_actions SET status='done', decided_at=?, result=?, confirm_hash=NULL "
+                    "UPDATE assistant_actions SET status=?, decided_at=?, result=?, confirm_hash=NULL "
                     "WHERE id=? AND owner=? AND status='outcome_unknown'",
-                    (H.now(), json.dumps(result), aid, who.actor),
+                    (resolved_status, H.now(), json.dumps(result), aid, who.actor),
                 )
                 if cur.rowcount == 1:
                     H.event(
@@ -2830,14 +3010,27 @@ def action_reconcile(request: Request, aid: str, deps: Injected, body: M.Assista
                         who.actor,
                         "assistant.action.reconciled",
                         aid,
-                        {"resolved_to": "done", "via": "idempotency_receipt"},
+                        {"resolved_to": resolved_status, "via": "idempotency_receipt"},
                     )
-                return {"action": action_view(_load(c, who, aid), c), "outcome": "done", "recovered": True}
+                return {
+                    "action": action_view(_load(c, who, aid), c),
+                    "outcome": resolved_status,
+                    "recovered": True,
+                }
             if resolution == "acknowledge_failed":
                 ack_result = {
                     "status_code": 0,
                     "error": "Owner acknowledged after outcome_unknown verification",
                     "acknowledged_by": who.actor,
+                    **(
+                        {
+                            k: result[k]
+                            for k in ("items", "completed_steps", "failed_steps", "unknown_steps")
+                            if k in result
+                        }
+                        if isinstance(result, dict)
+                        else {}
+                    ),
                 }
                 cur = c.execute(
                     "UPDATE assistant_actions SET status='failed', decided_at=?, result=?, confirm_hash=NULL "
@@ -2853,8 +3046,12 @@ def action_reconcile(request: Request, aid: str, deps: Injected, body: M.Assista
                         {"resolved_to": "failed", "via": "owner_acknowledged"},
                     )
                 return {"action": action_view(_load(c, who, aid), c), "outcome": "failed", "recovered": False}
+            c.execute(
+                "UPDATE assistant_actions SET result=? WHERE id=? AND owner=? AND status='outcome_unknown'",
+                (json.dumps(result), aid, who.actor),
+            )
             return {
-                "action": action_view(row, c),
+                "action": action_view(_load(c, who, aid), c),
                 "outcome": "outcome_unknown",
                 "recovered": False,
                 "detail": "No completed receipt was found; verify target state before acknowledging or proposing again.",
@@ -3041,7 +3238,7 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 dispatched = True
                 try:
                     response = await api.call(
-                        step["method"], step["path"], body=step["body"], key=f"assistant-{aid}-{i}"
+                        step["method"], step["path"], body=step["body"], key=f"assistant-{aid}-{i}", step=i
                     )
                     items.append({"path": step["path"], **outcome(response)})
                 except httpx.HTTPError as exc:

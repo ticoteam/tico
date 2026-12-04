@@ -10,7 +10,7 @@ import { Segmented } from '@/kit/Segmented';
 import { toast } from '@/kit/Toast';
 import { Section } from '@/pagekinds';
 import { Line, Verb, act } from './parts';
-import { accessQuery, type AccessFull, type AccessPerson } from './queries';
+import { accessQuery, type AccessFull, type AccessPerson, type RetiredRuleOverride } from './queries';
 
 /* What People could do in the old app (ui/app/settings-people.ts) and the first pass left out: who can join, the
    agents a person may have, and the people who left. */
@@ -154,6 +154,50 @@ export function Joining({ v }: { v: AccessFull }) {
 async function restore(p: AccessPerson) {
   const r = await run('settings.restorePerson', { person: p.id }, { via: 'click' });
   toast(r.ok ? { text: r.did ?? 'Restored', kind: 'done' } : refusal(r, "Couldn't save"));
+}
+
+/** Stored retired restrictions (false overrides kept active until the owner explicitly clears them). */
+export function RetiredRuleOverrides({ v }: { v: AccessFull }) {
+  const [clearing, setClearing] = useState<RetiredRuleOverride | null>(null);
+  const overrides = v.retired_overrides ?? [];
+  if (overrides.length === 0) return null;
+  const owner = v.you === 'owner';
+  return (
+    <Section name="Retired restrictions" count={overrides.length} target="setting:retired-overrides">
+      {overrides.map((item) => (
+        <div key={item.key} className="row" data-target={`retired-override:${item.key}`} title={item.label}>
+          <span className="row-title">{item.label}</span>
+          <span className="row-sub">{item.restriction}</span>
+          <span className="row-cell">
+            {owner && item.removable && <Verb onClick={() => setClearing(item)}>Clear</Verb>}
+          </span>
+        </div>
+      ))}
+      <Dialog
+        open={clearing != null}
+        onOpenChange={(o) => !o && setClearing(null)}
+        alert
+        title={`Clear "${clearing?.label ?? ''}" restriction?`}
+        description="This removes the retired restriction and restores the default company behavior."
+        actions={
+          <>
+            <Button variant="quiet" onClick={() => setClearing(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                if (clearing) void act('settings.clearRetiredOverride', { key: clearing.key });
+                setClearing(null);
+              }}
+            >
+              Clear
+            </Button>
+          </>
+        }
+      />
+    </Section>
+  );
 }
 
 /** People who left: the owner brings them back, or removes one with no history for good. */

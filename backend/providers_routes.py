@@ -85,6 +85,13 @@ def providers_view(request: Request, deps: Injected):
         return Providers.view(Providers.load(c, settings))
 
 
+def _require_owner_live(auth, c, who, detail="Only the owner may choose the company's AI providers"):
+    live = auth.fresh_identity(c, who)
+    if live.role != "owner":
+        raise Problem("forbidden", detail, 403)
+    return live
+
+
 @router.put("/api/v2/providers")
 def providers_save(request: Request, body: M.ProvidersUpdate, deps: Injected):
     auth = deps.auth
@@ -134,7 +141,7 @@ def providers_save(request: Request, body: M.ProvidersUpdate, deps: Injected):
         )
         return Providers.view(after)
 
-    return mutate(request, body, work)
+    return mutate(request, body, work, check=lambda c: _require_owner_live(auth, c, who))
 
 
 @router.get("/api/v2/providers/gateway")
@@ -639,10 +646,14 @@ def gateway_save(request: Request, body: M.GatewayConnectionSave, deps: Injected
     auth.domain(who)
     vault: Vault = request.app.state.vault
     with store.transaction(notify=True) as c:  # a key that comes or goes tells the computers (_write)
+        from .auth import validate_identity
+
+        live = auth.fresh_identity(c, who)
+        validate_identity(c, live)
         gateway_connection.save(
             c,
             vault,
-            who,
+            live,
             {
                 "key": body.key.get_secret_value() if body.key else "",
                 "url": body.url,
@@ -667,7 +678,11 @@ def gateway_clear(request: Request, deps: Injected):
     who = request.state.identity
     auth.domain(who)
     with store.transaction(notify=True) as c:  # a key that comes or goes tells the computers (_write)
-        gateway_connection.clear(c, who, H.now(), settings)
+        from .auth import validate_identity
+
+        live = auth.fresh_identity(c, who)
+        validate_identity(c, live)
+        gateway_connection.clear(c, live, H.now(), settings)
         return gateway_connection.view(c, settings, manage=True)
 
 
@@ -682,7 +697,11 @@ def gateway_automatic(request: Request, deps: Injected):
     who = request.state.identity
     auth.domain(who)
     with store.transaction() as c:
-        gateway_connection.automatic_on(c, who, H.now())
+        from .auth import validate_identity
+
+        live = auth.fresh_identity(c, who)
+        validate_identity(c, live)
+        gateway_connection.automatic_on(c, live, H.now())
     gateway_connection.check_later(store, vault, settings)
     with store.read() as c:
         return gateway_connection.view(c, settings, manage=True)

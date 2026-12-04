@@ -1108,7 +1108,7 @@ LIST_TAG_FIELDS = ("id", "key", "label", "kind", "owner", "metadata")
 
 # The task columns a list row never shows, each up to pages of text: `body` is a server column (SERVER_COLUMNS) and
 # `checkpoint` is the full task view's alone. A list page reads its rows without them.
-LIST_LEAVE_OUT = ("body", "checkpoint")
+LIST_LEAVE_OUT = ("body", "checkpoint", "delegation_origin")
 
 
 def readers(auth):
@@ -1125,6 +1125,7 @@ def readers(auth):
         "prefix",
         "body",
         "human_id",
+        "delegation_origin",
     )
 
     def plain_view(row, c=None):

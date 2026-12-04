@@ -62,6 +62,14 @@ export interface AccessPerson {
   removable?: boolean;
 }
 
+export interface RetiredRuleOverride {
+  key: string;
+  value: boolean;
+  label: string;
+  restriction: string;
+  removable: boolean;
+}
+
 export interface AccessView {
   /** `revision` is the owner record's, which a transfer or a new sign-in email is sent against. */
   owner: { email: string; person: string; revision?: number };
@@ -70,6 +78,8 @@ export interface AccessView {
   allowed_domains: string[];
   revision: number;
   rules: Record<string, unknown>;
+  company_rules?: Record<string, boolean>;
+  retired_overrides?: RetiredRuleOverride[];
   you: string;
   invites: Record<string, string>;
   invite_email: boolean;
@@ -174,6 +184,18 @@ export const setRule = (rule: string, value: boolean) =>
     key: accessQuery.queryKey,
     optimistic: (v: AccessView | undefined) => v && { ...v, rules: { ...v.rules, [rule]: value } },
     send: (idempotencyKey) => api.put('/api/v2/access/rules', { [rule]: value }, { idempotencyKey }),
+  });
+
+export const clearRetiredOverride = (key: string) =>
+  write({
+    key: accessQuery.queryKey,
+    optimistic: (v: AccessView | undefined) =>
+      v && {
+        ...v,
+        retired_overrides: (v.retired_overrides ?? []).filter((r) => r.key !== key),
+        rules: { ...v.rules, [key]: true },
+      },
+    send: (idempotencyKey) => api.delete(`/api/v2/access/rules/retired/${enc(key)}`, { idempotencyKey }),
   });
 
 // ---------------------------------------------------------------- directory sync (owner; /api/v2/directory)

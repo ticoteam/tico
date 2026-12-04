@@ -292,7 +292,11 @@ def _held(body, dotted):
 
 def kind_for(e, body):
     """The entry's class for this body: a direct entry is `when_held` when the body holds one of its `confirm_when`
-    values."""
+    values; clearing a retired company-rule restriction is always `person` (owner's own click only)."""
+    from . import route_policy
+
+    if e.route == "access/rules" and route_policy.clears_retired_rules(body):
+        return "person"
     if e.kind == "direct" and any(
         value is not None and value in values for place, values in e.confirm_when for value in _held(body, place)
     ):
@@ -454,7 +458,12 @@ def plan(
     # The plan is never what a card runs (the card runs the route itself), so Agent Ops acting for a person always gets
     # the card here, and with no way to make one it gets nothing it could run.
     # A turn's direct change runs only where the gate would run it itself (backend/assistant.py `allowed`): a send, a
-    # spend or a person-only route stays a Confirm card.
+    # spend or a person-only route stays a Confirm card or is refused outright (`person`).
+    if acting_for:
+        from . import route_policy
+
+        if route_policy.agent_ops_person_only(e.method, "/api/v2/" + request["path"], body):
+            raise person_only()
     if direct_ok:
         from .assistant import admits_on_turn
 

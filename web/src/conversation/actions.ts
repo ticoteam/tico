@@ -1,7 +1,7 @@
 import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
 import { fromPage, pageAt } from '@/shell/pageOwner';
-import { decideProposal, meId, sendMessage } from './queries';
+import { decideProposal, meId, reconcileProposal, sendMessage } from './queries';
 
 /* A card an agent posts in a chat: the person's yes or no to a proposal (`refs.action`). Tico never presses these
    for the person: confirm is the person's own click (the server refuses it from a token). */
@@ -27,6 +27,25 @@ export const cancelProposal = defineAction({
   tico: false,
   run: (_ctx, { action }) => decideProposal(action, false),
   did: () => 'Turned down',
+  target: ({ action }) => ({ kind: 'proposal', id: action }),
+});
+
+export const reconcileProposalAction = defineAction({
+  id: 'conversation.reconcile',
+  title: 'Reconcile an interrupted proposal',
+  kind: 'change',
+  input: z.strictObject({
+    action: z.string().check(z.minLength(1), z.maxLength(100)),
+    resolution: z.enum(['check', 'acknowledge_failed'] as const),
+  }),
+  tico: false,
+  run: (_ctx, { action, resolution }) => reconcileProposal(action, resolution),
+  did: (_input, out) =>
+    out?.status === 'done'
+      ? 'Confirmed done'
+      : out?.status === 'failed'
+        ? 'Marked not applied'
+        : 'Still unknown — verify target before retrying',
   target: ({ action }) => ({ kind: 'proposal', id: action }),
 });
 

@@ -1397,6 +1397,27 @@ def _install_request_guard(
                             request._body,
                             request.headers.get("content-type", ""),
                         )
+                    # Bind confirmed Confirm-card dispatches strictly to the normalized body & step index stored on the card.
+                    confirmed_who = getattr(request.state, "identity", None)
+                    if confirmed_who and confirmed_who.confirmed and confirmed_who.action_id:
+
+                        def _check_confirmed_body():
+                            with store.read() as c:
+                                return assistant_mod.matches_confirmed_body(
+                                    c,
+                                    confirmed_who.action_id,
+                                    confirmed_who.action_step,
+                                    request.method,
+                                    request.url.path,
+                                    request._body,
+                                )
+
+                        if not await asyncio.to_thread(_check_confirmed_body):
+                            raise Problem(
+                                "assistant_action",
+                                "Confirmed request body does not match the Confirm card",
+                                403,
+                            )
                 # assistant_owns reads the database: off the event loop.
                 if (
                     getattr(request.state, "identity", None)
