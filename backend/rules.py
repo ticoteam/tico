@@ -1777,7 +1777,10 @@ def settle_monitored(store, at=None, *, engine=...):
         by_rule.setdefault(row["rule_id"], []).append(row)
     for rule_id, held in by_rule.items():
         with store.read() as c:
-            monitor = monitored(c, rule_id)
+            try:
+                monitor = monitored(c, rule_id)
+            except ValueError:
+                monitor = False
             items, asked_rows, gone = [], [], []
             for row in held:
                 item = _pending_item(c, row, monitor)
@@ -1786,6 +1789,13 @@ def settle_monitored(store, at=None, *, engine=...):
                 else:
                     items.append(item)
                     asked_rows.append(row)
+        if monitor is False:
+            # A stored rule whose questions no longer read as a Monitor cannot be judged: its messages stay the notes
+            # they are, and the other rules' messages are still settled.
+            for row in held:
+                _settle_pending(store, token, row, "failed_floor", at)
+                done["settled"] += 1
+            continue
         for row in gone:
             _settle_pending(store, token, row, "superseded", at)
             done["settled"] += 1

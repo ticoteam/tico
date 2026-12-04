@@ -191,12 +191,15 @@ def sweep(
             # With the urgent matches an earlier write of this pass judged (a redo's timers span several), or one
             # that ended before its wake: each still wakes its manager now.
             now |= _urgent_pending(conn)
+            woken: set[str] = set()
             for manager in sorted(now):
                 # One wake per manager per pass: everything waiting when its hour is open, else only the urgent tasks.
                 only_urgent = "" if not _had_hour(conn, manager, at) else _mod("stage_rules").URGENT_SUPPORT
                 if _wake_manager_urgently(conn, manager, at, only_urgent):
                     done["wakes"] += 1
-            done["wakes"] += flush(conn, at, skip=now)
+                    woken.add(manager)
+            # A manager whose urgent wake was not sent (its `manager.tell_urgent` room spent) still gets its hourly one.
+            done["wakes"] += flush(conn, at, skip=woken)
     return done
 
 
@@ -798,6 +801,11 @@ def _candidates(conn: Any, found: list[Row], at: str) -> list[tuple[Row, Row]]:
     task_wakes = _mod("task_wakes")
     unsnoozes = {str(rule["id"]) for rule in found if "unsnooze" in _mod_actions().named(rule.get("then_map"))}
     tasks: list[Row] = [dict(r) for r in conn.execute(_OPEN_WORK if unsnoozes else _TASKS).fetchall()]
+    if any(rule["timer_kind"] == "in_stage" for rule in found):
+        # In-stage clocks start at a person's last answer, as `sweep` reads them: one read for every task.
+        answered = last_answers(conn, [(str(t["visit_id"]), str(t["id"]), str(t["entered_at"])) for t in tasks])
+        for task in tasks:
+            task["answered_at"] = answered.get(str(task["visit_id"]))
     live = task_wakes.live_bots(conn, at)
     out: list[tuple[Row, Row]] = []
     for rule in found:

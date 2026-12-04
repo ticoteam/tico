@@ -125,6 +125,9 @@ def test_then_names_only_the_monitors_own_questions_answers_and_actions():
         {"rules": [{"if": {"stuck": "yes"}, "do": "close_task"}]},
         {"rules": [], "else": "move_back"},
         {"rules": [], "at": 0.2},
+        # Its timing is refused as it is saved, not when an answer settles it.
+        {"rules": [{"if": {"stuck": "yes"}, "do": "leave_alone", "recheck_minutes": 2}]},
+        {"rules": [{"if": {"stuck": "yes"}, "do": "leave_alone", "days": 31}]},
     ):
         with pytest.raises(ValueError):
             MC.check_then_map(bad, questions, MA.SWEEP)
@@ -450,6 +453,21 @@ def test_a_held_message_decide_cannot_judge_stays_a_note(api):
         assert c.execute("SELECT COUNT(*) FROM jobs WHERE bot_id='checker'").fetchone()[0] == 0
 
 
+def test_a_wake_rule_whose_stored_questions_no_longer_read_leaves_its_message_a_note(api):
+    from backend import rules as R
+
+    store = api.app.state.store
+    _wake_monitor(api, [{"id": "real", "type": "yes_no", "ask": "Is this news it must act on?"}])
+    broken = {"questions": [{"id": "real", "type": "yes_no", "ask": "News?"}], "then_map": {"rules": "every"}}
+    with store.transaction() as c:
+        c.execute("UPDATE rules SET questions=? WHERE id='team-wake'", (json.dumps(broken),))
+    fake = Decide(lambda blob: {"real": "yes"})
+    assert R.settle_monitored(store, engine=fake) == {"settled": 1}
+    assert fake.calls == []
+    with store.read() as c:
+        assert c.execute("SELECT state FROM monitor_pending").fetchone()[0] == "failed_floor"
+
+
 @pytest.mark.parametrize("change", ["rule_off", "task_closed"])
 def test_a_held_message_whose_rule_went_off_or_task_ended_is_not_woken_for(api, change):
     from backend import rules as R
@@ -533,7 +551,9 @@ def test_an_enforcing_gate_decide_could_not_check_holds_the_write_until_the_hold
             limits.take(c, f"y{n}", {"bot:builder": K.GATE_HOLD})
         with pytest.raises(Exception):
             K._fail_closed(c, {**other, "author": BUILDER})
-        assert K._fail_closed(c, {**other, "author": ANA})["outcome"] == "too_large"
+        assert K._fail_closed(c, {**other, "author": MANAGER})["outcome"] == "too_large"
+        # A person's own write is never held for a check that failed.
+        assert K._fail_closed(c, {**other, "author": ANA})["outcome"] == "unchecked"
         # A write held because the day's calls were spent is charged the same way.
         capped = {"outcome": "too_large", "local": "day_cap", "broken": ["r3"], "rules": other["rules"]}
         with pytest.raises(Exception):
@@ -605,6 +625,53 @@ def test_a_write_left_to_a_late_warn_check_meets_a_block_rule_added_since(api):
         assert K.apply(c, late) == {"moved": True}
 
 
+def test_a_write_that_met_no_rule_goes_back_when_its_audience_changed(api):
+    from backend import org_rule_check as K
+    from backend.tests.helpers.org_rules import builtin_off, org
+
+    org(api)
+    builtin_off(api)
+    nothing = {
+        "outcome": "no_rules",
+        "author": "bot:ops",
+        "operation": "message",
+        "recipients": ["human:ana"],
+        "place": None,
+    }
+    with api.app.state.store.transaction() as c:
+        assert K.apply(c, nothing, audience_now=["human:ana", "bot:ops"]) is None
+        assert K.apply(c, nothing, audience_now=["human:ana", "human:ben"]) == {"moved": True}
+
+
+def test_a_block_found_broken_still_holds_when_only_another_rule_changed(api):
+    from backend import org_rule_check as K
+    from backend.tests.helpers.org_rules import builtin_off, edit, org, rule
+
+    org(api)
+    builtin_off(api)
+    block = rule(api, {"kind": "internal", "text": "Never name the launch date.", "who": {"bots": ["ops"]}})
+    warn = rule(api, {"kind": "internal", "text": "Keep replies short.", "who": {"bots": ["ops"]}, "if_broken": "warn"})
+    checked = [block, warn]
+    broken = {
+        "outcome": "broken",
+        "author": "bot:ops",
+        "operation": "message",
+        "recipients": ["human:ana"],
+        "place": None,
+        "broken": [block["id"], warn["id"]],
+        "rules": [{"id": r["id"], "version": r["version"], "if_broken": r["if_broken"]} for r in checked],
+        "matched": [[r["id"], r["version"]] for r in checked],
+    }
+    edit(api, warn["id"], {"text": "Keep replies very short.", "version": warn["version"]})
+    with api.app.state.store.read() as c:
+        kept = K._still_broken(c, broken, broken["rules"])
+    assert (kept["outcome"], kept["broken"]) == ("broken", [block["id"]])
+    edit(api, block["id"], {"text": "Never name the launch day.", "version": block["version"]})
+    with api.app.state.store.read() as c:
+        moved = K._still_broken(c, broken, broken["rules"])
+    assert (moved["outcome"], moved["error"]) == ("unchecked", "rules_changed")
+
+
 # ----------------------------------------------------------------------------- the API
 DRAFT = {
     "name": "Vendor watch",
@@ -642,6 +709,22 @@ def test_a_monitor_that_acts_is_previewed_by_the_same_person_before_it_is_saved(
     listed = api.get("/api/v2/monitors?on=pipeline:general", headers=headers("ana-test"))
     assert listed.status_code == 200, listed.text
     assert "Vendor watch" in json.dumps(listed.json())
+
+
+def test_a_conditioned_draft_previews_only_the_tasks_its_if_holds_for(api, monkeypatch):
+    from backend.tests.helpers.api import headers
+
+    with api.app.state.store.transaction() as c:
+        X.bot(c, "builder")
+        X.bot(c, "manager")
+        X.pipeline(c, manager=MANAGER)
+        X.new_task(c, ANA, "Chase the vendor", assignee=BUILDER)
+        mine = X.new_task(c, ANA, "Call the vendor", assignee=ANA)
+    monkeypatch.setattr(T, "_engine", lambda store: Decide(lambda blob: {"stuck": "no"}))
+    draft = {**DRAFT, "cond": {"owner_kind": "person"}}
+    r = api.post("/api/v2/monitors/pipeline:general/preview", json={"draft": draft}, headers=headers("ana-test"))
+    assert r.status_code == 200, r.text
+    assert [x["task_id"] for x in r.json()["results"]] == [mine["id"]]
 
 
 def _api_company(api):

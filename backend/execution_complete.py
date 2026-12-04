@@ -995,11 +995,20 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
             row["job_id"],
         ),
     )
-    if limited and requeue and not (held_back or recovery or benched):
+    acted = (
+        c.execute(
+            "SELECT 1 FROM attempts WHERE id=? AND (coalesce(writes,0)>0 OR EXISTS("
+            "SELECT 1 FROM attempt_events WHERE attempt_id=attempts.id AND kind='tool'))",
+            (aid,),
+        ).fetchone()
+        is not None
+    )
+    if limited and requeue and not (held_back or recovery or benched or acted):
         from . import limits as rate_limits
 
-        # A usage-limited turn did nothing: the run it was charged (turn_budgets.charge) is given back, so a refusal
-        # such as the Gateway's out of credit never uses up the task's or the bot's runs.
+        # A usage-limited turn that did nothing: the run it was charged (turn_budgets.charge) is given back, so a
+        # refusal such as the Gateway's out of credit never uses up the task's or the bot's runs. A turn that ran a
+        # tool or wrote (a capacity continuation) keeps its charge.
         rate_limits.release_action(c, aid)
     if benched and not (held_back or recovery) and body.outcome != "completed":
         E.quarantine_stops.requeue(c, row, E.H.now()[11:16])  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped quarantine_stops.requeue

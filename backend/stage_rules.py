@@ -718,6 +718,9 @@ def _check(fields: Any, retiring: bool = False) -> dict[str, Any]:
         _skip_shape(out, retiring)
     if out["then"] == MONITOR:
         _monitor_shape(out)
+        # A Monitor asks its own questions: a decision model question left from the rule it was edited from would
+        # list it as not acting (`matches`), so it never looked.
+        out["jev"] = ""
     elif out.get("questions") not in (None, [], "[]"):
         raise _problem("validation", "Only a Monitor asks Decide questions: set Then to monitor, or remove them")
     if out["then"] == "block" and not set(events) & {"enters", "owner_changes", "bot_snoozes"}:

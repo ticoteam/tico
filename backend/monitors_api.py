@@ -204,11 +204,18 @@ def monitors_list(request: Request, deps: Injected, on: str = "company:") -> Row
         return listing(c, who.actor, place)
 
 
-def _preview_tasks(c: Any, auth: Any, who: Any, place: Row, limit: int) -> list[Row]:
-    """Up to `limit` open tasks in `place` the caller may read, as the sweep reads them."""
+def _preview_tasks(c: Any, auth: Any, who: Any, place: Row, limit: int, cond: Any = None) -> list[Row]:
+    """Up to `limit` open tasks in `place` the caller may read and the Monitor's If (`cond`) holds for, as the sweep
+    reads them: a conditioned draft previews the tasks it would watch, not the first few in its place."""
     from . import stage_rule_timers
 
     timers: Any = stage_rule_timers
+    rule: Row = {
+        "event": "timer",
+        "cond": cond if isinstance(cond, dict) else {},
+        "pipeline_id": place["pipeline_id"] or "",
+        "stages": [place["stage_id"]] if place["stage_id"] else [],
+    }
     out: list[Row] = []
     for found in c.execute(timers._TASKS + " ORDER BY active_at").fetchall():
         task = dict(found)
@@ -221,6 +228,8 @@ def _preview_tasks(c: Any, auth: Any, who: Any, place: Row, limit: int) -> list[
         try:
             auth.task(c, who, task["id"], tags=False)
         except (Problem, H.Refused):
+            continue
+        if rule["cond"] and not timers._matches(c, rule, task):
             continue
         mark = timers.evidence_mark(c, task["id"])
         out.append({"task": task, "mark": mark[0] if mark else ""})
@@ -267,7 +276,7 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
             monitor = _draft_monitor(shape)
         else:
             raise Problem("validation", "Preview a monitor_id or a draft", 422)
-        checks = _preview_tasks(c, deps.auth, who, place, body.limit)
+        checks = _preview_tasks(c, deps.auth, who, place, body.limit, shape.get("cond"))
         items = [timers._item(c, check) for check in checks]
     engine = timers._engine(store)
     if engine is None:

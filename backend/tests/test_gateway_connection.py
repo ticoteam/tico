@@ -881,6 +881,23 @@ def test_gateway_credit_refusals_give_back_the_task_run_reservation(api, monkeyp
         ready(api, machine, ["ops"])
 
 
+def test_a_limited_turn_that_already_wrote_keeps_its_run_charge(api, monkeypatch):
+    setup(api, monkeypatch)
+    put_bot_on(api, "ops", "tico-medium-1.0")
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    post(api, "tasks", {"owner": "ops", "title": "Review change", "body": "Please review it."})
+    attempt = claim(api, machine, "ops")
+    with api.app.state.store.transaction() as c:  # the turn wrote before the limit stopped it
+        c.execute("UPDATE attempts SET writes=1 WHERE id=?", (attempt["id"],))
+    finish(api, machine, attempt, OUT_OF_CREDIT[0], limited=True)
+    with api.app.state.store.read() as c:
+        hits = c.execute("SELECT COUNT(*) FROM limit_hits WHERE action_id=?", (attempt["id"],)).fetchone()[0]
+        state = c.execute("SELECT state FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()[0]
+    assert (state, hits) == ("queued", 2)
+
+
 def test_health_reports_gateway_credit_and_only_the_owner_can_add_it(api, monkeypatch):
     from backend import queue_refusals
     from backend.tests.helpers.run_failures import at

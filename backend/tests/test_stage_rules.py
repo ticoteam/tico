@@ -98,6 +98,19 @@ def test_a_rule_asking_the_decision_model_is_refused_when_saved(c):
         assert refused.value.status == 422 and str(refused.value.detail) == SR.NO_MODEL
     _stored(c, "sr_asks", "bot_snoozes", jev="Is the bot blocked?")
     assert SR.edit(c, ANA, "sr_asks", {"jev": ""})["not_acting"] == ""  # a person takes the question out
+    # Edited into a Monitor, a rule's old question goes: the Monitor asks its own, and is never held as not acting.
+    _stored(c, "sr_old", "timer", jev="Is it stuck?", then="tell_owner", timer='{"kind": "quiet", "hours": 6}')
+    monitor = SR.edit(
+        c,
+        ANA,
+        "sr_old",
+        {
+            "then": SR.MONITOR,
+            "questions": [{"id": "stuck", "type": "yes_no", "ask": "Is it stuck?"}],
+            "then_map": {"rules": [{"if": {"stuck": "yes"}, "do": "wake_owner"}], "else": "leave_alone"},
+        },
+    )
+    assert (monitor["jev"], monitor["not_acting"]) == ("", "")
 
 
 def test_the_snooze_route_asks_no_decision_model_for_a_bot(api, model_calls):

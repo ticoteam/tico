@@ -230,6 +230,7 @@ def check_then_map(value: object, questions: Sequence[Row], actions: Sequence[st
         if not do or any(a not in actions for a in do):
             raise ValueError(f"Do is one of {', '.join(actions)}, or a list of them")
         one: Row = {"if": cond, "do": do if isinstance(rule.get("do"), list) else do[0]}
+        _check_params(rule)
         for key in ("recheck_minutes", "days", "tag"):
             if key in rule:
                 one[key] = rule[key]
@@ -238,6 +239,26 @@ def check_then_map(value: object, questions: Sequence[Row], actions: Sequence[st
     if otherwise not in actions:
         raise ValueError(f"Else is one of {', '.join(actions)}")
     return {"rules": out_rules, "else": otherwise, "at": float(at)}
+
+
+def _check_params(rule: Row) -> None:
+    """A rule's own timing, refused as it is saved rather than when an answer settles it: how long Leave alone waits
+    (`recheck_minutes`) and how long a snooze lasts (`days`)."""
+    from .monitor_actions import SNOOZE_DAYS
+    from .stage_rules import RECHECK_MINUTES
+
+    recheck = rule.get("recheck_minutes")
+    if "recheck_minutes" in rule and (
+        not isinstance(recheck, int)
+        or isinstance(recheck, bool)
+        or not RECHECK_MINUTES[0] <= recheck <= RECHECK_MINUTES[1]
+    ):
+        raise ValueError(f"A Monitor looks again after {RECHECK_MINUTES[0]} to {RECHECK_MINUTES[1]} minutes")
+    days = rule.get("days")
+    if "days" in rule and (
+        not isinstance(days, int) or isinstance(days, bool) or not SNOOZE_DAYS[0] <= days <= SNOOZE_DAYS[1]
+    ):
+        raise ValueError(f"A Monitor snoozes for {SNOOZE_DAYS[0]} to {SNOOZE_DAYS[1]} days")
 
 
 def _check_want(q: Row, want: object) -> None:

@@ -1450,7 +1450,14 @@ def apply(
     if not verdict or verdict.get("draft"):
         return None
     if verdict.get("outcome") == "no_rules":
-        # Checked against no rule: an enforcing rule that now covers it is checked before anything is written.
+        # Checked against no rule for one audience: a different audience now, or an enforcing rule that now covers it,
+        # is checked before anything is written.
+        if (
+            audience_now is not None
+            and "recipients" in verdict
+            and _people(audience_now, verdict.get("author")) != list(verdict["recipients"])
+        ):
+            return {"moved": True}
         return {"moved": True} if _enforcing_now(c, verdict, set()) else None
     if obj_now is not None and verdict.get("obj") and obj_now != verdict["obj"] and not holds(verdict):
         return {"moved": True}
@@ -1459,13 +1466,15 @@ def apply(
         return {"moved": True}
     if verdict.get("check") == "structured":
         return _structured_apply(c, verdict, payload, replay, tell, judged, private_to)
-    if verdict["outcome"] in ("broken", "too_large"):
+    rules: list[dict[str, Any]] = verdict.get("rules") or []
+    if verdict["outcome"] in ("broken", "too_large") and not _same_rules(c, verdict):
         # The rules in force now must be the ones checked: a rule edited, retired or added since is a new check, which
-        # cannot run here (no engine under the write lock), so the output goes through unchecked.
-        if not _same_rules(c, verdict):
-            verdict = {**verdict, "outcome": "unchecked", "error": "rules_changed"}
+        # cannot run here (no engine under the write lock). A Block or Escalate rule found broken still holds while
+        # the version it was checked at is in force (an unrelated rule's edit never releases it); else the output
+        # goes through unchecked.
+        verdict = _still_broken(c, verdict, rules)
     if verdict["outcome"] in ("pass", "unchecked") and not _same_rules(c, verdict):
-        checked = {tuple(x) for x in verdict.get("matched") or [(r["id"], r["version"]) for r in verdict["rules"]]}
+        checked = {tuple(x) for x in verdict.get("matched") or [(r["id"], r["version"]) for r in rules]}
         if _enforcing_now(c, verdict, checked):
             # A Block or Escalate rule edited or added since the check: the write goes back to be checked again.
             return {"moved": True}
@@ -1570,6 +1579,24 @@ def apply(
     )
 
 
+def _still_broken(c, verdict, rules):
+    """A broken or too-large verdict whose rules changed since its check, narrowed to the Block or Escalate rules it
+    found broken that are still in force at the version checked; with none, unchecked (`rules_changed`)."""
+    now = {
+        (r["id"], r["version"]) for r in R.matching(c, verdict["author"], verdict["recipients"], verdict.get("place"))
+    }
+    broken = set(verdict.get("broken") or [])
+    kept = [r for r in rules if r["id"] in broken and r["if_broken"] != "warn" and (r["id"], r["version"]) in now]
+    if not kept:
+        return {**verdict, "outcome": "unchecked", "error": "rules_changed"}
+    return {
+        **verdict,
+        "rules": kept,
+        "broken": [r["id"] for r in kept],
+        "matched": [(r["id"], r["version"]) for r in kept],
+    }
+
+
 def _enforcing_now(c, verdict, checked):
     """Whether a Block or Escalate rule covers the write now that its check did not judge (`checked`: the (id,
     version) pairs it judged)."""
@@ -1586,10 +1613,13 @@ def _fail_closed(c, verdict):
     in force and sent back any Block or Escalate rule it was not checked against, so what is left only warns. A Warn
     rule left unchecked is an advisory pass, its `rules.unchecked` event written above. Each such hold is charged to
     `gate.hold` (`_charge_hold`); with no room the write is refused, so an outage never makes holds without end. A
-    write held because the day's calls were spent (task_rule_gate.held_locally) is charged the same way."""
+    write held because the day's calls were spent (task_rule_gate.held_locally) is charged the same way. A person's own
+    write is never held for a check that failed: it goes through unchecked, its `rules.unchecked` event written above."""
     if verdict["outcome"] == "too_large" and verdict.get("local") == "day_cap":
         held = set(verdict.get("broken") or [])
         _charge_hold(c, verdict, [r["id"] for r in verdict["rules"] if r["id"] in held and r["if_broken"] != "warn"])
+        return verdict
+    if H.is_human(verdict.get("author")):
         return verdict
     if verdict["outcome"] != "unchecked" and not verdict.get("unchecked_rules"):
         return verdict
