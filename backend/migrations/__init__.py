@@ -73,6 +73,8 @@ CUTOVER_PREREQUISITES = {
     # Retires the per-stage Late rules late_stage_rules makes: on a company at the floor, run newest first, they are
     # made first, so none is left active.
     "20261203210802_retire_while_here": ("20261123192023_late_stage_rules.py",),
+    # Drops call_voice_options: on a company at the floor, run newest first, the table is made first, so none is left.
+    "20261204064009_drop_dead_tables_and_collect": ("20261118201928_voice_call_sessions.sql",),
 }
 RETIRED_LIST = "retired.txt"
 # Older releases recorded their pre-file history as `legacy_user_version_<N>` and `legacy_cloud_<N>` rows with this

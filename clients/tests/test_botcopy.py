@@ -147,6 +147,7 @@ def test_an_existing_folder_is_never_overwritten_and_only_committed_content_is_c
     assert missing.value.code == "no_repository"
 
 
+@pytest.mark.slow
 def test_a_skill_is_committed_into_each_target_and_a_different_one_is_not_replaced_unasked(workspace):
     for slug in ("one", "two", "three"):
         target = workspace / ("bot-" + slug)

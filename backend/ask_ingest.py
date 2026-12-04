@@ -144,12 +144,17 @@ def clean(body):
 def save(c, actor, person, body):
     """Save a person's own settings (person = their actor) or the team default (person = TEAM)."""
     value = clean(body)
+    names = ["person", "mode", "budget", "criteria", "updated_at", "updated_by"]
+    values = [person, value["mode"], value["budget"], json.dumps(value["criteria"]), H.now(), actor]
+    # The retired chores_budget (NOT NULL, no default) stays on a database where something else names it (migration
+    # 20261204064009_drop_dead_tables_and_collect); its value never affects settings or decisions.
+    if any(row[1] == "chores_budget" for row in c.execute("PRAGMA table_info(ask_ingest_settings)")):
+        names, values = names + ["chores_budget"], values + [5]
     c.execute(
-        "INSERT INTO ask_ingest_settings(person,mode,budget,criteria,updated_at,updated_by) "
-        "VALUES(?,?,?,?,?,?) ON CONFLICT(person) DO UPDATE SET mode=excluded.mode, budget=excluded.budget, "
-        "criteria=excluded.criteria, updated_at=excluded.updated_at, "
-        "updated_by=excluded.updated_by",
-        (person, value["mode"], value["budget"], json.dumps(value["criteria"]), H.now(), actor),
+        f"INSERT INTO ask_ingest_settings({','.join(names)}) VALUES({','.join('?' * len(names))}) "
+        "ON CONFLICT(person) DO UPDATE SET mode=excluded.mode, budget=excluded.budget, "
+        "criteria=excluded.criteria, updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+        values,
     )
     H.event(
         c,
