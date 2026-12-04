@@ -59,20 +59,26 @@ def _table_used(conn, name):
             continue
         if kind in ("view", "trigger") and _names(sql, name):
             return True
-        if kind == "table" and any(row[2] == name for row in conn.execute(f'PRAGMA foreign_key_list("{other}")')):
+        if kind == "table" and any(
+            str(row[2]).lower() == name.lower() for row in conn.execute(f'PRAGMA foreign_key_list("{other}")')
+        ):
             return True
     return False
 
 
 def _column_used(conn, table, column):
-    """An index on the table, or a view or trigger anywhere, that names the column."""
+    """An index on the table, or a view or trigger anywhere, that names the column (or a view selecting from the table)."""
     for kind, owner, sql in conn.execute("SELECT type, tbl_name, sql FROM sqlite_master WHERE type<>'table'"):
         if kind == "index" and owner != table:
             continue
-        if _names(sql, column):
+        if _names(sql, column) or (kind == "view" and _names(sql, table)):
             return True
     indexes = [row[1] for row in conn.execute(f"PRAGMA index_list({table})")]
-    return any(row[2] == column for index in indexes for row in conn.execute(f'PRAGMA index_info("{index}")'))
+    return any(
+        str(row[2]).lower() == column.lower()
+        for index in indexes
+        for row in conn.execute(f'PRAGMA index_info("{index}")')
+    )
 
 
 def up(conn):
