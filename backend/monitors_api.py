@@ -12,9 +12,8 @@
   written. It needs both the right to change the Monitor's rules (stage_rules_api.may_change) and the right to read
   each task. Charged to the caller's `monitor.preview` limit and written as one `monitor.preview` event with the
   place and the digest (monitor_core.preview_digest); a preview whose every answer failed writes none.
-- `POST /api/v2/monitors/system:health/preview`: the Health Monitor asked about the signals of its newest allowlisted
-  snapshots (`limit`, at most 10), with nothing done. Only the company's owner and Admins; charged and recorded as any
-  preview.
+- `POST /api/v2/monitors/system:health/preview` is refused (422 `not_previewable`): the Health Monitor is built in and
+  keeps no history of its signals to ask about; Settings > Health shows what it finds.
 - `POST /api/v2/monitors/{kind}:{id}`: a person saves a sweep Monitor there (new, or `monitor_id` at its `revision`,
   which must be a Monitor of that same place). Refused (422 `disabled`) while it carries typed questions, as every
   Monitor does: `save` is the write itself. A Monitor that can change a task (anything but leave_alone,
@@ -48,8 +47,6 @@ Row = dict[str, Any]
 KINDS = ("task", "stage", "pipeline", "company", "system")
 SYSTEMS = (health_monitor.TARGET,)  # the system Monitors there are: `system:health`
 PREVIEW_TASKS = 5  # open tasks a preview asks about, at most
-PREVIEW_SNAPSHOTS = health_monitor.SNAPSHOTS  # Health snapshots a system preview asks about, at most
-PREVIEW_SIGNALS = 10  # signals of those snapshots a system preview asks Decide about, at most
 LISTED = 200  # rules one listing returns, at most
 
 
@@ -69,12 +66,7 @@ class MonitorDraft(Contract):
 class MonitorPreview(Contract):
     monitor_id: str | None = Field(default=None, max_length=100, description="A saved Monitor to preview")
     draft: MonitorDraft | None = Field(default=None, description="Or a draft, as it would be saved")
-    limit: int = Field(
-        default=3,
-        ge=1,
-        le=PREVIEW_SNAPSHOTS,
-        description="Open tasks to ask about, at most 5; for system:health, Health snapshots, at most 10",
-    )
+    limit: int = Field(default=3, ge=1, le=PREVIEW_TASKS, description="Open tasks to ask about, at most 5")
 
 
 class MonitorSave(MonitorDraft):
@@ -273,10 +265,12 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
     store = deps.store
     who: Any = request.state.identity
     deps.auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
-    if on.partition(":")[0] == "system":
-        return _system_preview(store, deps.auth, who, on, body)
     with _read(store) as c:
         place = _on(c, deps.auth, who, on)
+        if place["kind"] == "system":
+            raise Problem(
+                "not_previewable", "The Health Monitor is built in and has no preview: see Settings > Health.", 422
+            )
         if not H.is_human(who.actor) or not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
             raise Problem("forbidden", "Only a person who may change these rules previews a Monitor.", 403)
         if body.monitor_id:
@@ -378,57 +372,6 @@ def save(c: Any, auth: Any, who: Any, on: str, fields: Row) -> Row:
     if fields.get("monitor_id"):
         return {"id": SR.edit(c, who.actor, fields["monitor_id"], data, fields.get("revision"))["id"]}
     return {"id": SR.add(c, who.actor, data)["id"]}
-
-
-def _system_preview(store: Any, auth: Any, who: Any, on: str, body: MonitorPreview) -> Row:
-    """The Health Monitor asked about the signals of its newest allowlisted snapshots, with nothing done: only the
-    company's owner and Admins, never a draft (it is changed in code). One `monitor.preview` event, as any preview."""
-    with _read(store) as c:
-        place = _on(c, auth, who, on)
-        if not H.is_human(who.actor) or not stage_rules_api.may_change(c, who.actor, None):
-            raise Problem("forbidden", "Only the company's owner and Admins preview the Health Monitor.", 403)
-        if body.draft is not None or (body.monitor_id and body.monitor_id != health_monitor.HEALTH_ID):
-            raise Problem("validation", "The Health Monitor is built in: preview it as it is, with no draft", 422)
-        monitor = health_monitor.monitor(c)
-        snaps = health_monitor.snapshots(c, body.limit)
-    if monitor is None:
-        raise Problem("not_found", "The Health Monitor is off", 404)
-    pairs = health_monitor.preview_targets(snaps, PREVIEW_SIGNALS)
-    engine = health_monitor.engine(store)
-    if engine is None:
-        raise Problem("decide_unconfigured", "Decide is not configured: a Monitor cannot be previewed.", 409)
-    targets = [health_monitor.SignalTarget(signal) for _, signal in pairs]
-    asked = monitor_core.ask(store, engine, monitor, targets, preview=True, scope=f"person:{H.actor_id(who.actor)}")
-    results: list[Row] = []
-    for (snap, signal), answer in zip(pairs, asked.answers, strict=True):
-        found: Row = {"at": snap.get("at"), "signature": signal.get("signature"), "title": signal.get("title")}
-        if isinstance(answer, monitor_core.Limited):
-            raise Problem("limited", f"Too many previews: room again at {answer.until}", 429)
-        if isinstance(answer, BaseException):
-            results.append({**found, "error": str(getattr(answer, "code", "") or "failed")})
-            continue
-        verdict = monitor_core.decide(monitor, answer)
-        results.append({**found, "action": verdict["action"], "rule": verdict["rule"], "words": verdict["words"]})
-    where = _place_on(place)
-    shape: Row = {k: monitor.get(k) for k in monitor_core.DIGESTED}
-    sealed = monitor_core.preview_digest(shape, on=where, monitor_id=health_monitor.HEALTH_ID)
-    if results and all("error" in r for r in results):
-        return {"results": results, "snapshots": len(snaps), "event": None, "digest": sealed}
-    with store.transaction() as c:
-        event = H.event(
-            c,
-            who.actor,
-            "monitor.preview",
-            health_monitor.HEALTH_ID,
-            {
-                "on": where,
-                "digest": sealed,
-                "snapshots": len(snaps),
-                "signals": len(results),
-                "calls": len(asked.calls),
-            },
-        )
-    return {"results": results, "snapshots": len(snaps), "event": event["id"], "digest": sealed}
 
 
 @router.post("/api/v2/monitors/{on}")

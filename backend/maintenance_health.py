@@ -49,7 +49,8 @@ SETUP, BUG = "setup", "tico-bug"
 # A finding's severity, lowest first. `bad` where the Health page says bad for the same thing; a rise wakes the bot.
 WARN, BAD = "warn", "bad"
 SEVERITY = (WARN, BAD)
-REPORTS_PER_DAY = 5  # new tickets the monitor files in a day; a repeat on a filed ticket is not counted
+REPORT_LIMIT = "health.report"  # the one limit on new Health tickets (limits.CEILINGS), on REPORT_SCOPE
+REPORT_SCOPE = "system:health"
 SERVER_CPU = 40.0  # the server's average CPU over an hour, in percent, while hardly anyone used it
 QUIET_REQUESTS = 600  # requests in that hour below which the server counts as idle
 REPEATED = 3  # a runner error line seen this often in its last 50 is a pattern, not a blip
@@ -1191,7 +1192,6 @@ def report(c_factory, support, auth, settings, who, key):
                 filed["ticket_id"] = done["id"]
             elif task_asks.standing(c, filed["approval_id"]) in ("sent_back", "withdrawn"):
                 cleared = filed["approval_id"]  # sent back or withdrawn: the signature can be reported again
-        today = _reports_today(c)
     if cleared:
         with store.transaction() as c:
             c.execute(
@@ -1239,15 +1239,15 @@ def report(c_factory, support, auth, settings, who, key):
                 (row["signature"], approval_id, now, row["occurrences"], now),
             )
         return {"signature": row["signature"], "approval": approval_id}
-    if today >= REPORTS_PER_DAY:
-        raise Problem("support_busy", f"The Health Monitor files at most {REPORTS_PER_DAY} new reports a day.", 429)
-    # A new ticket takes the `health.report` limit (REPORTS_PER_DAY a day on system:health); a person's own report
-    # always passes and still counts. A ticket that is not sent gives its room back.
+    # A new ticket takes the `health.report` limit, the one cap on new Health tickets; a person's own report always
+    # passes and still counts. A ticket that is not sent gives its room back.
     action_id = f"health.report:{row['signature']}:{H.new_id()}"
     with store.transaction() as c:
-        taken = limits.take(c, action_id, {"system:health": "health.report"}, person=H.is_human(who.actor))
+        taken = limits.take(c, action_id, {REPORT_SCOPE: REPORT_LIMIT}, person=H.is_human(who.actor))
     if isinstance(taken, limits.Limited):
-        raise Problem("support_busy", f"The Health Monitor files at most {REPORTS_PER_DAY} new reports a day.", 429)
+        raise Problem(
+            "support_busy", f"The Health Monitor's new reports for the day are used up: room at {taken.until}.", 429
+        )
     from . import rule_links
 
     try:
@@ -1277,19 +1277,10 @@ def report(c_factory, support, auth, settings, who, key):
     return {"signature": row["signature"], "ticket": ticket["id"]}
 
 
-def _reports_today(c):
-    """New tickets sent in the last day, including OKs asked on an earlier day. Repeat comments do not count."""
-    return c.execute(
-        "SELECT count(*) FROM health_reports h LEFT JOIN support_tickets t ON t.id=h.ticket_id "
-        "WHERE h.ticket_id IS NOT NULL AND coalesce(t.created_at,h.created_at)>?",
-        (H.shift(H.now(), hours=-24),),
-    ).fetchone()[0]
-
-
 def file_reports(store, auth, settings, support, signatures):
     """HQ calls for the Tico bugs the step found, outside any transaction, as Agent Ops: the OKs it asks are Agent Ops's. The
     same report path as the route (`report`): a ticket once, a comment when it comes back worse, an OK asked of the owner
-    when the team rule is off, and at most REPORTS_PER_DAY new tickets a day (the rest wait for the next run). First the reports a person
+    when the team rule is off, and new tickets within the `health.report` limit (the rest wait for the next run). First the reports a person
     approved since the last run are sent (`_send_approved`). With support off (TICO_SUPPORT, a demo or a rehearsal copy)
     nothing leaves for HQ and nothing is asked. A copy run from source (support.from_source) sends nothing either, and
     says so in a `health_monitor.not_reported` event. Returns {signature: answer}."""
@@ -1328,8 +1319,10 @@ def _send_approved(store, support):
     """Deliver the reports a person's click claimed (support.claimed: the click used the OK and so queued the report;
     nothing here ever claims one). Each goes as whoever asked (support.file_approved, which rechecks the giver's
     authority before the first send), under the Idempotency-Key of its OK, so a failed or over-cap send goes again and
-    HQ answers a retry with the first ticket. A Health Monitor report keeps its ticket and current occurrence baseline
-    on its health report. Returns {signature or OK id: answer}."""
+    HQ answers a retry with the first ticket. A Health Monitor report takes room on `health.report` under its OK's own
+    action id before it is sent, and waits (`support_busy`) when there is none; one already delivered (its ticket kept
+    before a crash) is recorded without asking for room, and any other Support approval is outside the Health limit.
+    It keeps its ticket and current occurrence baseline on its health report. Returns {signature or OK id: answer}."""
     from . import task_asks
 
     with store.read() as c:
@@ -1348,26 +1341,40 @@ def _send_approved(store, support):
             kept = c.execute("SELECT 1 FROM support_tickets WHERE request_key=?", ("approval:" + rid,)).fetchone()
             if rid not in queued and kept and task_asks.standing(c, rid) == task_asks.USED:
                 waiting.append({"requirement_id": rid, "asked_by_id": (task_asks.grant(c, rid) or {})["asked_by_id"]})
-        today = _reports_today(c)
+        delivered = {
+            row["requirement_id"]
+            for row in waiting
+            if c.execute(
+                "SELECT 1 FROM support_tickets WHERE request_key=?", ("approval:" + row["requirement_id"],)
+            ).fetchone()
+        }
     sent = {}
     for row in waiting:
         rid = row["requirement_id"]
         name = reports.get(rid) or rid
-        if today >= REPORTS_PER_DAY:
-            sent[name] = {"signature": name, "deferred": "support_busy"}
-            continue
+        # One stable action id per OK: a retry, or one HQ answers with the first ticket, is never charged twice.
+        action_id = f"health.report:approval:{rid}"
+        charged = rid in reports and rid not in delivered
+        if charged:
+            with store.transaction() as c:
+                taken = limits.take(c, action_id, {REPORT_SCOPE: REPORT_LIMIT})
+            if isinstance(taken, limits.Limited):
+                sent[name] = {"signature": name, "deferred": "support_busy"}
+                continue
         try:
             answer = support.file_approved(SimpleNamespace(actor=row["asked_by_id"]), rid)
         except Exception as exc:  # noqa: BLE001 - a report that cannot be sent waits for the next run
             log.warning("Report %s could not be sent yet", name, exc_info=True)
+            if charged:
+                with store.transaction() as c:
+                    limits.release_action(c, action_id)
             sent[name] = {"signature": name, "deferred": getattr(exc, "code", None) or type(exc).__name__}
             continue
         ticket = answer["ticket"]["id"]
         with store.transaction() as c:
-            # A sent ticket counts on `health.report` like any new one; a person's click always passes. One charge per
-            # OK: a retry that HQ answers with the first ticket holds the same action id and is not charged twice.
-            limits.take(c, f"health.report:approval:{rid}", {"system:health": "health.report"}, person=True)
             if rid in reports:
+                # Counted on the limit, never refused: its room was taken above, or it was delivered before a crash.
+                limits.record(c, action_id, {REPORT_SCOPE: REPORT_LIMIT})
                 c.execute(
                     "UPDATE health_reports SET ticket_id=?, reported_at=?, reported_occurrences="
                     "(SELECT coalesce(max(occurrences),0) FROM health_findings WHERE signature=?) "
@@ -1375,7 +1382,6 @@ def _send_approved(store, support):
                     (ticket, H.now(), name, name, rid),
                 )
                 H.event(c, row["asked_by_id"], "health_monitor.reported", name, {"ticket": ticket})
-        today += 1
         sent[name] = {"signature": name, "ticket": ticket, "approval": rid}
     return sent
 

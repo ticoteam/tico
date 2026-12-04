@@ -24,10 +24,19 @@ list of signals, and which of them may become an Agent Ops task now.
   `retry_after`, read whatever the watermark says, and filed on the first pass after that time while it is still
   there. The run's wake says how many wait (`overflow_notice`). The out-of-band `worker_died` filing
   (check_health.file_check_now) takes no limit.
-- Watermark (`watermark`): a hash over each signal's (signature, severity, places, fix hash, resting, open task,
-  closed at). An unchanged watermark with no deferred signal due and no verdict due asks Decide nothing.
-- Snapshots (SNAPSHOTS_KEY): one per complete real pass, the newest SNAPSHOTS kept, each an allowlisted list at most
-  SNAPSHOT_BYTES, for the Monitor's preview (monitors_api, `on=system:health`). No finding key is in one.
+- Acknowledgment: each signal has a private fingerprint (`fingerprint`: a hash of its affected keys, its severity and
+  its normalized fix, never its count alone or its resting state) and a clear generation (`gen`, one more on each
+  confirmed clear). The registry entry of a signature's Health task keeps the fingerprint and generation the task last
+  showed (`fp`, `gen`). A person who closes that task acknowledges them (`on_task_closed`, inside the engine's close),
+  and a reopen takes the acknowledgment back (`on_task_reopened`). While the signal keeps the acknowledged fingerprint
+  and generation and stays off the floor, it files no task, retries no deferral and asks Decide nothing (`acked`). A
+  clear, a change of keys, severity or fix, or the floor files again. A bot's close, Tico's own clear, Done and a
+  reassignment acknowledge nothing.
+- Fence (FENCE_KEY): a scan reads the fence with its findings (`fence`); its write is refused when another scan wrote
+  since (`stale`), and a signature acknowledged or reopened since the scan read is left for the next scan. Decide's
+  answers carry the mark they judged (`ask`); an answer whose signal moved since is asked again (`judged`).
+- Watermark (`watermark`): a hash over each signal's (signature, severity, fingerprint, generation, resting, open task,
+  closed at, acknowledged). An unchanged watermark with no deferred signal due and no verdict due asks Decide nothing.
 """
 
 import hashlib
@@ -55,13 +64,14 @@ SCOPE = "system:health"  # the limits scope every new Health task and report is 
 FILE_SIG = "health.file_sig"
 FILE_ALL = "health.file"
 REPORT = "health.report"
-TASK_PREFIX = "health-task:"  # registry_metadata per signature: {task, keys, count, cleared, severity, action}
+# registry_metadata per signature: {task, keys, count, cleared, severity, action, fp, gen, acked_at, acked_fp, acked_gen,
+# ack_rev}
+TASK_PREFIX = "health-task:"
 WATERMARK_KEY = "health_monitor:watermark"
 VERDICTS_KEY = "health_monitor:verdicts"
 DEFERRED_KEY = "health-deferred"
-SNAPSHOTS_KEY = "health-snapshots"
-SNAPSHOTS = 10
-SNAPSHOT_BYTES = 50_000
+FENCE_KEY = "health_monitor:fence"  # {scan: writes of a scan, ack: acknowledgments and reopens}
+ACK = ("acked_at", "acked_fp", "acked_gen")
 RECHECK_HOURS = 24  # a plain warning Decide left alone is asked about again after this long, changed or not
 FILE, LEAVE_ALONE = "file", "leave_alone"
 ACTIONS = (FILE, LEAVE_ALONE)
@@ -278,9 +288,9 @@ def _registry(conn: Any, sig: str) -> Row:
     return _loads(row[0] if row else None, {})
 
 
-def _task_state(conn: Any, sig: str) -> tuple[str, str, str]:
-    """(open task id, closed task id, its closed_at) of a signature's registered Agent Ops task."""
-    task_id = str(_registry(conn, sig).get("task") or "")
+def _task_state(conn: Any, reg: Mapping[str, Any]) -> tuple[str, str, str]:
+    """(open task id, closed task id, its closed_at) of a signature's registered Agent Ops task (`reg`)."""
+    task_id = str(reg.get("task") or "")
     if not task_id:
         return "", "", ""
     row = conn.execute("SELECT owner_id, status, closed_at FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -289,6 +299,26 @@ def _task_state(conn: Any, sig: str) -> tuple[str, str, str]:
     if row[1] == "open" and row[0] == "bot:" + str(MH.AGENT_OPS):
         return task_id, "", ""
     return "", task_id, str(row[2] or "")
+
+
+def fingerprint(items: Iterable[Mapping[str, Any]]) -> str:
+    """A signal's private fingerprint: its affected keys, its worst severity and its fix with spacing normalized. Two
+    places swapped for two others change it; a pause, a resume or a repeat does not."""
+    listed = list(items)
+    keys = sorted({str(i.get("key") or "") for i in listed})
+    severity = MH.BAD if any(i.get("severity") == MH.BAD for i in listed) else MH.WARN
+    fixes = sorted({" ".join(str(i.get("fix") or "").split()) for i in listed})
+    return hashlib.sha256(json.dumps([keys, severity, fixes]).encode()).hexdigest()[:16]
+
+
+def _acked(reg: Mapping[str, Any], signal: Mapping[str, Any]) -> bool:
+    """Whether a person's close acknowledged this very signal: the same fingerprint and generation, off the floor."""
+    return (
+        bool(reg.get("acked_at"))
+        and reg.get("acked_fp") == signal["fingerprint"]
+        and int(reg.get("acked_gen") or 0) == signal["gen"]
+        and not floor(signal)
+    )
 
 
 def signals(conn: Any, found: Iterable[Mapping[str, Any]], now: str) -> dict[str, Row]:
@@ -310,8 +340,9 @@ def signals(conn: Any, found: Iterable[Mapping[str, Any]], now: str) -> dict[str
         head = items[0]
         check = str(head.get("check_id") or "")
         fixes = sorted({str(i.get("fix") or "") for i in items})
-        open_task, closed_task, closed_at = _task_state(conn, sig)
-        out[sig] = {
+        reg = _registry(conn, sig)
+        open_task, closed_task, closed_at = _task_state(conn, reg)
+        signal: Row = {
             "signature": sig,
             "check_id": check,
             "kind": str(head.get("kind") or ""),
@@ -330,7 +361,11 @@ def signals(conn: Any, found: Iterable[Mapping[str, Any]], now: str) -> dict[str
             "open_task_id": open_task,
             "closed_task_id": closed_task,
             "recent_closed_at": closed_at,
+            "fingerprint": fingerprint(items),
+            "gen": int(reg.get("gen") or 0),
         }
+        signal["acked"] = _acked(reg, signal)
+        out[sig] = signal
     return out
 
 
@@ -343,11 +378,12 @@ def _tuple(signal: Mapping[str, Any]) -> list[Any]:
     return [
         signal.get("signature"),
         signal.get("severity"),
-        signal.get("affected_count"),
-        signal.get("fix_hash"),
+        signal.get("fingerprint"),
+        signal.get("gen") or 0,
         bool(signal.get("resting")),
         signal.get("open_task_id") or "",
         signal.get("recent_closed_at") or "",
+        bool(signal.get("acked")),
     ]
 
 
@@ -401,8 +437,8 @@ def _verdict_due(stored: Mapping[str, Any] | None, signal: Mapping[str, Any], no
 
 
 def to_ask(conn: Any, found: Iterable[Mapping[str, Any]], now: str) -> tuple[list[Row], bool]:
-    """Read in the run's snapshot: the plain warnings Decide is asked about this run (each one whose signal moved since
-    Decide last answered, or whose answer is RECHECK_HOURS old), and whether the run is quiet: the watermark as the
+    """Read in the run's snapshot: the plain warnings Decide is asked about this run (each one a person has not
+    acknowledged whose signal moved since Decide last answered, or whose answer is RECHECK_HOURS old), and whether the run is quiet: the watermark as the
     last full run wrote it, no deferred signal due and nothing to ask."""
     current = signals(conn, found, now)
     kept = verdicts(conn)
@@ -412,6 +448,7 @@ def to_ask(conn: Any, found: Iterable[Mapping[str, Any]], now: str) -> tuple[lis
         if s["kind"] == MH.SETUP
         and not s["resting"]
         and not floor(s)
+        and not s["acked"]
         and not s["open_task_id"]
         and s["seen_before"]
         and _verdict_due(kept.get(s["signature"]), s, now)
@@ -452,28 +489,10 @@ class SignalTarget:
         return _mark(self.signal)
 
 
-def allowlisted(signal: Mapping[str, Any]) -> Row:
-    """A signal as a snapshot and a preview keep it: no finding key, which names a bot, a computer or a task."""
-    keep = (
-        "signature",
-        "check_id",
-        "kind",
-        "severity",
-        "title",
-        "affected_count",
-        "fix_hash",
-        "first_seen",
-        "last_seen",
-        "resting",
-        "urgent",
-        "is_invariant",
-    )
-    return {k: signal[k] for k in keep if k in signal}
-
-
-def ask(store: "Store", asked: Sequence[Mapping[str, Any]], *, engine_: Any = ...) -> dict[str, str]:
-    """Decide's verdict (FILE or LEAVE_ALONE) per signature for `asked`, with no transaction held. A signal Decide could
-    not answer gets none: it files as it did before Monitors."""
+def ask(store: "Store", asked: Sequence[Mapping[str, Any]], *, engine_: Any = ...) -> dict[str, Row]:
+    """Decide's verdict per signature for `asked`, with no transaction held: {action: FILE or LEAVE_ALONE, mark: the
+    signal's mark as Decide judged it}. A signal Decide could not answer gets none: it files as it did before
+    Monitors."""
     if not asked:
         return {}
     with store.read() as c:
@@ -484,13 +503,31 @@ def ask(store: "Store", asked: Sequence[Mapping[str, Any]], *, engine_: Any = ..
     if asks is None:
         return {}
     result = monitor_core.ask(store, asks, found, [SignalTarget(s) for s in asked])
-    out: dict[str, str] = {}
+    out: dict[str, Row] = {}
     for signal, answer in zip(asked, result.answers, strict=True):
         if isinstance(answer, BaseException):
             continue
         verdict = monitor_core.decide(found, answer)
-        out[str(signal["signature"])] = FILE if verdict["action"] == FILE else LEAVE_ALONE
+        action = FILE if verdict["action"] == FILE else LEAVE_ALONE
+        out[str(signal["signature"])] = {"action": action, "mark": _mark(signal)}
     return out
+
+
+def judged(
+    fresh: Mapping[str, Mapping[str, Any]], current: Mapping[str, Mapping[str, Any]]
+) -> tuple[dict[str, str], set[str]]:
+    """Decide's answers this run, split by the mark each judged: ({signature: action} for the signals that still have
+    that mark, the signatures whose signal moved since, which wait for the next run's question)."""
+    valid: dict[str, str] = {}
+    moved: set[str] = set()
+    for sig, answer in fresh.items():
+        if sig not in current:
+            continue
+        if answer.get("mark") == _mark(current[sig]):
+            valid[sig] = str(answer.get("action") or FILE)
+        else:
+            moved.add(sig)
+    return valid, moved
 
 
 def keep_verdicts(
@@ -502,7 +539,8 @@ def keep_verdicts(
     complete: bool,
     keep: Iterable[str] = (),
 ) -> None:
-    """The verdicts Decide gave this run, kept with the signal's mark. On a run every reader read (`complete`), the
+    """The verdicts Decide gave this run (`fresh`, from `judged`: only those whose judged mark is still the signal's),
+    kept with that mark. On a run every reader read (`complete`), the
     verdicts of signals gone are dropped; otherwise a gone signal may only be unread. `keep`: signals not seen now that
     are not gone either (an offline finding held while its computers are silent)."""
     held = set(keep)
@@ -543,6 +581,13 @@ def take(conn: Any, sig: str, now: str) -> tuple[str, limits.Limited | None]:
     return action_id, None
 
 
+def undefer(conn: Any, sig: str) -> None:
+    """A signal a person acknowledged retries no deferral: its waiting entry goes."""
+    waiting = deferred(conn)
+    if waiting.pop(sig, None) is not None:
+        _set(conn, DEFERRED_KEY, waiting)
+
+
 def give_back(conn: Any, action_id: str) -> None:
     """A task the limit admitted but that could not be filed takes no room."""
     limits.release_action(conn, action_id)
@@ -566,7 +611,7 @@ def finish(
 ) -> Row:
     """After a run's lifecycle: drop the deferred signals that got their task, and, on a run every reader read
     (`complete`), those that are gone (not those in `keep`: held, not gone). A real pass (`record`) that is complete
-    writes the watermark and appends a snapshot: a run with a reader down sees only part of the list. Returns
+    writes the watermark: a run with a reader down sees only part of the list. Returns
     {watermark, waiting}: the signals still deferred."""
     current = signals(conn, found, now)
     waiting = deferred(conn)
@@ -581,59 +626,75 @@ def finish(
         _set(conn, DEFERRED_KEY, kept)
     mark = watermark(current)
     if record and complete:
-        append_snapshot(conn, current, mark, now)
         _set(conn, WATERMARK_KEY, {"hash": mark, "at": now})
     return {"watermark": mark, "waiting": sorted(kept)}
 
 
-def snapshot(conn: Any, current: Mapping[str, Mapping[str, Any]], mark: str, now: str) -> Row:
-    """An allowlisted snapshot: each signal's allowlisted fields and its task's opaque metadata, at most
-    SNAPSHOT_BYTES (the signals that do not fit are left out, counted in `more`)."""
-    listed: list[Row] = []
-    for signal in current.values():
-        one = allowlisted(signal)
-        task_id = signal["open_task_id"] or signal["closed_task_id"]
-        if task_id:
-            one["task"] = {
-                "id": task_id,
-                "signature": signal["signature"],
-                "status": "open" if signal["open_task_id"] else "closed",
-                "closed_at": signal["recent_closed_at"] or None,
-            }
-        listed.append(one)
-    out: Row = {"at": now, "watermark": mark, "signals": listed, "more": 0}
-    while listed and len(json.dumps(out)) > SNAPSHOT_BYTES:
-        listed.pop()
-        out["more"] = int(out["more"]) + 1
-    return out
+# ----------------------------------------------------------------------------- the fence and acknowledgment
+def fence(conn: Any) -> dict[str, int]:
+    """{scan, ack} as a scan reads it with its findings: `scan` counts the scans written, `ack` the acknowledgments
+    and reopens."""
+    found = cast(Row, _get(conn, FENCE_KEY, {}))
+    return {"scan": int(found.get("scan") or 0), "ack": int(found.get("ack") or 0)}
 
 
-def append_snapshot(conn: Any, current: Mapping[str, Mapping[str, Any]], mark: str, now: str) -> None:
-    kept = cast(list[Row], _get(conn, SNAPSHOTS_KEY, []))
-    kept.append(snapshot(conn, current, mark, now))
-    _set(conn, SNAPSHOTS_KEY, kept[-SNAPSHOTS:])
+def _bump(conn: Any, field: str) -> int:
+    marks = fence(conn)
+    marks[field] += 1
+    _set(conn, FENCE_KEY, marks)
+    return marks[field]
 
 
-def snapshots(conn: Any, limit: int = SNAPSHOTS) -> list[Row]:
-    """The newest `limit` snapshots, newest first."""
-    kept = cast(list[Row], _get(conn, SNAPSHOTS_KEY, []))
-    return list(reversed(kept[-limit:])) if limit > 0 else []
+def stale(conn: Any, read: Mapping[str, int] | None) -> bool:
+    """In a scan's write transaction: True when another scan wrote since this one read (`read`, its `fence`), and the
+    write is refused; otherwise the scan takes its turn. `read` None: the caller read in this transaction."""
+    if read is not None and fence(conn)["scan"] != int(read.get("scan") or 0):
+        return True
+    _bump(conn, "scan")
+    return False
 
 
-def preview_targets(found: Sequence[Mapping[str, Any]], most: int) -> list[tuple[Row, Row]]:
-    """(snapshot, signal) pairs a preview asks about: the signals the Monitor would be asked about (setup, not resting,
-    not on the floor, no Agent Ops task open), newest snapshot first, at most `most`."""
-    out: list[tuple[Row, Row]] = []
-    for snap in found:
-        for raw in cast(list[Any], snap.get("signals") or []):
-            signal = cast(Row, raw)
-            if signal.get("kind") != MH.SETUP or signal.get("resting"):
-                continue
-            if cast(Row, signal.get("task") or {}).get("status") == "open":
-                continue  # an Agent Ops task is open for it: the Monitor is not asked
-            if signal.get("severity") == MH.BAD or signal.get("is_invariant") or signal.get("urgent"):
-                continue
-            out.append((dict(snap), signal))
-            if len(out) >= most:
-                return out
-    return out
+def moved_since(reg: Mapping[str, Any], read: Mapping[str, int] | None) -> bool:
+    """Whether a person closed or reopened the signature's task after the scan read: the next scan decides it."""
+    return read is not None and int(reg.get("ack_rev") or 0) > int(read.get("ack") or 0)
+
+
+def cleared(reg: Row) -> None:
+    """A confirmed clear (every place gone on a read of its reader): the next showing is a new incident, a new
+    generation, and the acknowledgment ends with it."""
+    reg["cleared"] = True
+    reg["gen"] = int(reg.get("gen") or 0) + 1
+    for field in ACK:
+        reg.pop(field, None)
+
+
+def _naming(conn: Any, task_id: str) -> list[tuple[str, Row]]:
+    rows = conn.execute(
+        "SELECT key, value FROM registry_metadata WHERE key LIKE ? AND json_valid(value) "
+        "AND json_extract(value, '$.task')=?",
+        (TASK_PREFIX + "%", task_id),
+    ).fetchall()
+    return [(str(row[0]), cast(Row, _loads(row[1], {}))) for row in rows]
+
+
+def on_task_closed(conn: Any, task_id: str, actor: str, now: str) -> None:
+    """The engine's close of `task_id` by a person, in its own transaction: the Health task the registry still names
+    for a signature acknowledges the fingerprint and generation it last showed. Anyone else's close acknowledges
+    nothing."""
+    if not H.is_human(actor):
+        return
+    for key, reg in _naming(conn, task_id):
+        reg.update(acked_at=now, acked_fp=reg.get("fp"), acked_gen=int(reg.get("gen") or 0))
+        reg["ack_rev"] = _bump(conn, "ack")
+        _set(conn, key, reg)
+
+
+def on_task_reopened(conn: Any, task_id: str) -> None:
+    """The engine's reopen of `task_id`: the acknowledgment its close gave is taken back."""
+    for key, reg in _naming(conn, task_id):
+        if not any(field in reg for field in ACK):
+            continue
+        for field in ACK:
+            reg.pop(field, None)
+        reg["ack_rev"] = _bump(conn, "ack")
+        _set(conn, key, reg)

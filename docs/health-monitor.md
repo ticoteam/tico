@@ -74,6 +74,10 @@ Every other check, a full disk say, still sees it. The Health page's `computers`
 Tico-bug checks (each problem is also reported to Tico support): `queue_idle`, `worktree_fallback`, `event_stream`,
 `readiness_403`, `runner_route_latency`, `server_cpu`.
 
+The Health page's refused-queue and runner-latency lines are not filed a second time: `queue_refused` is an Agent Ops
+task per bot and `runner_route_latency` a Tico bug report. A task an older version filed from those page lines closes
+as cleared on the next run.
+
 Runner checks read the error lines each runner already sends with its heartbeat (`recent_errors`).
 
 **The idle-CPU check runs in the runner**, hourly. Each runner posts its samples to `POST /api/v2/runners/idle-load`
@@ -95,15 +99,21 @@ them gets an Agent Ops task:
   down.
 - **Asked**: any other warning, on its second run, is put to Decide: file it now, or wait for the next run. Decide
   is asked only when that problem changed since it last answered, or a day later; a run where nothing changed asks
-  nothing. When Decide is down or unsure, it files.
+  nothing. When Decide is down or unsure, it files. An answer about a problem that changed while Decide was thinking
+  is not used: the next run asks about the problem as it is.
+- **Closed by a person**: a person who closes a Health task has seen it. The same problem (the same places, severity
+  and fix) files no new task, asks Decide nothing and retries no waiting limit while it lasts, even across a pause.
+  Reopening the task takes that back. It files again when the problem clears and comes back, when a place, its
+  severity or its fix changes, or when it is bad, a production check or an urgent check. A close by Agent Ops or any
+  bot, Tico's own close of a cleared task, Done and giving the task to someone else do not count.
 - **Limits**: at most one new task a problem a day and ten a day in all (`health.file`). A problem over either waits
   for its next room and files then, even if nothing else changed; Agent Ops's wake says how many wait ("2 more
   findings waiting for tomorrow's limit"). A dead background worker (`worker_died`) files at once, outside these
   limits.
 
-Every complete run keeps a snapshot, the last ten kept. The owner and Admins can preview the Monitor on them (`POST
-/api/v2/monitors/system:health/preview`), leaving out problems that already have an open task: each holds only the
-signals' fixed meanings, counts and times, never a finding's own text or the bot, computer or task it names.
+A Health task's title is its problem's fixed meaning; which bot, computer or task has it is in the task's text. The
+Health Monitor keeps no history of its signals and has no preview: Settings > General > Health > Details shows what it
+finds. A run that read before another run wrote its findings writes nothing, and the next run reads again.
 
 ## Findings and tasks
 
@@ -127,7 +137,10 @@ where, the same on every install). Tico bug reports group by signature.
 
 ## Tico bugs
 
-A Tico-bug problem files one ticket to Tico support: one per problem, and at most 5 new tickets a day. The message is
+A Tico-bug problem files one ticket to Tico support: one per problem, and at most 5 new tickets a day
+(`health.report`). A report the owner OK'd takes its room when it is sent and waits for the next run when the day's
+room is used up; an OK that is not a Health report does not count. The count starts from the upgrade that brings
+this limit: tickets sent before it do not count. The message is
 written from the check alone (what it means, the fix in fixed words, the signature, the version and how often it
 happened), with the redacted [diagnostics bundle](support.md). A finding's own text (which names computers and bots),
 task text, message text and people's words are never sent. A busy process is named only when it is one of Tico's own;

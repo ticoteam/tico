@@ -1651,6 +1651,15 @@ def move(
         updated_at=ts,
         **extra,
     )
+    if (status == "closed") != (row.get("status") == "closed"):
+        # A Health task a person closes acknowledges the signal it showed; a reopen takes that back. In this
+        # transaction, so no Health scan sees the close without its acknowledgment.
+        from . import health_monitor
+
+        if status == "closed":
+            health_monitor.on_task_closed(conn, task_id, by, ts)
+        else:
+            health_monitor.on_task_reopened(conn, task_id)
     entered_visit = _restore_visit(conn, restored) if restored else _open_visit(conn, task_id, target["id"], how, ts)
     if restored:
         stage_skips.unclear(conn, task_id, str(restored["left_at"]))  # the same visit, the same cycle

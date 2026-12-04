@@ -19,7 +19,8 @@ Lifecycle, per finding (its local key) and per signature (what it is, never wher
     whose body names the signature is taken back into the registry). A repeat adds to the task's count, a new computer
     with the same problem comments once, a rise to bad comments and wakes, and a problem that clears closes its task as
     Tico, waking nobody (its open questions clear with it). A task a person wrote on gets a "cleared" comment instead and
-    stays open for them. A closed task is not opened again: a new one opens the next time the problem shows. A task a
+    stays open for them. A closed task is not opened again: a new one opens the next time the problem shows, unless a
+    person closed it and the problem is still the one it showed (health_monitor's acknowledgment). A task a
     person was given since is not Agent Ops's any more: nothing is written to it, and a new Agent Ops task opens when the
     problem shows;
   - Agent Ops is woken once per run, not once per task: a new task, a back, or a cleared one adds to the run's wake, and the
@@ -115,8 +116,9 @@ TAGS = {
     "turn_limit": "noisy",  # most often a limit lowered while the bot's turns ran: it clears as they end
 }
 # Health page checks this step files another way, so the page reader leaves them out: `invariant:<id>` rows are the
-# production checks, which the invariant reader files as `inv:<id>`.
-PAGE_LEFT_OUT = {"invariant"}
+# production checks, which the invariant reader files as `inv:<id>`; refused queued work is the code check's per-bot
+# `queue_refused` task, and slow runner requests are the code check's `runner_route_latency` Tico bug report.
+PAGE_LEFT_OUT = {"invariant", "queue_refused", "runner_route_latency"}
 FIX_PAGE = (
     "Agent Ops: open the check on Settings > Health for the detail, fix the cause it names, and the check clears on the "
     "next run. A fix only a person can make: one ❓ on this task to the person who can make it, with the link to the "
@@ -171,13 +173,14 @@ def run(c, ctx):
     try:
         checked, found, notes = gather(c, ctx)
         asked, quiet = HM.to_ask(c, found, _now(ctx))
+        read = HM.fence(c)
     finally:
         c.rollback()
     # Decide is asked with no transaction held, and only about plain warnings whose signal moved since it last answered:
     # a quiet run (the watermark unchanged, nothing deferred due) asks nothing.
     fresh = HM.ask(store, asked)
     with store.transaction() as w:
-        result = apply(w, ctx, checked, found, notes, fresh=fresh, record=True)
+        result = apply(w, ctx, checked, found, notes, fresh=fresh, record=True, read=read)
     result["details"]["asked"], result["details"]["quiet"] = len(asked), quiet
     support = getattr(store, "report_support", None)  # support.py sets it on the app's store; none without an app
     # Always called: it sends the reports a person approved since the last run, and the due ones (none, if nothing is due).
@@ -210,8 +213,9 @@ def run_once(store, auth, settings):
     ctx = context(auth, settings, store)
     with store.read_transaction() as r:
         checked, found, notes = gather(r, ctx)
+        read = HM.fence(r)
     with store.transaction() as c:
-        return apply(c, ctx, checked, found, notes, record=True)
+        return apply(c, ctx, checked, found, notes, record=True, read=read)
 
 
 def context(auth, settings, store=None):
@@ -425,11 +429,23 @@ def _row_item(row):
 
 
 # ------------------------------------------------------------------------------------------------------------- lifecycle
-def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True):
+def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True, read=None):
     """Records what the readers found, files it as the tags and the Health Monitor say, and writes the tasks and
-    comments. `fresh`: Decide's verdicts this run ({signature: file | leave_alone}); `record`: a real pass, which writes
-    the watermark and the snapshot; `limit`: whether a new task takes the `health.file` limits. Returns the step
-    result."""
+    comments. `fresh`: Decide's answers this run (HM.ask: {signature: {action, mark}}); `record`: a real pass, which
+    writes the watermark; `limit`: whether a new task takes the `health.file` limits; `read`: the Health fence as the
+    readers read it (HM.fence), None when they read in this transaction. A scan another scan wrote after is refused
+    whole (`skipped`), and a signature a person closed or reopened since it read is left for the next scan. Returns
+    the step result."""
+    if HM.stale(c, read):
+        return {
+            "status": "skipped",
+            "reason": "a newer Health scan was written first",
+            "checked": checked,
+            "found": len(found),
+            "woke": 0,
+            "cost_usd": 0.0,
+            "details": {"stale": True},
+        }
     now, agent_ops = _now(ctx), _agent_ops_active(c)
     details = {
         "notes": notes,
@@ -443,6 +459,9 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True):
         "resting": [],
         "left_alone": [],
         "deferred": [],
+        "acked": [],
+        "rejudge": [],
+        "fenced": [],
     }
     seen = {item["key"]: item for item in found}
     wakes = []  # Agent Ops tasks whose change wakes Agent Ops this run: new, back, cleared
@@ -526,10 +545,19 @@ def apply(c, ctx, checked, found, notes, fresh=None, record=False, limit=True):
     # reader failed: its rows are unread, not gone.
     registered = set() if unread else _registered_signatures(c)
     current = HM.signals(c, found, now)
+    # Decide's answers count only for the mark each judged: one whose signal moved since is asked again next run.
+    valid, moved = HM.judged(fresh or {}, current)
+    fenced = {sig for sig in _registered_signatures(c) if HM.moved_since(_reg_get(c, _reg_key(sig)), read)}
     if fresh is not None:
-        HM.keep_verdicts(c, fresh, current, now, complete=not unread, keep=held_sigs)
-    gate = {"current": current, "fresh": fresh or {}, "limit": limit, "waiting": set(HM.deferred(c))}
+        HM.keep_verdicts(
+            c, {s: a for s, a in valid.items() if s not in fenced}, current, now, complete=not unread, keep=held_sigs
+        )
+    gate = {"current": current, "fresh": valid, "moved": moved, "limit": limit, "waiting": set(HM.deferred(c))}
     for sig in sorted(filed_sigs | gone_sigs | registered):
+        if sig in fenced:
+            # A person closed or reopened its task after this scan read: what they did stands until a scan sees it.
+            details["fenced"].append(sig)
+            continue
         rows = _filed_rows(c, sig)
         if not rows:
             # Nothing filed is left: it cleared, unless a place still has it (pending, or unread this run) or an offline
@@ -578,6 +606,7 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
     signal = gate["current"].get(sig) or {}
     total = sum(r["occurrences"] for r in rows)
     places = len(rows)
+    shown = {"gen": int(reg.get("gen") or 0)} | ({"fp": signal["fingerprint"]} if signal.get("fingerprint") else {})
     if task is None and (adopted := _adopt(c, sig)):
         # One open Agent Ops task a signature: one the registry lost (or never had) is taken back, not filed again.
         task = adopted
@@ -587,13 +616,15 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
         if action_id is False:
             return
         body = _task_body(sig, rows, total, now)
-        made = _task_create(c, rows[0]["title"], body)
+        # The task's title is the signal's fixed words; where it is (a bot, a computer, a task) is in the body.
+        made = _task_create(c, signal.get("title") or HM._title(dict(rows[0])), body)
         if made is None:
             if action_id:
                 HM.give_back(c, action_id)
             details["unrouted"].append({"signature": sig, "titles": [r["title"] for r in rows], "refused": True})
             return
         reg = {"task": made["id"], "keys": places, "count": total, "cleared": False, "severity": _severity(rows)}
+        reg.update(shown)  # what the person who closes it acknowledges (HM.on_task_closed)
         if action := _action(seen, rows):
             reg["action"] = action
         _reg_set(c, _reg_key(sig), reg)
@@ -636,6 +667,7 @@ def _task_for(c, sig, rows, now, details, wakes, seen, gate):
             reg["keys"] = places
     reg.setdefault("severity", severity)
     reg["count"] = total
+    reg.update(shown)
     _reg_set(c, _reg_key(sig), reg)
     details["tasks"][sig] = task["id"]
 
@@ -645,11 +677,20 @@ def _severity(rows):
 
 
 def _may_open(c, sig, signal, now, details, gate):
-    """Whether a new Agent Ops task may open for `sig` now: not while it rests, not when Decide left a plain warning
-    alone, and only within the `health.file` limits (unless `gate["limit"]` is off). Returns the limit's action id
-    (None when no limit was taken) or False when it may not; a deferred signature is listed in `details.deferred`."""
+    """Whether a new Agent Ops task may open for `sig` now: not while it rests, not while a person's close acknowledged
+    this very signal (its deferral goes too), not when Decide's answer judged an older mark (asked again next run) or
+    left a plain warning alone, and only within the `health.file` limits (unless `gate["limit"]` is off). Returns the
+    limit's action id (None when no limit was taken) or False when it may not; a deferred signature is listed in
+    `details.deferred`."""
     if signal.get("resting"):
         details["resting"].append(sig)
+        return False
+    if signal.get("acked"):
+        details["acked"].append(sig)
+        HM.undefer(c, sig)
+        return False
+    if sig in gate.get("moved", ()) and not HM.floor(signal):
+        details["rejudge"].append(sig)
         return False
     if signal and HM.left_alone(c, signal, gate["fresh"], now):
         details["left_alone"].append(sig)
@@ -685,20 +726,21 @@ def _cleared_comment(c, sig, now, wakes):
     if not reg or reg.get("cleared"):
         return
     task = _open(c, reg.get("task"))
+    # A confirmed clear ends the incident: a new generation, and a person's acknowledgment ends with it (HM.cleared).
     if task is None:
-        reg["cleared"] = True
+        HM.cleared(reg)
         _reg_set(c, _reg_key(sig), reg)
         return
-    said = f"Cleared at {now[:16]} UTC: {str(task['title']).removeprefix('Health: ')} passes now."
+    said = f"Cleared at {now[:16]} UTC: the check passes now. {str(task['title']).removeprefix('Health: ')}"
     if not _person_wrote(c, task["id"]):
         if _close(c, task["id"], said):
-            reg["cleared"] = True
+            HM.cleared(reg)
             _reg_set(c, _reg_key(sig), reg)
         return
     if not _comment(c, task["id"], said + " A person wrote here, so it stays open: close it with them.", wake=False):
         return
     wakes.append(task["id"])
-    reg["cleared"] = True
+    HM.cleared(reg)
     _reg_set(c, _reg_key(sig), reg)
 
 

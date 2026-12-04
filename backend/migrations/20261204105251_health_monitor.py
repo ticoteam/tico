@@ -7,6 +7,8 @@
   and no second task opens beside it. A row that is not a JSON object is removed: the open Agent Ops task it named is
   taken back by its signature the next time the problem shows. `health-wake:pending` becomes a list of distinct task
   ids, so every wake that waited still goes out on the next allowed run; a marker that is not a list waits for nothing.
+  `health-snapshots`, a history of signals an earlier build of the Monitor kept for a preview it no longer has, is
+  removed.
 
 Running it again changes nothing.
 """
@@ -51,6 +53,7 @@ def up(conn):
         )
     if not _has(conn, "registry_metadata"):
         return
+    conn.execute("DELETE FROM registry_metadata WHERE key='health-snapshots'")
     for key, value in conn.execute(
         "SELECT key, value FROM registry_metadata WHERE key LIKE 'health-task:%'"
     ).fetchall():
