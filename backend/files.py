@@ -1236,24 +1236,26 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
     return encode(shown) if isinstance(original, str) else shown
 
 
-def retain_page_label_sources(c, row):
-    """Before deletion erases a title, link legacy exact-title labels on this page's task to its identity."""
-    task_ids = {
-        r[0]
-        for r in c.execute(
-            "SELECT a.task_id FROM task_assets a JOIN bot_file_versions v ON v.blob_id=a.blob_id WHERE v.file_id=?",
-            (row["id"],),
-        )
-    }
-    if file_library.has_pins(c):
-        task_ids.update(
+def retain_page_label_sources(c, row, task_ids=None):
+    """Before deletion erases a title, or an unlink drops the legacy pin that lists the page on a task, link legacy
+    exact-title labels on this page's tasks (or on `task_ids` alone) to its identity, so redaction still finds them."""
+    if task_ids is None:
+        task_ids = {
             r[0]
             for r in c.execute(
-                "SELECT substr(place,6) FROM pins WHERE item=? AND place LIKE 'task:%'", ("page:" + row["id"],)
+                "SELECT a.task_id FROM task_assets a JOIN bot_file_versions v ON v.blob_id=a.blob_id WHERE v.file_id=?",
+                (row["id"],),
             )
-        )
-    if row["task_id"]:
-        task_ids.add(row["task_id"])
+        }
+        if file_library.has_pins(c):
+            task_ids.update(
+                r[0]
+                for r in c.execute(
+                    "SELECT substr(place,6) FROM pins WHERE item=? AND place LIKE 'task:%'", ("page:" + row["id"],)
+                )
+            )
+        if row["task_id"]:
+            task_ids.add(row["task_id"])
     if not task_ids:
         return
     source = {"file": row["id"]}

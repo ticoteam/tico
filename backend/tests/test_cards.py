@@ -10,7 +10,7 @@ import pytest
 
 from backend.tests.helpers.api import as_member, get, headers, post, put, restrict, setup_attempt  # noqa: F401
 from backend.tests.helpers.groups import send
-from backend.tests.helpers.cards import delete, page, patch, place, task
+from backend.tests.helpers.cards import delete, legacy_pin, page, patch, place, task
 
 
 def card_on(api, template, place="bot:ops", token="ana-test", **body):
@@ -670,3 +670,49 @@ def test_a_team_card_on_a_sidebar_counts_the_teams_work_only(api):
     task(api, "bot:ops", "Ops work")
     card = card_on(api, "tasks_by_status", settings={"team": gid})
     assert card["team_name"] == "Product" and card["data"]["counts"]["open"] == 1  # the team's bots' work only
+
+
+def test_retired_cards_take_no_room_and_a_retired_pin_keeps_no_card(api):
+    """Cards of a retired template are nobody's to remove, so they do not count toward the team's cards; a card
+    whose last sidebar pin goes is gone even while a pin at a retired place still names it."""
+    from backend import cards
+    from backend.store import H
+
+    with api.app.state.store.transaction() as c:
+        c.executemany(
+            "INSERT INTO cards(id,template,settings,title,made_by_id,created_at,updated_at,updated_by_id) "
+            "VALUES(?,'growth_funnel','{}','',?,?,?,?)",
+            [(f"old-{k}", "human:ana", H.now(), H.now(), "human:ana") for k in range(cards.CARDS_MAX)],
+        )
+    card = card_on(api, "tasks_by_status")
+    legacy_pin(api, "dashboard", "card:" + card["id"])
+    pin = next(p for p in place(api, "bot:ops")["pins"] if p["item"] == "card:" + card["id"])
+    delete(api, "pins/" + pin["id"])
+    with api.app.state.store.read() as c:
+        assert not c.execute("SELECT 1 FROM cards WHERE id=?", (card["id"],)).fetchone()
+        assert not c.execute("SELECT 1 FROM pins WHERE item=?", ("card:" + card["id"],)).fetchone()
+
+
+def test_a_card_on_an_old_company_page_leaves_events_that_name_nothing(api):
+    """A card pinned only to a person's own page from before that page was no place was its person's alone: changing
+    or removing it leaves an event with no card, template or fields in the company's log."""
+    from backend.store import H
+
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO cards(id,template,settings,title,made_by_id,created_at,updated_at,updated_by_id) "
+            "VALUES('mine','my_tasks','{}','',?,?,?,?)",
+            ("human:cara", H.now(), H.now(), "human:cara"),
+        )
+    legacy_pin(api, "person:cara", "card:mine")
+    patch(api, "cards/mine", {"title": "Private plans"}, token="cara-test")
+    delete(api, "cards/mine", token="cara-test")
+    with api.app.state.store.read() as c:
+        logged = [
+            tuple(r)
+            for r in c.execute(
+                "SELECT action,target,detail FROM events WHERE action IN ('card.changed','card.removed') ORDER BY rowid"
+            )
+        ]
+        assert not c.execute("SELECT 1 FROM cards WHERE id='mine'").fetchone()
+    assert logged == [("card.changed", "", "{}"), ("card.removed", "", "{}")], logged

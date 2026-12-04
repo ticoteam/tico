@@ -852,7 +852,11 @@ def place_view(ctx, place, timings=None):
 
 
 def make_card(ctx, template, title, settings):
-    if ctx.c.execute("SELECT count(*) FROM cards").fetchone()[0] >= CARDS_MAX:
+    # A card of a retired template is nobody's (card_readable) and so is no one's to remove: it takes no room.
+    live = ctx.c.execute(
+        "SELECT count(*) FROM cards WHERE template IN (SELECT value FROM json_each(?))", (json.dumps(list(TEMPLATES)),)
+    )
+    if live.fetchone()[0] >= CARDS_MAX:
         raise Problem("too_many", f"This team keeps {CARDS_MAX} cards: remove some first", 409)
     settings = clean_settings(ctx, template, settings)
     cid, now = H.new_id(), H.now()
@@ -910,8 +914,10 @@ def drop_pin(ctx, pin):
     if pin["item"].startswith("page:"):
         file_activity(ctx.c, pin["item"][5:], ctx.who.actor, "unpinned", pin["place"])
     elif pin["item"].startswith("card:"):
-        if not ctx.c.execute("SELECT 1 FROM pins WHERE item=?", (pin["item"],)).fetchone():
-            ctx.c.execute("DELETE FROM cards WHERE id=?", (pin["item"][5:],))  # pinned nowhere: it was only that pin
+        on_sidebar = "SELECT 1 FROM pins WHERE item=? AND place LIKE 'bot:%'"
+        if not ctx.c.execute(on_sidebar, (pin["item"],)).fetchone():  # on no sidebar: a retired pin keeps no card
+            ctx.c.execute("DELETE FROM pins WHERE item=?", (pin["item"],))
+            ctx.c.execute("DELETE FROM cards WHERE id=?", (pin["item"][5:],))
     for at, kept in enumerate(pins_at(ctx.c, pin["place"])):
         ctx.c.execute("UPDATE pins SET position=? WHERE id=?", (at, kept["id"]))
 
@@ -1025,6 +1031,21 @@ def may_edit_card(ctx, row):
     return all(may_view(ctx, bot) and may_manage(ctx, bot) for bot in bots)
 
 
+def personal_card(ctx, cid):
+    """Whether the card is pinned to a person's own page from before a person's page was no place. That page was its
+    person's alone, so a write to its card names nothing in the company's event log (log)."""
+    return bool(ctx.c.execute("SELECT 1 FROM pins WHERE item=? AND place LIKE 'person:%'", ("card:" + cid,)).fetchone())
+
+
+def log(ctx, action, target, detail, private=False):
+    """The event a write leaves: with `private`, no card, template or fields, since the event log is the company's (the
+    owner reads it whole, `tico sql` included)."""
+    if private:
+        H.event(ctx.c, ctx.who.actor, action, "", {})
+    else:
+        H.event(ctx.c, ctx.who.actor, action, target, detail)
+
+
 def card_or_404(ctx, cid):
     row = card_row(ctx.c, cid)
     if not row or not card_readable(ctx, row):
@@ -1058,7 +1079,13 @@ def edit_card(ctx, cid, title=None, settings=None):
     if fields:
         fields.update(updated_at=H.now(), updated_by_id=ctx.who.actor)
         ctx.c.execute("UPDATE cards SET " + ",".join(k + "=?" for k in fields) + " WHERE id=?", (*fields.values(), cid))
-        H.event(ctx.c, ctx.who.actor, "card.changed", cid, {"fields": sorted(k for k in fields if k != "updated_at")})
+        log(
+            ctx,
+            "card.changed",
+            cid,
+            {"fields": sorted(k for k in fields if k != "updated_at")},
+            personal_card(ctx, cid),
+        )
         for bot in card_bots(ctx, row):  # an agent's open page draws it again
             events.sidebar_moved(ctx.c, bot)
     return card_view(ctx, card_row(ctx.c, cid))
@@ -1070,6 +1097,7 @@ def remove_card(ctx, cid):
     row = card_or_404(ctx, cid)
     if not may_edit_card(ctx, row):
         raise Problem("forbidden", "Whoever arranges the sidebars it is on removes a card", 403)
+    private = personal_card(ctx, cid)
     for pin in [dict(r) for r in ctx.c.execute("SELECT * FROM pins WHERE item=?", ("card:" + cid,))]:
         try:
             bot = parse(ctx, pin["place"])
@@ -1078,7 +1106,7 @@ def remove_card(ctx, cid):
             continue
         T.remove_widget(ctx, bot, pin["item"])
     ctx.c.execute("DELETE FROM cards WHERE id=?", (cid,))
-    H.event(ctx.c, ctx.who.actor, "card.removed", cid, {"template": row["template"]})
+    log(ctx, "card.removed", cid, {"template": row["template"]}, private)
     return {"removed": cid}
 
 

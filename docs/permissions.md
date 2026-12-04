@@ -86,7 +86,7 @@ Who manages:
 - **a bot**: its owners, as in [Always full access](#always-full-access).
 
 Whoever manages someone always has all three levels and edits their access: **Access** on a person's page, and
-**Seen by** on a group's team page, both with the same editor as a bot's.
+**Access** in a team's ⋯ in the sidebar tree, both with the same editor as a bot's.
 
 A group names the **people and bots** in it and in the groups nested in it. That holds in every audience: a bot in
 Contracts, nested under Legal, is in an audience that names Legal, for a bot, a person or a group.

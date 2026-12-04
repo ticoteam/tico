@@ -2381,7 +2381,7 @@ async def assistant_message(request: Request, body: M.AssistantMessage, deps: In
     **api_v2(
         "Tasks",
         "makeTaskPage",
-        "Ask the caller's Assistant to make and pin a task page with their normal rights; 409 at 60 pins",
+        "Ask the caller's Assistant to make a page linked to the task, with their normal rights",
         "AssistantSent",
     ),
 )
