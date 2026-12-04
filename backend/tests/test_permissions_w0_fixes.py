@@ -78,8 +78,8 @@ def test_read_index_blob_hides_orphaned_and_versioned_trashed_blobs_and_letters(
     with api.app.state.store.read() as c:
         cara = hub_auth.Identity("human:cara", "human")
         ana = hub_auth.Identity("human:ana", "owner")
-        idx_cara = privacy_index.ReadIndex(c, cara, auth=api.app.state.auth)
-        idx_ana = privacy_index.ReadIndex(c, ana, auth=api.app.state.auth)
+        idx_cara = privacy_index.ReadIndex(c, cara)
+        idx_ana = privacy_index.ReadIndex(c, ana)
         assert idx_cara.blob("blob-trashed") is False
         assert idx_ana.blob("blob-deleted-task-only") is False
         assert task_privacy.blob_readable(c, "human:ana", "blob-deleted-task-only") is False

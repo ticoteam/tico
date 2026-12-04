@@ -2003,16 +2003,14 @@ def connect(
 
             source = Source()
             if need_index:
-                index = ReadIndex(source, who, rooms=("conversations" in tables), auth=auth)
+                index = ReadIndex(source, who, rooms=("conversations" in tables))
                 conn.release = index.release
             if fn_refs:
                 functions = {}
                 if "page_message" in fn_refs:
                     functions["page_message"] = (
                         1,
-                        lambda refs: privacy.page_message_readable(
-                            source, privacy.actor(who), H._json(refs, {}) or {}, auth=auth
-                        ),
+                        lambda refs: privacy.page_message_readable(source, privacy.actor(who), H._json(refs, {}) or {}),
                     )
                 if index is not None:
                     idx = index

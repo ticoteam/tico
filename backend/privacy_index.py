@@ -44,11 +44,11 @@ def _room_index(task_ids, rooms):
 
 
 class ReadIndex:
-    def __init__(self, c, who, rooms=False, denials=True, auth=None):
+    def __init__(self, c, who, rooms=False, denials=True):
         """`denials=False` skips working out which private tasks `who` may not read (one check per private task, most
         of the cost here): for a caller that sets `private` and `denied` itself (read_deps.Walk, under the write lock)."""
         privacy.snapshot(c)
-        self.c, self.who, self.auth = c, who, auth
+        self.c, self.who = c, who
         self.principals = privacy.actor(who)
         self.meetings = MeetingSources(c)
         self.private, self.denied = {}, set()
@@ -176,7 +176,7 @@ class ReadIndex:
 
     def content(self, value):
         return (
-            privacy.page_content_readable(self.c, self.principals, value, auth=self.auth)
+            privacy.page_content_readable(self.c, self.principals, value)
             and (not self.denied or not self.denied.intersection(self.references(value)))
             and self.meetings.readable(self.principals, self.meetings.references(value))
         )
@@ -376,7 +376,7 @@ class ReadIndex:
 
     def reply_pages(self, msg):
         """A reply inherits the file refusal of each message it replies to, at any depth (task_privacy.reply_pages_readable)."""
-        return privacy.reply_pages_readable(self.c, self.principals, msg, self.target_message, auth=self.auth)
+        return privacy.reply_pages_readable(self.c, self.principals, msg, self.target_message)
 
     def attempt_pages(self, aid):
         """Each message a run reads (its message and its inputs) passes its own file refusal and that of the messages it
@@ -391,9 +391,7 @@ class ReadIndex:
         for mid in mids:
             msg = self.target_message(mid)
             if msg and not (
-                privacy.page_message_readable(
-                    self.c, self.principals, H._json(msg.get("refs"), {}) or {}, auth=self.auth
-                )
+                privacy.page_message_readable(self.c, self.principals, H._json(msg.get("refs"), {}) or {})
                 and self.reply_pages(msg)
             ):
                 return False
@@ -463,7 +461,7 @@ class ReadIndex:
         data = H._json(refs, {}) or {}
         if not isinstance(data, dict):
             raise ValueError("Unsupported message provenance")
-        if not privacy.page_message_readable(self.c, self.principals, data, auth=self.auth):
+        if not privacy.page_message_readable(self.c, self.principals, data):
             return False
         run = data.get("run")
         aid = data.get("turn_id") or (run.get("attempt_id") if isinstance(run, dict) else None)
