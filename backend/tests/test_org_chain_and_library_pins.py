@@ -73,7 +73,12 @@ def test_org_chain_walk_ancestors_is_above_and_subtree(api):
         # DB-backed defaults work without pre-loaded roster/entries.
         assert isinstance(org_chain.is_above(c, "human:ana", "bot:ops"), bool)
         assert isinstance(org_chain.subtree(c, "human:ana"), set)
-        assert all(not a.startswith("human:person:") for a in task_caps.above(c, "bot:ops"))
+        assert task_caps.above(c, "bot:ops") == ["human:ana"]
+        # automation_access.Chart.above delegates to org_chain.walk cleanly.
+        from backend import automation_access
+
+        chart = automation_access.Chart(c)
+        assert chart.above("b:ops") == ["p:ana"]
 
 
 def test_file_library_hides_private_bot_sidebar_pins_and_pinned_filter(api):
