@@ -18,6 +18,7 @@ SCHEMAS.update(
                         "members",
                         "task",
                         "home",
+                        "shared",
                         "personal",
                         "participants",
                         "meeting",

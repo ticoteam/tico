@@ -307,6 +307,18 @@ SCHEMAS.update(
                             "exit_reason": "n",
                             "failed_parts": items("s"),
                             "previous_exit_result": {"enum": ["ready", "not_yet", None]},
+                            "watch_results": items(
+                                obj(
+                                    {
+                                        "rule_id": "s",
+                                        "name": "s",
+                                        "do": "s",
+                                        "result": {"enum": ["fires", "quiet", "unsure", "unavailable"]},
+                                        "reason": "n",
+                                        "free": "b",
+                                    }
+                                )
+                            ),
                         }
                     )
                 ),

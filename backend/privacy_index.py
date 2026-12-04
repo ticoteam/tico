@@ -61,7 +61,9 @@ class ReadIndex:
             from . import counsel
 
             self.denied.update(counsel.denied_page_copies(c, who))
-        self._attempts = self._attachments = self._tags = self._intervals = None
+        self._attempts = self._attachments = self._tags = self._intervals = self._letters = None
+        self._trashed_blobs = self._scan_blobs = None
+        self._letter_memo = {}
         self._tag_keyed = {}
         # Each instance belongs to one consistent read transaction.
         self.message_sources = lru_cache(maxsize=4096)(self._message_sources)
@@ -606,17 +608,78 @@ class ReadIndex:
             self._attachments = rows
         return self._attachments
 
+    def letter_blobs(self):
+        """Lazily indexed map of blob_id -> matching letter rows (source_blob_id or letter_proofs.blob_id)."""
+        if self._letters is None:
+            rows = defaultdict(list)
+            if privacy.has_letters(self.c):
+                by_id = {}
+                for r in self.c.execute(
+                    "SELECT id,source_blob_id,original_blob_id,task_id,attempt_id,thread_id,"
+                    "source_provenance,requested_by,acting_bot_id FROM letters"
+                ):
+                    row = dict(r)
+                    by_id[row["id"]] = row
+                    if row["source_blob_id"]:
+                        rows[row["source_blob_id"]].append(row)
+                for lid, bid in self.c.execute("SELECT letter_id,blob_id FROM letter_proofs"):
+                    if lid in by_id and bid and by_id[lid] not in rows[bid]:
+                        rows[bid].append(by_id[lid])
+            self._letters = rows
+        return self._letters
+
+    def trashed_blobs(self):
+        """Lazily indexed set of blob_ids owned by trashed tasks (one query per ReadIndex)."""
+        if self._trashed_blobs is None:
+            has_trash = self.c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_trash_assets'"
+            ).fetchone()
+            self._trashed_blobs = (
+                frozenset(
+                    r[0] for r in self.c.execute("SELECT blob_id FROM task_trash_assets WHERE blob_id IS NOT NULL")
+                )
+                if has_trash
+                else frozenset()
+            )
+        return self._trashed_blobs
+
+    def scan_blobs(self):
+        """Lazily indexed set of blob_ids backing postal mail scans (one query per ReadIndex)."""
+        if self._scan_blobs is None:
+            has_mail = self.c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mail_items'").fetchone()
+            self._scan_blobs = (
+                frozenset(r[0] for r in self.c.execute("SELECT blob_id FROM mail_items WHERE blob_id IS NOT NULL"))
+                if has_mail
+                else frozenset()
+            )
+        return self._scan_blobs
+
     def blob(self, bid, seen=None):
+        from . import channel_hooks
+
+        principals = self.principals if isinstance(self.principals, tuple) else (self.principals,)
+        if bid in self.scan_blobs():
+            remaining = tuple(
+                person for person in principals if not channel_hooks.mail().scan_granted(self.c, person, bid)
+            )
+            if not remaining:
+                return True
+            actor = remaining[0] if len(remaining) == 1 else remaining
+        else:
+            actor = self.principals
         seen = set() if seen is None else seen
         if bid in seen:
             return True
         if len(seen) >= 100:
             return False
         seen.add(bid)
+        for lrow in self.letter_blobs().get(bid, ()):
+            if not privacy.letter_blob_readable(self.c, actor, lrow, seen, self._letter_memo):
+                return False
         row = self.attachments().get(bid)
         if not row:
-            return True
-        if self.denied.intersection(row["tasks"]):
+            return bid not in self.trashed_blobs()
+        if self.denied.intersection(row["tasks"]) or (row["tasks"] - self.task_ids):
             return False
         for mid in row["messages"]:
             msg = self.target_message(mid)
@@ -626,13 +689,15 @@ class ReadIndex:
                     or msg.get("deleted_at")
                     or msg.get("deleted")
                     or self.denied.intersection(self.sources(msg))
-                    or not self.meetings.message_readable(self.principals, msg)
+                    or not self.meetings.message_readable(actor, msg)
                     or not self.reply_pages(msg)
                     or not self.run_pages(msg.get("refs"))
                 ):
                     return False
             except ValueError:
                 return False  # the message's provenance cannot be read (see event): this attachment is hidden
+        if not row["tasks"] and not row["messages"] and not row["attempts"] and bid in self.trashed_blobs():
+            return False
         return all(self.attempt(aid) for aid in row["attempts"]) and all(
             self.blob(parent, seen) for parent in row["parents"]
         )

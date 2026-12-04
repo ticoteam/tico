@@ -653,6 +653,14 @@ def _bot_denial(c, v, row, root, audience):
 def _bot_standing(c, v, root, audience):
     if audience == "shared":
         return (not v.runner_turn) and (_participates(v.actor, root) or home_owner(root) == v.actor)
+    if audience == "personal":
+        if v.runner_turn:
+            return (not root.get("room_key")) and _is_member(c, v, root["id"])
+        return (
+            (_participates(v.actor, root) or _room_bot_is(root, v.actor))
+            if root.get("room_key")
+            else (_is_member(c, v, root["id"]) or _participates(v.actor, root))
+        )
     if audience == "company":
         return v.runner_turn or _participates(v.actor, root)
     if audience == "team":
@@ -682,10 +690,10 @@ def audience_has(c: Any, thread: Any, actor: Any, *, viewer_: Any = None):
     # A meeting's chat reaches the bots in it (live_privacy decides who reads the meeting).
     if audience == "meeting":
         return _room_bot_is(root, actor)
-    if audience in ("members", "personal") and _is_member(c, v, root["id"]):
+    if audience == "members" and _is_member(c, v, root["id"]):
         return True
     if audience == "personal":
-        return _room_bot_is(root, actor)
+        return _room_bot_is(root, actor) if root.get("room_key") else _is_member(c, v, root["id"])
     if audience == "home":
         owner = home_owner(root)
         return owner == actor or v.can_read_home(c, owner)
@@ -994,7 +1002,7 @@ def prime_owners(c, v, roots):
     root the viewer started are decided before that check, so they are not read."""
     if read_cache.cache(c) is None:
         return
-    ids = [r["id"] for r in roots if audience_of(r) != "home" and r.get("owner_id") != v.actor]
+    ids = [r["id"] for r in roots if audience_of(r) not in HOME_AUDIENCES and r.get("owner_id") != v.actor]
     found = set()
     for part in H.chunks(list(dict.fromkeys(ids))):
         found.update(
@@ -1133,24 +1141,47 @@ def readable_sql(
     if v.is_bot:
         internal = v.runner_turn
         grant = _grant_sql(v, x + "id", x + "root_id", t) if internal else "0"
+        part_each = f"json_each(CASE WHEN json_valid({x}participants) THEN {x}participants END)"
+        own_ask = (
+            f"({x}kind='ask' AND {x}task_id IS NULL AND {x}participants IS NOT NULL AND json_valid({x}participants) "
+            f"AND json_array_length({x}participants)=2 AND EXISTS (SELECT 1 FROM {part_each} "
+            f"WHERE value={me}) AND (SELECT count(*) FROM {part_each} "
+            f"WHERE value LIKE 'human:%')=1)"
+        )
+        slug = _q(H.actor_id(v.actor))
+        room_bot = (
+            "(SELECT substr(value,5) FROM json_each("
+            "CASE WHEN json_valid(r.participants) AND json_type(r.participants)='array' THEN r.participants END"
+            ") WHERE value LIKE 'bot:%' LIMIT 1)"
+        )
         hidden = v.hidden_read(c)
         home_bot = (
             f"(r.owner_id IS NOT NULL AND r.owner_id NOT IN {_qlist(sorted(hidden))})" if hidden is not None else "0"
         )
         participant = _participant_sql("r", me)
         if internal:
-            # An internal bot reads company threads and its own group's team threads; shared rooms stay turn-grant only.
+            # An internal bot reads company threads and its own group's team threads; shared rooms and keyed personal
+            # rooms stay turn-grant only, and unkeyed personal DMs require explicit thread_members membership.
             standing = (
-                f"COALESCE(r.audience,'participants')<>'shared' AND ({participant} OR r.audience='company' OR "
-                f"(r.audience='team' AND r.audience_group_id IN {_qlist(v.chain(c))}))"
+                f"(COALESCE(r.audience,'participants') NOT IN ('shared','personal') AND {participant}) "
+                f"OR r.audience='company' "
+                f"OR (r.audience='team' AND r.audience_group_id IN {_qlist(v.chain(c))})"
+            )
+            personal_term = (
+                f"(r.audience='personal' AND COALESCE(r.room_key,'')='' AND {_member_sql_term(t, 'r', names)})"
             )
         else:
             standing = f"{participant} OR (r.audience='shared' AND r.owner_id={me})"
+            personal_term = (
+                f"(r.audience='personal' AND ((COALESCE(r.room_key,'')='' AND {_member_sql_term(t, 'r', names)}) "
+                f"OR (COALESCE(r.room_key,'')<>'' AND {room_bot}={slug})))"
+            )
         terms = (
-            f"({grant} OR {root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE "
-            f"(r.audience='task' AND r.task_id IS NOT NULL AND r.task_id IN ({tasks})) "
-            f"OR {standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
-            f"OR (r.audience IN ('members','personal') AND {_member_sql_term(t, 'r', names)})))"
+            f"({grant} OR {own_ask} OR {root_id} IN (SELECT r.id FROM {t('conversations')} r WHERE "
+            f"(r.task_id IS NULL OR r.task_id IN ({tasks})) AND (r.audience<>'task' OR r.task_id IS NOT NULL) AND ("
+            f"r.audience='task' OR {standing} OR (r.audience='home' AND (r.owner_id={me} OR {home_bot})) "
+            f"OR (r.audience='members' AND {_member_sql_term(t, 'r', names)}) "
+            f"OR {personal_term})))"
         )
         return scoped(f"({terms}) AND {fence}")
     owner = v.role == "owner"
@@ -1237,7 +1268,7 @@ def message_sql(c: Any, v: Any, alias: Any = "messages", *, legacy_slugs: Any = 
     new = f"{x}legacy_audience IS NULL"
     if blocked:
         new += (
-            f" AND {x}conversation_id NOT IN (SELECT lx.id FROM conversations lx JOIN conversations lr ON "
+            f" AND {x}conversation_id NOT IN (SELECT lx.id FROM {t('conversations')} lx JOIN {t('conversations')} lr ON "
             f"lr.id=COALESCE(lx.root_id,lx.id) WHERE lr.audience='home' AND lr.owner_id IN {_qlist(blocked)})"
         )
     return f"(({new}) OR substr({x}legacy_audience,8) IN {_qlist(sorted(legacy_slugs))})"

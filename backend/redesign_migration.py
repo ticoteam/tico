@@ -278,7 +278,18 @@ def _rule_step(n, row):
             conds.append({"field": "task." + str(key), "op": "is", "value": value})
     rule = {
         k: row[k]
-        for k in ("id", "scope_kind", "scope_id", "event", "position", "note", "created_by", "revision", "questions")
+        for k in (
+            "id",
+            "scope_kind",
+            "scope_id",
+            "event",
+            "position",
+            "note",
+            "created_by",
+            "revision",
+            "ask",
+            "questions",
+        )
         if k in row.keys()
     }
     # Saved inside the automation's flow under these keys since the cutover; the columns are created_at and updated_at.
@@ -1420,11 +1431,22 @@ def wake_rules_of(aid, flow):
                     "updated_at": source.get("updated") or "",
                     "revision": source.get("revision") or 1,
                     "action_by": source.get("action_by"),
-                    # A wake Monitor's Decide questions: without them the converted rule would wake on every match.
+                    "ask": str((source or {}).get("ask") or "").strip() or _first_ask((source or {}).get("questions")),
                     "questions": _questions((source or {}).get("questions")),
                 }
             )
     return out
+
+
+def _first_ask(saved):
+    """Fallback for pre-cutover What-wakes flows that still carry legacy typed `questions` without `ask`."""
+    parsed = _json(saved, []) if isinstance(saved, str) else saved
+    listed = parsed.get("questions") if isinstance(parsed, dict) else parsed
+    if isinstance(listed, list):
+        for one in listed:
+            if isinstance(one, dict) and isinstance(one.get("ask"), str) and one["ask"].strip():
+                return one["ask"].strip()[:500]
+    return ""
 
 
 def _questions(saved):

@@ -46,7 +46,7 @@ def test_primed_status_lines_match_each_bots_own_and_read_each_table_once(api, m
     each, plain = lines(api, slugs, primed=False)
     together, primed = lines(api, slugs, primed=True)
     assert together == each
-    assert each["ops"]["stopped"] == "run_hold" and each["cpo"]["stopped"] == "budget"
+    assert each["ops"]["stopped"] == "run_hold" and each["cpo"]["stopped"] == "runaway"
     assert each["finance"]["backoff"] and each["doc-updater"]["state"] == "running"
     # Seven single-row reads a bot become one read a table: what is left does not grow with the bots.
     # One read a table for every bot: idle bots added to the page add no statements, where each added several.

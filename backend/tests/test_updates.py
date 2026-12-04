@@ -1,5 +1,5 @@
-"""Updates: every bot reports in on its cadence, one bot asked at a time; read state is per person; a reply is both a
-comment on the update and a message in the bot's chat."""
+"""Updates: every bot reports in on its own cadence, one bot asked at a time, deepest first among the due; an update is a
+static snapshot with no read marks and no replies, and people write none."""
 
 import json
 from datetime import datetime, timezone
@@ -32,26 +32,22 @@ def bid(api, slug):
         return bot_id(c, slug)
 
 
-@pytest.mark.parametrize("kind", ["daily", "weekly"])
-def test_update_requests_never_wake_counsel_which_cannot_publish(api, kind):
-    """Older installs may have either legacy switch on; neither lets the Rules Owner publish."""
+def test_update_requests_never_wake_counsel_which_cannot_publish(api):
+    """A stored cadence does not let the Rules Owner publish."""
     from backend.tests.helpers.counsel import counsel_on
 
     counsel_on(api)
     with api.app.state.store.transaction() as c:
-        # Older installs may have both switches on. The posting boundary still applies.
-        c.execute("INSERT OR REPLACE INTO update_settings(bot,daily,weekly) VALUES(?,1,1)", (H.RULES_OWNER,))
+        c.execute("INSERT OR REPLACE INTO update_settings(bot,every_hours) VALUES(?,1)", (H.RULES_OWNER,))
         updates.build_queue(c, "2026-09-29")
         assert not c.execute("SELECT 1 FROM update_queue WHERE bot=?", (H.RULES_OWNER,)).fetchone()
         assert c.execute("SELECT 1 FROM update_queue WHERE bot='ops'").fetchone()
         assert H.RULES_OWNER not in updates.redo(c, "2026-09-29")
         with pytest.raises(Problem):
             updates.redo(c, "2026-09-29", [H.RULES_OWNER])
-        assert updates.settings(c, H.RULES_OWNER) == {"daily": False, "weekly": False, "every_days": 7}
-        with pytest.raises(Problem):
-            updates.set_settings(c, H.RULES_OWNER, **{kind: True})
+        assert updates.settings(c, H.RULES_OWNER) == {"every_hours": 0}
         with pytest.raises(Problem) as refused:
-            updates.set_settings(c, H.RULES_OWNER, every_days=14)
+            updates.set_settings(c, H.RULES_OWNER, 24)
         assert refused.value.status == 422
 
 
@@ -64,7 +60,7 @@ def test_an_old_queued_counsel_update_is_skipped_without_sending_a_request(api):
             "INSERT INTO update_queue(id,bot,kind,day,rank,state) VALUES(?,?,'daily',?,0,'queued')",
             ("old-counsel-update", H.RULES_OWNER, MORNING.date().isoformat()),
         )
-        assert updates.dispatch(c, MORNING) is None
+        assert updates.dispatch(c, MORNING, build=False) is None
         row = c.execute("SELECT state,message_id FROM update_queue WHERE id='old-counsel-update'").fetchone()
         assert tuple(row) == ("skipped", None)
         assert not c.execute("SELECT 1 FROM jobs WHERE bot_id=?", (H.RULES_OWNER,)).fetchone()
@@ -135,8 +131,8 @@ def test_update_requests_are_read_only_by_their_parties(api):
             assert after == expected
 
 
-def test_a_bot_posts_once_a_day_and_each_person_has_their_own_read_state(api, monkeypatch):
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a Tuesday: a daily, whatever today is
+def test_a_bot_posts_once_a_day_and_an_update_takes_no_read_marks_or_replies(api, monkeypatch):
+    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")
     r, msg, attempt = setup_attempt(api, "ops")
     bot = {"Authorization": "Bearer " + attempt["token"]}
     first = api.post(
@@ -155,20 +151,18 @@ def test_a_bot_posts_once_a_day_and_each_person_has_their_own_read_state(api, mo
     assert labelled.status_code == 200 and "warning" not in labelled.json()["update"], "its shape is not linted"
     empty = api.post("/api/v2/updates", json={"body": ""}, headers={**bot, "Idempotency-Key": "u4"})
     assert empty.status_code == 422, "an empty update is still refused"
-    again = api.post(
-        "/api/v2/updates", json={"body": "- Drafted and sent the checklist"}, headers={**bot, "Idempotency-Key": "u5"}
-    ).json()["update"]
     feed = get(api, "updates")
     assert [u["headline"] for u in feed["updates"]] == ["Drafted and sent the checklist"]
-    assert feed["updates"][0]["read"] is False and feed["unread"] == 1
-    post(api, "updates/read", {"ids": [again["id"]]})
-    assert get(api, "updates")["unread"] == 0
-    assert get(api, "updates/unread") == {"unread": 0, "meetings_pending": 0}
-    assert get(api, "updates", token="ben-test")["unread"] == 1, "Ana reading it is not Ben reading it"
-    post(api, "updates/read", {"ids": [again["id"]], "read": False})
-    assert get(api, "updates?unread=true")["updates"][0]["id"] == again["id"]
-    post(api, "updates/read", {"all": True})
-    assert get(api, "updates")["unread"] == 0
+    assert "unread" not in feed and "read" not in feed["updates"][0] and "replies" not in feed["updates"][0]
+    assert "thread" not in get(api, "updates/" + again["id"])
+    for path in ("updates/read", f"updates/{again['id']}/reply"):
+        assert api.post("/api/v2/" + path, json={"ids": [again["id"]], "text": "x"}, headers=headers()).status_code in (
+            404,
+            405,
+        ), path
+    # A chat message can no longer carry an update reference: talking about an update is a chat with its bot.
+    refused = post(api, "chat/ops", {"text": "About your update", "refs": {"update": again["id"]}}, expected=422)
+    assert refused["error"]["code"] == "reference"
 
 
 def test_an_owner_can_have_a_past_day_redone_and_a_bot_never_back_dates_its_own(api):
@@ -201,10 +195,9 @@ def test_an_owner_can_have_a_past_day_redone_and_a_bot_never_back_dates_its_own(
         assert "What you posted then:\n- Shipped four landing pages" in updates.request_text(c, "ops", friday, True)
 
 
-def test_people_post_their_own_update_and_alerts_come_only_from_direct_reports(api, monkeypatch):
-    """A person posts in the same shape as a bot, as `human:<id>`, and everyone on the chart sees it;
-    an Assistant draft stays labelled when its person edits it and goes when they replace it; the
-    direct scope keeps one level of the chart, so a report's report never alerts."""
+def test_people_post_no_update_and_alerts_come_only_from_direct_reports(api, monkeypatch):
+    """An update is a bot's: a person's post is refused, the Assistant posts none for them, and the direct scope keeps
+    one level of the chart, so a report's report never alerts."""
     from backend.tests.helpers.bot_contact import bot
 
     monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")
@@ -215,38 +208,20 @@ def test_people_post_their_own_update_and_alerts_come_only_from_direct_reports(a
         boss, analyst = bot_id(c, "boss"), bot_id(c, "analyst")
         updates.post(c, boss, "- Planned the launch", day="2026-09-29")
         updates.post(c, analyst, "- Sized the market", day="2026-09-29")
-        updates.post(c, "human:ben", "- Met two customers", day="2026-09-29", drafted_by="assistant")
-
-    def redraft():
-        with store.transaction() as c:
-            try:
-                updates.post(c, "human:ben", "- Redrafted", day="2026-09-29", drafted_by="assistant")
-                raise AssertionError("a draft landed over the person's own words")
-            except Problem as e:
-                assert e.status == 409
-
-    edited = post(api, "updates", {"body": "- Met three customers"}, token="ben-test")["update"]
-    assert edited["bot"] == "human:ben" and edited["drafted_by"] == "assistant" and edited["edited_by"] == "human:ben"
-    redraft()  # over the words they edited
-    own = post(api, "updates", {"body": "- Met three customers", "replace_draft": True}, token="ben-test")["update"]
-    assert own["drafted_by"] is None and own["edited_by"] is None
-    redraft()  # over their own words
-    seen = {u["bot"] for u in get(api, "updates")["updates"]}
-    assert {boss, analyst, "human:ben"} <= seen, "a person's update is for the whole company"
-    post(api, f"updates/{own['id']}/reply", {"text": "Nice"}, expected=422)
+    post(api, "updates", {"body": "- Met three customers"}, token="ben-test", expected=403)
+    assert {boss, analyst} == {u["bot"] for u in get(api, "updates")["updates"]}
     direct = {u["bot"] for u in get(api, "updates?scope=direct")["updates"]}
     assert boss in direct and analyst not in direct, "only one level down alerts"
-    assert get(api, "updates/unread?scope=direct")["unread"] == len(direct)
     get(api, "updates?scope=everyone", expected=422)
-    # An external agent is outside the company: it sees its own bot's update, no person's.
+    # An external agent is outside the company: it sees its own bot's update.
     with store.transaction() as c:
         c.execute(
             "INSERT INTO agents(bot,harness,token_hash,created_at,created_by,last_seen_at) VALUES(?,?,?,?,?,?)",
             (analyst, "hermes", digest("agent-test"), H.now(), "human:ana", H.now()),
         )
     outside = {u["bot"] for u in get(api, "updates", token="agent-test")["updates"]}
-    assert analyst in outside and not any(updates.is_person(a) for a in outside)
-    # The Assistant acting for ben in his chat posts no update for him: his update is his own.
+    assert analyst in outside
+    # The Assistant acting for ben in his chat posts no update for him.
     from backend.tests.helpers.assistant import asked, assistant_turn
 
     _, attempt = assistant_turn(api, "ben-test", "Post my update")
@@ -278,7 +253,7 @@ def test_updates_roll_up_the_org_chart_with_reports_updates_in_the_managers_requ
         updates.post(c, first, "- Sized the market", day="2026-09-29")
         other_name = "Writer" if first == analyst else "Analyst"
         text = updates.request_text(c, boss, "2026-09-29")
-        assert "Sized the market" in text and "No update from: " + other_name in text
+        assert "Sized the market" in text and "No update yet from: " + other_name in text
         posted = updates.post(c, boss, "- The team sized the market", day="2026-09-29")
         mine = c.execute("SELECT id FROM updates WHERE bot=?", (first,)).fetchone()["id"]
         assert posted["inputs"] == [{"id": mine, "author": first}], (
@@ -289,232 +264,32 @@ def test_updates_roll_up_the_org_chart_with_reports_updates_in_the_managers_requ
         )
 
 
-def test_a_report_on_retry_and_a_stacked_manager_keep_the_90_minute_wait(api, monkeypatch):
-    """Through the scheduler's own steps: a report whose run ends without a post is asked again, and its
-    manager waits 90 minutes from when it was first held, not from the day's first request; the
-    manager above waits for that manager rather than starting its own clock."""
-    from backend.tests.helpers.api import assign, ready, runner
+def test_a_manager_never_waits_on_a_busy_report_or_wakes_a_fresh_one(api, monkeypatch):
+    """Only due bots are queued, deepest first: a manager whose report is busy is asked with what is in, and a manager
+    due hourly never wakes a report whose weekly update is still fresh; it reads that update with its date."""
+    from backend.tests.helpers.bot_contact import bot
 
-    chain = {"cpo": "human:ana", "ops": "cpo", "finance": "ops", "product-design": "ops"}
-    r = runner(api)
-    for slug in chain:
-        assign(api, r, slug)
-    ready(api, r, list(chain))
+    bot(api, "boss", "Manager", reports_to="human:ana")
+    bot(api, "analyst", "Analyst", reports_to="boss")
     store = api.app.state.store
     with store.transaction() as c:
-        for slug, boss in chain.items():
-            c.execute("UPDATE bot_config SET reports_to=? WHERE bot=?", (boss, slug))
-        for (slug,) in c.execute("SELECT slug FROM bots").fetchall():
-            if slug not in chain:
-                c.execute("UPDATE bots SET state='paused' WHERE slug=?", (slug,))
-    clock = [H.now()]
-    monkeypatch.setattr(H, "now", lambda: clock[0])
-
-    def tick(minutes=0):
-        clock[0] = H.shift(clock[0], minutes=minutes)
-        with store.transaction() as c:
-            return updates.dispatch(c, MORNING)
-
-    def job(slug, state):
-        with store.transaction() as c:
-            c.execute(
-                "UPDATE jobs SET state=? WHERE message_id=(SELECT message_id FROM update_queue WHERE bot=?)",
-                (state, slug),
-            )
-
-    first = tick()
-    other = "product-design" if first == "finance" else "finance"
+        boss, analyst = bot_id(c, "boss"), bot_id(c, "analyst")
+        c.execute("UPDATE bots SET state='paused' WHERE id NOT IN (?,?)", (boss, analyst))
+    monkeypatch.setattr(updates, "_busy", lambda c, bot: bot == analyst)
     with store.transaction() as c:
-        updates.post(c, first, "- Closed the books", day="2026-09-29")
-    job(first, "completed")
-    assert tick() == other
-    job(other, "completed")  # its run ended without a post: asked once more,
-    post(api, "chat/" + other, {"text": "One more thing"})  # once the run it is busy with now is over
-    assert tick(100) is None, "the day's first request is 100 minutes old, and the manager still waits"
+        assert updates.dispatch(c, MORNING) == boss, "its report is busy: the manager is not held for it"
+        assert c.execute("SELECT state FROM update_queue WHERE bot=?", (analyst,)).fetchone()[0] == "queued"
+    monkeypatch.undo()
     with store.transaction() as c:
-        held = dict(c.execute("SELECT bot, held_at FROM update_queue WHERE bot IN ('ops','cpo')").fetchall())
-    assert held["ops"] and not held["cpo"], "the manager above has not started its clock"
-    assert tick(60) is None, "an hour after the manager was held"
-    post(api, "chat/ops", {"text": "Check the close"})  # the manager is busy with a run when its wait is up
-    assert tick(31) is None
-    with store.transaction() as c:
-        assert c.execute("SELECT held_at FROM update_queue WHERE bot='cpo'").fetchone()[0], (
-            "a report whose own wait is over counts as released: the clock above starts, not a day's wait"
-        )
-        c.execute("UPDATE jobs SET state='completed' WHERE bot_id='ops'")
-    assert tick() == "ops", "91 minutes after it was held, the manager writes with what is in"
-    with store.transaction() as c:
-        assert (
-            "No update from: " + updates._label(c, other)
-            in c.execute(
-                "SELECT m.body FROM update_queue q JOIN messages m ON m.id=q.message_id WHERE q.bot='ops'"
-            ).fetchone()[0]
-        )
-        updates.post(c, "ops", "- The team closed the books", day="2026-09-29")
-    job("ops", "completed")
-    assert tick() == "cpo", "the manager above is asked once its report posts"
-    with store.transaction() as c:  # a reports_to loop is followed once, never forever
-        c.execute("UPDATE bot_config SET reports_to='product-design' WHERE bot='cpo'")
-        c.execute("UPDATE update_queue SET state='queued', held_at=NULL WHERE bot IN ('cpo','ops','product-design')")
-        updates.waits_on_reports(c, c.execute("SELECT * FROM update_queue WHERE bot='cpo'").fetchone())
-
-
-def test_a_persons_draft_is_written_from_only_what_everyone_can_see_and_never_over_their_own(api, monkeypatch):
-    """After the bots, each person whose drafting is on is drafted, deepest first, by one call to the
-    company's model. The call carries their shared tasks, goals, decisions, answers and comments, the
-    shared meetings they were in and open reports' updates; a private task (open, finished, asked of
-    someone, decided or commented on), a restricted bot's task (as owner or requester) or update, a
-    private, pending or deleted meeting, an approval and their private Assistant chat never reach it.
-    The draft posts labelled, is tried once more on any failure, and never lands over or beside their
-    own words; they edit or replace it."""
-    from backend.tests.helpers.api import restrict
-    from backend.tests.helpers.assistant import say
-
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")
-    post(api, "humans/ben", {"reports_to": "ana"})
-    post(api, "humans/cara", {"update_draft": False})
-    post(api, "tasks", {"owner": "human:ana", "title": "Ship the pricing page", "body": "x"})
-    raise_plan = post(api, "tasks", {"owner": "human:ana", "title": "Secret raise plan", "body": "x", "private": True})
-    done = post(api, "tasks", {"owner": "human:ana", "title": "Secret finished offer", "body": "x", "private": True})
-    post(api, "tasks", {"owner": "human:ben", "title": "Secret ask of Ben", "body": "x", "private": True})
-    audit = post(api, "tasks", {"owner": "bot:finance", "title": "Restricted audit", "body": "x"})
-    budget = post(api, "tasks", {"owner": "bot:ops", "title": "Approve the ad budget", "body": "x"})
-    say(api, "My salary talks are next week")  # her private Assistant chat
-    store = api.app.state.store
-    with store.transaction() as c:
-        # Her answers are the engine's, to OKs asked of her, with her words: one on the shared budget, one on her
-        # private raise plan, which stays out.
-        ask = ok_ask(c, budget["id"], "bot:ops", "human:ana", "OK search ads first?")
-        H.task_answer(c, "human:ana", budget["id"], ask["requirement_id"], "ok", "Search ads first")
-        on_raise = ok_ask(c, raise_plan["id"], H.TICO_ACTOR, "human:ana", "OK the raise to wait?")
-        H.task_answer(
-            c, "human:ana", raise_plan["id"], on_raise["requirement_id"], "no", "Mixed answer about the raise"
-        )
-    for task in (budget, raise_plan, audit):  # her decisions and comments, on each kind of task
-        post(api, f"tasks/{task['id']}/comments", {"text": "Comment on " + task["title"]})
-        post(api, f"tasks/{task['id']}/done", {"version": get(api, f"tasks/{task['id']}")["task"]["version"]})
-    meeting = lambda mid, notes, review="live", **meta: c.execute(
-        "INSERT INTO meetings(id,title,owner,metadata,notes,created_at,updated_at,review_state) VALUES(?,?,?,?,?,?,?,?)",
-        (mid, mid, "ben@acme.example", json.dumps({"kind": "meeting", **meta}), notes, H.now(), H.now(), review),
-    )
-    with store.transaction() as c:
-        H.task_done(c, H.TICO_ACTOR, done["id"], "Finished")
-        restrict(c, "finance", people=["ana"])
-        H.task_create(c, "bot:finance", "Restricted request", "x", "human:ana")
-        attended = {"calendar": {"attendees": ["ANA@acme.example"]}}
-        meeting("Launch sync", "Agreed the launch date. " + "More detail. " * 80, **attended)
-        meeting("Board prep", "Private board notes", private=True, **attended)
-        meeting("Pending import", "Pending import notes", "pending", **attended)
-        meeting("Old sync", "Deleted meeting notes", **attended)
-        c.execute("INSERT INTO media_control(meeting_id,deleted_at) VALUES('Old sync',?)", (H.now(),))
-        meeting("Ben's one-to-one", "Not her meeting notes", participants=[{"email": "cara@acme.example"}])
-        c.execute("UPDATE bot_config SET reports_to='human:ana' WHERE bot IN ('finance','ops')")
-        updates.post(c, "ops", "- Ops shipped the runbook", day="2026-09-29")
-        updates.post(c, "finance", "- Restricted numbers moved", day="2026-09-29")
-        updates.build_queue(c, "2026-09-29", "assistant")
-        people = [r["bot"] for r in c.execute("SELECT bot FROM update_queue WHERE bot LIKE 'human:%' ORDER BY rank")]
-        assert "human:cara" not in people, "drafting turns off per person"
-        assert people.index("human:ben") < people.index("human:ana"), "a person's reports are drafted first"
-        c.execute("UPDATE update_queue SET state='posted' WHERE bot NOT LIKE 'human:%'")
-    post(api, "updates", {"body": "- Met two customers"}, token="ben-test")
-    with store.transaction() as c:
-        assert updates.dispatch(c, MORNING, "assistant") == "human:ana", "ben wrote his own; ana's draft is next"
-        assert updates.dispatch(c, MORNING, "assistant") is None, "one at a time: nothing more while her draft is out"
-    seen = []
-
-    def write(system, user):
-        seen.append(system + "\n" + user)
-        return {"body": "- Shipped the pricing page"}
-
-    draft = updates.write_draft(store, "human:ana", write, "assistant")
-    assert draft["bot"] == "human:ana" and draft["drafted_by"] == "assistant"
-    assert "Ship the pricing page" in seen[0] and "Ops shipped" in seen[0] and "Met two customers" in seen[0]
-    for shared in (
-        "Approve the ad budget: Done",
-        "Comment on Approve the ad budget",
-        "Search ads first",
-        "Launch sync: Agreed the launch date",
-    ):
-        assert shared in seen[0], shared + " is shared and belongs in the draft"
-    assert len(seen[0].split("Launch sync: ")[1].split("\n")[0]) <= updates.MEETING_CHARS + 1, "a summary is trimmed"
-    for secret in (
-        "Secret raise",
-        "Secret finished",
-        "Secret ask",
-        "Restricted audit",
-        "Restricted request",
-        "Restricted numbers",
-        "salary",
-        "Private board",
-        "Pending import",
-        "Deleted meeting",
-        "Not her meeting",
-        "Mixed answer",
-    ):
-        assert secret not in seen[0], secret + " reached a company-wide draft"
-    with store.transaction() as c:
-        assert c.execute("SELECT state FROM update_queue WHERE bot='human:ana'").fetchone()[0] == "posted"
-
-    def fails(system, user):
-        raise OSError("down")
-
-    with store.transaction() as c:
-        c.execute("UPDATE update_queue SET state='sent', sent_at=? WHERE bot='human:ana'", (H.now(),))
-    assert updates.write_draft(store, "human:ana", fails, "assistant") is None
-    with store.transaction() as c:
-        assert c.execute("SELECT state, tries FROM update_queue WHERE bot='human:ana'").fetchone()[:] == ("queued", 1)
-    post(api, "updates", {"body": "- Signed the lease", "replace_draft": True})
-    with store.transaction() as c:
-        c.execute("UPDATE update_queue SET state='sent', sent_at=? WHERE bot='human:ana'", (H.now(),))
-    assert updates.write_draft(store, "human:ana", write, "assistant") is None, "never over her own words"
-    with store.read() as c:
-        assert c.execute("SELECT body FROM updates WHERE bot='human:ana'").fetchone()[0] == "- Signed the lease"
-
-    # Friday, their next slot: their own words close their row.
-    friday = "2026-10-02"
-    monkeypatch.setattr(updates, "today", lambda at=None: friday)
-    with store.transaction() as c:
-        updates.build_queue(c, friday, "assistant")
-        c.execute("UPDATE update_queue SET state='posted' WHERE day=? AND bot NOT LIKE 'human:%'", (friday,))
-    post(api, "updates", {"body": "- Met the auditors", "kind": "daily"}, token="ben-test")
-    with store.transaction() as c:
-        c.execute("UPDATE update_queue SET state='sent', sent_at=? WHERE bot='human:ben' AND day=?", (H.now(), friday))
-    calls = len(seen)
-    assert updates.write_draft(store, "human:ben", write, "assistant") is None and len(seen) == calls, (
-        "not even a model call"
-    )
-    with store.transaction() as c:
-        assert c.execute(
-            "SELECT state, reason FROM update_queue WHERE bot='human:ben' AND day=?", (friday,)
-        ).fetchone()[:] == ("posted", updates.OWN)
-        assert (
-            c.execute("SELECT count(*) FROM updates WHERE bot='human:ben' AND day=?", (friday,)).fetchone()[0] == 1
-        ), "no draft beside his own words"
-        try:
-            updates.post(c, "human:ben", "- Redrafted", day=friday, drafted_by="assistant")
-            raise AssertionError("a draft landed beside his own words")
-        except Problem as e:
-            assert e.status == 409
-        c.execute("UPDATE update_queue SET state='queued' WHERE bot='human:ben' AND day=?", (friday,))
-        assert updates.dispatch(c, FRIDAY, "assistant") == "human:ana", "the queue closes his row the same way"
-        assert (
-            c.execute("SELECT reason FROM update_queue WHERE bot='human:ben' AND day=?", (friday,)).fetchone()[0]
-            == updates.OWN
-        )
-    # With no words of her own, a model answer of any shape (a bare string) is asked again...
-    assert updates.write_draft(store, "human:ana", lambda system, user: "Shipped it", "assistant") is None
-    with store.transaction() as c:
-        assert c.execute("SELECT state, tries FROM update_queue WHERE bot='human:ana' AND day=?", (friday,)).fetchone()[
-            :
-        ] == ("queued", 1)
-        c.execute("UPDATE update_queue SET state='sent', sent_at=? WHERE bot='human:ana' AND day=?", (H.now(), friday))
-    # ...and her draft is one update she edits, then replaces with her own words.
-    week = updates.write_draft(store, "human:ana", write, "assistant")
-    assert week["kind"] == updates.KIND and week["drafted_by"] == "assistant"
-    edited = post(api, "updates", {"body": "- Shipped the pricing page and the FAQ"})["update"]
-    assert edited["id"] == week["id"] and edited["drafted_by"] == "assistant" and edited["edited_by"] == "human:ana"
-    own = post(api, "updates", {"body": "- Signed the lease", "replace_draft": True})["update"]
-    assert own["id"] == week["id"] and own["drafted_by"] is None and own["edited_by"] is None
+        c.execute("DELETE FROM update_queue")
+        updates.set_settings(c, boss, 1)
+        updates.set_settings(c, analyst, 168)
+        updates.post(c, analyst, "- Sized the market", day="2026-09-29")
+        assert updates.build_queue(c, "2026-09-29") == 1
+        assert [r[0] for r in c.execute("SELECT bot FROM update_queue")] == [boss], "the fresh report is not woken"
+        text = updates.request_text(c, boss, "2026-09-29")
+        stamp = c.execute("SELECT updated_at FROM updates WHERE bot=?", (analyst,)).fetchone()[0]
+    assert "Sized the market" in text and stamp[:16].replace("T", " ") + " UTC" in text
 
 
 def test_a_managers_card_links_only_the_report_updates_its_reader_may_read(api, monkeypatch):
@@ -533,7 +308,6 @@ def test_a_managers_card_links_only_the_report_updates_its_reader_may_read(api, 
     assert boss["body"] == "- Planned the launch"
     direct = {u["bot"] for u in get(api, "updates?scope=direct")["updates"]}
     assert boss["bot"] in direct and analyst_id not in direct, "a report's report never alerts"
-    assert get(api, "updates/unread?scope=direct")["unread"] == 1
     # The manager's card links the reports' updates it was written from, only those the reader may read.
     links = {i["author"]: i["id"] for i in boss["inputs"]}
     assert set(links) == {analyst_id, writer_id} and links[analyst_id] == feed[analyst_id]["id"]
@@ -559,9 +333,9 @@ def test_a_managers_card_links_only_the_report_updates_its_reader_may_read(api, 
     assert "Planned the launch" not in str(hers) and analyst_id in {u["bot"] for u in hers["updates"]}
 
 
-def test_the_feed_counts_replies_in_one_read_and_homes_card_shows_the_same_updates(api, monkeypatch):
-    """Nov 4 web pass: the feed counted each update's replies with its own scan of every message (40 a page, ~500 ms on
-    a busy hub), and Home's Updates card built the whole feed to show five headlines."""
+def test_the_feed_reads_a_page_in_fixed_statements_and_homes_card_shows_the_same_updates(api, monkeypatch):
+    """Nov 4 web pass: Home's Updates card built the whole feed to show five headlines; a longer page of history takes
+    no more statements."""
     from backend.tests.helpers.health_queries import counted
 
     store = api.app.state.store
@@ -569,12 +343,9 @@ def test_the_feed_counts_replies_in_one_read_and_homes_card_shows_the_same_updat
         bots = [bot_id(c, slug) for slug in ("ops", "finance", "product-design")]
         made = [updates.post(c, b, f"- Shipped part {n}", day=f"2026-10-0{n + 1}")["id"] for n, b in enumerate(bots)]
     assert len(made) == 3
-    for uid, n in zip(made, (2, 1, 0)):
-        for k in range(n):
-            post(api, f"updates/{uid}/reply", {"text": f"Thanks {k}"})
     page = "/api/v2/updates?limit=40&include_archive=true"  # with history: older days of the same bots
     feed, few = counted(api, monkeypatch, page)
-    assert {u["id"]: u["replies"] for u in feed["updates"]} == dict(zip(made, (2, 1, 0)))
+    assert {u["id"] for u in feed["updates"]} == set(made)
     post(api, "cards", {"template": "updates", "place": "bot:ops"})
     _, card_few = counted(api, monkeypatch, "/api/v2/places/bot:ops")
     with store.transaction() as c:
@@ -596,13 +367,12 @@ def test_the_feed_counts_replies_in_one_read_and_homes_card_shows_the_same_updat
         )
     history, many = counted(api, monkeypatch, page)
     assert len(history["updates"]) == 33 and many == few, "thirty more updates on the page take no more statements"
-    assert {u["id"]: u["replies"] for u in history["updates"] if u["id"] in made} == dict(zip(made, (2, 1, 0)))
     feed = get(api, "updates")
     home, card_many = counted(api, monkeypatch, "/api/v2/places/bot:ops")
     assert card_many == card_few
     card = next(p["card"]["data"] for p in home["pins"] if p.get("card", {}).get("template") == "updates")
     shown = len(card["updates"])
-    assert shown and card["unread"] == feed["unread"]
+    assert shown and "unread" not in card
     assert card["updates"] == [
         {
             "id": u["id"],
@@ -611,55 +381,48 @@ def test_the_feed_counts_replies_in_one_read_and_homes_card_shows_the_same_updat
             "day": u["day"],
             "headline": u["headline"],
             "created_at": u["created_at"],
-            "read": u["read"],
         }
         for u in feed["updates"][:shown]
     ]
 
 
-def test_an_updates_replies_are_found_by_index_not_by_scanning_every_message(api, monkeypatch):
-    """Perf I02: the thread and the feed's reply count read messages by `refs.update`. Without an index on that
-    expression both scan every message in the company, so their cost grew with all chat, not with Updates. Both must
-    search `messages_refs_update` and still find the same replies."""
-    import contextlib
+def test_hourly_reports_due_again_never_jump_ahead_of_a_manager_waiting_in_the_queue(api, monkeypatch):
+    """Four reports on a 1-hour cadence and their manager: by the time the last report has written, the first is due
+    again. Each build is a wave behind the requests already queued, so the manager is asked next, not starved."""
+    from backend import maintenance_limits
+    from backend.tests.helpers.bot_contact import bot
 
+    monkeypatch.setattr(maintenance_limits, "allow", lambda *a, **k: True)
+    bot(api, "boss", "Manager", reports_to="human:ana")
+    for n in range(4):
+        bot(api, f"analyst{n}", "Analyst", reports_to="boss")
     store = api.app.state.store
     with store.transaction() as c:
-        uid = updates.post(c, bot_id(c, "ops"), "- Shipped the index", day="2026-10-01")["id"]
-    for k in range(2):
-        post(api, f"updates/{uid}/reply", {"text": f"Thanks {k}"})
-    from backend.tests.helpers.statement_scope import measuring, recorder
-
-    seen = []
-
-    def traced(opened):
-        @contextlib.contextmanager
-        def opening():
-            with opened() as c:
-                c.set_trace_callback(recorder(seen))
-                try:
-                    yield c
-                finally:
-                    c.set_trace_callback(None)
-
-        return opening
-
-    with monkeypatch.context() as patched:
-        for name in ("read", "read_transaction"):
-            patched.setattr(store, name, traced(getattr(store, name)))
-        with measuring(seen):
-            feed = get(api, "updates?limit=40&include_archive=true")
-            with store.read() as c:
-                thread = updates.thread(c, uid)
-    assert {u["id"]: u["replies"] for u in feed["updates"]}[uid] == 2
-    assert [m["body"].endswith(f"Thanks {k}") for k, m in enumerate(thread)] == [True, True]
-    reads = {s for s in seen if "FROM messages" in s and "$.update" in s}
-    assert len(reads) == 2, reads  # the feed's count and the thread
-    with store.read() as c:
-        for sql in reads:
-            plan = [str(r[-1]) for r in c.execute("EXPLAIN QUERY PLAN " + sql)]
-            assert any("messages_refs_update" in step for step in plan), (sql, plan)
-            assert not any(step.startswith("SCAN messages") for step in plan), (sql, plan)
+        boss = bot_id(c, "boss")
+        reports = [bot_id(c, f"analyst{n}") for n in range(4)]
+        c.execute("UPDATE bots SET state='paused' WHERE id NOT IN (" + ",".join("?" * 5) + ")", (boss, *reports))
+        for report in reports:
+            updates.set_settings(c, report, 1)
+        updates.set_settings(c, boss, 24)
+    asked = []
+    for _ in reports:
+        with store.transaction() as c:
+            sent = updates.dispatch(c, MORNING)
+            asked.append(sent)
+            updates.post(c, sent, "- Sized the market", day=updates.today(MORNING))
+            c.execute("UPDATE jobs SET state='completed' WHERE bot_id=?", (sent,))
+            # An hour on: every report that has written is due again.
+            old = H.shift(H.now(), hours=-2)
+            marks = ",".join("?" * len(reports))
+            c.execute(f"UPDATE updates SET created_at=?, updated_at=? WHERE bot IN ({marks})", (old, old, *reports))
+            c.execute(
+                f"UPDATE update_queue SET sent_at=?, asked_at=? WHERE bot IN ({marks}) AND sent_at IS NOT NULL",
+                (old, old, *reports),
+            )
+    assert sorted(asked) == sorted(reports), "each report once, deepest first"
+    with store.transaction() as c:
+        assert updates.dispatch(c, MORNING) == boss, "the manager waiting since the first wave goes next"
+        assert updates.queue_row(c, asked[0], updates.today(MORNING))["state"] == "queued", "due again, behind it"
 
 
 def test_a_bot_cannot_skip_its_update_it_posts_one_honest_line(api, monkeypatch):

@@ -595,7 +595,6 @@ def settle(
     receipt: dict[str, Any] | None = None,
     error: str = "",
     token: str | None = None,
-    adopted: bool = False,
 ) -> bool:
     """Write an outcome: done, failed, canceled, blocked or unknown. Ended rows lose their payload and keep their
     metadata. With `token`, only while that claim still holds the row. True when written."""
@@ -619,19 +618,18 @@ def settle(
     ):
         return False
     if row["channel"] == "slack" and state == "done":
-        if not adopted:
-            H.event(
-                c,
-                row["actor"],
-                "slack.post",
-                row["id"],
-                {
-                    "state": "sent",
-                    "channel": row["destination"],
-                    "thread_ts": _load(row["metadata"], {}).get("thread_ts") or "",
-                    "error": "",
-                },
-            )
+        H.event(
+            c,
+            row["actor"],
+            "slack.post",
+            row["id"],
+            {
+                "state": "sent",
+                "channel": row["destination"],
+                "thread_ts": _load(row["metadata"], {}).get("thread_ts") or "",
+                "error": "",
+            },
+        )
         payload = content(row)["payload"]
         sent_text = payload.get("sent_text", payload.get("text"))
         if sent_text:
@@ -640,8 +638,6 @@ def settle(
                 "WHERE id=? AND NOT coalesce(json_extract(metadata,'$.redacted'), 0)",
                 (sent_text, row["id"]),
             )
-    elif row["channel"] == "slack" and state in ("canceled", "blocked"):
-        outbound_slack.fence_legacy(c, row["id"])
     rid, why = row["approval_id"], error or f"It was not sent ({state})"
     if state == "unknown":
         rid = ""  # its OK's task stays open until the outcome is known
@@ -738,8 +734,6 @@ _state: dict[str, Any] = {
     "swept": 0.0,
     "store": None,
     "vault": None,
-    "slack_after": ("", 0, ""),
-    "slack_more": False,
 }
 
 
@@ -931,9 +925,6 @@ def _permit(
         row = dict(found)
         if row["channel"] == outbound_email.CHANNEL:
             return "lost"
-        if gateway is not None and row["channel"] == "slack":
-            if adopted := outbound_slack.adopt_legacy(c, row):
-                return adopted
         adapter = ADAPTERS.get(row["channel"])
         fields: dict[str, Any] = {}
         try:
@@ -1001,8 +992,6 @@ def _permit(
         ).fetchone()
         if not fenced:
             return "lost"
-        if row["channel"] == "slack":
-            outbound_slack.fence_legacy(c, row["id"])
         if approval == "use":
             task_asks.use(c, row["approval_id"], SUBJECT + row["id"], content(row), _asker(row))
         return {**dict(fenced), **fields}
@@ -1112,7 +1101,7 @@ RECONCILE_CAP = 20  # provider lookups per sweep, so a due row never waits behin
 
 def step(store: Any, now: str | None = None) -> bool:
     """One worker turn: one due row, then the backstop (recovery, retiring stopped OKs, a few reconciles) at most
-    every SWEEP seconds. True when it attempted one or has more Slack rows to import."""
+    every SWEEP seconds. True when it attempted one."""
     claimed = claim(store, now)
     if claimed:
         attempt(store, claimed)
@@ -1121,13 +1110,7 @@ def step(store: Any, now: str | None = None) -> bool:
         recover(store, now)
         retire_pass(store)
         reconcile_pass(store, RECONCILE_CAP)
-        # The server's status readers also need receipts when only the old gateway is running.
-        _state["slack_more"] = True
-    if _state["slack_more"]:
-        _state["slack_after"], _state["slack_more"] = outbound_slack.adopt_pass(
-            store, _state["slack_after"], now or H.now()
-        )
-    return claimed is not None or bool(_state["slack_more"])
+    return claimed is not None
 
 
 def _loop(store: Any, halt: Any) -> None:
@@ -1145,9 +1128,6 @@ def _loop(store: Any, halt: Any) -> None:
 
 def start(store: Any) -> None:
     """Start (or restart, when it died) the worker. Safe to call again."""
-    if _state["store"] is not store:
-        _state["slack_after"] = ("", 0, "")
-        _state["slack_more"] = True
     _state["store"] = store
     _workers.start(_loop, store)
 
@@ -1554,9 +1534,6 @@ def cancel(request: Request, oid: str, deps: Injected) -> Any:
 
     def work(c: Any) -> Any:
         row = _one(auth, c, who, oid, own_or_admin=True)
-        if row["channel"] == outbound_slack.CHANNEL and outbound_slack.adopt_legacy(c, row):
-            row = get(c, oid)
-            assert row is not None
         if row["state"] == "canceled":
             return {"action": public(c, row), "created": False}
         if row["state"] == "unknown":

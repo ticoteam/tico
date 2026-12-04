@@ -211,8 +211,15 @@ def log(c: Any, pipeline_id: str, visible_sql: str) -> list[dict[str, Any]]:
         "ORDER BY created_at DESC LIMIT ?",
         (pipeline_id, LOG_LIMIT),
     ):
+        data = H._json(detail, {})
+        rid = str(data.get("rule") or "")
+        if rid:
+            rule_row = c.execute("SELECT target_id FROM stage_rules WHERE id=?", (rid,)).fetchone()
+            tid = str(rule_row[0] or "") if rule_row else ""
+            if tid and not c.execute(f"SELECT 1 FROM tasks WHERE id=? AND ({visible_sql})", (tid,)).fetchone():
+                continue  # never leak private task-scoped rule changes in pipeline log
         # A rule in force on it changed, such as a timer's hours (pipeline_settings.rule_changed): no version.
-        text, every = pipeline_changes.rule_sentence(c, by, pipeline_id, H._json(detail, {}))
+        text, every = pipeline_changes.rule_sentence(c, by, pipeline_id, data)
         lines.append({"at": at, "text": text, "task_id": None, "by": by, "why": "", "version": None, "changes": every})
     lines.sort(key=lambda line: line["at"] or "", reverse=True)
     return lines[:LOG_LIMIT]

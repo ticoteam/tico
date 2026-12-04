@@ -847,22 +847,42 @@ def credit_overlay(c, row):
     return {**row, "state": "paused", "focus": CREDIT_FOCUS, "stopped": "out_of_credit"}
 
 
-def _trashed_visible(c, who, task_id):
+def _trashed_visible(c, auth, who, task_id):
     """A deleted task is reported gone only to someone who could have seen it."""
     try:
         row = c.execute(
-            "SELECT owner, requester, private, readers FROM task_trash WHERE task_id=? AND purged_at IS NULL",
+            "SELECT owner, requester, private, readers, rows FROM task_trash WHERE task_id=? AND purged_at IS NULL",
             (task_id,),
         ).fetchone()
     except sqlite3.OperationalError:
         return False
     if not row:
         return False
-    return (
-        not row["private"]
-        or who.actor in (row["owner"], row["requester"])
-        or H.task_reader(c, who.actor, {"readers": row["readers"]})
+    snap = H._json(row["rows"], {}) or {}
+    tables = snap.get("rows") if isinstance(snap, dict) and isinstance(snap.get("rows"), dict) else snap
+    saved = (tables.get("tasks") or [None])[0] if isinstance(tables, dict) else None
+    task = (
+        dict(saved)
+        if isinstance(saved, dict)
+        else {
+            "id": task_id,
+            "owner_id": row["owner"],
+            "requester_id": row["requester"],
+            "assignee_id": None,
+            "private": row["private"],
+            "readers": row["readers"],
+        }
     )
+    task.setdefault("id", task_id)
+    task.setdefault("owner_id", row["owner"])
+    task.setdefault("requester_id", row["requester"])
+    task.setdefault("private", row["private"])
+    task.setdefault("readers", row["readers"])
+    try:
+        auth.task_row(c, who, task, fresh=False)
+    except Problem:
+        return False
+    return True
 
 
 class _Viewer:
@@ -1063,7 +1083,7 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
                 entry["was"] = was
             if task_id in meeting_links:
                 entry["meeting_links"] = list(meeting_links[task_id].values())
-        elif task_id not in present and _trashed_visible(c, who, task_id):
+        elif task_id not in present and _trashed_visible(c, view.auth, who, task_id):
             entry["gone"] = True
         # A row the viewer could open before this change (public, or private with them a party or a reader) and cannot
         # now is removed: its id alone, so the row they hold leaves. One they could never open stays silent. A task the

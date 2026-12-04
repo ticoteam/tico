@@ -453,7 +453,7 @@ def my_tasks(ctx, s):
 
 
 def updates_card(ctx, s):
-    """The newest updates the reader may read (backend/updates.py visible_authors) and how many they have not read."""
+    """The newest updates the reader may read (backend/updates.py visible_authors)."""
     from . import updates as U
 
     if ctx.who.role not in ("owner", "human", "bot"):
@@ -469,7 +469,6 @@ def updates_card(ctx, s):
         brief=True,
     )
     return {
-        "unread": found["unread"],
         "updates": [
             {
                 "id": u["id"],
@@ -478,7 +477,6 @@ def updates_card(ctx, s):
                 "day": u["day"],
                 "headline": u["headline"],
                 "created_at": u["created_at"],
-                "read": u["read"],
             }
             for u in found["updates"][: s["count"]]
         ],

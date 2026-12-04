@@ -126,9 +126,9 @@ CASES = [
     Case(
         holds.BUDGET,
         _budget,
-        health="budget",
+        health="runaway",
         card=task_wakes.RUNAWAY,
-        stopped="budget",
+        stopped="runaway",
         label="300 runs in the last hour",
         warned=True,
     ),

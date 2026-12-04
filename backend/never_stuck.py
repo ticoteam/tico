@@ -58,7 +58,6 @@ from . import (
     batch_work,
     hubdb_core,
     question_marks,
-    stage_rule_timers,
     stage_skips,
     task_depends,
     task_wakes,
@@ -260,19 +259,6 @@ def check(
     if runs("room"):
         with unit("room"):
             done["moved"] += _step(conn, "room", failures, room)
-    # Stage rules whose When is a timer: tables only, no model (backend/stage_rule_timers.py).
-    # Each task under the rules is its own unit, and the managers' wakes another (stage_rule_timers.sweep): a redo
-    # judges only the tasks that asked to write, not every open task under every rule again, a few to a write
-    # transaction, and wakes the managers once, in its last (Redo.chunks).
-    timers: Any = stage_rule_timers
-    judged = None if redo is None else {step.split(":", 1)[1] for step in redo.steps if step.startswith("stage_rules:")}
-    if runs("stage_rules") or judged:
-        _step(
-            conn,
-            "stage_rules",
-            failures,
-            lambda: timers.sweep(conn, at, unit=unit, only=judged, wakes=runs("stage_rules")),
-        )
 
     def write_spans() -> int:
         # Every other open task's span. The read pass plans its writes, and a redo makes them against the spans they
@@ -374,23 +360,17 @@ class Redo:
         return bool(self.tasks or self.steps or self.spans)
 
     def chunks(self, most: int | None = None) -> "list[Redo]":
-        """The redo as write transactions of at most `most` units each, in order: the tasks, then each task's stage
-        rule timers (`stage_rules:<task id>`, stage_rule_timers.sweep). The steps before the tasks go with the first;
-        the steps after them, the planned spans and the managers' wakes (`stage_rules`, once a pass, after every timer)
-        with the last."""
+        """The redo as write transactions of at most `most` tasks each, in order."""
         most = most or CHUNK
-        timers = sorted(step for step in self.steps if step.startswith("stage_rules:"))
-        steps = self.steps - set(timers) | ({"stage_rules"} if timers else set())
-        parts: list[tuple[list[str], list[str]]] = [
-            (self.tasks[n : n + most], []) for n in range(0, len(self.tasks), most)
-        ] + [([], timers[n : n + most]) for n in range(0, len(timers), most)] or [([], [])]
+        steps = set(self.steps)
+        parts: list[list[str]] = [self.tasks[n : n + most] for n in range(0, len(self.tasks), most)] or [[]]
         before = {step for step in steps if step in _BEFORE_TASKS or step.startswith("snoozed:")}
         out: list[Redo] = []
-        for n, (tasks, judged) in enumerate(parts):
+        for n, tasks in enumerate(parts):
             part = Redo()
             part.tasks = tasks
             first, last = n == 0, n == len(parts) - 1
-            part.steps = set(judged) | (before if first else set()) | (steps - before if last else set())
+            part.steps = (before if first else set()) | (steps - before if last else set())
             if last:
                 part.spans, part.have = self.spans, self.have
             out.append(part)

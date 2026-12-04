@@ -12,7 +12,7 @@ import { List } from '@/pagekinds';
 import { goalNeedsQuery, goalsTreeQuery, type TreeGoal } from '@/features/company/exports';
 import { latestUpdatesQuery, updateHistoryQuery, updateTitle, type Cadence, type Update } from '@/features/threads/exports';
 import { GoalList } from './Goals';
-import { bareId, CADENCES, cadenceLabel, COMPANY, companyGoals, goalsByOwner, latestByAuthor, moveTargets, myTeam, orgRows, placeGoal, shownRows, type MoveTarget, type OrgRow, type Shown } from './model';
+import { bareId, CADENCES, cadenceLabel, cadenceWords, COMPANY, companyGoals, goalsByOwner, latestByAuthor, moveTargets, myTeam, orgRows, placeGoal, shownRows, type MoveTarget, type OrgRow, type Shown } from './model';
 import { takesGoal, usePress } from './parts';
 import { Proposals } from './Proposals';
 import type { AlignmentSearch } from './routing';
@@ -134,7 +134,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
             key={search.open}
             id={search.open}
             goals={(author) => goals.get(dir?.byId[author]?.id ?? author) ?? []}
-            cadence={(author) => cadenceOf(feed?.cadence, dir?.byId[author])?.every_days}
+            cadence={(author) => cadenceOf(feed?.cadence, dir?.byId[author])?.every_hours}
           />
         ) : search.panel === 'proposals' ? (
           <Proposals />
@@ -144,7 +144,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
   );
 }
 
-/** An agent's cadence, under its slug or its bare id; a person writes no routine update. */
+/** An agent's cadence, under its slug or its bare id; a person writes no update. */
 function cadenceOf(all: Record<string, Cadence> | undefined, a: Actor | undefined): Cadence | undefined {
   if (!all || !a || a.kind !== 'agent') return undefined;
   return (a.slug && all[a.slug]) || all[bareId(a.id)];
@@ -181,7 +181,8 @@ function Teammate({ s, goals, update, cadence, folded, onFold, drag, mayAdd, tar
         <span className="al-name">{actor.name}</span>
       </div>
       {!s.context && <GoalList owner={actor.id} goals={goals} drag={drag} mayAdd={mayAdd} selected={selected} targets={targets} />}
-      {!s.context && (
+      {!s.context && actor.kind !== 'agent' && <div className="al-up" />}
+      {!s.context && actor.kind === 'agent' && (
         <div className="al-up">
           {cadence && <CadenceTag bot={actor.slug ?? bareId(actor.id)} c={cadence} />}
           {update ? (
@@ -191,12 +192,11 @@ function Teammate({ s, goals, update, cadence, folded, onFold, drag, mayAdd, tar
               data-target={`update:${update.id}`}
               onClick={() => void press('updates.open', { update: update.id })}
             >
-              {!update.read && <span className="al-unread" aria-label="Unread" role="img" />}
               <span className="al-headline">{updateTitle(update)}</span>
-              <Ago at={update.created_at} className="row-age" />
+              <Ago at={update.updated_at ?? update.created_at} className="row-age" />
             </button>
           ) : (
-            <History author={actor.kind === 'agent' ? bareId(actor.id) : actor.id} name={actor.name} />
+            <History author={bareId(actor.id)} name={actor.name} />
           )}
         </div>
       )}
@@ -229,21 +229,22 @@ function History({ author, name }: { author: string; name: string }) {
   );
 }
 
-/** How often an agent writes its update: a tag that opens the choices when the viewer may change it. */
+/** How often an agent writes its update, in hours: a tag that opens the choices when the viewer may change it. Its
+    update stays fresh that long; then it is asked for a new one. */
 function CadenceTag({ bot, c }: { bot: string; c: Cadence }) {
   const press = usePress();
-  const label = cadenceLabel(c.every_days);
+  const label = cadenceLabel(c.every_hours);
   if (!c.may_edit) return <span className="pill al-cad">{label}</span>;
   return (
     <Menu
       trigger={
-        <button type="button" className="pill al-cad" aria-label={`Writes every ${c.every_days === 1 ? 'day' : `${c.every_days} days`}: change`}>
+        <button type="button" className="pill al-cad" aria-label={`Writes ${cadenceWords(c.every_hours)}: change`}>
           {label}
         </button>
       }
     >
-      {CADENCES.map((d) => (
-        <MenuItem key={d} label={cadenceLabel(d)} on={d === c.every_days} onSelect={() => void press('updates.setCadence', { bot, every_days: d })} />
+      {CADENCES.map((h) => (
+        <MenuItem key={h} label={cadenceLabel(h)} on={h === c.every_hours} onSelect={() => void press('updates.setCadence', { bot, every_hours: h })} />
       ))}
     </Menu>
   );

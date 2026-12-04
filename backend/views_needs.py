@@ -889,7 +889,36 @@ def needs_still_shown(c: Any, auth: Any, who: Any, items: Any) -> bool:
         for item in told
         if cast("dict[str, Any]", item.get("ask") or {}).get("kind") == "ok"
     ]
-    from . import task_privacy
+    from . import question_marks, task_privacy, threads
+
+    questions = [item for item in items if item.get("kind") == "question" and item.get("message_id")]
+    if questions:
+        mark_ids = [str(q["mark_id"]) for q in questions if q.get("mark_id")]
+        live_marks: dict[str, tuple[str, str]] = {}
+        if mark_ids:
+            marks_sql = ",".join("?" * len(mark_ids))
+            for r in c.execute(
+                f"SELECT id, message_id, person_id FROM question_marks WHERE id IN ({marks_sql}) AND cleared_at IS NULL",
+                mark_ids,
+            ):
+                live_marks[str(r[0])] = (str(r[1]), str(r[2]))
+        q_reader = threads.actor_viewer(c, who.actor)
+        q_own = threads.viewer(auth, who)
+        stored = H.prime_messages(c, {str(q["message_id"]) for q in questions})
+        chats = question_marks.chat_rows(c, {m["conversation_id"] for m in stored.values()})
+        for q in questions:
+            if q.get("mark_id"):
+                live = live_marks.get(str(q["mark_id"]))
+                if live is None or live != (str(q["message_id"]), who.actor):
+                    return False
+            found = stored.get(str(q["message_id"])) if stored else None
+            msg = H.message_view(c, found) if found else H.message(c, str(q["message_id"]), include_deleted=True)
+            if not msg or msg.get("deleted_at") or msg.get("deleted") or q_reader is None:
+                return False
+            if not question_marks.readable(c, who.actor, msg, chats.get(str(msg["conversation_id"])), q_reader):
+                return False
+            if (q.get("detail") or q.get("choices")) and not threads.message_readable(c, q_own, msg):
+                return False
 
     # as the run reads (hubdb.read_as)
     principals = cast("tuple[str, str] | str", task_privacy.actor(who))  # pyright: ignore[reportUnknownMemberType] - untyped task_privacy.actor

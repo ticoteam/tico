@@ -121,7 +121,7 @@ def _clip(text):
 
 def recent(c, auth, who, at=None, *, bot=None, attempt_id=""):
     """The updates of the last DAYS days `who` may read, newest first, each with its default rank and its link.
-    Only what their Updates page would show them (bots they may Read, every person's, the meetings flag), less any
+    Only what their Updates page would show them (bots they may Read, the meetings flag), less any
     update that links or names a task, chat or bot they may not open."""
     readable = U.visible_authors(c, auth, who)
     if not readable:
@@ -134,9 +134,7 @@ def recent(c, auth, who, at=None, *, bot=None, attempt_id=""):
 
         acting = Identity("bot:" + bot, "bot", attempt_id=attempt_id)
         bot_access = auth.bot_accesses(c, acting)
-        readable = {
-            author for author in readable if U.is_person(author) or bot_access.get(author, {}).get("read", False)
-        }
+        readable = {author for author in readable if bot_access.get(author, {}).get("read", False)}
         access = {
             slug: {"read": bool(level.get("read") and bot_access.get(slug, {}).get("read"))}
             for slug, level in access.items()
@@ -147,11 +145,10 @@ def recent(c, auth, who, at=None, *, bot=None, attempt_id=""):
     since = H.shift(today + "T12:00:00.000000Z", days=-(DAYS - 1))[:10]
     clause, values = U._only(sorted(readable))
     rows = c.execute(
-        f"SELECT u.id, u.bot, u.kind, u.day, u.body, u.created_at, u.updated_at, r.read_at FROM updates u "
-        "LEFT JOIN update_reads r ON r.update_id=u.id AND r.actor=? "
+        f"SELECT u.id, u.bot, u.kind, u.day, u.body, u.created_at, u.updated_at FROM updates u "
         f"WHERE {clause} AND {U._kept(U.meeting_reader(who))} AND u.day>=? AND u.day<=? "
         "ORDER BY u.created_at DESC LIMIT ?",
-        (who.actor, *values, since, today, ITEMS_MAX * 3),
+        (*values, since, today, ITEMS_MAX * 3),
     ).fetchall()
     rows = [r for r in rows if opens_all(c, auth, who, r["body"], access)][:ITEMS_MAX]
     if not rows:
@@ -162,14 +159,14 @@ def recent(c, auth, who, at=None, *, bot=None, attempt_id=""):
     for g in c.execute(
         f"SELECT owner_id, title FROM goals WHERE owner_id IN ({marks}) AND "
         "(status IS NULL OR status NOT IN ('done','dropped')) ORDER BY rank",
-        [U.author_actor(a) for a in authors],
+        [H.bot_actor(a) for a in authors],
     ):
         goals.setdefault(g["owner_id"], []).append(g["title"])
     waiting = {
         r[0]
         for r in c.execute(
             f"SELECT DISTINCT requester_id FROM tasks WHERE owner_id=? AND requester_id IN ({marks}) AND status='open'",
-            [who.actor, *[U.author_actor(a) for a in authors]],
+            [who.actor, *[H.bot_actor(a) for a in authors]],
         )
     }
     # A bot's task for a person is its own task with its ❓ or OK to them (backend/person_asks.py): it waits on the
@@ -193,24 +190,18 @@ def recent(c, auth, who, at=None, *, bot=None, attempt_id=""):
         r["id"]: r["display_name"] or r["slug"]
         for r in c.execute(f"SELECT id, slug, display_name FROM bots WHERE id IN ({marks})", authors)
     }
-    people = {}
-    for a in authors:
-        if U.is_person(a):
-            row = H.human(c, H.actor_id(a)) or {}
-            people[a] = row.get("name") or H.actor_id(a)
     items = []
     for r in rows:
-        actor = U.author_actor(r["bot"])
+        actor = H.bot_actor(r["bot"])
         own_goals = goals.get(actor, [])[:3]
         waits = actor in waiting or bool(named and named.search(r["body"] or ""))
         items.append(
             {
                 "id": r["id"],
-                "author": people.get(r["bot"]) or names.get(r["bot"], r["bot"]),
+                "author": names.get(r["bot"], r["bot"]),
                 "kind": r["kind"],
                 "day": r["day"],
                 "posted": r["updated_at"] or r["created_at"],
-                "read": bool(r["read_at"]),
                 "goals": own_goals,
                 "waits_on_you": waits,
                 "text": _clip(r["body"]),

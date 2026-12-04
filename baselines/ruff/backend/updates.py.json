@@ -1,6 +1,5 @@
 {
   "backend/updates.py": {
-    "B904": 1,
-    "BLE001": 1
+    "B904": 1
   }
 }

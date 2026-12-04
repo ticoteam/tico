@@ -311,7 +311,6 @@ export const textQuery = (id: string) =>
 export type UpdateTab = 'all' | 'archive';
 interface UpdatePage {
   updates: Update[];
-  unread: number;
   next_before?: string | null;
 }
 export type UpdateList = InfiniteData<UpdatePage, string | null>;
@@ -332,9 +331,10 @@ export const updateQuery = (id: string) =>
     queryFn: async ({ signal }) => (await operation('GET /api/v2/updates/{uid}', { path: { uid: id } }, { signal })).update as Update,
   });
 
-/** A bot's cadence as the feed gives it with `cadence`: how often it writes, and whether this reader may change it. */
+/** A bot's cadence as the feed gives it with `cadence`: how often it writes, in hours (0 is off), and whether this
+    reader may change it. */
 export interface Cadence {
-  every_days: number;
+  every_hours: number;
   may_edit: boolean;
 }
 /** What Alignment's right side reads: the feed out of the archive (a newer update archives an author's older one, so
@@ -368,44 +368,22 @@ export const updateHistoryQuery = (author: string) =>
     queryFn: async ({ signal }) => (await operation('GET /api/v2/updates', { query: { bot: author, include_archive: true, limit: 10 } }, { signal })).updates as Update[],
   });
 
-/** How often a bot writes its update, 1 to 30 days. */
-export function setCadence(bot: string, every_days: number) {
+/** How often a bot writes its update, in hours from 0 (off) to 720. */
+export function setCadence(bot: string, every_hours: number) {
   return write({
     key: updateKeys.latest,
-    optimistic: (d: LatestUpdates | undefined) => d && { ...d, cadence: { ...d.cadence, [bot]: { may_edit: true, ...d.cadence[bot], every_days } } },
-    send: (idempotencyKey) => operation('POST /api/v2/bots/{bot}/updates', { path: { bot }, body: { every_days } }, { idempotencyKey }),
+    optimistic: (d: LatestUpdates | undefined) => d && { ...d, cadence: { ...d.cadence, [bot]: { may_edit: true, ...d.cadence[bot], every_hours } } },
+    send: (idempotencyKey) => operation('POST /api/v2/bots/{bot}/updates', { path: { bot }, body: { every_hours } }, { idempotencyKey }),
   });
 }
 
 const TABS: UpdateTab[] = ['all', 'archive'];
-const setRead = (ids: string[] | 'all', read: boolean) => (d: UpdateList | undefined) =>
-  d && {
-    ...d,
-    pages: d.pages.map((p) => ({
-      ...p,
-      updates: p.updates.map((u) => (ids === 'all' || ids.includes(u.id) ? { ...u, read } : u)),
-    })),
-  };
 /** The same mark on a flat list of updates (Alignment's latest and an author's history). */
-const markFlat = (ids: string[] | 'all', patch: Partial<Update>) => (list: Update[]) => list.map((u) => (ids === 'all' || ids.includes(u.id) ? { ...u, ...patch } : u));
+const markFlat = (ids: string[], patch: Partial<Update>) => (list: Update[]) => list.map((u) => (ids.includes(u.id) ? { ...u, ...patch } : u));
 /** Alignment's keys, whatever they hold: the latest (with cadence) or one author's history. */
 const flatKeys = () => [updateKeys.latest, ...queryClient.getQueriesData({ queryKey: ['updates', 'history'] }).map(([key]) => key)];
 type Flat = LatestUpdates | Update[];
 const onFlat = (d: Flat | undefined, f: (list: Update[]) => Update[]) => d && (Array.isArray(d) ? f(d) : { ...d, updates: f(d.updates) });
-
-export function markUpdatesRead(ids: string[] | 'all', read = true) {
-  const details = ids === 'all'
-    ? queryClient.getQueriesData<Update>({ queryKey: ['updates', 'one'] }).map(([key]) => key)
-    : ids.map(updateKeys.one);
-  const markList = setRead(ids, read);
-  const mark = markFlat(ids, { read });
-  return write({
-    key: [...TABS.map(updateKeys.list), ...details, ...flatKeys()],
-    optimistic: (d: UpdateList | Update | Flat | undefined) => d && (Array.isArray(d) || 'cadence' in d ? onFlat(d, mark) : 'pages' in d ? markList(d) : { ...d, read }),
-    send: (idempotencyKey) =>
-      operation('POST /api/v2/updates/read', { body: ids === 'all' ? { all: true } : { ids, read } }, { idempotencyKey }),
-  });
-}
 
 /** Archive or move back. Rows keep their place with the new mark; each list shows only its own side (inArchive). */
 export function archiveUpdates(ids: string[], archived = true) {

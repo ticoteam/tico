@@ -25,7 +25,8 @@ const KEEP = [
 type Keep = (typeof KEEP)[number]['value'];
 
 /** Rooms that are not a plain thread: an agent's Home, a task's chat, a meeting's. */
-const special = (t: Thread) => t.audience === 'home' || t.audience === 'task' || t.audience === 'meeting' || !!t.task_id;
+const special = (t: Thread) =>
+  t.audience === 'home' || t.audience === 'shared' || t.audience === 'task' || t.audience === 'meeting' || !!t.task_id;
 
 /**
  * One thread's settings beyond the ⋯ menu: how it notifies you, who can read it, pinned for everyone, how long it keeps
@@ -44,7 +45,7 @@ export function Settings({ thread: t, onClose }: { thread: Thread; onClose: () =
   const teams = Array.isArray(groups.data) ? groups.data : [];
   // A team reads it as `team:<id>` (ui threads-page "A team" and its pick).
   const reader = audience === 'team' ? `team:${t.audience_group_id ?? ''}` : audience;
-  const deletable = root && manage && t.audience !== 'home' && t.deletable !== false;
+  const deletable = root && manage && t.audience !== 'home' && t.audience !== 'shared' && t.deletable !== false;
 
   const del = async () => {
     if (await press('threads.delete', { thread: t.id })) onClose();

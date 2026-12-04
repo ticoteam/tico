@@ -476,7 +476,7 @@ HOLD_CAUSES = {
     "company_paused": COMPANY_PAUSED,
     "cloud_locked": CLOUD_LOCKED,
     "run_hold": RUNS_FAILING,  # held until a try completes or a person releases it (backend/run_failures.py)
-    "budget": RUNAWAY,  # held until a person releases it or raises its budget (backend/turn_budgets.py)
+    "runaway": RUNAWAY,  # held until a person releases it or raises its runaway limit (backend/turn_budgets.py)
     "cooling_off": USAGE_LIMIT,  # its login is held until its reset, then one probe (backend/login_holds.py)
 }
 

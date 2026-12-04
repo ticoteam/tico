@@ -1,6 +1,6 @@
 """An update request for a bot that waits out a usage limit or its Paid by plan (backend/updates.py): it stays queued
-and is asked once the bot can run, the queue moves on meanwhile, no manager waits on it, and the day's end and the
-chat's "Saved" label name the wait."""
+and is asked once the bot can run, the queue moves on meanwhile, its manager is asked without it, and the day's end and
+the chat's "Saved" label name the wait."""
 
 import json
 from datetime import datetime, timezone
@@ -70,7 +70,7 @@ def test_a_bot_whose_limit_cleared_is_asked_and_loses_its_wait_reason(api, monke
         first = c.execute("SELECT bot FROM update_queue ORDER BY rank LIMIT 1").fetchone()["bot"]
         c.execute("UPDATE update_queue SET state='skipped' WHERE bot<>?", (first,))
         c.execute("UPDATE update_queue SET reason=? WHERE bot=?", (updates.WAIT_PREFIX + COOLING, first))
-        assert updates.dispatch(c, MORNING) == first
+        assert updates.dispatch(c, MORNING, build=False) == first
         assert row(c, first)["state"] == "sent" and row(c, first)["reason"] is None
 
 
@@ -106,23 +106,25 @@ def test_stale_wait_reason_clears_even_when_bot_is_busy(api, monkeypatch):
         c.execute("UPDATE update_queue SET state='skipped' WHERE bot<>?", (first,))
         c.execute("UPDATE update_queue SET reason=? WHERE bot=?", (updates.WAIT_PREFIX + COOLING, first))
         monkeypatch.setattr(updates, "_busy", lambda _c, bot: bot == first)
-        assert updates.dispatch(c, MORNING) is None
+        assert updates.dispatch(c, MORNING, build=False) is None
         assert row(c, first)["state"] == "queued" and row(c, first)["reason"] is None
 
 
-def test_a_manager_does_not_wait_on_a_report_waiting_out_its_plan(api):
+def test_a_manager_is_asked_without_a_report_waiting_out_its_plan(api, monkeypatch):
     from backend.tests.helpers.bot_contact import bot
 
     bot(api, "boss", "Manager", reports_to="human:ana")
     bot(api, "analyst", "Analyst", reports_to="boss")
     store = api.app.state.store
     with store.transaction() as c:
-        updates.build_queue(c, "2026-09-29")
         analyst, boss = H.resolve_bot(c, "analyst")["id"], H.resolve_bot(c, "boss")["id"]
-        assert updates.waits_on_reports(c, row(c, boss)), "a queued report holds its manager"
-        c.execute("UPDATE update_queue SET reason=? WHERE bot=?", (updates.WAIT_PREFIX + COOLING, analyst))
-        c.execute("UPDATE update_queue SET held_at=NULL WHERE bot=?", (boss,))
-        assert not updates.waits_on_reports(c, row(c, boss)), "one waiting out its plan does not"
+        updates.build_queue(c, "2026-09-29")
+        c.execute("UPDATE update_queue SET state='skipped' WHERE bot NOT IN (?,?)", (analyst, boss))
+        assert row(c, analyst)["rank"] < row(c, boss)["rank"], "the deeper report is asked first"
+    cooling(monkeypatch, analyst)
+    with store.transaction() as c:
+        assert updates.dispatch(c, MORNING, build=False) == boss, "never stalled: it writes with what is in"
+        assert row(c, analyst)["state"] == "queued"
 
 
 def test_a_manager_does_not_wait_on_a_report_whose_sent_request_waits_out_its_plan(api):
@@ -133,15 +135,15 @@ def test_a_manager_does_not_wait_on_a_report_whose_sent_request_waits_out_its_pl
     with store.transaction() as c:
         updates.build_queue(c, "2026-09-29")
         c.execute("UPDATE update_queue SET state='skipped' WHERE bot NOT IN (?,?)", (analyst, boss))
-        assert updates.dispatch(c, MORNING) == analyst, "the report is asked first"
+        assert updates.dispatch(c, MORNING, build=False) == analyst, "the report is asked first"
         job = c.execute("SELECT id FROM jobs WHERE bot_id=? ORDER BY rowid DESC LIMIT 1", (analyst,)).fetchone()[0]
         c.execute(
             "UPDATE jobs SET held=0,released=? WHERE id=?",
             (json.dumps({"warm": True, "waited": 0, "at": H.now()}), job),
         )
-        assert updates.waits_on_reports(c, row(c, boss)), "a report out and running holds its manager"
+        assert updates.dispatch(c, MORNING, build=False) is None, "a request out and running holds the queue"
         observed(c, analyst, "payer_wait", {"plan": "Claude", "until": "2026-09-29T18:00:00Z"}, job=job)
-        assert updates.dispatch(c, MORNING) == boss, "its plan's wait may last all day: the manager writes now"
+        assert updates.dispatch(c, MORNING, build=False) == boss, "its plan's wait may last all day: the manager writes"
         assert row(c, analyst)["state"] == "sent"
 
 
@@ -172,3 +174,26 @@ def test_saved_label_names_a_usage_limit_or_a_paid_by_wait(api, monkeypatch):
     with api.app.state.store.read() as c:
         label, _ = views.queued_label(c, "ops", views.machine(c, "ops"), settings)
         assert label == "Saved — waiting: " + COOLING
+
+
+def test_a_post_before_its_waiting_request_runs_calls_that_wake_off(api):
+    """A request waiting for a warm session, and the bot posts on its own meanwhile: the request settles as posted and
+    its job is canceled, so a stale wake cannot ask for the update again."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        first = updates.dispatch(c, MORNING)
+        job = c.execute("SELECT id, state FROM jobs WHERE bot_id=? ORDER BY rowid DESC LIMIT 1", (first,)).fetchone()
+        assert job["state"] == "queued"
+        updates.post(c, first, "- Posted from another run", day=row(c, first)["day"])
+        updates.dispatch(c, MORNING, build=False)
+        assert row(c, first)["state"] == "posted"
+        assert c.execute("SELECT state FROM jobs WHERE id=?", (job["id"],)).fetchone()[0] == "canceled"
+
+
+def test_asking_again_calls_off_the_earlier_requests_waiting_wake(api):
+    store = api.app.state.store
+    with store.transaction() as c:
+        first = updates.dispatch(c, MORNING)
+        job = c.execute("SELECT id FROM jobs WHERE bot_id=? ORDER BY rowid DESC LIMIT 1", (first,)).fetchone()[0]
+        updates.redo(c, updates.today(MORNING), [first])
+        assert c.execute("SELECT state FROM jobs WHERE id=?", (job,)).fetchone()[0] == "canceled"

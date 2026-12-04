@@ -12,9 +12,12 @@ export const COLOUR_NAME: Record<Colour, string> = { green: 'Green', yellow: 'Ye
 export const nextColour = (c: string | null | undefined): Colour => (c === 'green' ? 'yellow' : c === 'yellow' ? 'red' : 'green');
 export const isColour = (c: string | null | undefined): c is Colour => c === 'green' || c === 'yellow' || c === 'red';
 
-/** The cadences the tag offers, in days. */
-export const CADENCES = [1, 3, 7, 14, 30] as const;
-export const cadenceLabel = (days: number) => `${days}-day`;
+/** The cadences the tag offers, in hours: a bot's update is due once that long has passed since its last one; 0 is off. */
+export const CADENCES = [1, 4, 6, 12, 24, 72, 168, 336, 720, 0] as const;
+export const cadenceLabel = (hours: number) => (hours === 0 ? 'Off' : hours % 24 ? `${hours}-hour` : `${hours / 24}-day`);
+/** The same, as a sentence's words: "every 4 hours", "every 7 days", "off". */
+export const cadenceWords = (hours: number) =>
+  hours === 0 ? 'off' : hours % 24 ? (hours === 1 ? 'every hour' : `every ${hours} hours`) : hours === 24 ? 'every day' : `every ${hours / 24} days`;
 
 export const COMPANY = 'company';
 const ENDED = new Set(['done', 'dropped']);

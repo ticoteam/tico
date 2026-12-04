@@ -210,7 +210,13 @@ def test_a_timer_rules_time_change_is_in_the_log_and_the_owner_and_manager_are_t
     assert _log(c, saved["id"])[0]["text"] == "Ben retired the rule Late on Sign off"
 
 
-_TIMER = {"event": "timer", "timer": {"kind": "in_stage", "hours": 2}, "then": "tell_owner", "reason": "Two hours"}
+_TIMER = {
+    "event": "timer",
+    "timer": {"kind": "in_stage", "hours": 2},
+    "then": "monitor",
+    "then_params": {"do": "wake_owner"},
+    "reason": "Two hours",
+}
 
 
 def test_the_log_says_where_each_stage_moved_and_what_an_approval_changed_from_and_to(c):

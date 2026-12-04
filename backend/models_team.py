@@ -380,8 +380,6 @@ class PersonUpdate(Contract):
     # Their GitHub login ("" clears it): a review request naming it puts them on the linked task.
     github: str | None = Field(default=None, pattern=r"^@?[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})?$|^$")
     notify_slack_bot_messages: bool | None = None
-    # Whether the Assistant drafts their daily update (on unless turned off).
-    update_draft: bool | None = None
     # Browser notifications for Needs you while the page is in the background (off unless turned on).
     notify_browser: bool | None = None
     # Email digests of the threads they follow on digest (off unless turned on by the person; on by default).
@@ -400,7 +398,7 @@ class PersonUpdate(Contract):
     def has_change(self):
         if not (self.model_fields_set - {"on_behalf_of"}):
             raise ValueError(
-                "Provide title, about, goals, notes, notify_slack_bot_messages, update_draft, notify_browser, email_digest, slack_muted_bots, github, reports_to or left"
+                "Provide title, about, goals, notes, notify_slack_bot_messages, notify_browser, email_digest, slack_muted_bots, github, reports_to or left"
             )
         return self
 

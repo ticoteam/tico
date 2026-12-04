@@ -148,7 +148,10 @@ def test_a_public_demo_is_read_only(tmp_path):
             "/api/v2/tasks", json={"title": "x", "owner": "bot:support-owner"}, headers={"Idempotency-Key": "p1"}
         )
         assert blocked.status_code == 403 and blocked.json()["error"]["code"] == "demo"
-        assert api.post("/api/v2/updates/read", json={"ids": []}, headers={"Idempotency-Key": "p2"}).status_code == 200
+        kept = api.post(
+            "/api/v2/preferences/compose.send_way", json={"value": "defer:never"}, headers={"Idempotency-Key": "p2"}
+        )
+        assert kept.status_code == 200, kept.text
         # A read that would write (a DM page makes the DM it shows) draws its page and keeps nothing.
         count = lambda: sqlite3.connect(settings.db_path).execute("SELECT count(*) FROM conversations").fetchone()[0]
         before = count()

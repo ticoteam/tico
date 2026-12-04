@@ -31,7 +31,7 @@ export const strategyTabs: readonly PageTab[] = [
   tab('strategy', 'Strategy'),
   tab('market', 'Market'),
   tab('org', 'Org'),
-  { label: 'Budget', to: '/company/usage', search: { view: 'limits' }, target: 'tab:budget' },
+  { label: 'Budget', to: '/limits', target: 'tab:budget' },
   tab('brand', 'Brand'),
 ];
 const head = (t: StrategyTab) => ({ title: 'Strategy', path: t === 'strategy' ? BASE : `${BASE}/${t}`, tabs: strategyTabs, className: 'co' });

@@ -187,8 +187,6 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
                 row = {**row, "github": login}
             if body.notify_slack_bot_messages is not None:
                 row = {**row, "notify_slack_bot_messages": body.notify_slack_bot_messages}
-            if body.update_draft is not None:
-                row = {**row, "update_draft": body.update_draft}
             if body.notify_browser is not None:
                 row = {**row, "notify_browser": body.notify_browser}
             if body.email_digest is not None:
@@ -223,7 +221,6 @@ def person_update(request: Request, pid: str, body: M.PersonUpdate, deps: Inject
                     "notes": body.notes is not None,
                     "github": body.github is not None,
                     "notify_slack_bot_messages": body.notify_slack_bot_messages,
-                    "update_draft": body.update_draft,
                     "notify_browser": body.notify_browser,
                     "email_digest": body.email_digest,
                     "slack_muted_bots": body.slack_muted_bots,

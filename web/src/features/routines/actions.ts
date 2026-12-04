@@ -778,7 +778,7 @@ const stageFields = {
   timerHours: z.optional(z.number().check(z.minimum(0.25), z.maximum(2000))),
   decisionModel: z.optional(z.string().check(z.maxLength(2000))),
   // skip: Skip this stage when, on enters alone, with its question in decisionModel
-  then: z.enum(['block', 'tell_manager', 'tell_owner', 'move_back', 'skip'] as const),
+  then: z.enum(['block', 'tell_manager', 'monitor', 'skip'] as const),
   reason: z.optional(z.string().check(z.maxLength(2000))),
 };
 

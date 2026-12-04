@@ -123,7 +123,7 @@ function settingsAddress(tab: string, card: string, q: URLSearchParams): string 
   if (tab === 'releases') return '/settings/agents';
   const section = SETTINGS_CARD_SECTION[card] ?? SETTINGS_SECTION[tab];
   if (!section) return '/settings'; // the old app opened General for a name it did not know
-  if (section === 'limits') return '/company/usage?view=limits';
+  if (section === 'limits') return '/limits';
   const who = q.get('who');
   if (section === 'providers') return at('/settings/providers', { open: q.get('open') });
   return at(`/settings/${section}`, section === 'history' && who && /^(bot|human):\S+$/.test(who) ? { who: who.startsWith('bot:') ? 'agents' : 'people' } : {});
@@ -387,6 +387,7 @@ export const ROWS: readonly Row[] = [
   // The nightly learning runs: what Tico learned is the nearest page.
   { page: 'Learnings', path: /^#\/learnings$/, to: () => '/learned' },
   { page: 'Usage', path: /^#\/usage$/, to: () => '/company/usage' },
+  { page: 'Limits', path: /^#\/limits$/, to: () => '/limits' },
   // Replay (play back a range) is not in the new design.
   { page: 'Replay', path: /^#\/replay$/, to: () => null },
   // A computer, its screen, or its performance: the computer, open in Settings › Computers.

@@ -204,6 +204,10 @@ class Finance(Protocol):
         """What `actor` sees of the book, or None while Finance is not set up."""
         ...
 
+    def can_read_budget(self, c: Any, actor: str, budget_id: str) -> bool:
+        """Whether `actor` may see `budget_id`'s name and link on Finance."""
+        ...
+
     def link_self(self, c: Any) -> None:
         """Link every contact to self (vendor_to / customer_of), once self is made or flagged."""
         ...
@@ -469,6 +473,9 @@ class _StoreFinance:
     def reader(self, c: Any, actor: str) -> FinanceReader | None:
         return finance_of(c).reader(c, actor)
 
+    def can_read_budget(self, c: Any, actor: str, budget_id: str) -> bool:
+        return finance_of(c).can_read_budget(c, actor, budget_id)
+
     def link_self(self, c: Any) -> None:
         finance_of(c).link_self(c)
 
@@ -592,6 +599,9 @@ class FinanceOff:
 
     def reader(self, c: Any, actor: str) -> FinanceReader | None:
         return None  # the Directory then grants nothing through a book's contacts (backend/entities/visible.py)
+
+    def can_read_budget(self, c: Any, actor: str, budget_id: str) -> bool:
+        return False
 
     def link_self(self, c: Any) -> None:
         return None

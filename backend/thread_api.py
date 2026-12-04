@@ -18,7 +18,6 @@ from . import topic_change, usage_limits, bot_to_bot, visuals
 from . import task_privacy as privacy
 from . import models as M
 from . import rooms
-from . import updates
 from .store import encode
 from . import batch_routes, updates_routes
 from .api_contract import ASK_REFUSED, QUESTION_REFUSED
@@ -1753,10 +1752,6 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                 # room, not run: no job is queued for it.
                 if values is not True or (refs.get("live") or {}).get("kind") != "batch":
                     raise Problem("reference", "Only a batch record may be quiet", 422)
-            elif kind == "update":
-                # A reply to a bot's update (backend/updates.py): the update must exist.
-                if not isinstance(values, str) or not updates.one(c, values):
-                    raise Problem("reference", "Unknown update", 422)
             elif kind == "automation":
                 # A chat about one automation (Agent Ops edits the one a person has open): the caller must be able to see it.
                 if not may_reference(c, who, values):
@@ -2349,7 +2344,6 @@ def messages(
         owner_only=owner_only,
         rule_check=rule_check,
         rule_message_audience=rule_message_audience,
-        send=send,
     )
     api_routing.include(app, updates_routes.router)
     batch_routes.wire(app, send=send, task_view=task_view)

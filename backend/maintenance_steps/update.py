@@ -1,10 +1,9 @@
-"""Maintenance step: Update. Starts the day's update cycle once a day, from START_HOUR Pacific.
+"""Maintenance step: Update. Queues every bot whose update has gone stale, from START_HOUR Pacific.
 
-The step builds `update_queue` (updates.build_queue, which does nothing once today's queue exists): every author due on
-its cadence (`updates.is_due`) gets a request, and every request asks for an update. The pump (`updates.dispatch`,
-scheduler.py's tick) sends them one at a time: the step returns `pending` while any of today's requests is queued or out
-(`updates.cycle_done`). Maintenance completes the pending step once the cycle drains; the scheduler's pump never builds a
-queue itself.
+The step builds `update_queue` (updates.build_queue): every bot due on its own cadence (`updates.due_bots`) and not
+already queued gets a request. The pump (`updates.dispatch`, scheduler.py's tick) queues the same way on its own while
+this step is on and sends them one at a time: the step returns `pending` while any of today's requests is queued or out
+(`updates.cycle_done`). Maintenance completes the pending step once the queue drains.
 """
 
 from .. import updates
@@ -30,7 +29,7 @@ def _at(ctx):
 
 
 def run(c, ctx):
-    """Start today's cycle (once a day, from START_HOUR); `pending` while the pump sends its requests.
+    """Queue the due bots (from START_HOUR); `pending` while the pump sends their requests.
 
     `c` is PR1's pooled read connection and is not written to. The cycle's queue is built on one write transaction
     (ctx["store"])."""
@@ -43,9 +42,7 @@ def run(c, ctx):
 
 def _cycle(c, ctx, local):
     day = local.date().isoformat()
-    settings = ctx["store"].settings  # the app's settings; ctx["settings"] is this step's own row
-    writer = updates.writer_for(c, settings, ctx["store"])
-    built = updates.build_queue(c, day, settings.assistant_bot if writer else None)
+    built = updates.build_queue(c, day)
     c.execute("UPDATE update_queue SET run_id=? WHERE day=? AND run_id IS NULL", (ctx["run_id"], day))
     # Pending while any of today's requests is queued or out: the pump sends the queued ones and settles the ones out.
     open_ = c.execute(

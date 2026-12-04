@@ -90,7 +90,7 @@ export function titleOf(t: Thread, me: string | undefined, nameOf: (actor: strin
   if (isDm(t) && !t.parent_id && people && !(total >= 2 && own && !/^(chat with|private\b)/i.test(own))) return people;
   if (own) return own;
   const home = typeof t.home?.actor === 'string' ? t.home.actor : '';
-  if (t.audience === 'home' && home) return name(home);
+  if ((t.audience === 'home' || t.audience === 'shared') && home) return name(home);
   if (t.name && !isDm(t)) return t.name;
   return people || t.name || 'Thread';
 }
@@ -140,14 +140,14 @@ export function asksOf(catchUp: { mentions?: readonly Mention[]; dms?: readonly 
 
 /** The team whose own thread this is (its Home, `group:<id>`): the group's id. */
 export const teamOf = (t: Pick<Thread, 'audience' | 'home'>) => {
-  const owner = t.audience === 'home' && typeof t.home?.actor === 'string' ? t.home.actor : '';
+  const owner = (t.audience === 'home' || t.audience === 'shared') && typeof t.home?.actor === 'string' ? t.home.actor : '';
   return owner.startsWith('group:') ? owner.slice('group:'.length) : undefined;
 };
 
 /** The agent a thread is with: the other one in your DM with one agent, or the agent whose Home it is. */
 export function agentOf(t: Thread | undefined, me: string | undefined): string | undefined {
   if (!t) return undefined;
-  const home = t.audience === 'home' && typeof t.home?.actor === 'string' ? t.home.actor : '';
+  const home = (t.audience === 'home' || t.audience === 'shared') && typeof t.home?.actor === 'string' ? t.home.actor : '';
   if (home) return home.startsWith('bot:') ? home : undefined;
   const others = isDm(t) ? othersOf(t, me) : [];
   return others.length === 1 && others[0]!.startsWith('bot:') ? others[0] : undefined;
@@ -166,7 +166,7 @@ export const dmAgentOf = (t: Thread | undefined, me: string | undefined): string
 export function readOnlyOf(t: Thread | undefined, agent?: string): string | null {
   if (!t || t.me?.can_post !== false) return null;
   if (t.archived_at) return 'Archived · read only';
-  const home = t.audience === 'home' && typeof t.home?.actor === 'string' ? t.home.actor : '';
+  const home = (t.audience === 'home' || t.audience === 'shared') && typeof t.home?.actor === 'string' ? t.home.actor : '';
   if (home.startsWith('bot:')) return `Only its manager can direct ${agent || 'this agent'}`;
   return 'Read only';
 }
@@ -174,7 +174,8 @@ export function readOnlyOf(t: Thread | undefined, agent?: string): string | null
 /** What the Team tab holds, not Threads: your DM with one teammate, and an agent's own Home (its room is the agent's,
     as your DM is). */
 export const isOneToOne = (t: Thread, me: string | undefined) =>
-  (t.audience === 'personal' && (Number(t.dm_with_count) || othersOf(t, me).length) <= 1) || (t.audience === 'home' && !teamOf(t));
+  (t.audience === 'personal' && (Number(t.dm_with_count) || othersOf(t, me).length) <= 1) ||
+  ((t.audience === 'home' || t.audience === 'shared') && !teamOf(t));
 
 /** The menu's Threads list: every conversation but your 1:1 DMs (those are in Team), newest first. A task's thread
     belongs to its task, unless it holds an open @ of you: Needs you lists no @, so it shows here. Nothing shows in both
@@ -269,17 +270,14 @@ export function contactsOf(texts: Text[]): Text[] {
 
 export interface Update {
   id: string;
-  /** An agent's slug, or human:<id>. */
+  /** An agent's slug. */
   bot: string;
   kind: 'daily' | 'weekly' | string;
   day?: string;
   /** Its one-line summary (the body's first line, as written). */
   headline?: string;
-  /** How many replies it has. */
-  replies?: number;
   body?: string;
   slides?: { goal?: string; done?: string; focus?: string; blockers?: string } | null;
-  read?: boolean;
   archived?: boolean;
   created_at: string;
   updated_at?: string;

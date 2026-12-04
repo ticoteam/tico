@@ -87,30 +87,43 @@ def test_a_rule_with_a_decision_model_question_never_acts_and_a_bots_snooze_asks
     assert model_calls == []
 
 
-def test_a_rule_asking_the_decision_model_is_refused_when_saved(c):
+def test_a_rule_asking_the_decision_model_is_refused_on_block_and_allowed_on_monitor(c):
     for fields in (
         {"event": "bot_snoozes", "then": "block"},
         {"event": "enters", "then": "block"},
-        {"event": "timer", "timer": {"kind": "quiet", "hours": 6}, "then": "tell_owner"},
     ):
         with pytest.raises(Problem) as refused:
             SR.add(c, ANA, {"name": "Asks", "jev": "Is it done?", **fields})
         assert refused.value.status == 422 and str(refused.value.detail) == SR.NO_MODEL
     _stored(c, "sr_asks", "bot_snoozes", jev="Is the bot blocked?")
     assert SR.edit(c, ANA, "sr_asks", {"jev": ""})["not_acting"] == ""  # a person takes the question out
-    # Edited into a Monitor, a rule's old question goes: the Monitor asks its own, and is never held as not acting.
-    _stored(c, "sr_old", "timer", jev="Is it stuck?", then="tell_owner", timer='{"kind": "quiet", "hours": 6}')
-    monitor = SR.edit(
+    # Plain sweep Rule (then=monitor) keeps its plain-English ask (jev) cleanly.
+    monitor = SR.add(
         c,
         ANA,
-        "sr_old",
         {
+            "name": "Stuck check custom",
+            "event": "timer",
+            "timer": {"kind": "quiet", "hours": 6},
             "then": SR.MONITOR,
-            "questions": [{"id": "stuck", "type": "yes_no", "ask": "Is it stuck?"}],
-            "then_map": {"rules": [{"if": {"stuck": "yes"}, "do": "wake_owner"}], "else": "leave_alone"},
+            "ask": "Is it stuck?",
+            "then_params": {"do": "wake_owner"},
         },
     )
-    assert (monitor["jev"], monitor["not_acting"]) == ("", "")
+    assert (monitor["ask"], monitor["not_acting"], monitor["cost"]) == ("Is it stuck?", "", "decision_model")
+    free = SR.add(
+        c,
+        ANA,
+        {
+            "name": "Free SLA",
+            "event": "timer",
+            "timer": {"kind": "quiet", "hours": 24},
+            "then": SR.MONITOR,
+            "ask": "",
+            "then_params": {"do": "tell_manager"},
+        },
+    )
+    assert (free["ask"], free["not_acting"], free["cost"]) == ("", "", "free")
 
 
 def test_the_snooze_route_asks_no_decision_model_for_a_bot(api, model_calls):
@@ -224,24 +237,27 @@ def test_the_cli_sends_set_anyway_only_when_asked():
         assert client.sent[0][1].get("set_anyway") is anyway
 
 
-def test_tell_or_move_back_on_an_action_when_is_refused_until_action_events_carry_them_out(c):
-    # Only timers carry out Tell and Move back in step 1 (owner_check and snooze_rules read Block alone), so a rule
-    # "enters -> Tell the manager" would save and never act.
+def test_tell_manager_on_an_action_when_is_refused_and_legacy_thens_are_rejected(c):
     for event in ("enters", "owner_changes", "bot_snoozes", "enters,owner_changes"):
-        for then in ("tell_manager", "tell_owner", "move_back"):
-            with pytest.raises(Problem) as refused:
-                SR.add(c, ANA, {"name": "Never acts", "event": event, "then": then})
-            assert refused.value.status == 422 and str(refused.value.detail) == SR.NEEDS_TIMER
-    # An edit to that shape is refused too, and a bot cannot suggest it.
+        with pytest.raises(Problem) as refused:
+            SR.add(c, ANA, {"name": "Never acts", "event": event, "then": "tell_manager"})
+        assert refused.value.status == 422 and str(refused.value.detail) == SR.NEEDS_TIMER
+    for removed in ("tell_owner", "move_back"):
+        with pytest.raises(Problem) as refused:
+            SR.add(
+                c, ANA, {"name": "Removed", "event": "timer", "timer": {"kind": "quiet", "hours": 6}, "then": removed}
+            )
+        assert refused.value.status == 422
     block = SR.add(c, ANA, {"name": "No snoozes", "event": "bot_snoozes", "then": "block"})
     with pytest.raises(Problem):
         SR.edit(c, ANA, block["id"], {"then": "tell_manager"})
     with pytest.raises(Problem):
-        SR.add(c, "bot:ops", {"name": "Never acts", "event": "enters", "then": "tell_owner"})
-    # Timers keep every Then but Block (a timer has no write to refuse).
-    for then in ("tell_manager", "tell_owner", "move_back"):
-        made = SR.add(c, ANA, {"name": then, "event": "timer", "timer": {"kind": "quiet", "hours": 6}, "then": then})
-        assert made["not_acting"] == ""
+        SR.add(c, "bot:ops", {"name": "Never acts", "event": "enters", "then": "tell_manager"})
+    # Timer tell_manager normalizes cleanly into plain $0 monitor (do=tell_manager).
+    made = SR.add(
+        c, ANA, {"name": "Tell mgr", "event": "timer", "timer": {"kind": "quiet", "hours": 6}, "then": "tell_manager"}
+    )
+    assert (made["then"], made["do"], made["not_acting"], made["cost"]) == (SR.MONITOR, "tell_manager", "", "free")
 
 
 def test_a_saved_rule_that_never_acts_is_listed_as_not_acting_and_can_still_be_retired(c):
@@ -268,7 +284,7 @@ def test_a_suggestion_of_the_refused_shape_saved_before_is_not_accepted(c):
     c.execute(
         "INSERT INTO stage_rules (id, name, pipeline_id, stages, event, timer, cond, jev, then_do, then_params, reason, "
         "status, suggests, created_by, created_at, updated_at) VALUES ('sr_sg_old', 'Old', '', '[]', 'enters', '{}', "
-        "'{}', '', 'move_back', '{}', '', 'suggested', '', 'bot:ops', ?, ?)",
+        "'{}', '', 'tell_manager', '{}', '', 'suggested', '', 'bot:ops', ?, ?)",
         (ts, ts),
     )
     with pytest.raises(Problem) as refused:
@@ -299,7 +315,7 @@ def test_a_condition_nothing_reads_on_its_when_is_refused_when_the_rule_is_saved
     with pytest.raises(Problem):
         SR.add(c, "bot:ops", {"name": "Never as written", **fields})
     # A timer reads turn: a new one acts.
-    made = SR.add(c, ANA, {"name": "Quiet on a person", **QUIET, "cond": {"turn": "person"}, "then": "tell_owner"})
+    made = SR.add(c, ANA, {"name": "Quiet on a person", **QUIET, "cond": {"turn": "person"}, "then": "tell_manager"})
     assert made["not_acting"] == ""
 
 

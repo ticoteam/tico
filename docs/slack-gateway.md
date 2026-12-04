@@ -318,15 +318,9 @@ For an `unknown` action, check the exact thread in Slack. If the reply is there,
 of the posted message so Tico can link to it. Keep the action as the dedupe record. Before a new send, verify that
 the original worker has stopped.
 
-The migration copies existing Slack posts into the outbound queue with their message ids, sent text, retry times
-and dedupe markers. The server and new gateway also import posts created later by an older gateway. New outbound posts
-reserve their message ids in `slack_posts` so an older gateway skips them. They wait for a gateway that can read
-the outbound queue.
-
-A copied pending post has a two-minute hold. The new gateway's send permit cancels the pending legacy row in
-the same write, so only one gateway can claim the post. An in-flight or uncertain legacy attempt stays unknown.
-A later sent receipt keeps the original Slack timestamp and audit entry. A definite rate limit can return an
-untouched post to the queue with the original Retry-After. Redaction removes the local text from both tables.
+The migration copied existing Slack posts into the outbound queue with their message ids, sent text, retry times
+and dedupe markers. The old `slack_posts` rows stay on upgraded installs: a message one names is never posted again,
+and deleting the message removes its local text there too. Run the gateway from the same release as the server.
 
 ## What the tests cover
 

@@ -26,7 +26,6 @@ SCHEMAS.update(
                 "slack_id": "s",
                 "github": "s",
                 "notify_slack_bot_messages": "b",
-                "update_draft": "b",
                 "notify_browser": "b",
                 "email_digest": "b",
                 "slack_muted_bots": items("s"),

@@ -424,7 +424,7 @@ def _unread_items(c, v, found, kind, args, marks):
                 "audience": audience,
                 "dm_with": dm.get("dm_with") or [],
                 "dm_with_count": int(dm.get("dm_with_count") or 0),
-                "home_actor": T.home_owner(r) if audience == "home" else None,
+                "home_actor": T.home_owner(r) if audience in T.HOME_AUDIENCES else None,
                 "new_count": it["new_count"],
                 "new_count_partial": not it.get("exact", True),
                 "mention": it["mention"],
@@ -442,8 +442,8 @@ def _prime_names(c, v, rows):
     from . import names
 
     untitled = [r for r in rows if not r.get("subject") and not r.get("task_id")]
-    homes = [r for r in untitled if T.audience_of(r) == "home"]
-    others = [r for r in untitled if T.audience_of(r) != "home"]
+    homes = [r for r in untitled if T.audience_of(r) in T.HOME_AUDIENCES]
+    others = [r for r in untitled if T.audience_of(r) not in T.HOME_AUDIENCES]
     members = T._member_rows(c, v, [r["id"] for r in others])
     actors = {a for r in homes if (a := T.home_owner(r))}
     actors.update(a for r in others for a in T._dm_members(c, r, members[r["id"]]))
@@ -1022,7 +1022,7 @@ def _walk_where(c, v, rest, args):
 
 def _is_bot_home(row, v):
     owner = str(row.get("owner_id") or "")
-    return T.audience_of(row) == "home" and owner.startswith("bot:") and owner != v.actor
+    return T.audience_of(row) in T.HOME_AUDIENCES and owner.startswith("bot:") and owner != v.actor
 
 
 def _first(items, n):

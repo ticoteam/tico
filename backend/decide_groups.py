@@ -221,7 +221,8 @@ def ask_run(
             given: Any = result.get("answers")
             answers: Row = cast(Row, given) if isinstance(given, dict) else {}
             share = round(float(result.get("cost_usd") or 0) / len(fine), 6)
-            meta = {k: v for k, v in result.items() if k not in ("answers", "cost_usd", "usage", "paid", "ref")}
+            drop = ("answers", "cost_usd", "usage", "paid", "ref") + (("evidence", "reason") if len(fine) > 1 else ())
+            meta = {k: v for k, v in result.items() if k not in drop}
             call = Call([], len(questions), result=result)
             calls.append(call)
             again: list[int] = []

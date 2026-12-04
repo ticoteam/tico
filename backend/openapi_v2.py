@@ -38,7 +38,7 @@ TAGS = {
     "Conversations": "Chats with bots: send, list, and stream replies.",
     "Tasks": "Work assigned to people and bots.",
     "Pipelines": "The stages a task goes through and what it takes to leave each one.",
-    "Updates": "The updates bots and people post on their cadence.",
+    "Updates": "The updates bots post on their own cadence: static Alignment snapshots.",
     "Changelog": "Product announcements and the signed-in person's read state (docs/updates.md).",
     "Needs you": "What is waiting on the signed-in person: questions, tasks, approvals.",
     "Meetings": "Recorded meetings.",
@@ -55,6 +55,7 @@ TAGS = {
     "KPIs": "Measures that stand on their own: a goal links to them and carries the target. Readings are facts with a period, "
     "evidence and a quality, never edited; a correction supersedes the old one.",
     "Usage": "Estimated model spend per bot (docs/usage.md): tokens counted by each run's computer, priced at list price.",
+    "Limits": "Live operational spend caps, rate limits, active blockers, and runaway guard controls filtered to the caller's view.",
     "Health": "Whether the installation is working.",
     "Live events": "One server-sent event stream for a person's pages (docs/custom-frontend.md, Live events): tasks, "
     "messages, runs, bots and Needs you as they change, resumable from a change number.",

@@ -68,7 +68,7 @@ def up(conn):
         rkey = str(room_key or "")
         if rkey.startswith(MEETING_PREFIX):
             audience, new_owner = "meeting", owner_id
-        elif kind == "task" and task_id:
+        elif kind == "task" and (task_id or scope == "task"):
             audience, new_owner = "task", owner_id
         elif scope == "personal":
             audience = "personal"
@@ -86,20 +86,24 @@ def up(conn):
                 is not None
             )
             new_owner = None if collides else candidate
+            if has_members and not rkey:
+                # Preserve legacy owner-only visibility: remove every non-owner member row; with no owner, remove all rows.
+                conn.execute(
+                    "DELETE FROM thread_members WHERE thread_id=? AND (? IS NULL OR actor<>?)",
+                    (cid, candidate, candidate),
+                )
             if has_members and not rkey and candidate:
-                has_any = conn.execute("SELECT 1 FROM thread_members WHERE thread_id=? LIMIT 1", (cid,)).fetchone()
-                if not has_any:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO thread_members"
-                        "(id, thread_id, actor, role, added_by, created_at, updated_at) "
-                        "VALUES (?, ?, ?, 'owner', ?, ?, ?)",
-                        (str(uuid.uuid4()), cid, candidate, candidate, now, now),
-                    )
+                conn.execute(
+                    "INSERT OR IGNORE INTO thread_members"
+                    "(id, thread_id, actor, role, added_by, created_at, updated_at) "
+                    "VALUES (?, ?, ?, 'owner', ?, ?, ?)",
+                    (str(uuid.uuid4()), cid, candidate, candidate, now, now),
+                )
         elif scope == "shared":
             bot = _shared_bot(rkey, parts)
-            # No identifiable bot: keep audience='shared' with NULL owner_id (fail-closed, never widen to participants).
+            # Preserve an explicit stored owner_id; otherwise infer from bot, or fail-closed with NULL.
             audience = "shared"
-            new_owner = owner_id or ("bot:" + bot) if bot else None
+            new_owner = owner_id or (("bot:" + bot) if bot else None)
         else:
             audience, new_owner = "participants", owner_id
         conn.execute(
@@ -125,14 +129,16 @@ def up(conn):
     # 3. Install trigger so raw SQL inserts omitting `audience` are stamped identically.
     conn.execute("DROP TRIGGER IF EXISTS threads_conversations_audience_stamp")
     first_human_sql = (
-        "(SELECT value FROM json_each(CASE WHEN json_valid(NEW.participants) THEN NEW.participants END) "
-        "WHERE value LIKE 'human:%' LIMIT 1)"
+        "(SELECT value FROM json_each("
+        "CASE WHEN json_valid(NEW.participants) AND json_type(NEW.participants)='array' THEN NEW.participants END"
+        ") WHERE value LIKE 'human:%' LIMIT 1)"
     )
     shared_bot_sql = (
         "CASE WHEN COALESCE(NEW.room_key,'')<>'' "
         "THEN substr(NEW.room_key,1,instr(NEW.room_key||':',':')-1) "
-        "ELSE (SELECT substr(value,5) FROM json_each(CASE WHEN json_valid(NEW.participants) "
-        "THEN NEW.participants END) WHERE value LIKE 'bot:%' LIMIT 1) END"
+        "ELSE (SELECT substr(value,5) FROM json_each("
+        "CASE WHEN json_valid(NEW.participants) AND json_type(NEW.participants)='array' THEN NEW.participants END"
+        ") WHERE value LIKE 'bot:%' LIMIT 1) END"
     )
     member_stmt = ""
     if has_members:
@@ -141,11 +147,22 @@ def up(conn):
             f"SELECT 'tm-'||NEW.id, NEW.id, COALESCE(NEW.owner_id,{first_human_sql}), 'owner', "
             f"COALESCE(NEW.owner_id,{first_human_sql}), COALESCE(NEW.created_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')), "
             "COALESCE(NEW.created_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')) "
-            "WHERE NEW.parent_id IS NULL AND NOT (NEW.kind='task' AND NEW.task_id IS NOT NULL) "
+            "WHERE NEW.parent_id IS NULL AND NOT (NEW.kind='task' AND (NEW.task_id IS NOT NULL OR NEW.scope='task')) "
             f"AND NEW.scope='personal' AND COALESCE(NEW.room_key,'')='' "
             f"AND COALESCE(NEW.owner_id,{first_human_sql}) IS NOT NULL;"
         )
     parent_root_sql = "COALESCE((SELECT COALESCE(p.root_id,p.id) FROM conversations p WHERE p.id=NEW.parent_id),NEW.root_id,NEW.parent_id)"
+    conn.execute("DROP TRIGGER IF EXISTS threads_conversations_stamp")
+    conn.execute(
+        "CREATE TRIGGER threads_conversations_stamp "
+        "AFTER INSERT ON conversations WHEN NEW.root_id IS NULL BEGIN "
+        "UPDATE conversations SET "
+        f"root_id = CASE WHEN NEW.parent_id IS NOT NULL THEN COALESCE({parent_root_sql}, NEW.id) ELSE NEW.id END, "
+        "path = CASE WHEN NEW.parent_id IS NOT NULL THEN "
+        "  COALESCE((SELECT COALESCE(p.path,'/'||p.id||'/') FROM conversations p WHERE p.id=NEW.parent_id),'/')||NEW.id||'/' "
+        "  ELSE '/'||NEW.id||'/' END, "
+        "updated_at = COALESCE(NEW.updated_at, NEW.created_at) WHERE id=NEW.id; END;"
+    )
     conn.execute(
         "CREATE TRIGGER threads_conversations_audience_stamp "
         "AFTER INSERT ON conversations WHEN COALESCE(NEW.audience,'')='' BEGIN "
@@ -155,7 +172,7 @@ def up(conn):
         f"    (SELECT NULLIF(r.audience,'') FROM conversations r WHERE r.id={parent_root_sql}),"
         "    'participants') "
         f"  WHEN substr(COALESCE(NEW.room_key,''),1,{len(MEETING_PREFIX)})='{MEETING_PREFIX}' THEN 'meeting' "
-        "  WHEN NEW.kind='task' AND NEW.task_id IS NOT NULL THEN 'task' "
+        "  WHEN NEW.kind='task' AND (NEW.task_id IS NOT NULL OR NEW.scope='task') THEN 'task' "
         "  WHEN NEW.scope='personal' THEN 'personal' "
         "  WHEN NEW.scope='shared' THEN 'shared' "
         "  ELSE 'participants' END, "
@@ -165,7 +182,7 @@ def up(conn):
         "  ELSE NEW.audience_group_id END, "
         "owner_id = CASE "
         "  WHEN NEW.parent_id IS NOT NULL THEN NEW.owner_id "
-        "  WHEN NEW.scope='personal' AND NOT (NEW.kind='task' AND NEW.task_id IS NOT NULL) THEN "
+        "  WHEN NEW.scope='personal' AND NOT (NEW.kind='task' AND (NEW.task_id IS NOT NULL OR NEW.scope='task')) THEN "
         "    CASE WHEN NEW.owner_id IS NOT NULL THEN NEW.owner_id "
         "    WHEN NEW.closed_at IS NULL AND NEW.room_key IS NOT NULL AND EXISTS ("
         "      SELECT 1 FROM conversations o WHERE o.id<>NEW.id AND o.scope='personal' AND o.closed_at IS NULL "

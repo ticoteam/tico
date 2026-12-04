@@ -83,7 +83,7 @@ STAGE_FIELDS = {
     ),
     "then": {
         "type": "string",
-        "enum": ["block", "tell_manager", "tell_owner", "move_back"],
+        "enum": ["block", "tell_manager", "monitor"],
         "description": "Stage rule: Then",
     },
     "reason": _s("Stage rule: what a Block or Tell says"),

@@ -130,7 +130,7 @@ first. A thread's row counts its sub-threads too. `tico thread read <thread> --s
 
 ## Update requests
 
-A bot's daily update request is a notice from Tico. In a thread, the request and the bot's replies to it read
+A bot's update request is a notice from Tico. In a thread, the request and the bot's replies to it read
 as one line, **› Update generated**. Tapping the line shows or hides them. The group holds the request, the bot's first reply to
 it, and the bot's other messages from that same run. It ends at the first message that is not one of those: a person's,
 another bot's, Tico's, a message from another run, or a deleted or hidden one. The line stays shut until tapped. A

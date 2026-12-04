@@ -81,19 +81,10 @@ ACTIONS = (FILE, LEAVE_ALONE)
 TITLE_CHARS = 200
 NAME = "Health"
 
-QUESTIONS: list[Row] = [
-    {
-        "id": "file_now",
-        "type": "yes_no",
-        "ask": "Does this health signal need an Agent Ops task now, rather than waiting for the next hourly check "
-        "to see whether it clears on its own?",
-    }
-]
-THEN_MAP: Row = {
-    "rules": [{"if": {"file_now": "yes"}, "do": FILE}, {"if": {"file_now": "no"}, "do": LEAVE_ALONE}],
-    "else": FILE,
-    "at": monitor_core.AT,
-}
+DEFAULT_ASK = (
+    "Does this health signal need an Agent Ops task now, rather than waiting for the next hourly check "
+    "to see whether it clears on its own?"
+)
 # Checks whose key names one bot (`<check>:<bot>[:...]`) or one task (`<check>:<task>`): their pauses are the bot's
 # or the task's own.
 BOT_KEYED = frozenset(
@@ -133,18 +124,20 @@ WAIT_HOLDS = ("limited", "usage_limit")
 
 # ----------------------------------------------------------------------------- the Monitor row
 def monitor(conn: Any) -> Row | None:
-    """The Health Monitor as Decide is asked it: the row when it is active, the built-in shape when an install has no
-    row (the migration 20261204105251_health_monitor makes it), None when the row is off (Decide is not asked; the floor
-    still files)."""
+    """The Health Rule as Decide is asked it: the row when it is active, the built-in plain `ask` when an install has
+    no row yet, None when the row is retired/inactive or has blank `ask` ($0 always-file without calling Decide)."""
     from . import stage_rules
 
     found: Any = stage_rules.get(conn, HEALTH_ID)
     if found is None:
-        return {"id": HEALTH_ID, "name": NAME, "questions": QUESTIONS, "then_map": THEN_MAP}
+        return {"id": HEALTH_ID, "name": NAME, "ask": DEFAULT_ASK, "do": FILE}
     row = cast(Row, found)
     if row.get("retired_at") or row.get("status") != "active":
         return None
-    return row
+    ask_text = str(row.get("ask") or row.get("jev") or "").strip()
+    if not ask_text:
+        return None
+    return {**row, "ask": ask_text, "do": FILE}
 
 
 def engine(store: "Store") -> Any:
@@ -519,8 +512,8 @@ def ask(store: "Store", asked: Sequence[Mapping[str, Any]], *, engine_: Any = ..
     for signal, answer in zip(asked, result.answers, strict=True):
         if isinstance(answer, BaseException):
             continue
-        verdict = monitor_core.decide(found, answer)
-        action = FILE if verdict["action"] == FILE else LEAVE_ALONE
+        verdict = monitor_core.verdict(answer)
+        action = LEAVE_ALONE if verdict["word"] == "no" else FILE
         out[str(signal["signature"])] = {"action": action, "mark": _mark(signal)}
     return out
 

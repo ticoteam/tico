@@ -6,7 +6,7 @@
     },
     "conversation": {
       "archived_at": null,
-      "audience": null,
+      "audience": "personal",
       "audience_group_id": null,
       "closed_at": null,
       "connection_id": "",

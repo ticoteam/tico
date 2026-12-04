@@ -68,6 +68,10 @@ CUTOVER_PREREQUISITES = {
     "20261127053651_drop_hub_flight_tables": ("20261126013526_flight_slow_parts.sql",),
     # Relationship core adds the earlier tasks columns before the routine flag is appended.
     "20261130232612_task_routine": ("20261122122620_relationship_core.py",),
+    # `update_settings.every_hours` goes after `every_days`, whichever runs first.
+    "20261204200054_update_every_hours": ("20261203213818_update_every_days.sql",),
+    # `update_queue.batch_id` goes after `asked_at`, whichever runs first.
+    "20261204205528_update_queue_batch_id": ("20261204013906_update_queue_asked_at.sql",),
     # `holds` and `jobs.slot` exist before universal_rate_limits rebuilds holds and appends `jobs.hold_kind`.
     "20261204081402_universal_rate_limits": (
         "20261117061834_holds_runaway.sql",
@@ -77,6 +81,12 @@ CUTOVER_PREREQUISITES = {
     "20261204085648_monitors_and_engine_cutover": ("20261121123745_org_rules_exact_check.sql",),
     # `stage_rules` Monitor columns exist before health_monitor seeds `builtin:health`.
     "20261204105251_health_monitor": ("20261204085648_monitors_and_engine_cutover.py",),
+    # Plain Rules cutover runs after retire_while_here (reads stage_rule_marks), monitors cutover, and health_monitor.
+    "20261204120000_plain_rules_and_drop_stage_rule_marks": (
+        "20261203210802_retire_while_here.py",
+        "20261204085648_monitors_and_engine_cutover.py",
+        "20261204105251_health_monitor.py",
+    ),
     # An index on outbound_actions: on a company at the floor, run newest first, the table is made first.
     "20261201155301_undo_botstatus_perf_indexes": ("20261122001930_outbound_actions.sql",),
     # Retires the per-stage Late rules late_stage_rules makes: on a company at the floor, run newest first, they are
