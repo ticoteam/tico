@@ -63,13 +63,15 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
   const [amount, setAmount] = useState(initAmount);
   const [noLimit, setNoLimit] = useState(edit.kind === 'money' ? !isAlerts && !isAgentCap && initAmount === '' : false);
 
-  // Runaway editor state
-  const initHour = String(catalog.safety.turns_per_hour);
-  const initDay = String(catalog.safety.turns_per_day);
+  // Runaway editor state — snapshot safety values & revision once when the drawer opens
+  // so a background refetch cannot silently bypass expected_revision conflict protection.
+  const [baseSafety] = useState(() => catalog.safety);
+  const initHour = String(baseSafety.turns_per_hour);
+  const initDay = String(baseSafety.turns_per_day);
   const [runsHour, setRunsHour] = useState(initHour);
   const [runsDay, setRunsDay] = useState(initDay);
   const [noLimitRunaway, setNoLimitRunaway] = useState(
-    catalog.safety.turns_per_hour === 0 && catalog.safety.turns_per_day === 0,
+    baseSafety.turns_per_hour === 0 && baseSafety.turns_per_day === 0,
   );
 
   // Task cap editor state
@@ -105,8 +107,8 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
   const isBotRunaway = edit.kind === 'runaway' && edit.scopeKind === 'bot';
   const hourChanged = edit.kind === 'runaway' && runsHour !== initHour;
   const dayChanged = edit.kind === 'runaway' && runsDay !== initDay;
-  const checkHour = !isBotRunaway || hourChanged || catalog.safety.origin_hour === 'own';
-  const checkDay = !isBotRunaway || dayChanged || catalog.safety.origin_day === 'own';
+  const checkHour = isBotRunaway ? hourChanged || baseSafety.origin_hour === 'own' : hourChanged;
+  const checkDay = isBotRunaway ? dayChanged || baseSafety.origin_day === 'own' : dayChanged;
   const runawayZeroHour = edit.kind === 'runaway' && !noLimitRunaway && checkHour && runawayHourNum === 0;
   const runawayZeroDay = edit.kind === 'runaway' && !noLimitRunaway && checkDay && runawayDayNum === 0;
 
@@ -121,14 +123,14 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
     }
     if (edit.kind === 'runaway') {
       if (noLimitRunaway) return true;
-      if (isBotRunaway && !hourChanged && !dayChanged) return false;
+      if (!hourChanged && !dayChanged) return false;
       const hourOk = !checkHour || (runawayHourNum !== null && Number.isInteger(runawayHourNum) && runawayHourNum >= 1);
       const dayOk = !checkDay || (runawayDayNum !== null && Number.isInteger(runawayDayNum) && runawayDayNum >= 1);
       return hourOk && dayOk;
     }
     if (!sender || !receiver) return false;
     if (noLimitTask) return true;
-    const n = Number(taskCount);
+    const n = taskCount.trim() === '' ? Number.NaN : Number(taskCount);
     return Number.isInteger(n) && n >= 0;
   })();
 
@@ -148,8 +150,8 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
         };
       } else if (edit.kind === 'runaway') {
         if (edit.scopeKind === 'bot') {
-          const sendHour = !useDefault && !noLimitRunaway && (hourChanged || catalog.safety.origin_hour === 'own');
-          const sendDay = !useDefault && !noLimitRunaway && (dayChanged || catalog.safety.origin_day === 'own');
+          const sendHour = !useDefault && !noLimitRunaway && (hourChanged || baseSafety.origin_hour === 'own');
+          const sendDay = !useDefault && !noLimitRunaway && (dayChanged || baseSafety.origin_day === 'own');
           body = {
             target: 'runaway_bot',
             scope: currentScope ?? null,
@@ -158,13 +160,17 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
             ...(sendDay ? { turns_per_day: Number(runsDay) } : {}),
             no_limit: !useDefault && noLimitRunaway,
             use_default: useDefault,
-            expected_revision: catalog.safety.revision ?? 1,
+            expected_revision: baseSafety.revision ?? 1,
           };
         } else {
+          const sendHour = !noLimitRunaway && hourChanged;
+          const sendDay = !noLimitRunaway && dayChanged;
           body = {
             target: 'runaway_default',
             scope: currentScope ?? null,
-            ...(noLimitRunaway ? {} : { turns_per_hour: Number(runsHour), turns_per_day: Number(runsDay) }),
+            scope_id: 'company',
+            ...(sendHour ? { turns_per_hour: Number(runsHour) } : {}),
+            ...(sendDay ? { turns_per_day: Number(runsDay) } : {}),
             no_limit: noLimitRunaway,
           };
         }
@@ -194,7 +200,9 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
     edit.kind === 'money'
       ? `Change ${edit.row.title}`
       : edit.kind === 'runaway'
-        ? `Runaway guard for ${edit.scopeLabel}`
+        ? edit.scopeKind === 'company'
+          ? 'Company-wide runaway guard default'
+          : `Runaway guard for ${edit.scopeLabel}`
         : 'Tasks sent to a manager';
 
   const previewText = (() => {
@@ -206,8 +214,9 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
       return `${edit.row.title} may spend up to $${numAmount ?? 0} per ${pmeta.label.toLowerCase()}. At the limit, it ${edit.row.behavior}. ${pmeta.reset}`;
     }
     if (edit.kind === 'runaway') {
-      if (noLimitRunaway) return `${edit.scopeLabel} will not be stopped by the runaway guard.`;
-      return `${edit.scopeLabel} stops for review after ${runsHour || '0'} runs in an hour or ${runsDay || '0'} runs in a day. Queued work is kept until someone releases it.`;
+      const subject = edit.scopeKind === 'company' ? 'Every agent without its own runaway limit (company-wide)' : edit.scopeLabel;
+      if (noLimitRunaway) return `${subject} will not be stopped by the runaway guard.`;
+      return `${subject} stops for review after ${runsHour || '0'} runs in an hour or ${runsDay || '0'} runs in a day. Queued work is kept until someone releases it.`;
     }
     if (noLimitTask) return 'Removes the daily task cap for this sender-to-manager pair.';
     return `Allows up to ${taskCount || '0'} tasks per team-local day from this sender to the chosen manager. Excess tasks are refused.`;
@@ -217,7 +226,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
     (edit.kind === 'money' &&
       edit.row.target === 'ai_agent' &&
       (currentPeriodObj ? currentPeriodObj.origin === 'own' : edit.row.origin === 'own')) ||
-    (edit.kind === 'runaway' && edit.scopeKind === 'bot' && (catalog.safety.origin_hour === 'own' || catalog.safety.origin_day === 'own'));
+    (edit.kind === 'runaway' && edit.scopeKind === 'bot' && (baseSafety.origin_hour === 'own' || baseSafety.origin_day === 'own'));
 
   return (
     <Dialog

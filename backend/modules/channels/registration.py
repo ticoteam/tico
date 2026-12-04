@@ -269,7 +269,7 @@ class Mail:
             or 0
         )
         return {
-            "monthly_cap_usd": round(cap_micros / 1_000_000, 2) if cap_micros is not None else None,
+            "monthly_cap_usd": cap_micros / 1_000_000 if cap_micros is not None else None,
             "month_spend_usd": round(spent_micros / 1_000_000, 2),
         }
 

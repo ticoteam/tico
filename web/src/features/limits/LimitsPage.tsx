@@ -358,12 +358,13 @@ export function LimitsPage({ search }: { search: LimitsSearch }) {
                             setEditing({
                               kind: 'runaway',
                               scopeKind: data.scope.kind === 'bot' ? 'bot' : 'company',
-                              scopeId: data.scope.id,
-                              scopeLabel: data.scope.label,
+                              scopeId: data.scope.kind === 'bot' ? data.scope.id : 'company',
+                              scopeLabel:
+                                data.scope.kind === 'bot' ? data.scope.label : 'all agents (company-wide default)',
                             })
                           }
                         >
-                          Change
+                          {data.scope.kind === 'team' ? 'Edit company default' : 'Change'}
                         </Button>
                       )}
                     </div>

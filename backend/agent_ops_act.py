@@ -595,6 +595,14 @@ def classify(method, path, body=None, rules=None, to_bot=None):
     if method == "PUT" and path == API + "system/suggestions":
         # Outcome reporting follows the owner's words; sharing counts needs the owner's own consent in Settings.
         return "do" if isinstance(body, dict) and set(body) == {"report_suggestion_outcomes"} else None
+    if (
+        method == "PATCH"
+        and path == API + "limits"
+        and isinstance(body, dict)
+        and body.get("target") in ("alerts_company", "alerts_me")
+    ):
+        # Alert spending caps are person-only (personal_alerts.person rejects every non-empty via).
+        return None
     if any(m == method and p.fullmatch(path) for m, p in CONFIRM):
         return "confirm"
     if method == "POST" and MESSAGES.fullmatch(path):

@@ -200,7 +200,7 @@ def _can_read_finance_budget(c: Any, actor: str, budget_id: str) -> bool:
 
 
 def _agent_own_count(
-    c: Any, slug: str, declared_tb: dict[str, Any], own_spend: dict[str, Any], task_cap_rows: list[Any]
+    c: Any, slug: str, declared_tb: dict[str, Any], own_spend: dict[str, Any], task_cap_count: int
 ) -> int:
     count = 0
     if any(own_spend.get(k) is not None for k in usage_limits.KEYS):
@@ -208,9 +208,37 @@ def _agent_own_count(
     tb_own = turn_budgets.own(declared_tb)
     if tb_own.get("turns_per_hour") is not None or tb_own.get("turns_per_day") is not None:
         count += 1
-    bot_actor = H.bot_actor(slug)
-    count += sum(1 for row in task_cap_rows if row["sender"] == bot_actor)
+    count += task_cap_count
     return count
+
+
+def _supported_money_periods(periods: list[LimitMoneyPeriod]) -> list[str]:
+    base = ["monthly", "daily", "weekly", "per_30m"]
+    if any(p["period"] == "hourly" and p["cap_usd"] is not None for p in periods):
+        base.append("hourly")
+    return base
+
+
+def _validate_scope(c: Any, auth: Any, who: Any, scope_raw: str | None) -> tuple[LimitScopeKind, str]:
+    """Validate scope syntax and caller visibility before performing any mutation."""
+    scope_kind, scope_id = _parse_scope(scope_raw)
+    if scope_kind == "company":
+        return scope_kind, scope_id
+    is_admin = bool(auth.bot_admin(who))
+    visible_bots = _visible_bots(c, auth, who)
+    if scope_kind == "bot":
+        if scope_id not in visible_bots:
+            raise Problem("not_found", "Agent not found", 404)
+        return scope_kind, scope_id
+    led_group_ids: set[str] = set() if is_admin else set(groups.led_groups(c, who.actor))
+    default_spend = usage_limits.company(c)
+    named_groups, _ = usage_limits.groups(c, default_spend)
+    if scope_id not in named_groups:
+        raise Problem("not_found", "Team not found", 404)
+    members = set(usage_limits.members(c, "group:" + scope_id))
+    if not (is_admin or scope_id in led_group_ids or bool(members & set(visible_bots))):
+        raise Problem("not_found", "Team not found", 404)
+    return scope_kind, scope_id
 
 
 def _bot_config_map(c: Any) -> dict[str, dict[str, Any]]:
@@ -671,6 +699,10 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
     raw_task_caps = list(
         c.execute("SELECT sender, receiver, per_day FROM task_caps ORDER BY sender, receiver").fetchall()
     )
+    task_cap_counts: dict[str, int] = {}
+    for tc_row in raw_task_caps:
+        snd = str(tc_row["sender"])
+        task_cap_counts[snd] = task_cap_counts.get(snd, 0) + 1
 
     agent_choices: list[LimitAgentChoice] = []
     for slug in sorted(visible_bots, key=lambda s: str(visible_bots[s].get("display_name") or s).lower()):
@@ -680,7 +712,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
             {
                 "slug": slug,
                 "name": str(visible_bots[slug].get("display_name") or slug),
-                "own_count": _agent_own_count(c, slug, cfg, own_sp, raw_task_caps),
+                "own_count": _agent_own_count(c, slug, cfg, own_sp, task_cap_counts.get(H.bot_actor(slug), 0)),
             }
         )
 
@@ -741,7 +773,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
                 "overrides_count": 0,
                 "can_edit": is_admin,
                 "redacted": not can_see_company_pool,
-                "supported_periods": ["monthly", "daily", "weekly", "per_30m"],
+                "supported_periods": _supported_money_periods(comp_periods),
                 "periods": comp_periods,
                 "href": None,
             }
@@ -794,7 +826,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
                 "overrides_count": 0,
                 "can_edit": can_edit_pool,
                 "redacted": not can_see_pool,
-                "supported_periods": ["monthly", "daily", "weekly", "per_30m"],
+                "supported_periods": _supported_money_periods(t_periods),
                 "periods": t_periods,
                 "href": None,
             }
@@ -847,7 +879,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
                 "overrides_count": 0,
                 "can_edit": scope_id in editable_bots,
                 "redacted": not can_see_bot_spend,
-                "supported_periods": ["monthly", "daily", "weekly", "per_30m"],
+                "supported_periods": _supported_money_periods(b_periods),
                 "periods": b_periods,
                 "href": None,
             }
@@ -880,7 +912,7 @@ def read_catalog(c: Any, auth: Any, settings: Any, who: Any, scope_raw: str | No
                 "overrides_count": agent_override_count,
                 "can_edit": is_admin,
                 "redacted": False,
-                "supported_periods": ["monthly", "daily", "weekly", "per_30m"],
+                "supported_periods": _supported_money_periods(def_periods),
                 "periods": def_periods,
                 "href": None,
             }
@@ -1345,6 +1377,8 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
     if target == "decide_monthly":
         if not auth.bot_admin(who):
             raise Problem("forbidden", "Only the owner and administrators set the Decide monthly cap", 403)
+        if body.period is not None and body.period != "monthly":
+            raise Problem("limit", "Decide only supports a monthly cap", 422)
         if body.no_limit:
             cap_val = 0.0
         else:
@@ -1355,6 +1389,8 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
         return
 
     if target == "letters_monthly":
+        if body.period is not None and body.period != "monthly":
+            raise Problem("limit", "Physical letters only supports a monthly cap", 422)
         if body.no_limit:
             cap_micros: int | None = None
         else:
@@ -1365,6 +1401,8 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
         return
 
     if target == "alerts_company":
+        if body.period is not None and body.period != "monthly":
+            raise Problem("limit", "Phone alerts only support a monthly cap", 422)
         if body.no_limit:
             raise Problem("limit", "Phone alerts require a dollar cap (0 disables paid alerts)", 422)
         cap_int = _whole_alert_dollars(body.amount_usd, 100_000)
@@ -1374,6 +1412,8 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
         return
 
     if target == "alerts_me":
+        if body.period is not None and body.period != "monthly":
+            raise Problem("limit", "Phone alerts only support a monthly cap", 422)
         if body.no_limit:
             raise Problem("limit", "Phone alerts require a dollar cap (0 disables paid alerts)", 422)
         cap_int = _whole_alert_dollars(body.amount_usd, 10_000)
@@ -1383,6 +1423,8 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
     if target == "runaway_default":
         if not auth.bot_admin(who):
             raise Problem("forbidden", "Only an owner or an admin sets the runaway guard defaults", 403)
+        if body.scope_id not in (None, "", "company"):
+            raise Problem("limit", "runaway_default only applies company-wide (omit scope_id or pass 'company')", 422)
         payload: dict[str, Any] = {}
         if body.no_limit:
             if body.turns_per_hour is None and body.turns_per_day is None:
@@ -1458,7 +1500,7 @@ def _apply_patch(c: Any, request: Request, deps: Any, who: Any, body: LimitPatch
             if body.count is None or body.count < 0:
                 raise Problem("limit", "count is required unless no_limit or use_default is set", 422)
             per_day = body.count
-        task_caps.apply(c, who.actor, sender, receiver, per_day)
+        task_caps.apply(c, who.actor, sender, receiver, per_day, via=via)
         return
 
 
@@ -1512,9 +1554,12 @@ def patch_limits(request: Request, body: LimitPatch, deps: Injected) -> LimitsCa
         personal_alerts._admin(deps.store, deps.auth, request)
     elif body.target == "alerts_me":
         personal_alerts._own(deps.store, request)
+    _parse_scope(body.scope)
 
     def work(c: Any) -> dict[str, Any]:
-        _apply_patch(c, request, deps, who, body)
+        fresh = deps.auth.fresh_identity(c, who)
+        _validate_scope(c, deps.auth, fresh, body.scope)
+        _apply_patch(c, request, deps, fresh, body, via=fresh.via or None)
         return {"ok": True, "target": body.target}
 
     if body.target in ("alerts_company", "alerts_me"):
@@ -1544,12 +1589,15 @@ def patch_limits(request: Request, body: LimitPatch, deps: Injected) -> LimitsCa
 def release_runaway(request: Request, body: LimitRelease, deps: Injected) -> LimitsReleaseAnswer:
     who = request.state.identity
     deps.auth.domain(who)
+    _parse_scope(body.scope)
 
     def work(c: Any) -> dict[str, Any]:
+        fresh = deps.auth.fresh_identity(c, who)
+        _validate_scope(c, deps.auth, fresh, body.scope)
         admin = turn_budgets._services(request).settings_admin
         bot = (H.resolve_bot(c, body.bot) or {}).get("id", body.bot)
-        turn_budgets.check_release(c, deps.auth, admin, who, bot)
-        released = bool(turn_budgets.release(c, who.actor, bot))
+        turn_budgets.check_release(c, deps.auth, admin, fresh, bot)
+        released = bool(turn_budgets.release(c, fresh.actor, bot))
         return {"bot": bot, "released": released}
 
     receipt = cast(dict[str, Any], deps.mutate(request, body, work))

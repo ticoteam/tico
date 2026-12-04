@@ -486,13 +486,13 @@ ENTRIES = TEAM_RULES + [
     S(
         "team.turn_levels",
         "Company turn levels",
-        "Limits",
+        "Usage > Limits",
         "admin",
         "confirm",
         "POST",
         "settings/turn-levels",
         value="json",
-        card="#/limits",
+        card=_card("models", "settings-limits"),
         words="warning stop per person",
     ),
     S(

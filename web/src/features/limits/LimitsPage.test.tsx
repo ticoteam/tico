@@ -154,20 +154,21 @@ afterEach(() => {
 
 describe('LimitsPage', () => {
   it('renders Right now, Money, Pace, Safety net, and releases a runaway hold via /api/v2/limits/release', async () => {
-    const busy = catalogFixture();
+    let served = catalogFixture();
     const quiet = catalogFixture({ active: [] });
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET';
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       if (method !== 'GET') sent.push({ url: String(url), method, body });
       if (String(url).includes('/api/v2/limits/release')) {
+        served = quiet;
         return new Response(JSON.stringify({ bot: 'ada', released: true, catalog: quiet }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }
       if (String(url).includes('/api/v2/limits')) {
-        return new Response(JSON.stringify(busy), {
+        return new Response(JSON.stringify(served), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -256,10 +257,13 @@ describe('LimitsPage', () => {
     });
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
       if (String(url).includes('/api/v2/limits/release') && init?.method === 'POST') {
-        return new Response(JSON.stringify({ error: { code: 'forbidden', message: 'Not allowed' } }), {
-          status: 403,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify({ error: { code: 'forbidden', detail: 'Only an owner or an admin may release this hold' } }),
+          {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
       }
       if (String(url).includes('/api/v2/limits')) {
         return new Response(JSON.stringify(data), {
@@ -275,8 +279,8 @@ describe('LimitsPage', () => {
     expect(await screen.findByLabelText('Dollars per day')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    // Safety net release error displays a failure toast instead of unhandled rejection.
+    // Safety net release error displays the server detail in a failure toast instead of unhandled rejection.
     fireEvent.click(screen.getByRole('button', { name: 'Release incident' }));
-    expect(await screen.findByText('Could not release')).toBeTruthy();
+    expect(await screen.findByText('Only an owner or an admin may release this hold')).toBeTruthy();
   });
 });

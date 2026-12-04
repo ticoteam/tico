@@ -775,6 +775,7 @@ _PROPOSABLE = [
         ("POST", r"/api/v2/access/(?:people|humans)(/[^/]+)?"),
         ("PUT", r"/api/v2/providers"),
         ("PATCH", r"/api/v2/files/[^/]+"),
+        ("PATCH", r"/api/v2/limits"),
         # A goal read-back's own card (backend/goal_read_back.py): the tap saves exactly what Tico stored with it.
         ("POST", r"/api/v2/goals/read-back/[^/]+/save"),
     )
@@ -787,7 +788,6 @@ _PROPOSABLE_AGENT_OPS = [
         ("PUT", r"/api/v2/access/(limits|allow)"),
         ("PUT", r"/api/v2/usage/limits(/[^/]+)?"),
         ("PUT", r"/api/v2/usage/pools/(company|groups/[^/]+)"),
-        ("PATCH", r"/api/v2/limits"),
         ("DELETE", r"/api/v2/automations/[^/]+"),
         ("POST", r"/api/v2/automations/[^/]+/delete"),
         ("POST", r"/api/v2/(?:runners|computers)/[^/]+/(member-bots|revoke|restart|browser-host)"),
@@ -1673,6 +1673,15 @@ def create_proposal(
     if any(field in (body or {}) for field in PERSON_ONLY_FIELDS):
         raise Problem(
             "operation", "Replacing a lost key is confirmed by a person directly, never through a proposal", 422
+        )
+    if (
+        method == "PATCH"
+        and path == "/api/v2/limits"
+        and isinstance(body, dict)
+        and body.get("target") in ("alerts_company", "alerts_me")
+    ):
+        raise Problem(
+            "operation", "Phone alert caps are changed by the person directly in Limits, never through a proposal", 422
         )
     from . import assistant_routines
 

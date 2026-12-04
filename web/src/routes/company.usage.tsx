@@ -24,10 +24,18 @@ export const Route = createFileRoute('/company/usage')({
           ? `team:${search.open.slice(5)}`
           : `bot:${search.open}`
       : undefined;
+    const edit = search.open
+      ? search.open === 'pool:company'
+        ? 'ai_company_pool'
+        : search.open.startsWith('pool:')
+          ? 'ai_team_pool'
+          : 'ai_agent'
+      : undefined;
     throw redirect({
       to: '/limits',
       search: {
         ...(scope ? { scope } : {}),
+        ...(edit ? { edit } : {}),
         ...(search.limit ? { period: search.limit } : {}),
       },
       replace: true,
