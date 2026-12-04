@@ -932,7 +932,7 @@ def test_a_comanager_can_place_an_agent_on_its_seeded_pool(api):
         assert paid_by.resolve(c, "ops", "claude", "").subscription["id"] == plan
 
 
-@pytest.mark.parametrize("lost", ["cutover", "provider"])
+@pytest.mark.parametrize("lost", ["cutover", "retired_legacy", "provider"])
 def test_lost_lease_payer_returns_the_job_without_a_failed_start(api, lost):
     from backend.execution import failed_starts
 
@@ -951,7 +951,8 @@ def test_lost_lease_payer_returns_the_job_without_a_failed_start(api, lost):
         if lost == "provider":
             c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (sid,))
         else:
-            c.execute("UPDATE attempt_subscriptions SET delivery='agent' WHERE attempt_id=?", (turn["id"],))
+            delivery = "legacy" if lost == "retired_legacy" else "agent"
+            c.execute("UPDATE attempt_subscriptions SET delivery=? WHERE attempt_id=?", (delivery, turn["id"]))
     if lost == "provider":
         assert claim(api, box, "ops", key="payer-lost") is None
     else:

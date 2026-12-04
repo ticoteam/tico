@@ -595,6 +595,9 @@ def for_runner(
     if runtime not in snapshot.picks[bot]:
         return None
     caps: list[str] = H._json(runner["capabilities"], []) or []
+    # A turn's payer reaches it only as that turn's own credential (attempt_credentials_v1), whatever the plans' state.
+    if CAPABILITY not in caps:
+        return Payment(None, f"Update {runner['label'] or 'this computer'}", update=True)
     payment = resolve(
         c,
         bot,
@@ -608,8 +611,7 @@ def for_runner(
     if payment is None or payment.subscription is None:
         return payment
     sub = payment.subscription
-    # A turn's payer reaches it only as that turn's own credential (attempt_credentials_v1).
-    if CAPABILITY not in caps or not MS.carries(sub["kind"], caps):
+    if not MS.carries(sub["kind"], caps):
         return Payment(None, f"Update {runner['label'] or 'this computer'}", update=True)
     if MS.KINDS[sub["kind"]].get("capability") and not MS.cli_current(runner, runtime):
         # The CLI there is older than Tico runs a plan on.

@@ -3025,6 +3025,8 @@ def refreshed(c, vault, who, body):
         given["state"] not in ("leased", "running")
         or (given["lease_until"] or "") <= H.now()
         or given["stop_requested_at"] == H.TICO_ACTOR
+        # A retired computer-binding delivery has no binding left to vouch for the file.
+        or given["delivery"] == "legacy"
         or (given["delivery"] and given["stop_requested_at"])
         or (not given["delivery"] and not still_given(c, who.runner_id, given["runtime"], sub["id"]))
     ):

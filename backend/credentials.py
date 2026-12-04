@@ -1789,12 +1789,13 @@ def runtime(
         validate_identity(c, who)
         from . import model_subscriptions
 
-        # A turn's payer reaches it only as its own attempt credential: an older delivery here waits for a new claim.
+        # A turn's payer reaches it only as its own attempt credential: an older or retired delivery waits for a new
+        # claim rather than running on the bot's ordinary grants.
         if (
             who.attempt_id
             and c.execute(
                 "SELECT 1 FROM attempt_subscriptions s JOIN attempts a ON a.id=s.attempt_id "
-                "WHERE s.attempt_id=? AND s.runtime=a.handed_runtime AND s.delivery IN ('','agent') "
+                "WHERE s.attempt_id=? AND s.runtime=a.handed_runtime AND s.delivery IN ('','agent','legacy') "
                 "AND (? IS NULL OR s.runtime=?)",
                 (who.attempt_id, subscription_runtime, subscription_runtime),
             ).fetchone()

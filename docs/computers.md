@@ -60,9 +60,8 @@ and `tico subscription set <agent> <tool> <pool|plan|key|unset> [person or provi
 On a pool, the next turn uses the compatible plan with the soonest reset and more than 0.5% left. Plans with
 no usage reading rank after measured plans. A plan whose credential cannot be opened is skipped.
 **Max live turns** defaults to 20 leased or running turns across all computers. The plan's owner or an admin can
-set it to 1–200 on the plan's Providers row. On runners with per-turn credentials, a pool skips a plan at its
-limit and an exact plan pick waits for a turn to finish. Older runners can still start turns on a full plan,
-and their turns count toward the limit. API keys have no turn limit.
+set it to 1–200 on the plan's Providers row. A pool skips a plan at its limit and an exact plan pick waits for a
+turn to finish. API keys have no turn limit.
 When no provider in the choice can pay, the turn waits and Health shows the reason and next known reset.
 With **Paid by** unset, the computer's sign-in and Gateway still work where configured. Fallbacks can only
 hop to tools with **Paid by** unset. A saved fallback session waits if its tool gains a **Paid by** choice.
@@ -316,7 +315,7 @@ fresh 100%. An API key has no plan, so it shows "No plan usage (API key)". Detai
 [Signed-in account and usage windows](#signed-in-account-and-usage-windows).
 
 An admin can read a Claude plan's week now. **Check use** in its **⋯** menu on Providers asks a compatible computer
-where an agent picks the plan or its pool. An older runner can read the plan when its computer binding carries it.
+where an agent picks the plan or its pool.
 For a setup-token, the computer sends a one-line prompt to Haiku in a
 temporary home, reports the week's percent and reset from the reply, and deletes the home. A setup-token can only run prompts, so
 Claude Code's `/usage` cannot read it; the prompt uses a few tokens of the plan. The token is used for that one read and
