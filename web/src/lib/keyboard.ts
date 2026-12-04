@@ -34,6 +34,7 @@ export function watchKeyboard(onChange: (keys: Keys) => void): () => void {
   vv.addEventListener('scroll', apply);
   window.addEventListener('focusin', apply);
   window.addEventListener('focusout', later);
+  window.addEventListener(KEYBOARD_CLOSED, later);
   apply();
   return () => {
     cancelAnimationFrame(raf);
@@ -42,6 +43,7 @@ export function watchKeyboard(onChange: (keys: Keys) => void): () => void {
     vv.removeEventListener('scroll', apply);
     window.removeEventListener('focusin', apply);
     window.removeEventListener('focusout', later);
+    window.removeEventListener(KEYBOARD_CLOSED, later);
   };
 }
 
@@ -54,6 +56,10 @@ export function stuckToBottom(el: Element | null): HTMLElement[] {
     (s) => s.scrollHeight - s.scrollTop - s.clientHeight < AT_BOTTOM,
   );
 }
+
+/** Sent on window once closeKeyboard has taken the focus from a field: what follows the keyboard (the phone bar, the
+    lift over the keys) listens for it as for a focusout, which the field's own handlers never hear. */
+export const KEYBOARD_CLOSED = 'tico:keyboard-closed';
 
 /** The iPhone app has no Done bar over the keyboard (ios/TicoCore KeyboardBar): a drag down the page calls this to close
     the keyboard. The field loses focus, but the page is not told, so a field that saves when it loses focus (a goal, a
@@ -70,4 +76,5 @@ export function closeKeyboard(): void {
     window.removeEventListener('focusout', hush, true);
     window.removeEventListener('blur', hush, true);
   }
+  window.dispatchEvent(new Event(KEYBOARD_CLOSED));
 }
