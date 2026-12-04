@@ -1292,6 +1292,9 @@ class SettingsAdmin:
         return {key: definition.get(key) for key in report_managers.NAME_FIELDS}
 
     def snapshot(self, c, bot, field):
+        row = H.bot(c, bot)
+        if row is None:
+            raise Problem("not_found", "Bot not found", 404)
         config = self._config(c, bot)
         if field == "owners":
             return _json(config["owner_ids"], []) if config["owner_ids"] is not None else None
@@ -1300,7 +1303,7 @@ class SettingsAdmin:
         if field == "co_owners":
             return BA.owner_ids(config["bot_owners"])
         if field == "model":
-            declared, row = _json(config["config"], {}), H.bot(c, bot)
+            declared = _json(config["config"], {}) or {}
             runtime = declared.get("runtime") or ""
             return {
                 "model": declared.get("model") or "",
@@ -1343,7 +1346,7 @@ class SettingsAdmin:
             return self.identity_of(self.definition(c, bot))
         if field == report_managers.KEY:
             return report_managers.switch_on(_json(config["config"], {}) or {})
-        raise ValueError(field)
+        raise Problem("unknown_setting", "This setting is no longer recognized", 409)
 
     def record(self, c, actor, bot, field, before, after, transition_id=None):
         if before == after:
@@ -1725,6 +1728,60 @@ class SettingsAdmin:
                 "undo what its manager bot changed, and what their own Assistant changed for them",
                 403,
             )
+
+    @staticmethod
+    def valid_undo_snapshot(field, value):
+        """Check the stored shapes the matching undo branches consume, including unset values."""
+        if field in ("owners", "co_owners"):
+            return (field == "owners" and value is None) or (
+                isinstance(value, list) and all(isinstance(owner, str) for owner in value)
+            )
+        if field == start_places.BOT_KEY:
+            return value is None or (type(value) is int and 1 <= value <= 256)
+        if value is None:
+            return field in ("access", "fallback", "task_model", report_managers.LIFECYCLE)
+        if not isinstance(value, dict):
+            return False
+
+        match field:
+            case "model":
+                return isinstance(value.get("model"), str) and all(
+                    value.get(key) is None or isinstance(value[key], str) for key in ("effort", "harness")
+                )
+            case "placement":
+                return value.get("runner_id") is None or isinstance(value["runner_id"], str)
+            case "access":
+                return all(
+                    isinstance(audience, dict)
+                    and all(
+                        isinstance(audience.get(key, []), list)
+                        and all(isinstance(member, str) for member in audience.get(key, []))
+                        for key in BA.LISTS
+                    )
+                    for audience in value.values()
+                )
+            case "fallback" | "task_model":
+                if field == "fallback" and not all(isinstance(value.get(key), str) for key in ("model", "harness")):
+                    return False
+                compact = value.get("compact_at")
+                return (compact is None or (type(compact) is int and compact > 0)) and all(
+                    value.get(key) is None or isinstance(value[key], str)
+                    for key in ("model", "harness", "effort", "reasoning_effort")
+                )
+            case "profile":
+                options = value.get("options")
+                return (value.get("profile") is None or isinstance(value["profile"], str)) and (
+                    options is None
+                    or (
+                        isinstance(options, dict)
+                        and set(options) <= {*profiles.FLAG_KEYS, *profiles.NUMBER_KEYS}
+                        and all(profiles._valid(key, val) for key, val in options.items())
+                    )
+                )
+            case "identity":
+                return all(isinstance(value.get(key), str) for key in ("display_name", "description"))
+            case _:
+                return field == report_managers.LIFECYCLE and isinstance(value.get("state"), str)
 
     def undo(self, c, who, change_id, body):
         change = c.execute("SELECT * FROM settings_changes WHERE id=?", (change_id,)).fetchone()
