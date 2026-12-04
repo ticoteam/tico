@@ -3,7 +3,6 @@ import { Field as BaseField } from '@base-ui/react/field';
 import { Input } from '@base-ui/react/input';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
-import { closingKeyboard } from '@/lib/keyboard';
 
 type IconName = ComponentProps<typeof Icon>['name'];
 
@@ -75,7 +74,7 @@ export function Field({
             {...control}
             aria-label={labelHidden ? label : undefined}
             onValueChange={onValueChange ? (v) => onValueChange(v) : undefined}
-            onBlur={onCommit ? (e) => closingKeyboard() || onCommit(e.currentTarget.value) : undefined}
+            onBlur={onCommit ? (e) => onCommit(e.currentTarget.value) : undefined}
             render={<textarea ref={(el) => void (own.current = el)} />}
           />
         ) : (
@@ -85,7 +84,7 @@ export function Field({
             type={type}
             aria-label={labelHidden ? label : undefined}
             onValueChange={onValueChange ? (v) => onValueChange(v) : undefined}
-            onBlur={onCommit ? (e) => closingKeyboard() || onCommit(e.currentTarget.value) : undefined}
+            onBlur={onCommit ? (e) => onCommit(e.currentTarget.value) : undefined}
             onKeyDown={
               onCommit
                 ? (e) => {
