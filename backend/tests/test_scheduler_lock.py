@@ -100,6 +100,16 @@ def watch(store, monkeypatch):
     return seen
 
 
+SLOT = "2026-09-10T10:00"  # the release hour at AT, in company time (release_hour.due)
+
+
+def release_slots(store):
+    """The release hour's fired slots (release_schedule_routes.FIRED)."""
+    with store.read() as c:
+        row = c.execute("SELECT value FROM registry_metadata WHERE key='release-schedule-fired'").fetchone()
+    return json.loads(row[0]) if row and row[0] else {}
+
+
 def test_tick_holds_the_write_lock_only_briefly_per_step(api, monkeypatch):
     store = api.app.state.store
     seed(store)
@@ -108,15 +118,14 @@ def test_tick_holds_the_write_lock_only_briefly_per_step(api, monkeypatch):
     # the timed tick, every run: fired in the first tick it was never timed, and timed only when that tick failed to
     # fire it, which made its scan of every open task (280 steps) a red now and then.
     scheduler.tick(AT - timedelta(seconds=10))
+    assert SLOT not in release_slots(store), "the release hour fired in the warm-up tick, outside the measurement"
     seen = watch(store, monkeypatch)
     started = time.monotonic()
     result = scheduler.tick(AT + timedelta(seconds=10))
     tick_ms = (time.monotonic() - started) * 1000
     assert not result["failures"]
     assert seen, "the tick writes its health row"
-    with store.read() as c:
-        fired = c.execute("SELECT value FROM registry_metadata WHERE key='release-schedule-fired'").fetchone()
-    assert fired and "2026-09-10T10:00" in json.loads(fired[0]), "the release hour did not fire in the timed tick"
+    assert SLOT in release_slots(store), "the release hour did not fire in the timed tick"
     worst = max(seen, key=lambda e: e["steps"])
     print(
         f"tick {tick_ms:.0f} ms, {len(seen)} write transactions, longest hold {max(e['ms'] for e in seen):.0f} ms, "
