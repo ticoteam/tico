@@ -543,7 +543,7 @@ describe('the root', () => {
       expect(call).toBeTruthy();
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull();
-      expect(within(screen.getByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Company' }).getAttribute('aria-current')).toBe('true');
+      expect(within(screen.getByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Page' }).getAttribute('aria-current')).toBe('true');
     } finally {
       Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true });
       window.dispatchEvent(new Event('resize'));
@@ -854,8 +854,8 @@ describe('the Agent bar @4857', () => {
     await waitFor(() => expect(lip('QA Owner').getAttribute('aria-current')).toBe('true'));
     // the menu up over the page, by way of Tico: the fold stays as it was
     fireEvent.click(lip('Tico'));
-    fireEvent.click(lip('Company'));
-    fireEvent.click(lip('Company'));
+    fireEvent.click(lip('Page'));
+    fireEvent.click(lip('Menu'));
     await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('menu'));
     act(() => void router.navigate({ to: '/tasks/$pipeline' as never, params: { pipeline: 'ops' } as never }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/ops'));
@@ -872,8 +872,8 @@ describe('the Agent bar @4857', () => {
     await waitFor(() => expect(lip('QA Owner').getAttribute('aria-current')).toBe('true'));
     // the menu up over the page, by way of Tico: the fold stays as it was
     fireEvent.click(lip('Tico'));
-    fireEvent.click(lip('Company'));
-    fireEvent.click(lip('Company'));
+    fireEvent.click(lip('Page'));
+    fireEvent.click(lip('Menu'));
     await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('menu'));
     act(() => void router.navigate({ to: '/tasks/$pipeline' as never, params: { pipeline: 'eng' } as never, search: { view: 'list' } as never }));
     await waitFor(() => expect(router.state.location.searchStr).toContain('view=list'));
@@ -891,8 +891,8 @@ describe('the Agent bar @4857', () => {
     await waitFor(() => expect(lip('QA Owner').getAttribute('aria-current')).toBe('true'));
     // the menu up over the page, by way of Tico: the fold stays as it was
     fireEvent.click(lip('Tico'));
-    fireEvent.click(lip('Company'));
-    fireEvent.click(lip('Company'));
+    fireEvent.click(lip('Page'));
+    fireEvent.click(lip('Menu'));
     await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('menu'));
     act(() => void router.navigate({ to: '/company/finance' as never }));
     await screen.findByRole('heading', { name: 'Finance' });

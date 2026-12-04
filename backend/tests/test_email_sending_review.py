@@ -520,7 +520,6 @@ def test_rehearsal_keeps_restrictions_but_discards_send_permits_and_proofs(inbox
     assert inbox.get("/api/v2/email/sends/" + pending["id"], headers=headers()).status_code == 200
     with inbox.app.state.store.transaction() as c:
         c.execute("INSERT INTO email_suppressed_recipients VALUES(?,?,?,?)", (BOX, CONTACT, "unsubscribe", H.now()))
-        c.execute("INSERT INTO email_legacy_automations VALUES('source-authorization','ana',1)")
     dest = tmp_path / "rehearsal" / "hub.sqlite"
     _, unclassified = devcopy.build(inbox.app.state.store.settings.db_path, dest)
     assert not unclassified
@@ -530,7 +529,6 @@ def test_rehearsal_keeps_restrictions_but_discards_send_permits_and_proofs(inbox
             "email_sends",
             "email_send_operations",
             "email_send_previews",
-            "email_legacy_automations",
         ):
             assert c.execute("SELECT count(*) FROM " + table).fetchone()[0] == 0
         assert c.execute("SELECT scope FROM email_sending_policies").fetchall() == [("company",)]

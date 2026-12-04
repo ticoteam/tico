@@ -442,7 +442,7 @@ def test_each_keyed_table_moves_in_one_statement_per_bot(api):
     for table, _column in bot_home_merge.KEYED:
         updates = [s for s in recorded.statements if s.startswith(f"UPDATE {table} ")]
         assert len(updates) <= 1, (table, updates)
-    assert sum(s.startswith("UPDATE thread_followups ") for s in recorded.statements) == 1
+    assert sum(s.startswith("UPDATE feedbacks ") for s in recorded.statements) == 1
 
 
 def test_a_private_runs_message_to_its_requester_with_no_room_named_lands_in_the_home(api, ops_rooms):

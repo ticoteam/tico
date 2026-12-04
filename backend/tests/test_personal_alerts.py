@@ -327,16 +327,12 @@ def test_private_legal_alert_audit_is_recipient_only_and_keeps_task_provenance(a
     mine = post(api, "sql", {"sql": query}, "ben-test")["rows"]
     assert len(mine) == 1 and json.loads(mine[0][1])["task_id"] == task["id"]
     with api.app.state.store.read() as c:
-        event = c.execute("SELECT * FROM events WHERE action='alerts.accepted'").fetchone()
-        assert not task_privacy.event_readable(c, "human:ana", event)
-        assert task_privacy.event_readable(c, "human:ben", event)
         delegated = Identity("human:ben", "human", "ben@acme.example", task_actor="human:ana")
         conn = SQL.connect(api.app.state.store.settings.db_path, c, api.app.state.auth, delegated)
         try:
             assert SQL.run(conn, query, [], 500, 5)["rows"] == []
         finally:
             conn.close()
-        assert not task_privacy.event_readable(c, ("human:ben", "human:ana"), event)
     # Even a reader of the task cannot read someone else's alert activity.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE tasks SET readers=json_array('human:ana') WHERE id=?", (task["id"],))

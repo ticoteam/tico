@@ -1100,19 +1100,6 @@ def _slug(value):
     return value[4:] if value.startswith("bot:") else value
 
 
-def event_is_sourceless(event):
-    """Whether a rule's `event` names events without a task: a catalog name marked so, or a prefix pattern
-    (`webhook.*`) that reaches one. A bare `*` stays what it is for messages."""
-    if event in SOURCELESS:
-        return True
-    return (
-        isinstance(event, str)
-        and event.endswith("*")
-        and event != "*"
-        and any(CAT.matches(event, name) for name in SOURCELESS)
-    )
-
-
 def _event_when(when, ctx):
     """Whether a row's `trigger` and `type` hold for this call; each is a word or a list, `type` with a trailing *."""
     for key, want in when.items():

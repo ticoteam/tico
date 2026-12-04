@@ -603,11 +603,6 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
 
 const marked = new Map<string, number>();
 
-/** Clear in-memory read marks (sign-out, stopLive, tests). */
-export function resetReadMarks(): void {
-  marked.clear();
-}
-
 /** Read up to `seq`. The highest mark wins on the server too, so only a higher one is sent. The timelines held for the
     thread take the new mark too, so a page opened again from them does not count what was read as new. */
 export function markRead(id: string, seq: number): void {

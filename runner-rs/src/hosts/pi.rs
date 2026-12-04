@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::oneshot::{base_env, int_of, Thread, Turn, Wire};
+use super::oneshot::{base_env, int_of, Thread, Turn};
 use super::{event, failed, hub_mcp_server_by_name, is_limit, Events, HostError, Settings};
 use crate::env::Env;
 use crate::util::{log, text_of, truthy};
@@ -618,10 +618,7 @@ fn assistant_text(message: &Value) -> String {
 
 pub struct Pi;
 
-impl Wire for Pi {
-    const NAME: &'static str = "pi";
-    const PROGRAM: &'static str = "pi";
-
+impl Pi {
     fn argv(cmd: &[String], thread_id: &str, t: &Thread, effort: Option<&str>) -> Vec<String> {
         let s = &t.settings;
         let mut argv = cmd.to_vec();
@@ -782,11 +779,6 @@ impl Wire for Pi {
             }
             _ => {}
         }
-    }
-
-    fn succeeded(rc: i32, turn: &Turn) -> bool {
-        // A model call that failed fails the turn even when pi exits 0, so a cap or a refused key is never a quiet "done".
-        !truthy(turn.extra.get("model_error")) && (rc == 0 || (turn.ended && turn.error.is_empty()))
     }
 }
 

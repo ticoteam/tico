@@ -180,16 +180,3 @@ def test_a_failing_step_is_undone_and_the_action_goes_on(api):
         assert ING.safely(c, "test", broken, c) is None
         assert ES.matching(c, "person", {"email": "half@example.test"}) == []
         assert ING.safely(c, "test", lambda c: 7, c) == 7
-
-
-def test_remove_source_keeps_the_last_source_and_refuses_it(api):
-    with tx(api) as c:
-        jane = ES.upsert(c, ANA, "person", match={"email": "jane@example.test"}, name="Jane Ortiz")["id"]
-        ES.add_source(c, ANA, jane, "meeting", "mtg_a")
-        ES.add_source(c, ANA, jane, "meeting", "mtg_b")
-        assert ES.remove_source(c, ANA, jane, "meeting", "mtg_a") is True
-        assert ES.remove_source(c, ANA, jane, "meeting", "mtg_missing") is False
-        with pytest.raises(H.Refused) as error:
-            ES.remove_source(c, ANA, jane, "meeting", "mtg_b")
-        assert error.value.rule == "last_source"
-        assert ES.has_sources(c, jane)

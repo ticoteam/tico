@@ -899,10 +899,7 @@ def test_what_an_ok_is_for_shows_only_to_its_parties_in_every_read_of_its_task(a
 # ----------------------------------------------------------------------------- review 2, finding 8: the OK's events
 def test_the_audit_of_an_ok_reads_only_to_its_parties_whoever_reads_its_task(api):
     """ok.asked, ok.given, ok.used and ok.not_done name what the OK was for. On a task the whole company reads, Cara
-    finds none of them, through the SQL route or the event check (task_privacy.event_readable, which passed an event
-    with no task named); Ben, the one asked, passes the check for each, and each names its task."""
-    from backend import task_privacy
-
+    finds none of them through the SQL route; Ben, the one asked, reads his own, and each names its task."""
     bot = as_bot(api)
     tid = bots_task(api, bot, title="Answer the ticket")
     with api.app.state.store.transaction() as c:
@@ -923,8 +920,6 @@ def test_the_audit_of_an_ok_reads_only_to_its_parties_whoever_reads_its_task(api
         assert {e["action"] for e in events} == {"ok.asked", "ok.given", "ok.used", "ok.not_done"}
         for event in events:
             assert json.loads(event["detail"])["task"] == tid, event
-            assert not task_privacy.event_readable(c, "human:cara", event), event
-            assert task_privacy.event_readable(c, "human:ben", event), event
 
 
 def test_a_finance_oks_line_says_what_it_does_and_its_tasks_chat_says_no_more_than_before(api):

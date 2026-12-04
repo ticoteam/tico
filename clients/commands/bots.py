@@ -344,54 +344,6 @@ def bot_copy(api, args):
 
 
 @tool(
-    "tico_bot_update_from_original",
-    "Bring a copy's instructions (AGENTS.md, skills, playbooks) up to date with the bot it was copied from, as the "
-    "person who asked you (they manage the copy): a file-level three-way merge, in one commit on the copy's repository. Answers the "
-    "original's diff since the copy, and either `updated`, `current`, or `conflicts` (nothing changed; settle each with the person, "
-    "edit the copy, commit, then call again with `resolved`). Runs on this computer.",
-    {
-        "bot": _s("The copy"),
-        "resolved": {
-            "type": "boolean",
-            "default": False,
-            "description": "You settled the conflicts by hand and committed: record that the copy is up to date",
-        },
-    },
-    required=("bot",),
-    writes=True,
-    local=True,
-)
-def bot_update_from_original(api, args):
-    from clients import botcopy
-
-    return botcopy.run_update(_as_person(api), args)
-
-
-@tool(
-    "tico_bot_suggest_to_original",
-    "Suggest a copy's changes to its instructions to the bot it was copied from, as the person who asked you: a "
-    "pull request on the original's repository when they may write to it and GitHub is connected, else a task for the original's owner "
-    "with the diff. A file the original changed too is held back. Runs on this computer.",
-    {
-        "bot": _s("The copy"),
-        "paths": {
-            "type": "array",
-            "items": {"type": "string"},
-            "description": "Only these files or folders (AGENTS.md, skills/x)",
-        },
-        "title": _s("The pull request's or task's title"),
-    },
-    required=("bot",),
-    writes=True,
-    local=True,
-)
-def bot_suggest_to_original(api, args):
-    from clients import botcopy
-
-    return botcopy.run_suggest(_as_person(api), args)
-
-
-@tool(
     "tico_skill_list",
     "Every skill on Library › Skills: the company's directory and the skills Tico ships with its roles (`source`: "
     "directory or tico), each with its job function (`metadata.function` in SKILL.md). `function` keeps one function "

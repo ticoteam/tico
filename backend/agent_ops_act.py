@@ -306,12 +306,8 @@ DO = _routes(
     ),
     ("POST", rf"bots/{_S}/tools/{_S}/(delete|update)"),
     ("DELETE", rf"bots/{_S}/tools/{_S}"),
-    # Copying a bot or a skill, bringing a copy up to date and suggesting its changes back: each is checked with the requester's own
-    # rights on the bots it names (backend/bot_copy.py).
-    (
-        "POST",
-        rf"bots/{_S}/(copy|copies|branches|update-from-original|suggest-to-original|skills/copy|repository-read-token)",
-    ),
+    # Copying a bot or a skill: each is checked with the requester's own rights on the bots it names (backend/bot_copy.py).
+    ("POST", rf"bots/{_S}/(copy|copies|branches|skills/copy|repository-read-token)"),
     # A Hermes bot (docs/hermes-agents.md): restoring an archived bot, pairing its profile with the code the connector
     # prints, and rotating or revoking its agent credential. The token itself never comes back to Agent Ops (the route).
     ("POST", rf"bots/{_S}/(archive|restore)"),

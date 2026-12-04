@@ -8,7 +8,6 @@ for a subagent, its type and model; never the call's arguments or output, so non
 """
 
 import json
-from datetime import timezone
 
 from fastapi import Request
 
@@ -142,18 +141,6 @@ def decision_note(actor, detail):
     return clip(detail.get("shown") or note.split("\n\n")[0], 400)
 
 
-# The job's state beside a recovery decision: a saved choice still waiting for its lane is held.
-JOB_WORDS = {
-    "uncertain": "Held",
-    "canceled": "Canceled",
-    "queued": "Queued",
-    "leased": "Running",
-    "running": "Running",
-    "input": "Running",
-    "completed": "Done",
-}
-
-
 def decided_by(actor):
     """Who made a recovery decision: Tico's own auto-reconcile, Agent Ops, a person, or another bot (an operator)."""
     return (
@@ -193,23 +180,6 @@ def recovery(c, job_ids):
                 "note": decision_note(r["actor"], {"note": r["note"]}),
             }
     return out
-
-
-def decision_label(decided, name):
-    """ "Canceled: dismissed by Agent Ops at 09:50Z, <note>": the job's state, the decision, who, when (UTC) and the
-    note, as one line. Once the job has moved to a later try the state is not this decision's, so the line says only
-    what was decided: "Resumed by Agent Ops at 09:50Z, <note>". `name` turns the decider's actor into a person's name."""
-    who = "Tico's auto-reconcile" if decided["by_kind"] == "tico" else name(decided["by"])
-    at = H.parse_ts(decided["at"])
-    at = at and at.astimezone(timezone.utc)
-    verb = "resumed" if decided["decision"] == "resume" else "dismissed"
-    state = decided.get("state")
-    line = (
-        (f"{JOB_WORDS.get(state, str(state).capitalize())}: {verb}" if state else verb.capitalize())
-        + f" by {who}"
-        + (f" at {at.strftime('%H:%M')}Z" if at else "")
-    )
-    return line + (f", {decided['note']}" if decided.get("note") else "")
 
 
 def next_step(attempt, tries, job, decisions, retries):

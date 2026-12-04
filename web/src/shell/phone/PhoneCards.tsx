@@ -1,7 +1,8 @@
-/* The phone: the page, three cards that can stand over it (Tico, the menu, an open chat) and one bar of icons at the
-   bottom: Search · Tico · Company · Agent. Company is the page you are on; Agent is the open chat, there only while one
-   is. A task opens over all of it (the task modal). Which card is up is device state: a tap on the bar changes it and
-   adds nothing to the history, so Back is navigation only. */
+/* The phone: the page, three cards that can stand over it (Tico, the menu, an open chat) and one bar of five icons at
+   the bottom, always in this order: Search · Menu · Tico · Page · Agent. Menu, Tico and Agent each bring their own card
+   up; Page puts any card down. Agent is always there so nothing shifts: on a page with no owner's chat it is dimmed
+   and does nothing (aria-disabled). A task opens over all of it (the task modal). Which card is up is device state: a
+   tap on the bar changes it and adds nothing to the history, so Back is navigation only. */
 import { useRouter } from '@tanstack/react-router';
 import { createContext, use, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
@@ -29,9 +30,9 @@ export interface PhoneCardsProps {
   tico: ReactNode;
   /** The menu's card. */
   menu: ReactNode;
-  /** An open chat: the task's agent, a teammate's DM, a side thread or the page owner's. The Agent icon shows with it. */
+  /** An open chat: the task's agent, a teammate's DM, a side thread or the page owner's. It turns the Agent icon on only with `chatKey` (the page's own chat). */
   chat?: ReactNode;
-  /** What the Company and Agent icons show: the company's mark, the chat's face. */
+  /** What the Menu and Agent icons show: the company's mark (with what waits on you), the chat's face. */
   faces?: { company?: ReactNode; chat?: ReactNode };
   /** The chat's name, read by screen readers ("Finance Owner"). */
   labels?: { chat?: string };
@@ -39,7 +40,9 @@ export interface PhoneCardsProps {
       a chat (`chat=`) or the person raises it. */
   tucked?: boolean;
   /** Whose chat it is (the Agent bar's page key): when it changes, the chat card is set again from `tucked` and the
-      address, even when they are the same as before. A card put down by hand stays down until then. */
+      address, even when they are the same as before. A card put down by hand stays down until then. Set only for the
+      page's own chat (its owner's, an agent's own page), so it is also what turns the Agent icon on: a chat opened on
+      its own (support, a DM by `chat=`) comes up as its card but leaves Agent dimmed, reached again by its own control. */
   chatKey?: string;
   /** Search, from the bar. */
   onSearch?: () => void;
@@ -87,10 +90,19 @@ function toLatest(scrollers: HTMLElement[], frames = 12): void {
   if (moved && frames > 1) requestAnimationFrame(() => toLatest(scrollers, frames - 1));
 }
 
-/** One icon on the bar: no words, its name read by screen readers; the one for what is on screen is marked current. */
-function Tab({ name, label, on = false, onClick, children }: { name: string; label: string; on?: boolean; onClick: () => void; children: ReactNode }) {
+/** One icon on the bar: no words, its name read by screen readers; the one for what is on screen is marked current.
+    An off one keeps its place and its focus stop, marked aria-disabled, and does nothing. */
+function Tab({ name, label, on = false, off = false, onClick, children }: { name: string; label: string; on?: boolean; off?: boolean; onClick?: () => void; children: ReactNode }) {
   return (
-    <button className={`tab tab-${name}`} type="button" aria-label={label} title={label} aria-current={on || undefined} onClick={onClick}>
+    <button
+      className={`tab tab-${name}`}
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-current={on || undefined}
+      aria-disabled={off || undefined}
+      onClick={off ? undefined : onClick}
+    >
       {children}
     </button>
   );
@@ -137,8 +149,13 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
 
   // ---------- focus and the callback: everything that follows a change of card ----------
   const was = useRef<PhoneCard>('none');
+  // a card put down with the focus in it gives the focus back to the bar. Decided before it goes: a box in a card turned
+  // inert can lose the focus (the browser's fix-up) before the effect below runs.
+  const giveBack = useRef(false);
   useEffect(() => {
     const prev = was.current;
+    const back = giveBack.current;
+    giveBack.current = false;
     if (prev === card) return;
     was.current = card;
     onCardChange?.(card);
@@ -147,12 +164,21 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     const up = card === 'none' ? null : el.querySelector<HTMLElement>(`:scope > .ly-${card}`);
     // a card that came up with the cursor already in it (Tico's box, from the bar) keeps it there
     if (up && !up.contains(document.activeElement)) up.focus({ preventScroll: true });
-    else if (!up && prev !== 'none' && el.querySelector(`:scope > .ly-${prev}`)?.contains(document.activeElement))
-      el.querySelector<HTMLElement>(':scope > .tabbar [aria-current]')?.focus({ preventScroll: true });
+    else if (!up && prev !== 'none' && (back || el.querySelector(`:scope > .ly-${prev}`)?.contains(document.activeElement))) {
+      const tab = el.querySelector<HTMLElement>(':scope > .tabbar [aria-current]');
+      if (!tab) return;
+      // a box typed in kept the bar hidden (data-typing): it is shown first, or the focus does not take. The focusin
+      // that follows sets the typing state again from the tab, a field no more.
+      delete el.dataset.typing;
+      tab.focus({ preventScroll: true });
+    }
   }, [card, onCardChange]);
 
   const raise = (next: Slot) => setCard(next);
-  const tuck = () => setCard('none');
+  const tuck = () => {
+    giveBack.current = !!root.current?.querySelector(':scope > .ly.is-up')?.contains(document.activeElement);
+    setCard('none');
+  };
   useEffect(() => {
     foldHand = (sheet, folded) => {
       if (sheet !== 'tico') return;
@@ -179,8 +205,6 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     toLatest([...(ly?.querySelectorAll<HTMLElement>('[data-scroll], .chat-body') ?? [])]);
     raise('tico');
   };
-  // Company: from a card, back to the page; on the page, the menu (and the menu back to the page)
-  const toCompany = () => setCard(card === 'none' ? 'menu' : 'none');
 
   // ---------- the keyboard: the card being typed in rides it and keeps its last line in view ----------
   useEffect(() => {
@@ -293,17 +317,25 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
             >
               <Icon name="search" />
             </Tab>
+            <Tab name="menu" label="Menu" on={card === 'menu'} onClick={() => raise('menu')}>
+              {faces.company ?? <Icon name="company" />}
+            </Tab>
             <Tab name="tico" label="Tico" on={card === 'tico'} onClick={typeToTico}>
               <Dot size={TICO_MARK} />
             </Tab>
-            <Tab name="company" label="Company" on={card === 'none' || card === 'menu'} onClick={toCompany}>
-              {faces.company ?? <Icon name="company" />}
+            <Tab name="page" label="Page" on={card === 'none'} onClick={tuck}>
+              <Icon name="file" />
             </Tab>
-            {chat ? (
+            {chat && chatKey !== undefined ? (
               <Tab name="agent" label={labels.chat ?? 'Agent'} on={card === 'chat'} onClick={() => raise('chat')}>
-                {faces.chat ?? <Icon name="message" />}
+                {/* the face comes out as Tico hands work on (phone.css) */}
+                <span className="tab-face">{faces.chat ?? <Icon name="message" />}</span>
               </Tab>
-            ) : null}
+            ) : (
+              <Tab name="agent" label="Agent" off>
+                <Icon name="message" />
+              </Tab>
+            )}
           </nav>
         </div>
       </DockSlot>

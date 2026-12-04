@@ -674,7 +674,7 @@ function AccountRows({ me, email }: { me: MenuMate; email: string }) {
 }
 
 /* The company's mark, and the Flow mark when something waits on you (from the same read as the menu's count): on the
-   phone's Company icon. */
+   phone's Menu icon. */
 function CompanyMark() {
   const { data: config } = useQuery(configQuery);
   const flow = useForYouCount();

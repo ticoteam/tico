@@ -1562,17 +1562,6 @@ def test_org_models_reaches_its_tool_and_is_not_renamed(monkeypatch, capsys):
     assert "is now" not in capsys.readouterr().err
 
 
-def test_check_names_leaves_every_org_subcommand_alone():
-    """`tico bot check-names --fix` rewrites old spellings; `tico org <sub>` is live, so none of them is rewritten."""
-    import json
-    from pathlib import Path
-
-    exempt = json.loads((Path(hubcli.__file__).with_name("renames.json")).read_text())["commands_exempt"]
-    org = next(a for a in hubcli.parser()._actions if getattr(a, "choices", None) and "org" in a.choices)
-    subs = next(a for a in org.choices["org"]._actions if getattr(a, "choices", None)).choices
-    assert {("org", sub) for sub in subs} <= {tuple(e) for e in exempt}
-
-
 def test_chat_send_runs_message_send_with_a_notice(monkeypatch):
     """`tico chat send` was the same as `tico message send`; the old line runs it, harness commands included."""
     argv, said = hubcli.rename_argv(["chat", "send", "ops", "/compact", "--conversation", "c1", "--command"])

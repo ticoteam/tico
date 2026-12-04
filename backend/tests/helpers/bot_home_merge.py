@@ -75,7 +75,6 @@ log = logging.getLogger("backend.bot_home_merge")
 
 # Tables whose `column` names the room, moved to the Home with it. A table a release does not have is skipped.
 KEYED = (
-    ("thread_followups", "conversation_id"),
     ("feedbacks", "conversation_id"),
     ("bot_files", "conversation_id"),
     ("credential_requests", "conversation_id"),

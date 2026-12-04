@@ -1,6 +1,6 @@
-//! What pi's JSON lines mean (hosts/pi.rs, its `Wire`), and the thread and turn state they fill in. The host that ran
-//! one harness process per turn on a `Wire` went with Cursor's agent, which now runs on the generic ACP host
-//! (hosts/acp_host.rs); pi keeps its own process pool.
+//! The thread and turn state pi's JSON lines fill in (hosts/pi.rs reads the lines). The host that ran one harness
+//! process per turn went with Cursor's agent, which now runs on the generic ACP host (hosts/acp_host.rs); pi keeps its
+//! own process pool.
 
 use serde_json::Value;
 
@@ -38,20 +38,6 @@ impl Turn {
     pub fn emit(&mut self, kind: &'static str, fields: Value) {
         self.out.push((kind, fields));
     }
-}
-
-pub trait Wire: Send + Sync + 'static {
-    /// The host's name in its messages ("pi host is not running").
-    #[allow(dead_code)] // pi.rs names itself; nothing reads it since the per-turn host went
-    const NAME: &'static str;
-    /// The program, in "could not start {program}" and "{program} exited {rc}".
-    #[allow(dead_code)] // as NAME
-    const PROGRAM: &'static str;
-    fn argv(cmd: &[String], thread_id: &str, t: &Thread, effort: Option<&str>) -> Vec<String>;
-    fn env(settings: &Settings) -> Env;
-    fn on_event(msg: &Value, turn: &mut Turn);
-    #[allow(dead_code)] // as NAME: pi's pool decides a turn's end itself
-    fn succeeded(rc: i32, turn: &Turn) -> bool;
 }
 
 /// Python's `int(value or 0)` for a usage count; anything else is 0.
