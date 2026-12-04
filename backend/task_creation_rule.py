@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import logging
 import threading
 from typing import Any
+import uuid
 import weakref
 
 from clients import judge as J
@@ -32,6 +33,7 @@ DEADLINE = 10
 CONCURRENCY = 8  # isolated pool apart from org_rule_check gates
 MAX_TEXT = 1500  # title + body excerpt sent to Decide
 ACTION = "task.for_person"
+DECIDE_ACTION = "decide.task_create"
 
 _POOLS: weakref.WeakKeyDictionary[Any, Calls] = weakref.WeakKeyDictionary()
 _LOCK = threading.Lock()
@@ -133,6 +135,15 @@ def _excerpt(title: Any, body: Any) -> str:
     return text if len(text) <= MAX_TEXT else text[: MAX_TEXT - 1] + "…"
 
 
+def _quota_full(c: Any, person: str) -> bool:
+    """Whether `person`'s deterministic `task.for_person` limit is already full (avoid spending Decide calls)."""
+    scope = f"person:{H.actor_id(person)}"
+    for win, cap in (limits.CEILINGS.get(ACTION) or {}).items():
+        if cap > 0 and limits.count(c, scope, ACTION, limits.WINDOWS[win]) >= cap:
+            return True
+    return False
+
+
 def preflight(
     store: Any,
     primary_engine: Any,
@@ -154,6 +165,9 @@ def preflight(
             return None
         rules = org_rules.task_creation_rules(c, who.actor, person)
         versions = tuple((str(r["id"]), int(r.get("version") or 1)) for r in rules)
+        if _quota_full(c, person):
+            # Deterministic limit will refuse at commit ($0 Decide spent).
+            return Verdict(who.actor, person, versions, False, "", "", "", "quota_full")
         if not rules:
             return Verdict(who.actor, person, (), False, "", "", "", "no_rules")
         if over_spend_cap(c, store.settings) is not None:
@@ -175,11 +189,19 @@ def preflight(
 
     saw_unsure = False
     for rule in enforcing:
-        ask_text = str(rule.get("text") or "").strip()
+        ask_text = str(rule.get("text") or "").strip()[: monitor_core.ASK_CHARS]
         if not ask_text:
             continue
         questions = monitor_core.built(ask_text)
+        action_id = f"{DECIDE_ACTION}:{uuid.uuid4().hex}"
+        with store.transaction() as c:
+            taken = limits.take(c, action_id, {"company": DECIDE_ACTION})
+        if isinstance(taken, limits.Limited):
+            return Verdict(who.actor, person, versions, False, "", "", "", "failed_open")
         raw_res, error = _ask(pool, engine, state, questions, LABEL)
+        if error in REFUSED or error in monitor_core.UNSENT:
+            with store.transaction() as c:
+                limits.release_action(c, action_id)
         if error in REFUSED:
             return Verdict(who.actor, person, versions, False, "", "", "", "failed_open")
         result: dict[str, Any] | None = dict(raw_res) if isinstance(raw_res, dict) else None

@@ -3424,13 +3424,11 @@ def rule_hold_send(request: Request, hold_id: str, body: HoldSend, deps: Injecte
                 LOG.warning("Hold replay preflight failed: %s", type(exc).__name__)
     from . import ask_ingest
 
-    return ask_ingest.judged(
-        store,
-        ingest.ingest if isinstance(ingest, ReplayPreparation) else ingest,
-        lambda: mutate(
-            request, body, lambda c: send(c, who, hold_id, body.nonce, ingest, table, check, auth, audience)
-        ),
+    prep = ingest.ingest if isinstance(ingest, ReplayPreparation) else ingest
+    run = lambda: mutate(
+        request, body, lambda c: send(c, who, hold_id, body.nonce, ingest, table, check, auth, audience)
     )
+    return ask_ingest.judged(store, prep, run) if isinstance(prep, dict) else run()
 
 
 @router.post(

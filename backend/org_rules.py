@@ -146,6 +146,8 @@ def _where_terms(c, value):
             )
         if term not in out:
             out.append(term)
+    if TASK_FOR_PERSON in out and len(out) > 1:
+        raise Problem("validation", "kind:task_for_person cannot be combined with other Where terms", 422)
     return out
 
 
@@ -676,7 +678,7 @@ def matching(c, author, recipients=(), place=None):
     out = []
     for row in _active(c):
         # A structured rule (toward_scope) is checked in code by backend/entities/rules.py; the judge never reads it.
-        if row["toward_scope"]:
+        if row["toward_scope"] or TASK_FOR_PERSON in (row.get("where") or ()):
             continue
         if not _hits(row["who"], author_key) or not _where_hits(row["where"], place):
             continue
@@ -1073,6 +1075,27 @@ def _exact_fits(toward, check):
         raise Problem("validation", NO_EXACT_WITH_TOWARD, 422)
 
 
+def _task_for_person_fits(where, text, if_broken, exact_check):
+    """Enforce the dedicated Task Creation Rule contract on add and edit: plain-English text <= 500 chars,
+    if_broken='block', no exact_check, and kind:task_for_person alone."""
+    if TASK_FOR_PERSON not in (where or ()):
+        return
+    from . import monitor_core
+
+    if len(where) > 1:
+        raise Problem("validation", "kind:task_for_person cannot be combined with other Where terms", 422)
+    if len(str(text or "").strip()) > monitor_core.ASK_CHARS:
+        raise Problem(
+            "validation",
+            f"A task creation rule must be at most {monitor_core.ASK_CHARS} characters",
+            422,
+        )
+    if if_broken != "block":
+        raise Problem("validation", "A task creation rule uses if_broken=block", 422)
+    if exact_check:
+        raise Problem("validation", "A task creation rule does not take an exact_check", 422)
+
+
 def _exact_json(value):
     check = exact_check_in(value)
     return _json(check) if check else None
@@ -1133,7 +1156,10 @@ def add_rule(c, auth, who, body):
     )
     where = _where_terms(c, body.get("where"))
     toward, applies = _structured_terms(body.get("toward_scope"), body.get("applies_when"))
-    _exact_fits(toward, exact_check_in(body.get("exact_check")))
+    exact_parsed = exact_check_in(body.get("exact_check"))
+    _exact_fits(toward, exact_parsed)
+    if_broken_val = _if_broken(body.get("if_broken") or "block")
+    _task_for_person_fits(where, text, if_broken_val, exact_parsed)
     # A bot's add is a suggestion, and so is a person's add they may not manage (the rule is theirs to suggest). Whoever may
     # manage the rule, Everyone included, makes it active at once.
     status = "active" if who.role != "bot" and may_manage(c, auth, who, scope, ctx) else "suggested"
@@ -1224,6 +1250,10 @@ def edit_rule(c, auth, who, rule_id, body):
         changes["source_entity_id"] = _source_named(c, body["source_id"])
     final_check = json.loads(changes["exact_check"] or "null") if "exact_check" in changes else row["exact_check"]
     _exact_fits(row["toward_scope"], final_check)  # the check the rule ends with
+    final_where = json.loads(changes["where_terms"]) if "where_terms" in changes else (row.get("where") or [])
+    final_text = changes.get("text", row["text"])
+    final_broken = changes.get("if_broken", row["if_broken"])
+    _task_for_person_fits(final_where, final_text, final_broken, final_check)
     if not changes:
         return view(c, auth, who, row, ctx, quote=False)
     before = _core(row)

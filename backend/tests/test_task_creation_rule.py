@@ -48,7 +48,7 @@ class PlainDecide:
 
 def _snapshot(api):
     with api.app.state.store.read() as c:
-        return {
+        snap = {
             table: [tuple(r) for r in c.execute(f"SELECT * FROM {table} ORDER BY rowid")]
             for table in (
                 "tasks",
@@ -59,9 +59,16 @@ def _snapshot(api):
                 "refusals",
                 "holds",
                 "org_rule_holds",
-                "limit_hits",
             )
         }
+        snap["limit_hits"] = [
+            tuple(r)
+            for r in c.execute(
+                "SELECT * FROM limit_hits WHERE action <> ? ORDER BY rowid",
+                (TCR.DECIDE_ACTION,),
+            )
+        ]
+        return snap
 
 
 def test_task_creation_rule_is_preseeded_editable_removable_and_listed(api):
@@ -103,6 +110,8 @@ def test_refused_bot_task_returns_422_ask_refused_with_zero_task_question_or_hol
     assert "Just a status FYI" in err["detail"]
     assert _snapshot(api) == before
     assert len(model.calls) == 1
+    with api.app.state.store.read() as c:
+        assert limits.count(c, "company", TCR.DECIDE_ACTION, 3600) == 1
 
 
 def test_legitimate_bot_task_commits_question_and_charges_task_for_person_limit(api, time_machine):
@@ -348,3 +357,105 @@ def test_normal_company_block_rule_still_holds_independently_of_task_creation_ru
     assert [rule["text"] for rule in r.json()["held"]["rules"]] == ["Never mention the secret launch codename."]
     with api.app.state.store.read() as c:
         assert limits.count(c, "person:ben", TCR.ACTION, 3600) == 0  # held create never charges task.for_person!
+
+    # Clicking Send anyway on that hold when the Task Creation Rule refuses returns clean 422 ask_refused (NOT 500!).
+    hold_id = r.json()["held"]["id"]
+    hold_view = api.get(f"/api/v2/rule-holds/{hold_id}", headers=headers("ana-test")).json()
+    api.app.state.judge = PlainDecide(noul=0.95, reason="Still an FYI")
+    sent = api.post(
+        f"/api/v2/rule-holds/{hold_id}/send",
+        json={"nonce": hold_view["nonce"]},
+        headers=headers("ana-test"),
+    )
+    assert sent.status_code == 422 and sent.json()["error"]["code"] == "ask_refused", sent.text
+
+
+def test_task_creation_rule_validation_and_zero_decide_cost_when_quota_full(api):
+    # Validation: > 500 chars, mixed where, warn, and exact_check are refused on kind:task_for_person.
+    base = {"kind": "internal", "who": {"all_bots": True}, "where": [OR.TASK_FOR_PERSON], "if_broken": "block"}
+    assert api.post("/api/v2/rules", json={**base, "text": "x" * 501}, headers=headers("ana-test")).status_code == 422
+    assert (
+        api.post(
+            "/api/v2/rules",
+            json={**base, "text": "No FYIs", "where": [OR.TASK_FOR_PERSON, "kind:dm"]},
+            headers=headers("ana-test"),
+        ).status_code
+        == 422
+    )
+    assert (
+        api.post(
+            "/api/v2/rules",
+            json={**base, "text": "No FYIs", "if_broken": "warn"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 422
+    )
+
+    # When Ben's task.for_person hourly quota is already full, preflight spends ZERO Decide calls!
+    model = PlainDecide(noul=0.05)
+    api.app.state.judge = model
+    token = bot_token(api, "ops")
+    for i in range(3):
+        assert (
+            api.post(
+                "/api/v2/tasks",
+                json={"owner": "ben", "title": f"Work {i}", "body": "Real work."},
+                headers=headers(token),
+            ).status_code
+            == 200
+        )
+    calls_before = len(model.calls)
+    r4 = api.post(
+        "/api/v2/tasks",
+        json={"owner": "ben", "title": "Work 3", "body": "Over quota."},
+        headers=headers(token),
+    )
+    assert r4.status_code == 422 and r4.json()["error"]["code"] == "ask_refused"
+    assert len(model.calls) == calls_before  # $0 Decide spent when quota already full!
+
+
+def test_company_block_activated_during_preflight_is_not_skipped(api):
+    """If a company Block rule is added while Task Creation Rule preflight is running, commit catches `moved` and
+    re-checks company rules instead of letting the task slip through unchecked."""
+    token = bot_token(api, "ops")
+    added = False
+
+    def activate_block_during_preflight():
+        nonlocal added
+        if not added:
+            added = True
+            api.post(
+                "/api/v2/rules",
+                json={
+                    "kind": "internal",
+                    "text": "Never mention Project Orion.",
+                    "who": {"all_bots": True},
+                    "if_broken": "block",
+                },
+                headers=headers("ana-test"),
+            )
+
+    def fake_judge(state, questions, label=None):
+        if label and label.startswith("rule-check@"):
+            return {
+                "model": "jev-1.14",
+                "usage": {"input_tokens": 100, "output_tokens": 10},
+                "ms": 20,
+                "answers": {qid: {"type": "noul", "noul": 0.95} for qid in questions},
+            }
+        activate_block_during_preflight()
+        return {
+            "model": "jev-1.14",
+            "usage": {"input_tokens": 100, "output_tokens": 10},
+            "ms": 20,
+            "answers": {"holds": {"type": "noul", "noul": 0.05}},
+        }
+
+    api.app.state.judge = fake_judge
+    r = api.post(
+        "/api/v2/tasks",
+        json={"owner": "ben", "title": "Project Orion update", "body": "Needs approval."},
+        headers=headers(token),
+    )
+    assert r.status_code == 200, r.text
+    assert r.json().get("held") and r.json()["held"]["outcome"] == "blocked"

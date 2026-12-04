@@ -50,6 +50,11 @@ class ClaimGone(Exception):
     write: the write is rolled back and the route judges the filing before trying again."""
 
 
+class CompanyRuleMoved(Exception):
+    """A company Block/Escalate rule changed between preflight and commit (`org_rule_check.apply` answered `moved`);
+    the route re-runs company rule preflight outside the write and retries."""
+
+
 from .api_answers.tasks import TaskDeleted, TaskDetail, TaskResult, TaskRunModelResult
 
 from . import models as M
@@ -73,6 +78,7 @@ class Services:
     rule_public: Callable[..., Any]
     rule_target: Callable[..., Any]
     rule_update_check: Callable[..., Any]
+    preflight_actor: Callable[..., Any]
     saved_retry: Callable[..., Any]
     settings_admin: Any
     task_create: Callable[..., Any]
@@ -95,6 +101,7 @@ def wire(
     rule_public: Callable[..., Any],
     rule_target: Callable[..., Any],
     rule_update_check: Callable[..., Any],
+    preflight_actor: Callable[..., Any],
     saved_retry: Callable[..., Any],
     settings_admin: Any,
     task_create: Callable[..., Any],
@@ -114,6 +121,7 @@ def wire(
         rule_public=rule_public,
         rule_target=rule_target,
         rule_update_check=rule_update_check,
+        preflight_actor=preflight_actor,
         saved_retry=saved_retry,
         settings_admin=settings_admin,
         task_create=task_create,
@@ -540,6 +548,8 @@ def core(
             if routed:
                 raise Problem("route", ROUTED_HELD, 422)  # no hold: Send anyway could pick someone it never judged
             return org_rule_check.answer(rule_gate)
+        if rule_gate and rule_gate.get("moved"):
+            raise CompanyRuleMoved()
         if hidden:
             raise Problem("primary_link", IS.ALREADY_FILED, 409)
         if found:
@@ -925,12 +935,25 @@ def core(
             return False
         return True
 
+    def preflight_actor(who_in, request_id):
+        """Resolve `request_id` delegation read-only before preflight so the first quality check runs for the
+        effective actor instead of spending budget under the incoming identity."""
+        handoff = who_in.role == "bot" and who_in.actor != "bot:" + AGENT_OPS and not who_in.via
+        if not request_id or handoff or who_in.via == "assistant":
+            return who_in
+        try:
+            with store.read() as c:
+                return delegated_identity(c, who_in, request_id, new_task=True)
+        except Problem:
+            return who_in
+
     def rule_prepare_task(store_, bot, replay):
         body = replay.get("body") or {}
+        eff = preflight_actor(bot, body.get("request_id"))
         verdict = task_creation_rule.preflight(
             store_,
             app.state.judge,
-            bot,
+            eff,
             body.get("owner"),
             body.get("title"),
             body.get("body"),
@@ -1095,6 +1118,7 @@ def core(
         rule_public=rule_public,
         rule_target=rule_target,
         rule_update_check=rule_update_check,
+        preflight_actor=preflight_actor,
         saved_retry=saved_retry,
         settings_admin=settings_admin,
         task_create=task_create,
@@ -1492,9 +1516,9 @@ def create_task(request: Request, body: M.TaskFile):
 
     def check_for(person):
         owner = person or body.owner
-        s.cap_before_preflight(request, who, owner, body.parent, body.primary_link, body.request_id)
-        if saved and body.route:
+        if saved:
             return None
+        s.cap_before_preflight(request, who, owner, body.parent, body.primary_link, body.request_id)
         result = s.rule_check(
             who,
             "task_create",
@@ -1503,6 +1527,7 @@ def create_task(request: Request, body: M.TaskFile):
                 s.rule_target(c, who, owner),
                 *(org_rule_check.company(c) if s.rule_public(body) else []),
             ],
+            track_route=bool(org_rule_check.author_of(who, deps.settings.assistant_bot) and s.rule_create_text(body)),
         )
         if body.route and org_rule_check.holds(result):
             raise Problem("route", ROUTED_HELD, 422)
@@ -1528,13 +1553,14 @@ def create_task(request: Request, body: M.TaskFile):
     close_read = None if saved or held or org_rule_check.holds(rc) else lookup_close()
     if body.route:
         rc = check_for(routed_to)
+    eff_who = who if saved else s.preflight_actor(request.state.identity, body.request_id)
     verdict = (
         None
         if org_rule_check.holds(rc) or saved or held or body.route
         else task_creation_rule.preflight(
             store,
             request.app.state.judge,
-            request.state.identity,
+            eff_who,
             body.owner,
             body.title,
             body.body,
@@ -1567,6 +1593,7 @@ def create_task(request: Request, body: M.TaskFile):
 
     judged_flag = not held or org_rule_check.holds(rc)
     stale_retries = 0
+    moved_retries = 0
     while True:
         try:
             return attempt(verdict, judged_flag)  # a held create is never judged
@@ -1576,10 +1603,11 @@ def create_task(request: Request, body: M.TaskFile):
             close_read = lookup_close()
             if body.route:
                 rc = check_for(routed_to)
+            eff_who = s.preflight_actor(request.state.identity, body.request_id)
             verdict = task_creation_rule.preflight(
                 store,
                 request.app.state.judge,
-                request.state.identity,
+                eff_who,
                 body.owner,
                 body.title,
                 body.body,
@@ -1587,6 +1615,13 @@ def create_task(request: Request, body: M.TaskFile):
                 assistant_bot=deps.settings.assistant_bot,
             )
             judged_flag = True
+        except CompanyRuleMoved:
+            if moved_retries >= 1:
+                raise Problem("rule_changed", "Company rules changed while filing; try again.", 409) from None
+            moved_retries += 1
+            rc = check_for(routed_to if body.route else None)
+            if org_rule_check.holds(rc):
+                verdict = None
         except task_creation_rule.StaleVerdict as stale:
             if stale_retries >= 1:
                 raise Problem("rule_changed", "Task creation rules changed while filing; try again.", 409) from None
