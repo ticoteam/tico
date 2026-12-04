@@ -67,7 +67,7 @@ class StageRuleFields(Contract):
     timer: dict[str, Any] | None = None
     cond: dict[str, Any] | None = None
     jev: str | None = Field(default=None, max_length=TEXT_MAX)
-    then: Literal["block", "tell_manager", "tell_owner", "move_back", "skip"] | None = None
+    then: Literal["block", "tell_manager", "skip", "monitor"] | None = None
     then_params: dict[str, Any] | None = None
     reason: str | None = Field(default=None, max_length=TEXT_MAX)
 
@@ -80,11 +80,23 @@ class StagePreviewSkip(Contract):
     question: str = Field(min_length=1, max_length=TEXT_MAX)
 
 
+class StagePreviewWatchRule(Contract):
+    """A plain sweep Rule (saved or draft) evaluated on the stage's preview sample."""
+
+    id: str | None = Field(default=None, max_length=100)
+    name: str = Field(default="", max_length=NAME_MAX)
+    ask: str = Field(default="", max_length=500)
+    do: Literal["wake_owner", "tell_manager", "leave_alone"] = Field(default="wake_owner")
+    timer: dict[str, Any] = Field(default_factory=lambda: {"kind": "quiet", "hours": 2})
+    cond: dict[str, Any] = Field(default_factory=dict)
+
+
 class StagePreview(Contract):
-    """A draft to try on a stage's recent tasks: a Skip this stage when question, a decision model check, or both."""
+    """A draft to try on a stage's recent tasks: Skip, Leave check, and/or watch Rules on the same readable sample."""
 
     skip_rule: StagePreviewSkip | None = None
     check_rubric: str | None = Field(default=None, max_length=TEXT_MAX)
+    watch_rules: list[StagePreviewWatchRule] | None = Field(default=None, max_length=20)
     limit: int = Field(default=5, ge=1, le=5, description="Recent tasks to try it on, at most 5")
 
 
@@ -457,10 +469,6 @@ def stage_rules_edit(request: Request, rule_id: str, body: StageRuleEdit, deps: 
         row = _row(c, rule_id)
         if row.get("retired_at"):
             raise Problem("conflict", "This rule is retired.", 409)
-        if row.get("then") == SR.MONITOR:
-            # A Monitor changes only where its typed questions are previewed: here it is only retired, never moved
-            # to another place or given a timer no preview saw.
-            raise Problem("disabled", "A Monitor is not changed here: retire it instead.", 422)
         if row["revision"] != body.revision:
             raise Problem("conflict", "The rule changed since you read it. Read it again.", 409)
         fields = _checked(c, body.model_dump())
@@ -572,19 +580,32 @@ def stage_preview(request: Request, pipeline_id: str, stage_id: str, body: Stage
     auth = deps.auth
     who: Any = request.state.identity
     auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
-    if body.skip_rule is None and body.check_rubric is None:
-        raise Problem("validation", "Send a skip_rule, a check_rubric or both", 422)
+    if body.skip_rule is None and body.check_rubric is None and not body.watch_rules:
+        raise Problem("validation", "Send a skip_rule, a check_rubric, watch_rules, or a combination", 422)
     with _read(store) as c:
         _pipeline_row(c, pipeline_id)
         if not H.is_bot(who.actor):
             _refuse_unless(c, who.actor, pipeline_id)
-        if judge.over_spend_cap(c, store.settings) is not None:  # pyright: ignore[reportUnknownMemberType]
+        watch_drafts = [r.model_dump() for r in (body.watch_rules or [])]
+        needs_decide = (
+            body.skip_rule is not None
+            or body.check_rubric is not None
+            or any(str(r.get("ask") or "").strip() for r in watch_drafts)
+        )
+        if needs_decide and judge.over_spend_cap(c, store.settings) is not None:  # pyright: ignore[reportUnknownMemberType]
             raise Problem("spend_cap", judge.FAILED["spend_cap"], 429)
         question = body.skip_rule.question if body.skip_rule else None
-        answer, jobs = preview.preview(c, who, auth, pipeline_id, stage_id, question, body.check_rubric, body.limit)
+        answer, jobs, watch_jobs = preview.preview(
+            c, who, auth, pipeline_id, stage_id, question, body.check_rubric, body.limit, watch_rules=watch_drafts
+        )
     judged: list[Row] = (
         pipeline_judges.judge_many(store, [(asked, attachment) for _f, _n, _w, asked, attachment in jobs])
         if jobs
         else []
     )
-    return preview.results(answer, jobs, judged)
+    out = preview.results(answer, jobs, judged)
+    if watch_jobs:
+        preview.evaluate_watches(store, who, out, watch_jobs)
+    if body.skip_rule is not None or body.check_rubric is not None:
+        preview.seal_receipt(store, who.actor, pipeline_id, stage_id, question, body.check_rubric, out)
+    return out

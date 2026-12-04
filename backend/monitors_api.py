@@ -1,32 +1,27 @@
 # pyright: strict
-"""Monitors over HTTP: what watches a task, a stage, a pipeline or the company, a preview of one, and saving one.
+"""Plain Rules over HTTP: scoped listing (`on=<kind>:<id>`), flat unified Rules inventory (`scope=all|internal|
+external|pipelines|agents|system`), plain preview, and plain save (including Owner/Admin Health `ask` update).
 
-- `GET /api/v2/monitors?on=<kind>:<id>`: every sweep rule that watches it (backend/stage_rules.py: Monitors, with
-  `questions`, and facts-only timers), grouped by where it comes from, narrowest first: the task's own, its stage's,
-  its pipeline's, the company's. Every teammate reads them; `on=task:<id>` needs the task to be readable. Only this
-  listing is in the stable v2 API: previewing and saving are internal routes the web app calls.
-  `on=system:health` is the built-in Health System Monitor (backend/health_monitor.py): every teammate reads it, only
-  the company's owner and Admins may change it (`can_edit`), and it is changed in code.
-- `POST /api/v2/monitors/{kind}:{id}/preview`: a saved Monitor of that place (`monitor_id`), a draft, or a draft of a
-  change to a saved one (both) asked about a few open tasks it would watch, with nothing done: no action, no check
-  written. It needs both the right to change the Monitor's rules (stage_rules_api.may_change) and the right to read
-  each task. Charged to the caller's `monitor.preview` limit and written as one `monitor.preview` event with the
-  place and the digest (monitor_core.preview_digest); a preview whose every answer failed writes none.
-- `POST /api/v2/monitors/system:health/preview` is refused (422 `not_previewable`): the Health Monitor is built in and
-  keeps no history of its signals to ask about; Settings > Health shows what it finds.
-- `POST /api/v2/monitors/{kind}:{id}`: a person saves a sweep Monitor there (new, or `monitor_id` at its `revision`,
-  which must be a Monitor of that same place). Refused (422 `disabled`) while it carries typed questions, as every
-  Monitor does: `save` is the write itself. A Monitor that can change a task (anything but leave_alone,
-  monitor_actions.MUTATING) is saved only after the same person previewed that same Monitor at that place within
-  monitor_core.PREVIEWED_S.
+- `GET /api/v2/monitors`:
+  - With `scope` (`all`, `internal`, `external`, `pipelines`, `agents`, `system`): returns a paged, permission-filtered
+    flat inventory across `org_rules`, `stage_rules`, `rules` (agent wakes), and `system:health`, filterable by
+    `action` and `q` (search).
+  - Otherwise (scoped `on=<kind>:<id>`, default `company:`): returns the sweep Rules watching that place, grouped
+    narrowest first (task -> stage -> pipeline -> company, or system:health).
+- `POST /api/v2/monitors/{on}/preview`: previews a saved or draft plain sweep Rule on up to 5 readable open tasks.
+  Facts-only rules (`ask == ""`) evaluate deterministically ($0 free) even when Decide is unconfigured. System Health
+  is not previewable here (the Health page itself is the preview -> 422 `not_previewable`).
+- `POST /api/v2/monitors/{on}`: a person saves a plain sweep Rule (`ask` + `do` + `timer` + `cond`) where `on` says
+  (including `system:health`, where Owner/Admin may update Health's plain-English `ask`). Wake sweep rules are
+  receipt-free; bots get 403.
 """
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from fastapi import Request
 from pydantic import Field
 
-from . import api_routing, health_monitor
+from . import api_routing
 from . import hubdb as _hubdb
 from . import monitor_actions, monitor_core
 from . import stage_rules as _stage_rules
@@ -45,44 +40,42 @@ SR: Any = _stage_rules
 Row = dict[str, Any]
 
 KINDS = ("task", "stage", "pipeline", "company", "system")
-SYSTEMS = (health_monitor.TARGET,)  # the system Monitors there are: `system:health`
+SYSTEM_TARGETS = ("health",)
+SCOPES = ("all", "internal", "external", "pipelines", "agents", "system")
 PREVIEW_TASKS = 5  # open tasks a preview asks about, at most
-LISTED = 200  # rules one listing returns, at most
+LISTED = 200  # rules one scoped listing returns, at most
 
 
 class MonitorDraft(Contract):
-    """A sweep Monitor as a caller writes it (stage_rules: Then `monitor`)."""
+    """A plain sweep Rule as a caller writes it (`ask` blank = $0 facts-only; fixed `do`)."""
 
     name: str = Field(default="", max_length=stage_rules_api.NAME_MAX)
-    questions: list[dict[str, Any]] = Field(default_factory=list, max_length=monitor_core.MOST_QUESTIONS)
-    then_map: dict[str, Any] = Field(default_factory=dict)
+    ask: str = Field(default="", max_length=monitor_core.ASK_CHARS)
+    do: Literal["wake_owner", "tell_manager", "leave_alone", "file"] = Field(default="wake_owner")
     timer: dict[str, Any] = Field(default_factory=lambda: {"kind": "quiet", "hours": 2})
     cond: dict[str, Any] = Field(default_factory=dict)
-    every_minutes: int | None = Field(default=None, ge=SR.EVERY_MINUTES[0], le=SR.EVERY_MINUTES[1])
-    recheck_minutes: int | None = Field(default=None, ge=SR.RECHECK_MINUTES[0], le=SR.RECHECK_MINUTES[1])
     reason: str = Field(default="", max_length=stage_rules_api.TEXT_MAX)
 
 
 class MonitorPreview(Contract):
-    monitor_id: str | None = Field(default=None, max_length=100, description="A saved Monitor to preview")
+    monitor_id: str | None = Field(default=None, max_length=100, description="A saved Rule to preview")
     draft: MonitorDraft | None = Field(default=None, description="Or a draft, as it would be saved")
-    limit: int = Field(default=3, ge=1, le=PREVIEW_TASKS, description="Open tasks to ask about, at most 5")
+    limit: int = Field(default=5, ge=1, le=PREVIEW_TASKS, description="Open tasks to try it on, at most 5")
 
 
 class MonitorSave(MonitorDraft):
-    monitor_id: str | None = Field(default=None, max_length=100, description="The Monitor to change; none adds one")
-    revision: int | None = Field(default=None, ge=1, description="The Monitor's revision as read, when changing one")
+    monitor_id: str | None = Field(default=None, max_length=100, description="The Rule to change; none adds one")
+    revision: int | None = Field(default=None, ge=1, description="The Rule's revision as read, when changing one")
 
 
 def _on(c: Any, auth: Any, who: Any, on: str) -> Row:
-    """`<kind>:<id>` as a place: its kind, id, pipeline and stage (a task's are its own). Refused when it is not one,
-    or a task the caller may not read."""
+    """`<kind>:<id>` as a place: its kind, id, pipeline and stage (a task's are its own)."""
     kind, _, ident = on.partition(":")
     if kind not in KINDS or (kind != "company" and not ident):
         raise Problem("validation", f"on is one of {', '.join(k + ':<id>' for k in KINDS)}", 422)
     if kind == "system":
-        if ident not in SYSTEMS:
-            raise Problem("not_found", "No such system Monitor", 404)
+        if ident not in SYSTEM_TARGETS:
+            raise Problem("not_found", "No such system Rule", 404)
         return {"kind": kind, "id": ident, "pipeline_id": None, "stage_id": None}
     if kind == "task":
         row: Row = auth.task(c, who, ident, tags=False)
@@ -102,7 +95,7 @@ def _on(c: Any, auth: Any, who: Any, on: str) -> Row:
 
 
 def _level(rule: Row) -> str:
-    if rule.get("on_kind") == SR.SYSTEM:
+    if rule.get("on_kind") == "system":
         return "system"
     if rule.get("target_id"):
         return "task"
@@ -111,8 +104,10 @@ def _level(rule: Row) -> str:
 
 def _applies(rule: Row, place: Row) -> bool:
     level = _level(rule)
-    if level == "system" or place["kind"] == "system":
-        return level == place["kind"] and rule["target_id"] == place["id"]
+    if level == "system":
+        return place["kind"] == "system" and rule.get("target_id") == place["id"]
+    if place["kind"] == "system":
+        return False
     if level == "task":
         return place["kind"] == "task" and rule["target_id"] == place["id"]
     if level == "company":
@@ -136,10 +131,8 @@ def _view(rule: Row, may: bool) -> Row:
         "timer",
         "cond",
         "then",
-        "questions",
-        "then_map",
-        "every_minutes",
-        "recheck_minutes",
+        "ask",
+        "do",
         "reason",
         "builtin",
         "cost",
@@ -149,14 +142,15 @@ def _view(rule: Row, may: bool) -> Row:
 
 
 def listing(c: Any, actor: str, place: Row) -> Row:
-    """The sweep rules that watch `place`, grouped narrowest first."""
-    groups: dict[str, list[Row]] = {level: [] for level in ("task", "stage", "pipeline", "company", "system")}
+    """The sweep Rules that watch `place`, grouped narrowest first."""
+    levels = ("system",) if place["kind"] == "system" else ("task", "stage", "pipeline", "company")
+    groups: dict[str, list[Row]] = {level: [] for level in levels}
     count = 0
-    system = place["kind"] == "system"
-    for rule in SR.listed(c, place["pipeline_id"] or None, system=system):
-        if "timer" not in rule["events"] or not _applies(rule, place) or count >= LISTED:
+    for rule in SR.listed(c, place["pipeline_id"] or None, system=(place["kind"] == "system")):
+        if ("timer" not in rule["events"] and _level(rule) != "system") or not _applies(rule, place) or count >= LISTED:
             continue
-        groups[_level(rule)].append(_view(rule, stage_rules_api.may_change(c, actor, rule["pipeline_id"] or None)))
+        may = stage_rules_api.may_change(c, actor, None if _level(rule) == "system" else (rule["pipeline_id"] or None))
+        groups[_level(rule)].append(_view(rule, may))
         count += 1
     return {
         "on": f"{place['kind']}:{place['id']}",
@@ -165,13 +159,208 @@ def listing(c: Any, actor: str, place: Row) -> Row:
     }
 
 
+def _timer_words(timer: Any, cond: Any) -> str:
+    t = timer if isinstance(timer, dict) else {}
+    kind = str(t.get("kind") or "quiet")
+    hours = t.get("hours")
+    span = f"{hours:g} h" if isinstance(hours, (int, float)) else ""
+    base = (
+        f"After {span} quiet"
+        if kind == "quiet"
+        else (f"After {span} in stage" if kind == "in_stage" else f"After {span} waiting on a person")
+    ).strip()
+    label = str((cond if isinstance(cond, dict) else {}).get("label") or "").strip()
+    return f"{base} · #{label}" if label else base
+
+
+def _flat_inventory(
+    c: Any,
+    auth: Any,
+    who: Any,
+    *,
+    scope: str,
+    action: str | None,
+    q: str | None,
+    limit: int,
+    offset: int,
+) -> Row:
+    """Paged, permission-filtered flat Rules inventory across `org_rules`, `stage_rules`, `rules` (agent wakes),
+    and `system:health`."""
+    from . import org_rules as _org_rules
+
+    org_rules: Any = _org_rules
+    actor = str(who.actor)
+    may_company = stage_rules_api.may_change(c, actor, None)
+    all_rows: list[Row] = []
+
+    # 1. Internal & external org_rules (active only).
+    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_rules'").fetchone():
+        for raw in c.execute("SELECT * FROM org_rules WHERE status='active' ORDER BY updated_at DESC, id").fetchall():
+            r = org_rules._row(raw)
+            kind = "external" if r.get("kind") == "external" else "internal"
+            if_broken = str(r.get("if_broken") or "block")
+            where = "External" if kind == "external" else "Company"
+            when = str(r.get("applies_when") or "Before sending or acting")
+            all_rows.append(
+                {
+                    "id": str(r["id"]),
+                    "name": str(r.get("text") or "")[:80],
+                    "where": where,
+                    "when": when,
+                    "only_if": str(r.get("text") or ""),
+                    "do": if_broken,
+                    "action": "block" if if_broken in ("block", "escalate") else "warn",
+                    "cost": "free" if r.get("exact_check") else "decision_model",
+                    "last": r.get("updated_at") or r.get("created_at"),
+                    "enabled": True,
+                    "scope": kind,
+                    "source_kind": "org_rule",
+                    "revision": int(r.get("version") or 1),
+                    "can_edit": may_company,
+                    "edit_target": {"kind": "org_rule", "id": str(r["id"])},
+                }
+            )
+
+    # 2. Pipelines, stages, tasks, company stage_rules + system:health.
+    pipelines = {str(r[0]): str(r[1]) for r in c.execute("SELECT id, name FROM pipelines").fetchall()}
+    stages = {str(r[0]): str(r[1]) for r in c.execute("SELECT id, name FROM stages").fetchall()}
+    for rule in [*SR.listed(c, status="active", system=False), *SR.listed(c, status="active", system=True)]:
+        level = _level(rule)
+        if level == "task":
+            try:
+                auth.task(c, who, str(rule["target_id"]), tags=False)
+            except (Problem, H.Refused):
+                continue  # never leak private task-scoped rules
+        pid = str(rule.get("pipeline_id") or "")
+        sids = list(rule.get("stages") or [])
+        if level == "system":
+            row_scope = "system"
+            where = "System · Health"
+            when = "Hourly health scan"
+            do = "create_task"
+            act = "create_task"
+            edit_target: Row = {"kind": "system", "id": str(rule.get("target_id") or "health")}
+            can_edit = may_company
+        else:
+            row_scope = "pipelines"
+            if level == "stage" and sids:
+                where = f"{pipelines.get(pid, pid)} · {', '.join(stages.get(s, s) for s in sids)}"
+                edit_target = {"kind": "stage", "pipeline_id": pid, "stage_id": str(sids[0])}
+            elif level == "pipeline" and pid:
+                where = pipelines.get(pid, pid)
+                edit_target = {"kind": "pipeline", "pipeline_id": pid}
+            elif level == "task":
+                where = f"Task {rule['target_id']}"
+                edit_target = {"kind": "task", "task_id": str(rule["target_id"])}
+            else:
+                where = "All pipelines"
+                edit_target = {"kind": "company"}
+            if rule.get("then") == SR.SKIP:
+                when = "On enter"
+                do = "move_forward"
+                act = "move_forward"
+            elif rule.get("then") == "block":
+                when = ", ".join(rule.get("events") or ["enters"])
+                do = "block"
+                act = "block"
+            else:
+                when = _timer_words(rule.get("timer"), rule.get("cond"))
+                do = str(rule.get("do") or "wake_owner")
+                act = "wake" if do in ("wake_owner", "tell_manager") else do
+            can_edit = stage_rules_api.may_change(c, actor, pid or None)
+        all_rows.append(
+            {
+                "id": str(rule["id"]),
+                "name": str(rule.get("name") or ""),
+                "where": where,
+                "when": when,
+                "only_if": str(rule.get("ask") or rule.get("jev") or ""),
+                "do": do,
+                "action": act,
+                "cost": str(rule.get("cost") or "free"),
+                "last": rule.get("updated_at") or rule.get("created_at"),
+                "enabled": True,
+                "scope": row_scope,
+                "source_kind": "stage_rule",
+                "revision": int(rule.get("revision") or 1),
+                "can_edit": can_edit,
+                "edit_target": edit_target,
+            }
+        )
+
+    # 3. Agent wake rules (`rules` table).
+    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rules'").fetchone():
+        cols = {str(r[1]) for r in c.execute("PRAGMA table_info(rules)")}
+        has_ask = "ask" in cols
+        bots = {str(r[0]): str(r[1] or r[0]) for r in c.execute("SELECT slug, display_name FROM bots").fetchall()}
+        sel = "id, scope_kind, scope_id, event, then_outcome, note, enabled, revision, updated_at" + (
+            ", ask" if has_ask else ""
+        )
+        for row in c.execute(f"SELECT {sel} FROM rules WHERE enabled=1 ORDER BY position, id").fetchall():
+            r = dict(row)
+            sid = str(r.get("scope_id") or "")
+            where = bots.get(sid, sid) if r.get("scope_kind") == "bot" and sid else "All agents"
+            ask_text = str(r.get("ask") or "").strip() if has_ask else ""
+            all_rows.append(
+                {
+                    "id": str(r["id"]),
+                    "name": str(r.get("note") or r["id"]),
+                    "where": where,
+                    "when": str(r.get("event") or "message"),
+                    "only_if": ask_text,
+                    "do": str(r.get("then_outcome") or "wake"),
+                    "action": "wake",
+                    "cost": "decision_model" if ask_text else "free",
+                    "last": r.get("updated_at"),
+                    "enabled": bool(r.get("enabled")),
+                    "scope": "agents",
+                    "source_kind": "wake_rule",
+                    "revision": int(r.get("revision") or 1),
+                    "can_edit": may_company,
+                    "edit_target": {"kind": "agent", "bot": sid} if sid else {"kind": "company"},
+                }
+            )
+
+    counts: dict[str, int] = {s: 0 for s in SCOPES}
+    counts["all"] = len(all_rows)
+    for row in all_rows:
+        s = str(row["scope"])
+        if s in counts:
+            counts[s] += 1
+
+    filtered = all_rows
+    if scope != "all":
+        filtered = [r for r in filtered if r["scope"] == scope]
+    if action:
+        want = action.strip().lower()
+        filtered = [
+            r for r in filtered if str(r.get("action") or "").lower() == want or str(r.get("do") or "").lower() == want
+        ]
+    if q and q.strip():
+        needle = q.strip().lower()
+        filtered = [
+            r for r in filtered if needle in f"{r['name']} {r['where']} {r['when']} {r['only_if']} {r['do']}".lower()
+        ]
+    total = len(filtered)
+    page = filtered[offset : offset + limit]
+    return {
+        "scope": scope,
+        "items": page,
+        "total": total,
+        "counts": counts,
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset + len(page) < total,
+    }
+
+
 def _place_on(place: Row) -> str:
-    """A place as a preview's receipt names it."""
     return f"{place['kind']}:{place['id']}"
 
 
 def _same_place(rule: Row, data: Row) -> bool:
-    """Whether a saved rule watches exactly the place a save names: its pipeline, stages and task."""
+    if rule.get("on_kind") == "system":
+        return data.get("on_kind") == "system" and (rule.get("target_id") or "") == (data.get("target_id") or "")
     return (
         (rule.get("pipeline_id") or "") == data["pipeline_id"]
         and list(rule.get("stages") or []) == list(data["stages"])
@@ -179,20 +368,15 @@ def _same_place(rule: Row, data: Row) -> bool:
     )
 
 
-def _draft_monitor(draft: Row) -> Row:
-    """A draft checked as a Monitor is saved (stage_rules._monitor_shape), refused with its reason."""
+def _draft_monitor(draft: Row, *, system: bool = False) -> Row:
     try:
-        questions = monitor_core.check_questions(draft.get("questions") or [])
-        if not questions:
-            raise ValueError(SR.NO_QUESTIONS)
-        then_map = monitor_core.check_then_map(draft.get("then_map") or {}, questions, monitor_actions.SWEEP)
+        ask = monitor_core.check_ask(draft.get("ask") or "")
     except ValueError as exc:
         raise Problem("validation", str(exc), 422) from None
-    return {"id": "draft", "name": draft.get("name") or "Draft", "questions": questions, "then_map": then_map}
-
-
-def _acts(monitor: Row) -> bool:
-    return monitor_actions.acts(monitor.get("then_map"))
+    do = "file" if system else str(draft.get("do") or monitor_actions.WAKE_OWNER)
+    if not system and do not in monitor_actions.SWEEP:
+        raise Problem("validation", f"Do is one of {', '.join(monitor_actions.SWEEP)}", 422)
+    return {"id": "draft", "name": draft.get("name") or "Rule", "ask": ask, "do": do}
 
 
 def _read(store: Any) -> "AbstractContextManager[sqlite3.Connection]":
@@ -207,22 +391,39 @@ router = api_routing.router()
     **api_v2(
         "Rules",
         "listMonitors",
-        "The sweep Monitors and timers that watch a task, stage, pipeline or the company, grouped narrowest first",
-        parameters={"on": "task:<id>, stage:<id>, pipeline:<id>, company: or system:health"},
+        "List Rules either scoped to a place (on=<kind>:<id>, grouped narrowest first) or as a paged flat inventory (scope=all|internal|external|pipelines|agents|system)",
+        parameters={
+            "on": "task:<id>, stage:<id>, pipeline:<id>, system:health or company:",
+            "scope": "Flat inventory scope: all, internal, external, pipelines, agents, system",
+            "action": "Filter flat inventory by action (wake, block, warn, move_forward, create_task)",
+            "q": "Search text for flat inventory",
+        },
     ),
 )
-def monitors_list(request: Request, deps: Injected, on: str = "company:") -> Row:
-    """What watches `on`, grouped by where it comes from."""
+def monitors_list(
+    request: Request,
+    deps: Injected,
+    on: str = "company:",
+    scope: Literal["all", "internal", "external", "pipelines", "agents", "system"] | None = None,
+    action: str | None = None,
+    q: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> Row:
+    """What watches `on` (grouped), or the paged flat Rules inventory when `scope` is set."""
     who: Any = request.state.identity
     deps.auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
     with _read(deps.store) as c:
+        if scope is not None:
+            capped = max(1, min(LISTED, int(limit)))
+            start = max(0, int(offset))
+            return _flat_inventory(c, deps.auth, who, scope=scope, action=action, q=q, limit=capped, offset=start)
         place = _on(c, deps.auth, who, on)
         return listing(c, who.actor, place)
 
 
 def _preview_tasks(c: Any, auth: Any, who: Any, place: Row, limit: int, cond: Any = None) -> list[Row]:
-    """Up to `limit` open tasks in `place` the caller may read and the Monitor's If (`cond`) holds for, as the sweep
-    reads them: a conditioned draft previews the tasks it would watch, not the first few in its place."""
+    """Up to `limit` open tasks in `place` the caller may read and the Rule's If (`cond`) holds for."""
     from . import stage_rule_timers
 
     timers: Any = stage_rule_timers
@@ -254,11 +455,17 @@ def _preview_tasks(c: Any, auth: Any, who: Any, place: Row, limit: int, cond: An
     return out
 
 
-# Internal, as is saving one: the typed questions, then_map and timings are not a stable API, so they never enter the
-# v2 document or the MCP tool table, and only the web app writes them.
-@router.post("/api/v2/monitors/{on}/preview")
+@router.post(
+    "/api/v2/monitors/{on}/preview",
+    **api_v2(
+        "Rules",
+        "previewMonitor",
+        "Try a saved or draft plain sweep Rule on up to 5 readable open tasks without changing anything. Facts-only rules ($0) work even when Decide is unconfigured.",
+        idempotency="Not needed: a preview changes nothing.",
+    ),
+)
 def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Injected) -> Row:
-    """What the Monitor would answer and do on up to `limit` open tasks it watches. Nothing is done."""
+    """What the Rule would answer and do on up to `limit` readable open tasks. Nothing is changed."""
     from . import stage_rule_timers
 
     timers: Any = stage_rule_timers
@@ -269,21 +476,19 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
         place = _on(c, deps.auth, who, on)
         if place["kind"] == "system":
             raise Problem(
-                "not_previewable", "The Health Monitor is built in and has no preview: see Settings > Health.", 422
+                "not_previewable", "Health has no preview: the Health page itself shows its live checks.", 422
             )
         if not H.is_human(who.actor) or not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
-            raise Problem("forbidden", "Only a person who may change these rules previews a Monitor.", 403)
+            raise Problem("forbidden", "Only a person who may change these rules previews a Rule.", 403)
         if body.monitor_id:
-            # Only a Monitor of this place: its pipeline's right to change was checked above, and a task's Monitor
-            # only through a task the caller reads (`_on`).
             saved = SR.get(c, body.monitor_id)
             if not saved or saved.get("then") != SR.MONITOR or _place_on(place) not in monitor_core.rule_ons(saved):
-                raise Problem("not_found", "No such Monitor here", 404)
+                raise Problem("not_found", "No such Rule here", 404)
             if body.draft is not None:
                 shape: Row = body.draft.model_dump()
                 monitor: Row = _draft_monitor(shape)
             else:
-                monitor = {**saved, "id": saved["id"]}
+                monitor = {**saved, "id": saved["id"], "ask": saved.get("ask", ""), "do": saved.get("do", "wake_owner")}
                 shape = {k: saved.get(k) for k in monitor_core.DIGESTED}
         elif body.draft is not None:
             shape = body.draft.model_dump()
@@ -291,27 +496,50 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
         else:
             raise Problem("validation", "Preview a monitor_id or a draft", 422)
         checks = _preview_tasks(c, deps.auth, who, place, min(body.limit, PREVIEW_TASKS), shape.get("cond"))
-        items = [timers._item(c, check) for check in checks]
-    engine = timers._engine(store)
-    if engine is None:
-        raise Problem("decide_unconfigured", "Decide is not configured: a Monitor cannot be previewed.", 409)
-    asked = monitor_core.ask(store, engine, monitor, items, preview=True, scope=f"person:{H.actor_id(who.actor)}")
-    results: list[Row] = []
-    for check, answer in zip(checks, asked.answers, strict=True):
-        task_id = str(check["task"]["id"])
-        if isinstance(answer, monitor_core.Limited):
-            raise Problem("limited", f"Too many previews: room again at {answer.until}", 429)
-        if isinstance(answer, BaseException):
-            results.append({"task_id": task_id, "error": str(getattr(answer, "code", "") or "failed")})
-            continue
-        verdict = monitor_core.decide(monitor, answer)
-        results.append(
-            {"task_id": task_id, "action": verdict["action"], "rule": verdict["rule"], "words": verdict["words"]}
-        )
+        items = [timers._item(c, check) for check in checks] if monitor["ask"] else []
+
     where = _place_on(place)
     sealed = monitor_core.preview_digest(shape, on=where, monitor_id=body.monitor_id or "")
+    results: list[Row] = []
+    calls_made = 0
+    if not monitor["ask"]:
+        # Facts-only ($0): evaluate deterministically without calling Decide.
+        for check in checks:
+            results.append(
+                {
+                    "task_id": str(check["task"]["id"]),
+                    "action": monitor["do"],
+                    "word": "yes",
+                    "reason": "Always runs (free)",
+                    "free": True,
+                }
+            )
+    else:
+        engine = timers._engine(store)
+        if engine is None:
+            raise Problem(
+                "decide_unconfigured", "Decide is not configured: a Rule with Only if cannot be previewed.", 409
+            )
+        asked = monitor_core.ask(store, engine, monitor, items, preview=True, scope=f"person:{H.actor_id(who.actor)}")
+        calls_made = len(asked.calls)
+        for check, answer in zip(checks, asked.answers, strict=True):
+            task_id = str(check["task"]["id"])
+            if isinstance(answer, monitor_core.Limited):
+                raise Problem("limited", f"Too many previews: room again at {answer.until}", 429)
+            if isinstance(answer, BaseException):
+                results.append({"task_id": task_id, "error": str(getattr(answer, "code", "") or "failed")})
+                continue
+            v = monitor_core.verdict(answer)
+            results.append(
+                {
+                    "task_id": task_id,
+                    "action": monitor["do"] if v["word"] == "yes" else monitor_core.LEAVE_ALONE,
+                    "word": v["word"],
+                    "reason": v["reason"],
+                    "free": False,
+                }
+            )
     if results and all("error" in r for r in results):
-        # Decide answered nothing: the person saw no verdict, so the preview unlocks no save.
         return {"results": results, "event": None, "digest": sealed}
     with store.transaction() as c:
         event = H.event(
@@ -319,78 +547,77 @@ def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Inje
             who.actor,
             "monitor.preview",
             str(body.monitor_id or "draft"),
-            {"on": where, "digest": sealed, "tasks": len(results), "calls": len(asked.calls)},
+            {"on": where, "digest": sealed, "tasks": len(results), "calls": calls_made},
         )
     return {"results": results, "event": event["id"], "digest": sealed}
 
 
-# What a Monitor's typed DSL is written in. Over HTTP none of it is taken (`monitors_save`): `tico api` and the MCP
-# `tico_api` tool forward any /api/v2 path, internal or not, so only the fence keeps it from outside callers.
-TYPED = ("questions", "then_map", "every_minutes", "recheck_minutes", "limits")
-
-
 def save(c: Any, auth: Any, who: Any, on: str, fields: Row) -> Row:
-    """Save the Monitor `fields` (MonitorSave's shape) where `on` says, as `who`: new, or `monitor_id` at its
-    `revision`. One that can change a task needs a preview of the same draft by the same person within the hour."""
+    """Save the plain sweep Rule `fields` where `on` says, as `who` (new, or `monitor_id` at its `revision`)."""
+    if not H.is_human(who.actor):
+        raise Problem("forbidden", "Only a person saves a Rule.", 403)
     place = _on(c, auth, who, on)
-    if place["kind"] == "system":
-        raise Problem("forbidden", SR.BUILT_IN_SYSTEM, 403)
-    if not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
-        raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Monitors.", 403)
-    monitor = _draft_monitor(fields)
+    is_system = place["kind"] == "system"
+    if not stage_rules_api.may_change(c, who.actor, None if is_system else (place["pipeline_id"] or None)):
+        raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Rules.", 403)
+    monitor = _draft_monitor(fields, system=is_system)
+    if is_system:
+        from . import health_monitor as HM
+
+        existing = SR.get(c, HM.HEALTH_ID)
+        if not existing:
+            raise Problem("not_found", "Health Rule not found", 404)
+        if fields.get("revision") is None:
+            raise Problem("validation", "Changing the Health Rule needs its revision as read", 422)
+        updated = SR.edit(
+            c,
+            who.actor,
+            HM.HEALTH_ID,
+            {"ask": monitor["ask"], "reason": fields.get("reason") or existing.get("reason") or ""},
+            fields.get("revision"),
+        )
+        return {"id": updated["id"]}
     data: Row = {
-        "name": fields["name"] or "Monitor",
+        "name": fields.get("name") or "Rule",
         "pipeline_id": place["pipeline_id"] or "",
         "stages": [place["stage_id"]] if place["kind"] == "stage" else [],
         "target_id": place["id"] if place["kind"] == "task" else "",
         "event": "timer",
-        "timer": fields["timer"],
-        "cond": fields["cond"],
-        "jev": "",
+        "timer": fields.get("timer") or {"kind": "quiet", "hours": 2},
+        "cond": fields.get("cond") or {},
+        "ask": monitor["ask"],
         "then": SR.MONITOR,
-        "then_params": {},
-        "reason": fields["reason"],
-        "questions": monitor["questions"],
-        "then_map": monitor["then_map"],
-        "every_minutes": fields["every_minutes"],
-        "recheck_minutes": fields["recheck_minutes"],
+        "then_params": {"do": monitor["do"]},
+        "reason": fields.get("reason") or "",
     }
     if fields.get("monitor_id"):
-        # Only a Monitor of this very place changes here: never another pipeline's, the company's or a rule that is
-        # not a Monitor, whatever its id.
         if fields.get("revision") is None:
-            raise Problem("validation", "Changing a Monitor needs its revision as read", 422)
+            raise Problem("validation", "Changing a Rule needs its revision as read", 422)
         existing = SR.get(c, fields["monitor_id"])
         if not existing or existing.get("then") != SR.MONITOR:
-            raise Problem("not_found", "No such Monitor", 404)
+            raise Problem("not_found", "No such Rule", 404)
         if not _same_place(existing, data):
-            raise Problem("forbidden", "This Monitor watches another place: change it there.", 403)
-    where = _place_on(place)
-    sealed = monitor_core.preview_digest(fields, on=where, monitor_id=fields.get("monitor_id") or "")
-    if _acts(monitor) and H.is_human(who.actor) and not monitor_core.previewed(c, who.actor, where, sealed):
-        raise Problem("preview_first", "Preview this Monitor before saving it: it can act on tasks.", 409)
-    if fields.get("monitor_id"):
+            raise Problem("forbidden", "This Rule watches another place: change it there.", 403)
         return {"id": SR.edit(c, who.actor, fields["monitor_id"], data, fields.get("revision"))["id"]}
     return {"id": SR.add(c, who.actor, data)["id"]}
 
 
-@router.post("/api/v2/monitors/{on}")
+@router.post(
+    "/api/v2/monitors/{on}",
+    **api_v2(
+        "Rules",
+        "saveMonitor",
+        "Save a plain sweep Rule (When + Do + optional plain-English Only if) on a task, stage, pipeline, company, or system:health",
+    ),
+)
 def monitors_save(request: Request, on: str, body: MonitorSave, deps: Injected) -> Row:
-    """Saving a Monitor over HTTP: refused while typed questions are not taken from any caller (`TYPED`). Only a
-    person saves one (`save`), and no bot or outside agent writes typed questions."""
-    store = deps.store
+    """Save a plain sweep Rule where `on` says (or update Health's `ask` at `system:health`)."""
     who: Any = request.state.identity
     deps.auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
     if not H.is_human(who.actor):
-        raise Problem("forbidden", "Only a person saves a Monitor.", 403)
-    fields = body.model_dump()
-    if any(fields.get(key) not in (None, [], {}) for key in TYPED):
-        raise Problem("disabled", "Typed Monitor authoring is disabled; plain Rules launch next.", 422)
-
-    def work(c: Any) -> Row:
-        return save(c, deps.auth, who, on, fields)
-
-    made: Row = deps.mutate(request, body, work)
-    with _read(store) as c:
-        rule = SR.get(c, made["id"]) or {}
-        return _view(rule, stage_rules_api.may_change(c, who.actor, rule.get("pipeline_id") or None))
+        raise Problem("forbidden", "Only a person saves a Rule.", 403)
+    fields: Row = body.model_dump()
+    saved: Row = deps.mutate(request, body, lambda c: save(c, deps.auth, who, on, fields))
+    with _read(deps.store) as c:
+        row: Row = SR.get(c, saved["id"])
+        return _view(row, True)

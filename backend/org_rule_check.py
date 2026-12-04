@@ -331,53 +331,8 @@ GATE_COMPANY = "company"
 # What a call answers when it asked nothing (`_ask`'s busy and breaker, a spend cap refused before the provider): a
 # reserved call it never made goes back (`release_gate`).
 UNASKED = ("busy", "breaker", "budget", "spend_cap", "unconfigured")
-# The longest output a rule with typed questions reads whole (`_typed`); a longer one is too large to check, never cut
-# short: a verdict on its head would pass, and be cached as passing, for a tail nobody read. Half a call's state, so
-# quoting and the rest of the blob still fit.
+# The longest output a gate reads whole.
 MAX_CHARS = J.MAX_STATE_CHARS // 2
-
-
-def gate_monitor(rule):
-    """The rule's typed questions as a Monitor (backend/monitor_core.py), or None for a plain rule: every yes/no answered
-    yes holds by default (its If broken decides how)."""
-    from . import monitor_core
-
-    try:
-        return monitor_core.from_stored(rule["id"], rule["text"], rule.get("questions"), GATE_ACTIONS, "hold", "pass")
-    except ValueError:
-        return None
-
-
-def _typed(store, engine, rule, operation, output, sender_name, recipient_names, gate=False):
-    """A rule with typed questions, asked alone about this one output: (broken, error code). `gate`: a bot's enforcing
-    check, its call already reserved (`reserve_gate`), so it is not charged to `monitor.call` too. It takes a slot of
-    the same set as the check's other calls (`calls_for`): every slot in use, it asks nothing (`busy`)."""
-    from . import monitor_core
-
-    calls = calls_for(store, gate)
-    refused, probe = calls.admit()
-    if refused:
-        return None, refused
-    monitor = gate_monitor(rule)
-    item = monitor_core.Item(
-        id=rule["id"],
-        target={"kind": "output", "operation": OPERATIONS.get(operation, operation)},
-        facts={"to": len(recipient_names)},
-        evidence=[{"by": "author", "text": output}],
-        private=True,
-        reader_key="solo",
-        max_chars=MAX_CHARS,
-    )
-    try:
-        answer = monitor_core.ask(store, engine, monitor, [item], charge=not gate).answers[0]
-    finally:
-        calls.slots.release()
-    if isinstance(answer, BaseException):
-        code = J.error_code(answer) if isinstance(answer, J.JudgeError) else "shape"
-        calls.done(None if code in UNASKED or isinstance(answer, monitor_core.Limited) else False, probe)
-        return None, code
-    calls.done(True, probe)
-    return monitor_core.decide(monitor, answer)["action"] != "pass", None
 
 
 def digest(operation, author, recipients, output, obj, rules, label, level, context=None):
@@ -741,31 +696,23 @@ def check_as(
             # Every matching rule is judged, all in one call: more only when the rules do not fit beside the output in
             # one (`J.pack`), never silently the first ones only.
             sender_name, recipient_names = _names(c, [author])[0], _names(c, recipients)
-            # A rule with typed questions is asked on its own (`_typed`); the rest share the rule-check call.
-            typed = [r for r in rules if r.get("questions") and gate_monitor(r)]
-            plain = [r for r in rules if r not in typed]
-            # No plain rule, no plain call: `J.pack` of nothing is one empty call.
-            batches = (
-                []
-                if not plain
-                else J.pack(
-                    plain,
-                    lambda batch: (
-                        _questions(qset, batch),
-                        {
-                            "rules": [{"id": f"r{n}", "text": r["text"]} for n, r in enumerate(batch, 1)],
-                            "operation": OPERATIONS.get(operation, operation),
-                            "output": output,
-                            "from": sender_name,
-                            "to": recipient_names,
-                            "context": ctx,
-                        },
-                    ),
-                )
+            batches = J.pack(
+                rules,
+                lambda batch: (
+                    _questions(qset, batch),
+                    {
+                        "rules": [{"id": f"r{n}", "text": r["text"]} for n, r in enumerate(batch, 1)],
+                        "operation": OPERATIONS.get(operation, operation),
+                        "output": output,
+                        "from": sender_name,
+                        "to": recipient_names,
+                        "context": ctx,
+                    },
+                ),
             )
-            if batches is None or (typed and len(output) > MAX_CHARS):
+            if batches is None:
                 return {**verdict, "outcome": "too_large", "broken": [r["id"] for r in rules]}
-            if most_calls is not None and len(batches) + len(typed) > most_calls:
+            if most_calls is not None and len(batches) > most_calls:
                 return {**verdict, "outcome": "unchecked", "error": "too_many_calls"}
             engine = B.server_engine(store, c, primary, first_only=first_only)
             if engine is None:
@@ -774,9 +721,9 @@ def check_as(
             gate = gates(rules, draft, is_person)
             if not gate:
                 cap = B.daily_cap(store.settings, "human" if is_person else "bot")
-                if calls_today(c, people=is_person) + len(batches) + len(typed) > cap:
+                if calls_today(c, people=is_person) + len(batches) > cap:
                     return {**verdict, "outcome": "unchecked", "error": "day_cap"}
-        reserved = reserve_gate(store, author, len(batches) + len(typed)) if gate else []
+        reserved = reserve_gate(store, author, len(batches)) if gate else []
         if not isinstance(reserved, list):
             return {**verdict, "outcome": "unchecked", "error": "day_cap"}
         pending = list(reserved)
@@ -809,14 +756,6 @@ def check_as(
                 errors.append(error)
             else:
                 broken += found
-        for rule in typed:
-            held, error = _typed(store, engine, rule, operation, output, sender_name, recipient_names, gate)
-            spent(error not in UNASKED)
-            if held is None:
-                failed.append(rule["id"])
-                errors.append(error)
-            elif held:
-                broken.append(rule["id"])
         release_gate(store, unasked)
         call = calls[0] if calls else None
         if failed and len(failed) == len(rules):
@@ -1000,11 +939,12 @@ def _structured_apply(c, verdict, payload, replay, tell, judged_text=None, priva
         c, verdict["author"], verdict.get("targets") or [], verdict["operation"], contacts=verdict.get("contacts") or []
     )
     judged = verdict.get("judged")
-    judged_held = (
+    judged_broken = (
         [r for r in judged["rules"] if r["id"] in judged["broken"] and r["if_broken"] != "warn"]
         if holds(judged)
         else []
     )
+    judged_held = holding_rules(judged) if holds(judged) else []
     from . import task_rule_gate
 
     if task_rule_gate.asks_person(verdict):
@@ -1013,8 +953,8 @@ def _structured_apply(c, verdict, payload, replay, tell, judged_text=None, priva
         # could not run (the Directory's, a rule of it, or the judged one), then a text too long to check.
         stale = bool(judged) and not _same_rules(c, judged)
         found_broken = [r for r in now["held"] if r.get("id") and not r.get("reason")]
-        judged_long = not stale and bool(judged_held) and judged.get("outcome") == "too_large"
-        sure = [] if stale or judged_long else sorted(judged_held, key=lambda r: -STRICT[r["if_broken"]])
+        judged_long = not stale and bool(judged_broken) and judged.get("outcome") == "too_large"
+        sure = [] if stale or judged_long else sorted(judged_broken, key=lambda r: -STRICT[r["if_broken"]])
         task_rule_gate.refuse_question(
             c,
             verdict,
@@ -1050,8 +990,8 @@ def _structured_apply(c, verdict, payload, replay, tell, judged_text=None, priva
         "rules": broken,
         "broken": [r["id"] for r in broken if r["id"]],
         "matched": sorted(matched),
-        "digest": judged["digest"] if judged else "",
-        "cached": bool(judged and judged["cached"]),
+        "digest": judged.get("digest", "") if judged else "",
+        "cached": bool(judged and judged.get("cached")),
         "call": judged.get("call") if judged else None,
     }
     return _write_hold(
@@ -1711,21 +1651,35 @@ def apply(
 
 
 def _still_broken(c, verdict, rules):
-    """A broken or too-large verdict whose rules changed since its check, narrowed to the Block or Escalate rules it
-    found broken that are still in force at the version checked; with none, unchecked (`rules_changed`)."""
+    """A broken or too-large verdict whose rules changed since its check, narrowed to the Block or Escalate rules
+    still in force at the version checked (both confirmed breaks and unchecked enforcing rules kept separately); with
+    none left, unchecked (`rules_changed`)."""
     now = {
         (r["id"], r["version"]) for r in R.matching(c, verdict["author"], verdict["recipients"], verdict.get("place"))
     }
     broken = set(verdict.get("broken") or [])
-    kept = [r for r in rules if r["id"] in broken and r["if_broken"] != "warn" and (r["id"], r["version"]) in now]
+    unchecked = set(verdict.get("unchecked_rules") or [])
+    kept_broken = [
+        r for r in rules if r["id"] in broken and r["if_broken"] != "warn" and (r["id"], r["version"]) in now
+    ]
+    kept_unchecked = [
+        r for r in rules if r["id"] in unchecked and r["if_broken"] != "warn" and (r["id"], r["version"]) in now
+    ]
+    kept = kept_broken + [r for r in kept_unchecked if r not in kept_broken]
     if not kept:
         return {**verdict, "outcome": "unchecked", "error": "rules_changed"}
-    return {
+    out = {
         **verdict,
         "rules": kept,
-        "broken": [r["id"] for r in kept],
+        "broken": [r["id"] for r in kept_broken],
+        "outcome": "broken" if kept_broken else "unchecked",
         "matched": [(r["id"], r["version"]) for r in kept],
     }
+    if kept_unchecked:
+        out["unchecked_rules"] = [r["id"] for r in kept_unchecked]
+    else:
+        out.pop("unchecked_rules", None)
+    return out
 
 
 def _enforcing_now(c, verdict, checked):

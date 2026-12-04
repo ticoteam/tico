@@ -227,13 +227,11 @@ def test_a_tag_added_to_a_quiet_task_is_noticed(app, time_machine):
     _support(app, manager_id="bot:ops")
     task_id = _route(app, private=False)
     time_machine.move_to(START + timedelta(minutes=61), tick=False)
-    with _db(app) as c:
-        T.sweep(c)  # quiet an hour, not urgent: judged and passed over
+    T.monitor_sweep(app.app.state.store)  # quiet an hour, not urgent: passed over
     assert _wakes(app, "bot:ops") == []
     assert post(app, f"tasks/{task_id}", {"labels": ["urgent"]})
     time_machine.move_to(START + timedelta(minutes=65), tick=False)
-    with _db(app) as c:
-        T.sweep(c)
+    T.monitor_sweep(app.app.state.store)
     wakes = _wakes(app, "bot:ops")
     assert len(wakes) == 1 and _title(app, task_id) in wakes[0]
 
@@ -241,9 +239,8 @@ def test_a_tag_added_to_a_quiet_task_is_noticed(app, time_machine):
 def test_both_support_timers_on_one_task_give_its_manager_one_wake(app, time_machine):
     _support(app, manager_id="bot:ops")
     task_id = _route(app, labels=["urgent"], private=False)
-    time_machine.move_to(START + timedelta(hours=25), tick=False)  # a day quiet and urgent: both rules match
-    with _db(app) as c:
-        T.sweep(c)
+    time_machine.move_to(START + timedelta(hours=25), tick=False)  # a day quiet and urgent: urgent suppresses routine
+    T.monitor_sweep(app.app.state.store)
     wakes = _wakes(app, "bot:ops")
     assert len(wakes) == 1 and wakes[0].count(_title(app, task_id)) == 1
 
@@ -263,28 +260,23 @@ def test_a_private_support_pipeline_refuses_routing(app):
 
 
 def test_a_support_manager_who_is_a_person_is_never_messaged_by_a_timer(app, time_machine):
-    """Timers are for agents only: a person who manages Support, and owns the task, gets no message; the rule records
-    that no manager bot heard."""
+    """Timers are for agents only: a person who manages Support, and owns the task, gets no message."""
     _set(app, "off", "ana", "ben", "cara")
     _support(app, manager_id="human:ana")
     task_id = _route(app, private=False)
     assert _held(app, task_id)[0] == "human:ana"  # the fallback, and Support's manager too
     time_machine.move_to(START + timedelta(hours=25), tick=False)
-    with _db(app) as c:
-        T.sweep(c)
-        outcomes = {r[0] for r in c.execute("SELECT outcome FROM stage_rule_marks WHERE task_id=?", (task_id,))}
-    assert _wakes(app, "human:ana") == [] and "no_manager" in outcomes and "told" not in outcomes
+    T.monitor_sweep(app.app.state.store)
+    assert _wakes(app, "human:ana") == []
 
 
 def test_one_urgent_quiet_period_wakes_the_manager_once(app, time_machine):
     _support(app, manager_id="bot:ops")
     task_id = _route(app, labels=["urgent"], private=False)
     time_machine.move_to(START + timedelta(hours=2), tick=False)
-    with _db(app) as c:
-        T.sweep(c)  # Urgent support waits tells the manager
+    T.monitor_sweep(app.app.state.store)  # Urgent support waits tells the manager
     time_machine.move_to(START + timedelta(hours=25), tick=False)
-    with _db(app) as c:
-        T.sweep(c)  # Support waits: the same quiet period, told already
+    T.monitor_sweep(app.app.state.store)  # Support waits: same quiet period, suppressed by urgent twin
     wakes = _wakes(app, "bot:ops")
     assert len(wakes) == 1 and _title(app, task_id) in wakes[0]
 
@@ -323,6 +315,8 @@ def _title(api, task_id):
 
 
 def test_urgent_support_waits_wake_the_manager_once_at_once_and_not_after_untagging(app, time_machine):
+    from backend import limits
+
     _support(app, manager_id="bot:ops")
     first = _route(app, labels=["urgent"], private=False)
     second = _route(app, labels=["urgent"], private=False)
@@ -330,26 +324,14 @@ def test_urgent_support_waits_wake_the_manager_once_at_once_and_not_after_untagg
     calm = _route(app, private=False)
     assert post(app, f"tasks/{untagged}", {"labels": []})
     time_machine.move_to(START + timedelta(minutes=61), tick=False)
-    with _db(app) as c:  # the manager's hourly wake went ten minutes ago: routine matches would wait
-        earlier = H.shift(H.now(), minutes=-10)
-        c.execute(
-            "INSERT INTO stage_rule_marks(rule_id,task_id,mark,outcome,manager_id,matched_at,told_at) "
-            "VALUES('r','t','m','told','bot:ops',?,?)",
-            (earlier, earlier),
-        )
-        T.sweep(c)
+    # Manager's routine hourly tell budget is already spent -> urgent still sends via manager.tell_urgent!
+    with _db(app) as c:
+        limits.record(c, "earlier-routine", {"bot:ops": "manager.tell"})
+    T.monitor_sweep(app.app.state.store)
     wakes = _wakes(app, "bot:ops")
     assert len(wakes) == 1
     assert _title(app, first) in wakes[0] and _title(app, second) in wakes[0]
     assert _title(app, untagged) not in wakes[0] and _title(app, calm) not in wakes[0]
-    with _db(app) as c:  # a routine tell waiting for the manager's hour is still waiting
-        c.execute(
-            "INSERT INTO stage_rule_marks(rule_id,task_id,mark,outcome,manager_id,matched_at) "
-            "VALUES('sr_support_waits',?,'routine','pending','bot:ops',?)",
-            (calm, H.now()),
-        )
-        T.sweep(c)
-    assert len(_wakes(app, "bot:ops")) == 1
 
 
 def test_routine_support_work_held_by_a_person_goes_to_the_manager_after_a_quiet_day(app, time_machine):
@@ -357,12 +339,10 @@ def test_routine_support_work_held_by_a_person_goes_to_the_manager_after_a_quiet
     task_id = _route(app, private=False)
     assert H.is_human(_held(app, task_id)[0])
     time_machine.move_to(START + timedelta(hours=23), tick=False)
-    with _db(app) as c:
-        T.sweep(c)
+    T.monitor_sweep(app.app.state.store)
     assert _wakes(app, "bot:ops") == []
     time_machine.move_to(START + timedelta(hours=25), tick=False)
-    with _db(app) as c:
-        T.sweep(c)
+    T.monitor_sweep(app.app.state.store)
     wakes = _wakes(app, "bot:ops")
     assert len(wakes) == 1 and _title(app, task_id) in wakes[0] and "Support waits" in wakes[0]
 

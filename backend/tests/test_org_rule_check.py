@@ -2545,22 +2545,6 @@ def test_a_bots_ask_a_rule_covers_is_refused_with_the_rules_words(ruled):
     assert r.status_code == 200 and "held" in r.json() and "requirement_id" not in r.json(), r.text
 
 
-def test_a_stored_suggestion_with_questions_is_not_accepted_while_decide_is_off(ruled):
-    api, judge = ruled
-    asked = [{"id": "color", "type": "yes_no", "ask": "Does it tell Acme's favorite color?"}]
-    body = {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block"}
-    suggested = rule(api, body, token="ops-test")
-    assert suggested["status"] == "suggested"
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE org_rules SET questions=? WHERE id=?", (json.dumps(asked), suggested["id"]))
-    api.app.state.judge = None
-    r = api.post(f"/api/v2/rules/{suggested['id']}/accept", json={"version": 1}, headers=headers("ana-test"))
-    assert r.status_code == 409 and r.json()["error"]["code"] == "decide_unconfigured", r.text
-    api.app.state.judge = judge
-    r = api.post(f"/api/v2/rules/{suggested['id']}/accept", json={"version": 1}, headers=headers("ana-test"))
-    assert r.status_code == 200, r.text
-
-
 def test_no_caller_writes_new_typed_questions_on_a_rule_but_one_can_take_them_off(ruled):
     """Typed questions are not a stable API: create refuses them, edit takes only [] (off), reads still show a rule."""
     api, _ = ruled

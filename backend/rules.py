@@ -571,9 +571,9 @@ def _row_decision(row, actor):
             by = dict(row).get("action_by") or (by if row["revision"] == 1 else None)
         return Decision(outcome, row["id"], None, params, by)
     found = dict(row)
-    if H._json(found.get("questions"), []):
-        # A wake rule with Decide questions: no model call on this path. The message waits as a note until the
-        # Monitor pass judges it (`settle_monitored`); with Decide down the deterministic floor still wakes.
+    if str(found.get("ask") or "").strip():
+        # A wake rule with a plain-English Only if condition: no model call on this path. The message waits as a note
+        # until the Monitor pass judges it (`settle_monitored`).
         monitor = ("rules", str(row["id"]), int(found.get("revision") or 1))
         return Decision(NOTE, row["id"], HOLD_ROW, params, None, monitor)
     return Decision(WAKE, row["id"], None, params)
@@ -1711,10 +1711,9 @@ MONITOR_LEAD = "A message here needs you"
 
 
 def monitored(conn, rule_id):
-    """The wake rule as a Monitor reads it: its id, name, questions and what the answers do. `questions` holds a list
-    (wake when every yes/no question is answered yes) or {"questions": [...], "then_map": {...}} over WAKE_ACTIONS."""
+    """The wake rule as a plain-English Rule reads it: {id, name, ask, revision, enabled}, or None when it has no
+    plain-English Only if (`ask`) condition."""
     from . import monitor_core
-
     from . import redesign_migration
 
     row = conn.execute("SELECT * FROM rules WHERE id=?", (rule_id,)).fetchone()
@@ -1722,12 +1721,16 @@ def monitored(conn, rule_id):
     found = dict(row) if row else next((r for r in redesign_migration.wake_rows(conn) if r["id"] == rule_id), None)
     if not found:
         return None
-    monitor = monitor_core.from_stored(
-        str(found["id"]), str(found.get("note") or found["id"]), found.get("questions"), WAKE_ACTIONS, "wake", "note"
-    )
-    if monitor is None:
+    ask = monitor_core.check_ask(found.get("ask") or "")
+    if not ask:
         return None
-    return {**monitor, "revision": int(found.get("revision") or 1), "enabled": bool(found.get("enabled"))}
+    return {
+        "id": str(found["id"]),
+        "name": str(found.get("note") or found["id"]),
+        "ask": ask,
+        "revision": int(found.get("revision") or 1),
+        "enabled": bool(found.get("enabled")),
+    }
 
 
 def keep_monitored(conn, decision, message):
@@ -1811,8 +1814,16 @@ def settle_monitored(store, at=None, *, engine=...):
                 else:
                     _retry_pending(store, token, row, at)
                 continue
-            verdict = monitor_core.decide(monitor, answer)
-            _settle_pending(store, token, row, "enqueued" if verdict["action"] == "wake" else "kept_note", at, monitor)
+            verdict = monitor_core.verdict(answer)
+            _settle_pending(
+                store,
+                token,
+                row,
+                "enqueued" if verdict["word"] == "yes" else "kept_note",
+                at,
+                monitor,
+                reason=str(verdict.get("reason") or ""),
+            )
             done["settled"] += 1
     return done
 
@@ -1875,9 +1886,11 @@ def _retry_pending(store, token, row, at):
         )
 
 
-def _settle_pending(store, token, row, state, at, monitor=None):
+def _settle_pending(store, token, row, state, at, monitor=None, *, reason=""):
     """One held message settled, if this pass still holds it. `enqueued` writes Tico's notice that carries it to the
     recipient (refs.carries), which wakes the bot through the rules untouched (`_judge`, MONITOR_WAKE)."""
+    from . import monitor_core
+
     with store.transaction() as conn:
         held = conn.execute(
             "SELECT 1 FROM monitor_pending WHERE message_id=? AND recipient_id=? AND lease_token=? AND state='pending'",
@@ -1898,7 +1911,10 @@ def _settle_pending(store, token, row, state, at, monitor=None):
                 conv = H.conversation(conn, message["conversation_id"])
                 refs = {"monitor": row["rule_id"], "monitor_action": "wake", "carries": row["message_id"]}
                 name = (monitor or current)["name"]
-                lead = f"{MONITOR_LEAD} (Monitor {name})."
+                lead = f"{MONITOR_LEAD} (Rule {name})."
+                why = monitor_core.quoted_reason(reason)
+                if why:
+                    lead = f"{lead}\n{why}"
                 H._write_message(conn, H.TICO_ACTOR, row["recipient_id"], lead, conv, "notice", refs, None, None)
         conn.execute(
             "UPDATE monitor_pending SET state=?, settled_at=?, lease_token=NULL, lease_until=NULL "

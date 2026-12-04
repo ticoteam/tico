@@ -125,9 +125,12 @@ def preview(
     skip_question: str | None,
     check_rubric: str | None,
     limit: int = LIMIT,
-) -> tuple[Row, list[Job]]:
-    """Read what a preview needs in one read: (the answer without the model's results, the jobs to ask). Each job is
-    (field, item index, which, requirement, attachment) where which is `draft` or `saved`."""
+    *,
+    watch_rules: list[Row] | None = None,
+) -> tuple[Row, list[Job], list[Row]]:
+    """Read what a preview needs in one read: (the answer without the model's results, the Skip/Leave jobs to ask,
+    and the Decide-backed watch Rule jobs on the exact same readable sample). Facts-only ($0) watch Rules evaluate
+    inline here so they work even when Decide is down."""
     from . import stage_rules as SR
     from . import stage_skips as SS
     from . import task_engine as E
@@ -185,6 +188,7 @@ def preview(
             "exit_reason": None,
             "failed_parts": [],
             "previous_exit_result": None,
+            "watch_results": [],
         }
         for which, rule in (("draft", draft), ("saved", saved_rule)):
             if rule is None:
@@ -222,6 +226,74 @@ def preview(
                 asked = TV.ask(task, str(check["id"]), R.name_of(check), TV.rubric_of(check), snapshot, digest)
                 jobs.append(("previous_exit_result", n, "saved", *asked))
         items.append(item)
+    watch_jobs: list[Row] = []
+    if watch_rules:
+        from . import stage_rule_timers as timers
+
+        for rule_raw in watch_rules:
+            ask_text = str(rule_raw.get("ask") or "").strip()
+            cond = rule_raw.get("cond") if isinstance(rule_raw.get("cond"), dict) else {}
+            rule_obj: Row = {
+                "id": str(rule_raw.get("id") or "draft"),
+                "name": str(rule_raw.get("name") or "Rule"),
+                "ask": ask_text,
+                "do": str(rule_raw.get("do") or "wake_owner"),
+                "event": "timer",
+                "timer": rule_raw.get("timer")
+                if isinstance(rule_raw.get("timer"), dict)
+                else {"kind": "quiet", "hours": 2},
+                "cond": cond,
+                "pipeline_id": pipeline_id,
+                "stages": [stage_id],
+            }
+            matched_indices: list[int] = []
+            matched_items: list[Any] = []
+            for n, task in enumerate(rows):
+                in_stage_open = task.get("stage_id") == stage_id and task.get("status") == "open"
+                cond_ok = in_stage_open and (not cond or timers._matches(conn, rule_obj, task))
+                if not cond_ok:
+                    items[n]["watch_results"].append(
+                        {
+                            "rule_id": rule_obj["id"],
+                            "name": rule_obj["name"],
+                            "do": rule_obj["do"],
+                            "result": "quiet",
+                            "reason": "Condition does not match",
+                            "free": not ask_text,
+                        }
+                    )
+                    continue
+                if not ask_text:
+                    # $0 facts-only rule evaluates immediately without Decide!
+                    items[n]["watch_results"].append(
+                        {
+                            "rule_id": rule_obj["id"],
+                            "name": rule_obj["name"],
+                            "do": rule_obj["do"],
+                            "result": "fires",
+                            "reason": "Always runs (free)",
+                            "free": True,
+                        }
+                    )
+                else:
+                    mark_row = timers.evidence_mark(conn, str(task["id"]))
+                    check = {
+                        "task": {
+                            "id": task["id"],
+                            "title": task.get("title") or "",
+                            "stage_name": stage.get("name") or "",
+                            "owner_id": task.get("owner_id"),
+                            "conversation_id": task.get("conversation_id"),
+                            "active_at": task.get("updated_at") or "",
+                            "blocked": False,
+                            "snoozed": bool(task.get("snooze")),
+                        },
+                        "mark": mark_row[0] if mark_row else "",
+                    }
+                    matched_indices.append(n)
+                    matched_items.append(timers._item(conn, check))
+            if matched_indices:
+                watch_jobs.append({"rule": rule_obj, "indices": matched_indices, "items": matched_items})
     impact, counts_capped = open_impact(conn, reader, stage, before, draft, rubric)
     answer: Row = {
         "pipeline_id": pipeline_id,
@@ -231,7 +303,97 @@ def preview(
         "truncated_or_capped": capped or counts_capped,
         "notices": [NOTICE],
     }
-    return answer, jobs
+    return answer, jobs, watch_jobs
+
+
+def evaluate_watches(store: Any, who: Any, answer: Row, watch_jobs: list[Row]) -> None:
+    """Evaluate Decide-backed watch Rules on the same preview sample without blocking facts-only results if Decide
+    is down."""
+    from . import monitor_core
+    from . import stage_rule_timers as timers
+
+    engine = timers._engine(store)
+    scope = f"person:{_h().actor_id(who.actor)}"
+    for job in watch_jobs:
+        rule: Row = job["rule"]
+        indices: list[int] = job["indices"]
+        if engine is None:
+            for n in indices:
+                answer["items"][n]["watch_results"].append(
+                    {
+                        "rule_id": rule["id"],
+                        "name": rule["name"],
+                        "do": rule["do"],
+                        "result": "unavailable",
+                        "reason": COULD_NOT,
+                        "free": False,
+                    }
+                )
+            continue
+        asked = monitor_core.ask(store, engine, rule, job["items"], preview=True, scope=scope)
+        for n, ans in zip(indices, asked.answers, strict=True):
+            if isinstance(ans, monitor_core.Limited):
+                raise _problem("limited", f"Too many previews: room again at {ans.until}", 429)
+            if isinstance(ans, BaseException):
+                answer["items"][n]["watch_results"].append(
+                    {
+                        "rule_id": rule["id"],
+                        "name": rule["name"],
+                        "do": rule["do"],
+                        "result": "unavailable",
+                        "reason": COULD_NOT,
+                        "free": False,
+                    }
+                )
+                continue
+            v = monitor_core.verdict(ans)
+            answer["items"][n]["watch_results"].append(
+                {
+                    "rule_id": rule["id"],
+                    "name": rule["name"],
+                    "do": rule["do"],
+                    "result": "fires" if v["word"] == "yes" else ("unsure" if v["word"] == "unsure" else "quiet"),
+                    "reason": v["reason"],
+                    "free": False,
+                }
+            )
+
+
+def seal_receipt(
+    store: Any,
+    actor: str,
+    pipeline_id: str,
+    stage_id: str,
+    skip_question: str | None,
+    check_rubric: str | None,
+    answer: Row,
+) -> None:
+    """Seal a preview receipt (`monitor.preview` event) for enforcing move_forward edits (Skip / Leave check) against
+    the normalized draft + stage + saved version, with explicit zero-sample count."""
+    from . import monitor_core
+
+    H = _h()
+    if not H.is_human(actor):
+        return
+    with store.transaction() as c:
+        row = c.execute("SELECT updated_at FROM pipelines WHERE id=?", (pipeline_id,)).fetchone()
+        stamp = str(row[0] or "") if row else ""
+        shape: Row = {
+            "ask": (skip_question or "").strip() if skip_question is not None else "",
+            "then": "move_forward",
+            "do": (check_rubric or "").strip() if check_rubric is not None else "",
+            "timer": {"stamp": stamp},
+            "cond": {},
+        }
+        on = f"stage:{stage_id}"
+        digest = monitor_core.preview_digest(shape, on=on)
+        H.event(
+            c,
+            actor,
+            "monitor.preview",
+            stage_id,
+            {"on": on, "digest": digest, "tasks": len(answer.get("items") or []), "stamp": stamp},
+        )
 
 
 def _readable_open(conn: "sqlite3.Connection", reader: Reader, stage_id: str) -> tuple[list[Row], bool]:

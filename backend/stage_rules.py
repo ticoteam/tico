@@ -51,20 +51,15 @@ _core: Any = _hubdb_core  # untyped module, through Any as in pipeline_judges.py
 ACTIONS = ("enters", "owner_changes", "bot_snoozes")
 EVENTS = (*ACTIONS, "timer")
 TIMERS = ("in_stage", "quiet", "waiting_person")
-THENS = ("block", "tell_manager", "tell_owner", "move_back", "skip", "monitor")
+THENS = ("block", "tell_manager", "skip", "monitor")
 SKIP = "skip"
 MONITOR = "monitor"
 ON_KINDS = ("company", "pipeline", "stage", "task", "system")
-SYSTEM = "system"  # a Monitor of the install itself (backend/health_monitor.py), changed in code only
-BUILT_IN_SYSTEM = "A system Monitor is built in: it is changed in code, not here"
-EVERY_MINUTES = (5, 1440, 30)  # a Monitor looks every this many minutes: at least, at most, by default
-RECHECK_MINUTES = (5, 10080)  # and again at a task it left alone, at least and at most
-NO_QUESTIONS = "A Monitor asks Decide at least one question"
-MONITOR_TIMER = "A Monitor needs a timer When: N h in the stage, quiet or waiting on a person"
+SYSTEM = "system"  # a system Rule of the install itself (backend/health_monitor.py)
+BUILT_IN_SYSTEM = "A system Rule cannot be moved or retired here"
+MONITOR_TIMER = "A sweep Rule needs a timer When: N h in the stage, quiet or waiting on a person"
 SKIP_PARAMS = ("trusted_reviewers", "protected_paths", "repos")
-# Step 1 carries out Tell and Move back on timers alone: owner_check and snooze_rules read Block. A rule with an action
-# When and another Then would save and never act, so it is refused; one saved before is listed as not acting.
-NEEDS_TIMER = "Tell and Move back need a timer in step 1: pick N h in the stage, quiet or waiting on a person"
+NEEDS_TIMER = "Tell manager needs a timer When: pick N h in the stage, quiet or waiting on a person"
 # The fixed conditions an If may hold. Those this module reads are in `matches`; the rest are read by the module that
 # owns their When (stage_rule_timers).
 CONDITIONS = (
@@ -111,8 +106,8 @@ DEFAULTS: list[dict[str, Any]] = [
         "builtin": OWNER_ON_TEAM,
     },
     {
-        # A timer on the Support pipeline (backend/routing.py), every stage of it: routed work quiet for a day, whoever
-        # holds it (a person's included), goes to its manager.
+        # A $0 facts-only sweep on the Support pipeline (backend/routing.py), every stage of it: routed work quiet for a
+        # day, whoever holds it (a person's included), goes to its manager.
         "id": SUPPORT_WAITS,
         "name": "Support waits",
         "on": (("support", ()),),
@@ -120,14 +115,14 @@ DEFAULTS: list[dict[str, Any]] = [
         "timer": {"kind": "quiet", "hours": 24},
         "cond": {},
         "jev": "",
-        "then": "tell_manager",
-        "then_params": {},
+        "then": MONITOR,
+        "then_params": {"do": "tell_manager"},
         "reason": "24 h quiet on routed work",
         "builtin": SUPPORT_WAITS,
     },
     {
-        # A timer on the Support pipeline: a task tagged urgent quiet for an hour. Its tell goes to the manager at once,
-        # not in the hourly batch (stage_rule_timers.sweep).
+        # A $0 facts-only sweep on the Support pipeline: a task tagged urgent quiet for an hour. Derived urgency
+        # (timer <= 1 h / urgent tag) wakes the manager under manager.tell_urgent and suppresses the routine twin.
         "id": URGENT_SUPPORT,
         "name": "Urgent support waits",
         "on": (("support", ()),),
@@ -135,53 +130,25 @@ DEFAULTS: list[dict[str, Any]] = [
         "timer": {"kind": "quiet", "hours": 1},
         "cond": {"label": "urgent"},
         "jev": "",
-        "then": "tell_manager",
-        "then_params": {},
+        "then": MONITOR,
+        "then_params": {"do": "tell_manager"},
         "reason": "1 h quiet on an urgent task",
         "builtin": URGENT_SUPPORT,
     },
     {
-        # Every pipeline: a bot's task quiet for 2 h, with no run on it and no wake on the way, is put to Decide: is it
-        # waiting on something outside on purpose, or has it stalled? Stalled escalates one step a look: its owner is
-        # woken, then its manager told, then a person asked. The never-stuck pass only recovers lost wakes.
+        # Every pipeline: a bot's task quiet for 2 h, with no run on it and no wake on the way, is judged in plain
+        # English. Stalled escalates in code: 1st yes wakes owner, 2nd yes on unchanged evidence wakes manager, then
+        # silent until evidence moves or the 72h Quiet floor catches it. Editable and removable like any other rule.
         "id": STUCK_CHECK,
         "name": "Stuck check",
         "event": "timer",
         "timer": {"kind": "quiet", "hours": 2},
         "cond": {"turn": "bot"},
-        "jev": "",
+        "jev": "Has it stalled? Ignore if waiting on CI, a PR review, a watcher, or a person.",
         "then": MONITOR,
-        "then_params": {},
-        "reason": "A bot's task quiet for 2 h: waiting on something outside, or stalled?",
+        "then_params": {"do": "wake_owner"},
+        "reason": "A bot's task quiet for 2 h: stalled or waiting on something outside?",
         "builtin": STUCK_CHECK,
-        "questions": [
-            {
-                "id": "waiting_external",
-                "type": "yes_no",
-                "ask": "Is this task waiting on purpose for something outside it: a pull request's checks or review, "
-                "a watcher, a customer's reply or a release?",
-            },
-            {
-                "id": "progress",
-                "type": "pick",
-                "ask": "Is the work on this task making progress, or has it stalled?",
-                "options": {
-                    "progress": "Its recent runs moved the work forward and its next step is under way.",
-                    "stalled": "Its runs stopped without finishing it and nothing is moving it on.",
-                },
-            },
-        ],
-        "then_map": {
-            "rules": [
-                {"if": {"waiting_external": "yes"}, "do": "leave_alone", "recheck_minutes": 360},
-                {"if": {"progress": "progress"}, "do": "leave_alone", "recheck_minutes": 360},
-                {"if": {"progress": "stalled"}, "do": ["wake_owner", "tell_manager", "ask_person"]},
-            ],
-            "else": "leave_alone",
-            "at": 0.7,
-        },
-        "every_minutes": 30,
-        "recheck_minutes": 360,
     },
 ]
 # What the engine still does in code, read-only on the Rules page ("in code"). Candidates for later default rules.
@@ -251,20 +218,25 @@ def view(row: Any) -> dict[str, Any]:
             out[key] = json.loads(empty)
     out["events"] = [e for e in str(out.get("event") or "").split(",") if e]
     out["scope"] = "stage" if out["stages"] else ("pipeline" if out.get("pipeline_id") else "company")
+    out["ask"] = str(out.get("jev") or "").strip()
+    if out.get("then") == MONITOR:
+        default_do = "file" if out.get("on_kind") == SYSTEM else "wake_owner"
+        out["do"] = str((out.get("then_params") or {}).get("do") or default_do)
+    elif out.get("then") == "tell_manager":
+        out["do"] = "tell_manager"
     out["cost"] = cost(out)
     out["not_acting"] = not_acting(out)
     return out
 
 
 def not_acting(rule: Any) -> str:
-    """Why a rule never acts ('' when it does): a decision model question (`NO_MODEL`) on any rule but a Skip this
-    stage when (whose question it is), Tell or Move back on an action When, which only timers carry out, or a
-    condition nothing reads on its When (`unread`)."""
+    """Why a rule never acts ('' when it does): a decision model question (`NO_MODEL`) on any rule but Skip or a
+    sweep Rule (`monitor`), Tell manager on an action When, or a condition nothing reads on its When (`unread`)."""
     if rule.get("then") == SKIP:
         return ""
     if rule.get("then") == MONITOR:
-        if not rule.get("questions") or rule.get("questions") == "[]":
-            return NO_QUESTIONS
+        if rule.get("on_kind") == SYSTEM:
+            return ""
         if "timer" not in str(rule.get("event") or "").split(","):
             return MONITOR_TIMER
         return unread(rule)
@@ -291,9 +263,13 @@ def unread(rule: Any) -> str:
 
 
 def cost(row: Any) -> str:
-    """What the rule costs to run: free, but for a Skip this stage when, which asks the decision model once for each
-    task that may skip the stage and again when that task changes (backend/task_verdicts.py)."""
-    return "decision_model" if row.get("then") in (SKIP, MONITOR) else "free"
+    """What the rule costs to run: `decision_model` for Skip or a sweep Rule with a non-empty plain-English `Only if`
+    condition (`jev`/`ask`); `free` ($0) for facts-only rules."""
+    if row.get("then") == SKIP:
+        return "decision_model"
+    if row.get("then") == MONITOR:
+        return "decision_model" if str(row.get("jev") or "").strip() else "free"
+    return "free"
 
 
 def _scope_rank(rule: Any) -> int:
@@ -426,7 +402,7 @@ def matches(conn: Any, rule: Any, task_row: Any, *, owner: Any = ..., facts: Any
     decision model question never holds (`NO_MODEL`)."""
     cond = rule["cond"] if isinstance(rule.get("cond"), dict) else view(rule)["cond"]
     rule = {**rule, "cond": cond}
-    if unread(rule) or str(rule.get("jev") or "").strip():
+    if unread(rule) or (rule.get("then") not in (SKIP, MONITOR) and str(rule.get("jev") or "").strip()):
         return False, ""  # listed as not acting: a condition nothing reads, or a model question, never holds
     facts = facts or {}
     who = task_row.get("owner_id") if owner is ... else owner
@@ -720,21 +696,22 @@ def _check(fields: Any, retiring: bool = False) -> dict[str, Any]:
     events = [e for e in str(out.get("event") or "").split(",") if e]
     if not events or any(e not in EVENTS for e in events) or ("timer" in events and len(events) > 1):
         raise _problem("validation", f"When is one of {', '.join(EVENTS)} (actions may be comma-separated)")
-    if "timer" in events:
+    if "timer" in events and out.get("on_kind") != SYSTEM:
         timer: Any = out.get("timer") or {}
         if timer.get("kind") not in TIMERS or not isinstance(timer.get("hours"), (int, float)) or timer["hours"] <= 0:
             raise _problem("validation", f"A timer is a kind ({', '.join(TIMERS)}) and a number of hours")
-    if out.get("then") not in THENS:
+    if out.get("then") not in THENS and not retiring:
         raise _problem("validation", f"Then is one of {', '.join(THENS)}")
+    if out["then"] == "tell_manager" and "timer" in events:
+        # Normalize timer tell_manager rules into the single plain sweep shape (facts-only $0 when ask is blank).
+        out["then"] = MONITOR
+        out["then_params"] = {**(out.get("then_params") or {}), "do": "tell_manager"}
     if out["then"] == SKIP:
         _skip_shape(out, retiring)
     if out["then"] == MONITOR:
         _monitor_shape(out)
-        # A Monitor asks its own questions: a decision model question left from the rule it was edited from would
-        # list it as not acting (`matches`), so it never looked.
-        out["jev"] = ""
     elif out.get("questions") not in (None, [], "[]"):
-        raise _problem("validation", "Only a Monitor asks Decide questions: set Then to monitor, or remove them")
+        raise _problem("validation", "Typed questions are removed: write a plain-English Only if condition instead")
     if out["then"] == "block" and not set(events) & {"enters", "owner_changes", "bot_snoozes"}:
         raise _problem("validation", "Block needs an action to refuse: enters, owner changes or a bot snoozes")
     unknown = set(out.get("cond") or {}) - set(CONDITIONS)
@@ -749,29 +726,28 @@ def _check(fields: Any, retiring: bool = False) -> dict[str, Any]:
 
 
 def _monitor_shape(out: dict[str, Any]) -> None:
-    """A Monitor's questions, what its answers do and how often it looks, checked and made plain (`out` is changed)."""
+    """A plain sweep Rule's `ask` (blank = $0 facts-only) and fixed `do` (`wake_owner` or `tell_manager`, or `file`
+    for system:health), checked and normalized."""
     from . import monitor_actions, monitor_core
 
+    raw_ask = out.get("ask") if "ask" in out else out.get("jev")
     try:
-        questions = monitor_core.check_questions(out.get("questions") or [])
-        if not questions:
-            raise ValueError(NO_QUESTIONS)
-        out["questions"] = questions
-        out["then_map"] = monitor_core.check_then_map(out.get("then_map") or {}, questions, monitor_actions.SWEEP)
+        out["jev"] = monitor_core.check_ask(raw_ask)
     except ValueError as exc:
         raise _problem("validation", str(exc)) from None
-    least, most, default = EVERY_MINUTES
-    every = out.get("every_minutes") if out.get("every_minutes") is not None else default
-    if not isinstance(every, int) or not least <= every <= most:
-        raise _problem("validation", f"A Monitor looks every {least} to {most} minutes")
-    out["every_minutes"] = every
-    recheck = out.get("recheck_minutes")
-    if recheck is not None and (
-        not isinstance(recheck, int) or not RECHECK_MINUTES[0] <= recheck <= RECHECK_MINUTES[1]
-    ):
-        raise _problem(
-            "validation", f"A Monitor looks again after {RECHECK_MINUTES[0]} to {RECHECK_MINUTES[1]} minutes"
-        )
+    params = dict(out.get("then_params") or {})
+    if out.get("on_kind") == SYSTEM:
+        do = "file"
+    else:
+        do = str(out.get("do") or params.get("do") or monitor_actions.WAKE_OWNER)
+        if do not in monitor_actions.SWEEP:
+            raise _problem("validation", f"Do is one of {', '.join(monitor_actions.SWEEP)}")
+    out["then_params"] = {**params, "do": do}
+    out["questions"] = []
+    out["then_map"] = {}
+    out["limits"] = {}
+    out["every_minutes"] = None
+    out["recheck_minutes"] = None
 
 
 def _skip_shape(out: dict[str, Any], retiring: bool = False) -> None:
@@ -928,14 +904,24 @@ def edit(conn: Any, by: str, rule_id: str, fields: Any, revision: int | None = N
     if not rule or rule.get("retired_at"):
         raise _problem("not_found", "No such rule", 404)
     if rule.get("on_kind") == SYSTEM:
-        raise _problem("forbidden", BUILT_IN_SYSTEM, 403)
+        # System rules (Health) may have their plain-English `ask`/`jev` and `reason` updated by a person, never moved.
+        if not _core.is_human(by):
+            raise _problem("forbidden", BUILT_IN_SYSTEM, 403)
+        disallowed = set(fields) - {"ask", "jev", "reason", "name"}
+        if disallowed:
+            raise _problem("forbidden", BUILT_IN_SYSTEM, 403)
     if revision is not None and int(revision) != int(rule["revision"]):
         raise _problem("rule_changed", "The rule changed since you read it. Read it again.", 409)
-    data = _check({**_fields(rule), **fields})
+    merged = {**_fields(rule), **fields}
+    if rule.get("on_kind") == SYSTEM:
+        merged["on_kind"] = SYSTEM
+    data = _check(merged)
     _skip_checked(conn, data, rule_id)
     if not _core.is_human(by):
         return add(conn, by, data, suggests=rule_id)
     cols = _columns(data)
+    if rule.get("on_kind") == SYSTEM:
+        cols["on_kind"] = SYSTEM
     conn.execute(
         f"UPDATE stage_rules SET {', '.join(f'{k}=?' for k in cols)}, updated_at=?, revision=revision+1 WHERE id=?",
         (*cols.values(), _h().now(), rule_id),
@@ -1000,16 +986,8 @@ def accept(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
 
 
 def _previewed_first(conn: Any, person: str, rule: dict[str, Any]) -> None:
-    """A suggested Monitor that can change tasks goes live only after the person accepting it previewed it (that
-    suggestion, at its place) within monitor_core.PREVIEWED_S, as a person's own save needs (monitors_api)."""
-    from . import monitor_actions, monitor_core
-
-    if rule.get("then") != MONITOR or not monitor_actions.acts(rule.get("then_map")):
-        return
-    for on in monitor_core.rule_ons(rule):
-        if monitor_core.previewed(conn, person, on, monitor_core.preview_digest(rule, on=on, monitor_id=rule["id"])):
-            return
-    raise _problem("preview_first", "Preview this Monitor before accepting it: it can act on tasks.", 409)
+    """Preview receipts are required only for enforcing move_forward/block edits; wake sweep rules stay receipt-free."""
+    return None
 
 
 def skip(conn: Any, person: str, rule_id: str) -> dict[str, Any]:
