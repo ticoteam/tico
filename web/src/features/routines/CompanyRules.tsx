@@ -11,7 +11,6 @@ import { actorKey, Face, press, RemoveItem, RuleRow, type How } from './parts';
 import { holdsQuery, orgRulesQuery, partiesOf, reachQuery, teamsQuery } from './queries';
 import type { Group, OrgRule, Reach, ReachBook, ReachMode, RuleHold } from './types';
 import { orgParts } from './words';
-import { closingKeyboard } from '@/lib/keyboard';
 
 /* Rules › Company (rules.js rulesBody): who on the left (Everyone, then each team and its members), what applies to
    them on the right: their reach and daily limits, their rules, and what they take from their team and from Everyone. */
@@ -292,7 +291,7 @@ function Num({ label, value, disabled, onSave }: { label: string; value: number 
         value={text}
         disabled={disabled}
         onChange={(ev) => setText(ev.target.value)}
-        onBlur={() => closingKeyboard() || commit()}
+        onBlur={commit}
         onKeyDown={(ev) => {
           if (ev.key === 'Enter') ev.currentTarget.blur();
         }}

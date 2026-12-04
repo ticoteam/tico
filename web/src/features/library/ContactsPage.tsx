@@ -32,7 +32,7 @@ import {
 } from './queries';
 import type { ContactsSearch } from './search';
 import './library.css';
-import { closingKeyboard } from '@/lib/keyboard';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
 
 /* Contacts (records.js contactsPage, contactRec): people, organizations and places in one table, one kind at a time.
    A contact opens beside the list; each fact saves as soon as it is changed, and a refused change is taken back. */
@@ -295,6 +295,7 @@ function Fact({ label, value, onSave, onHistory }: { label: string; value: strin
 function FactLine({ label, value, onSave }: { label: string; value: string; onSave?: (value: string) => void }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
+  const { hold, release } = useKeyboardHold();
   if (!onSave || !editing)
     return (
       <LabelValue
@@ -321,8 +322,9 @@ function FactLine({ label, value, onSave }: { label: string; value: string; onSa
         e.preventDefault();
         done();
       }}
+      onFocus={release}
       onBlur={(e: FocusEvent<HTMLFormElement>) => {
-        if (!closingKeyboard() && !e.currentTarget.contains(e.relatedTarget as Node | null)) done();
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null) && !hold(done)) done();
       }}
       onKeyDown={(e: KeyboardEvent) => {
         if (e.key === 'Escape') setEditing(false);
