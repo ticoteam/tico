@@ -725,12 +725,9 @@ def test_a_spoken_no_turns_a_goal_suggestion_down_as_a_typed_one_does(meet, monk
     _says(monkeypatch, "No, leave it without a number.")
     _heard(meet, call, session, worker)
     suggestion = {
-        "kind": "goal_kpi",
+        "kind": "goal_wording",
         "goal_id": g["id"],
-        "payload": {
-            "kpi": {"name": "Companies that tried Tico"},
-            "target": {"kind": "improve", "target": 100, "deadline": "2026-11-28"},
-        },
+        "payload": {"title": "Get 100 companies to try Tico by Nov 28"},
         "reason": "A number to aim for, like 100 companies by Nov 28.",
     }
     out = asked(meet, "proposals/turned-down", suggestion, session["token"], "turn")["proposal"]
@@ -745,8 +742,6 @@ def test_no_yes_in_a_call_saves_a_goal_read_back_spoken_or_typed(meet, monkeypat
         "kind": "goal_create",
         "title": "Get 100 companies to try Tico",
         "owner": "ops",
-        "measure": {"name": "Companies that tried Tico"},
-        "target": {"kind": "improve", "target": 100, "deadline": "2026-11-28"},
     }
     back = post(meet, "goals/read-back", {"changes": [change]}, token=session["token"])
     _says(monkeypatch, "Yes, save it.")

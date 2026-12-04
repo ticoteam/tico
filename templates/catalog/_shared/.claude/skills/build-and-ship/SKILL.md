@@ -108,7 +108,8 @@ that fails without the fix, or simplify the build so that class of bug cannot ha
 3. **Review it.** Run `.claude/skills/code-review/SKILL.md`. Make sure the feature has had at least one double check.
 4. **Open the PR.** Rebase onto the newest default branch first. Where a draft PR already exists for the branch ({{app_name}}
    opens one at a task branch's first push), edit it with `gh pr edit`. Never open a second one beside it; otherwise
-   use `gh pr create`. The description says what changed and why, how it was checked (the proof, the one fact and its
+   use `gh pr create`. Before you ask a person to open a draft PR, read the task's PR link and its events with
+   `tico task show <id>` (never by polling GitHub): it is linked there within a few minutes of the first push. The description says what changed and why, how it was checked (the proof, the one fact and its
    proof level), and the key decisions from your trail. Mark it ready once with `gh pr ready`.
 5. **Watch the PR** until every required check and review bot has finished (see "Watching the PR"). Fix real findings
    and failures, with proof for each fix before you push.

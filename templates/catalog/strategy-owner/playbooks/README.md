@@ -33,15 +33,15 @@ Every change to a goal or a KPI that is not yours to make is a proposal the owne
 to a file, then `tico proposal create --kind <kind> [--goal ID] [--kpi ID] --payload-file f.json --reason "..."`.
 `tico proposal list` shows what is pending; look before you propose the same thing again.
 
+Goals take no KPIs and no proposed Why: `goal_kpi`, `kpi_target` and `goal_why` are refused. A goal is coloured by its
+owner's check-ins; measures and their targets belong to Growth.
+
 | kind | needs | payload |
 |---|---|---|
 | `flag` | `--goal` | `{"issue": "vague" \| "duplicate", "note": "one sentence"}` |
 | `goal_wording` | `--goal` | `{"title": "...", "body": "...", "bet_id": "..."}` (any of them; `bet_id` links the goal to a bet) |
-| `goal_kpi` | `--goal` | `{"kpi_id": "..."}` to link an existing KPI, or `{"kpi": {"name", "definition", "unit", "direction", "cadence", "source_note"}, "owner": "...", "target": {...}}` for a new one |
 | `kpi_definition` | `--kpi` | any of `{"name", "definition", "unit", "direction", "cadence", "source_note"}` |
-| `goal_why` | `--goal` | `{"why": "one line tying the goal to the vision"}` (only where the Strategy Owner is on, and only for a goal with no bet) |
 | `recovery` | `--goal` | `{"evidence": "...", "options": [{"label": "...", "actions": [...]}], "pick": 0}` (the Strategy Owner at level 2; `playbooks/recoveries.md`) |
-| `kpi_target` | `--kpi` and `--goal` | `{"kind": "improve", "baseline": 40, "target": 65, "deadline": "2026-12-31"}` or `{"kind": "maintain", "min": 40, "max": 60}` |
 | `strategy_draft` | nothing | any of `{"summary", "vision", "sections": {"serve", "sell", "proof", "now", "know", "how", "not", "extra": {key: {"title", "body"}}}, "bets": [{"id"?, "statement", "why"?, "rules_out"?, "wrong_if"?, "cites"?, "status"?}]}`, where `wrong_if` is `{"kind": "kpi", "kpi_id", "direction": "above" \| "below", "threshold", "check_by"}`, `{"kind": "thesis", "market_id", "check_by"}` or `{"kind": "text", "text", "check_by"}`. An optional `"source"` says what prompted it (`bet_tripped`, `lens`, `briefing`). Partial: only the fields you send change. The owner confirms, and confirming writes the strategy and the bets as them, live at once, at every level (`playbooks/draft-the-strategy.md`, `playbooks/bet-tripped.md`) |
 
 `direction` is up, down or range; `cadence` is daily, weekly or monthly. An improvement target needs a target and a

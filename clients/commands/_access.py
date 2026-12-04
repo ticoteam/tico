@@ -78,9 +78,6 @@ ASSISTANT_WRITES = {
     "tico_goal_create",
     "tico_goal_update",
     "tico_kpi_create",
-    "tico_kpi_link",
-    "tico_kpi_target",
-    "tico_kpi_unlink",
     "tico_proposal_decide",
     "tico_inbound_create_email",
     "tico_task_child_create",
@@ -467,7 +464,6 @@ ASSISTANT_TOOLS = frozenset(
         "tico_goal_show",
         "tico_goal_read_back",
         "tico_goal_save",
-        "tico_kpi_target",
         "tico_proposal_list",
         "tico_strategy_show",
         # Bots, routines, rules and settings it changes for the person.
@@ -575,6 +571,9 @@ DEVELOPER_TOOLS = frozenset(
         "tico_bot_setup_done",
         "tico_team_show",
         "tico_mention_search",
+        # The goals it serves, and a check-in on one: the check-in is what colours a goal.
+        "tico_goal_list",
+        "tico_goal_checkin",
         # Pages, files and docs: specs, review and QA pages, and the screenshots on them.
         "tico_page_publish",
         "tico_file_publish",

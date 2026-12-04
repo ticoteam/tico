@@ -8,6 +8,7 @@ from backend import botkpis, strategy_bot, kpis as K
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
 from backend import bot_settings as BS
+from backend.tests.helpers.goal_cards import filed_earlier
 from backend.tests.helpers.kpis import goal_with_kpi, log
 
 NOW = datetime(2026, 9, 29, 12, 0, tzinfo=timezone.utc)
@@ -132,49 +133,6 @@ def test_the_colour_of_a_kpi_is_pace_or_range_and_no_fresh_data_is_gray():
 
 def goal_of(api, goal_id, token="ana-test"):
     return get(api, f"goals/{goal_id}", token)["goal"]
-
-
-def test_a_goals_worst_kpi_sets_its_colour_and_reason_without_overriding_a_person(api):
-    goal, activation = goal_with_kpi(api, {"kind": "maintain", "min": 40, "max": 60})
-    alarms = post(
-        api,
-        "kpis",
-        {
-            "name": "False alarms",
-            "unit": "alarms",
-            "direction": "down",
-            "cadence": "daily",
-            "goal_id": goal["id"],
-            "kind": "maintain",
-            "max": 1,
-        },
-    )["kpi"]
-    # A missing reading is gray and must not hide a fresh KPI's colour.
-    post(api, "kpis", {"name": "Unreported measure", "goal_id": goal["id"], "kind": "maintain", "min": 1})
-    log(api, activation["id"], 50, period_end=H.now())
-    log(api, alarms["id"], 3, period_end=H.now())
-    red = goal_of(api, goal["id"])
-    assert red["status"] == "red"
-    assert red["status_note"] == "False alarms 3 above max 1 alarms (+1 more)"
-
-    post(api, f"goals/{goal['id']}/status", {"status": "green", "note": "A temporary exception."})
-    post(api, "goals/refresh", {})
-    overridden = goal_of(api, goal["id"])
-    assert (overridden["status"], overridden["status_source"], overridden["suggest_status"]) == (
-        "green",
-        "person",
-        "red",
-    )
-    assert post(api, f"goals/{goal['id']}/status/auto", {})["goal"]["status"] == "red"
-
-    # Once the red KPI recovers, yellow still takes priority over green.
-    log(api, alarms["id"], 0, period_end=H.now())
-    log(api, activation["id"], 41, period_end=H.now())
-    yellow = goal_of(api, goal["id"])
-    assert yellow["status"] == "yellow"
-    assert yellow["status_note"] == "Activation 41% in range 40–60% (+1 more)"
-    log(api, activation["id"], 50, period_end=H.now())
-    assert goal_of(api, goal["id"])["status"] == "green"
 
 
 def test_archive_restore_preserves_kpi_history_and_marks_it_on_goals(api):
@@ -309,9 +267,8 @@ def test_the_goal_manager_reads_and_writes_facts_but_a_target_needs_the_owners_c
     goal, kpi = goal_with_kpi(
         api, {"kind": "improve", "baseline": 40, "target": 70, "deadline": "2099-12-31"}, token="ben-test", owner="ben"
     )
-    # It writes the readings and the automatic colours...
+    # It writes the readings and runs the status pass...
     log(api, kpi["id"], 45, token=token, evidence="https://analytics.example/q/12", period_end=H.now())
-    assert goal_of(api, goal["id"], token)["status_source"] == "auto"
     assert post(api, "goals/refresh", {}, token=token)["checked"] >= 1
     # ...and nothing else: not the target, the definition, a colour, a new KPI or a new link. A target is refused and
     # becomes a proposal in the owner's Needs you (backend/strategy_acts.py `gate`); the rest are refused.
@@ -330,19 +287,21 @@ def test_the_goal_manager_reads_and_writes_facts_but_a_target_needs_the_owners_c
         (f"goals/{goal['id']}/kpis", {"kpi_id": kpi["id"]}),
     ):
         post(api, path, body, token=token, expected=403)
-    # It proposes; the owner of the goal confirms, as themselves, and only then does the target move.
-    proposal = post(
-        api,
-        "proposals",
-        {
-            "kind": "kpi_target",
-            "goal_id": goal["id"],
-            "kpi_id": kpi["id"],
-            "reason": "The deadline cannot be met at this pace",
-            "payload": {"kind": "improve", "baseline": 40, "target": 60, "deadline": "2099-12-31"},
-        },
-        token=token,
-    )["proposal"]
+    # A target suggestion filed before goals stopped taking them: the owner of the goal confirms, as themselves, and
+    # only then does the target move.
+    with filed_earlier():
+        proposal = post(
+            api,
+            "proposals",
+            {
+                "kind": "kpi_target",
+                "goal_id": goal["id"],
+                "kpi_id": kpi["id"],
+                "reason": "The deadline cannot be met at this pace",
+                "payload": {"kind": "improve", "baseline": 40, "target": 60, "deadline": "2099-12-31"},
+            },
+            token=token,
+        )["proposal"]
     assert get(api, f"goals/{goal['id']}", "ben-test")["goal"]["kpis"][0]["link"]["target"] == 70
     post(api, f"proposals/{proposal['id']}/decide", {"decision": "confirm"}, token=token, expected=403)
     post(api, f"proposals/{proposal['id']}/decide", {"decision": "confirm"}, token="cara-test", expected=403)
@@ -377,51 +336,6 @@ def test_the_goal_manager_reads_and_writes_facts_but_a_target_needs_the_owners_c
         token=token,
         expected=422,
     )
-
-
-def test_archive_restore_recomputes_every_linked_goal_with_its_own_target(api):
-    goal, kpi = goal_with_kpi(api, {"kind": "maintain", "min": 40, "max": 60})
-    other = post(api, "goals", {"title": "Second goal", "owner": "ana"})["goal"]
-    post(api, f"goals/{other['id']}/kpis", {"kpi_id": kpi["id"], "kind": "maintain", "min": 70})
-    log(api, kpi["id"], 50, period_end=H.now())
-    assert [goal_of(api, g["id"])["status"] for g in (goal, other)] == ["green", "red"]
-    links = get(api, f"kpis/{kpi['id']}")["links"]
-    archived = post(api, f"kpis/{kpi['id']}/archive", {})["kpi"]
-    reason = f"Its only measure was archived on {K.day(archived['archived_at'])}"
-    post(api, "goals/refresh", {})
-    for g in (goal, other):
-        current = goal_of(api, g["id"])
-        assert current["status"] == "gray" and current["status_note"] == reason
-        assert current["kpis"][0]["status"] is None
-    post(api, f"kpis/{kpi['id']}/restore", {}, token="cara-test", expected=403)
-    post(api, f"kpis/{kpi['id']}/restore", {})
-    assert get(api, f"kpis/{kpi['id']}")["links"] == links
-    assert [goal_of(api, g["id"])["status"] for g in (goal, other)] == ["green", "red"]
-    for g in (goal, other):
-        assert goal_of(api, g["id"])["kpis"][0]["archived_at"] is None
-
-
-def test_archived_kpis_do_not_change_remaining_measure_or_owner_fallback(api):
-    goal, removed = goal_with_kpi(api, {"kind": "maintain", "min": 40, "max": 60})
-    kept = post(api, "kpis", {"name": "Remaining", "goal_id": goal["id"], "kind": "maintain", "min": 40, "max": 60})[
-        "kpi"
-    ]
-    log(api, removed["id"], 100, period_end=H.now())
-    log(api, kept["id"], 50, period_end=H.now())
-    assert goal_of(api, goal["id"])["status"] == "red"
-    post(api, f"kpis/{removed['id']}/archive", {})
-    current = goal_of(api, goal["id"])
-    assert current["status"] == "green" and current["status_note"].startswith("Remaining")
-    post(api, f"kpis/{kept['id']}/archive", {})
-    assert "only measure" not in goal_of(api, goal["id"])["status_note"]
-    fallback, measure = goal_with_kpi(api, {"kind": "maintain", "min": 1})
-    post(api, f"goals/{fallback['id']}/checkins", {"body": "On track", "signal": "on_track"})
-    post(api, f"kpis/{measure['id']}/archive", {})
-    assert goal_of(api, fallback["id"])["status"] == "green"
-    post(api, f"goals/{goal['id']}/status", {"status": "yellow", "note": "Person's call"})
-    post(api, f"kpis/{removed['id']}/restore", {})
-    assert goal_of(api, goal["id"])["status_source"] == "person"
-    assert goal_of(api, goal["id"])["status"] == "yellow"
 
 
 def test_a_reading_says_who_logged_it_and_where_the_number_came_from(api):

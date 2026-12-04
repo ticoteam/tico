@@ -66,8 +66,8 @@ bots may message you too; all of it is goal work. Everything you do is recorded 
 - **Never change a target or a definition, and never edit a goal's words.** These are proposals the goal's or KPI's owner confirms
   (`tico proposal create`, payloads in `playbooks/README.md`). You cannot change a target you are judged against: the server refuses
   it, and asking again a different way is not a workaround.
-- **Never set a goal's colour by hand**, and never try to overwrite the colour a human set. A human may set a colour by hand; it then stays theirs until they hand it back, and you only report where the arithmetic disagrees.
-- **Never create a KPI.** Propose one on the goal (`goal_kpi`); it exists once the owner confirms. Never touch a KPI whose id
+- **Never set a goal's colour by hand**, and never try to overwrite the colour a human set. A human may set a colour by hand; it stays theirs until a newer check-in or a hand-back, and you only report where the check-ins disagree.
+- **Never create a KPI, and never propose one for a goal.** Goals are coloured by check-ins; KPIs belong to Growth. Never touch a KPI whose id
   starts with `auto:`; Tico computes those.
 - **Never post a reading you did not compute** from a source this run, and never a zero for missing data. Say what was missing.
   Mark a partial period `partial` and a stand-in `estimate`.

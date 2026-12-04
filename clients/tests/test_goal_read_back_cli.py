@@ -90,9 +90,6 @@ def test_exact_save_cli_mcp_and_new_goal_substitution(api):
         (['goal', 'create', '--owner', 'company', '--title', 'Goal'], 'tico_goal_create'),
         (['goal', 'update', 'g', '--title', 'New title'], 'tico_goal_update'),
         (['kpi', 'create', 'Measure', '--goal', 'g'], 'tico_kpi_create'),
-        (['kpi', 'link', 'g', 'k'], 'tico_kpi_link'),
-        (['kpi', 'unlink', 'g', 'k'], 'tico_kpi_unlink'),
-        (['kpi', 'target', 'g', 'k', '--target', '100', '--deadline', '2026-11-28'], 'tico_kpi_target'),
         (['proposal', 'decide', 'p', 'reject'], 'tico_proposal_decide'),
     ],
 )
@@ -134,7 +131,9 @@ def test_mcp_discovery_call_refusal_and_missing_command(api):
         return protocol.handle({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})
 
     names = {t['name'] for t in request('tools/list')['result']['tools']}
-    assert {'tico_goal_read_back', 'tico_goal_save', 'tico_kpi_target'} <= names
+    assert {'tico_goal_read_back', 'tico_goal_save'} <= names
+    # Goals take no KPIs: the Assistant is offered no goal-KPI link, target or unlink.
+    assert not {'tico_kpi_link', 'tico_kpi_target', 'tico_kpi_unlink'} & names
     changes = [{'kind': 'goal_create', 'owner': 'company', 'title': 'Goal'}]
     result = request('tools/call', name='tico_goal_read_back', arguments={'changes': changes})['result']
     assert not result['isError'] and result['structuredContent']['message_id'] == 'draft'

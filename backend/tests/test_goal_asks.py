@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from backend import goal_asks as GA
 from backend.store import H
 from backend.tests.helpers.api import get, post  # noqa: F401
+from backend.tests.helpers.goal_cards import filed_earlier
 from backend.tests.helpers.kpis import goal_with_kpi, log
 from backend.tests.helpers.goal_asks import MANAGER, asks, goal_manager, needs_tasks, raise_level, sync
 from backend.tests.helpers.strategy import add_bet, publish, write
@@ -137,41 +138,48 @@ def test_a_bundled_ask_that_closes_does_not_say_it_went_to_another_person(api):
         assert row["status"] == "closed" and "Now asked of" not in close_note(c, ana_task["id"])
 
 
-def test_a_red_kpi_asks_the_goal_owner_and_closes_once_back_on_track(api):
+def test_a_red_kpi_ask_filed_earlier_closes_once_goals_track_no_kpis(api, monkeypatch):
+    """An ask filed while goals tracked KPIs is closed by the next pass, with the line that says why."""
     goal_manager(api, level=2)
     goal, kpi = goal_with_kpi(api, token="ben-test", owner="ben")
-    log(api, kpi["id"], 10, token="ben-test", period_end=H.now())
-    red = [a for a in asks(api, "human:ben") if a["kind"] == "kpi_red"]
-    assert [(a["ref"], a["title"]) for a in red] == [
-        (kpi["id"], "Check why Activation is off track on Raise activation")
-    ]
-    # The Strategy Owner asks Ben on its own task: in his Needs you, not Ana's.
-    assert red[0]["id"] in needs_tasks(api, "ben-test")
-    assert red[0]["id"] not in needs_tasks(api, "ana-test")
+    item = {
+        "kind": "kpi_red",
+        "ref": kpi["id"],
+        "owner": "human:ben",
+        "goal_id": goal["id"],
+        "goal_title": goal["title"],
+        "kpi_id": kpi["id"],
+        "kpi_name": kpi["name"],
+        "reason": "Below target",
+    }
+    wanted = GA.wanted
+    monkeypatch.setattr(GA, "wanted", lambda *a, **k: [*wanted(*a, **k), item])
+    sync(api)
+    [red] = [a for a in asks(api, "human:ben") if a["kind"] == "kpi_red"]
+    monkeypatch.setattr(GA, "wanted", wanted)
+    sync(api)
+    assert red["id"] in {t["id"] for t in manager_tasks(api, "closed")}
     with api.app.state.store.read() as c:
-        authors = c.execute("SELECT bot_id FROM question_marks WHERE task_id=?", (red[0]["id"],)).fetchall()
-    assert [a[0] for a in authors] == [MANAGER]  # only bots write a ❓: the Strategy Owner, never Tico
-    log(api, kpi["id"], 75, token="ben-test", period_end=H.now())
-    assert not [a for a in asks(api) if a["kind"] == "kpi_red"]
-    assert red[0]["id"] in {t["id"] for t in manager_tasks(api, "closed")}
+        assert "goals no longer track KPIs" in close_note(c, red["id"])
 
 
 def test_a_proposal_asks_whoever_decides_it_and_closes_when_decided(api):
     goal_manager(api, level=2)
     goal, kpi = goal_with_kpi(api, token="ben-test", owner="ben")
     log(api, kpi["id"], 45, token="ben-test", period_end=H.now())
-    proposal = post(
-        api,
-        "proposals",
-        {
-            "kind": "kpi_target",
-            "goal_id": goal["id"],
-            "kpi_id": kpi["id"],
-            "reason": "The deadline cannot be met at this pace",
-            "payload": {"kind": "improve", "baseline": 40, "target": 60, "deadline": "2099-12-31"},
-        },
-        token="ben-test",
-    )["proposal"]
+    with filed_earlier():
+        proposal = post(
+            api,
+            "proposals",
+            {
+                "kind": "kpi_target",
+                "goal_id": goal["id"],
+                "kpi_id": kpi["id"],
+                "reason": "The deadline cannot be met at this pace",
+                "payload": {"kind": "improve", "baseline": 40, "target": 60, "deadline": "2099-12-31"},
+            },
+            token="ben-test",
+        )["proposal"]
     [task] = [a for a in asks(api) if a["kind"] == "proposal"]
     assert (task["ref"], task["owner_id"], task["asked"]) == (proposal["id"], MANAGER, "human:ben")
     assert task["id"] in needs_tasks(api, "ben-test")  # its question to him
@@ -199,23 +207,6 @@ def test_a_task_the_person_closed_is_not_asked_again_while_the_cause_stands(api)
     assert not [i for i in get(api, "goals/needs-you")["items"] if i["kind"] == "kpi_stale"]
 
 
-def test_an_owner_change_moves_the_ask_and_without_a_goal_manager_nothing_is_filed(api):
-    raise_level(api, 2)
-    goal, kpi = goal_with_kpi(api, token="ben-test", owner="ben")
-    log(api, kpi["id"], 10, token="ben-test", period_end=H.now())
-    # No Strategy Owner: no task, and the Goals page still says what waits.
-    assert not asks(api)
-    assert any(i["kind"] == "kpi_red" and "task" not in i for i in get(api, "goals/needs-you", "ben-test")["items"])
-    goal_manager(api, level=2)
-    sync(api)
-    [old] = [a for a in asks(api) if a["kind"] == "kpi_red"]
-    assert (old["owner_id"], old["asked"]) == (MANAGER, "human:ben")
-    post(api, f"goals/{goal['id']}", {"owner": "cara"})
-    [new] = [a for a in asks(api) if a["kind"] == "kpi_red"]
-    assert new["asked"] == "human:cara" and new["id"] != old["id"]
-    assert old["id"] in {t["id"] for t in manager_tasks(api, "closed")}
-
-
 def test_a_task_marked_done_while_the_cause_stands_is_asked_again(api):
     goal_manager(api, level=2)
     post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})
@@ -233,25 +224,21 @@ def test_a_task_marked_done_while_the_cause_stands_is_asked_again(api):
 
 
 def test_at_passive_nobody_is_asked_anything_and_what_was_asked_still_closes(api):
-    """Spec test 20 (candidate): at Passive, a red KPI, a stale one and an empty vision file nothing and show nothing
-    in Needs you, while the colours keep updating. An ask filed before the level went down stays and closes by itself
-    once resolved."""
+    """Spec test 20 (candidate): at Passive, a stale KPI and an empty vision file nothing and show nothing in Needs you.
+    An ask filed before the level went down stays and closes by itself once resolved."""
     goal_manager(api)
-    goal, kpi = goal_with_kpi(api, token="ben-test", owner="ben")
-    log(api, kpi["id"], 10, token="ben-test", period_end=H.now())
-    post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})
+    kpi = post(api, "kpis", {"name": "Unreported measure", "owner": "me", "cadence": "weekly"})["kpi"]
     assert sync(api) == {"created": [], "closed": []} and not asks(api)
-    assert get(api, "goals/needs-you", "ben-test")["items"] == [] and get(api, "goals/needs-you")["items"] == []
-    assert get(api, f"goals/{goal['id']}")["goal"]["status"] == "red"  # the regular checks still colour it
+    assert get(api, "goals/needs-you")["items"] == []
     raise_level(api, 2)
     sync(api)
-    [red] = [a for a in asks(api) if a["kind"] == "kpi_red"]
+    [stale] = stale_asks(api)
     assert {a["kind"] for a in asks(api, "human:ana")} == {"vision", "kpi_stale"}
     raise_level(api, 1)
-    post(api, "kpis", {"name": "Another measure", "owner": "me", "cadence": "weekly"})
     assert sync(api)["created"] == []  # nothing new at Passive
-    log(api, kpi["id"], 100, token="ben-test", period_end=H.now())
-    assert red["id"] in {t["id"] for t in manager_tasks(api, "closed")}  # resolved: it still closes
+    log(api, kpi["id"], 12, period_end=H.now())
+    sync(api)
+    assert stale["id"] in {t["id"] for t in manager_tasks(api, "closed")}  # resolved: it still closes
 
 
 def test_a_bots_id_never_reaches_the_text_people_read(api):

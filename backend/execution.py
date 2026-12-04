@@ -1728,6 +1728,9 @@ class Execution:
                 moved = _moved(c, saved["id"])[1]
                 if moved:  # moved to an automation: that is what a change to its text goes to
                     routine["automation"] = moved["id"]
+            elif task.get("routine"):
+                # Upkeep an automation files (tasks.routine) is standing work too, with no schedule row behind it.
+                routine = {"id": task["id"], "title": task.get("title") or ""}
 
             # Its related tasks the bot may open (kind, direction, title, status); one it may not
             # open is left out without a trace.
@@ -2056,7 +2059,11 @@ class Execution:
                     # What the person's chat bot has learned, read now: a deleted entry is gone from this turn
                     # (backend/learned.py; rendered by runner-rs/src/prompt.rs). Outside their own chat only
                     # `strategy`, the team's live strategy, which every turn carries (backend/strategy.py).
-                    "learned": {} if relationship else learned.for_turn(c, self.store.settings, conv, row["bot_id"]),
+                    "learned": {}
+                    if relationship
+                    else learned.for_turn(
+                        c, self.store.settings, conv, row["bot_id"], auth=self.auth, reader=acting or bot_who
+                    ),
                     # What changed in Finance for this turn's reader (`finance_reader` below): the claim route fills
                     # it in after this write commits (Execution.claim `finance_for`).
                     "finance": None,

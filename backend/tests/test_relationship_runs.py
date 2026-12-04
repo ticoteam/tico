@@ -548,3 +548,23 @@ def test_relationship_wake_reads_a_bounded_number_of_open_tasks(api, monkeypatch
     heartbeat(api, machine)
     body = claim(api, machine, runs.BOT)["message"]["body"]
     assert "(more may exist)." in body and body.count("Open tasks") == 1
+
+
+def test_a_relationship_turn_with_no_task_still_carries_the_org_rules(api, monkeypatch):
+    """A relationship turn is handed no standing context (learned is empty) and no task: its run header lists the
+    Who-only org rules the worker follows, or it would follow none (backend/run_header.py for_turn)."""
+    from backend import run_header
+
+    monkeypatch.setattr(run_header, "BUDGET_SECONDS", 30.0)
+    monkeypatch.setattr(run_header, "org_rules_ranked", lambda c, slug: ["Never email a customer on a weekend."])
+    monkeypatch.setattr(model_subscriptions, "covered_runtimes", lambda *_: {"claude": "claude"})
+    store, auth = api.app.state.store, api.app.state.auth
+    with store.transaction() as c:
+        owner = auth.owner_identity(c)
+        entity = entities.upsert(c, owner.actor, "organization", name="North", match={})["id"]
+        runs.enqueue(c, auth, owner, entity, "Summarize the relationship")
+    machine = worker(api)
+    heartbeat(api, machine)
+    attempt = claim(api, machine, runs.BOT)
+    assert attempt and not attempt.get("task") and not attempt["learned"]
+    assert "Rules you always follow:\n- Never email a customer on a weekend." in attempt["run_header"]

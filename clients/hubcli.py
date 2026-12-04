@@ -1778,6 +1778,31 @@ def run(argv, who, profile=None, fields=None):
     return cli_plumbing.EXIT_USAGE
 
 
+GOALS_HINTED = 3
+
+
+def goal_hint(result):
+    """One line after a bot files a task that serves no goal (it named none, nor took its parent's): its own live goal
+    ids and the exact command that links the task to one. Says nothing when it has none, or when they cannot be read
+    now."""
+    task = result.get("task", result) if isinstance(result, dict) else None
+    if not isinstance(task, dict) or task.get("goal_id") or not task.get("id"):
+        return
+    from clients.tico import Client
+
+    try:
+        mine = Client(os.environ["HUB_API_URL"], os.environ.get("HUB_TOKEN", ""), timeout=5, retries=0).get("goals")
+        ids = [str(g["id"]) for g in (mine or {}).get("goals") or []][:GOALS_HINTED]
+    except Exception:  # noqa: BLE001 - a hint never fails the command it follows
+        return
+    if ids:
+        print(
+            f"tico: no --goal; if it serves one of yours ({', '.join(ids)}): "
+            f"tico task update {task['id']} --goal <g> --version {task.get('version')}",
+            file=sys.stderr,
+        )
+
+
 def _run(argv, who, profile, fields, off):
     p = parser(off)
     try:
@@ -1865,7 +1890,10 @@ def _run(argv, who, profile, fields, off):
             return cli_plumbing.events_tail(
                 Client(os.environ["HUB_API_URL"], os.environ.get("HUB_TOKEN", "")), args, fields
             )
-        return remotecli.main(args, who, **({"fields": fields} if fields else {}))
+        hint = args.fn == "task create" and not args.goal and bool(os.environ.get("HUB_BOT"))
+        return remotecli.main(
+            args, who, **({"fields": fields} if fields else {}), **({"after": goal_hint} if hint else {})
+        )
     except NoCredential as e:
         print(json.dumps({"error": e.code, "detail": str(e)} if e.code else {"error": str(e)}, indent=2))
         return cli_plumbing.EXIT_SIGN_IN

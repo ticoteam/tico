@@ -64,10 +64,38 @@ def strategy_visible(who, proposal, auth=None):
 
 
 def _hidden_owners(c, auth, who):
-    """The bots whose goals this caller may not read, as owner actors. The Strategy Owner reads every goal."""
+    """The bots whose goals this caller may not read, as owner actors, including the person a lease of the shared
+    Assistant reads as (Auth.run_viewer). The Strategy Owner reads every goal."""
     if who.role == "bot" and who.actor == G.AUTO_ACTOR:
         return set()
-    return {"bot:" + slug for slug in auth.unreadable_bots(c, who)}
+    hidden = {"bot:" + slug for slug in auth.unreadable_bots(c, who)}
+    run_viewer = getattr(auth, "run_viewer", None)
+    viewer = run_viewer(c, who) if run_viewer is not None else who
+    if viewer is not who:
+        if viewer.role in ("human", "bot"):
+            hidden |= {"bot:" + slug for slug in auth.unreadable_bots(c, viewer)}
+        elif viewer.role != "owner":
+            hidden |= {
+                r["owner_id"] for r in c.execute("SELECT DISTINCT owner_id FROM goals WHERE owner_id LIKE 'bot:%'")
+            }
+    return hidden
+
+
+def hidden_goal_ids(c, auth, who, goal_ids):
+    """Of these goal ids, the ones `who` may not read (readable_goals), nor, for a lease of the shared Assistant, the
+    person it reads as (Auth.run_viewer). A task names its goal by id only to a reader of that goal."""
+    ids = sorted({str(g) for g in goal_ids if g})
+    if not ids or auth is None or who is None:
+        return set()
+    hidden = _hidden_owners(c, auth, who)
+    if not hidden:
+        return set()
+    marks = ",".join("?" * len(ids))
+    return {
+        r["id"]
+        for r in c.execute(f"SELECT id, owner_id FROM goals WHERE id IN ({marks})", ids)
+        if r["owner_id"] in hidden
+    }
 
 
 def readable_goals(c, auth, who, rows):
@@ -754,8 +782,9 @@ def goals_list(
         actor = _goal_owner(c, auth, who, owner)
         roster, entries, archived = org_shape(c)
         out = G.for_actor(c, actor, roster, entries, archived)
+        # Every group under the same Read rule as the tree: a See-only bot named as `owner` shows nothing of its goals.
         for key in ("goals", "chain", "reports", "company"):
-            _scrub_rows(c, auth, who, out[key])
+            out[key] = _scrub_rows(c, auth, who, readable_goals(c, auth, who, out[key]))
         if who.role == "bot" and actor == who.actor:
             due = G.reads_due(c, who.actor, [g["id"] for g in out["goals"] + out["chain"]])
     _mark_read(store, who, due)
@@ -953,46 +982,6 @@ def _bet_words(c, bet_id):
     return (S.bet(c, bet_id) or {}).get("statement") or bet_id
 
 
-def _measure_plan(c, auth, who, n, goal_row_owner, measure, target):
-    """A measure for a goal: an existing KPI or a new one, with the target on the link, as the save's body and in
-    words."""
-    if not isinstance(measure, dict) or (target is not None and not isinstance(target, dict)):
-        raise Problem("validation", f"Change {n}: a measure and its target are objects", 422)
-    _fields_of(n, measure, GR.MEASURE_FIELDS)
-    _fields_of(n, target or {}, GR.TARGET_FIELDS)
-    body = {k: v for k, v in measure.items() if v is not None}
-    body.update({k: v for k, v in (target or {}).items() if v is not None})
-    if body.get("owner"):
-        body["owner"] = _goal_owner(c, auth, who, body["owner"])
-    if body.get("name"):
-        body["name"] = _plain(body["name"])
-    try:
-        M.GoalKpiLink(**body)
-    except Exception as exc:
-        raise Problem("validation", f"Change {n}: the measure is not complete ({type(exc).__name__})", 422)
-    if body.get("kpi_id"):
-        record = _kpi_or_404(c, auth, who, body["kpi_id"])
-        spec, words = record, _q(record["name"])
-        owner = record["owner_id"]
-    elif body.get("name"):
-        spec = {"direction": body.get("direction") or "up", "unit": body.get("unit") or ""}
-        details = [
-            f"definition {_q(body['definition'])}" if body.get("definition") else "",
-            f"unit {_q(body['unit'])}" if body.get("unit") else "",
-            {"up": "higher is better", "down": "lower is better", "range": "kept in a range"}[spec["direction"]],
-            body.get("cadence") or "weekly",
-        ]
-        words = f"{_q(body['name'])} (new: {', '.join(d for d in details if d)})"
-        owner = body.get("owner") or goal_row_owner
-    else:
-        raise Problem("validation", f"Change {n}: name the measure, or give the kpi_id of one", 422)
-    _, error = K.validate_target(spec, target or {"kind": "none"})
-    if error:
-        raise Problem("validation", f"Change {n}: {error}", 422)
-    aimed = bool(target) and (target.get("kind") or "none") != "none"
-    return body, spec, owner, words + (", target " + GR.target_words(spec, target) if aimed else ", no target")
-
-
 def _suggestion_words(c, p):
     card, pl = G.card(c, p, set(), True), p.get("payload") or {}
     was_now = lambda rows: "; ".join(
@@ -1031,7 +1020,7 @@ def _read_back_plan(c, auth, settings, who, n, raw):
     steps, watch = [], []
     step = lambda path, body: steps.append({"method": "POST", "path": path, "body": body})
     if kind == "goal_create":
-        _fields_of(n, raw, (*GR.GOAL_FIELDS, "measure", "target"))
+        _fields_of(n, raw, GR.GOAL_FIELDS)
         title = _plain(raw.get("title"))
         if not title or not raw.get("owner"):
             raise Problem("validation", f"Change {n}: a new goal needs a title and an owner", 422)
@@ -1050,13 +1039,6 @@ def _read_back_plan(c, auth, settings, who, n, raw):
         if why:
             step(f"/api/v2/goals/{GR.NEW}/why", {"why": why})
             words.append("Why " + _q(why))
-        if raw.get("measure") is not None:
-            body, _, kowner, said = _measure_plan(c, auth, who, n, owner, raw["measure"], raw.get("target"))
-            _refuse_exposed(c, auth, {"owner_id": owner}, kowner)
-            step(f"/api/v2/goals/{GR.NEW}/kpis", body)
-            words.append("measure " + said)
-        elif raw.get("target") is not None:
-            raise Problem("validation", f"Change {n}: a target goes with a measure", 422)
         text = " · ".join(words)
     elif kind == "goal_update":
         _fields_of(n, raw, ("goal_id", *GR.GOAL_FIELDS))
@@ -1108,54 +1090,14 @@ def _read_back_plan(c, auth, settings, who, n, raw):
         if not said:
             raise Problem("no_change", f"Change {n} changes nothing: {_q(row['title'])} already reads that way", 409)
         text = f"Change {_bold(row['title'])}: " + "; ".join(said)
-    elif kind == "measure_add":
-        _fields_of(n, raw, ("goal_id", "measure", "target"))
-        row = _goal_or_404(c, str(raw.get("goal_id") or ""))
-        watch.append(row["id"])
-        body, _, kowner, said = _measure_plan(c, auth, who, n, row["owner_id"], raw.get("measure"), raw.get("target"))
-        if body.get("kpi_id") and K.link(c, row["id"], body["kpi_id"]):
-            raise Problem(
-                "no_change",
-                f"Change {n}: that measure is on {_q(row['title'])} already; change its target instead (target_set)",
-                409,
-            )
-        _refuse_exposed(c, auth, row, kowner)
-        step(f"/api/v2/goals/{row['id']}/kpis", body)
-        text = f"Add the measure {said} to {_bold(row['title'])}"
-    elif kind in ("target_set", "measure_remove"):
-        _fields_of(n, raw, ("goal_id", "kpi_id", "target") if kind == "target_set" else ("goal_id", "kpi_id"))
-        row = _goal_or_404(c, str(raw.get("goal_id") or ""))
-        record = _kpi_or_404(c, auth, who, str(raw.get("kpi_id") or ""))
-        link = K.link(c, row["id"], record["id"])
-        if not link:
-            raise Problem("not_found", f"Change {n}: {_q(record['name'])} is not a measure of {_q(row['title'])}", 404)
-        watch.append(row["id"])
-        if kind == "measure_remove":
-            step(f"/api/v2/goals/{row['id']}/kpis/{record['id']}/unlink", {})
-            text = (
-                f"Take the measure {_q(record['name'])} off {_bold(row['title'])} (the measure and its readings stay)"
-            )
-        else:
-            target = raw.get("target")
-            if not isinstance(target, dict):
-                raise Problem("validation", f"Change {n}: give the target (kind none takes it away)", 422)
-            _fields_of(n, target, GR.TARGET_FIELDS)
-            target = {k: v for k, v in target.items() if v is not None}
-            _, error = K.validate_target(record, target)
-            if error:
-                raise Problem("validation", f"Change {n}: {error}", 422)
-            was, now = GR.target_words(record, link), GR.target_words(record, target)
-            if was == now:
-                raise Problem("no_change", f"Change {n} changes nothing: the target is {was} already", 409)
-            step(f"/api/v2/goals/{row['id']}/kpis/{record['id']}", target)
-            text = f"Change the target of {_q(record['name'])} on {_bold(row['title'])}: was {was}, now {now}"
     else:
         _fields_of(n, raw, ("proposal_id", "decision"))
         p = G.proposal(c, str(raw.get("proposal_id") or ""))
         if not p:
             raise Problem("not_found", f"Change {n}: no such suggestion", 404)
         if p["kind"] not in GR.SUGGESTIONS:
-            raise Problem("stays_a_click", GR.CLICK["recovery" if p["kind"] == "recovery" else "strategy"], 403)
+            said = {"recovery": "recovery", "goal_kpi": "kpi", "kpi_target": "kpi"}.get(p["kind"], "strategy")
+            raise Problem("stays_a_click", GR.CLICK[said], 403)
         if p["status"] != "pending":
             raise Problem("conflict", f"Change {n}: that suggestion was {p['status']} already", 409)
         if raw.get("decision") not in ("confirm", "reject"):
@@ -1191,29 +1133,8 @@ def _read_back_trial(c, who, changes):
                         )["id"]
                     elif path.endswith("/why"):
                         C.set_why(c, who.actor, path.split("/")[-2], body["why"])
-                    elif path.endswith("/unlink"):
-                        G.kpi_unlink(c, who.actor, path.split("/")[-4], path.split("/")[-2])
                     elif path.endswith("/decide"):
                         G.decide(c, who.actor, path.split("/")[-2], body["decision"])
-                    elif path.endswith("/kpis"):
-                        gid, target = path.split("/")[-2], {k: body.get(k) for k in GR.TARGET_FIELDS}
-                        if body.get("kpi_id"):
-                            G.kpi_link(c, who.actor, gid, body["kpi_id"], target)
-                        else:
-                            G.kpi_create(
-                                c,
-                                who.actor,
-                                body.get("owner") or G.goal(c, gid)["owner_id"],
-                                {
-                                    k: body.get(k)
-                                    for k in ("name", "definition", "unit", "direction", "cadence", "source_note")
-                                    if k in body
-                                },
-                                goal_id=gid,
-                                target=target,
-                            )
-                    elif "/kpis/" in path:
-                        G.kpi_link(c, who.actor, path.split("/")[-3], path.split("/")[-1], body)
                     else:
                         G.update(c, who.actor, path.split("/")[-1], **body)
                 except (Problem, H.Refused) as exc:
@@ -1679,6 +1600,13 @@ def goal_checkin(request: Request, gid: str, body: M.GoalCheckin, deps: Injected
 
 
 # ------------------------------------------------------------------ KPIs on goals
+def _refuse_assistant_link(c, who):
+    """Goals take no KPIs: the Assistant never links, retargets or unlinks one, for anyone, nor names a goal on a KPI it
+    makes. Growth's own KPI routes (create without a goal, log, read) stay open to it."""
+    if who.via == "assistant" or H.assistant_actor(c) in (who.actor, who.task_actor):
+        raise Problem("forbidden", GR.CLICK["kpi"], 403)
+
+
 @router.post(
     "/api/v2/goals/{gid}/kpis",
     **api_v2(
@@ -1695,6 +1623,7 @@ def goal_kpi_link(request: Request, gid: str, body: M.GoalKpiLink, deps: Injecte
 
     def work(c):
         auth.domain(who)
+        _refuse_assistant_link(c, who)
         row = _goal_or_404(c, gid)
         _refuse_manager(c, who, "a KPI for a goal")
         if not _may_colour(c, who, row):
@@ -1741,6 +1670,7 @@ def goal_kpi_target(request: Request, gid: str, kid: str, body: M.KpiTarget, dep
 
     def work(c):
         auth.domain(who)
+        _refuse_assistant_link(c, who)
         row = _goal_or_404(c, gid)
         _refuse_manager(
             c,
@@ -1770,6 +1700,7 @@ def goal_kpi_unlink(request: Request, gid: str, kid: str, body: M.Empty, deps: I
 
     def work(c):
         auth.domain(who)
+        _refuse_assistant_link(c, who)
         row = _goal_or_404(c, gid)
         _refuse_manager(c, who, "removing a KPI from a goal")
         if not _may_colour(c, who, row):
@@ -1910,6 +1841,8 @@ def kpi_create(request: Request, body: M.KpiCreate, deps: Injected):
     def work(c):
         auth.domain(who)
         _refuse_manager(c, who, "a new KPI (a proposal of kind goal_kpi)")
+        if body.goal_id:
+            _refuse_assistant_link(c, who)
         goal = _goal_or_404(c, body.goal_id) if body.goal_id else None
         if goal and not _may_colour(c, who, goal):
             raise Problem("forbidden", "The goal's owner or someone above them adds a measure", 403)
@@ -1991,9 +1924,7 @@ def _kpi_archive_change(request, deps: Deps, kid, body, archived):
         _refuse_manager(c, who, "archiving or restoring a KPI definition")
         if K.auto(kid) or not may_edit_kpi(c, who, record):
             raise Problem("forbidden", "The KPI's owner or someone above them archives or restores it", 403)
-        updated = K.set_archived(c, who.actor, kid, archived)
-        for link in K.links_of(c, kpi_id=kid):
-            G.apply_auto(c, link["goal_id"])
+        updated = K.set_archived(c, who.actor, kid, archived)  # KPIs never colour a goal: none is rescored
         return _kpi_detail(c, auth, who, updated)
 
     return _mutate(request, deps, body, work)

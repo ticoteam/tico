@@ -1,11 +1,11 @@
 # Check-ins
 
-A check-in is the goal owner's own words about what is going on. Readings are facts; a check-in is
-interpretation. Keep them apart: never put an explanation in a reading's note, never make up an answer.
+A check-in is the goal owner's own words about what is going on, and its signal is what colours the goal. Readings are
+facts; a check-in is interpretation. Keep them apart: never put an explanation in a reading's note, never make up an answer.
 
 Inputs: `tico goal show <id>` (the owner, the KPIs, the reason line and recent check-ins), then the owner's answer when it arrives.
 
-Only above Passive (`level` in `tico goal strategy-bot`); at Passive you ask nobody. When to ask: a goal turned yellow or red in this run's status pass (a goal already red that did not change is not a trigger), or a KPI on a goal is stale or missing for a second pass. Not when a check-in for that goal exists from the last 7 days (`tico goal checkin-list <id>`), and at most one
+Only above Passive (`level` in `tico goal strategy-bot`); at Passive you ask nobody. When to ask: a goal turned yellow or red in this run's status pass (a goal already red that did not change is not a trigger), or a goal has had no check-in for 30 days. Not when a check-in for that goal exists from the last 7 days (`tico goal checkin-list <id>`), and at most one
 question per goal per week. Only the owner's check-ins count here: your own comment on a goal after a level-3
 decision is not their answer.
 

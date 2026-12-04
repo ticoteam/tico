@@ -68,8 +68,7 @@ NEW_GOAL = {
     "kind": "goal_create",
     "title": "Get 100 companies to try Tico",
     "owner": "ops",
-    "measure": {"name": "Companies that tried Tico"},
-    "target": {"kind": "improve", "target": 100, "deadline": "2026-11-28"},
+    "why": "Proof that small teams adopt it",
 }
 
 
@@ -83,13 +82,13 @@ def test_a_new_goal_is_read_back_by_tico_and_a_plain_yes_saves_exactly_it_as_the
     text = back["text"]
     assert text.startswith("I'll save this goal:\n**Get 100 companies to try Tico** · owner ")
     assert "supports “Developers and small companies keep using Tico”" in text
-    assert "measure “Companies that tried Tico” (new: higher is better, weekly), target 100 by Nov 28" in text
+    assert "Why “Proof that small teams adopt it”" in text
     assert text.endswith("Shall I save it?")
     # Tico wrote it, as the Assistant's reply in the owner's chat; the turn's closing text is not posted after it.
     said = room_messages(api)
     assert (said[-1]["id"], said[-1]["sender_id"]) == (back["message_id"], "bot:assistant")
     # Before the yes, nothing saves, cited or not.
-    first, measure = back["changes"][0]["steps"]
+    first, why = back["changes"][0]["steps"]
     assert save(api, attempt, first, expected=403)["error"]["code"] == "not_agreed"
     assert (
         post(api, "goals", json.loads(first["body"]), token=attempt["token"], expected=403)["error"]["code"]
@@ -102,9 +101,9 @@ def test_a_new_goal_is_read_back_by_tico_and_a_plain_yes_saves_exactly_it_as_the
     link = made["read_back"]["link"]
     assert made["read_back"] == {"change": 1, "step": 1, "steps": 2, "saved": True, "link": link}
     assert link.endswith(f"/#/goals/{gid}")
-    # The measure goes on the goal this read-back made, and nowhere else.
-    save(api, attempt, {**measure, "path": f"/api/v2/goals/{serves['id']}/kpis"}, expected=403)
-    save(api, attempt, {**measure, "path": measure["path"].replace(GR.NEW, gid)})
+    # The Why goes on the goal this read-back made, and nowhere else.
+    save(api, attempt, {**why, "path": f"/api/v2/goals/{serves['id']}/why"}, expected=403)
+    save(api, attempt, {**why, "path": why["path"].replace(GR.NEW, gid)})
     # Saved exactly as read back, and once.
     shown = get(api, "goals/" + gid)["goal"]
     assert (shown["title"], shown["owner_id"], shown["parent_id"]) == (
@@ -112,7 +111,7 @@ def test_a_new_goal_is_read_back_by_tico_and_a_plain_yes_saves_exactly_it_as_the
         "bot:ops",
         serves["id"],
     )
-    assert [(k["name"], k["target_label"]) for k in shown["kpis"]] == [("Companies that tried Tico", "→ 100 by Nov 28")]
+    assert shown["why"] == "Proof that small teams adopt it"
     assert save(api, attempt, first, expected=409)["error"]["code"] == "conflict"
     # Recorded as the owner, via their Assistant, citing their yes and the read-back.
     with api.app.state.store.read() as c:
@@ -411,46 +410,33 @@ def test_a_change_to_a_goal_reads_back_was_and_now_for_the_changed_fields_only(a
 def six_changes(api):
     strategy_bot(api)
     a, b, c3 = goal(api, "Launch the docs"), goal(api, "Keep the bots running"), goal(api, "Win ten customers")
+    d = goal(api, "Hire a support lead")
     with api.app.state.store.transaction() as c:
-        kpi = G.kpi_create(
-            c,
-            "human:ana",
-            "bot:ops",
-            {"name": "Uptime", "unit": "%"},
-            goal_id=b["id"],
-            target={"kind": "improve", "target": 99, "deadline": "2026-12-31"},
-        )
         wording = G.propose(c, G.AUTO_ACTOR, "goal_wording", c3["id"], payload={"title": "Win ten paying customers"})
     return (
         a,
         b,
         c3,
-        kpi,
+        d,
         wording,
         [
             {"kind": "goal_update", "goal_id": a["id"], "title": "Ship the docs"},
-            {"kind": "measure_add", "goal_id": a["id"], "measure": {"name": "Docs pages"}},
-            {
-                "kind": "target_set",
-                "goal_id": b["id"],
-                "kpi_id": kpi["id"],
-                "target": {"kind": "improve", "target": 99.9, "deadline": "2027-03-31"},
-            },
+            {"kind": "goal_update", "goal_id": b["id"], "why": "Customers rely on them"},
+            {"kind": "goal_update", "goal_id": d["id"], "title": "Hire a support lead by March"},
             {"kind": "suggestion", "proposal_id": wording["id"], "decision": "confirm"},
             {"kind": "goal_create", "title": "Answer support in a day", "owner": "ops"},
-            {"kind": "measure_remove", "goal_id": b["id"], "kpi_id": kpi["id"]},
+            {"kind": "goal_create", "title": "Publish a changelog", "owner": "ops"},
         ],
     )
 
 
 def test_yes_to_1_and_3_of_six_saves_only_those_and_says_why_not_for_the_rest(api):
-    a, b, c3, kpi, wording, changes = six_changes(api)
+    a, b, c3, d, wording, changes = six_changes(api)
     r, attempt = turn(api, "assistant", "ana-test", "Go through my goals")
     back = read_back(api, attempt, *changes)
     lines = back["text"].split("\n")
     assert lines[0] == "I'll save these 6 changes:" and lines[1].startswith("1. Change **Launch the docs**: title was")
-    assert lines[3].startswith("3. Change the target of “Uptime” on **Keep the bots running**: was 99")
-    assert "Dec 31, now 99.9" in lines[3] and "Mar 31" in lines[3]
+    assert lines[3].startswith("3. Change **Hire a support lead**: title was")
     assert lines[4] == (
         "4. Accept the suggestion on **Win ten customers**: Title was “Win ten customers”, now "
         "“Win ten paying customers”"
@@ -464,7 +450,8 @@ def test_yes_to_1_and_3_of_six_saves_only_those_and_says_why_not_for_the_rest(ap
         refused = save(api, attempt, steps[n - 1], expected=403)["error"]
         assert refused["code"] == "not_agreed" and f"did not say yes to change {n}" in refused["detail"]
     assert get(api, "goals/" + a["id"])["goal"]["title"] == "Ship the docs"
-    assert [k["name"] for k in get(api, "goals/" + a["id"])["goal"]["kpis"]] == []
+    assert get(api, "goals/" + b["id"])["goal"]["why"] == ""
+    assert get(api, "goals/" + d["id"])["goal"]["title"] == "Hire a support lead by March"
     assert get(api, "goals/" + c3["id"])["goal"]["title"] == "Win ten customers"
     status = get(api, "goals/read-back/" + back["message_id"], attempt["token"])["changes"]
     assert [(s["n"], s["saved"], s["agreed"]) for s in status] == [
@@ -479,7 +466,7 @@ def test_yes_to_1_and_3_of_six_saves_only_those_and_says_why_not_for_the_rest(ap
 
 
 def test_yes_to_all_settles_a_suggestion_and_its_card_leaves(api):
-    a, b, c3, kpi, wording, changes = six_changes(api)
+    a, b, c3, d, wording, changes = six_changes(api)
     r, attempt = turn(api, "assistant", "ana-test", "Go through the suggestions")
     back = read_back(api, attempt, changes[3])
     attempt = reply(api, r, attempt, "go ahead")
@@ -487,25 +474,8 @@ def test_yes_to_all_settles_a_suggestion_and_its_card_leaves(api):
     assert get(api, "goals/" + c3["id"])["goal"]["title"] == "Win ten paying customers"
 
 
-def test_a_yes_takes_a_measure_off_its_goal_and_keeps_the_measure(api):
-    a, b, c3, kpi, wording, changes = six_changes(api)
-    r, attempt = turn(api, "assistant", "ana-test", "Drop uptime from the bots goal")
-    back = read_back(api, attempt, changes[5])
-    attempt = reply(api, r, attempt, "yes")
-    step = back["changes"][0]["steps"][0]
-    assert step["path"] == f"/api/v2/goals/{b['id']}/kpis/{kpi['id']}/unlink"
-    save(api, attempt, step)
-    assert get(api, "goals/" + b["id"])["goal"]["kpis"] == []
-    # Once: the same yes does not save it again.
-    assert save(api, attempt, step, expected=409)["error"]["code"] == "conflict"
-    with api.app.state.store.read() as c:
-        assert len(GR.saves(c, back["message_id"])) == 1
-    with api.app.state.store.read() as c:
-        assert G.kpi(c, kpi["id"])["name"] == "Uptime"
-
-
 def test_a_suggestion_someone_settled_after_the_read_back_saves_nothing_and_says_so(api):
-    a, b, c3, kpi, wording, changes = six_changes(api)
+    a, b, c3, d, wording, changes = six_changes(api)
     r, attempt = turn(api, "assistant", "ana-test", "Go through the suggestions")
     back = read_back(api, attempt, changes[3])
     attempt = reply(api, r, attempt, "yes")
@@ -524,7 +494,7 @@ def test_a_goal_someone_changed_after_the_read_back_saves_nothing_and_says_what_
         api,
         attempt,
         {"kind": "goal_update", "goal_id": row["id"], "title": "Ship the docs"},
-        {"kind": "measure_add", "goal_id": row["id"], "measure": {"name": "Docs pages"}},
+        {"kind": "goal_update", "goal_id": row["id"], "why": "New teams start from them"},
     )
     attempt = reply(api, r, attempt, "yes")
     with api.app.state.store.transaction() as c:
@@ -534,20 +504,20 @@ def test_a_goal_someone_changed_after_the_read_back_saves_nothing_and_says_what_
         assert refused["code"] == "goal_changed"
         assert "ben changed the title from “Launch the docs” to “Publish the docs”" in refused["detail"]
     shown = get(api, "goals/" + row["id"])["goal"]
-    assert shown["title"] == "Publish the docs" and shown["kpis"] == []
+    assert (shown["title"], shown["why"]) == ("Publish the docs", "")
     # Its own saves are not someone else's change: a fresh read-back saves both.
     attempt = reply(api, r, attempt, "Try again")
     back = read_back(
         api,
         attempt,
         {"kind": "goal_update", "goal_id": row["id"], "title": "Ship the docs"},
-        {"kind": "measure_add", "goal_id": row["id"], "measure": {"name": "Docs pages"}},
+        {"kind": "goal_update", "goal_id": row["id"], "why": "New teams start from them"},
     )
     attempt = reply(api, r, attempt, "yes")
     for ch in back["changes"]:
         save(api, attempt, ch["steps"][0])
     shown = get(api, "goals/" + row["id"])["goal"]
-    assert shown["title"] == "Ship the docs" and [k["name"] for k in shown["kpis"]] == ["Docs pages"]
+    assert (shown["title"], shown["why"]) == ("Ship the docs", "New teams start from them")
 
 
 def test_what_stays_a_click_is_refused_at_read_back_with_one_reason_and_nothing_is_posted(api):
@@ -736,15 +706,23 @@ def test_unattended_strategy_bot_can_file_a_card_but_cannot_save_a_goal_or_targe
         (f"goals/{row['id']}/kpis/{kpi['id']}", {"kind": "improve", "target": 30, "deadline": "2099-12-31"}, 409),
     ):
         post(api, path, body, token="strategy-test", expected=status)
+    target = {
+        "kind": "kpi_target",
+        "goal_id": row["id"],
+        "kpi_id": kpi["id"],
+        "payload": {"kind": "improve", "target": 30, "deadline": "2099-12-31"},
+        "reason": "Number stated by owner",
+    }
+    refused = post(api, "proposals", target, token="strategy-test", expected=422)["error"]
+    assert "goals don't take KPIs" in refused["detail"]
     p = post(
         api,
         "proposals",
         {
-            "kind": "kpi_target",
+            "kind": "goal_wording",
             "goal_id": row["id"],
-            "kpi_id": kpi["id"],
-            "payload": {"kind": "improve", "target": 30, "deadline": "2099-12-31"},
-            "reason": "Number stated by owner",
+            "payload": {"title": "Publish the guide by Friday"},
+            "reason": "Date stated by owner",
         },
         token="strategy-test",
     )["proposal"]
@@ -843,7 +821,7 @@ def test_legacy_read_backs_require_a_fresh_draft_before_read_or_save(api):
         save(api, attempt, back["changes"][0]["steps"][0], expected=403),
     ):
         assert denied["error"]["code"] == "not_agreed"
-        assert "Read it back again" in denied["error"]["detail"]
+        assert "Call read-back first" in denied["error"]["detail"]
         assert "Private old parent" not in str(denied)
     with api.app.state.store.read() as c:
         assert not c.execute(

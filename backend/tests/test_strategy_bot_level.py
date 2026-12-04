@@ -116,18 +116,22 @@ def test_the_owners_tap_on_a_confirm_card_sets_the_level_and_the_checks(api):
 
 def test_only_the_owner_turns_the_regular_checks_off_and_off_they_hold_still(api):
     """v3: the regular checks are the KPI pass and the automatic goal colours. Only the owner turns them off, on their
-    own click. Off, a reading changes no colour and the KPI pass is skipped; back on, every colour is worked out again
-    at once."""
+    own click. Off, the status pass changes no colour and the KPI pass is skipped; back on, every colour is worked out
+    again at once."""
     strategy_token = with_strategy_bot(api)
-    goal, kpi = goal_with_kpi(api, token="ben-test", owner="ben")
-    log(api, kpi["id"], 10, token="ben-test", period_end=H.now())
-    assert get(api, f"goals/{goal['id']}")["goal"]["status"] == "red"
+    goal = post(api, "goals", {"title": "Open a second city", "owner": "ben"}, token="ben-test")["goal"]
     for token in ("ben-test", "cara-test", strategy_token, bot(api, "ops"), via_assistant(api)):
         post(api, "strategy-bot/checks", {"on": False}, token=token, expected=403)
     off = post(api, "strategy-bot/checks", {"on": False})
     assert off["regular_checks"] is False and off["level"] == 1
-    log(api, kpi["id"], 100, token="ben-test", period_end=H.now())
-    assert get(api, f"goals/{goal['id']}")["goal"]["status"] == "red"  # held still
+    with api.app.state.store.transaction() as c:
+        H.task_create(c, "human:ben", "Scout Denver", "Work it.", "bot:ops", goal_id=goal["id"], lint=False)
+        # Three weeks with nothing done: the status pass would warn.
+        old = H.shift(H.now(), days=-21)
+        c.execute("UPDATE goals SET created_at=? WHERE id=?", (old, goal["id"]))
+        c.execute("UPDATE tasks SET created_at=?, updated_at=? WHERE goal_id=?", (old, old, goal["id"]))
+    post(api, "goals/refresh", {})
+    assert get(api, f"goals/{goal['id']}")["goal"]["status"] is None  # held still
     with api.app.state.store.transaction() as c:
         assert strategy_bot.held_routine(c, {"id": strategy_bot.PASS}) == "regular checks are off"
         assert strategy_bot.held_routine(c, {"id": REVIEW}) is None
@@ -143,7 +147,7 @@ def test_only_the_owner_turns_the_regular_checks_off_and_off_they_hold_still(api
         assert G.refresh(c)["changed"] == []
     on = post(api, "strategy-bot/checks", {"on": True})
     assert on["regular_checks"] is True
-    assert get(api, f"goals/{goal['id']}")["goal"]["status"] != "red"  # worked out again at once
+    assert get(api, f"goals/{goal['id']}")["goal"]["status"] == "yellow"  # worked out again at once
     with api.app.state.store.read() as c:
         assert [
             r[0] for r in c.execute("SELECT actor FROM events WHERE action='strategy_bot.checks' ORDER BY created_at")
