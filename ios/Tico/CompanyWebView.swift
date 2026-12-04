@@ -476,7 +476,7 @@ struct CompanyWebContainer: UIViewRepresentable {
 }
 
 /// Takes the grey previous, next and Done bar off the keyboard for this web view's fields, and closes the keyboard on a
-/// drag down the page instead (TicoCore KeyboardBar). WebKit has no setting for the bar: it is the `inputAccessoryView`
+/// drag down the page instead, keeping the field's draft unsaved (TicoCore KeyboardBar). WebKit has no setting for the bar: it is the `inputAccessoryView`
 /// of WebKit's content view, the fields' first responder, so that view gets a subclass whose bar is nil.
 @MainActor
 final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
@@ -504,7 +504,7 @@ final class KeyboardControls: NSObject, UIGestureRecognizerDelegate {
             let moved = drag.translation(in: webView)
             guard KeyboardBar.closes(dx: Double(moved.x), dy: Double(moved.y)) else { return }
             closedThisDrag = true
-            webView.evaluateJavaScript(KeyboardBar.blurScript, completionHandler: nil)
+            webView.evaluateJavaScript(KeyboardBar.closeScript, completionHandler: nil)
         default:
             break
         }

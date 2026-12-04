@@ -18,11 +18,13 @@ final class KeyboardTests: XCTestCase {
     func testADragDownClosesTheKeyboard() {
         XCTAssertTrue(KeyboardBar.closes(dx: 0, dy: 40))
         XCTAssertTrue(KeyboardBar.closes(dx: -15, dy: 90))
+        XCTAssertTrue(KeyboardBar.closes(dx: 30, dy: 50))
     }
 
     func testAShortSidewaysOrUpwardDragLeavesTheKeyboardUp() {
         XCTAssertFalse(KeyboardBar.closes(dx: 0, dy: 39))
         XCTAssertFalse(KeyboardBar.closes(dx: 60, dy: 50))
+        XCTAssertFalse(KeyboardBar.closes(dx: -45, dy: 45))
         XCTAssertFalse(KeyboardBar.closes(dx: 0, dy: -80))
     }
 }
