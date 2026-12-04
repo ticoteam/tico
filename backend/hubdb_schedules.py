@@ -174,20 +174,21 @@ def turn_start(
     purpose: Any = None,
     rule_id: Any = None,
     lease: dict[str, Any] | None = None,
+    attempt_id: Any = None,
 ):
     """A run on a bot's thread: its attempts row, with what woke it. Replaces the legacy dispatcher's `runs.jsonl`
     record. `trigger_kind` is what woke it (backend/run_triggers.py TRIGGERS) and `trigger_source` the event that did.
     `purpose` is what the run is for; the caller names it, or the bot and trigger map in run_triggers does.
     `rule_id` is the wake rule that started it (backend/rules.py). `lease` is the claim's lease (LEASE: job_id,
     runner_id, generation, token_hash, state, lease_until, lane), written in the same row; without it (the demo seed)
-    the run has no lease."""
+    the run has no lease. `attempt_id` is the id the claim already charged the run's limits by (limits.take)."""
     H = _H()
     H._writer(conn, actor)
     slug = actor_id(bot_slug) if actor_kind(bot_slug) else str(bot_slug).strip()
     if is_bot(actor) and actor_id(actor) != slug:
         H.refuse(conn, actor, "identity", f"{actor_id(actor)} may only record its own turns")
     row = {
-        "id": H.new_id(),
+        "id": attempt_id or H.new_id(),
         "bot_id": slug,
         "thread_id": thread_id,
         "created_at": H.now(),

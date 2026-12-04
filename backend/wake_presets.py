@@ -255,14 +255,14 @@ def sweep_key(refs):
 HELD_NEW_SQL = (
     "SELECT j.id,j.bot_id,j.wake_class,j.created_at,j.release,m.conversation_id,m.refs "
     "FROM jobs j INDEXED BY jobs_held_queued JOIN messages m ON m.id=j.message_id "
-    "WHERE j.held=1 AND j.hold_until IS NULL AND j.state='queued' "
+    "WHERE j.held=1 AND j.hold_until IS NULL AND j.state='queued' AND j.hold_kind='' "
     "ORDER BY j.created_at,j.id"
 )
 HELD_DUE_SQL = (
     "SELECT j.id,j.bot_id,j.wake_class,j.message_id,j.created_at,j.hold_until,j.release,j.release_after,j.released,"
     "m.conversation_id,m.refs "
     "FROM jobs j INDEXED BY jobs_held_queued JOIN messages m ON m.id=j.message_id "
-    "WHERE j.held=1 AND j.state='queued' AND j.hold_until IS NOT NULL AND j.hold_until<=? "
+    "WHERE j.held=1 AND j.state='queued' AND j.hold_until IS NOT NULL AND j.hold_until<=? AND j.hold_kind='' "
     "ORDER BY j.created_at,j.id"
 )
 
@@ -303,6 +303,10 @@ def tick(c, at=None):
         _release(c, bot, jobs)
     for bot, jobs in waiting.items():
         _release_policy(c, bot, jobs, at)
+    # The runs a rate limit deferred are never this policy's: due ones go back to the claim, which asks the limits again.
+    from . import limits
+
+    limits.readmit_due(c, at)
 
 
 def _repeat_slot(c, job, due):
@@ -456,7 +460,8 @@ def _close_task(c, job, why):
 def replan(c, bot):
     """Plan the bot's held jobs again from when they were queued (the migration off the presets)."""
     c.execute(
-        "UPDATE jobs SET hold_until=NULL,release_after=NULL WHERE bot_id=? AND held=1 AND state='queued'",
+        "UPDATE jobs SET hold_until=NULL,release_after=NULL WHERE bot_id=? AND held=1 AND state='queued' "
+        "AND hold_kind=''",
         (bot,),
     )
 
@@ -501,7 +506,7 @@ def _batch_slot(c, job, hour):
     kinds = ",".join(f"'{k}'" for k in HELD_CLASSES)
     waiting = c.execute(
         "SELECT min(j.hold_until) FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.bot_id=? "
-        f"AND j.held=1 AND j.state='queued' AND j.hold_until IS NOT NULL AND j.wake_class IN ({kinds}) "
+        f"AND j.held=1 AND j.state='queued' AND j.hold_until IS NOT NULL AND j.hold_kind='' AND j.wake_class IN ({kinds}) "
         "AND (? OR m.conversation_id=?)",
         (job["bot_id"], per_bot, job["conversation_id"]),
     ).fetchone()[0]

@@ -462,18 +462,25 @@ def _write_message(
     # Capacity waiting is not loop misconduct, even when this conversation also hit its cap.
     # rule 3: the loop caps. A message written through threads.post is held by the thread loop guard instead, which
     # makes the run it would start wait (`capped`) rather than refusing the message.
-    if check_cap and H.is_bot(actor) and H.is_bot(target) and cast(Any, threads).POSTING.get() is None:
-        since = H.shift(H.now(), hours=-1)
+    if (
+        check_cap
+        and H.is_bot(actor)
+        and H.is_bot(target)
+        and kind != "notice"
+        and cast(Any, threads).POSTING.get() is None
+    ):
         # The cap stops two bots talking in circles, so it counts bot-to-bot messages only: the
         # Tico's notices (a routine's "new task", "finished") and a person's messages are not a
         # loop. A bot's private room with its owner, with a sweep every 30 minutes, could hit
-        # the cap on messages of which many were notices or the owner's.
-        n = conn.execute(
-            "SELECT COUNT(*) FROM messages WHERE conversation_id=? AND created_at>=? "
-            "AND sender_id LIKE 'bot:%' AND recipient_id LIKE 'bot:%' AND kind<>'notice'",
-            (conv["id"], since),
-        ).fetchone()[0]
-        if n >= H.CAP_PER_HOUR:
+        # the cap on messages of which many were notices or the owner's. One limit (backend/limits.py
+        # `bot.message`, refused when full), charged by the message's id.
+        from . import limits
+
+        taken = limits.take(
+            conn, row["id"], {f"conv:{conv['id']}": "bot.message"}, overrides={"bot.message": {"hr": H.CAP_PER_HOUR}}
+        )
+        if isinstance(taken, limits.Limited):
+            n = taken.first.count
             H.refuse(
                 conn, actor, "cap", f"{n} messages in this conversation in the last hour; the cap is {H.CAP_PER_HOUR}"
             )

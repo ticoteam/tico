@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from . import run_triggers
@@ -927,7 +928,41 @@ def runs_since(conn: "sqlite3.Connection", task: Row, *, starting: bool = False,
 RUNS = 7
 
 
+@dataclass(frozen=True)
+class Admit:
+    """The run may start. `task_id`: the task on the engine it is about (charged `task.auto_run` at the claim), None
+    for a run about no such task. `person`: a person typed the message themselves."""
+
+    task_id: str | None = None
+    person: bool = False
+
+
+@dataclass(frozen=True)
+class Defer:
+    """The run waits for a rate limit (backend/limits.py): its job is held until `until`, never canceled."""
+
+    reason: str
+    until: str
+
+
+@dataclass(frozen=True)
+class Refuse:
+    """The engine holds the run: its queued job is canceled. `task_id` is the task it was about."""
+
+    reason: str
+    task_id: str | None = None
+
+
+Decision = Admit | Defer | Refuse
+ENDED_NOTE = "Arrived after this task ended"
+
+
 def may_start(conn: "sqlite3.Connection", message: str | Row, attempt: str | None = None) -> bool:
+    """Whether a queued run about a task may start now (`may_start_decision` is Admit)."""
+    return isinstance(may_start_decision(conn, message, attempt), Admit)
+
+
+def may_start_decision(conn: "sqlite3.Connection", message: str | Row, attempt: str | None = None) -> Admit | Refuse:
     """Whether a queued run about a task may start now. The claim of a job calls it in its write transaction before it
     leases the run, and the start of that run calls it again (`attempt`: that run's own lease is not counted as one
     about to start). `message` is the job's message, by id (a job's id is its message's) or as a row.
@@ -935,41 +970,45 @@ def may_start(conn: "sqlite3.Connection", message: str | Row, attempt: str | Non
     Every automatic start tied to a task on the engine is held: the engine's wakes, and any other message a person did
     not write (a scheduled occurrence's notice, a CI nudge, a task's news), retries included. Such a run may start only
     while the task is open, not snoozed and not at level person, while its bot has a turn on it (`waiting_on.turns`;
-    a stage rule's tell to the owner bot, `STAGE_RULE`, and the owner's wake that what it filed ended, `FILED`, need none), and while the visit has started fewer than 7 runs since it last
-    changed, the leases about to start included. An engine wake must also be about the task's open visit. When the
-    run is held its queued job is canceled, here. True for a person's own message (their words always get an answer)
-    and anything about no task on the engine. A message in a person's name they did not type themselves (the
-    Assistant, Agent Ops, a token: hubdb.delegated) gets past a snooze, a closed task and the turns, as theirs would,
-    but not a person's level or the 7 runs: lifting those is the person's own act. A quiet message is held like any other once it has a job."""
+    a stage rule's tell to the owner bot, `STAGE_RULE`, and the owner's wake that what it filed ended, `FILED`, need
+    none), and while the visit has started fewer than 7 runs since it last changed, the leases about to start included.
+    An engine wake must also be about the task's open visit. When the run is held its queued job is canceled, here, and
+    a message that came after the task ended says so once a day in the task's history (`ended_note`). Admit for a
+    person's own message (their words always get an answer) and anything about no task on the engine. A message in a
+    person's name they did not type themselves (the Assistant, Agent Ops, a token: hubdb.delegated) gets past a snooze,
+    a closed task and the turns, as theirs would, but not a person's level or the 7 runs: lifting those is the person's
+    own act. A quiet message is held like any other once it has a job. The rate limits are the claim's to charge
+    (turn_budgets.charge): this answers only whether the engine wants the run."""
     from . import task_engine as E
 
     H = _h()
     message_id = message if isinstance(message, str) else str(message.get("message_id") or message.get("id") or "")
     found = conn.execute(
-        "SELECT m.wake_key, m.recipient_id, m.refs, m.sender_id, c.task_id FROM messages m "
+        "SELECT m.wake_key, m.recipient_id, m.refs, m.sender_id, c.task_id, m.created_at FROM messages m "
         "LEFT JOIN conversations c ON c.id = m.conversation_id WHERE m.id=?",
         (message_id,),
     ).fetchone()
     if not found:
-        return True
+        return Admit()
     refs: Row = H._json(found[2], {}) or {}
     # Quiet only keeps a message from queueing a run: a job that exists anyway (a deferred delivery's deadline) is held
     # like any other.
     said = {"sender_id": found[3], "refs": refs}
     if H.typed_by_person(said):
-        return True
+        named = message_task(conn, message_id)
+        return Admit(named if named and E.task(conn, named) else None, person=True)
     if found[3] == H.TICO_ACTOR and refs.get("command") and refs.get("goal_action") == "clear":
         # The server's "/goal clear" (chat_goals.clear_task_goal) does no work on the task: it stops the harness
         # pursuing a task goal that ended, so it reaches the old owner's session even when the task is no longer
         # theirs. Only the server's own: refs a bot sends are not trusted to skip the hold.
-        return True
+        return Admit()
     parts = str(found[0] or "").split(":")
     task = E.task(conn, parts[0]) if found[0] else None
     if task is None:
         named = message_task(conn, message_id)
         task = E.task(conn, named) if named else None
     if task is None:
-        return True  # about no task on the engine: not the engine's to hold
+        return Admit()  # about no task on the engine: not the engine's to hold
     visit: Row = task.get("visit") or {}
     if refs.get("wake") == "task_turn" and refs.get("visit") != visit.get("id"):
         allowed = False
@@ -977,9 +1016,26 @@ def may_start(conn: "sqlite3.Connection", message: str | Row, attempt: str | Non
         kind = parts[2] if found[0] and task["id"] == parts[0] and len(parts) > 2 else ""
         allowed = _may_start(conn, task, str(found[1] or ""), kind, attempt, H.in_person_name(said))
     if allowed:
-        return True
+        return Admit(str(task["id"]))
     conn.execute("UPDATE jobs SET state='canceled' WHERE message_id=? AND state='queued'", (message_id,))
-    return False
+    ended = task["status"] in ("done", "closed")
+    if ended and str(found[5] or "") >= str(task.get("closed_at") or task.get("done_at") or "~"):
+        ended_note(conn, str(task["id"]))
+    return Refuse("task_ended" if ended else "no_turn_or_runs", str(task["id"]))
+
+
+def ended_note(conn: "sqlite3.Connection", task_id: str) -> bool:
+    """Say in the task's history, at most once a day (limits `task.ended_note`), that work arrived after it ended and
+    did not run: never silent, never a chat line. Answers whether it wrote one."""
+    from . import limits
+
+    H = _h()
+    day = str(H.now())[:10]
+    taken = limits.take(conn, f"ended:{task_id}:{day}", {f"task:{task_id}": "task.ended_note"})
+    if not isinstance(taken, limits.Admit) or taken.already:
+        return False  # said today already: the day's key, or the last day's line, holds it
+    H._task_event(conn, task_id, H.TICO_ACTOR, "arrived_after_end", None, None, ENDED_NOTE)
+    return True
 
 
 def message_task(conn: "sqlite3.Connection", message_id: str | None, carried: bool = True) -> str | None:

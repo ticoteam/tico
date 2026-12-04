@@ -174,6 +174,10 @@ def expire(
                     (int(planned), row["id"]),
                 )
             c.execute("UPDATE attempts SET state='expired',finished_at=? WHERE id=?", (E.H.now(), row["id"]))
+            if row["state"] == "leased" and not row["started_at"] and not acted:
+                from . import limits
+
+                limits.release_action(c, row["id"])  # it never started: the limits it was charged give the run back
             E.task_reads.run_moved(c, row["id"])
             from .performance import stamp_attempt  # pyright: ignore[reportUnknownVariableType] - untyped performance.stamp_attempt
 
@@ -519,6 +523,9 @@ def hand_back(
             row["id"],
         ),
     )
+    from . import limits
+
+    limits.release_action(c, row["id"])  # handed back before it started: the limits it was charged give the run back
     E.task_reads.run_moved(c, row["id"])
     E.gateway_connection.forget(c, row["id"])  # pyright: ignore[reportUnknownMemberType] - untyped gateway_connection.forget
     if payer:

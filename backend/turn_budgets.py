@@ -5,7 +5,8 @@ The team sets the defaults (Settings API, owner and admins); a bot's owner, oper
 the bot, and a bot with no override of its own follows the team. 0 is no limit for that window; `null`/"default" on a
 bot clears its override.
 
-The claim counts the bot's runs (attempts created) in the last hour and day before it hands out work nobody asked for.
+The claim counts the bot's runs (its `bot.run` hits in backend/limits.py, one per run it handed out) in the last hour and
+day before it hands out work nobody asked for.
 At the limit the bot is held: its queued work is kept, none of it starts, and what every page says is
 
     Tico stopped <bot>: <n> runs in the last hour. This looks like a runaway loop, not normal work. Check its last runs,
@@ -15,6 +16,11 @@ At the limit the bot is held: its queued work is kept, none of it starts, and wh
 operator gets one Needs-you item and Health a finding. One release clears the hold (`bot_stops.release`, POST
 /api/v2/bots/{bot}/release); the count starts over from the release, so a bot released while still over the limit
 is not held again by the runs that held it. Raising the budget above the count releases it too.
+
+Below the hour and the day, `bot.run` also paces a bot's starts per minute (limits.CEILINGS): a run over it is
+deferred, not held (`charge`), and starts when the minute has room. The claim charges that and the task's own
+`task.auto_run` in one take, by the run's id, so the run is counted once. A message in a person's name that they did
+not type (the Assistant, Agent Ops, a token) is charged like any automatic run; only their own typed words pass.
 """
 
 from dataclasses import dataclass
@@ -28,6 +34,7 @@ from .batch_work import shared_check
 from .models import Contract
 from .store import H, Problem
 from . import bot_settings as BS, holds
+from . import limits as RL  # `limits` below is the budget in force
 from .api_contract import api_v2
 from .deps import Injected
 
@@ -85,20 +92,43 @@ def limits(c, declared):
     return {key: mine[key] if mine[key] is not None else shared[key] for key in KEYS}
 
 
-# The runs counted for a window: from the window's start, or from the bot's last release when that is later.
-COUNT_SQL = (
-    "SELECT count(*) FROM attempts WHERE bot_id=?1 AND created_at>max(?2,coalesce((SELECT max(released_at) FROM holds "
-    "WHERE holdable_type='bot' AND holdable_id=?1 AND kind='runaway' AND released_at IS NOT NULL),''))"
+# The bot's last release from a budget hold: its count starts over there.
+RELEASED_SQL = (
+    "SELECT max(released_at) FROM holds WHERE holdable_type='bot' AND holdable_id=? AND kind='runaway' "
+    "AND released_at IS NOT NULL"
 )
+RUN = "bot.run"
+
+
+def scope(bot):
+    return f"bot:{bot}"
 
 
 def counts(c, bot, now=None):
     """The bot's runs in the last hour and the last day, counted from its last release at the earliest."""
     now = now or H.now()
-    return {
-        window: c.execute(COUNT_SQL, (bot, H.shift(now, seconds=-seconds))).fetchone()[0]
-        for window, _, seconds, _ in WINDOWS
-    }
+    released = c.execute(RELEASED_SQL, (bot,)).fetchone()[0]
+    floor = RL.ms(released) if released else 0
+    at = RL.ms(now)
+    return {window: RL.count(c, scope(bot), RUN, max(at - seconds * 1000, floor)) for window, _, seconds, _ in WINDOWS}
+
+
+def charge(c, job, message, attempt_id, task_id=None, now_ms=None):
+    """Charge the run the claim is about to hand out, in its write transaction: the bot's `bot.run` and, for a run
+    about a task, the task's `task.auto_run`, both or neither, by the run's id (limits.take). The hour and the day are
+    `enforce`'s (a held bot waits for a person); here the minute and the task's windows defer the run. A person's own
+    typed message always passes and is still counted. Answers limits.Admit or limits.Limited."""
+    wants = {scope(job["bot_id"]): RUN}
+    if task_id:
+        wants[f"task:{task_id}"] = "task.auto_run"
+    return RL.take(
+        c,
+        attempt_id,
+        wants,
+        person=H.typed_by_person(message),
+        overrides={RUN: {"hr": 0, "day": 0}},
+        now_ms=now_ms,
+    )
 
 
 # ---------------------------------------------------------------------------------------------------- the hold
@@ -135,7 +165,7 @@ def held(c):
 def refusal(c, bot, message):
     """Why the claim passes over one queued job for the bot's budget: "budget" while the bot is held, for any job but a
     person's message, else None. Read only (execution.job_refusal)."""
-    if str(message.get("sender_id") or "").startswith("human:"):
+    if H.typed_by_person(message):
         return None
     return "budget" if get(c, bot).get("held_at") else None
 
@@ -144,8 +174,8 @@ def enforce(c, settings, job, message, now=None):
     """Called by the claim, in its write transaction, with the job it is about to hand out: True when it must pass the
     job over because the bot is over its budget. The first time it records the hold, files the operator's Needs-you
     item and tells the events; after that `refusal` keeps the other jobs from being chosen. A person's message is
-    never refused."""
-    if str(message.get("sender_id") or "").startswith("human:"):
+    never refused; one written in their name by the Assistant, Agent Ops or a token is."""
+    if H.typed_by_person(message):
         return False
     bot = job["bot_id"]
     state = get(c, bot)

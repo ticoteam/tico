@@ -1,0 +1,329 @@
+"""One rate limiter for every automatic action: sliding windows over `limit_hits`, checked and charged in the caller's
+write transaction.
+
+An action (`task.auto_run`, `bot.message`, ...) is limited per scope (`task:<id>`, `bot:<slug>`, `conv:<id>`, ...) by
+its ceilings, one per window (WINDOWS: a second, a minute, an hour, a day, a week, 30 days). `take` asks for one or
+more (scope, action) pairs at once, all or nothing: either every pair is under every ceiling and each is recorded as a
+hit of `action_id`, or none is recorded and the answer says when the last full window has room again (`readmit_at`).
+The same `action_id` is never charged twice: a pair it already holds counts as admitted.
+
+What a caller does with a `Limited` is the action's SEMANTICS: `defer` keeps the work and starts it at `readmit_at`
+(a queued run is held, `defer_job`, behind a visible `limited` hold), `refuse` says no now. Neither is ever silent.
+
+A person's own act (`person`, hubdb.typed_by_person) always passes and is still recorded: it is counted against what
+comes after it, and never wipes what came before.
+
+Hits older than KEEP_DAYS go in Maintenance's clean up (`prune`); a hit charged for a run that never started goes back
+(`release_action`).
+"""
+
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+WINDOWS = {"sec": 1, "min": 60, "hr": 3600, "day": 86_400, "wk": 604_800, "mo": 2_592_000}
+WORDS = {"sec": "second", "min": "minute", "hr": "hour", "day": "day", "wk": "week", "mo": "30 days"}
+DEFER = "defer"
+REFUSE = "refuse"
+MAX = 100_000  # the highest ceiling an override may set (turn_budgets.MAX)
+KEEP_DAYS = 31  # longer than the longest window
+
+# High-volume actions leave out the week and month: a check reads at most a day of their hits.
+CEILINGS: dict[str, dict[str, int]] = {
+    "task.auto_run": {"min": 2, "hr": 8, "day": 30, "wk": 100},
+    "bot.run": {"min": 30, "hr": 300, "day": 2500},
+    "bot.message": {"hr": 20},
+    "task.snooze": {"day": 6, "wk": 15},
+    "watcher.wake": {"min": 6, "hr": 60, "day": 400},
+    "monitor.call": {"min": 10, "hr": 120, "day": 1500},
+    "monitor.action": {"min": 5, "hr": 30, "day": 200},
+    "monitor.preview": {"hr": 10, "day": 40},
+    "manager.tell": {"hr": 1},
+    "manager.tell_urgent": {"min": 1, "hr": 12},
+    "quiet.flag": {"wk": 1},
+    "health.file": {"day": 10},
+    "health.file_sig": {"day": 1},
+    "health.report": {"day": 5},
+    "gate.hold": {"hr": 20, "day": 80},
+    "pr.requeue": {"day": 3},
+    # One "Arrived after this task ended" line in a task's history a day (task_wakes.may_start_decision).
+    "task.ended_note": {"day": 1},
+}
+SEMANTICS: dict[str, str] = {
+    "task.auto_run": DEFER,
+    "bot.run": DEFER,
+    "bot.message": REFUSE,
+    "task.snooze": REFUSE,
+    "watcher.wake": DEFER,
+    "monitor.call": DEFER,
+    "monitor.action": DEFER,
+    "monitor.preview": REFUSE,
+    "manager.tell": DEFER,
+    "manager.tell_urgent": DEFER,
+    "quiet.flag": DEFER,
+    "health.file": DEFER,
+    "health.file_sig": DEFER,
+    "health.report": DEFER,
+    "gate.hold": REFUSE,
+    "pr.requeue": DEFER,
+    "task.ended_note": REFUSE,
+}
+
+
+@dataclass(frozen=True)
+class Admit:
+    """Every pair passed. `charged`: the pairs recorded now; the rest `action_id` already held."""
+
+    action_id: str
+    charged: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def already(self) -> bool:
+        return not self.charged
+
+
+@dataclass(frozen=True)
+class Over:
+    """One full window: `count` hits in the last `window` against `limit`, room again at `readmit_at` (ms)."""
+
+    scope: str
+    action: str
+    window: str
+    count: int
+    limit: int
+    readmit_at: int
+
+
+@dataclass(frozen=True)
+class Limited:
+    """At least one pair is over a ceiling; nothing was recorded. `readmit_at` (ms) is when every full window has room
+    again, `first` the window that opens last."""
+
+    action_id: str
+    readmit_at: int
+    over: tuple[Over, ...] = field(default_factory=tuple)
+
+    @property
+    def first(self) -> Over:
+        return max(self.over, key=lambda o: o.readmit_at)
+
+    @property
+    def action(self) -> str:
+        return self.first.action
+
+    @property
+    def semantics(self) -> str:
+        return SEMANTICS.get(self.action, DEFER)
+
+    @property
+    def until(self) -> str:
+        return iso(self.readmit_at)
+
+    def words(self) -> str:
+        o = self.first
+        return (
+            f"{o.count} {o.action} in the last {WORDS[o.window]} (the limit is {o.limit}); room again at {self.until}"
+        )
+
+
+def clock_ms() -> int:
+    """Now, in milliseconds, on the hub's clock (hubdb.now)."""
+    from .store import H
+
+    return ms(H.now())
+
+
+def ms(ts: str) -> int:
+    from .store import H
+
+    at = H.parse_ts(ts) or datetime.now(timezone.utc)
+    return int(round(at.timestamp() * 1000))
+
+
+def iso(at_ms: int) -> str:
+    return datetime.fromtimestamp(at_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+
+
+def ceilings(action: str, overrides: Mapping[str, Mapping[str, int]] | None = None) -> dict[str, int]:
+    """The ceilings in force for `action`: CEILINGS, with any window `overrides` names for it (0 is no limit), each at
+    most MAX."""
+    found = dict(CEILINGS.get(action, {}))
+    for window, limit in ((overrides or {}).get(action) or {}).items():
+        if window in WINDOWS and isinstance(limit, int) and not isinstance(limit, bool):
+            found[window] = max(0, min(limit, MAX))
+    return found
+
+
+def _pairs(wants: Mapping[str, str] | Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    items = wants.items() if isinstance(wants, Mapping) else wants
+    return list(dict.fromkeys((str(scope), str(action)) for scope, action in items))
+
+
+_COUNT = "SELECT {sums} FROM limit_hits INDEXED BY limit_hits_lookup WHERE scope=? AND action=? AND at>?"
+_NTH = (
+    "SELECT at FROM limit_hits INDEXED BY limit_hits_lookup WHERE scope=? AND action=? AND at>? "
+    "ORDER BY at LIMIT 1 OFFSET ?"
+)
+
+
+def over(
+    conn: Any, scope: str, action: str, *, overrides: Mapping[str, Mapping[str, int]] | None = None, at: int
+) -> list[Over]:
+    """Each window of `action` on `scope` with no room at `at` (ms). A hit counts in a window while at - window < its
+    time. The next slot opens when the (count - limit + 1)-th oldest hit in it leaves, so a lowered ceiling (count over
+    the limit) waits for every hit above it to leave too. Reads one index range: the largest limited window."""
+    limits = {w: n for w, n in ceilings(action, overrides).items() if n > 0}
+    if not limits:
+        return []
+    order = sorted(limits, key=lambda w: WINDOWS[w])
+    sums = ",".join(f"coalesce(sum(at>{at - WINDOWS[w] * 1000}),0)" for w in order)
+    counts = conn.execute(_COUNT.format(sums=sums), (scope, action, at - WINDOWS[order[-1]] * 1000)).fetchone()
+    found: list[Over] = []
+    for window, seen in zip(order, counts, strict=True):
+        limit = limits[window]
+        if seen < limit:
+            continue
+        since = at - WINDOWS[window] * 1000
+        nth = conn.execute(_NTH, (scope, action, since, seen - limit)).fetchone()
+        found.append(Over(scope, action, window, int(seen), limit, int(nth[0]) + WINDOWS[window] * 1000))
+    return found
+
+
+def take(
+    conn: Any,
+    action_id: str,
+    wants: Mapping[str, str] | Iterable[tuple[str, str]],
+    *,
+    person: bool = False,
+    overrides: Mapping[str, Mapping[str, int]] | None = None,
+    now_ms: int | None = None,
+) -> Admit | Limited:
+    """Admit `action_id` for every (scope, action) in `wants` (a {scope: action} mapping, or pairs), or none of them.
+    Called inside the caller's write transaction, so two takes never both get the last slot. A pair `action_id`
+    already holds is admitted again without a second charge. `person`: a person's own act always passes, and is
+    recorded. `overrides`: {action: {window: limit}} over CEILINGS (0 is no limit)."""
+    at = clock_ms() if now_ms is None else now_ms
+    pairs = _pairs(wants)
+    held = {
+        (str(row[0]), str(row[1]))
+        for row in conn.execute("SELECT scope, action FROM limit_hits WHERE action_id=?", (action_id,)).fetchall()
+    }
+    owed = [pair for pair in pairs if pair not in held]
+    if not person:
+        full = [o for scope, action in owed for o in over(conn, scope, action, overrides=overrides, at=at)]
+        if full:
+            return Limited(action_id, max(o.readmit_at for o in full), tuple(full))
+    conn.executemany(
+        "INSERT OR IGNORE INTO limit_hits(action_id, scope, action, at) VALUES (?,?,?,?)",
+        [(action_id, scope, action, at) for scope, action in owed],
+    )
+    return Admit(action_id, tuple(owed))
+
+
+def record(
+    conn: Any, action_id: str, wants: Mapping[str, str] | Iterable[tuple[str, str]], *, now_ms: int | None = None
+):
+    """Count `action_id` without asking: what happened anyway (a person's message) still fills the windows."""
+    return take(conn, action_id, wants, person=True, now_ms=now_ms)
+
+
+def count(conn: Any, scope: str, action: str, since_ms: int) -> int:
+    """The hits of `action` on `scope` after `since_ms`."""
+    return int(
+        conn.execute(
+            "SELECT count(*) FROM limit_hits INDEXED BY limit_hits_lookup WHERE scope=? AND action=? AND at>?",
+            (scope, action, since_ms),
+        ).fetchone()[0]
+    )
+
+
+def release_action(conn: Any, action_id: str) -> int:
+    """Give back every hit of `action_id`: the action it was charged for never happened (a leased run that expired
+    before it started). Answers how many went."""
+    return int(conn.execute("DELETE FROM limit_hits WHERE action_id=?", (action_id,)).rowcount or 0)
+
+
+def prune(conn: Any, now_ms: int | None = None) -> int:
+    """Delete the hits older than KEEP_DAYS (Maintenance's clean up)."""
+    at = clock_ms() if now_ms is None else now_ms
+    return int(conn.execute("DELETE FROM limit_hits WHERE at<?", (at - KEEP_DAYS * 86_400_000,)).rowcount or 0)
+
+
+# ---------------------------------------------------------------------------------------------- deferred runs
+LIMITED = "limited"  # the holds kind and the jobs.hold_kind of a run a limit deferred
+
+
+def defer_job(
+    conn: Any, job: Mapping[str, Any], limited: Limited, *, task_id: str | None, reason: str = ""
+) -> dict[str, Any]:
+    """Keep a queued run a `defer` limit stopped and start it at `readmit_at`: the job is held (`hold_kind` limited, so
+    backend/wake_presets.py never batches or releases it) and a `limited` hold on its task (or its bot, for a run about
+    no task) says why and until when, listing the jobs it holds. Never canceled: `readmit_due` lets it go to the claim,
+    which asks the limits again."""
+    from . import holds
+    from .store import H
+
+    until = limited.until
+    bot = str(job["bot_id"])
+    conn.execute(
+        "UPDATE jobs SET held=1, hold_until=?, hold_kind=? WHERE id=? AND state='queued'", (until, LIMITED, job["id"])
+    )
+    holdable = ("task", task_id) if task_id else ("bot", bot)
+    was = conn.execute(
+        "SELECT details, until_at FROM holds INDEXED BY holds_open WHERE kind=? AND holdable_type=? AND holdable_id=? "
+        "AND coalesce(bot_id,'')=? AND coalesce(action,'')=? AND released_at IS NULL",
+        (LIMITED, *holdable, bot, limited.action),
+    ).fetchone()
+    details: dict[str, Any] = {}
+    if was:
+        try:
+            details = dict(json.loads(was[0] or "{}"))
+        except (TypeError, ValueError):
+            details = {}
+    jobs = [j for j in details.get("jobs") or [] if j != job["id"]] + [str(job["id"])]
+    first = limited.first
+    details.update(
+        {"jobs": jobs, "window": first.window, "count": first.count, "limit": first.limit, "scope": first.scope}
+    )
+    return holds.put(
+        conn,
+        LIMITED,
+        holdable[0],
+        str(holdable[1]),
+        actor=H.TICO_ACTOR,
+        bot_id=bot,
+        action=limited.action,
+        reason=reason or f"Paused by a limit: {limited.words()}",
+        details=details,
+        until_at=max(until, str(was[1] or "")) if was else until,
+    )
+
+
+READMIT_AT_MOST = 200  # due deferred runs let go per scheduler tick, oldest first
+_DUE = (
+    "SELECT j.id FROM jobs j INDEXED BY jobs_held_queued WHERE j.held=1 AND j.state='queued' AND j.hold_kind=? "
+    "AND j.hold_until<=? ORDER BY j.created_at, j.id LIMIT ?"
+)
+
+
+def readmit_due(conn: Any, at: str | None = None) -> list[str]:
+    """Let go of the deferred runs whose wait is over, oldest first: each goes back to the claim unheld, which takes
+    the limits again (and defers it again while they are still full). Their `limited` holds that have passed end as
+    expired. Runs in the scheduler's write transaction (wake_presets.tick)."""
+    from .store import H
+
+    now = at or H.now()
+    due = [str(row[0]) for row in conn.execute(_DUE, (LIMITED, now, READMIT_AT_MOST)).fetchall()]
+    if due:
+        conn.execute(
+            "UPDATE jobs SET held=0, hold_until=NULL, hold_kind='' WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(due),),
+        )
+    conn.execute(
+        "UPDATE holds SET released_at=?, released_by_id='keeper', released_how='expired', updated_at=? "
+        "WHERE kind=? AND released_at IS NULL AND until_at<=?",
+        (now, now, LIMITED, now),
+    )
+    return due

@@ -1,0 +1,264 @@
+"""The one rate limiter (backend/limits.py) and the runs it defers: windows, all-or-nothing takes, idempotent charges,
+exact readmit times, a person's own act, the claim's deferral behind a visible `limited` hold, and its way out.
+
+Synthetic rows only (backend/tests/helpers/engine.py, helpers/api.py): the fictional company Acme.
+"""
+
+import importlib
+import sqlite3
+from datetime import datetime, timezone
+
+import pytest
+
+from backend import holds, limits, task_wakes, turn_budgets, wake_presets
+from backend.item_sources import github
+from backend.store import H
+from backend.tests.helpers import engine as X
+from backend.tests.helpers.api import claim
+from backend.tests.helpers.run_failures import at, complete, setup as budget_setup
+
+ANA = X.ANA
+BUILDER = "bot:builder"
+START = datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc)
+T0 = 1_900_000_000_000  # ms
+ACT = "test.act"  # an action with no ceilings of its own: each test names its windows
+
+
+@pytest.fixture
+def c(company, time_machine):
+    time_machine.move_to(START, tick=False)
+    with company.transaction() as conn:
+        yield conn
+
+
+@pytest.fixture
+def general(c):
+    X.bot(c, "builder")
+    return X.pipeline(c)
+
+
+def _hits(c, scope, action=ACT):
+    return [
+        r[0] for r in c.execute("SELECT at FROM limit_hits WHERE scope=? AND action=? ORDER BY at", (scope, action))
+    ]
+
+
+def test_each_window_fills_and_opens_again_exactly_when_its_oldest_hit_leaves(c):
+    for window, seconds in limits.WINDOWS.items():
+        scope, size = f"w:{window}", seconds * 1000
+        caps = {ACT: {window: 2}}
+        for n in range(2):
+            assert isinstance(limits.take(c, f"{window}{n}", {scope: ACT}, overrides=caps, now_ms=T0 + n), limits.Admit)
+        full = limits.take(c, f"{window}x", {scope: ACT}, overrides=caps, now_ms=T0 + 2)
+        assert isinstance(full, limits.Limited) and full.readmit_at == T0 + size, window
+        assert len(_hits(c, scope)) == 2  # a refused take records nothing
+        assert isinstance(
+            limits.take(c, f"{window}x", {scope: ACT}, overrides=caps, now_ms=T0 + size - 1), limits.Limited
+        )
+        assert isinstance(limits.take(c, f"{window}x", {scope: ACT}, overrides=caps, now_ms=T0 + size), limits.Admit)
+
+
+def test_a_take_is_all_or_nothing_and_the_latest_window_sets_readmit(c):
+    caps = {ACT: {"min": 1, "hr": 2}, "test.other": {"min": 5}}
+    limits.take(c, "a", {"s:1": ACT}, overrides=caps, now_ms=T0)
+    limits.take(c, "b", {"s:1": ACT}, overrides=caps, now_ms=T0 + 120_000)
+    both = {"s:1": ACT, "s:2": "test.other"}
+    held = limits.take(c, "c", both, overrides=caps, now_ms=T0 + 130_000)
+    assert isinstance(held, limits.Limited)
+    # The minute opens at b + 60s, the hour at a + 3600s: the run waits for both.
+    assert {(o.window, o.readmit_at) for o in held.over} == {("min", T0 + 180_000), ("hr", T0 + 3_600_000)}
+    assert held.readmit_at == T0 + 3_600_000 and held.first.window == "hr"
+    assert _hits(c, "s:2", "test.other") == []  # the free pair was not charged either
+
+
+def test_the_same_action_id_is_never_charged_twice(c):
+    caps = {ACT: {"hr": 1}}
+    first = limits.take(c, "run-1", {"s:1": ACT}, overrides=caps, now_ms=T0)
+    again = limits.take(c, "run-1", {"s:1": ACT}, overrides=caps, now_ms=T0 + 5)
+    assert first.charged and isinstance(again, limits.Admit) and again.already  # admitted though the hour is full
+    assert _hits(c, "s:1") == [T0]
+
+
+def test_a_lowered_ceiling_waits_for_every_hit_above_it_to_leave(c):
+    for n in range(5):
+        limits.take(c, f"h{n}", {"s:1": ACT}, overrides={ACT: {"hr": 10}}, now_ms=T0 + n * 1000)
+    held = limits.take(c, "next", {"s:1": ACT}, overrides={ACT: {"hr": 2}}, now_ms=T0 + 10_000)
+    # 5 hits against 2: the fourth oldest (index 5 - 2) has to leave before there is room.
+    assert isinstance(held, limits.Limited) and held.readmit_at == T0 + 3000 + 3_600_000
+    assert held.first.count == 5 and held.first.limit == 2
+
+
+def test_a_persons_own_act_always_passes_and_still_counts(c):
+    caps = {ACT: {"hr": 2}}
+    for n in range(2):
+        limits.take(c, f"bot{n}", {"s:1": ACT}, overrides=caps, now_ms=T0 + n)
+    mine = limits.take(c, "person", {"s:1": ACT}, person=True, overrides=caps, now_ms=T0 + 2)
+    assert isinstance(mine, limits.Admit) and len(_hits(c, "s:1")) == 3  # counted, nothing wiped
+    held = limits.take(c, "bot2", {"s:1": ACT}, overrides=caps, now_ms=T0 + 3)
+    assert isinstance(held, limits.Limited) and held.readmit_at == T0 + 1 + 3_600_000
+
+
+def test_an_unstarted_runs_hits_go_back_and_old_hits_are_pruned(c):
+    limits.take(c, "old", {"s:1": ACT}, now_ms=T0 - (limits.KEEP_DAYS * 86_400_000) - 1)
+    limits.take(c, "lease", {"s:1": ACT, "s:2": ACT}, now_ms=T0)
+    assert limits.release_action(c, "lease") == 2
+    assert limits.prune(c, T0) == 1 and _hits(c, "s:1") == []
+
+
+def _start_job(c, task_id):
+    return dict(
+        c.execute(
+            "SELECT j.* FROM jobs j JOIN messages m ON m.id=j.message_id WHERE m.wake_key LIKE ? AND j.state='queued'",
+            (task_id + ":%",),
+        ).fetchone()
+    )
+
+
+def _limited(until_ms, action="task.auto_run", scope="task:x"):
+    return limits.Limited("a", until_ms, (limits.Over(scope, action, "min", 2, 2, until_ms),))
+
+
+def test_a_deferred_run_is_never_the_batch_policys_and_comes_back_when_due(c, general, time_machine):
+    row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
+    job = _start_job(c, row["id"])
+    until = limits.ms(H.now()) + 60_000
+    hold = limits.defer_job(c, job, _limited(until), task_id=row["id"])
+    assert (hold["kind"], hold["action"], hold["holdable_id"]) == ("limited", "task.auto_run", row["id"])
+    kept = dict(
+        c.execute("SELECT state, held, hold_until, hold_kind, wake_class FROM jobs WHERE id=?", (job["id"],)).fetchone()
+    )
+    assert kept["held"] == 1 and kept["hold_kind"] == "limited" and kept["hold_until"] == limits.iso(until)
+    wake_presets.tick(c)
+    wake_presets.replan(c, "builder")  # a profile change replans the batch holds: never this one
+    assert (
+        dict(
+            c.execute(
+                "SELECT state, held, hold_until, hold_kind, wake_class FROM jobs WHERE id=?", (job["id"],)
+            ).fetchone()
+        )
+        == kept
+    )
+    time_machine.move_to(limits.iso(until), tick=False)
+    wake_presets.tick(c)
+    back = c.execute(
+        "SELECT state, held, hold_until, hold_kind, wake_carrier FROM jobs WHERE id=?", (job["id"],)
+    ).fetchone()
+    assert tuple(back) == ("queued", 0, None, "", None)  # back to the claim, unbatched
+    ended = c.execute("SELECT released_how FROM holds WHERE id=?", (hold["id"],)).fetchone()
+    assert ended[0] == "expired"
+
+
+@pytest.mark.parametrize("change", ["snoozed", "closed", "reassigned"])
+def test_a_deferred_runs_limit_is_moot_once_its_task_snoozes_ends_or_changes_owner(c, general, change):
+    from backend import task_engine as E
+
+    X.bot(c, "reviewer")
+    row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
+    job = _start_job(c, row["id"])
+    hold = limits.defer_job(c, job, _limited(limits.ms(H.now()) + 60_000), task_id=row["id"])
+    if change == "snoozed":
+        E.snooze(c, row["id"], ANA)
+    elif change == "closed":
+        E.move(c, row["id"], E.CLOSED, ANA, "Not needed")
+    else:
+        E.reassign(c, row["id"], "bot:reviewer", ANA)
+    assert c.execute("SELECT released_how FROM holds WHERE id=?", (hold["id"],)).fetchone()[0] == "moot"
+    # Back to the claim, whose engine check now drops it: never left held for a task that no longer wants it.
+    assert c.execute("SELECT held, hold_kind FROM jobs WHERE id=?", (job["id"],)).fetchone()[:] == (0, "")
+    assert not task_wakes.may_start(c, job["message_id"])
+
+
+def test_a_limited_hold_always_has_an_end_and_an_action(c):
+    with pytest.raises(sqlite3.IntegrityError):
+        c.execute(
+            "INSERT INTO holds(id,kind,holdable_type,holdable_id,created_by_id,created_at,updated_at,action) "
+            "VALUES('h1','limited','task','t1','keeper','x','x','task.auto_run')"
+        )
+
+
+def test_a_message_in_a_persons_name_they_did_not_type_is_charged_like_any_automatic_run(c, monkeypatch):
+    monkeypatch.setitem(limits.CEILINGS["task.auto_run"], "min", 1)
+    job = {"bot_id": "builder"}
+    delegated = {"sender_id": ANA, "refs": {"via": "assistant"}}
+    assert isinstance(turn_budgets.charge(c, job, delegated, "run-1", "t1", now_ms=T0), limits.Admit)
+    assert _hits(c, "bot:builder", "bot.run") == [T0] and _hits(c, "task:t1", "task.auto_run") == [T0]
+    held = turn_budgets.charge(c, job, delegated, "run-2", "t1", now_ms=T0 + 1)
+    assert isinstance(held, limits.Limited) and held.action == "task.auto_run"
+    typed = {"sender_id": ANA, "refs": {}}
+    assert isinstance(turn_budgets.charge(c, job, typed, "run-3", "t1", now_ms=T0 + 2), limits.Admit)
+    assert len(_hits(c, "task:t1", "task.auto_run")) == 2  # the person's own run passed and counts
+
+
+def test_work_that_arrives_after_a_task_ended_says_so_once_a_day_in_its_history(c, general, time_machine):
+    from backend import task_engine as E
+
+    row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
+    E.move(c, row["id"], E.CLOSED, ANA, "Not needed")
+
+    def late():
+        said = H.say(c, H.TICO_ACTOR, BUILDER, "News about the task.", refs={"task": row["id"]})
+        return task_wakes.may_start_decision(c, said["id"])
+
+    def lines():
+        return c.execute(
+            "SELECT count(*) FROM history_events WHERE subject_id=? AND kind='arrived_after_end'", (row["id"],)
+        ).fetchone()[0]
+
+    first = late()
+    assert isinstance(first, task_wakes.Refuse) and first.reason == "task_ended" and lines() == 1
+    assert isinstance(late(), task_wakes.Refuse) and lines() == 1  # the same day: no second line
+    time_machine.move_to(H.shift(H.now(), days=1, seconds=1), tick=False)
+    late()
+    assert lines() == 2
+
+
+def test_the_claim_defers_a_run_over_the_bots_pace_and_starts_it_when_the_minute_has_room(api, monkeypatch):
+    monkeypatch.setitem(limits.CEILINGS["bot.run"], "min", 2)
+    machine = budget_setup(api, monkeypatch, tasks=3)
+    for _ in range(2):
+        complete(api, machine, claim(api, machine))
+    assert claim(api, machine) is None  # the third run waits for the minute
+    with api.app.state.store.read() as c:
+        waiting = c.execute("SELECT * FROM jobs WHERE bot_id='ops' AND state='queued'").fetchall()
+        assert waiting and all(j["held"] == 1 and j["hold_kind"] == "limited" for j in waiting)  # kept, not canceled
+        hold = c.execute("SELECT * FROM holds WHERE kind='limited' AND released_at IS NULL").fetchone()
+        assert hold["action"] == "bot.run" and hold["until_at"] == H.shift(H.now(), seconds=60)
+        assert c.execute("SELECT count(*) FROM attempts WHERE bot_id='ops'").fetchone()[0] == 2
+    at(monkeypatch, api, H.shift(H.now(), seconds=61))
+    with api.app.state.store.transaction() as c:
+        wake_presets.tick(c)
+    assert claim(api, machine)  # the deferred run starts
+
+
+def test_a_bot_message_over_the_hour_is_refused_and_the_refused_one_is_not_counted(c, general):
+    X.bot(c, "reviewer")
+    conv = H.open_conversation(c, BUILDER, [BUILDER, "bot:reviewer"], subject="the blog")
+    sent = [H.say(c, BUILDER, "bot:reviewer", f"line {n}", conversation_id=conv["id"])["id"] for n in range(20)]
+    with pytest.raises(H.Refused):
+        H.say(c, BUILDER, "bot:reviewer", "one more", conversation_id=conv["id"])
+    found = c.execute(
+        "SELECT action_id FROM limit_hits WHERE scope=? AND action='bot.message'", (f"conv:{conv['id']}",)
+    )
+    assert sorted(r[0] for r in found) == sorted(sent)  # one hit per message written, by its id
+
+
+def test_queue_again_is_paused_by_a_visible_limit_after_three_a_day_and_a_person_still_passes(c, general):
+    row = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)
+    for _ in range(3):
+        assert not github.paused_by_limit(c, row, BUILDER)
+    assert github.paused_by_limit(c, row, BUILDER)
+    hold = holds.get(c, holds.LIMITED, "task", row["id"], action="pr.requeue")
+    assert hold and hold["until_at"] and "paused by a limit" in hold["reason"]
+    assert not github.paused_by_limit(c, row, ANA)  # a person's own Queue again
+
+
+def test_the_migration_carries_the_last_days_runs_into_the_bots_run_count(c, general):
+    migration = importlib.import_module("backend.migrations.20261204081402_universal_rate_limits")
+    for run, created in (("recent", H.now()), ("stale", "2000-01-01T00:00:00.000000Z")):
+        c.execute(
+            "INSERT INTO attempts(id, bot_id, created_at, state) VALUES (?, 'builder', ?, 'completed')", (run, created)
+        )
+    migration.up(c)
+    migration.up(c)  # again: nothing twice
+    found = c.execute("SELECT action_id, at FROM limit_hits WHERE scope='bot:builder' AND action='bot.run'").fetchall()
+    assert [tuple(r) for r in found] == [("recent", limits.ms(H.now()))]

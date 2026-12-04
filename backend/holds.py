@@ -18,6 +18,7 @@ kind at a time, written by `put` and ended by `release`:
 | `claim_held`      | job     | `holds`, kind `claim_error` on the job, while it waits | its wait, a start, or a release    |
 | `handed_back`     | job     | `holds`, kind `cant_start` on the job, while it waits  | its wait                           |
 | `backoff`         | bot     | `holds`, kind `failing`: its until_at                  | its wait (seconds)                 |
+| (limited)         | task/bot| `holds`, kind `limited` and its `action` (limits.py)    | its until_at, or the task ends     |
 
 `why` walks them in this order and answers the first that holds the work it is asked about, by the kind's name: the
 claim's refusal reason, Health's reason key and the task card's cause all use the same names. A caller names the kinds
@@ -95,6 +96,9 @@ LOGIN_LIMIT = "usage_limit"  # a login over its provider's usage limit (login_ho
 # A queued run whose claim raised while preparing it, and a bot whose claim check raised (bot_stops.hold_job,
 # check_failed): CLAIM_HELD to the pages while the run waits; the check's hold only passes the bot over.
 CLAIM_ERROR = "claim_error"
+# A run a rate limit deferred (backend/limits.py defer_job): on its task, or its bot for a run about no task, one open
+# hold per limited `action`. It always has an end (until_at); its jobs are held (jobs.hold_kind 'limited') until then.
+LIMITED = "limited"
 # CANT_START is a kind too: on a job its computer handed back, or took and went silent on, before starting it
 # (execution.wait_unstarted): HANDED_BACK while it waits; on a task once SAME in a row could not start (Agent Ops's task).
 # PAUSED is a kind too: a bot's own pause (on the bot) and the company's (holdable_id '') (company_pause).
@@ -194,9 +198,17 @@ def _held_bot(holdable_type: str, holdable_id: str, bot_id: str | None) -> str |
     return bot_id or (holdable_id if holdable_type == "bot" else None)
 
 
-def get(c: Any, kind: str, holdable_type: str, holdable_id: str, bot_id: str | None = None) -> dict[str, Any] | None:
-    """The open hold of `kind` on the holdable, or None. Read once per snapshot (read_cache; `prime` reads many)."""
-    row = _read(c, OPEN_SQL, (kind, holdable_type, holdable_id, _held_bot(holdable_type, holdable_id, bot_id) or ""))
+def get(
+    c: Any, kind: str, holdable_type: str, holdable_id: str, bot_id: str | None = None, *, action: str = ""
+) -> dict[str, Any] | None:
+    """The open hold of `kind` on the holdable, or None. Read once per snapshot (read_cache; `prime` reads many). Only
+    a `limited` hold names an `action`."""
+    held = _held_bot(holdable_type, holdable_id, bot_id) or ""
+    if action:
+        row = c.execute(OPEN_SQL + " AND coalesce(action,'')=?", (kind, holdable_type, holdable_id, held, action))
+        found = row.fetchone()
+        return dict(found) if found else None
+    row = _read(c, OPEN_SQL, (kind, holdable_type, holdable_id, held))
     return dict(row) if row else None
 
 
@@ -238,21 +250,23 @@ def put(
     probe_at: str | None = None,
     upkeep_task_id: str | None = None,
     probe_job_id: str | None = None,
+    action: str = "",
 ) -> dict[str, Any]:
     """The one writer: open a hold of `kind` on the holdable, or update the one open already (holds_open). Answers
     the row. A bot's own hold names it as its bot_id. `probe_job_id` is the one job let try after `until_at`, taken at
-    `probe_at`."""
+    `probe_at`. `action` is the limited action of a `limited` hold (limits.py), '' for every other kind."""
     now = str(H.now())
     held = _held_bot(holdable_type, holdable_id, bot_id)
     was = c.execute(
         "SELECT until_at FROM holds INDEXED BY holds_open WHERE kind=? AND holdable_type=? AND holdable_id=? "
-        "AND coalesce(bot_id,'')=? AND released_at IS NULL",
-        (kind, holdable_type, holdable_id, held or ""),
+        "AND coalesce(bot_id,'')=? AND coalesce(action,'')=? AND released_at IS NULL",
+        (kind, holdable_type, holdable_id, held or "", action),
     ).fetchone()
     found = c.execute(
         "INSERT INTO holds(id,kind,holdable_type,holdable_id,bot_id,reason,details,streak,until_at,probe_at,"
-        "upkeep_task_id,probe_job_id,created_by_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT(kind,holdable_type,holdable_id,coalesce(bot_id,'')) WHERE released_at IS NULL DO UPDATE SET "
+        "upkeep_task_id,probe_job_id,created_by_id,created_at,updated_at,action) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(kind,holdable_type,holdable_id,coalesce(bot_id,''),coalesce(action,'')) WHERE released_at IS NULL "
+        "DO UPDATE SET "
         "reason=excluded.reason,details=excluded.details,streak=excluded.streak,until_at=excluded.until_at,"
         "probe_at=excluded.probe_at,upkeep_task_id=excluded.upkeep_task_id,probe_job_id=excluded.probe_job_id,"
         "updated_at=excluded.updated_at RETURNING *",
@@ -272,6 +286,7 @@ def put(
             actor,
             now,
             now,
+            action,
         ),
     ).fetchall()
     _switch(c, kind, holdable_type, holdable_id, True)
@@ -282,15 +297,25 @@ def put(
 
 
 def release(
-    c: Any, kind: str, holdable_type: str, holdable_id: str, *, actor: str, how: str, bot_id: str | None = None
+    c: Any,
+    kind: str,
+    holdable_type: str,
+    holdable_id: str,
+    *,
+    actor: str,
+    how: str,
+    bot_id: str | None = None,
+    action: str = "",
 ) -> dict[str, Any] | None:
     """End the open hold of `kind` on the holdable, kept as history: `how` is its released_how (person, `botops`, raised,
     expired, probe_passed, moot, superseded). Answers the row it ended, or None when none was open."""
     now = str(H.now())
+    held = _held_bot(holdable_type, holdable_id, bot_id) or ""
     found = c.execute(
         "UPDATE holds INDEXED BY holds_open SET released_at=?,released_by_id=?,released_how=?,updated_at=? WHERE kind=? "
-        "AND holdable_type=? AND holdable_id=? AND coalesce(bot_id,'')=? AND released_at IS NULL RETURNING *",
-        (now, actor, how, now, kind, holdable_type, holdable_id, _held_bot(holdable_type, holdable_id, bot_id) or ""),
+        "AND holdable_type=? AND holdable_id=? AND coalesce(bot_id,'')=? AND coalesce(action,'')=? "
+        "AND released_at IS NULL RETURNING *",
+        (now, actor, how, now, kind, holdable_type, holdable_id, held, action),
     ).fetchall()
     if found:
         _switch(c, kind, holdable_type, holdable_id, False)

@@ -1470,6 +1470,38 @@ def conflicts(conn: "sqlite3.Connection", task_id: str, repo: str, number: int) 
     return found is not None
 
 
+REQUEUE_PAUSED = "Queue again is paused by a limit: {words}. A person can still queue it"
+
+
+def paused_by_limit(conn: "sqlite3.Connection", row: Row, by: str) -> bool:
+    """Charge one Queue again to the task (limits `pr.requeue`, a few a day) at its admission. Over the limit nothing is
+    queued: a `limited` hold on the task says until when, and its history says why, so a loop of queue and removal stops
+    where everyone sees it. A person's own Queue again always passes (and counts)."""
+    from .. import holds, limits
+
+    E = _engine()
+    H = _h()
+    task_id = str(row["id"])
+    person = bool(H.by_own_hand(by))
+    taken = limits.take(conn, f"requeue:{H.new_id()}", {f"task:{task_id}": "pr.requeue"}, person=person)
+    if isinstance(taken, limits.Admit):
+        return False
+    words = REQUEUE_PAUSED.format(words=taken.words())
+    holds.put(
+        conn,
+        holds.LIMITED,
+        "task",
+        task_id,
+        actor=H.TICO_ACTOR,
+        action="pr.requeue",
+        reason=words,
+        details={"window": taken.first.window, "count": taken.first.count, "limit": taken.first.limit},
+        until_at=taken.until,
+    )
+    E._event(conn, task_id, by, "pr_requeue_limited", None, taken.until, words, {"until": taken.until})
+    return True
+
+
 def requeue(conn: "sqlite3.Connection", task_id: str, by: str, *, seen_version: int | None = None) -> list[Row]:
     """Queue again: the stage owner's action on the Merge stage after GitHub removed a PR (or refused to queue it).
     Owes a new `queue` for each such PR at its newest saved head: the old action is moot, and one for that same head
@@ -1561,6 +1593,8 @@ def requeue(conn: "sqlite3.Connection", task_id: str, by: str, *, seen_version: 
                 f"GitHub took {ref} out of the merge queue for failed checks twice at this commit. Send the task back "
                 "to QA instead.",
             )
+    if paused_by_limit(conn, row, by):
+        return []
     ts = _h().now()
     owed: list[Row] = []
     for link in again:
