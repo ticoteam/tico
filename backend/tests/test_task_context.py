@@ -16,8 +16,9 @@ from backend.tests.helpers.mcp import call
 from backend.tests.helpers.pages import page
 
 
-def pin(api, tid, fid):
-    post(api, 'pins', {'place': 'task:' + tid, 'item': 'page:' + fid})
+def pin(api, tid, fid, token='ana-test'):
+    """Put the page on the task as a related page: a task is no pin place (backend/cards.py)."""
+    post(api, 'pages/' + fid + '/links', {'target': 'task:' + tid, 'role': 'related'}, token=token)
 
 
 def attach(api, mid):
@@ -105,7 +106,7 @@ def test_bot_uses_own_page_rights_during_task_work_without_task_reader_intersect
     limited = seed_page(api, 'cpo', task=t['id'])
     hidden = seed_page(api, 'cpo', task=t['id'])
     personal = page(api, attempt).json()['page']['file_id']
-    post(api, 'pins', {'place': 'task:' + t['id'], 'item': 'page:' + personal}, token='ben-test')
+    pin(api, t['id'], personal, 'ben-test')
     shared_home = seed_page(api, 'ops')
     with api.app.state.store.transaction() as c:
         home = threads.home(c, 'bot:ops')
@@ -131,6 +132,7 @@ def test_bot_uses_own_page_rights_during_task_work_without_task_reader_intersect
     pin(api, private_task['id'], pinned)
     private_context = get(api, 'tasks/' + private_task['id'] + '/context', token)
     assert pinned in {p['id'] for p in private_context['pages']}
+    before = get(api, 'tasks/' + t['id'] + '/context', token)  # the page's links now list the private task too
     # A task reader cannot read this source, but the bot can; the task does not change either grant.
     get(api, 'pages/' + limited, 'cara-test', expected=404)
     get(api, 'pages/' + limited, token)
