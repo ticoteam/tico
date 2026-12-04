@@ -831,6 +831,7 @@ class Auth:
     def authenticate(self, headers, path="", method=""):
         bearer = headers.get("authorization", "")
         token = bearer[7:] if bearer.startswith("Bearer ") else ""
+        action = headers.get("x-tico-assistant-action", "")
         if token.startswith("tico_st_") and getattr(self.proxy, "sessions", False):
             # A frontend's bearer session (backend/oidc.py): looked up like the browser's cookie.
             headers = {"cookie": self.proxy.cookie + "=" + token[len("tico_st_") :]}
@@ -932,7 +933,6 @@ class Auth:
                 relationship_runs.gate(c, self, who, path, method)
             if who.support:
                 _support_sessions.gate(who, path, method)
-            action = headers.get("x-tico-assistant-action", "")
             if action:
                 # The person's own click on something the Assistant proposed (backend/assistant.py
                 # confirm), and only that: never the Assistant's own identity or a token credential, and

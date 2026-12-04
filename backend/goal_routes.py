@@ -1115,7 +1115,7 @@ def goal_read_back_save(request: Request, mid: str, body: M.Empty, deps: Injecte
 
     def work(c):
         auth.domain(who)
-        if not company_editor(who, tap=True):
+        if not (company_editor(who, tap=True) and who.confirmed and who.action_id):
             raise GR.not_agreed("A goal read-back is saved only by the owner's tap on its Confirm card")
         back = _own_read_back(c, who, mid)
         # Its own card's verified tap, before anything is looked up or saved: a card canceled or expired, a personal

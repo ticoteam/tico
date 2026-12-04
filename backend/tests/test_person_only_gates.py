@@ -95,10 +95,24 @@ def test_the_strategy_owner_never_changes_the_vision_through_the_draft(owner_bot
     assert "vision" in said
     assert get(api, "strategy")["draft"]["vision"] != "Every landlord runs on Acme"
     assert filed(api) == ["vision"]
-    # Its other fields, on the owner's words, still save.
+    # With vision still blank, editing summary alone would change the effective vision and is also gated.
+    proposed(
+        api.put(
+            "/api/v2/strategy/draft",
+            json={"revision": revision, "task": task, "summary": "Small landlords first."},
+            headers=headers(BOT),
+        )
+    )
+    # Once the owner sets an explicit vision, editing summary alone leaves the effective vision unchanged and saves.
+    own = api.put(
+        "/api/v2/strategy/draft",
+        json={"revision": revision, "vision": "Help small landlords save time."},
+        headers=headers(),
+    )
+    assert own.status_code == 200, own.text
     saved = api.put(
         "/api/v2/strategy/draft",
-        json={"revision": revision, "task": task, "summary": "Small landlords first."},
+        json={"revision": own.json()["draft"]["revision"], "task": task, "summary": "Small landlords first."},
         headers=headers(BOT),
     )
     assert saved.status_code == 200, saved.text

@@ -113,7 +113,7 @@ def wanted(conn, owner_id, at=None, reads=None):
             if goal:
                 org = org or _org(conn)
                 who = _person(conn, goal["owner_id"], owner_id, org)
-                if who:
+                if who and _may_read(reads, who, goal["owner_id"]):
                     whys.setdefault(who, {})[goal["id"]] = {
                         "goal_id": goal["id"],
                         "goal_title": goal["title"],

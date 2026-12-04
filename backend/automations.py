@@ -403,24 +403,47 @@ def _sweep_find(flow):
     return (step.get("source"), step.get("query") or "") if step else None
 
 
-# A week of a schedule's fires, counted from a fixed Monday: two crons compare by how often they wake.
+# A week (or leap year, for calendar-restricted crons) of a schedule's fires: two crons compare by how often they wake.
 _WEEK_FROM = datetime(2026, 1, 5, tzinfo=timezone.utc)
 _WEEK_FIRES_CAP = 7 * 24 * 60 + 1
+_YEAR_FROM = datetime(2028, 1, 1, tzinfo=timezone.utc)
+_YEAR_FIRES_CAP = 2000
 
 
-def _week_fires(cron):
+def _cron_fires(cron, start, days, cap):
     from croniter import croniter
 
-    it, end, n = croniter(cron, _WEEK_FROM), _WEEK_FROM + timedelta(days=7), 0
-    while n < _WEEK_FIRES_CAP and it.get_next(datetime) <= end:
+    it, end, n = croniter(cron, start, day_or=False), start + timedelta(days=days), 0
+    while n < cap and it.get_next(datetime) <= end:
         n += 1
     return n
 
 
+def _weekly_cron(cron):
+    parts = str(cron or "").split()
+    return len(parts) == 5 and parts[2] == "*" and parts[3] == "*"
+
+
+def _schedule_grew(old_cron, new_cron):
+    if _weekly_cron(old_cron) and _weekly_cron(new_cron):
+        return _cron_fires(new_cron, _WEEK_FROM, 7, _WEEK_FIRES_CAP) > _cron_fires(
+            old_cron, _WEEK_FROM, 7, _WEEK_FIRES_CAP
+        )
+    old_n = _cron_fires(old_cron, _YEAR_FROM, 366, _YEAR_FIRES_CAP)
+    new_n = _cron_fires(new_cron, _YEAR_FROM, 366, _YEAR_FIRES_CAP)
+    return new_n >= _YEAR_FIRES_CAP or new_n > old_n
+
+
+def _sweep_times(flow):
+    sweep = flow.get("sweep") or {}
+    return len(sweep.get("times") or []), len(sweep.get("weekend_times") or [])
+
+
 def _cost_rise(before, flow):
-    """What about this save schedules more paid work, in words, or "": a new automation that is on, turning one on, a
-    trigger that wakes it more often (any change but a schedule's that fires no more), more batch times, or a higher
-    or no spend cap. Anything that only pauses, renames or slows it raises nothing."""
+    """What about this save schedules more paid work, in words, or "": a new automation that is on, turning one on,
+    restarting/extending one with an end date, a trigger that wakes it more often (any change but a schedule proved not
+    to fire more), more sweep or batch times, or a higher or no spend cap. Anything that only pauses, renames or slows
+    it raises nothing."""
     if not flow.get("enabled"):
         return ""
     name = f'"{flow.get("name") or "an automation"}"'
@@ -428,11 +451,17 @@ def _cost_rise(before, flow):
         return f"schedule new work: make the automation {name}, turned on"
     if not before.get("enabled"):
         return f"schedule work: turn on the automation {name}"
+    if before.get("ends_at") and (not flow.get("ends_at") or str(flow["ends_at"]) > str(before["ends_at"])):
+        return f"extend or restart the automation {name}"
     old, new = before.get("trigger") or {}, flow.get("trigger") or {}
     if new != old:
         same_schedule = old.get("type") == new.get("type") == "schedule"
-        if not same_schedule or _week_fires(new["cron"]) > _week_fires(old["cron"]):
+        if not same_schedule or _schedule_grew(old.get("cron"), new.get("cron")):
             return f"run the automation {name} more often"
+    old_wk, old_we = _sweep_times(before)
+    new_wk, new_we = _sweep_times(flow)
+    if new_wk > old_wk or new_we > old_we:
+        return f"run the automation {name} more often"
     times = lambda f: len((f.get("batch") or {}).get("times") or [])
     if before.get("batch") and (not flow.get("batch") or times(flow) > times(before)):
         return f"run the automation {name} more often"

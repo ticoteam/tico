@@ -622,7 +622,8 @@ def core(
             # person_only.py): the Strategy Owner proposes it. Its question to a person (`asks_person`) still goes.
             from . import person_only
 
-            person_only.gate(c, who.actor, "person_task", f"give a task to {H.person_name(c, holder)}: {body.title}")
+            named = "a private task" if private else body.title
+            person_only.gate(c, who.actor, "person_task", f"give a task to {H.person_name(c, holder)}: {named}")
         # Decided private (a sensitive default included): a refusal while filing it keeps none of its words.
         with H.private_write(private):
             row = H.task_create(

@@ -1429,17 +1429,19 @@ def strategy_draft(request: Request, body: M.StrategyDraft, deps: Injected):
 
     def work(c):
         words = _editor(auth, c, who, body.task)
-        if body.vision is not None and " ".join(str(body.vision).split()) != " ".join(
-            str((draft(c) or {}).get("vision") or "").split()
-        ):
-            # Changing the vision stays the owner's (backend/person_only.py): the Strategy Owner citing any task of its
-            # own proposes it instead. Its one way to save a vision is the owner's own words on its vision question
-            # (POST /api/v2/strategy/vision, save_asked_vision), which checks their text.
+        cur = draft(c) or {}
+        norm = lambda v: " ".join(str(v or "").split())
+        old_eff = norm(cur.get("vision")) or norm(cur.get("summary"))
+        next_vis = norm(cur.get("vision") if body.vision is None else body.vision)
+        next_sum = norm(cur.get("summary") if body.summary is None else body.summary)
+        new_eff = next_vis or next_sum
+        if new_eff != old_eff:
+            # Changing the effective vision (explicit vision or summary fallback when vision is blank) stays the owner's
+            # (backend/person_only.py): the Strategy Owner citing any task of its own proposes it instead. Its one way
+            # to save a vision is the owner's own words on its vision question (POST /api/v2/strategy/vision).
             from . import person_only
 
-            person_only.gate(
-                c, who.actor, "vision", f"change the vision to \u201c{' '.join(str(body.vision).split())[:200]}\u201d"
-            )
+            person_only.gate(c, who.actor, "vision", f"change the vision to \u201c{new_eff[:200]}\u201d")
         return {
             "draft": update_draft(
                 c, who.actor, body.revision, body.guide, body.summary, body.vision, body.sections, words=words
