@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '@/api/client';
 import type { StagePreviewAnswer } from '@/api/schema';
 import { Button } from '@/kit/Button';
@@ -13,7 +13,7 @@ import { press, RemoveItem, RuleRow, useConfirmRemove } from './parts';
 import { previewStage, stageRulesQuery, teamsQuery } from './queries';
 import { useStageRuleForm, type StageEvent } from './RulePanel';
 import type { StageRule } from './types';
-import { stageParts } from './words';
+import { stageParts, wireWords } from './words';
 import './routines.css';
 
 type Req = Record<string, unknown>;
@@ -26,13 +26,26 @@ export interface StageLeave {
   on_enter?: Record<string, unknown>;
 }
 
+/** A stage's Skip this stage when as edited: its question ('' retires the rule), and the rule it was when the first
+    edit was made (none: there was none), so a save over a rule someone changed since is refused, not lost. */
+export interface SkipDraft {
+  text: string;
+  ruleId: string | null;
+  revision: number | null;
+  /** The question as it was read. */
+  was: string;
+}
+
 /** What the stage editor changes, held in the pipeline's one draft until Save. A field left out is the saved one. */
 export interface StageEdits {
   requirements?: readonly Req[];
   on_enter?: Record<string, unknown>;
-  /** Skip this stage when: its question; empty retires the saved rule. */
-  skip?: string;
+  skip?: SkipDraft;
 }
+
+/** The longest Skip this stage when, and the longest Ready to leave when one may write (the server's TEXT_MAX). */
+export const RULE_TEXT_MAX = 1000;
+const TOO_LONG = `${RULE_TEXT_MAX} characters at most`;
 
 // the old pipeline editor's requirement kinds (PE_KINDS), and a GitHub item's conditions by the same names
 const KINDS: Record<string, string> = {
@@ -56,6 +69,13 @@ const settingsOf = (q: Req) => (q.settings ?? {}) as Record<string, unknown>;
 const conditionOf = (q: Req) => (str(q.kind) === 'item' ? str(q.condition) : str(q.kind));
 const peopleOnly = (q: Req) => (str(q.kind) === 'ok' || str(q.kind) === 'page') && str(q.who_oks) === 'people_only';
 const isCheck = (q: Req) => str(q.kind) === 'check';
+/** A check's question as written (untrimmed). */
+const rubricOf = (q: Req | undefined) => {
+  const said = q ? settingsOf(q).rubric : '';
+  return typeof said === 'string' ? said : '';
+};
+/** The gates and what the stage does on enter, without its checks: what a skip's eligibility reads. */
+const gatesOf = (reqs: readonly Req[], on: Record<string, unknown>) => JSON.stringify([reqs.filter((q) => !isCheck(q)), on]);
 
 /** A requirement in words: "Approve <page>", its own line, or its kind's (or its condition's) name. */
 export function leaveWords(q: Req): string {
@@ -144,6 +164,10 @@ export type StageRulesProps = {
   first?: boolean;
   /** The pipeline's other pipelines, for File into. */
   pipelines?: readonly { id: string; name: string }[];
+  /** The pipeline is saving: nothing changes until it is done. */
+  saving?: boolean;
+  /** The stages were added, removed, reordered or made side stages since the save: a test reads the saved ones. */
+  reshaped?: boolean;
 };
 
 /**
@@ -152,7 +176,7 @@ export type StageRulesProps = {
  * Add hard gate list), Ready to leave when (the stage's decision model check), and Test on last 5 tasks, folded until
  * pressed. Every edit goes to the pipeline's draft and is saved with the pipeline.
  */
-export function StageRules({ pipeline, stage, stageName = '', leave, edits = {}, onEdit, first = false, pipelines = [] }: StageRulesProps) {
+export function StageRules({ pipeline, stage, stageName = '', leave, edits = {}, onEdit, first = false, pipelines = [], saving = false, reshaped = false }: StageRulesProps) {
   const q = useQuery(stageRulesQuery('active'));
   const teams = useQuery(teamsQuery).data ?? [];
   const team = (id: string) => teams.find((g) => g.id === id)?.name;
@@ -162,24 +186,29 @@ export function StageRules({ pipeline, stage, stageName = '', leave, edits = {},
   const all = q.data?.items ?? [];
   const saved = skipRuleOn(all, pipeline, stage);
   const rules = all.filter((r) => holds(r, pipeline, stage) && entering(r) && r.then !== 'skip');
-  const editable = !!onEdit;
+  const editable = !!onEdit && !saving;
   const pipelineName = (id: string) => pipelines.find((x) => x.id === id)?.name ?? id;
 
   const reqs = edits.requirements ?? leave?.requirements ?? [];
   const onEnter = edits.on_enter ?? leave?.on_enter ?? {};
-  const skip = edits.skip ?? saved?.jev ?? '';
+  const skip = edits.skip?.text ?? saved?.jev ?? '';
+  // The first check is Ready to leave when. Cleared, it stays in its place with no words (the save leaves it out), so
+  // a second check never moves into its box; the rest are listed under it, each with its own box and Remove.
   const checkAt = reqs.findIndex(isCheck);
-  const said = checkAt >= 0 ? settingsOf(reqs[checkAt]!).rubric : '';
-  const rubric = typeof said === 'string' ? said : '';
+  const rubric = rubricOf(reqs[checkAt]);
+  const savedRubric = rubricOf((leave?.requirements ?? []).find(isCheck));
+  const extras = reqs.flatMap((x, i) => (isCheck(x) && i !== checkAt ? [i] : []));
   const blocked = skipBlocked({ name: stageName, first, on_enter: onEnter, requirements: reqs }, pipelineName);
   const change = (patch: StageEdits) => onEdit?.({ ...edits, ...patch });
+  // A test reads the saved gates and order: changed ones would make its skip answers wrong.
+  const unsaved = reshaped || gatesOf(reqs, onEnter) !== gatesOf(leave?.requirements ?? [], leave?.on_enter ?? {});
 
+  /** The question as edited, with the rule it was at the first edit: a later save is checked against that rule. */
+  const setSkip = (text: string) => change({ skip: { ...(edits.skip ?? { ruleId: saved?.id ?? null, revision: saved?.revision ?? null, was: saved?.jev ?? '' }), text } });
+  const setCheck = (at: number, text: string) => change({ requirements: reqs.map((x, i) => (i === at ? { ...x, settings: { ...settingsOf(x), rubric: text } } : x)) });
   const setRubric = (text: string) => {
-    if (!text.trim()) return change({ requirements: reqs.filter((_, i) => i !== checkAt) });
-    if (checkAt >= 0) return change({ requirements: reqs.map((x, i) => (i === checkAt ? { ...x, settings: { ...settingsOf(x), rubric: text } } : x)) });
-    // A check cleared and written again keeps its saved id, so its verdicts and history stay with it.
-    const was = (leave?.requirements ?? []).find(isCheck);
-    change({ requirements: [...reqs, { ...(was ?? { kind: 'check' }), settings: { rubric: text } }] });
+    if (checkAt >= 0) return setCheck(checkAt, text);
+    if (text) change({ requirements: [...reqs, { kind: 'check', settings: { rubric: text } }] });
   };
   const addGate = (key: string) => {
     if (key === 'ok') return change({ requirements: [...reqs, { kind: 'ok', who_oks: 'people_only' }] });
@@ -212,6 +241,9 @@ export function StageRules({ pipeline, stage, stageName = '', leave, edits = {},
 
   const editor = open && <RuleEditor key={open.rule?.id ?? 'new'} rule={open.rule} pipeline={pipeline} stage={stage} event={EVENT} onDone={() => setOpen(null)} />;
   const filing = str(onEnter.file_into);
+  // A stage that files a task needs Linked work done: its last one stays while File into does.
+  const linked = reqs.filter((x) => str(x.kind) === 'linked_done').length;
+  const keepsLinked = (x: Req) => !!filing && str(x.kind) === 'linked_done' && linked === 1;
   // A skip and these gates cannot both be on a stage: the server refuses the pair, so the list says so first.
   const skipSet = !blocked && !!skip.trim();
 
@@ -229,9 +261,11 @@ export function StageRules({ pipeline, stage, stageName = '', leave, edits = {},
             labelHidden
             area
             value={skip}
+            maxLength={RULE_TEXT_MAX}
+            error={skip.length > RULE_TEXT_MAX ? TOO_LONG : undefined}
             placeholder="Describe in plain English when a task can skip this stage…"
             disabled={!editable}
-            onValueChange={(text) => change({ skip: text.slice(0, 2000) })}
+            onValueChange={setSkip}
           />
         )}
         {(rules.length > 0 || editable) && (
@@ -253,18 +287,23 @@ export function StageRules({ pipeline, stage, stageName = '', leave, edits = {},
             <Chip label={enterWords(onEnter, pipelineName)} onRemove={editable ? () => change({ on_enter: {} }) : undefined} />
           )}
           {reqs.map((x, i) =>
-            isCheck(x) && i === checkAt ? null : (
+            isCheck(x) ? null : (
               <Chip
                 key={str(x.id) || `${i}:${leaveWords(x)}`}
                 label={leaveWords(x)}
                 lock={lockedReq(x)}
-                onRemove={editable ? () => change({ requirements: reqs.filter((_, j) => j !== i) }) : undefined}
+                onRemove={editable && !keepsLinked(x) ? () => change({ requirements: reqs.filter((_, j) => j !== i) }) : undefined}
               />
             ),
           )}
           {leave?.by_hand && <Chip label="OK from anyone" />}
-          {!Object.keys(onEnter).length && !reqs.some((x, i) => !(isCheck(x) && i === checkAt)) && !leave?.by_hand && <span className="sf-none">None. Most stages need none.</span>}
+          {!Object.keys(onEnter).length && !reqs.some((x) => !isCheck(x)) && !leave?.by_hand && <span className="sf-none">None. Most stages need none.</span>}
         </div>
+        {editable && filing && linked === 1 && (
+          <p className="sf-none" data-target={`gate:${stage}:linked`}>
+            Linked work done stays while this stage files into {pipelineName(filing)}: remove File into first.
+          </p>
+        )}
         {editable && filing && (
           <div className="sf-file">
             <Select
@@ -309,10 +348,30 @@ export function StageRules({ pipeline, stage, stageName = '', leave, edits = {},
           labelHidden
           area
           value={rubric}
+          maxLength={RULE_TEXT_MAX}
+          error={rubric.length > RULE_TEXT_MAX && rubric !== savedRubric ? TOO_LONG : undefined}
           placeholder="Describe in plain English when a task is ready to leave this stage…"
           disabled={!editable}
-          onValueChange={(text) => setRubric(text.slice(0, 2000))}
+          onValueChange={setRubric}
         />
+        {extras.map((at, k) => {
+          const label = extras.length > 1 ? `Another check ${k + 1}` : 'Another check';
+          const text = rubricOf(reqs[at]);
+          return (
+            <div key={str(reqs[at]!.id) || `check:${at}`} className="sf-check">
+              <Field
+                label={label}
+                area
+                value={text}
+                maxLength={RULE_TEXT_MAX}
+                error={text.length > RULE_TEXT_MAX && text !== rubricOf((leave?.requirements ?? []).find((q) => str(q.id) && q.id === reqs[at]!.id)) ? TOO_LONG : undefined}
+                disabled={!editable}
+                onValueChange={(t) => setCheck(at, t)}
+              />
+              {editable && <IconButton icon="close" label={`Remove ${label}`} size="sm" quiet onClick={() => change({ requirements: reqs.filter((_, j) => j !== at) })} />}
+            </div>
+          );
+        })}
         <Disclosure name="What the decision model reads">
           <div className="sf-reads">
             <p>It reads, for each task:</p>
@@ -332,7 +391,7 @@ export function StageRules({ pipeline, stage, stageName = '', leave, edits = {},
         </Disclosure>
       </Step>
 
-      {editable && <TestDrawer pipeline={pipeline} stage={stage} skip={blocked ? '' : skip} check={rubric} />}
+      {onEdit && <TestDrawer pipeline={pipeline} stage={stage} skip={blocked ? '' : skip} check={rubric} unsaved={unsaved} />}
       {remove.node}
     </div>
   );
@@ -385,7 +444,8 @@ function Disclosure({ name, children }: { name: string; children: ReactNode }) {
   );
 }
 
-type Tried = { state: 'idle' } | { state: 'busy' } | { state: 'done'; answer: StagePreviewAnswer } | { state: 'failed'; text: string };
+/** A test's state, with the rules it tested: an answer for other words is out of date. */
+type Tried = { state: 'idle' } | { state: 'busy'; sig: string } | { state: 'done'; sig: string; answer: StagePreviewAnswer } | { state: 'failed'; sig: string; text: string };
 
 const SKIP_WORDS = { skips: 'Skips', runs: 'Runs', vetoed: 'Vetoed' } as const;
 const EXIT_WORDS = { ready: 'Ready', not_yet: 'Not yet' } as const;
@@ -395,7 +455,7 @@ const tasks = (n: number) => `${n} open ${n === 1 ? 'task' : 'tasks'}`;
 function failedWords(e: unknown): string {
   if (e instanceof ApiError && (e.status === 429 || e.code === 'spend_cap'))
     return 'The company has reached its decision model spend cap for now, so nothing was tested. Try again once the cap resets or an Admin raises it.';
-  if (e instanceof ApiError && e.message) return `Couldn't test the rules: ${e.message}`;
+  if (e instanceof ApiError && e.message) return `Couldn't test the rules: ${wireWords(e.message)}`;
   return "Couldn't test the rules. Try again.";
 }
 
@@ -404,24 +464,32 @@ function failedWords(e: unknown): string {
  * recent tasks the person may read, each beside what the saved rules say, and warns when a save could move open tasks
  * at once. Nothing is saved.
  */
-function TestDrawer({ pipeline, stage, skip, check }: { pipeline: string; stage: string; skip: string; check: string }) {
+function TestDrawer({ pipeline, stage, skip, check, unsaved }: { pipeline: string; stage: string; skip: string; check: string; unsaved: boolean }) {
   const [on, setOn] = useState(false);
   const [tried, setTried] = useState<Tried>({ state: 'idle' });
   const asking = useRef<AbortController | null>(null);
+  // Each test's number: only the newest one's answer is shown.
+  const asked = useRef(0);
   const id = useId();
   const empty = !skip.trim() && !check.trim();
+  const sig = JSON.stringify([skip, check, unsaved]);
+  // An edit drops the test in flight, and so does leaving the page.
+  useEffect(() => () => asking.current?.abort(), [sig]);
+  const stale = tried.state !== 'idle' && tried.sig !== sig;
 
   const run = async () => {
     asking.current?.abort();
     if (empty) return setTried({ state: 'idle' });
     const ctl = new AbortController();
     asking.current = ctl;
-    setTried({ state: 'busy' });
+    const mine = ++asked.current;
+    const latest = () => mine === asked.current && !ctl.signal.aborted;
+    setTried({ state: 'busy', sig });
     try {
       const answer = await previewStage(pipeline, stage, { skip, check }, ctl.signal);
-      if (!ctl.signal.aborted) setTried({ state: 'done', answer });
+      if (latest()) setTried({ state: 'done', sig, answer });
     } catch (e) {
-      if (!ctl.signal.aborted) setTried({ state: 'failed', text: failedWords(e) });
+      if (latest()) setTried({ state: 'failed', sig, text: failedWords(e) });
     }
   };
   const toggle = () => {
@@ -446,19 +514,21 @@ function TestDrawer({ pipeline, stage, skip, check }: { pipeline: string; stage:
         {on && (
           <>
             {empty && <p className="sf-none">Write when to skip this stage or when a task is ready to leave it, then test.</p>}
-            {tried.state === 'busy' && (
+            {!empty && unsaved && <p className="sf-none">Save gate/order changes first to test skip eligibility against the new gates.</p>}
+            {!empty && stale && <p className="sf-none">The rules changed since this test. Test again to see what they do now.</p>}
+            {tried.state === 'busy' && !stale && (
               <p className="sf-none" role="status">
                 Testing on recent tasks…
               </p>
             )}
-            {tried.state === 'failed' && (
+            {tried.state === 'failed' && !stale && (
               <p className="sf-warn" role="alert">
                 <Icon name="alert" />
                 <span>{tried.text}</span>
               </p>
             )}
-            {tried.state === 'done' && <Results answer={tried.answer} />}
-            {!empty && tried.state !== 'busy' && (
+            {tried.state === 'done' && !stale && <Results answer={tried.answer} impact={!unsaved} />}
+            {!empty && (tried.state !== 'busy' || stale) && (
               <div className="sf-again">
                 <Button variant="quiet" onClick={() => void run()}>
                   Test again
@@ -472,11 +542,13 @@ function TestDrawer({ pipeline, stage, skip, check }: { pipeline: string; stage:
   );
 }
 
-function Results({ answer }: { answer: StagePreviewAnswer }) {
+/** The test's answer: what a save could move at once (`impact`: left out while gates or order are unsaved, since it
+    reads the saved ones), then each task. */
+function Results({ answer, impact }: { answer: StagePreviewAnswer; impact: boolean }) {
   const { could_skip_now: skips, could_leave_now: leaves } = answer.open_impact;
   return (
     <>
-      {(skips > 0 || leaves > 0) && (
+      {impact && (skips > 0 || leaves > 0) && (
         <div className="sf-warn" role="note">
           <Icon name="alert" />
           <div>
@@ -510,12 +582,14 @@ function Results({ answer }: { answer: StagePreviewAnswer }) {
                     </span>
                   )}
                 </span>
+                {t.gates_met === false && <span className="sf-why">Hard gates not met yet</span>}
                 {(skipWhy || exitWhy) && <span className="sf-why">{[skipWhy, exitWhy].filter(Boolean).join('. ')}</span>}
               </li>
             );
           })}
         </ul>
       )}
+      {answer.truncated_or_capped && <p className="sf-none">Showing a capped sample — more tasks may exist.</p>}
     </>
   );
 }

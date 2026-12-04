@@ -428,19 +428,22 @@ describe('A stage’s rules, saved with the pipeline', () => {
     expect(save.hasAttribute('disabled') || save.getAttribute('aria-disabled') === 'true').toBe(true);
   });
 
-  it('saves Skip this stage when as the stage’s own rule, and only the rule when nothing else changed', async () => {
-    backend(REC, [], (url) => (url === '/api/v2/stage-rules' ? { status: 200, body: { ...SKIP, id: 'sr10' } } : { status: 500, body: {} }));
+  it('saves Skip this stage when inside the pipeline’s one save, as a stage that had no rule when it was read', async () => {
+    backend(REC, []);
     const router = show(<PipelinePage pipeline="ops" fresh={false} />, '/tasks/ops/edit');
     const packing = await open('Packing');
     fireEvent.change(within(step(packing, 'Skip this stage when…')).getByRole('textbox', { name: 'Skip this stage when…' }), { target: { value: ' Only a gift card ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(posts).toHaveLength(1));
-    expect(posts[0]).toMatchObject({ url: '/api/v2/stage-rules', body: { name: 'Skip Packing', pipeline: 'ops', stages: ['o2'], event: 'enters', jev: 'Only a gift card', then: 'skip', cond: {} } });
+    expect(posts[0]!.url).toBe('/api/v2/pipelines/ops');
+    const [inbox, packed] = posts[0]!.body.stages as Record<string, unknown>[];
+    expect(inbox).not.toHaveProperty('skip_rule');
+    expect(packed!.skip_rule).toEqual({ question: 'Only a gift card' });
     await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/ops'));
   });
 
-  it('retires a cleared skip before the record saves, so a gate it conflicts with can be added in the same save', async () => {
-    backend(REC, [SKIP], (url) => (url.endsWith('/retire') ? { status: 200, body: {} } : { status: 200, body: { pipeline: { ...REC, settings_version: 6 } } }));
+  it('clears a skip and adds the gate it conflicts with in one request, at the rule as it was read', async () => {
+    backend(REC, [SKIP]);
     show(<PipelinePage pipeline="ops" fresh={false} />, '/tasks/ops/edit');
     const packing = await open('Packing');
     const skip = (await within(step(packing, 'Skip this stage when…')).findByDisplayValue('Only a gift card')) as HTMLTextAreaElement;
@@ -454,34 +457,110 @@ describe('A stage’s rules, saved with the pipeline', () => {
     fireEvent.click(merged);
     expect(within(step(packing, 'Skip this stage when…')).getByText(/Packing has PR merged, which nobody moves a task past/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(posts).toHaveLength(2));
-    expect(posts.map((x) => x.url)).toEqual(['/api/v2/stage-rules/sr9/retire', '/api/v2/pipelines/ops']);
-    expect(posts[0]!.body).toMatchObject({ revision: 3 });
-    expect(posts[1]!.body).toMatchObject({ stages: [{ id: 'o1' }, { id: 'o2', requirements: [{ kind: 'owner_done' }, { kind: 'item', source: 'github', condition: 'pr_merged' }] }] });
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({
+      url: '/api/v2/pipelines/ops',
+      body: {
+        settings_version: 5,
+        stages: [{ id: 'o1' }, { id: 'o2', requirements: [{ kind: 'owner_done' }, { kind: 'item', source: 'github', condition: 'pr_merged' }], skip_rule: { question: '', rule_id: 'sr9', revision: 3 } }],
+      },
+    });
   });
 
-  it('keeps a refused skip question on screen with the server’s reason; what saved stays saved', async () => {
-    const why = 'Packing already has a Skip this stage when rule (Gift cards)';
-    let now: Record<string, unknown> = REC;
+  it('a skip someone changed since it was read refuses the save and keeps every edit; Save again goes at the rule as it is now', async () => {
+    let rules = [SKIP];
     serve((url, method) => {
-      if (method === 'GET' && url === '/api/v2/pipelines/ops') return { status: 200, body: { pipeline: now } };
-      if (method === 'GET' && url.startsWith('/api/v2/stage-rules')) return rulesOf([]);
-      if (url === '/api/v2/stage-rules') return { status: 422, body: { error: { code: 'validation', detail: why } } };
-      if (url === '/api/v2/pipelines/ops') return { status: 200, body: { pipeline: (now = { ...REC, goal: 'Faster', settings_version: 6 }) } };
-      return { status: 200, body: {} };
+      if (method === 'GET' && url === '/api/v2/pipelines/ops') return { status: 200, body: { pipeline: REC } };
+      if (method === 'GET' && url.startsWith('/api/v2/stage-rules')) return rulesOf(rules);
+      if (url === '/api/v2/pipelines/ops' && posts.length === 1) {
+        rules = [{ ...SKIP, jev: 'Gift cards and stickers', revision: 4 }];
+        return { status: 409, body: { error: { code: 'rule_changed', detail: 'Someone changed Skip this stage when on Packing since you read it. Read it again.' } } };
+      }
+      return { status: 200, body: { pipeline: { ...REC, settings_version: 6 } } };
     });
     const router = show(<PipelinePage pipeline="ops" fresh={false} />, '/tasks/ops/edit');
     fireEvent.change(await screen.findByRole('textbox', { name: 'Goal' }), { target: { value: 'Faster' } });
     const packing = await open('Packing');
-    fireEvent.change(within(step(packing, 'Skip this stage when…')).getByRole('textbox', { name: 'Skip this stage when…' }), { target: { value: 'Only a gift card' } });
+    const skip = await within(step(packing, 'Skip this stage when…')).findByDisplayValue('Only a gift card');
+    fireEvent.change(skip, { target: { value: 'Only a gift card or a sticker' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/Someone changed Skip this stage when since you read it. Yours is kept/)).toBeTruthy();
+    expect(posts[0]!.body.stages).toMatchObject([{ id: 'o1' }, { id: 'o2', skip_rule: { question: 'Only a gift card or a sticker', rule_id: 'sr9', revision: 3 } }]);
+    expect(router.state.location.pathname).toBe('/tasks/ops/edit');
+    expect((within(step(packing, 'Skip this stage when…')).getByRole('textbox', { name: 'Skip this stage when…' }) as HTMLTextAreaElement).value).toBe('Only a gift card or a sticker');
+    expect((screen.getAllByRole('textbox', { name: 'Goal' })[0] as HTMLInputElement).value).toBe('Faster');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(posts).toHaveLength(2));
-    expect(posts.map((x) => x.url)).toEqual(['/api/v2/pipelines/ops', '/api/v2/stage-rules']);
-    const held = await screen.findByText(/Saved the pipeline, but Skip this stage when was refused on Packing/);
-    expect(held.textContent).toContain('already has a Skip this stage when rule');
-    expect(router.state.location.pathname).toBe('/tasks/ops/edit');
-    expect((within(step(packing, 'Skip this stage when…')).getByRole('textbox', { name: 'Skip this stage when…' }) as HTMLTextAreaElement).value).toBe('Only a gift card');
-    expect((screen.getAllByRole('textbox', { name: 'Goal' })[0] as HTMLInputElement).value).toBe('Faster');
+    expect(posts[1]!.body).toMatchObject({ goal: 'Faster', stages: [{ id: 'o1' }, { id: 'o2', skip_rule: { question: 'Only a gift card or a sticker', rule_id: 'sr9', revision: 4 } }] });
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/ops'));
+  });
+
+  /** The record with ids on Packing's requirements, as the server reads them, and theirs a save later. */
+  const IDS = { ...REC, stages: [REC.stages[0], { ...REC.stages[1], requirements: [{ id: 'r1', kind: 'owner_done' }, { id: 'c1', kind: 'check', settings: { rubric: 'Packed' } }] }] };
+  const clashWith = (theirs: Record<string, unknown>) => {
+    let read = 0;
+    serve((url, method) => {
+      if (method === 'GET' && url === '/api/v2/pipelines/ops') return { status: 200, body: { pipeline: read++ === 0 ? IDS : theirs } };
+      if (method === 'GET' && url.startsWith('/api/v2/stage-rules')) return rulesOf([]);
+      if (url === '/api/v2/pipelines/ops' && posts.length === 1) return { status: 409, body: { error: { code: 'task_changed', detail: 'The pipeline changed since you looked.' } } };
+      return { status: 200, body: { pipeline: { ...theirs, settings_version: 7 } } };
+    });
+  };
+  const editRubric = async (text: string) => {
+    show(<PipelinePage pipeline="ops" fresh={false} />, '/tasks/ops/edit');
+    const packing = await open('Packing');
+    fireEvent.change(within(step(packing, 'Ready to leave when…')).getByRole('textbox', { name: 'Ready to leave when…' }), { target: { value: text } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('button', { name: 'Save mine' });
+  };
+
+  it('Save mine puts this editor’s check on theirs, keeping the Person OK they added meanwhile', async () => {
+    const theirs = { ...IDS, settings_version: 6, stages: [IDS.stages[0], { ...IDS.stages[1], requirements: [...IDS.stages[1]!.requirements, { id: 'r2', kind: 'ok', who_oks: 'people_only' }] }] };
+    clashWith(theirs);
+    await editRubric('Packed and labeled');
+    fireEvent.click(screen.getByRole('button', { name: 'Save mine' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.body).toMatchObject({
+      settings_version: 6,
+      stages: [{ id: 'o1' }, { id: 'o2', requirements: [{ id: 'r1', kind: 'owner_done' }, { id: 'c1', kind: 'check', settings: { rubric: 'Packed and labeled' } }, { id: 'r2', kind: 'ok', who_oks: 'people_only' }] }],
+    });
+  });
+
+  it('Save mine waits when both changed the same check, and says which', async () => {
+    const theirs = { ...IDS, settings_version: 6, stages: [IDS.stages[0], { ...IDS.stages[1], requirements: [{ id: 'r1', kind: 'owner_done' }, { id: 'c1', kind: 'check', settings: { rubric: 'Packed today' } }] }] };
+    clashWith(theirs);
+    await editRubric('Packed and labeled');
+    fireEvent.click(screen.getByRole('button', { name: 'Save mine' }));
+    expect(await screen.findByText(/You both changed Decision model check on Packing/)).toBeTruthy();
+    const mine = screen.getByRole('button', { name: 'Save mine' });
+    expect(mine.hasAttribute('disabled') || mine.getAttribute('aria-disabled') === 'true').toBe(true);
+    expect(posts).toHaveLength(1);
+  });
+
+  it('while a save is out nothing on the page can change, so no edit is lost when it lands', async () => {
+    let land: (r: Response) => void = () => {};
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'POST') {
+        posts.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+        return new Promise<Response>((resolve) => (land = resolve));
+      }
+      const body = String(url).startsWith('/api/v2/stage-rules') ? { items: [], built_in: [], may_add: true } : { pipeline: REC };
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    show(<PipelinePage pipeline="ops" fresh={false} />, '/tasks/ops/edit');
+    const packing = await open('Packing');
+    fireEvent.change(screen.getAllByRole('textbox', { name: 'Goal' })[0]!, { target: { value: 'Faster' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    const off = (el: HTMLElement) => el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
+    await waitFor(() => expect(off(screen.getAllByRole('textbox', { name: 'Goal' })[0]!)).toBe(true));
+    expect(off(within(step(packing, 'Skip this stage when…')).getByRole('textbox', { name: 'Skip this stage when…' }))).toBe(true);
+    expect(off(within(step(packing, 'Ready to leave when…')).getByRole('textbox', { name: 'Ready to leave when…' }))).toBe(true);
+    expect(within(packing).queryByRole('button', { name: 'Add hard gate' })).toBeNull();
+    expect(off(screen.getByRole('spinbutton', { name: 'Max snoozes' }))).toBe(true);
+    land(new Response(JSON.stringify({ pipeline: { ...REC, goal: 'Faster', settings_version: 6 } }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await waitFor(() => expect(posts).toHaveLength(1));
   });
 
   it('the first stage cannot take a skip: the reason stands in place of the question', async () => {
@@ -493,15 +572,29 @@ describe('A stage’s rules, saved with the pipeline', () => {
     expect(within(skip).getByText("Inbox is the pipeline's first stage: a new task would skip it as it is filed.")).toBeTruthy();
   });
 
-  it('one who may not change the pipeline reads a stage’s rules and its snooze limits, and changes neither', async () => {
+  it('one the record says may not change the pipeline changes nothing on it, though the board listing says they may', async () => {
     backend({ ...REC, may_change: false, max_snoozes: 3 }, [SKIP]);
     show(<PipelinePage pipeline="ops" fresh={false} />, '/tasks/ops/edit');
+    const off = (el: HTMLElement) => el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
     const snoozes = (await screen.findByRole('spinbutton', { name: 'Max snoozes' })) as HTMLInputElement;
     expect(snoozes.value).toBe('3');
-    expect(snoozes.hasAttribute('disabled') || snoozes.getAttribute('aria-disabled') === 'true').toBe(true);
+    expect(off(snoozes)).toBe(true);
+    expect(off(screen.getByRole('textbox', { name: 'Goal' }))).toBe(true);
+    expect(off(screen.getByRole('textbox', { name: 'Prefix' }))).toBe(true);
+    expect(off(screen.getByRole('combobox', { name: 'Manager' }))).toBe(true);
+    expect(off(screen.getByRole('button', { name: 'Add stage' }))).toBe(true);
+    expect(off(screen.getByRole('button', { name: 'Save' }))).toBe(true);
     const packing = await open('Packing');
+    expect(off(within(packing).getAllByRole('textbox', { name: 'Name' })[0]!)).toBe(true);
+    expect(off(within(packing).getByRole('textbox', { name: 'Goal' }))).toBe(true);
+    expect(off(within(packing).getByRole('combobox', { name: 'Owner' }))).toBe(true);
+    expect(off(within(packing).getByRole('spinbutton', { name: 'Limit' }))).toBe(true);
+    expect(off(within(packing).getByRole('switch', { name: 'Side' }))).toBe(true);
+    fireEvent.click(within(packing).getByRole('button', { name: 'More, Packing' }));
+    for (const name of ['Move up', 'Move down', 'Remove stage']) expect((await screen.findByRole('menuitem', { name })).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     const skip = await within(step(packing, 'Skip this stage when…')).findByDisplayValue('Only a gift card');
-    expect(skip.hasAttribute('disabled') || skip.getAttribute('aria-disabled') === 'true').toBe(true);
+    expect(off(skip)).toBe(true);
     expect(within(packing).queryByRole('button', { name: 'Add hard gate' })).toBeNull();
     expect(within(packing).queryByRole('button', { name: 'Test on last 5 tasks' })).toBeNull();
   });

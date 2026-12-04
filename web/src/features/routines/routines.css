@@ -166,6 +166,8 @@
 .sf-x:focus-visible,.sf-add:focus-visible,.sf-fold:focus-visible,.sf-try:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .sf-x .ico{width:12px;height:12px}
 .sf-none{margin:0;color:var(--faint);font-size:var(--t-sm)}
+.sf-check{display:flex;align-items:flex-start;gap:var(--s-2)}
+.sf-check .f{flex:1;min-width:0}
 .sf-file{max-width:280px}
 .sf-add,.sf-fold,.sf-try{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2) 0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);cursor:pointer;justify-self:start}
 .sf-add:hover,.sf-fold:hover,.sf-try:hover{background:var(--hover);color:var(--ink)}

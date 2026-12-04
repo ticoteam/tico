@@ -1008,6 +1008,33 @@ def _stage_in(raw: object, position: int, problems: list[str]) -> Row:
             _requirement_in(r, label, problems)
             for r in _list(item.get("requirements"), f"The requirements on {label} are not a list.", problems)
         ],
+        **({"skip_rule": _skip_rule_in(item["skip_rule"], label, problems)} if "skip_rule" in item else {}),
+    }
+
+
+# The longest Skip this stage when question (stage_rules_api.TEXT_MAX).
+SKIP_QUESTION_MAX = 1000
+
+
+def _skip_rule_in(raw: object, label: str, problems: list[str]) -> Row:
+    """A stage's Skip this stage when, saved with the record (`_write_skip_rules`): null, or a question of "" or only
+    spaces, retires the stage's rule; a question adds one or changes it. `rule_id` and `revision` are the rule as the
+    editor read it (none: it read no rule), so a rule someone else added or changed since is refused, not overwritten."""
+    if raw is None:
+        return {"question": "", "rule_id": None, "revision": None, "checked": False}
+    item = _dict(raw, f"Skip this stage when on {label} is a question, or null.", problems)
+    question = _text(item.get("question"), f"Skip this stage when on {label}", problems)
+    if len(question) > SKIP_QUESTION_MAX:
+        problems.append(f"Skip this stage when on {label} is at most {SKIP_QUESTION_MAX} characters.")
+    revision = item.get("revision")
+    if revision is not None and (not isinstance(revision, int) or isinstance(revision, bool) or revision < 1):
+        problems.append(f"The revision of Skip this stage when on {label} is a whole number.")
+        revision = None
+    return {
+        "question": question,
+        "rule_id": _ref(item.get("rule_id"), f"The rule of Skip this stage when on {label}", problems),
+        "revision": revision,
+        "checked": True,
     }
 
 
@@ -1352,9 +1379,16 @@ def _check_skip_rule(
     requirement nobody pushes past or only a person OKs (stage_rules.skip_problem, read off the record as saved)."""
     from . import stage_skips
 
+    given = stage.get("skip_rule")
+    if given is not None and given["question"] and (stage["side"] or not stage["id"]):
+        problems.append(f"{SKIP_CONFLICT} ({label}): Skip this stage when goes on a saved main stage.")
+        return
     if not pid or not stage["id"]:
         return
     rule = stage_skips.rule_on(conn, pid, stage["id"])
+    if given is not None:
+        # The record says what the stage's rule will be: none (it is retired with the save), or this question.
+        rule = {"name": (rule or {}).get("name") or "Skip this stage when"} if given["question"] else None
     if rule is None:
         return
     why = ""
@@ -1924,6 +1958,8 @@ def save(
     ts = _h().now()
     pid = _write_pipeline(conn, parsed, existing, ts)
     loosened = _write_stages(conn, by, pid, parsed, ts)
+    # Before any task moves on (fill_open_slots below): a task a looser gate lets go meets the stage's new skip rule.
+    _write_skip_rules(conn, by, pid, parsed)
     if existing and parsed["prefix"] and not existing.get("prefix"):
         # The tasks it already holds are numbered now, oldest first (number_pipeline), as new ones are when made.
         _h().number_pipeline(conn, by, pid, f"Numbered when {parsed['name']} got the prefix {parsed['prefix']}")
@@ -1946,6 +1982,36 @@ def save(
         after = read(conn, pid)
         assert after is not None
     return after
+
+
+def _write_skip_rules(conn: "sqlite3.Connection", by: str, pid: str, parsed: Row) -> None:
+    """Each stage's Skip this stage when the record carries, in the save's own transaction: retired, changed or added
+    (stage_rules, which checks the stage as just written). The rule as the editor read it must be the rule there now:
+    one added, changed or retired by someone else since is refused (409), and the whole save with it."""
+    from . import stage_rules as SR
+    from . import stage_skips
+    from .store import Problem
+
+    for stage in parsed["stages"]:
+        given = stage.get("skip_rule")
+        if given is None or not stage["id"]:
+            continue
+        rule = stage_skips.rule_on(conn, pid, stage["id"])
+        seen = (given["rule_id"], given["revision"]) if given["rule_id"] else None
+        if given["checked"] and seen != ((rule["id"], rule["revision"]) if rule else None):
+            raise Problem(
+                "rule_changed",
+                f"Someone changed Skip this stage when on {stage['name']} since you read it. Read it again.",
+                409,
+            )
+        question = given["question"]
+        if rule is not None and not question:
+            SR.retire(conn, by, rule["id"])
+        elif rule is not None and question != (rule.get("jev") or "").strip():
+            SR.edit(conn, by, rule["id"], {"jev": question}, rule["revision"])
+        elif rule is None and question:
+            fields = {"name": f"Skip {stage['name']}", "pipeline_id": pid, "stages": [stage["id"]]}
+            SR.add(conn, by, {**fields, "event": "enters", "cond": {}, "jev": question, "then": "skip"})
 
 
 RULE_FIELDS = ("name", "stages", "event", "timer", "cond", "jev", "then", "then_params", "reason")

@@ -593,6 +593,22 @@ describe('Rules: pipelines and stages', () => {
     expect(await screen.findByRole('combobox', { name: 'When' })).toBeTruthy();
   });
 
+  it('a stage’s Skip this stage when reads as a rule that acts, and Edit opens its pipeline’s editor, never the old form', async () => {
+    record();
+    const skip = { ...stage, id: 'sr7', name: 'Skip Review', jev: 'Only docs changed', then: 'skip', not_acting: '' } as StageRule;
+    stageRules([skip]);
+    const router = show('/company/rules?tab=stages&panel=stage:sr7');
+    expect(await screen.findByTitle('Enters Review, the decision model decides, Skip this stage')).toBeTruthy();
+    const panel = await screen.findByRole('complementary', { name: 'Skip Review' });
+    expect(within(panel).getByText('Skip this stage')).toBeTruthy();
+    expect(within(panel).getByRole('heading', { name: 'Skip this stage when' })).toBeTruthy();
+    expect(within(panel).queryByText(/Paused|does not act|It acts/)).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Edit' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/p1/edit'));
+    expect(screen.queryByRole('region', { name: 'Decision model question' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove question' })).toBeNull();
+  });
+
   it('edits a rule with no Decision model field, and saves one with an old question only once it is removed', async () => {
     const sent = record((url, method) => (method !== 'GET' && url.includes('/stage-rules/sr1') ? ok({ ...stage, jev: '', revision: 2 }) : url.includes('/stage-rules') ? ok({ items: [stage], built_in: [], may_add: true }) : nothing()));
     stageRules([stage]);

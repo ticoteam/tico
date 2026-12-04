@@ -180,6 +180,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 8000
+          },
+          "ask": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "the dream's ❓ the answers are to (qmark:<id>)"
           }
         },
         "required": [
@@ -2926,6 +2931,10 @@
             "type": "string",
             "maxLength": 40
           },
+          "tag": {
+            "type": "string",
+            "maxLength": 200
+          },
           "q": {
             "type": "string",
             "maxLength": 200
@@ -2953,6 +2962,34 @@
         },
         "required": [
           "file"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "files.tag",
+      "title": "Tag a file",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "tag": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "on": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "file",
+          "tag",
+          "on"
         ],
         "additionalProperties": false
       }
@@ -6092,6 +6129,57 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100
+          },
+          "onlyIf": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "read": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "at_least": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000
+                      }
+                    },
+                    "required": [
+                      "read",
+                      "at_least"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "read": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "none": {
+                        "enum": [
+                          true
+                        ]
+                      }
+                    },
+                    "required": [
+                      "read",
+                      "none"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -6774,6 +6862,57 @@
             "maxLength": 100,
             "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_*-]+)+$",
             "description": "an event name, like task.created"
+          },
+          "onlyIf": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "read": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "at_least": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000
+                      }
+                    },
+                    "required": [
+                      "read",
+                      "at_least"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "read": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "none": {
+                        "enum": [
+                          true
+                        ]
+                      }
+                    },
+                    "required": [
+                      "read",
+                      "none"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -7062,6 +7201,25 @@
             "maxLength": 200
           }
         },
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "rules.make",
+      "title": "Make this a rule",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "text"
+        ],
         "additionalProperties": false
       }
     },
@@ -8080,15 +8238,18 @@
               "people",
               "agents",
               "computers",
-              "models",
+              "providers",
               "tasks",
+              "issue-sync",
+              "modules",
               "contacts",
               "account",
               "security",
               "billing",
               "history",
               "health",
-              "changelog"
+              "changelog",
+              "models"
             ]
           }
         },
@@ -8577,6 +8738,26 @@
       }
     },
     {
+      "id": "settings.tryPlanNow",
+      "title": "Try a plan at its usage limit now",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "subscription": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "a subscription id"
+          }
+        },
+        "required": [
+          "subscription"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "settings.useRepo",
       "title": "Put a repository in use or take it out",
       "kind": "change",
@@ -8642,7 +8823,6 @@
             "enum": [
               "tico",
               "menu",
-              "list",
               "widgets",
               "side"
             ]
@@ -9279,6 +9459,25 @@
                 "type": "null"
               }
             ]
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200000,
+                "description": "what the task is about: its first message"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "once": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "a request key: sent again with the same task, it is filed once"
           }
         },
         "required": [
@@ -9441,34 +9640,6 @@
       }
     },
     {
-      "id": "task.follow",
-      "title": "Follow a task",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {
-          "task": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          },
-          "actor": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "following": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "task",
-          "following"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "id": "task.give",
       "title": "Give a task to someone",
       "kind": "change",
@@ -9573,6 +9744,9 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 2000
+          },
+          "undo": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -9718,6 +9892,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100
+          },
+          "list": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 220
           }
         },
         "required": [
@@ -9788,6 +9967,31 @@
           "task",
           "other",
           "kind"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "task.releaseAgent",
+      "title": "Release a stopped agent",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "agent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "task",
+          "agent"
         ],
         "additionalProperties": false
       }
@@ -9870,38 +10074,6 @@
         "required": [
           "task",
           "due"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "id": "task.setHuman",
-      "title": "Set the person accountable for a task",
-      "kind": "change",
-      "input": {
-        "type": "object",
-        "properties": {
-          "task": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          },
-          "human": {
-            "anyOf": [
-              {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "task",
-          "human"
         ],
         "additionalProperties": false
       }
@@ -10328,6 +10500,10 @@
             "minLength": 1,
             "maxLength": 100,
             "description": "a pipeline id"
+          },
+          "title": {
+            "type": "string",
+            "description": "the title the New task box opens with"
           }
         },
         "additionalProperties": false
@@ -10376,6 +10552,25 @@
                 "type": "null"
               }
             ]
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200000,
+                "description": "what the task is about: its first message"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "once": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "a request key: sent again with the same task, it is filed once"
           }
         },
         "required": [
@@ -10536,6 +10731,50 @@
                 "on_enter": {
                   "type": "object",
                   "additionalProperties": {}
+                },
+                "skip_rule": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "question": {
+                          "type": "string",
+                          "maxLength": 1000,
+                          "description": "the question; '' retires the stage's rule"
+                        },
+                        "rule_id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 100
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "revision": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "question"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -11024,6 +11263,50 @@
                 "on_enter": {
                   "type": "object",
                   "additionalProperties": {}
+                },
+                "skip_rule": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "question": {
+                          "type": "string",
+                          "maxLength": 1000,
+                          "description": "the question; '' retires the stage's rule"
+                        },
+                        "rule_id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 100
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "revision": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "question"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -12765,6 +13048,35 @@
       }
     },
     {
+      "id": "tools.setOnlyReads",
+      "title": "Mark an MCP tool's tools Only reads",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "on": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tool",
+          "name",
+          "on"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "tools.setSending",
       "title": "Change what agents may send by email",
       "kind": "change",
@@ -13093,6 +13405,15 @@
           "open": {
             "type": "string",
             "maxLength": 120
+          },
+          "limit": {
+            "enum": [
+              "per_30m",
+              "hourly",
+              "daily",
+              "weekly",
+              "monthly"
+            ]
           }
         },
         "additionalProperties": false
@@ -13116,7 +13437,7 @@
     },
     {
       "id": "usage.setLimit",
-      "title": "Change an agent's monthly limit",
+      "title": "Change an agent's monthly limit, or another period's",
       "kind": "change",
       "input": {
         "type": "object",
@@ -13131,6 +13452,15 @@
             "type": "number",
             "minimum": 0,
             "maximum": 1000000
+          },
+          "period": {
+            "enum": [
+              "per_30m",
+              "hourly",
+              "daily",
+              "weekly",
+              "monthly"
+            ]
           }
         },
         "required": [

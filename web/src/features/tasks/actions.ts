@@ -269,6 +269,16 @@ const stageDraft = z.strictObject({
   task_limit: clearable(z.int().check(z.minimum(1), z.maximum(1000))),
   requirements: z.optional(z.array(z.record(z.string(), z.unknown())).check(z.maxLength(40))),
   on_enter: z.optional(z.record(z.string(), z.unknown())),
+  // Skip this stage when, saved with the record: null retires it; rule_id and revision are the rule as it was read.
+  skip_rule: z.optional(
+    z.nullable(
+      z.strictObject({
+        question: z.string().check(z.maxLength(1000), z.describe("the question; '' retires the stage's rule")),
+        rule_id: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(100)))),
+        revision: z.optional(z.nullable(z.int().check(z.minimum(1)))),
+      }),
+    ),
+  ),
 });
 
 const pipelineFacts = {
@@ -284,7 +294,8 @@ const pipelineFacts = {
 };
 
 /** Saves a pipeline: its Goal, Manager, Factory, Prefix and how often and how long a bot may snooze a task, and its stages
-    in order with each one's goal, owner, limit, requirements (hard gates and the decision model check) and on-enter action.
+    in order with each one's goal, owner, limit, requirements (hard gates and the decision model check), on-enter action
+    and Skip this stage when, all in one save.
     `version` is the settings_version the person read: someone else's save in between is refused (task_changed). A
     removed stage that holds tasks needs `move_to`, where they go: that moves them and deletes the stage, which cannot be
     undone, so it is the person's own press, never Tico's. */

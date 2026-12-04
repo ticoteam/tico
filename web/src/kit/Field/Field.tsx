@@ -29,6 +29,8 @@ export type FieldProps = {
   type?: 'text' | 'email' | 'url' | 'password' | 'tel' | 'number';
   autoFocus?: boolean;
   autoComplete?: string;
+  /** The most characters it takes: typing stops there. */
+  maxLength?: number;
   ref?: Ref<HTMLInputElement>;
 };
 

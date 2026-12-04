@@ -3,7 +3,7 @@ import { useRouter } from '@tanstack/react-router';
 import { useState } from 'react';
 import { reasonIn, useAction } from '@/actions';
 import { useActors } from '@/data';
-import { skipRuleOn, StageRules, stageRulesQuery, type StageEdits } from '@/features/routines/exports';
+import { leaveWords, RULE_TEXT_MAX, skipRuleOn, StageRules, stageRulesQuery, wireWords, type SkipDraft, type StageEdits } from '@/features/routines/exports';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { Field } from '@/kit/Field';
@@ -46,12 +46,16 @@ interface Facts {
 interface Draft {
   facts: Facts;
   rows: Row[];
-  /** Skip this stage when, by stage id: the question as edited ('' retires the saved rule). Saved with the pipeline. */
-  skips: Record<string, string>;
+  /** Skip this stage when, by stage id: the question as edited ('' retires the saved rule) and the rule it was read
+      as. Saved with the pipeline, in the same save. */
+  skips: Record<string, SkipDraft>;
 }
+
+type Req = Record<string, unknown>;
 
 const HAS_TASKS = 'stage_has_tasks';
 const CHANGED = 'task_changed';
+const RULE_CHANGED = 'rule_changed';
 const NEW: Draft = { facts: { name: '', goal: '', manager: '', owner: '', factory: '', prefix: '', maxSnoozes: '', maxSnoozeHours: '' }, rows: [], skips: {} };
 const MOST_SNOOZES = 100;
 const LONGEST_SNOOZE_HOURS = 24 * 366;
@@ -60,9 +64,63 @@ const LONGEST_SNOOZE_HOURS = 24 * 366;
 const count = (v: string): number | null => (Number(v) > 0 ? Math.round(Number(v)) : null);
 /** Whether a limit's field holds nothing or a whole number from 1 to `most` (backend/pipeline_settings.py). */
 const fits = (v: string, most: number) => !v.trim() || (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= most);
+const rubricOf = (q: Req) => String((q.settings as Req | undefined)?.rubric ?? '');
 /** A decision model check goes out with its question trimmed: one of only spaces is refused. */
-const trimmed = (q: Record<string, unknown>) =>
-  q.kind === 'check' ? { ...q, settings: { ...((q.settings ?? {}) as Record<string, unknown>), rubric: String((q.settings as Record<string, unknown> | undefined)?.rubric ?? '').trim() } } : q;
+const trimmed = (q: Req) => (q.kind === 'check' ? { ...q, settings: { ...((q.settings ?? {}) as Req), rubric: rubricOf(q).trim() } } : q);
+/** A check left with no words is not sent: the editor keeps a cleared Ready to leave when in its place until Save. */
+const unwritten = (q: Req) => q.kind === 'check' && !rubricOf(q).trim();
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * This editor's stage requirements put on someone else's newer record (Save mine): what it added, changed and removed,
+ * by id, against the record it started from, so what they added stays. One both changed differently (or one changed
+ * and the other removed) is named in `both`, and is not saved over.
+ */
+function rebase(mine: Row[], base: PipelineSettingsRecord, theirs: PipelineSettingsRecord): { rows: Row[]; both: string[] } {
+  const both: string[] = [];
+  const rows = mine.map((r) => {
+    const was = r.id ? base.stages.find((st) => st.id === r.id) : undefined;
+    const now = r.id ? theirs.stages.find((st) => st.id === r.id) : undefined;
+    if (!was || !now) return r;
+    const where = r.name.trim() || was.name;
+    let next: Row = r;
+    if (r.on_enter) {
+      const mineChanged = !same(r.on_enter, was.on_enter ?? {});
+      const theirsChanged = !same(now.on_enter ?? {}, was.on_enter ?? {});
+      if (mineChanged && theirsChanged && !same(r.on_enter, now.on_enter ?? {})) both.push(`what ${where} does on enter`);
+      if (!mineChanged || theirsChanged) next = { ...next, on_enter: undefined };
+    }
+    if (!r.requirements) return next;
+    const id = (q: Req) => (typeof q.id === 'string' ? q.id : '');
+    const baseBy = new Map((was.requirements ?? []).filter(id).map((q) => [id(q), q as Req]));
+    const mineBy = new Map(r.requirements.filter(id).map((q) => [id(q), q]));
+    const out: Req[] = [];
+    for (const t of (now.requirements ?? []) as Req[]) {
+      const b = baseBy.get(id(t));
+      const m = mineBy.get(id(t));
+      // Theirs alone, unchanged by this editor, or changed only here (or the same way by both): no clash.
+      if (!b || (m && same(m, b))) out.push(t);
+      else if (m && (same(t, b) || same(t, m))) out.push(m);
+      else if (!m && same(t, b)) continue;
+      else {
+        both.push(`${leaveWords(b)} on ${where}`);
+        out.push(t);
+      }
+    }
+    for (const [key, b] of baseBy) {
+      const m = mineBy.get(key);
+      if (m && !same(m, b) && !(now.requirements ?? []).some((t) => id(t as Req) === key)) both.push(`${leaveWords(b)} on ${where}`);
+    }
+    const strip = ({ id: _id, ...rest }: Req) => rest;
+    for (const m of r.requirements) {
+      if (id(m) && baseBy.has(id(m))) continue;
+      // The same gate added by both of them is added once.
+      if (!out.some((t) => same(strip(t), strip(m)))) out.push(m);
+    }
+    return { ...next, requirements: out };
+  });
+  return { rows, both };
+}
 
 function draftOf(rec: PipelineSettingsRecord): Draft {
   const text = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -110,9 +168,6 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
   const actors = useActors();
   const save = useAction('tasks.savePipeline');
   const create = useAction('tasks.createPipeline');
-  const addRule = useAction('rules.add');
-  const editRule = useAction('rules.update');
-  const dropRule = useAction('rules.remove');
   const qc = useQueryClient();
   const skipRules = useQuery({ ...stageRulesQuery('active'), enabled: !!p }).data?.items ?? [];
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -120,16 +175,22 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
   const [base, setBase] = useState<PipelineSettingsRecord | null>(null);
   /** Why the last save was refused; `move` when moving the removed stages' tasks would let it through. */
   const [held, setHeld] = useState<{ text: string; move: boolean } | null>(null);
-  /** Someone saved first: their record, and what they changed. */
-  const [clash, setClash] = useState<{ theirs: PipelineSettingsRecord; changed: string[] } | null>(null);
+  /** Someone saved first: their record, what they changed, and what both of them changed (then Save mine waits). */
+  const [clash, setClash] = useState<{ theirs: PipelineSettingsRecord; changed: string[]; both?: string[] } | null>(null);
   /** The stage that is open, by its row key. */
   const [open, setOpen] = useState<string | null>(null);
   const shown: Draft | null = draft ?? (p ? (rec.data ? draftOf(rec.data) : null) : NEW);
-  const busy = save.pending || create.pending || addRule.pending || editRule.pending || dropRule.pending;
-  // One who may not change the pipeline reads its stages' rules but changes nothing.
-  const mayEdit = !p || !!rec.data?.may_change;
+  const busy = save.pending || create.pending;
+  // One the record says may not change the pipeline reads it, its stages' rules included, and changes nothing; a
+  // listing that says otherwise is older than the record.
+  const mayEdit = !p || rec.data?.may_change === true;
+  // While a save is out nothing changes: an edit made then would be lost when it lands.
+  const locked = !mayEdit || busy;
+  /** The record the edits started from, for what a stage had when it was opened. */
+  const read = base ?? rec.data;
 
   const change = (next: Draft) => {
+    if (locked) return;
     setHeld(null);
     if (!draft && rec.data) setBase(rec.data);
     setDraft(next);
@@ -149,11 +210,17 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
   const editStage = (i: number, sid: string, e: StageEdits) => {
     if (!shown) return;
     const next = shown.rows.map((r, j) => (j === i ? { ...r, ...(e.requirements ? { requirements: e.requirements } : {}), ...(e.on_enter ? { on_enter: e.on_enter } : {}) } : r));
-    change({ ...shown, rows: next, skips: e.skip !== undefined ? { ...shown.skips, [sid]: e.skip } : shown.skips });
+    change({ ...shown, rows: next, skips: e.skip ? { ...shown.skips, [sid]: e.skip } : shown.skips });
   };
+  /** A question or a check written past the server's limit; a saved check already longer may stay as it is. */
+  const tooLong =
+    Object.values(shown?.skips ?? {}).some((d) => d.text.length > RULE_TEXT_MAX) ||
+    rows.some((r) => r.requirements?.some((q) => q.kind === 'check' && rubricOf(q).length > RULE_TEXT_MAX && !read?.stages.some((st) => st.requirements?.some((x) => same(x, q)))));
   const named = !!shown && (p ? true : !!shown.facts.name.trim());
   const limitsFit = !shown || (fits(shown.facts.maxSnoozes, MOST_SNOOZES) && fits(shown.facts.maxSnoozeHours, LONGEST_SNOOZE_HOURS));
-  const ready = !!draft && named && rows.length > 0 && rows.every((r) => r.name.trim()) && !clash && limitsFit && mayEdit;
+  const ready = !!draft && named && rows.length > 0 && rows.every((r) => r.name.trim()) && !clash && limitsFit && mayEdit && !tooLong;
+  // A test of a stage's rules reads the saved stages: one added, removed, moved or made a side stage is not there yet.
+  const reshaped = !!read && !same(rows.map((r) => [r.id ?? null, r.side]), read.stages.map((st) => [st.id, st.side]));
   // A new task starts in the first main stage: it can never be skipped.
   const firstMain = rows.find((r) => !r.side)?.k;
 
@@ -163,10 +230,13 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
 
   // Who owns the pipeline is the company's owner's and Admins' to choose; a new pipeline is made by one of them.
   const mayChoose = !p || rec.data?.may_choose_owner === true;
-  const send = async (moveTo?: { pipeline: string; stage: string }, version?: number, stored?: PipelineSettingsRecord) => {
-    if (!shown) return;
-    const { facts } = shown;
-    const stages = shown.rows.map(({ id, name, side, purpose, owner, task_limit, requirements, on_enter }, i) => ({
+  /** Skip this stage when as the save sends it: only once its question changed, with the rule it was read as. */
+  const skipOut = (d: SkipDraft | undefined) =>
+    !d || d.text.trim() === d.was.trim() ? {} : { skip_rule: { question: d.text.trim(), ...(d.ruleId ? { rule_id: d.ruleId, revision: d.revision } : {}) } };
+  const send = async ({ moveTo, version, stored, from = shown }: { moveTo?: { pipeline: string; stage: string }; version?: number; stored?: PipelineSettingsRecord; from?: Draft | null } = {}) => {
+    if (!from) return;
+    const { facts } = from;
+    const stages = from.rows.map(({ id, name, side, purpose, owner, task_limit, requirements, on_enter }, i) => ({
       ...(id ? { id } : {}),
       name: name.trim(),
       side,
@@ -174,8 +244,10 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
       owner: owner ?? null,
       task_limit: side || i === 0 ? null : (task_limit ?? null),
       // Sent only once edited, so a stage left alone keeps what the record has (someone else's save included).
-      ...(requirements ? { requirements: requirements.map(trimmed) } : {}),
+      ...(requirements ? { requirements: requirements.filter((q) => !unwritten(q)).map(trimmed) } : {}),
       ...(on_enter ? { on_enter } : {}),
+      // Its Skip this stage when goes in the same save, so the gates and the rule change together or not at all.
+      ...(id && !side ? skipOut(from.skips[id]) : {}),
     }));
     const fields = {
       goal: facts.goal.trim(),
@@ -194,68 +266,47 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
       return;
     }
 
-    // Skip this stage when is a stage rule of its own, saved around the pipeline's record: one retired before it (so a
-    // gate it conflicts with can be added), one written after it (so a gate it conflicts with can be removed). A stage
-    // that can no longer take one shows why in place of the question, and its question is not sent.
-    const skipChanges = Object.entries(shown.skips).flatMap(([sid, text]) => {
-      const row = shown.rows.find((r) => r.id === sid && !r.side);
-      const saved = skipRuleOn(skipRules, p.id, sid);
-      if (!row || text.trim() === (saved?.jev ?? '').trim()) return [];
-      return [{ sid, name: row.name.trim(), saved, text: text.trim() }];
-    });
-    for (const c of skipChanges) {
-      if (c.text || !c.saved) continue;
-      const out = await dropRule.run({ rule: c.saved.id, kind: 'stage', stay: true });
-      if (!out.ok) return setHeld({ text: `Couldn't remove Skip this stage when on ${c.name}: ${reasonIn(out) ?? 'try again'}`, move: false });
-    }
-
-    const was = base ?? rec.data;
-    const now = was ? draftOf(was) : null;
-    const pipelineChangedHere = !now || !!moveTo || version != null || JSON.stringify([shown.facts, shown.rows]) !== JSON.stringify([now.facts, now.rows]);
-    if (pipelineChangedHere) {
-      const seen = version ?? base?.settings_version ?? rec.data?.settings_version;
-      const out = await save.run({ pipeline: p.id, ...fields, stages, ...(seen != null ? { version: seen } : {}), ...(moveTo ? { move_to: moveTo } : {}) });
-      if (!out.ok) {
-        if (out.error === CHANGED && base) {
-          try {
-            const theirs = await pipelineSettingsNow(p.id);
-            setClash({ theirs, changed: pipelineChanged(base, theirs) });
-          } catch {
-            setHeld({ text: "Couldn't read the pipeline again", move: false });
-          }
-        } else if (out.error === HAS_TASKS && keep) setHeld({ text: `A removed stage holds tasks. Move them to ${keep.name}?`, move: true });
-        else setHeld({ text: out.why ?? (out.error === 'not_allowed' ? who : "Couldn't save the pipeline"), move: false });
-        return;
-      }
-    }
-
-    const refused: string[] = [];
-    const kept: Record<string, string> = {};
-    for (const c of skipChanges) {
-      if (!c.text) continue;
-      const stage = { pipeline: p.id, stages: [c.sid], event: 'enters', decisionModel: c.text, then: 'skip' as const };
-      const out = c.saved
-        ? await editRule.run({ rule: c.saved.id, kind: 'stage', stage })
-        : await addRule.run({ kind: 'stage', stay: true, stage: { ...stage, name: `Skip ${c.name}` } });
-      if (!out.ok) {
-        refused.push(`${c.name}: ${reasonIn(out) ?? "couldn't save it"}`);
-        kept[c.sid] = c.text;
-      }
-    }
-    if (refused.length) {
-      // What did save stays saved; the refused questions stay on screen to fix and save again.
-      const fresh = qc.getQueryData<PipelineSettingsRecord>(pipelineSettingsQuery(p.id).queryKey) ?? rec.data;
-      if (fresh) {
-        setBase(fresh);
-        setDraft({ ...draftOf(fresh), skips: kept });
-      }
-      const lead = pipelineChangedHere ? 'Saved the pipeline, but Skip this stage when was refused on ' : 'Skip this stage when was refused on ';
-      setHeld({ text: `${lead}${refused.join('; ')}`, move: false });
+    const seen = version ?? base?.settings_version ?? rec.data?.settings_version;
+    const out = await save.run({ pipeline: p.id, ...fields, stages, ...(seen != null ? { version: seen } : {}), ...(moveTo ? { move_to: moveTo } : {}) });
+    if (!out.ok) {
+      // Nothing saved: the edits, the questions included, stay on screen.
+      if (out.error === CHANGED && base) {
+        try {
+          const theirs = await pipelineSettingsNow(p.id);
+          setClash({ theirs, changed: pipelineChanged(base, theirs) });
+        } catch {
+          setHeld({ text: "Couldn't read the pipeline again", move: false });
+        }
+      } else if (out.error?.startsWith(RULE_CHANGED)) await ruleChanged(from);
+      else if (out.error === HAS_TASKS && keep) setHeld({ text: `A removed stage holds tasks. Move them to ${keep.name}?`, move: true });
+      else setHeld({ text: wireWords(reasonIn(out) ?? (out.error === 'not_allowed' ? who : "Couldn't save the pipeline")), move: false });
       return;
     }
     setDraft(null);
     setBase(null);
     onClose();
+  };
+
+  /**
+   * Someone changed a stage's Skip this stage when since it was read: the questions as written stay, now read against
+   * the rules as they are, so Save again puts them over theirs and Cancel keeps theirs.
+   */
+  const ruleChanged = async (from: Draft) => {
+    if (!p) return;
+    let rules = skipRules;
+    try {
+      rules = (await qc.fetchQuery({ ...stageRulesQuery('active'), staleTime: 0 })).items;
+    } catch {
+      // The rules as last read: Save again is refused once more until they can be read.
+    }
+    const skips = Object.fromEntries(
+      Object.entries(from.skips).map(([sid, d]) => {
+        const now = skipRuleOn(rules, p.id, sid);
+        return [sid, { ...d, ruleId: now?.id ?? null, revision: now?.revision ?? null }];
+      }),
+    );
+    setDraft({ ...from, skips });
+    setHeld({ text: 'Someone changed Skip this stage when since you read it. Yours is kept: Save again to put it over theirs, or Cancel to keep theirs.', move: false });
   };
 
   /** Their record in place of these edits. */
@@ -264,13 +315,17 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
     setDraft(null);
     setBase(null);
   };
-  /** These edits over theirs, at their version. */
+  /** These edits over theirs, at their version: each stage's gates as this editor changed them, on top of theirs. */
   const saveMine = () => {
-    if (!clash) return;
+    if (!clash || !shown) return;
     const { theirs } = clash;
+    const { rows: mine, both } = rebase(shown.rows, base ?? theirs, theirs);
+    if (both.length) return setClash({ ...clash, both });
+    const next = { ...shown, rows: mine };
     setBase(theirs);
     setClash(null);
-    void send(undefined, theirs.settings_version, theirs);
+    setDraft(next);
+    void send({ version: theirs.settings_version, stored: theirs, from: next });
   };
 
   const agents = actors.filter((a) => a.kind === 'agent');
@@ -318,14 +373,14 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
       actions={
         <>
           {held?.move && keepId && p && (
-            <Button onClick={() => send({ pipeline: p.id, stage: keepId })} disabled={busy}>
+            <Button onClick={() => send({ moveTo: { pipeline: p.id, stage: keepId } })} disabled={busy}>
               Move tasks
             </Button>
           )}
           {clash ? (
             <>
               <Button onClick={loadTheirs}>Load theirs</Button>
-              <Button variant="primary" onClick={saveMine} disabled={busy}>
+              <Button variant="primary" onClick={saveMine} disabled={busy || !!clash.both?.length}>
                 Save mine
               </Button>
             </>
@@ -346,6 +401,7 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
           {clash && (
             <p className="pe-held" role="alert">
               Someone saved this pipeline while you had it open. They changed: {clash.changed.join(', ') || 'nothing shown here'}.
+              {clash.both?.length ? ` You both changed ${clash.both.join(', ')}: Load theirs, then make your change again.` : ''}
             </p>
           )}
           {held && (
@@ -357,14 +413,14 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
             <div className="pe-facts">
               {!p && (
                 <div className="w-pname">
-                  <Field label="Name" value={facts.name} onValueChange={(name) => fact({ name: name.slice(0, 80) })} autoFocus />
+                  <Field label="Name" value={facts.name} onValueChange={(name) => fact({ name: name.slice(0, 80) })} disabled={locked} autoFocus />
                 </div>
               )}
               <div className="w-pgoal">
-                <Field label="Goal" value={facts.goal} onValueChange={(goal) => fact({ goal: goal.slice(0, 300) })} />
+                <Field label="Goal" value={facts.goal} onValueChange={(goal) => fact({ goal: goal.slice(0, 300) })} disabled={locked} />
               </div>
               <div className="w-manager">
-                <Select label="Manager" options={choice(agents, 'Not set', facts.manager)} value={facts.manager} onValueChange={(manager) => fact({ manager })} />
+                <Select label="Manager" options={choice(agents, 'Not set', facts.manager)} value={facts.manager} onValueChange={(manager) => fact({ manager })} disabled={locked} />
               </div>
               <div className="w-owner">
                 <Select
@@ -372,16 +428,17 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
                   options={choice([...people, ...agents], 'Not set', facts.owner)}
                   value={facts.owner}
                   onValueChange={(owner) => fact({ owner })}
-                  disabled={!mayChoose}
+                  disabled={!mayChoose || locked}
                 />
               </div>
               {factories && (
-                <Select label="Factory" options={choice(factories, 'None', facts.factory)} value={facts.factory} onValueChange={(factory) => fact({ factory })} />
+                <Select label="Factory" options={choice(factories, 'None', facts.factory)} value={facts.factory} onValueChange={(factory) => fact({ factory })} disabled={locked} />
               )}
               <Field
                 label="Prefix"
                 value={facts.prefix}
                 placeholder={(facts.name || p?.name || '').trim().charAt(0).toUpperCase()}
+                disabled={locked}
                 onValueChange={(v) => fact({ prefix: v.replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase() })}
               />
               {/* How long a bot may hold a task back by snoozing it: a person's to set (backend/pipeline_settings.py). */}
@@ -392,7 +449,7 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
                   placeholder="Default"
                   value={facts.maxSnoozes}
                   error={fits(facts.maxSnoozes, MOST_SNOOZES) ? undefined : `From 1 to ${MOST_SNOOZES}`}
-                  disabled={!mayEdit}
+                  disabled={locked}
                   onValueChange={(v) => fact({ maxSnoozes: v.replace(/[^0-9]/g, '').slice(0, 3) })}
                 />
                 <Field
@@ -401,7 +458,7 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
                   placeholder="No limit"
                   value={facts.maxSnoozeHours}
                   error={fits(facts.maxSnoozeHours, LONGEST_SNOOZE_HOURS) ? undefined : `From 1 to ${LONGEST_SNOOZE_HOURS}`}
-                  disabled={!mayEdit}
+                  disabled={locked}
                   onValueChange={(v) => fact({ maxSnoozeHours: v.replace(/[^0-9]/g, '').slice(0, 4) })}
                 />
               </div>
@@ -415,7 +472,7 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
             {p && <PipelineNotes pipeline={p.id} stage={null} mayChange={!!rec.data?.may_change} />}
             {rows.length === 0 ? (
               <Empty title="No stages yet">
-                <Button icon="plus" onClick={addStage}>
+                <Button icon="plus" onClick={addStage} disabled={locked}>
                   Add stage
                 </Button>
               </Empty>
@@ -430,7 +487,7 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
                       <i className="ps-node" />
                       <div className="ps-in">
                         <div className="ps-row">
-                          <Field label="Name" labelHidden value={r.name} onValueChange={(name) => put(i, { name })} />
+                          <Field label="Name" labelHidden value={r.name} onValueChange={(name) => put(i, { name })} disabled={locked} />
                           <button
                             type="button"
                             className="ps-chev"
@@ -443,17 +500,17 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
                           <span className="grow" />
                           {r.owner && /^(human|bot):/.test(r.owner) && <Face actor={r.owner} />}
                           <Menu trigger={<IconButton icon="more" label={`More, ${r.name || 'new stage'}`} size="sm" />}>
-                            <MenuItem label="Move up" disabled={i === 0} onSelect={() => swap(i - 1, i)} />
-                            <MenuItem label="Move down" disabled={i === rows.length - 1} onSelect={() => swap(i, i + 1)} />
+                            <MenuItem label="Move up" disabled={locked || i === 0} onSelect={() => swap(i - 1, i)} />
+                            <MenuItem label="Move down" disabled={locked || i === rows.length - 1} onSelect={() => swap(i, i + 1)} />
                             <MenuRule />
-                            <MenuItem label="Remove stage" onSelect={() => rowsTo(firstNotSide(rows.filter((_, j) => j !== i)))} />
+                            <MenuItem label="Remove stage" disabled={locked} onSelect={() => rowsTo(firstNotSide(rows.filter((_, j) => j !== i)))} />
                           </Menu>
                         </div>
                         {isOpen && (
                           <div className="ps-body">
                             <div className="ps-facts">
                               <div className="w-goal">
-                                <Field label="Goal" value={r.purpose ?? ''} onValueChange={(purpose) => put(i, { purpose: purpose.slice(0, 300) })} />
+                                <Field label="Goal" value={r.purpose ?? ''} onValueChange={(purpose) => put(i, { purpose: purpose.slice(0, 300) })} disabled={locked} />
                               </div>
                               <div className="w-owner">
                                 <Select
@@ -461,6 +518,7 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
                                   options={ownerChoices(r).filter((o) => !r.side || o.value !== 'pick')}
                                   value={r.owner ?? ''}
                                   onValueChange={(owner) => put(i, { owner: owner || null })}
+                                  disabled={locked}
                                 />
                               </div>
                               {i > 0 && !r.side && (
@@ -470,6 +528,7 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
                                   placeholder="None"
                                   value={r.task_limit ? String(r.task_limit) : ''}
                                   onValueChange={(v) => put(i, { task_limit: Number(v) > 0 ? Math.round(Number(v)) : null })}
+                                  disabled={locked}
                                 />
                               )}
                               {/* A side stage hangs off the line (dashed node, indented); the first stage is never one. */}
@@ -479,6 +538,7 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
                                     label="Side"
                                     checked={r.side}
                                     onCheckedChange={(side) => put(i, side ? { side, task_limit: null, owner: r.owner === 'pick' ? null : r.owner } : { side })}
+                                    disabled={locked}
                                   />
                                 </span>
                               )}
@@ -488,9 +548,11 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
                                 pipeline={p.id}
                                 stage={rulesOf}
                                 stageName={r.name}
-                                leave={rec.data?.stages.find((st) => st.id === rulesOf)}
+                                leave={read?.stages.find((st) => st.id === rulesOf)}
                                 edits={{ requirements: r.requirements, on_enter: r.on_enter, skip: shown.skips[rulesOf] }}
                                 onEdit={mayEdit ? (e) => editStage(i, rulesOf, e) : undefined}
+                                saving={busy}
+                                reshaped={reshaped}
                                 first={firstMain === r.k}
                                 pipelines={pipes.map((x) => ({ id: x.id, name: x.name }))}
                               />
@@ -508,7 +570,7 @@ export function PipelinePage({ pipeline, fresh }: { pipeline: string; fresh: boo
                     <Icon name="plus" />
                   </i>
                   <div className="ps-in">
-                    <button className="ps-row" type="button" onClick={addStage}>
+                    <button className="ps-row" type="button" onClick={addStage} disabled={locked}>
                       <span className="ps-name">Add stage</span>
                     </button>
                   </div>

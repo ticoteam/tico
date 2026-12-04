@@ -752,6 +752,9 @@ export interface StageDraft {
   requirements?: readonly Record<string, unknown>[];
   /** What the stage does as a task enters: `{ act: 'github.queue' }`, `{ file_into: <pipeline> }` or nothing. */
   on_enter?: Record<string, unknown>;
+  /** Skip this stage when, saved in the same save: null retires it, a question ('' retires) is checked against the rule
+      as it was read (`rule_id`, `revision`); left out, the stage's rule stays. */
+  skip_rule?: { question: string; rule_id?: string | null; revision?: number | null } | null;
 }
 
 /** The pipeline's own facts, as the editor holds them. A field left out keeps what the record has. */
@@ -835,6 +838,8 @@ export async function savePipeline(pipeline: string, { stages, facts = {}, versi
     settle: (list: Pipeline[] | undefined, answer) => list?.map((p) => (p.id === pipeline ? adaptPipeline(answer.pipeline as PipelineRecord) : p)),
   });
   queryClient.setQueryData(pipelineSettingsQuery(pipeline).queryKey, out.pipeline as PipelineSettingsRecord);
+  // A stage's Skip this stage when is a stage rule: the rules read again (routines/queries.ts stageRulesQuery).
+  if (stages.some((d) => d.skip_rule !== undefined)) void queryClient.invalidateQueries({ queryKey: ['rules', 'stage'] });
   return adaptPipeline(out.pipeline as PipelineRecord);
 }
 

@@ -261,20 +261,132 @@ describe('A stage’s rules, one column', () => {
     expect(merged.textContent).toContain('Clear Skip this stage when first');
   });
 
-  it('Ready to leave when is the stage’s decision model check: written, cleared, and written again under its saved id', async () => {
+  it('Ready to leave when keeps its own check: cleared, it stays empty and a second check never moves into its box', async () => {
     serve();
     const seen: StageEdits[] = [];
-    const leave: StageLeave = { requirements: [{ id: 'q1', kind: 'owner_done' }, { id: 'c1', kind: 'check', settings: { rubric: 'Checks pass' } }] };
-    show(<Editor seen={seen} leave={leave} />);
+    const c1 = { id: 'c1', kind: 'check', settings: { rubric: 'Checks pass' } };
+    const c2 = { id: 'c2', kind: 'check', settings: { rubric: 'The changelog says why' } };
+    show(<Editor seen={seen} leave={{ requirements: [{ id: 'q1', kind: 'owner_done' }, c1, c2] }} />);
     const ready = (await screen.findByRole('textbox', { name: 'Ready to leave when…' })) as HTMLTextAreaElement;
-    expect(ready.value).toBe('Checks pass');
+    const other = screen.getByRole('textbox', { name: 'Another check' }) as HTMLTextAreaElement;
+    expect([ready.value, other.value]).toEqual(['Checks pass', 'The changelog says why']);
     expect(within(step('Hard gates')).queryByTitle('Decision model check')).toBeNull();
-    fireEvent.change(ready, { target: { value: 'Checks pass and a reviewer approved' } });
-    expect(seen.at(-1)?.requirements).toEqual([{ id: 'q1', kind: 'owner_done' }, { id: 'c1', kind: 'check', settings: { rubric: 'Checks pass and a reviewer approved' } }]);
     fireEvent.change(ready, { target: { value: '' } });
-    expect(seen.at(-1)?.requirements).toEqual([{ id: 'q1', kind: 'owner_done' }]);
+    expect(ready.value).toBe('');
+    expect(other.value).toBe('The changelog says why');
+    expect(seen.at(-1)?.requirements).toEqual([{ id: 'q1', kind: 'owner_done' }, { ...c1, settings: { rubric: '' } }, c2]);
     fireEvent.change(ready, { target: { value: 'A reviewer approved' } });
-    expect(seen.at(-1)?.requirements).toEqual([{ id: 'q1', kind: 'owner_done' }, { id: 'c1', kind: 'check', settings: { rubric: 'A reviewer approved' } }]);
+    fireEvent.change(other, { target: { value: 'The changelog names the PR' } });
+    expect(seen.at(-1)?.requirements).toEqual([{ id: 'q1', kind: 'owner_done' }, { ...c1, settings: { rubric: 'A reviewer approved' } }, { ...c2, settings: { rubric: 'The changelog names the PR' } }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Another check' }));
+    expect(seen.at(-1)?.requirements).toEqual([{ id: 'q1', kind: 'owner_done' }, { ...c1, settings: { rubric: 'A reviewer approved' } }]);
+    expect(screen.queryByRole('textbox', { name: 'Another check' })).toBeNull();
+  });
+
+  it('a skip edit carries the rule as it was at the first edit, not as it is when saved', async () => {
+    serve();
+    rules([skipRule]);
+    const seen: StageEdits[] = [];
+    show(<Editor seen={seen} />);
+    const skip = await screen.findByDisplayValue('Only docs changed');
+    fireEvent.change(skip, { target: { value: 'Only docs or tests changed' } });
+    expect(seen.at(-1)?.skip).toEqual({ text: 'Only docs or tests changed', ruleId: 'sr9', revision: 2, was: 'Only docs changed' });
+    rules([{ ...skipRule, jev: 'Theirs', revision: 3 }]);
+    fireEvent.change(skip, { target: { value: 'Only docs changed, nothing else' } });
+    expect(seen.at(-1)?.skip).toEqual({ text: 'Only docs changed, nothing else', ruleId: 'sr9', revision: 2, was: 'Only docs changed' });
+  });
+
+  it('while the pipeline saves, nothing changes, and the test stays', async () => {
+    serve();
+    show(<Editor saving />);
+    const off = (el: HTMLElement) => el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
+    expect(off(await screen.findByRole('textbox', { name: 'Skip this stage when…' }))).toBe(true);
+    expect(off(screen.getByRole('textbox', { name: 'Ready to leave when…' }))).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Add hard gate' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove Owner says done' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Test on last 5 tasks' })).toBeTruthy();
+  });
+
+  it('Skip this stage when and Ready to leave when stop at 1000 characters, and say so of a longer one', async () => {
+    serve();
+    rules([{ ...skipRule, jev: 'x'.repeat(1001) }]);
+    show(<Editor />);
+    const skip = await screen.findByRole('textbox', { name: 'Skip this stage when…' });
+    expect(skip.getAttribute('maxlength')).toBe('1000');
+    expect(screen.getByRole('textbox', { name: 'Ready to leave when…' }).getAttribute('maxlength')).toBe('1000');
+    await within(step('Skip this stage when…')).findByText('1000 characters at most');
+  });
+
+  it('a server reason never shows a field’s wire name', async () => {
+    serve((url) => (url.endsWith('/preview') ? { status: 422, body: { error: { code: 'validation', detail: 'body.jev: too long' } } } : { status: 200, body: {} }));
+    show(<Editor />);
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Skip this stage when…' }), { target: { value: 'Only docs changed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Test on last 5 tasks' }));
+    const alert = await within(step('Test on last 5 tasks')).findByRole('alert');
+    expect(alert.textContent).toContain('decision model question: too long');
+    expect(alert.textContent).not.toMatch(/jev/i);
+  });
+
+  it('while the stage files into another pipeline, its last Linked work done stays, and says why', async () => {
+    serve();
+    const filing = { requirements: [{ id: 'q1', kind: 'owner_done' }, { id: 'l1', kind: 'linked_done' }], on_enter: { file_into: 'p2' } };
+    show(<Editor leave={filing} />);
+    const gates = await screen.findByRole('region', { name: 'Hard gates' });
+    expect(within(gates).queryByRole('button', { name: 'Remove Linked work done' })).toBeNull();
+    expect(within(gates).getByText(/Linked work done stays while this stage files into Product: remove File into first/)).toBeTruthy();
+    fireEvent.click(within(gates).getByRole('button', { name: 'Remove File into Product' }));
+    await waitFor(() => expect(within(gates).getByRole('button', { name: 'Remove Linked work done' })).toBeTruthy());
+  });
+
+  it('a test with unsaved gates or order holds back what a save could move, and says to save first', async () => {
+    const answer = { ...ANSWER, items: [{ ...ANSWER.items[0], gates_met: false }], truncated_or_capped: true };
+    serve((url) => (url.endsWith('/preview') ? { status: 200, body: answer } : { status: 200, body: {} }));
+    show(<Editor />);
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Skip this stage when…' }), { target: { value: 'Only docs changed' } });
+    fireEvent.click(within(step('Hard gates')).getByRole('button', { name: 'Remove Owner says done' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Test on last 5 tasks' }));
+    const drawer = step('Test on last 5 tasks');
+    await within(drawer).findByText('Fix the login page');
+    expect(within(drawer).getByText('Save gate/order changes first to test skip eligibility against the new gates.')).toBeTruthy();
+    expect(within(drawer).queryByRole('note')).toBeNull();
+    expect(within(drawer).getByText('Hard gates not met yet')).toBeTruthy();
+    expect(within(drawer).getByText('Showing a capped sample — more tasks may exist.')).toBeTruthy();
+  });
+
+  it('a stage list changed elsewhere in the pipeline also holds back what a save could move', async () => {
+    serve((url) => (url.endsWith('/preview') ? { status: 200, body: ANSWER } : { status: 200, body: {} }));
+    show(<Editor reshaped />);
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Skip this stage when…' }), { target: { value: 'Only docs changed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Test on last 5 tasks' }));
+    const drawer = step('Test on last 5 tasks');
+    await within(drawer).findByText('Fix the login page');
+    expect(within(drawer).getByText(/Save gate\/order changes first/)).toBeTruthy();
+    expect(within(drawer).queryByRole('note')).toBeNull();
+  });
+
+  it('an answer for words since changed is never shown as theirs: the test in flight is dropped', async () => {
+    const asked: { signal: AbortSignal; land: (r: Response) => void }[] = [];
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+      String(url).endsWith('/preview')
+        ? new Promise<Response>((land) => asked.push({ signal: init!.signal!, land }))
+        : Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })),
+    );
+    show(<Editor />);
+    const skip = await screen.findByRole('textbox', { name: 'Skip this stage when…' });
+    fireEvent.change(skip, { target: { value: 'Only docs changed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Test on last 5 tasks' }));
+    await waitFor(() => expect(asked).toHaveLength(1));
+    fireEvent.change(skip, { target: { value: 'Only tests changed' } });
+    await waitFor(() => expect(asked[0]!.signal.aborted).toBe(true));
+    asked[0]!.land(new Response(JSON.stringify(ANSWER), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const drawer = step('Test on last 5 tasks');
+    expect(await within(drawer).findByText(/The rules changed since this test/)).toBeTruthy();
+    expect(within(drawer).queryByText('Fix the login page')).toBeNull();
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Test again' }));
+    await waitFor(() => expect(asked).toHaveLength(2));
+    asked[1]!.land(new Response(JSON.stringify(ANSWER), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    expect(await within(drawer).findByText('Fix the login page')).toBeTruthy();
+    expect(within(drawer).queryByText(/The rules changed since this test/)).toBeNull();
   });
 
   it('What the decision model reads is folded until opened, and says what stays in code', async () => {
