@@ -813,6 +813,7 @@ def _convert_one(c, who, mid, obj, group_done):
             stored = _json(_meta(c, TB.TEAM_KEY), {})
             stored.update(obj["becomes"])
             _set_meta(c, TB.TEAM_KEY, json.dumps(stored, sort_keys=True))
+            TB.sync_team_overrides(c, obj["becomes"], who.actor)
         _mark(c, "turn_budget", obj["id"], mid, None)
         return None
     if kind == "budget_bot":
@@ -820,6 +821,7 @@ def _convert_one(c, who, mid, obj, group_done):
         declared = _json(row["config"] if row else None, {})
         declared.update(args["values"])
         BS.write(c, args["bot"], declared)
+        TB.sync_bot_overrides(c, args["bot"], args["values"], who.actor)
         c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (args["bot"],))
         _mark(c, "turn_budget", obj["id"], mid, None)
         return None

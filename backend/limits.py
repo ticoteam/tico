@@ -33,10 +33,9 @@ KEEP_DAYS = 31  # longer than the longest window
 # High-volume actions leave out the week and month: a check reads at most a day of their hits.
 CEILINGS: dict[str, dict[str, int]] = {
     "task.auto_run": {"min": 2, "hr": 8, "day": 30, "wk": 100},
-    "bot.run": {"min": 30, "hr": 300, "day": 2500},
+    "bot.run": {"min": 30},
     "bot.message": {"hr": 20},
     "task.snooze": {"day": 6, "wk": 15},
-    "watcher.wake": {"min": 6, "hr": 60, "day": 400},
     "monitor.call": {"min": 10, "hr": 120, "day": 1500},
     "monitor.action": {"min": 5, "hr": 30, "day": 200},
     "monitor.preview": {"hr": 10, "day": 40},
@@ -61,7 +60,6 @@ SEMANTICS: dict[str, str] = {
     "bot.run": DEFER,
     "bot.message": REFUSE,
     "task.snooze": REFUSE,
-    "watcher.wake": DEFER,
     "monitor.call": DEFER,
     "monitor.action": DEFER,
     "monitor.preview": REFUSE,
@@ -114,7 +112,10 @@ class Limited:
 
     @property
     def first(self) -> Over:
-        return max(self.over, key=lambda o: o.readmit_at)
+        # Mixed hits: refuse beats defer so callers never silently defer a refused action.
+        refusals = [o for o in self.over if SEMANTICS.get(o.action, DEFER) == REFUSE]
+        pool = refusals if refusals else self.over
+        return max(pool, key=lambda o: o.readmit_at)
 
     @property
     def action(self) -> str:
@@ -122,7 +123,9 @@ class Limited:
 
     @property
     def semantics(self) -> str:
-        return SEMANTICS.get(self.action, DEFER)
+        if any(SEMANTICS.get(o.action, DEFER) == REFUSE for o in self.over):
+            return REFUSE
+        return DEFER
 
     @property
     def until(self) -> str:
@@ -153,14 +156,144 @@ def iso(at_ms: int) -> str:
     return datetime.fromtimestamp(at_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
 
-def ceilings(action: str, overrides: Mapping[str, Mapping[str, int]] | None = None) -> dict[str, int]:
-    """The ceilings in force for `action`: CEILINGS, with any window `overrides` names for it (0 is no limit), each at
-    most MAX."""
-    found = dict(CEILINGS.get(action, {}))
-    for window, limit in ((overrides or {}).get(action) or {}).items():
+def _apply_window_map(target: dict[str, int], values: Mapping[str, int] | None) -> None:
+    for window, limit in (values or {}).items():
         if window in WINDOWS and isinstance(limit, int) and not isinstance(limit, bool):
-            found[window] = max(0, min(limit, MAX))
+            target[window] = max(0, min(limit, MAX))
+
+
+def ceilings(
+    action: str,
+    overrides: Mapping[Any, Mapping[str, int]] | None = None,
+    *,
+    scope: str | None = None,
+    conn: Any | None = None,
+) -> dict[str, int]:
+    """The ceilings in force for `(scope, action)`: code defaults in CEILINGS, overlaid with DB `limit_overrides`
+    (`company` then `scope`), then any explicit `overrides` (accepting `{action: {w: n}}` and `{(scope, action): {w: n}}`).
+    0 means no limit; every value is clamped to [0, MAX]."""
+    found = dict(CEILINGS.get(action, {}))
+    if conn is not None:
+        scopes = ("company",) if not scope or scope == "company" else ("company", scope)
+        for sc in scopes:
+            for row in conn.execute(
+                "SELECT window, ceiling FROM limit_overrides WHERE scope=? AND action=? AND ceiling IS NOT NULL",
+                (sc, action),
+            ).fetchall():
+                w = str(row[0])
+                if w in WINDOWS:
+                    found[w] = max(0, min(int(row[1]), MAX))
+    if overrides:
+        _apply_window_map(found, overrides.get(action))
+        if scope is not None:
+            _apply_window_map(found, overrides.get((scope, action)))
     return found
+
+
+def get_overrides(conn: Any, scope: str, action: str) -> dict[str, dict[str, Any]]:
+    """Active `limit_overrides` rows (ceiling IS NOT NULL) for `(scope, action)` keyed by window."""
+    return {
+        str(row["window"]): {
+            "ceiling": int(row["ceiling"]),
+            "revision": int(row["revision"]),
+            "updated_at": str(row["updated_at"]),
+            "updated_by": str(row["updated_by"]),
+        }
+        for row in conn.execute(
+            "SELECT window, ceiling, revision, updated_at, updated_by FROM limit_overrides "
+            "WHERE scope=? AND action=? AND ceiling IS NOT NULL",
+            (scope, action),
+        ).fetchall()
+    }
+
+
+def get_override_revisions(conn: Any, scope: str, action: str) -> dict[str, int]:
+    """Monotonic revision per window for `(scope, action)`, including cleared tombstones (`ceiling IS NULL`)."""
+    return {
+        str(row["window"]): int(row["revision"])
+        for row in conn.execute(
+            "SELECT window, revision FROM limit_overrides WHERE scope=? AND action=?",
+            (scope, action),
+        ).fetchall()
+    }
+
+
+def set_override(
+    conn: Any,
+    scope: str,
+    action: str,
+    window: str,
+    ceiling: int,
+    actor: str,
+    *,
+    expected_revision: int | None = None,
+) -> dict[str, Any]:
+    """Upsert one `limit_overrides` row (0 = no limit; never stores blocks). Checks `expected_revision` when passed."""
+    from .store import H, Problem
+
+    if window not in WINDOWS:
+        raise Problem("limit", f"Unknown window: {window}", 422)
+    if not isinstance(ceiling, int) or isinstance(ceiling, bool) or ceiling < 0 or ceiling > MAX:
+        raise Problem("limit", f"Ceiling must be an integer between 0 and {MAX}", 422)
+    existing = conn.execute(
+        "SELECT ceiling, revision FROM limit_overrides WHERE scope=? AND action=? AND window=?",
+        (scope, action, window),
+    ).fetchone()
+    if expected_revision is not None:
+        current_rev = int(existing["revision"]) if existing else 0
+        if current_rev != expected_revision:
+            raise Problem("version_conflict", "Limit changed before saving; refresh and try again", 409)
+    now = H.now()
+    prev = int(existing["ceiling"]) if existing and existing["ceiling"] is not None else None
+    new_rev = (int(existing["revision"]) + 1) if existing else 1
+    conn.execute(
+        "INSERT INTO limit_overrides(scope, action, window, ceiling, revision, updated_at, updated_by) "
+        "VALUES(?,?,?,?,?,?,?) "
+        "ON CONFLICT(scope, action, window) DO UPDATE SET ceiling=excluded.ceiling, revision=excluded.revision, "
+        "updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+        (scope, action, window, ceiling, new_rev, now, actor),
+    )
+    return {
+        "scope": scope,
+        "action": action,
+        "window": window,
+        "ceiling": ceiling,
+        "revision": new_rev,
+        "previous": prev,
+    }
+
+
+def clear_override(
+    conn: Any,
+    scope: str,
+    action: str,
+    window: str,
+    *,
+    actor: str = "system",
+    expected_revision: int | None = None,
+) -> bool:
+    """Clear one `limit_overrides` row (`ceiling = NULL`) so `(scope, action, window)` inherits its default again
+    while preserving a monotonic `revision` (preventing ABA revision reuse on clear-and-recreate)."""
+    from .store import H, Problem
+
+    if window not in WINDOWS:
+        raise Problem("limit", f"Unknown window: {window}", 422)
+    existing = conn.execute(
+        "SELECT ceiling, revision FROM limit_overrides WHERE scope=? AND action=? AND window=?",
+        (scope, action, window),
+    ).fetchone()
+    if expected_revision is not None:
+        current_rev = int(existing["revision"]) if existing else 0
+        if current_rev != expected_revision:
+            raise Problem("version_conflict", "Limit changed before saving; refresh and try again", 409)
+    if not existing or existing["ceiling"] is None:
+        return False
+    conn.execute(
+        "UPDATE limit_overrides SET ceiling=NULL, revision=revision+1, updated_at=?, updated_by=? "
+        "WHERE scope=? AND action=? AND window=?",
+        (H.now(), actor, scope, action, window),
+    )
+    return True
 
 
 def _pairs(wants: Mapping[str, str] | Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -176,12 +309,12 @@ _NTH = (
 
 
 def over(
-    conn: Any, scope: str, action: str, *, overrides: Mapping[str, Mapping[str, int]] | None = None, at: int
+    conn: Any, scope: str, action: str, *, overrides: Mapping[Any, Mapping[str, int]] | None = None, at: int
 ) -> list[Over]:
     """Each window of `action` on `scope` with no room at `at` (ms). A hit counts in a window while at - window < its
     time. The next slot opens when the (count - limit + 1)-th oldest hit in it leaves, so a lowered ceiling (count over
     the limit) waits for every hit above it to leave too. Reads one index range: the largest limited window."""
-    limits = {w: n for w, n in ceilings(action, overrides).items() if n > 0}
+    limits = {w: n for w, n in ceilings(action, overrides, scope=scope, conn=conn).items() if n > 0}
     if not limits:
         return []
     order = sorted(limits, key=lambda w: WINDOWS[w])
@@ -204,7 +337,7 @@ def take(
     wants: Mapping[str, str] | Iterable[tuple[str, str]],
     *,
     person: bool = False,
-    overrides: Mapping[str, Mapping[str, int]] | None = None,
+    overrides: Mapping[Any, Mapping[str, int]] | None = None,
     now_ms: int | None = None,
 ) -> Admit | Limited:
     """Admit `action_id` for every (scope, action) in `wants` (a {scope: action} mapping, or pairs), or none of them.
@@ -274,10 +407,30 @@ def defer_job(
 
     until = limited.until
     bot = str(job["bot_id"])
+    jid = str(job["id"])
     conn.execute(
-        "UPDATE jobs SET held=1, hold_until=?, hold_kind=? WHERE id=? AND state='queued'", (until, LIMITED, job["id"])
+        "UPDATE jobs SET held=1, hold_until=?, hold_kind=? WHERE id=? AND state='queued'", (until, LIMITED, jid)
     )
     holdable = ("task", task_id) if task_id else ("bot", bot)
+    # Remove this job from any other open `limited` hold so raising an earlier action never unholds a job
+    # that has since been deferred by a different action/scope.
+    for other in conn.execute(
+        "SELECT id, details FROM holds INDEXED BY holds_open WHERE kind=? AND released_at IS NULL "
+        "AND NOT (holdable_type=? AND holdable_id=? AND coalesce(bot_id,'')=? AND coalesce(action,'')=?) "
+        "AND EXISTS (SELECT 1 FROM json_each(holds.details, '$.jobs') WHERE value=?)",
+        (LIMITED, *holdable, bot, limited.action, jid),
+    ).fetchall():
+        try:
+            od = dict(json.loads(other["details"] or "{}"))
+        except (TypeError, ValueError):
+            continue
+        ojobs = od.get("jobs")
+        if isinstance(ojobs, list) and jid in ojobs:
+            od["jobs"] = [x for x in ojobs if x != jid]
+            conn.execute(
+                "UPDATE holds SET details=?, updated_at=? WHERE id=?",
+                (json.dumps(od, separators=(",", ":")), H.now(), other["id"]),
+            )
     was = conn.execute(
         "SELECT details, until_at FROM holds INDEXED BY holds_open WHERE kind=? AND holdable_type=? AND holdable_id=? "
         "AND coalesce(bot_id,'')=? AND coalesce(action,'')=? AND released_at IS NULL",
@@ -289,7 +442,8 @@ def defer_job(
             details = dict(json.loads(was[0] or "{}"))
         except (TypeError, ValueError):
             details = {}
-    jobs = [j for j in details.get("jobs") or [] if j != job["id"]] + [str(job["id"])]
+    jobs = [j for j in details.get("jobs") or [] if j != jid] + [jid]
+    details.pop("raised_by", None)
     first = limited.first
     details.update(
         {"jobs": jobs, "window": first.window, "count": first.count, "limit": first.limit, "scope": first.scope}
@@ -334,8 +488,86 @@ def readmit_due(conn: Any, at: str | None = None) -> list[str]:
 
 # A limited hold whose wait has passed ends once none of its jobs is still held: a job past READMIT_AT_MOST waits for
 # the next tick under its hold, so the task still shows why and a snooze or end still finds it (moot).
+# When an overflow hold finishes draining after `readmit_raised`, preserve its `raised` attribution and actor.
 _EXPIRED = (
-    "UPDATE holds SET released_at=?, released_by_id='keeper', released_how='expired', updated_at=? "
+    "UPDATE holds SET released_at=?, "
+    "released_by_id=COALESCE(json_extract(details, '$.raised_by'), 'keeper'), "
+    "released_how=CASE WHEN json_extract(details, '$.raised_by') IS NOT NULL THEN 'raised' ELSE 'expired' END, "
+    "updated_at=? "
     "WHERE kind=? AND released_at IS NULL AND until_at<=? AND NOT EXISTS (SELECT 1 FROM json_each(holds.details, "
     "'$.jobs') x JOIN jobs j ON j.id = x.value WHERE j.state='queued' AND j.held=1 AND j.hold_kind=?)"
 )
+
+
+def readmit_raised(conn: Any, scope: str, action: str, actor: str, *, at: str | None = None) -> list[str]:
+    """Bounded readmit after a ceiling for `(scope, action)` was raised (or set to no limit).
+
+    Releases at most READMIT_AT_MOST linked queued jobs immediately (oldest first) back to the claim — where every gate
+    (Spend, Finance, Company pause, Runaway, Pace) is rechecked — and marks any remaining linked jobs' `hold_until=now`
+    so subsequent `readmit_due` ticks durably finish draining large backlogs. Closes each matching `limited` hold with
+    `released_how='raised'` ONLY once zero of its linked queued jobs remain held.
+    """
+    from .store import H
+
+    now = at or H.now()
+    if scope == "company":
+        hold_rows = conn.execute(
+            "SELECT id, details FROM holds INDEXED BY holds_open WHERE kind=? AND action=? AND released_at IS NULL",
+            (LIMITED, action),
+        ).fetchall()
+    else:
+        hold_rows = conn.execute(
+            "SELECT id, details FROM holds INDEXED BY holds_open "
+            "WHERE kind=? AND action=? AND released_at IS NULL AND json_extract(details, '$.scope')=?",
+            (LIMITED, action, scope),
+        ).fetchall()
+    if not hold_rows:
+        return []
+    hold_ids = [str(r["id"]) for r in hold_rows]
+    linked_job_ids: list[str] = []
+    for r in hold_rows:
+        try:
+            d = json.loads(r["details"] or "{}")
+        except (TypeError, ValueError):
+            d = {}
+        for jid in d.get("jobs") or []:
+            if isinstance(jid, str):
+                linked_job_ids.append(jid)
+    linked_job_ids = list(dict.fromkeys(linked_job_ids))
+
+    released: list[str] = []
+    if linked_job_ids:
+        all_held = [
+            str(r[0])
+            for r in conn.execute(
+                "SELECT id FROM jobs WHERE id IN (SELECT value FROM json_each(?)) "
+                "AND state='queued' AND held=1 AND hold_kind=? ORDER BY created_at, id",
+                (json.dumps(linked_job_ids), LIMITED),
+            ).fetchall()
+        ]
+        released = all_held[:READMIT_AT_MOST]
+        overflow = all_held[READMIT_AT_MOST:]
+        if released:
+            conn.execute(
+                "UPDATE jobs SET held=0, hold_until=NULL, hold_kind='' WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(released),),
+            )
+        if overflow:
+            conn.execute(
+                "UPDATE jobs SET hold_until=? WHERE id IN (SELECT value FROM json_each(?))",
+                (now, json.dumps(overflow)),
+            )
+            conn.execute(
+                "UPDATE holds SET until_at=?, details=json_set(COALESCE(NULLIF(details,''), '{}'), '$.raised_by', ?), "
+                "updated_at=? WHERE id IN (SELECT value FROM json_each(?)) AND released_at IS NULL",
+                (now, actor, now, json.dumps(hold_ids)),
+            )
+
+    conn.execute(
+        "UPDATE holds SET released_at=?, released_by_id=?, released_how='raised', updated_at=? "
+        "WHERE id IN (SELECT value FROM json_each(?)) AND released_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM json_each(holds.details, '$.jobs') x "
+        "JOIN jobs j ON j.id = x.value WHERE j.state='queued' AND j.held=1 AND j.hold_kind=?)",
+        (now, actor, now, json.dumps(hold_ids), LIMITED),
+    )
+    return released
