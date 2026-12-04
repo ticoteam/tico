@@ -395,6 +395,21 @@ def task_verdicts(ctx: Context) -> tuple[str | None, bool]:
     return f"Decision model gave {given} task verdicts", False
 
 
+def monitors(ctx: Context) -> tuple[str | None, bool]:
+    # Monitors (backend/monitor_core.py): the messages wake Monitors kept quiet are settled (rules.settle_monitored),
+    # then the sweep Monitors' due checks asked (stage_rule_timers.monitor_sweep), each with no transaction held.
+    from . import rules as wake_rules
+    from . import stage_rule_timers
+
+    at = ctx.at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+    settled = wake_rules.settle_monitored(ctx.store, at)
+    swept = stage_rule_timers.monitor_sweep(ctx.store, at)
+    checked = int(settled.get("settled") or 0) + int(swept.get("checked") or 0)
+    if not checked:
+        return None, True
+    return f"Monitors checked {checked}", False
+
+
 # ----------------------------------------------------------------------------- the steps, in the order they run
 MINUTE, FIVE_MINUTES, TEN_MINUTES, HOUR = (
     timedelta(minutes=1),
@@ -577,6 +592,7 @@ STEPS = [
         capture="scheduler",
         lane=MODELS,
     ),
+    Step("monitors", "Monitors", "due", MINUTE, monitors, failure="monitors", capture="scheduler", lane=MODELS),
 ]
 BY_KEY = {step.key: step for step in STEPS}
 CONTROLLED = {step.control: step for step in STEPS if step.control}

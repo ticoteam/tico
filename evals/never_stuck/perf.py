@@ -161,6 +161,9 @@ def clone(world: World, times: int) -> int:
                     ],
                 )
         _started(c)  # a copy's start is its own: run_starts ids only grow, so they are taken, not copied
+        # A copy's requirements have new ids, so the progress mark it carries is not its own: the first pass reads
+        # every mark afresh, as for a task it has not seen, and no copy reads as a change nothing announced.
+        c.execute("UPDATE visits SET progress_mark=NULL WHERE left_at IS NULL")
         if guard:
             c.execute(guard[0])
         return int(c.execute("SELECT COUNT(*) FROM tasks WHERE status='open'").fetchone()[0])

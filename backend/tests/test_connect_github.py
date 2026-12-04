@@ -87,10 +87,7 @@ def test_nobody_is_woken_or_offered_a_snooze_while_it_waits(c, eng, later):
     assert stage_rule_timers.caught(c, [first, second]) == {}
     for task_id in (first, second):
         assert X.wakes(c, task_id) == []
-        assert dict(H._one(c, "SELECT level, tries FROM visits WHERE task_id=?", (task_id,))) == {
-            "level": "owner",
-            "tries": 0,
-        }
+        assert not W.needs(c, ANA) or [n["kind"] for n in W.needs(c, ANA)] == ["paused"]  # no Quiet floor ❓ either
     # A bot's snooze never takes the ask out of the Owner's list.
     E.snooze(c, first, MANAGER, "Waiting on GitHub", seen_version=E.task(c, first)["version"])
     assert sorted(_connect(c)[0]["tasks"]) == sorted([first, second])
@@ -154,6 +151,6 @@ def test_a_task_held_days_on_connect_github_is_not_handed_up_once_github_is_conn
     assert later(days=5) == {}
     X.github_installed(c)
     assert later(seconds=10) == {"woken": 1}
-    assert later(hours=1).get("to_manager") is None and later(days=1).get("to_person") is None
+    assert later(hours=1) == {}
     assert [n for n in W.needs(c, ANA) if n["kind"] == "question"] == []
     assert X.wakes(c, task_id, MANAGER) == []

@@ -7,8 +7,8 @@ seven rules are checked (`never_stuck.rules_hold`), every open task must wait on
 more than 7 bot runs without a change before a person was asked.
 
 At the end the faults stop and the bots only stop early. The clock runs on until nothing is due, and every task must be
-Done, Closed, Snoozed, in a by-hand stage, a person's turn or resting at the ladder's end (with its bot, for the
-quiet-task rule to tell the manager), or wait only on room or on tasks whose own chain ends in one of those."""
+Done, Closed, Snoozed, in a by-hand stage, a person's turn or with its bot (told of its turn: whether it stalled is its
+Monitors' and the Quiet floor's to judge), or wait only on room or on tasks whose own chain ends in one of those."""
 
 import random
 import sqlite3
@@ -138,8 +138,8 @@ def fingerprint(c: sqlite3.Connection) -> dict[str, tuple[Any, ...]]:
     status and owner (a move, a reassign), the answers, added requirements and who each is asked of (a person giving an
     ask to someone else is a person acting, so a change), filed tasks of its open visit, and a person's reply to a ❓ on
     it. Not a snooze or its end (setting a task aside earns no runs), and not the task's version (a field edit raises
-    it). Read by the rig itself, not through the engine's own progress mark. The last part says a person has it now (the
-    ladder got to a person)."""
+    it). Read by the rig itself, not through the engine's own progress mark. The last part says a person is asked now (a
+    ❓ is open on it)."""
     rows = c.execute(
         "SELECT t.id, v.id, t.status, t.owner_id, "
         "(SELECT COUNT(*) FROM answers a WHERE a.visit_id = v.id), "
@@ -152,7 +152,7 @@ def fingerprint(c: sqlite3.Connection) -> dict[str, tuple[Any, ...]]:
         "(SELECT COUNT(*) FROM links l LEFT JOIN tasks k ON k.id = l.to_task_id "
         " WHERE l.visit_id = v.id AND COALESCE(k.status, 'gone') <> 'open'), "
         "(SELECT COUNT(*) FROM question_marks q WHERE q.task_id = t.id AND q.cleared_message_id IS NOT NULL), "
-        "v.level = 'person' "
+        "EXISTS (SELECT 1 FROM question_marks q WHERE q.task_id = t.id AND q.cleared_message_id IS NULL) "
         "FROM tasks t LEFT JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL WHERE t.pipeline_id IS NOT NULL"
     ).fetchall()
     return {str(r[0]): tuple(r[1:]) for r in rows}
@@ -163,7 +163,7 @@ def db_print(c: sqlite3.Connection) -> tuple[Any, ...]:
     parts: list[Any] = []
     for sql in (
         "SELECT id, stage_id, status, owner_id, assignee_id, version FROM tasks WHERE pipeline_id IS NOT NULL ORDER BY id",
-        "SELECT COUNT(*), COUNT(left_at), COALESCE(MAX(tries), 0) FROM visits",
+        "SELECT COUNT(*), COUNT(left_at) FROM visits",
         "SELECT COUNT(*) FROM answers",
         "SELECT COUNT(*) FROM requirements",
         "SELECT COUNT(*) FROM links",
@@ -472,7 +472,9 @@ class Sim:
     def counted_run(self, run: Run, row: dict[str, Any] | None) -> None:
         if not row or row["status"] != "open" or not run.task:
             return
-        if (row.get("visit") or {}).get("level") == "person":
+        from backend import question_marks as Q
+
+        if self.world.read(lambda c: bool(Q.on_task(c, run.task))):
             return  # a person is asked already
         n = self.unchanged_runs.get(run.task, 0) + 1
         self.unchanged_runs[run.task] = n
@@ -572,8 +574,7 @@ class Sim:
         # FINISH: meet what is asked of this bot, or as the manager decide what to do with the task.
         waits = w.read(lambda c: W.of(c, row))
         mine = [x for x in waits if x.who == bot and x.state in (W.BOT, W.PAUSED)]
-        level = (row.get("visit") or {}).get("level") or "owner"
-        if bot == MANAGER and level == "manager" and rng.random() < 0.6:
+        if bot == MANAGER and bot != row.get("owner_id") and rng.random() < 0.6:
             self.manager_decides(row, seen)
             return
         for wait in mine:
@@ -1031,7 +1032,7 @@ class Sim:
         return min(max(gap, 10.0), 3600.0)
 
     def final_check(self) -> None:
-        """Every task is Done, Closed, Snoozed, in a by-hand stage, a person's turn or resting at the ladder's end, or
+        """Every task is Done, Closed, Snoozed, in a by-hand stage, a person's turn or with its bot, or
         waits only on room or tasks whose own chain ends in one of those."""
         from backend import waiting_on as W
 
@@ -1048,10 +1049,10 @@ class Sim:
             states = {x.state for x in waits}
             if states & {W.SNOOZED, W.BY_HAND, W.PERSON, W.PAUSED}:
                 return None
-            if W.BOT in states and (row.get("visit") or {}).get("level") != "person":
-                return f"{self.name(task)} is left waiting on a bot: {[(x.who, x.line) for x in waits]}"
             if W.BOT in states:
-                return None  # the ladder rests on it: its bot has it, and the quiet-task rule tells the manager
+                # Its bot has it, told of its turn (rules_hold rule 2, checked every step): whether it stalled is its
+                # Monitors' and the Quiet floor's to judge.
+                return None
             for x in waits:
                 if x.state == W.TASKS and x.who:
                     problem = settled(x.who, seen)

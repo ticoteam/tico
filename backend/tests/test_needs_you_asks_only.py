@@ -1,6 +1,6 @@
 """Needs you holds only what someone asks of the person: an open question to them (a bot's ❓), or an OK they must give. A task they
-own with nothing asked of them lives in Tasks, and a task the never-stuck ladder could take no further stays with its
-bot, where the quiet-task rule tells the pipeline's manager (docs/pipelines-v3.md, "Needs you").
+own with nothing asked of them lives in Tasks, and a stalled bot's task stays with its bot until one of its Monitors or
+the Quiet floor asks someone (docs/pipelines-v3.md, "Needs you").
 
 Synthetic rows only (backend/tests/helpers/engine.py).
 """
@@ -68,33 +68,6 @@ def test_an_open_question_and_an_ok_asked_of_a_person_are_in_their_needs_you(c):
             ("question", mine["id"], "Which landlord?"),
         ]
     )
-
-
-def test_a_task_the_ladder_could_take_no_further_stays_with_its_bot_and_out_of_needs_you(c):
-    X.pipeline(c, manager="bot:manager")
-    stuck = X.new_task(c, ANA, "Fix the footer", assignee="bot:builder")
-    c.execute("UPDATE visits SET level='person', person_id=? WHERE id=?", (ANA, stuck["visit"]["id"]))
-    row = E.task(c, stuck["id"])
-    waits = W.of(c, row)
-    assert [w.state for w in waits] == [W.BOT] and waits[0].who == "bot:builder", waits
-    assert W.holder(c, row) == "bot:builder"
-    assert W.turn(c, row, waits) is None  # the ladder wakes nobody more
-    assert all(W.needs(c, person) == [] for person in (ANA, BEN))
-    # No quiet timer covers its stage (Quiet bot tasks is retired): the never-stuck pass asks a person who reads it
-    # instead of telling a manager (never_stuck.ask_person).
-    assert not NS.manager_hears(c, row)
-
-
-def test_a_change_takes_a_task_the_ladder_rested_back_to_its_owner(c):
-    X.pipeline(c, manager="bot:manager")
-    late = X.new_task(c, ANA, "Fix the footer", assignee="bot:builder")
-    c.execute(
-        "UPDATE visits SET level='person', person_id=? WHERE id=?",
-        (ANA, late["visit"]["id"]),
-    )
-    E.changed(c, late["id"], "bot:builder")
-    visit = E.task(c, late["id"])["visit"]
-    assert (visit["level"], visit["person_id"]) == ("owner", None)
 
 
 def test_the_count_is_the_lists_length_and_holds_no_owned_task(api):

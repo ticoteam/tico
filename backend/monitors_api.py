@@ -1,0 +1,346 @@
+# pyright: strict
+"""Monitors over HTTP: what watches a task, a stage, a pipeline or the company, a preview of one, and saving one.
+
+- `GET /api/v2/monitors?on=<kind>:<id>`: every sweep rule that watches it (backend/stage_rules.py: Monitors, with
+  `questions`, and facts-only timers), grouped by where it comes from, narrowest first: the task's own, its stage's,
+  its pipeline's, the company's. Every teammate reads them; `on=task:<id>` needs the task to be readable.
+- `POST /api/v2/monitors/{kind}:{id}/preview`: a saved Monitor (`monitor_id`) or a draft asked about a few open tasks
+  it would watch, with nothing done: no action, no check written. It needs both the right to change the Monitor's
+  rules (stage_rules_api.may_change) and the right to read each task. Charged to the caller's `monitor.preview` limit
+  and written as one `monitor.preview` event, with the draft's digest.
+- `POST /api/v2/monitors/{kind}:{id}`: save a sweep Monitor there (new, or `monitor_id` at its `revision`). A Monitor
+  that can change a task (anything but leave_alone, monitor_actions.MUTATING) is saved only after the same person
+  previewed that same draft within PREVIEWED_S.
+"""
+
+import hashlib
+import json
+from typing import TYPE_CHECKING, Any, cast
+
+from fastapi import Request
+from pydantic import Field
+
+from . import api_routing
+from . import hubdb as _hubdb
+from . import monitor_actions, monitor_core
+from . import stage_rules as _stage_rules
+from . import stage_rules_api
+from .api_contract import api_v2
+from .deps import Injected
+from .models import Contract
+from .store import Problem
+
+if TYPE_CHECKING:
+    import sqlite3
+    from contextlib import AbstractContextManager
+
+H: Any = _hubdb
+SR: Any = _stage_rules
+Row = dict[str, Any]
+
+KINDS = ("task", "stage", "pipeline", "company")
+PREVIEW_TASKS = 5  # open tasks a preview asks about, at most
+PREVIEWED_S = 3600  # how recent a preview of the same draft must be to save a Monitor that acts
+LISTED = 200  # rules one listing returns, at most
+
+
+class MonitorDraft(Contract):
+    """A sweep Monitor as a caller writes it (stage_rules: Then `monitor`)."""
+
+    name: str = Field(default="", max_length=stage_rules_api.NAME_MAX)
+    questions: list[dict[str, Any]] = Field(default_factory=list, max_length=monitor_core.MOST_QUESTIONS)
+    then_map: dict[str, Any] = Field(default_factory=dict)
+    timer: dict[str, Any] = Field(default_factory=lambda: {"kind": "quiet", "hours": 2})
+    cond: dict[str, Any] = Field(default_factory=dict)
+    every_minutes: int | None = Field(default=None, ge=SR.EVERY_MINUTES[0], le=SR.EVERY_MINUTES[1])
+    recheck_minutes: int | None = Field(default=None, ge=SR.RECHECK_MINUTES[0], le=SR.RECHECK_MINUTES[1])
+    reason: str = Field(default="", max_length=stage_rules_api.TEXT_MAX)
+
+
+class MonitorPreview(Contract):
+    monitor_id: str | None = Field(default=None, max_length=100, description="A saved Monitor to preview")
+    draft: MonitorDraft | None = Field(default=None, description="Or a draft, as it would be saved")
+    limit: int = Field(default=3, ge=1, le=PREVIEW_TASKS, description="Open tasks to ask about, at most 5")
+
+
+class MonitorSave(MonitorDraft):
+    monitor_id: str | None = Field(default=None, max_length=100, description="The Monitor to change; none adds one")
+    revision: int | None = Field(default=None, ge=1, description="The Monitor's revision as read, when changing one")
+
+
+def _on(c: Any, auth: Any, who: Any, on: str) -> Row:
+    """`<kind>:<id>` as a place: its kind, id, pipeline and stage (a task's are its own). Refused when it is not one,
+    or a task the caller may not read."""
+    kind, _, ident = on.partition(":")
+    if kind not in KINDS or (kind != "company" and not ident):
+        raise Problem("validation", f"on is one of {', '.join(k + ':<id>' for k in KINDS)}", 422)
+    if kind == "task":
+        row: Row = auth.task(c, who, ident, tags=False)
+        if not row.get("pipeline_id"):
+            raise Problem("not_found", "This task is on no pipeline", 404)
+        return {"kind": kind, "id": row["id"], "pipeline_id": row["pipeline_id"], "stage_id": row["stage_id"]}
+    if kind == "stage":
+        found = c.execute("SELECT id, pipeline_id FROM stages WHERE id=?", (ident,)).fetchone()
+        if not found:
+            raise Problem("not_found", "No such stage", 404)
+        return {"kind": kind, "id": ident, "pipeline_id": str(found[1]), "stage_id": ident}
+    if kind == "pipeline":
+        if not c.execute("SELECT 1 FROM pipelines WHERE id=?", (ident,)).fetchone():
+            raise Problem("not_found", "No such pipeline", 404)
+        return {"kind": kind, "id": ident, "pipeline_id": ident, "stage_id": None}
+    return {"kind": kind, "id": "", "pipeline_id": None, "stage_id": None}
+
+
+def _level(rule: Row) -> str:
+    if rule.get("target_id"):
+        return "task"
+    return "stage" if rule.get("stages") else ("pipeline" if rule.get("pipeline_id") else "company")
+
+
+def _applies(rule: Row, place: Row) -> bool:
+    level = _level(rule)
+    if level == "task":
+        return place["kind"] == "task" and rule["target_id"] == place["id"]
+    if level == "company":
+        return True
+    if rule["pipeline_id"] != place["pipeline_id"]:
+        return False
+    if level == "pipeline":
+        return place["kind"] != "company"
+    return bool(place["stage_id"]) and place["stage_id"] in rule["stages"]
+
+
+def _view(rule: Row, may: bool) -> Row:
+    keep = (
+        "id",
+        "name",
+        "status",
+        "revision",
+        "pipeline_id",
+        "stages",
+        "target_id",
+        "timer",
+        "cond",
+        "then",
+        "questions",
+        "then_map",
+        "every_minutes",
+        "recheck_minutes",
+        "reason",
+        "builtin",
+        "cost",
+        "not_acting",
+    )
+    return {**{k: rule.get(k) for k in keep}, "on_kind": _level(rule), "can_edit": may}
+
+
+def listing(c: Any, actor: str, place: Row) -> Row:
+    """The sweep rules that watch `place`, grouped narrowest first."""
+    groups: dict[str, list[Row]] = {level: [] for level in ("task", "stage", "pipeline", "company")}
+    count = 0
+    for rule in SR.listed(c, place["pipeline_id"] or None):
+        if "timer" not in rule["events"] or not _applies(rule, place) or count >= LISTED:
+            continue
+        groups[_level(rule)].append(_view(rule, stage_rules_api.may_change(c, actor, rule["pipeline_id"] or None)))
+        count += 1
+    return {
+        "on": f"{place['kind']}:{place['id']}",
+        "groups": [{"level": level, "monitors": rows} for level, rows in groups.items() if rows],
+        "truncated": count >= LISTED,
+    }
+
+
+def digest(draft: Row) -> str:
+    """What a preview and a save of the same draft share: its questions and what the answers do."""
+    shape = {"questions": draft.get("questions") or [], "then_map": draft.get("then_map") or {}}
+    return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()[:24]
+
+
+def _draft_monitor(draft: Row) -> Row:
+    """A draft checked as a Monitor is saved (stage_rules._monitor_shape), refused with its reason."""
+    try:
+        questions = monitor_core.check_questions(draft.get("questions") or [])
+        if not questions:
+            raise ValueError(SR.NO_QUESTIONS)
+        then_map = monitor_core.check_then_map(draft.get("then_map") or {}, questions, monitor_actions.SWEEP)
+    except ValueError as exc:
+        raise Problem("validation", str(exc), 422) from None
+    return {"id": "draft", "name": draft.get("name") or "Draft", "questions": questions, "then_map": then_map}
+
+
+def _acts(monitor: Row) -> bool:
+    then = cast(Row, monitor.get("then_map") or {})
+    named: list[str] = [str(then.get("else") or "")]
+    for rule in cast(list[Row], then.get("rules") or []):
+        do: Any = rule.get("do")
+        named += [str(a) for a in cast(list[Any], do)] if isinstance(do, list) else [str(do)]
+    return any(a in monitor_actions.MUTATING for a in named)
+
+
+def _read(store: Any) -> "AbstractContextManager[sqlite3.Connection]":
+    return cast("AbstractContextManager[sqlite3.Connection]", store.read())
+
+
+router = api_routing.router()
+
+
+@router.get(
+    "/api/v2/monitors",
+    **api_v2(
+        "Rules",
+        "listMonitors",
+        "The sweep Monitors and timers that watch a task, stage, pipeline or the company, grouped narrowest first",
+        parameters={"on": "task:<id>, stage:<id>, pipeline:<id> or company:"},
+    ),
+)
+def monitors_list(request: Request, deps: Injected, on: str = "company:") -> Row:
+    """What watches `on`, grouped by where it comes from."""
+    who: Any = request.state.identity
+    deps.auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    with _read(deps.store) as c:
+        place = _on(c, deps.auth, who, on)
+        return listing(c, who.actor, place)
+
+
+def _preview_tasks(c: Any, auth: Any, who: Any, place: Row, limit: int) -> list[Row]:
+    """Up to `limit` open tasks in `place` the caller may read, as the sweep reads them."""
+    from . import stage_rule_timers
+
+    timers: Any = stage_rule_timers
+    out: list[Row] = []
+    for found in c.execute(timers._TASKS + " ORDER BY active_at").fetchall():
+        task = dict(found)
+        if place["kind"] == "task" and task["id"] != place["id"]:
+            continue
+        if place["pipeline_id"] and task["pipeline_id"] != place["pipeline_id"]:
+            continue
+        if place["stage_id"] and task["stage_id"] != place["stage_id"]:
+            continue
+        try:
+            auth.task(c, who, task["id"], tags=False)
+        except (Problem, H.Refused):
+            continue
+        mark = timers.evidence_mark(c, task["id"])
+        out.append({"task": task, "mark": mark[0] if mark else ""})
+        if len(out) >= limit:
+            break
+    return out
+
+
+@router.post(
+    "/api/v2/monitors/{on}/preview",
+    **api_v2(
+        "Rules",
+        "previewMonitor",
+        "Ask a saved Monitor or a draft about a few open tasks it would watch, doing nothing",
+        idempotency="Not needed: a preview changes nothing but its own event and the caller's preview limit.",
+    ),
+)
+def monitors_preview(request: Request, on: str, body: MonitorPreview, deps: Injected) -> Row:
+    """What the Monitor would answer and do on up to `limit` open tasks it watches. Nothing is done."""
+    from . import stage_rule_timers
+
+    timers: Any = stage_rule_timers
+    store = deps.store
+    who: Any = request.state.identity
+    deps.auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    with _read(store) as c:
+        place = _on(c, deps.auth, who, on)
+        if not H.is_human(who.actor) or not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
+            raise Problem("forbidden", "Only a person who may change these rules previews a Monitor.", 403)
+        if body.monitor_id:
+            saved = SR.get(c, body.monitor_id)
+            if not saved or saved.get("then") != SR.MONITOR:
+                raise Problem("not_found", "No such Monitor", 404)
+            monitor: Row = {**saved, "id": saved["id"]}
+            shape: Row = {"questions": saved["questions"], "then_map": saved["then_map"]}
+        elif body.draft is not None:
+            shape = body.draft.model_dump()
+            monitor = _draft_monitor(shape)
+        else:
+            raise Problem("validation", "Preview a monitor_id or a draft", 422)
+        checks = _preview_tasks(c, deps.auth, who, place, body.limit)
+        items = [timers._item(c, check) for check in checks]
+    engine = timers._engine(store)
+    if engine is None:
+        raise Problem("decide_unconfigured", "Decide is not configured: a Monitor cannot be previewed.", 409)
+    asked = monitor_core.ask(store, engine, monitor, items, preview=True, scope=f"person:{H.actor_id(who.actor)}")
+    results: list[Row] = []
+    for check, answer in zip(checks, asked.answers, strict=True):
+        task_id = str(check["task"]["id"])
+        if isinstance(answer, monitor_core.Limited):
+            raise Problem("limited", f"Too many previews: room again at {answer.until}", 429)
+        if isinstance(answer, BaseException):
+            results.append({"task_id": task_id, "error": str(getattr(answer, "code", "") or "failed")})
+            continue
+        verdict = monitor_core.decide(monitor, answer)
+        results.append(
+            {"task_id": task_id, "action": verdict["action"], "rule": verdict["rule"], "words": verdict["words"]}
+        )
+    with store.transaction() as c:
+        event = H.event(
+            c,
+            who.actor,
+            "monitor.preview",
+            str(body.monitor_id or "draft"),
+            {"on": on, "digest": digest(shape), "tasks": len(results), "calls": len(asked.calls)},
+        )
+    return {"results": results, "event": event["id"], "digest": digest(shape)}
+
+
+def _previewed(c: Any, actor: str, draft: Row) -> bool:
+    since = H.shift(H.now(), seconds=-PREVIEWED_S)
+    return (
+        c.execute(
+            "SELECT 1 FROM events WHERE action='monitor.preview' AND actor=? AND created_at>=? "
+            "AND json_extract(detail, '$.digest')=? LIMIT 1",
+            (actor, since, digest(draft)),
+        ).fetchone()
+        is not None
+    )
+
+
+@router.post(
+    "/api/v2/monitors/{on}",
+    **api_v2("Rules", "saveMonitor", "Add or change a sweep Monitor on a task, stage, pipeline or the company"),
+)
+def monitors_save(request: Request, on: str, body: MonitorSave, deps: Injected) -> Row:
+    """Save the Monitor where `on` says. One that can change a task needs a preview of the same draft by the same
+    person within the hour. A bot's save is a suggestion (stage_rules.add)."""
+    store = deps.store
+    who: Any = request.state.identity
+    deps.auth.domain(who)  # pyright: ignore[reportUnknownMemberType]
+    fields = body.model_dump()
+
+    def work(c: Any) -> Row:
+        place = _on(c, deps.auth, who, on)
+        if not H.is_bot(who.actor) and not stage_rules_api.may_change(c, who.actor, place["pipeline_id"] or None):
+            raise Problem("forbidden", "Only the pipeline's owner, its manager and Admins change its Monitors.", 403)
+        monitor = _draft_monitor(fields)
+        if _acts(monitor) and H.is_human(who.actor) and not _previewed(c, who.actor, fields):
+            raise Problem("preview_first", "Preview this Monitor before saving it: it can act on tasks.", 409)
+        data: Row = {
+            "name": fields["name"] or "Monitor",
+            "pipeline_id": place["pipeline_id"] or "",
+            "stages": [place["stage_id"]] if place["kind"] == "stage" else [],
+            "target_id": place["id"] if place["kind"] == "task" else "",
+            "event": "timer",
+            "timer": fields["timer"],
+            "cond": fields["cond"],
+            "jev": "",
+            "then": SR.MONITOR,
+            "then_params": {},
+            "reason": fields["reason"],
+            "questions": monitor["questions"],
+            "then_map": monitor["then_map"],
+            "every_minutes": fields["every_minutes"],
+            "recheck_minutes": fields["recheck_minutes"],
+        }
+        if fields.get("monitor_id"):
+            return {"id": SR.edit(c, who.actor, fields["monitor_id"], data, fields.get("revision"))["id"]}
+        return {"id": SR.add(c, who.actor, data)["id"]}
+
+    made: Row = deps.mutate(request, body, work)
+    with _read(store) as c:
+        rule = SR.get(c, made["id"]) or {}
+        return _view(rule, stage_rules_api.may_change(c, who.actor, rule.get("pipeline_id") or None))

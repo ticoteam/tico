@@ -305,9 +305,48 @@ def _rule_rows(rules):
             "reviewer": r.get("reviewer"),
             "suggested_by": r.get("suggested_by") or "",
             "text": r["text"],
+            **({"questions": r["questions"]} if r.get("questions") not in (None, "", "[]", []) else {}),
         }
         for r in rules
     ]
+
+
+GATE_ACTIONS = ("pass", "warn", "hold", "refuse")
+# Why a gate is not checked and still delivers (`apply`): Decide is not configured at all. An enforcing gate cannot be
+# turned on then (org_rules), and one already on says it could not check. Any other cause holds what a Block or
+# Escalate rule covers (fail closed), under the `gate.hold` limit.
+UNCONFIGURED = ("no_engine",)
+GATE_HOLD = "gate.hold"
+
+
+def gate_monitor(rule):
+    """The rule's typed questions as a Monitor (backend/monitor_core.py), or None for a plain rule: every yes/no answered
+    yes holds by default (its If broken decides how)."""
+    from . import monitor_core
+
+    try:
+        return monitor_core.from_stored(rule["id"], rule["text"], rule.get("questions"), GATE_ACTIONS, "hold", "pass")
+    except ValueError:
+        return None
+
+
+def _typed(store, engine, rule, operation, output, sender_name, recipient_names):
+    """A rule with typed questions, asked alone about this one output: (broken, error code)."""
+    from . import monitor_core
+
+    monitor = gate_monitor(rule)
+    item = monitor_core.Item(
+        id=rule["id"],
+        target={"kind": "output", "operation": OPERATIONS.get(operation, operation)},
+        facts={"to": len(recipient_names)},
+        evidence=[{"by": "author", "text": output}],
+        private=True,
+        reader_key="solo",
+    )
+    answer = monitor_core.ask(store, engine, monitor, [item]).answers[0]
+    if isinstance(answer, BaseException):
+        return None, J.error_code(answer) if isinstance(answer, J.JudgeError) else "shape"
+    return monitor_core.decide(monitor, answer)["action"] != "pass", None
 
 
 def digest(operation, author, recipients, output, obj, rules, label, level, context=None):
@@ -620,8 +659,11 @@ def check_as(
             # Every matching rule is judged, all in one call: more only when the rules do not fit beside the output in
             # one (`J.pack`), never silently the first ones only.
             sender_name, recipient_names = _names(c, [author])[0], _names(c, recipients)
+            # A rule with typed questions is asked on its own (`_typed`); the rest share the rule-check call.
+            typed = [r for r in rules if r.get("questions") and gate_monitor(r)]
+            plain = [r for r in rules if r not in typed]
             batches = J.pack(
-                rules,
+                plain,
                 lambda batch: (
                     _questions(qset, batch),
                     {
@@ -636,14 +678,14 @@ def check_as(
             )
             if batches is None:
                 return {**verdict, "outcome": "too_large", "broken": [r["id"] for r in rules]}
-            if most_calls is not None and len(batches) > most_calls:
+            if most_calls is not None and len(batches) + len(typed) > most_calls:
                 return {**verdict, "outcome": "unchecked", "error": "too_many_calls"}
             engine = B.server_engine(store, c, primary, first_only=first_only)
             if engine is None:
                 capped = B.over_spend_cap(c, store.settings)
                 return {**verdict, "outcome": "unchecked", "error": "budget" if capped else "no_engine"}
             cap = B.daily_cap(store.settings, "human" if is_person else "bot")
-            if calls_today(c, people=is_person) + len(batches) > cap:
+            if calls_today(c, people=is_person) + len(batches) + len(typed) > cap:
                 return {**verdict, "outcome": "unchecked", "error": "day_cap"}
         broken, failed, errors, calls = [], [], [], []
         # A write every rule only warns waits once for the whole check, however many calls its rules need: one
@@ -664,6 +706,13 @@ def check_as(
                 errors.append(error)
             else:
                 broken += found
+        for rule in typed:
+            held, error = _typed(store, engine, rule, operation, output, sender_name, recipient_names)
+            if held is None:
+                failed.append(rule["id"])
+                errors.append(error)
+            elif held:
+                broken.append(rule["id"])
         call = calls[0] if calls else None
         if failed and len(failed) == len(rules):
             return {**verdict, "outcome": "unchecked", "error": errors[0], "call": call}
@@ -1395,6 +1444,9 @@ def apply(
         return verdict["applied"]
     if not verdict or verdict.get("draft"):
         return None
+    if verdict.get("outcome") == "no_rules":
+        # Checked against no rule: an enforcing rule that now covers it is checked before anything is written.
+        return {"moved": True} if _enforcing_now(c, verdict, set()) else None
     if obj_now is not None and verdict.get("obj") and obj_now != verdict["obj"] and not holds(verdict):
         return {"moved": True}
     author, operation = verdict["author"], verdict["operation"]
@@ -1407,6 +1459,11 @@ def apply(
         # cannot run here (no engine under the write lock), so the output goes through unchecked.
         if not _same_rules(c, verdict):
             verdict = {**verdict, "outcome": "unchecked", "error": "rules_changed"}
+    if verdict["outcome"] in ("pass", "unchecked") and not _same_rules(c, verdict):
+        checked = {tuple(x) for x in verdict.get("matched") or [(r["id"], r["version"]) for r in verdict["rules"]]}
+        if _enforcing_now(c, verdict, checked):
+            # A Block or Escalate rule edited or added since the check: the write goes back to be checked again.
+            return {"moved": True}
     if verdict["outcome"] == "unchecked" or verdict.get("unchecked_rules"):
         H.event(
             c,
@@ -1433,6 +1490,7 @@ def apply(
             unchecked=task_rule_gate.unchecked_holding(verdict),
             too_large=verdict["outcome"] == "too_large" and bool(holding),
         )
+    verdict = _fail_closed(c, verdict)
     if verdict["outcome"] not in ("broken", "too_large"):
         return (
             _warn_structured(c, verdict, verdict["structured_warned"], tell, payload)
@@ -1505,6 +1563,39 @@ def apply(
         judged=judged,
         private_to=private_to,
     )
+
+
+def _enforcing_now(c, verdict, checked):
+    """Whether a Block or Escalate rule covers the write now that its check did not judge (`checked`: the (id,
+    version) pairs it judged)."""
+    return any(
+        r["if_broken"] in ("block", "escalate") and (r["id"], r["version"]) not in checked
+        for r in R.matching(c, verdict["author"], verdict.get("recipients") or [], verdict.get("place"))
+    )
+
+
+def _fail_closed(c, verdict):
+    """An unchecked verdict on a Block or Escalate rule holds the write, as a text too long to check does: Decide out, a
+    timeout, the day's or the month's cap. Only Decide not configured at all (`UNCONFIGURED`) lets it through, saying
+    it could not check, and so does a check whose rules changed under it (`rules_changed`): the write re-read the rules
+    in force and sent back any Block or Escalate rule it was not checked against, so what is left only warns. A Warn
+    rule left unchecked is an advisory pass, its `rules.unchecked` event written above. Each such hold is charged to
+    `gate.hold`; with no room the write is refused, so an outage never makes holds without end."""
+    if verdict["outcome"] != "unchecked" and not verdict.get("unchecked_rules"):
+        return verdict
+    if verdict.get("error") in (*UNCONFIGURED, "rules_changed"):
+        return verdict
+    unchecked = set(verdict.get("unchecked_rules") or [r["id"] for r in verdict["rules"]])
+    enforcing = [r["id"] for r in verdict["rules"] if r["id"] in unchecked and r["if_broken"] in ("block", "escalate")]
+    if not enforcing:
+        return verdict
+    from . import limits
+
+    taken = limits.take(c, f"gate.hold:{H.new_id()}", {"company": GATE_HOLD})
+    if isinstance(taken, limits.Limited):
+        raise Problem("rule_check", f"{CHECK_FAILED} ({taken.words()})", 503, retryable=True)
+    broken = sorted({*(verdict.get("broken") or []), *enforcing})
+    return {**verdict, "outcome": "too_large", "local": verdict.get("error") or "unchecked", "broken": broken}
 
 
 def _write_hold(
@@ -1601,7 +1692,8 @@ def _write_hold(
         detail.update({"check": check, "error": error})
     c.execute(
         "INSERT INTO org_rule_holds(id, operation, payload, author, destinations, rule_ids, "
-        "verdict, nonce, state, reviewer, task_id, created_at, check_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "verdict, nonce, state, reviewer, task_id, created_at, check_kind, expires_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             hold_id,
             operation,
@@ -1617,6 +1709,7 @@ def _write_hold(
             task_id,
             H.now(),
             check,
+            H.shift(H.now(), hours=HELD_HOURS),
         ),
     )
     action = "rules.escalated" if mode == "escalate" else "rules.blocked"
@@ -2173,9 +2266,12 @@ def expire_unreviewed(c, at, limit=HELD_EXPIRE_MAX):
     cutoff = H.shift(at, hours=-HELD_HOURS)
     tico = SimpleNamespace(actor=H.TICO_ACTOR, via="", task_actor="")
     expired = []
+    # A hold keeps when it expires (`expires_at`, HELD_HOURS after it was written); one from before it was kept does not.
     rows = c.execute(
-        "SELECT * FROM org_rule_holds WHERE state='held' AND created_at<? ORDER BY created_at, id LIMIT ?",
-        (cutoff, max(0, int(limit))),
+        "SELECT * FROM org_rule_holds WHERE state='held' AND "
+        "((expires_at IS NOT NULL AND expires_at<=?) OR (expires_at IS NULL AND created_at<?)) "
+        "ORDER BY created_at, id LIMIT ?",
+        (at, cutoff, max(0, int(limit))),
     ).fetchall()
     for row in rows:
         hold = dict(row)

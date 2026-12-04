@@ -804,17 +804,12 @@ def conflict_in_review(r: SoftRig) -> None:
     noted = [w for w in r.wakes(e, REVIEWER_2) if w[0].startswith("conflict:")]
     expect(len(noted) == 1 and "not yours to fix" in noted[0][2], f"the reviewer was told {noted}")
 
-    # The Builder's runs end with nothing pushed: the ladder tries it again, then hands it to the manager bot.
-    for _ in range(2000):
-        if (r.visit(e).get("level") or "owner") != "owner":
-            break
-        if r.queued(e, BUILDER):
-            r.ran(e, BUILDER)
-            r.check()
-            continue
-        r.later(10)
-    expect(r.visit(e).get("level") == "manager", f"the ladder left it at {r.visit(e).get('level')}")
-    expect(r.wakes(e, EM), "the manager bot was not told")
+    # The Builder's run ends with nothing pushed: nothing wakes it again for that (its Monitors judge a stall), and
+    # nobody else is chased.
+    if r.queued(e, BUILDER):
+        r.ran(e, BUILDER)
+        r.check()
+    r.later(hours=1)
     chased = [w for w in r.wakes(e, REVIEWER_2)[before:] if not w[0].startswith("conflict:")]
     expect(not chased, f"the reviewer was chased: {chased}")
     r.at(e, "Review 2")

@@ -643,6 +643,10 @@ KEEP = frozenset(
         "task_verdicts",
         "task_verdict_wakes",
         "stage_skips",
+        # Each sweep Monitor's state on a task, and the messages a wake Monitor still holds (backend/monitor_core.py):
+        # kept with their tasks and messages.
+        "monitor_checks",
+        "monitor_pending",
         # Flow's opinion on each ask (backend/flow_opinions.py): kept with its tasks.
         "ask_opinions",
         # A person's snooze of one ask in their own Needs you (backend/ask_snoozes.py): kept with its tasks.

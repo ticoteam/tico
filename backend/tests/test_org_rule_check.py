@@ -706,8 +706,12 @@ def read_by_run(c, aid, task):
 
 
 def age_holds(api, hours):
+    """Every hold written `hours` ago, its expiry (`expires_at`) with it."""
     with api.app.state.store.transaction() as c:
-        c.execute("UPDATE org_rule_holds SET created_at=?", (H.shift(H.now(), hours=-hours),))
+        c.execute(
+            "UPDATE org_rule_holds SET created_at=?, expires_at=?",
+            (H.shift(H.now(), hours=-hours), H.shift(H.now(), hours=K.HELD_HOURS - hours)),
+        )
 
 
 def sweep_holds(api):
@@ -767,7 +771,10 @@ def test_the_sweep_expires_the_oldest_holds_up_to_its_batch_cap(ruled):
     ids = [say(api, f"Our favorite color is gold, number {n}")["held"]["id"] for n in range(3)]
     with api.app.state.store.transaction() as c:
         for hours, hold_id in zip((30, 27, 26), ids):
-            c.execute("UPDATE org_rule_holds SET created_at=? WHERE id=?", (H.shift(H.now(), hours=-hours), hold_id))
+            c.execute(
+                "UPDATE org_rule_holds SET created_at=?, expires_at=? WHERE id=?",
+                (H.shift(H.now(), hours=-hours), H.shift(H.now(), hours=K.HELD_HOURS - hours), hold_id),
+            )
     with api.app.state.store.transaction() as c:
         assert K.expire_unreviewed(c, H.now(), limit=2) == ids[:2]
     assert [hold_row(api, i)["state"] for i in ids] == ["kept", "kept", "held"]
@@ -878,10 +885,13 @@ def test_the_cache_splits_on_operation_and_rule_version(ruled):
     assert len(judge.calls) == 3
 
 
+@pytest.mark.parametrize("if_broken", ["warn", "block"])
 @pytest.mark.parametrize("how", ["timeout", "budget", "error"])
-def test_failing_open_delivers_and_writes_unchecked(ruled, monkeypatch, how):
+def test_a_check_decide_could_not_make_delivers_under_warn_and_holds_under_block(ruled, monkeypatch, how, if_broken):
+    """Decide out, slow or over its cap: a Warn rule's write is delivered, counted unchecked; a Block rule's is held, as
+    one too large to check is (org_rule_check._fail_closed)."""
     api, judge = ruled
-    color_rule(api)
+    color_rule(api, if_broken=if_broken)
     if how == "timeout":
         monkeypatch.setitem(K.DEADLINES, "low", 0.2)
         judge.hold = threading.Event()
@@ -894,6 +904,9 @@ def test_failing_open_delivers_and_writes_unchecked(ruled, monkeypatch, how):
     got = say(api, "Our favorite color is gold")
     if judge.hold:
         judge.hold.set()
+    if if_broken == "block":
+        assert "held" in got and bodies(api, "favorite color is gold") == []
+        return
     assert "held" not in got and len(bodies(api, "favorite color is gold")) == 1
     reasons = [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")]
     assert reasons == [{"timeout": "timeout", "budget": "budget", "error": "error"}[how]]
@@ -929,7 +942,7 @@ def test_a_rule_checks_spend_lands_in_the_decisions_budget(ruled):
 
 def test_a_spent_decisions_cap_stops_rule_checks(ruled):
     api, judge = ruled
-    color_rule(api)
+    color_rule(api, if_broken="warn")  # a Block rule would hold it (fail closed)
     store = api.app.state.store
     store.settings.decisions_monthly_usd = 1.0
     with store.transaction() as c:
@@ -942,7 +955,7 @@ def test_a_spent_decisions_cap_stops_rule_checks(ruled):
 
 def test_a_decisions_cap_spent_while_a_check_waits_its_turn_is_the_budget_too(ruled):
     api, judge = ruled
-    color_rule(api)
+    color_rule(api, if_broken="warn")  # a Block rule would hold it (fail closed)
     store = api.app.state.store
     store.settings.decisions_monthly_usd = 1.0
     with store.transaction() as c:  # under the cap, but with no room for one more call's most
@@ -2342,7 +2355,7 @@ def test_a_rule_check_whose_jev_fails_is_unchecked_and_never_asks_the_company_mo
     from clients import judge as J
 
     api, judge = ruled
-    color_rule(api)
+    color_rule(api, if_broken="warn")  # a Block rule would hold it (fail closed)
     judge.fail = J.JudgeError("unavailable", "Jev did not answer", retryable=True)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic")  # a company model on the server is never asked
     with api.app.state.store.read() as c:
@@ -2386,7 +2399,7 @@ def test_a_bots_ask_a_rule_covers_is_refused_with_the_rules_words(ruled):
     # Refused, not held: nothing is asked and nothing waits for a reviewer.
     assert sql(api, "SELECT id FROM org_rule_holds") == []
     assert sql(api, "SELECT version FROM tasks WHERE id=?", (task["id"],))[0]["version"] == task["version"]
-    # With the rule check down, the ask goes through: better one extra ask than a lost one.
+    # With the rule check down, a Block rule's ask is held, never let through unchecked.
     judge.fail = TimeoutError("down")
     r = api.post(
         f"/api/v2/tasks/{task['id']}/asks",
@@ -2399,4 +2412,4 @@ def test_a_bots_ask_a_rule_covers_is_refused_with_the_rules_words(ruled):
         },
         headers=headers("ops-test"),
     )
-    assert r.status_code == 200 and r.json()["requirement_id"], r.text
+    assert r.status_code == 200 and "held" in r.json() and "requirement_id" not in r.json(), r.text

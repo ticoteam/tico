@@ -9,9 +9,13 @@ which a stage rule is.
 - **When** (`event`): one action, or several comma-separated: `enters` (the task enters the stage, filed into it or
   moved), `owner_changes` (someone gives it another owner), `bot_snoozes` (a bot sets it aside); or `timer` with
   `timer` = {"kind": "in_stage" | "quiet" | "waiting_person", "hours": N} (backend/stage_rule_timers.py).
-- **If** (`cond`): fixed conditions, all of which must hold (`CONDITIONS`). No rule asks the decision model: a write
-  is never held on a model call, so a rule saved before with a decision model question (`jev`) is listed as not acting
-  and never holds. Timers never ask a model either.
+- **If** (`cond`): fixed conditions, all of which must hold (`CONDITIONS`). No rule asks the decision model inside a
+  write, so a rule saved before with a decision model question (`jev`) is listed as not acting and never holds.
+  Facts-only timers never ask a model either.
+- **Monitor** (`then` = `monitor`): a timer When whose matches are judged by Decide on the Heartbeat, outside any write
+  (backend/monitor_core.py): its typed `questions`, what each answer does (`then_map`, one of monitor_actions.SWEEP),
+  how often it looks (`every_minutes`) and when it looks again at a task it left alone (`recheck_minutes`). Its state is
+  `monitor_checks`, never `stage_rule_marks` (stage_rule_timers.monitor_sweep). The default Stuck check is one.
 - **Then** (`then`): `block` (the write is refused with the rule's reason; an owner the rule refuses as a task enters is
   cleared and the task still enters), `tell_manager`, `tell_owner`, `move_back` (`then_params.stage`). Tell and Move
   back need a timer When until action events carry them out (`NEEDS_TIMER`).
@@ -30,7 +34,7 @@ The default rules (`DEFAULTS`) are ordinary rows: read, edit, retire. `ensure_de
 retired one stays retired, and moves a stored default on a pipeline the company retired to the one it has now.
 A stage has no expected time of its own: the per-stage Late rules (`sr_late_<stage id>`), Quiet bot tasks and Snooze
 only for a real wait were retired (the migration 20261203210802_retire_while_here). How often and how long a bot may
-snooze is its pipeline's (`max_snoozes`, `max_snooze_hours`: task_engine.snooze), and the never-stuck pass is only
+snooze is the engine's (task_engine.snooze: 30 days at most, the `task.snooze` limit), and the never-stuck pass is only
 the plumbing that moves tasks on and recovers lost runs.
 A bot's new rule or change is `suggested` until a person accepts or skips it.
 """
@@ -47,8 +51,14 @@ _core: Any = _hubdb_core  # untyped module, through Any as in pipeline_judges.py
 ACTIONS = ("enters", "owner_changes", "bot_snoozes")
 EVENTS = (*ACTIONS, "timer")
 TIMERS = ("in_stage", "quiet", "waiting_person")
-THENS = ("block", "tell_manager", "tell_owner", "move_back", "skip")
+THENS = ("block", "tell_manager", "tell_owner", "move_back", "skip", "monitor")
 SKIP = "skip"
+MONITOR = "monitor"
+ON_KINDS = ("company", "pipeline", "stage", "task", "system")
+EVERY_MINUTES = (5, 1440, 30)  # a Monitor looks every this many minutes: at least, at most, by default
+RECHECK_MINUTES = (5, 10080)  # and again at a task it left alone, at least and at most
+NO_QUESTIONS = "A Monitor asks Decide at least one question"
+MONITOR_TIMER = "A Monitor needs a timer When: N h in the stage, quiet or waiting on a person"
 SKIP_PARAMS = ("trusted_reviewers", "protected_paths", "repos")
 # Step 1 carries out Tell and Move back on timers alone: owner_check and snooze_rules read Block. A rule with an action
 # When and another Then would save and never act, so it is refused; one saved before is listed as not acting.
@@ -73,6 +83,7 @@ TIMERS_ONLY = {"turn": "Whose turn it is is read by timer rules only: pick a tim
 OWNER_ON_TEAM = "sr_owner_on_team"
 URGENT_SUPPORT = "sr_urgent_support"
 SUPPORT_WAITS = "sr_support_waits"
+STUCK_CHECK = "sr_stuck_check"
 # A rule that asks the decision model never acts: a write is never held on a model call, and timers read tables only.
 NO_MODEL = "A stage rule no longer asks the decision model: remove its question and use fixed conditions"
 # Where Owner on the team is made: on the first of these presets the company has live (the pipeline whose `preset` it
@@ -127,20 +138,57 @@ DEFAULTS: list[dict[str, Any]] = [
         "reason": "1 h quiet on an urgent task",
         "builtin": URGENT_SUPPORT,
     },
+    {
+        # Every pipeline: a bot's task quiet for 2 h, with no run on it and no wake on the way, is put to Decide: is it
+        # waiting on something outside on purpose, or has it stalled? Stalled escalates one step a look: its owner is
+        # woken, then its manager told, then a person asked. The never-stuck pass only recovers lost wakes.
+        "id": STUCK_CHECK,
+        "name": "Stuck check",
+        "event": "timer",
+        "timer": {"kind": "quiet", "hours": 2},
+        "cond": {"turn": "bot"},
+        "jev": "",
+        "then": MONITOR,
+        "then_params": {},
+        "reason": "A bot's task quiet for 2 h: waiting on something outside, or stalled?",
+        "builtin": STUCK_CHECK,
+        "questions": [
+            {
+                "id": "waiting_external",
+                "type": "yes_no",
+                "ask": "Is this task waiting on purpose for something outside it: a pull request's checks or review, "
+                "a watcher, a customer's reply or a release?",
+            },
+            {
+                "id": "progress",
+                "type": "pick",
+                "ask": "Is the work on this task making progress, or has it stalled?",
+                "options": {
+                    "progress": "Its recent runs moved the work forward and its next step is under way.",
+                    "stalled": "Its runs stopped without finishing it and nothing is moving it on.",
+                },
+            },
+        ],
+        "then_map": {
+            "rules": [
+                {"if": {"waiting_external": "yes"}, "do": "leave_alone", "recheck_minutes": 360},
+                {"if": {"progress": "progress"}, "do": "leave_alone", "recheck_minutes": 360},
+                {"if": {"progress": "stalled"}, "do": ["wake_owner", "tell_manager", "ask_person"]},
+            ],
+            "else": "leave_alone",
+            "at": 0.7,
+        },
+        "every_minutes": 30,
+        "recheck_minutes": 360,
+    },
 ]
 # What the engine still does in code, read-only on the Rules page ("in code"). Candidates for later default rules.
 BUILT_IN: list[dict[str, str]] = [
     {
         "name": "Snooze limits",
-        "what": "A bot's snooze past its pipeline's limits (3 snoozes in one stage unless the pipeline sets another "
-        "number, and the longest snooze in hours when it sets one) is refused: it depends on the task it waits for, or "
-        "asks a person.",
-        "where": "backend/task_engine.py snooze (snooze_limit)",
-    },
-    {
-        "name": "On ice tells the manager",
-        "what": "A bot's snooze with no end date tells the pipeline's manager.",
-        "where": "backend/task_engine.py snooze",
+        "what": "A bot's snooze ends within 30 days (7 when it gives no end), and a task is snoozed at most 6 times a "
+        "day and 15 a week: past either it is refused, and the bot depends on the task it waits for or asks a person.",
+        "where": "backend/task_engine.py snooze (snooze_limit, task.snooze)",
     },
     {
         "name": "No owner: the manager picks",
@@ -163,7 +211,8 @@ BUILT_IN: list[dict[str, str]] = [
         "where": "backend/task_engine.py enter, move",
     },
 ]
-_JSON = ("stages", "timer", "cond", "then_params")
+_JSON = ("stages", "timer", "cond", "then_params", "questions", "then_map", "limits")
+_LISTS = ("stages", "questions")  # the JSON columns that hold a list
 
 
 def _h() -> Any:
@@ -193,10 +242,11 @@ def view(row: Any) -> dict[str, Any]:
     if "then_do" in out:
         out["then"] = out.pop("then_do")
     for key in _JSON:
+        empty = "[]" if key in _LISTS else "{}"
         try:
-            out[key] = json.loads(out.get(key) or ("[]" if key == "stages" else "{}"))
+            out[key] = json.loads(out.get(key) or empty)
         except ValueError:
-            out[key] = [] if key == "stages" else {}
+            out[key] = json.loads(empty)
     out["events"] = [e for e in str(out.get("event") or "").split(",") if e]
     out["scope"] = "stage" if out["stages"] else ("pipeline" if out.get("pipeline_id") else "company")
     out["cost"] = cost(out)
@@ -210,6 +260,12 @@ def not_acting(rule: Any) -> str:
     condition nothing reads on its When (`unread`)."""
     if rule.get("then") == SKIP:
         return ""
+    if rule.get("then") == MONITOR:
+        if not rule.get("questions") or rule.get("questions") == "[]":
+            return NO_QUESTIONS
+        if "timer" not in str(rule.get("event") or "").split(","):
+            return MONITOR_TIMER
+        return unread(rule)
     if str(rule.get("jev") or "").strip():
         return NO_MODEL
     events = [e for e in str(rule.get("event") or "").split(",") if e]
@@ -235,7 +291,7 @@ def unread(rule: Any) -> str:
 def cost(row: Any) -> str:
     """What the rule costs to run: free, but for a Skip this stage when, which asks the decision model once for each
     task that may skip the stage and again when that task changes (backend/task_verdicts.py)."""
-    return "decision_model" if row.get("then") == SKIP else "free"
+    return "decision_model" if row.get("then") in (SKIP, MONITOR) else "free"
 
 
 def _scope_rank(rule: Any) -> int:
@@ -519,8 +575,8 @@ def _insert(conn: Any, rule: dict[str, Any], pipeline_id: str, stages: list[str]
     ts = _h().now()
     conn.execute(
         "INSERT INTO stage_rules (id, name, pipeline_id, stages, event, timer, cond, jev, then_do, then_params, "
-        "reason, status, builtin, created_by, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?)",
+        "reason, status, builtin, created_by, created_at, updated_at, on_kind, questions, then_map, every_minutes, "
+        "recheck_minutes) VALUES (?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?,?,?)",
         (
             rule["id"],
             rule["name"],
@@ -537,6 +593,11 @@ def _insert(conn: Any, rule: dict[str, Any], pipeline_id: str, stages: list[str]
             _core.TICO_ACTOR,
             ts,
             ts,
+            on_kind({"pipeline_id": pipeline_id, "stages": stages}),
+            json.dumps(rule.get("questions") or []),
+            json.dumps(rule.get("then_map") or {}),
+            rule.get("every_minutes"),
+            rule.get("recheck_minutes"),
         ),
     )
 
@@ -655,6 +716,10 @@ def _check(fields: Any, retiring: bool = False) -> dict[str, Any]:
         raise _problem("validation", f"Then is one of {', '.join(THENS)}")
     if out["then"] == SKIP:
         _skip_shape(out, retiring)
+    if out["then"] == MONITOR:
+        _monitor_shape(out)
+    elif out.get("questions") not in (None, [], "[]"):
+        raise _problem("validation", "Only a Monitor asks Decide questions: set Then to monitor, or remove them")
     if out["then"] == "block" and not set(events) & {"enters", "owner_changes", "bot_snoozes"}:
         raise _problem("validation", "Block needs an action to refuse: enters, owner changes or a bot snoozes")
     unknown = set(out.get("cond") or {}) - set(CONDITIONS)
@@ -666,6 +731,32 @@ def _check(fields: Any, retiring: bool = False) -> dict[str, Any]:
     if not str(out.get("name") or "").strip():
         raise _problem("validation", "A rule has a name")
     return out
+
+
+def _monitor_shape(out: dict[str, Any]) -> None:
+    """A Monitor's questions, what its answers do and how often it looks, checked and made plain (`out` is changed)."""
+    from . import monitor_actions, monitor_core
+
+    try:
+        questions = monitor_core.check_questions(out.get("questions") or [])
+        if not questions:
+            raise ValueError(NO_QUESTIONS)
+        out["questions"] = questions
+        out["then_map"] = monitor_core.check_then_map(out.get("then_map") or {}, questions, monitor_actions.SWEEP)
+    except ValueError as exc:
+        raise _problem("validation", str(exc)) from None
+    least, most, default = EVERY_MINUTES
+    every = out.get("every_minutes") if out.get("every_minutes") is not None else default
+    if not isinstance(every, int) or not least <= every <= most:
+        raise _problem("validation", f"A Monitor looks every {least} to {most} minutes")
+    out["every_minutes"] = every
+    recheck = out.get("recheck_minutes")
+    if recheck is not None and (
+        not isinstance(recheck, int) or not RECHECK_MINUTES[0] <= recheck <= RECHECK_MINUTES[1]
+    ):
+        raise _problem(
+            "validation", f"A Monitor looks again after {RECHECK_MINUTES[0]} to {RECHECK_MINUTES[1]} minutes"
+        )
 
 
 def _skip_shape(out: dict[str, Any], retiring: bool = False) -> None:
@@ -742,18 +833,45 @@ def _skip_checked(conn: Any, fields: dict[str, Any], rule_id: str | None = None)
         raise _problem("validation", problem)
 
 
+_KEEP = (
+    "name",
+    "pipeline_id",
+    "stages",
+    "event",
+    "timer",
+    "cond",
+    "jev",
+    "then",
+    "then_params",
+    "reason",
+    "questions",
+    "then_map",
+    "every_minutes",
+    "recheck_minutes",
+    "limits",
+    "target_id",
+)
+
+
+def on_kind(fields: Any) -> str:
+    """What a rule watches, from its scope: a task, a stage, a pipeline or the company."""
+    if fields.get("target_id"):
+        return "task"
+    return "stage" if fields.get("stages") else ("pipeline" if fields.get("pipeline_id") else "company")
+
+
 def _columns(fields: Any) -> dict[str, Any]:
-    keep = ("name", "pipeline_id", "stages", "event", "timer", "cond", "jev", "then", "then_params", "reason")
-    return {
+    out = {
         ("then_do" if k == "then" else k): (json.dumps(fields[k]) if k in _JSON else fields[k])
-        for k in keep
+        for k in _KEEP
         if k in fields
     }
+    out["on_kind"] = on_kind(fields)
+    return out
 
 
 def _fields(rule: Any) -> dict[str, Any]:
-    keep = ("name", "pipeline_id", "stages", "event", "timer", "cond", "jev", "then", "then_params", "reason")
-    return {k: rule[k] for k in keep if k in rule}
+    return {k: rule[k] for k in _KEEP if k in rule}
 
 
 def add(conn: Any, by: str, fields: Any, *, suggests: str = "", retiring: bool = False) -> dict[str, Any]:
@@ -768,6 +886,9 @@ def add(conn: Any, by: str, fields: Any, *, suggests: str = "", retiring: bool =
         "jev": "",
         "then_params": {},
         "reason": "",
+        "questions": [],
+        "then_map": {},
+        "limits": {},
     }
     data = _check({**base, **fields}, retiring=retiring)
     if not retiring:

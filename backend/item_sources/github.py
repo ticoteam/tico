@@ -1332,7 +1332,7 @@ WAKE_NEWS = "merge_news"  # GitHub news that ends a bot's snooze (`snooze_news`)
 CHECKS_DONE = ("success", "failure", "skipped", "cancelled")
 # "#3417" or "owner/repo#3417" in a snooze's reason: a PR it waits on. A bare number is in the task's own repository.
 PR_NAMED = re.compile(r"(?<![\w/#])(?:([\w.-]+/[\w.-]+))?#(\d+)\b")
-DROPS = 3  # removals in one visit before the task goes up the ladder instead of back to the stage owner
+DROPS = 3  # removals in one visit after which the owner's wake says Queue again is limited (`pr.requeue`)
 # Why a bot may not queue again a PR with commits after the person's OK (`requeue`).
 SENT_BACK_FOR_NEW = (
     "{ref} has new changes since the person's OK. Move the task back to QA, where Reviewer 2 reads them."
@@ -1693,11 +1693,6 @@ def removed(conn: "sqlite3.Connection", metadata: Row) -> int:
             continue  # a person owner has it in Needs you
         _end_bot_snooze(conn, row, removed_line(metadata))  # a snoozed task's wake would wait for the snooze
         drops = drops_in_visit(conn, task_id, str(visit["id"]))
-        if drops >= DROPS:
-            _up_the_ladder(
-                conn, task_id, drops, f"GitHub took {ref} out of the merge queue {drops} times in this stage."
-            )
-            continue
         link = f" {metadata['failing_check_url']}" if metadata.get("failing_check_url") else ""
         if failed and real:
             lead = (
@@ -1716,6 +1711,10 @@ def removed(conn: "sqlite3.Connection", metadata: Row) -> int:
                 f"GitHub took {ref} out of the merge queue. {removed_line(metadata)}.{link} Queue it again with "
                 f"`tico task queue {task_id}`, push a fix to the PR branch and then queue it again, or move it back."
             )
+        if drops >= DROPS:
+            # A PR that keeps falling out is never queued round and round: Queue again is limited (`pr.requeue`), and
+            # past the limit a `limited` hold on the task says until when.
+            lead += f" It came out of the queue {drops} times in this stage: Queue again is limited to a few a day."
         fresh: Row = E.task(conn, task_id) or row
         body = task_wakes.body(conn, fresh, lead, to=str(owner))
         if task_wakes.add(conn, fresh, str(owner), visit, body, wake_key=key):
@@ -1724,12 +1723,13 @@ def removed(conn: "sqlite3.Connection", metadata: Row) -> int:
 
 
 def _end_bot_snooze(conn: "sqlite3.Connection", row: Row, why: str) -> bool:
-    """End the task's snooze as SYSTEM when a bot set it; a person's snooze stays. True when one ended."""
+    """End the task's snooze as SYSTEM when a bot set it; a person's snooze stays. True when one ended. The news that
+    ends it wakes whom it wakes (its own wake, or the move it lets happen), so the end itself wakes nobody."""
     E = _engine()
     snoozed: Row = row.get("snooze") or {}
     if snoozed.get("wait_thread_id") or not E.is_bot(snoozed.get("by_id")):
         return False
-    E.unsnooze(conn, str(row["id"]), E.SYSTEM, why)
+    E.unsnooze(conn, str(row["id"]), E.SYSTEM, why, consequence="github_news")
     return True
 
 
@@ -1986,28 +1986,6 @@ def queued_as_is(conn: "sqlite3.Connection", task_id: str) -> list[Row]:
             }
         )
     return out
-
-
-def _up_the_ladder(conn: "sqlite3.Connection", task_id: str, drops: int, why: str) -> None:
-    """The DROPS-th removal in a visit: the never-stuck ladder's next level has the task instead of the stage owner,
-    the pipeline's manager bot on its 3 tries (else a person). Any removal after that: a person, so a PR that keeps
-    falling out is never queued round and round by bots."""
-    NS: Any = _never_stuck()
-    row: Row | None = _engine().task(conn, task_id)
-    if not row or not row.get("visit"):
-        return
-    done = {"woken": 0, "to_manager": 0, "to_person": 0}
-    manager = NS._manager(conn, row, {})
-    if drops == DROPS and manager and manager != row.get("owner_id"):
-        NS._to_manager(conn, row, manager, why, _h().now(), done)
-    else:
-        NS._to_person(conn, row, row["visit"].get("level") or "owner", done)
-
-
-def _never_stuck() -> Any:
-    from .. import never_stuck
-
-    return never_stuck
 
 
 def metadata_changed(conn: "sqlite3.Connection", task_ids: list[str], after: Row, before: Row | None) -> None:

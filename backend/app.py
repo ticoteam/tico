@@ -2554,6 +2554,9 @@ def _install_features(
     from . import stage_rules_api
 
     api_routing.include(app, stage_rules_api.router)  # stage rules: the Rules button, the Rules page's groups
+    from . import monitors_api
+
+    api_routing.include(app, monitors_api.router)  # what watches a task, stage or pipeline; preview and save
     from . import pipeline_notes_api
 
     api_routing.include(app, pipeline_notes_api.router)  # pipeline and stage notes, served to a bot's first turn

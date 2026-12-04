@@ -171,14 +171,28 @@ def _empty():
     }
 
 
-def readout(c, settings, days=7, at=None):
-    """The readout over the `days` up to `at` (now), as data and as the text a person reads."""
+def _monitor_row(monitors, mid, detail):
+    """One Monitor's call counted: calls, failures, previews and what they cost."""
+    row = monitors.setdefault(mid, {"calls": 0, "failed": 0, "previews": 0, "cost_usd": 0.0})
+    row["calls"] += 1
+    row["failed"] += bool(detail.get("error"))
+    row["previews"] += bool(detail.get("preview"))
+    cost = detail.get("cost_usd")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        row["cost_usd"] = round(row["cost_usd"] + float(cost), 6)
+
+
+def readout(c, settings, days=7, at=None, monitor_id=None):
+    """The readout over the `days` up to `at` (now), as data and as the text a person reads. Each Monitor's calls
+    (`judge.call` rows carrying `monitor_id`, backend/monitor_core.py) are counted under `monitors` too; with
+    `monitor_id`, only that Monitor's calls are read, their cost from the calls themselves."""
     days = max(1, min(MAX_DAYS, int(days)))
     end = at or datetime.now(timezone.utc)
     start = end - timedelta(days=days)
     stamp = lambda t: t.strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"  # hubdb.now()'s format
     sets, versions = known_sets(getattr(settings, "registry_dir", None))
     by = {}
+    monitors = {}
     rows = c.execute(
         "SELECT action, target, detail FROM events WHERE created_at>=? AND created_at<? "
         "AND action IN ('judge.call','judge.spend','rules.spend')",
@@ -192,7 +206,16 @@ def readout(c, settings, days=7, at=None):
         detail = detail if isinstance(detail, dict) else {}
         label = detail.get("label") or target
         name = set_of(label, sets)
+        mid = detail.get("monitor_id") if action == "judge.call" else None
+        if monitor_id is not None and (action in SPEND_ACTIONS or mid != monitor_id):
+            continue
         row = by.setdefault(name, _empty())
+        if mid:
+            _monitor_row(monitors, str(mid), detail)
+            if monitor_id is not None:
+                cost = detail.get("cost_usd")
+                if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                    row["cost_usd"] += float(cost)
         if action in SPEND_ACTIONS:
             cost = detail.get("cost_usd")
             if isinstance(cost, (int, float)) and not isinstance(cost, bool):
@@ -293,6 +316,7 @@ def readout(c, settings, days=7, at=None):
             "share": round(spent / cap, 4) if cap > 0 else None,
         },
     }
+    data["monitors"] = [{"monitor_id": mid, **monitors[mid]} for mid in sorted(monitors)]
     # How well each bot asks people: "Badly written" send-backs over its asks, and the guard (backend/ask_quality.py).
     from . import ask_quality
 

@@ -1,0 +1,442 @@
+"""Monitors (backend/monitor_core.py): typed Decide questions on three stores, their actions (backend/monitor_actions.py),
+the sweep (stage_rule_timers.monitor_sweep), the wake adapter (rules.settle_monitored), the gate (org_rule_check), the
+API (backend/monitors_api.py), and what the task engine keeps without its ladder: the Quiet floor's limit, the bot
+snooze cap and one wake when a snooze ends.
+
+Synthetic rows only: the fictional company's person, three bots, a General pipeline, a fake Decide and a clock the
+test moves.
+"""
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from backend import decide_groups as DG
+from backend import limits
+from backend import monitor_actions as MA
+from backend import monitor_core as MC
+from backend import question_marks as QM
+from backend import stage_rule_timers as T
+from backend import stage_rules as SR
+from backend import task_engine as E
+from backend.store import H
+from backend.tests.helpers import engine as X
+from clients import judge as J
+
+ANA = X.ANA
+BUILDER, MANAGER = "bot:builder", "bot:manager"
+START = datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc)
+STALLED = {"waiting_external": "no", "progress": "stalled"}
+
+
+class Decide:
+    """A fake Decide: each target's answers are `answer(blob)`, a map of question id to a word ("yes"/"no", an option,
+    a level). Notes each call's label and how many targets it held."""
+
+    def __init__(self, answer=None, fail=None, during=None):
+        self.answer, self.fail, self.during = answer or (lambda blob: STALLED), fail, during
+        self.calls = []
+
+    def __call__(self, state, questions, label=None):
+        parts = DG.split(state, questions)
+        self.calls.append((label, len(parts) if parts else 1))
+        if self.during:
+            self.during()
+        if self.fail:
+            raise self.fail
+        if parts is None:
+            return {"answers": self._answers(state, questions, {q: q for q in questions}), "model": "fake"}
+        answers = {}
+        for _, one, mine in parts:
+            answers.update(self._answers(one, questions, mine))
+        return {"answers": answers, "model": "fake"}
+
+    def _answers(self, blob, questions, mine):
+        words = self.answer(blob)
+        out = {}
+        for own, key in mine.items():
+            q, word = questions[key], words.get(own)
+            if q["type"] == "noul":
+                out[key] = {"noul": {"yes": 0.95, "no": 0.05}.get(word, 0.5)}
+            elif q["type"] == "choice":
+                out[key] = {"choice": word or "unsure", "confidence": 0.9}
+            else:
+                out[key] = {"score": word or 0, "confidence": 0.9}
+        return out
+
+
+@pytest.fixture
+def store(company, time_machine):
+    time_machine.move_to(START, tick=False)
+    with company.transaction() as c:
+        for slug in ("builder", "reviewer", "manager"):
+            X.bot(c, slug)
+        X.pipeline(c, manager=MANAGER)
+        SR.ensure_defaults(c)
+    return company
+
+
+def _stalled_task(store, title="Write the launch note"):
+    with store.transaction() as c:
+        task_id = X.new_task(c, ANA, title, assignee=BUILDER)["id"]
+        X.ran(c, task_id, BUILDER)
+    return task_id
+
+
+def _check(store, task_id, rule_id=SR.STUCK_CHECK):
+    with store.read() as c:
+        found = c.execute("SELECT * FROM monitor_checks WHERE rule_id=? AND target_id=?", (rule_id, task_id)).fetchone()
+        return dict(found) if found else None
+
+
+def _said_to(store, actor, task_id):
+    with store.read() as c:
+        rows = c.execute(
+            "SELECT body FROM messages WHERE recipient_id=? AND json_extract(refs, '$.monitor') IS NOT NULL "
+            "AND (wake_key LIKE ? OR body LIKE ?) ORDER BY created_at, rowid",
+            (actor, task_id + ":%", "%looks stalled%"),
+        ).fetchall()
+        return [str(r[0]).split("\n")[0] for r in rows]
+
+
+# ----------------------------------------------------------------------------- the Monitor's shape
+@pytest.mark.parametrize(
+    "questions",
+    [
+        [{"id": "Bad id", "type": "yes_no", "ask": "Stalled?"}],
+        [{"id": "a", "type": "essay", "ask": "Why?"}],
+        [{"id": "a", "type": "pick", "ask": "Which?", "options": {"one": ""}}],
+        [{"id": "a", "type": "pick", "ask": "Which?", "options": {"unsure": "", "sure": ""}}],
+        [{"id": "a", "type": "yes_no", "ask": "x"}, {"id": "a", "type": "yes_no", "ask": "y"}],
+        [{"id": f"q{n}", "type": "yes_no", "ask": "x"} for n in range(MC.MOST_QUESTIONS + 1)],
+    ],
+)
+def test_a_question_that_cannot_be_asked_is_refused(questions):
+    with pytest.raises(ValueError):
+        MC.check_questions(questions)
+
+
+def test_then_names_only_the_monitors_own_questions_answers_and_actions():
+    questions = MC.check_questions([{"id": "stuck", "type": "yes_no", "ask": "Stalled?"}])
+    for bad in (
+        {"rules": [{"if": {"other": "yes"}, "do": "wake_owner"}]},
+        {"rules": [{"if": {"stuck": "maybe"}, "do": "wake_owner"}]},
+        {"rules": [{"if": {"stuck": "yes"}, "do": "close_task"}]},
+        {"rules": [], "else": "move_back"},
+        {"rules": [], "at": 0.2},
+    ):
+        with pytest.raises(ValueError):
+            MC.check_then_map(bad, questions, MA.SWEEP)
+
+
+def test_an_escalating_do_takes_one_step_a_look_on_one_snapshot_and_unsure_falls_to_else():
+    monitor = {
+        "questions": [{"id": "stuck", "type": "yes_no", "ask": "Stalled?"}],
+        "then_map": {"rules": [{"if": {"stuck": "yes"}, "do": ["wake_owner", "tell_manager"]}], "else": "leave_alone"},
+    }
+    yes, unsure = {"stuck": {"noul": 0.9}}, {"stuck": {"noul": 0.5}}
+    assert MC.decide(monitor, yes)["action"] == "wake_owner"
+    assert MC.decide(monitor, yes, "wake_owner")["action"] == "tell_manager"
+    assert MC.decide(monitor, yes, "tell_manager")["action"] == "tell_manager"  # it stays on its last
+    assert MC.decide(monitor, unsure) == {
+        "rule": None,
+        "action": "leave_alone",
+        "params": {},
+        "words": {"stuck": "unsure"},
+    }
+
+
+# ----------------------------------------------------------------------------- asking
+def test_private_targets_go_alone_the_rest_share_a_call_and_each_call_is_audited_with_its_monitor(store):
+    monitor = {"id": "sr_m", "questions": [{"id": "stuck", "type": "yes_no", "ask": "Stalled?"}]}
+    items = [
+        MC.Item(id="a", target={"kind": "task"}),
+        MC.Item(id="b", target={"kind": "task"}, private=True, reader_key="task:b"),
+        MC.Item(id="c", target={"kind": "task"}),
+    ]
+    fake = Decide(lambda blob: {"stuck": "yes"})
+    asked = MC.ask(store, fake, monitor, items)
+    assert sorted(n for _, n in fake.calls) == [1, 2] and all(label == "monitor@1" for label, _ in fake.calls)
+    assert [a["stuck"]["noul"] for a in asked.answers] == [0.95, 0.95, 0.95]
+    with store.read() as c:
+        audited = [json.loads(r[0]) for r in c.execute("SELECT detail FROM events WHERE action='judge.call'")]
+    assert len(audited) == 2 and {a["monitor_id"] for a in audited} == {"sr_m"}
+    # Decide not configured: nothing is asked and every target says so.
+    assert [J.error_code(a) for a in MC.ask(store, None, monitor, items).answers] == ["unconfigured"] * 3
+
+
+def test_a_monitors_calls_stop_at_its_limit_and_send_nothing(store):
+    monitor = {"id": "sr_m", "questions": [{"id": "stuck", "type": "yes_no", "ask": "Stalled?"}]}
+    with store.transaction() as c:
+        for n in range(limits.CEILINGS["monitor.call"]["min"]):
+            assert isinstance(limits.take(c, f"x{n}", {"monitor:sr_m": "monitor.call"}), limits.Admit)
+    fake = Decide()
+    asked = MC.ask(store, fake, monitor, [MC.Item(id="a", target={"kind": "task"})])
+    assert fake.calls == [] and isinstance(asked.answers[0], MC.Limited)
+
+
+# ----------------------------------------------------------------------------- the sweep
+def test_the_stuck_check_wakes_the_owner_then_tells_the_manager_then_asks_a_person(store, time_machine):
+    task_id = _stalled_task(store)
+    fake = Decide()
+    time_machine.shift(timedelta(hours=1, minutes=59))
+    assert T.monitor_sweep(store, engine=fake)["checked"] == 0  # quiet under 2 h
+    time_machine.shift(timedelta(minutes=2))
+    assert T.monitor_sweep(store, engine=fake)["acted"] == 1
+    assert _check(store, task_id)["last_action"] == "wake_owner"
+    assert _said_to(store, BUILDER, task_id) == [
+        "Monitor Stuck check: this task looks stalled. Move it on, or say what it waits on."
+    ]
+    assert T.monitor_sweep(store, engine=fake)["checked"] == 0  # its wake is on the way: nothing looks
+    with store.transaction() as c:
+        X.ran(c, task_id, BUILDER)  # the run changed nothing
+    time_machine.shift(timedelta(minutes=30))
+    assert T.monitor_sweep(store, engine=fake)["acted"] == 1 and _check(store, task_id)["last_action"] == "tell_manager"
+    assert len(_said_to(store, MANAGER, task_id)) == 1
+    time_machine.shift(timedelta(minutes=30))
+    assert T.monitor_sweep(store, engine=fake)["acted"] == 1 and _check(store, task_id)["last_action"] == "ask_person"
+    with store.read() as c:
+        assert [(m["person_id"], m["bot_id"]) for m in QM.on_task(c, task_id)] == [(ANA, BUILDER)]
+    time_machine.shift(timedelta(minutes=30))
+    T.monitor_sweep(store, engine=fake)
+    with store.read() as c:
+        assert len(QM.on_task(c, task_id)) == 1  # a person already asked is not asked again
+    # The Monitor's own notes are no activity: the task's evidence mark never moved.
+    with store.read() as c:
+        assert _check(store, task_id)["seen_mark"] == T.evidence_mark(c, task_id)[0]
+
+
+def test_a_task_waiting_on_something_outside_is_left_alone_until_its_recheck(store, time_machine):
+    task_id = _stalled_task(store)
+    fake = Decide(lambda blob: {"waiting_external": "yes", "progress": "progress"})
+    time_machine.shift(timedelta(hours=2, minutes=1))
+    assert T.monitor_sweep(store, engine=fake)["left_alone"] == 1
+    assert _check(store, task_id)["next_due_at"] == H.shift(H.now(), minutes=360)
+    time_machine.shift(timedelta(minutes=30))
+    assert T.monitor_sweep(store, engine=fake)["checked"] == 0
+    time_machine.shift(timedelta(hours=5, minutes=30))
+    assert T.monitor_sweep(store, engine=fake)["checked"] == 1
+
+
+def test_decide_down_does_nothing_and_the_check_backs_off_doubling(store, time_machine):
+    task_id = _stalled_task(store)
+    fake = Decide(fail=J.JudgeError("unavailable", "down"))
+    time_machine.shift(timedelta(hours=2, minutes=1))
+    assert T.monitor_sweep(store, engine=fake)["waiting"] == 1
+    assert _check(store, task_id)["retry_after"] == H.shift(H.now(), minutes=5)
+    time_machine.shift(timedelta(minutes=4))
+    assert T.monitor_sweep(store, engine=fake)["checked"] == 0
+    time_machine.shift(timedelta(minutes=1))
+    assert T.monitor_sweep(store, engine=fake)["waiting"] == 1
+    assert _check(store, task_id)["retry_after"] == H.shift(H.now(), minutes=10)
+    assert _said_to(store, BUILDER, task_id) == []  # nothing was done meanwhile
+
+
+def test_a_task_that_changed_while_decide_was_asked_is_not_acted_on(store, time_machine):
+    task_id = _stalled_task(store)
+
+    def person_writes():
+        with store.transaction() as c:
+            H.task_comment(c, ANA, task_id, "The vendor answered: go ahead.", wake=False)
+
+    time_machine.shift(timedelta(hours=2, minutes=1))
+    assert T.monitor_sweep(store, engine=Decide(during=person_writes))["stale"] == 1
+    assert _said_to(store, BUILDER, task_id) == [] and _check(store, task_id)["lease_token"] is None
+
+
+def test_one_change_a_snapshot_whichever_monitor_gets_there_first(store, time_machine):
+    task_id = _stalled_task(store)
+    time_machine.shift(timedelta(hours=2, minutes=1))
+    with store.transaction() as c:
+        mark = T.evidence_mark(c, task_id)[0]
+        c.execute(
+            "INSERT INTO monitor_checks (rule_id, target_id, seen_mark, last_action, last_outcome, last_acted_at) "
+            "VALUES ('sr_other', ?, ?, 'note_owner', 'delivered', ?)",
+            (task_id, mark, H.now()),
+        )
+    assert T.monitor_sweep(store, engine=Decide())["left_alone"] == 1
+    assert _said_to(store, BUILDER, task_id) == []
+
+
+# ----------------------------------------------------------------------------- actions
+def test_an_action_a_monitor_may_not_take_is_refused_and_nothing_changes(store):
+    monitor = {"id": "sr_m", "name": "Watcher"}
+    with store.transaction() as c:
+        task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+        assert MA.run(c, monitor, task_id, "close_task").outcome == "refused"
+        assert MA.run(c, monitor, task_id, "snooze", {"days": 31}).outcome == "refused"
+        assert MA.run(c, monitor, task_id, "add_tag", {"tag": "no-such-tag"}).outcome == "refused"
+        assert not E.task(c, task_id).get("snooze")
+        assert MA.run(c, monitor, task_id, "snooze", {"days": 2}).outcome == "queued"
+        assert E.task(c, task_id)["snooze"]["until_at"] == H.shift(H.now(), days=2)
+        assert MA.run(c, monitor, task_id, "unsnooze").outcome == "queued" and not E.task(c, task_id).get("snooze")
+        found = c.execute("SELECT COUNT(*) FROM events WHERE action='monitor.acted'").fetchone()[0]
+        assert found == 2  # the snooze and the unsnooze; refusals are not actions
+
+
+def test_a_monitors_actions_stop_at_its_limit_and_wait(store):
+    monitor = {"id": "sr_m", "name": "Watcher"}
+    with store.transaction() as c:
+        task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+        for n in range(limits.CEILINGS["monitor.action"]["min"]):
+            limits.take(c, f"x{n}", {"monitor:sr_m": "monitor.action"})
+        done = MA.run(c, monitor, task_id, "snooze", {"days": 2})
+        assert done.outcome == "deferred" and done.until and not E.task(c, task_id).get("snooze")
+
+
+# ----------------------------------------------------------------------------- the engine without its ladder
+def test_a_bots_snooze_with_no_end_is_a_week_and_one_past_thirty_days_is_refused(store):
+    with store.transaction() as c:
+        task_id = X.new_task(c, ANA, "Chase the vendor", assignee=BUILDER)["id"]
+        with pytest.raises(H.Refused, match="30 days at most"):
+            E.snooze(
+                c, task_id, BUILDER, "Away", until=H.shift(H.now(), days=31), seen_version=E.task(c, task_id)["version"]
+            )
+        E.snooze(c, task_id, BUILDER, "The vendor is away", seen_version=E.task(c, task_id)["version"])
+        assert E.task(c, task_id)["snooze"]["until_at"] == H.shift(H.now(), days=E.BOT_SNOOZE_DEFAULT_DAYS)
+
+
+def test_a_tasks_snoozes_stop_at_its_limit_and_a_persons_own_always_pass(store):
+    with store.transaction() as c:
+        task_id = X.new_task(c, ANA, "Chase the vendor", assignee=BUILDER)["id"]
+        for _ in range(limits.CEILINGS[E.SNOOZE_LIMIT]["day"]):
+            E.snooze(c, task_id, BUILDER, "Away", seen_version=E.task(c, task_id)["version"])
+            E.unsnooze(c, task_id, ANA)
+        with pytest.raises(H.Refused, match="snoozed too often"):
+            E.snooze(c, task_id, BUILDER, "Away", seen_version=E.task(c, task_id)["version"])
+        assert not E.task(c, task_id).get("snooze")
+        E.snooze(c, task_id, ANA, until=H.shift(H.now(), days=1))  # her own hand
+        assert E.task(c, task_id).get("snooze")
+
+
+def test_a_snooze_ended_by_hand_wakes_the_owner_once(store):
+    with store.transaction() as c:
+        task_id = X.new_task(c, ANA, "Chase the vendor", assignee=BUILDER)["id"]
+        X.ran(c, task_id, BUILDER)
+        E.snooze(c, task_id, BUILDER, "Away", seen_version=E.task(c, task_id)["version"])
+        E.unsnooze(c, task_id, ANA)
+        woken = c.execute(
+            "SELECT body FROM messages WHERE recipient_id=? AND wake_key LIKE ?", (BUILDER, f"{task_id}:%:unsnoozed:%")
+        ).fetchall()
+        assert len(woken) == 1 and str(woken[0][0]).startswith("Your snooze on this task ended.")
+
+
+# ----------------------------------------------------------------------------- the wake adapter
+def _wake_monitor(api, questions):
+    from backend.tests.helpers.wake_rules import news
+
+    with api.app.state.store.transaction() as c:
+        X.bot(c, "checker")
+        c.execute(
+            "INSERT INTO rules(id,scope_kind,scope_id,event,condition,then_outcome,params,enabled,position,"
+            "created_by,created_at,updated_at,revision,questions,note) VALUES('team-wake','team','',"
+            "'status_or_relation','{}','wake','{}',1,1,'human:ana',?,?,1,?,'Real news')",
+            (H.now(), H.now(), json.dumps(questions)),
+        )
+        task = H.task_create(c, "bot:ops", "Live acceptance: check it", "x", "bot:checker")
+        c.execute("DELETE FROM jobs")
+        held = news(c, H.task(c, task["id"]))
+        jobs = c.execute("SELECT COUNT(*) FROM jobs WHERE bot_id='checker'").fetchone()[0]
+        pending = [dict(r) for r in c.execute("SELECT * FROM monitor_pending")]
+    return held, jobs, pending
+
+
+@pytest.mark.parametrize(("word", "state", "woken"), [("yes", "enqueued", 1), ("no", "kept_note", 0)])
+def test_a_wake_rule_with_questions_holds_the_message_as_a_note_until_decide_judges_it(api, word, state, woken):
+    from backend import rules as R
+
+    store = api.app.state.store
+    held, jobs, pending = _wake_monitor(api, [{"id": "real", "type": "yes_no", "ask": "Is this news it must act on?"}])
+    assert jobs == 0 and [(p["message_id"], p["state"]) for p in pending] == [(held["id"], "pending")]
+    fake = Decide(lambda blob: {"real": word})
+    assert R.settle_monitored(store, engine=fake) == {"settled": 1}
+    with store.read() as c:
+        assert c.execute("SELECT state FROM monitor_pending").fetchone()[0] == state
+        assert c.execute("SELECT COUNT(*) FROM jobs WHERE bot_id='checker'").fetchone()[0] == woken
+        carried = c.execute("SELECT COUNT(*) FROM messages WHERE json_extract(refs, '$.carries')=?", (held["id"],))
+        assert carried.fetchone()[0] == woken
+    assert R.settle_monitored(store, engine=fake) == {"settled": 0}  # once
+
+
+def test_a_held_message_decide_cannot_judge_stays_a_note(api):
+    from backend import rules as R
+
+    store = api.app.state.store
+    _wake_monitor(api, [{"id": "real", "type": "yes_no", "ask": "Is this news it must act on?"}])
+    assert R.settle_monitored(store, engine=None) == {"settled": 1}
+    with store.read() as c:
+        assert c.execute("SELECT state FROM monitor_pending").fetchone()[0] == "failed_floor"
+        assert c.execute("SELECT COUNT(*) FROM jobs WHERE bot_id='checker'").fetchone()[0] == 0
+
+
+# ----------------------------------------------------------------------------- the gate
+def test_an_enforcing_gate_decide_could_not_check_holds_the_write_until_the_holds_limit(api, monkeypatch):
+    from backend import org_rule_check as K
+
+    verdict = {"outcome": "unchecked", "error": "unavailable", "rules": [{"id": "r1", "if_broken": "block"}]}
+    with api.app.state.store.transaction() as c:
+        held = K._fail_closed(c, verdict)
+        assert held["outcome"] == "too_large" and held["broken"] == ["r1"] and held["local"] == "unavailable"
+        assert K._fail_closed(c, {**verdict, "error": "no_engine"})["outcome"] == "unchecked"  # not configured at all
+        warn = {**verdict, "rules": [{"id": "r2", "if_broken": "warn"}]}
+        assert K._fail_closed(c, warn)["outcome"] == "unchecked"  # advisory
+        for n in range(limits.CEILINGS[K.GATE_HOLD]["hr"] - 1):
+            limits.take(c, f"x{n}", {"company": K.GATE_HOLD})
+        with pytest.raises(Exception) as refused:
+            K._fail_closed(c, verdict)
+        assert getattr(refused.value, "status", None) == 503
+
+
+def test_a_gates_typed_questions_are_asked_alone_and_any_yes_holds():
+    from backend import org_rule_check as K
+
+    rule = {
+        "id": "r1",
+        "text": "Never share a customer's address.",
+        "questions": json.dumps([{"id": "address", "type": "yes_no", "ask": "Does it share a customer's address?"}]),
+    }
+    monitor = K.gate_monitor(rule)
+    assert monitor["then_map"]["rules"] == [{"if": {"address": "yes"}, "do": "hold"}]
+    assert MC.decide(monitor, {"address": {"noul": 0.9}})["action"] == "hold"
+    assert MC.decide(monitor, {"address": {"noul": 0.1}})["action"] == "pass"
+    assert K.gate_monitor({**rule, "questions": "[]"}) is None
+
+
+# ----------------------------------------------------------------------------- the API
+DRAFT = {
+    "name": "Vendor watch",
+    "questions": [{"id": "stuck", "type": "yes_no", "ask": "Is the vendor reply overdue?"}],
+    "then_map": {"rules": [{"if": {"stuck": "yes"}, "do": "wake_owner"}], "else": "leave_alone"},
+    "timer": {"kind": "quiet", "hours": 4},
+}
+
+
+def test_a_monitor_that_acts_is_previewed_by_the_same_person_before_it_is_saved(api, monkeypatch):
+    from backend.tests.helpers.api import headers
+
+    with api.app.state.store.transaction() as c:
+        X.bot(c, "builder")
+        X.bot(c, "manager")
+        X.pipeline(c, manager=MANAGER)
+        X.new_task(c, ANA, "Chase the vendor", assignee=BUILDER)
+    r = api.post("/api/v2/monitors/pipeline:general", json=DRAFT, headers=headers("ana-test"))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "preview_first", r.text
+    monkeypatch.setattr(T, "_engine", lambda store: None)
+    r = api.post("/api/v2/monitors/pipeline:general/preview", json={"draft": DRAFT}, headers=headers("ana-test"))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "decide_unconfigured", r.text
+    fake = Decide(lambda blob: {"stuck": "yes"})
+    monkeypatch.setattr(T, "_engine", lambda store: fake)
+    r = api.post("/api/v2/monitors/pipeline:general/preview", json={"draft": DRAFT}, headers=headers("ana-test"))
+    assert r.status_code == 200, r.text
+    assert [(x["action"], x["words"]) for x in r.json()["results"]] == [("wake_owner", {"stuck": "yes"})]
+    with api.app.state.store.read() as c:
+        assert (
+            c.execute("SELECT COUNT(*) FROM messages WHERE json_extract(refs, '$.monitor') IS NOT NULL").fetchone()[0]
+            == 0
+        )
+    r = api.post("/api/v2/monitors/pipeline:general", json=DRAFT, headers=headers("ana-test"))
+    assert r.status_code == 200, r.text
+    listed = api.get("/api/v2/monitors?on=pipeline:general", headers=headers("ana-test"))
+    assert listed.status_code == 200, listed.text
+    assert "Vendor watch" in json.dumps(listed.json())

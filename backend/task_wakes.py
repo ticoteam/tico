@@ -884,60 +884,17 @@ _LAST_RUN = (
 _LAST_ENDED = _LAST_RUN.replace("a.started_at IS NOT NULL", "a.started_at IS NOT NULL AND a.finished_at IS NOT NULL")
 
 
-def _marks(task: Row) -> tuple[int, int, int]:
-    """Where the task's visit last changed, by order: the newest attempts row, the newest messages row and the newest
-    start (`run_starts`) there were then (`visits.last_change_attempt`, `last_change_message`, `last_change_start`,
-    written by triggers whenever `last_change_at` is). A run or a wake with a larger rowid came after the change, and a
-    run with a larger start started after it, whatever the clock said when it was written."""
+def _since(task: Row) -> int:
+    """Where the task's visit last changed, by order: the newest messages row there was then
+    (`visits.last_change_message`, written by a trigger whenever `last_change_at` is). A wake with a larger rowid came
+    after the change, whatever the clock said when it was written."""
     visit: Row = task.get("visit") or {}
-    return (
-        int(visit.get("last_change_attempt") or 0),
-        int(visit.get("last_change_message") or 0),
-        int(visit.get("last_change_start") or 0),
-    )
+    return int(visit.get("last_change_message") or 0)
 
 
 def started(conn: "sqlite3.Connection", attempt: str) -> None:
-    """A run started: it takes the next start in order (`run_starts`), in the transaction that marks it started. The
-    run counts for the change that was current then (`runs_since`), whenever its lease was written."""
+    """A run started: it takes the next start in order (`run_starts`), in the transaction that marks it started."""
     conn.execute("INSERT OR IGNORE INTO run_starts (attempt_id) VALUES (?)", (attempt,))
-
-
-# A run started since the change: its start is newer than the visit's (`run_starts`), or, for a run that started with
-# no start row (before there were any, or written straight into attempts), its attempt row is newer. Each run's start
-# is looked up for that run (run_starts.attempt_id is unique), never gathered into a list of every start since the
-# mark: the runs read are the task's own (`_ON_TASK`). Bound: the start mark, then the attempt mark.
-_STARTED_SINCE = (
-    "a.started_at IS NOT NULL AND COALESCE((SELECT s.id > ? FROM run_starts s WHERE s.attempt_id = a.id), a.rowid > ?) "
-    f"AND NOT ({CREDIT_REFUSAL_SQL})"
-)
-
-
-def runs_since(conn: "sqlite3.Connection", task: Row, *, starting: bool = False, besides: str | None = None) -> int:
-    """How many bot runs started on this task since its visit last changed, whoever ran: the count the never-stuck
-    ladder holds to 7. Only a run that started counts (`started_at`), except a settled credit refusal before any work.
-    With `starting`, every lease still live that has not started yet counts too, whenever it was claimed: if it starts,
-    it starts after this change. "Since" is by order, not by the clock: a run belongs to the change that was current
-    when it started (`started`), so a lease claimed before a change and started after it is the new change's.
-    `besides` leaves one run out: the one asking whether it may start."""
-    attempt_mark, _, start_mark = _marks(task)
-    counted, args = (
-        f"({_STARTED_SINCE})",
-        list[object]([start_mark, attempt_mark]),
-    )
-    if starting:
-        counted = f"({counted} OR (a.state = 'leased' AND a.started_at IS NULL AND a.lease_until > ?))"
-        args.append(_h().now())
-    if besides:
-        counted += " AND a.id <> ?"
-        args.append(besides)
-    found = _read(conn, f"SELECT COUNT(*) {_RUNS}WHERE {counted} AND {_ON_TASK}", (*args, *_on_task(conn, task)))
-    return int(found[0]) if found else 0
-
-
-# Bot runs one visit may start between two changes: the owner's start and 3 tries, then the manager bot's 3 tries
-# (R1). Every run on the task counts, whoever it was for and whatever woke it.
-RUNS = 7
 
 
 @dataclass(frozen=True)
@@ -981,15 +938,14 @@ def may_start_decision(conn: "sqlite3.Connection", message: str | Row, attempt: 
 
     Every automatic start tied to a task on the engine is held: the engine's wakes, and any other message a person did
     not write (a scheduled occurrence's notice, a CI nudge, a task's news), retries included. Such a run may start only
-    while the task is open, not snoozed and not at level person, while its bot has a turn on it (`waiting_on.turns`;
-    a stage rule's tell to the owner bot, `STAGE_RULE`, and the owner's wake that what it filed ended, `FILED`, need
-    none), and while the visit has started fewer than 7 runs since it last changed, the leases about to start included.
-    An engine wake must also be about the task's open visit. When the run is held its queued job is canceled, here, and
+    while the task is open and not snoozed, and while its bot has a turn on it (`waiting_on.turns`; a stage rule's tell
+    to the owner bot, `STAGE_RULE`, a Monitor's wake of it, `MONITOR`, and the owner's wake that what it filed ended,
+    `FILED`, need none). How many runs a task gets is the claim's `task.auto_run` limit (backend/limits.py), which
+    defers a run, never drops it. An engine wake must also be about the task's open visit. When the run is held its queued job is canceled, here, and
     a message that came after the task ended says so once a day in the task's history (`ended_note`). Admit for a
     person's own message (their words always get an answer) and anything about no task on the engine. A message in a
     person's name they did not type themselves (the Assistant, Agent Ops, a token: hubdb.delegated) gets past a snooze,
-    a closed task and the turns, as theirs would, but not a person's level or the 7 runs: lifting those is the person's
-    own act. A quiet message is held like any other once it has a job. The rate limits are the claim's to charge
+    a closed task and the turns, as theirs would; it is still charged to `task.auto_run` and `bot.run`. A quiet message is held like any other once it has a job. The rate limits are the claim's to charge
     (turn_budgets.charge): this answers only whether the engine wants the run."""
     from . import task_engine as E
 
@@ -1033,7 +989,7 @@ def may_start_decision(conn: "sqlite3.Connection", message: str | Row, attempt: 
     ended = task["status"] in ("done", "closed")
     if ended:
         arrived_after_end(conn, task, str(found[5] or ""))
-    return Refuse("task_ended" if ended else "no_turn_or_runs", str(task["id"]))
+    return Refuse("task_ended" if ended else "no_turn", str(task["id"]))
 
 
 def arrived_after_end(conn: "sqlite3.Connection", task: Row, created_at: str) -> bool:
@@ -1110,28 +1066,20 @@ def _may_start(
 ) -> bool:
     from . import waiting_on as W
 
-    if named:  # in a person's name: only their level and the 7 runs hold it (may_start)
-        if not task.get("visit"):
-            return True
-        if (task["visit"].get("level") or "owner") == "person":
-            return False
-        return runs_since(conn, task, starting=True, besides=attempt) < RUNS
+    if named:  # in a person's name: nothing the engine holds stops it (may_start); the limits are the claim's
+        return True
     if task["status"] != "open" or task.get("snooze") or not task.get("visit"):
         return False
-    if (task["visit"].get("level") or "owner") == "person":
-        return False
     waits = None
-    ruled = kind in (STAGE_RULE, FILED) and bot == task.get("owner_id")
-    if ruled and kind == STAGE_RULE:
-        # A rule's tell runs with no turn of its own (a blocked task's waits are its blockers), not while a person holds
-        # the turn: a person's OK or answer asked since the wake was written comes first.
+    ruled = kind in (STAGE_RULE, FILED, MONITOR) and bot == task.get("owner_id")
+    if ruled and kind in (STAGE_RULE, MONITOR):
+        # A rule's or a Monitor's tell runs with no turn of its own (a blocked task's waits are its blockers), not
+        # while a person holds the turn: a person's OK or answer asked since the wake was written comes first.
         waits = W.of(conn, task)
         ruled = not (waits and waits[0].state == W.PERSON)
         if not ruled:
             return False
-    if not (ruled or _related(conn, task, bot, kind)) and bot not in W.turns(conn, task, waits):
-        return False
-    return runs_since(conn, task, starting=True, besides=attempt) < RUNS
+    return bool(ruled or _related(conn, task, bot, kind) or bot in W.turns(conn, task, waits))
 
 
 def _related(conn: "sqlite3.Connection", task: Row, bot: str, kind: str) -> bool:
@@ -1152,6 +1100,9 @@ FILED = "filed"
 # The wake key's kind for a stage rule's tell to the task's owner bot (stage_rule_timers._tell_owner): the rule judged
 # whose turn it is, and a blocked task, whose waits name only its blockers, is still its owner's to chase.
 STAGE_RULE = "stage_rule"
+# The wake key's kind for a Monitor's wake of the task's owner bot (backend/monitor_actions.py): the Monitor judged the
+# task its owner's to move, so its run needs no turn of its own, as a stage rule's does not.
+MONITOR = "monitor"
 # A job in one of these states may still start its run: its wake is not lost.
 LIVE_JOBS = ("queued", "leased", "running", "input", "stalled")
 
@@ -1165,9 +1116,7 @@ def lost(conn: "sqlite3.Connection", task: Row, actor: str | None, *, whole_visi
     if not H.is_bot(actor):
         return None
     visit: Row = task.get("visit") or {}
-    found = _read(
-        conn, _LOST, (*_range(f"{task['id']}:{visit.get('id')}"), 0 if whole_visit else _marks(task)[1], actor)
-    )
+    found = _read(conn, _LOST, (*_range(f"{task['id']}:{visit.get('id')}"), 0 if whole_visit else _since(task), actor))
     if not found or not found[3] or found[4] in LIVE_JOBS:
         return None
     taken = _read(conn, _TAKEN, (H.actor_id(actor), found[0], *_on_task(conn, task), found[2]))
@@ -1199,7 +1148,7 @@ def inbox(conn: "sqlite3.Connection", task: Row, actor: str | None) -> Row | Non
     if not H.is_bot(actor):
         return None
     visit: Row = task.get("visit") or {}
-    found = _read(conn, _inbox_sql(), (*_range(f"{task['id']}:{visit.get('id')}"), _marks(task)[1], actor))
+    found = _read(conn, _inbox_sql(), (*_range(f"{task['id']}:{visit.get('id')}"), _since(task), actor))
     return {"id": str(found[0]), "read_at": found[1], "at": found[2]} if found else None
 
 
@@ -1216,6 +1165,15 @@ def _inbox_sql() -> str:
         "AND COALESCE(json_extract(m.refs, '$.quiet'), 0) = 0 "
         f"AND json_extract(m.refs, '$.job') IS NULL AND {_reads_inbox()} ORDER BY m.rowid DESC LIMIT 1"
     )
+
+
+def woken_in_visit(conn: "sqlite3.Connection", task: Row, actor: str | None) -> bool:
+    """Whether this bot got any wake about the task's open visit, quiet ones aside: `lost`'s read over the whole
+    visit, which a pass reads for every task together (`prime`)."""
+    if not _h().is_bot(actor):
+        return False
+    visit: Row = task.get("visit") or {}
+    return bool(_read(conn, _LOST, (*_range(f"{task['id']}:{visit.get('id')}"), 0, actor)))
 
 
 def told_in_visit(conn: "sqlite3.Connection", task: Row, actor: str | None) -> str | None:
@@ -1341,7 +1299,7 @@ def _visit_id(row: Row) -> object:
 
 
 def prime(conn: "sqlite3.Connection", tasks: "Collection[Row]", bots: dict[str, set[str]]) -> None:
-    """Read together what `queued`, `inbox`, `lost`, `last_run`, `runs_since` and `task_cause` read for each of `tasks`
+    """Read together what `queued`, `inbox`, `lost`, `last_run` and `task_cause` read for each of `tasks`
     (`task_engine.task()` rows) and each of its bots (`bots`: task id -> actors), and keep it in the snapshot's read cache, where those
     functions find it: a pass over every open task reads a fixed number of statements, not a few a task. Each read is
     the one-task read over a list, so the cache holds what each one-task read returns, "nothing" included. A
@@ -1391,7 +1349,7 @@ def prime(conn: "sqlite3.Connection", tasks: "Collection[Row]", bots: dict[str, 
         return {(str(row[0]), int(row[1]), str(row[2])): tuple(row[3:-1]) for row in found}
 
     quiet = "COALESCE(json_extract(m.refs, '$.quiet'), 0) = 0"
-    mark = {t: _marks(row)[1] for t, row in rows.items()}
+    mark = {t: _since(row) for t, row in rows.items()}
     unread = newest(
         "m.id, m.read_at, m.created_at",
         {t: [mark[t]] for t in rows},
@@ -1445,22 +1403,6 @@ def prime(conn: "sqlite3.Connection", tasks: "Collection[Row]", bots: dict[str, 
     }
     RC.prime(conn, _LAST_RUN, {(slugs[a], *on[t]): ran.get((t, slugs[a])) for t in rows for a in asked[t]})
 
-    # `_STARTED_SINCE` for each task, over the runs on it.
-    since = {t: _marks(row) for t, row in rows.items()}
-    counts = dict(
-        conn.execute(
-            _runs_on("am", "sm", *_ON_COLUMNS) + "SELECT k.t, COUNT(*) FROM k JOIN on_k o ON o.t = k.t JOIN r ON "
-            "r.rid = o.rid WHERE r.started_at IS NOT NULL AND COALESCE((SELECT s.id > k.sm FROM run_starts s WHERE "
-            "s.attempt_id = r.id), r.rid > k.am) AND NOT r.credit_refused GROUP BY k.t",
-            (json.dumps([[since[t][0], since[t][2], *on[t]] for t in rows]),),
-        ).fetchall()
-    )
-    RC.prime(
-        conn,
-        f"SELECT COUNT(*) {_RUNS}WHERE ({_STARTED_SINCE}) AND {_ON_TASK}",
-        {(*_since_args(since[t]), *on[t]): (counts.get(t, 0),) for t in rows},
-    )
-
 
 def _runs_on(*columns: str) -> str:
     """`_listed` with two more tables: `on_k`, each task of `k` with the runs on it (`rid`), as `_ON_TASK` places them
@@ -1491,9 +1433,3 @@ def prime_holds(conn: "sqlite3.Connection", task_ids: list[str]) -> None:
         return
     holds = worktree_holds(conn, task_ids)
     RC.prime(conn, _TASK_WAIT, {(t,): (holds.get(t),) for t in task_ids})
-
-
-def _since_args(marks: tuple[int, int, int]) -> tuple[int, ...]:
-    """The two values `_STARTED_SINCE` binds, from `_marks`."""
-    attempt_mark, _, start_mark = marks
-    return (start_mark, attempt_mark)

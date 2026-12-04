@@ -12,14 +12,12 @@ crash only delays things until the next pass. For every open task it asks what i
 are on it:
 
 - Everything is met and there is room: the task moves.
-- A bot's turn: nothing while the bot has a live run or a wake queued for the task. Otherwise the ladder: the bot is
-  woken again 15 minutes after a run that finished (2 minutes after one that was cut off, or a wake that never ran),
-  then 15 minutes, then 50 minutes. After 3 tries with no change the pipeline's
-  manager bot gets the task on the same 3 tries; after those the ladder rests (level `person`): the task stays with its
-  bot and nobody more is woken for it. A quiet timer rule that covers its stage tells the manager
-  (backend/stage_rule_timers.py); with none, a person who reads it is asked (`ask_person`). It is in no person's list,
-  unless it waits on someone who may not open it: a person who reads it lets them in. If the task changed, the count
-  goes back to zero.
+- A bot's turn: nothing while the bot has a live run or a wake queued for the task. A wake that was lost is written
+  again once per change (`_recover`), and a run that was cut off (a crash, a limit) starts again once, 2 minutes after
+  it stopped (`_cut_off`). Nothing more: whether a stalled task needs its owner woken, its manager told or a person
+  asked is its Monitors' to judge (the default Stuck check, backend/stage_rule_timers.py). Under every Monitor is the
+  Quiet floor (`quiet_floor`): a bot's task with no activity and no Monitor action for 72 hours is put to a person who
+  reads it, once a week at most; with nobody who reads it, it is held for Health.
 - Paused, a person's turn, other tasks, room, by-hand stages and snoozed tasks: nothing. `waiting_on` shows them. A
   person's request is not held in a by-hand stage: it moves on when the next stage has room (`_requests`). Nobody
   is told that a stage has room.
@@ -34,7 +32,7 @@ are on it:
 
 A pass is one write transaction, opened by the caller. Each task is done on its own inside it: a task the check cannot
 work out is left as it was and named in `failures`, and the pass goes on to the next one. Doing a pass twice is
-harmless: every wake has a key made from the task's visit, the level, the try and when the task last changed.
+harmless: every wake has a key made from the task's visit and when the task last changed or its run stopped.
 
 The Heartbeat runs the pass in a read snapshot first (`check_read_first`), where every statement that would write is
 refused. Nearly every pass writes nothing (TIDY, Nov 19: 27 of 3,037 passes did something, each holding the write lock
@@ -68,7 +66,6 @@ from . import (
 from . import task_engine as E
 from . import task_requirements as R
 from . import waiting_on as W
-from .prompt_cache import CACHE_WARM_S
 
 if TYPE_CHECKING:
     from .store import Store
@@ -83,24 +80,11 @@ _batch: Any = batch_work
 storage_error: Callable[[BaseException], bool] = _batch.storage_error
 SYSTEM: str = E.SYSTEM
 
-# Seconds a bot is left alone after it stopped, before try 1, try 2 and try 3. The first gap is only for a run that was
-# cut off (a crash, a limit) or a wake that never ran: after a run that finished, the first look waits the second gap
-# (`_ladder`). After try 3 the task goes up a level once the first gap has passed. The third comes back while the bot's session is still cached (backend/prompt_cache.py).
-GAPS = (E.FIRST_TRY_S, 900, CACHE_WARM_S)
-TRIES = len(GAPS)
-# Bot runs one visit may start between two changes: the owner's start and 3 tries, then the manager bot's 3 tries.
-# Every run on the task counts, whoever it was for and whatever woke it (R1). The ladder holds to them, and the claim
-# of a job asks `task_wakes.may_start`, which holds the 7 at the moment a run starts.
-OWNER_RUNS = 1 + TRIES
-RUNS = task_wakes.RUNS
-assert RUNS == 1 + 2 * TRIES
-# Seconds a wake may sit unread in an outside agent's own inbox while it is on its way, as a queued one is. Past that the
-# agent has stopped reading, and the ladder goes on without it (`_unread_too_long`).
-INBOX_GRACE_S = 6 * 3600
 QUIET = 8  # tasks in a row that changed nothing before the pass reads ahead again (`check`)
 HOPS = 20  # stages one task is taken through in one pass, at most
 CUT_OFF = ("expired", "failed", "interrupted")
-MANAGER_HAS_IT = "It is yours now: do it, reassign it, ask a person, snooze it or close it."
+# A cut-off run older than this is not started again by the pass: its Monitors judge the task.
+CUT_OFF_WITHIN_S = 6 * 3600
 
 _OPEN = (
     "SELECT t.id FROM tasks t JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL "
@@ -147,15 +131,8 @@ def _usable(conn: "sqlite3.Connection", bot: str | None, seen: dict[str, str | N
 
 def _reads(conn: "sqlite3.Connection", actor: str | None, row: Row) -> bool:
     """Whether `actor` may read this task already. The engine never adds a reader (docs/dev/pipelines-v3.md: private
-    tasks, "Who can see them doesn't change"), so on a private task the ladder skips a manager bot that cannot read it,
-    and a bot that cannot read it is never woken: the ladder rests."""
+    tasks, "Who can see them doesn't change"), so a bot that cannot read a private task is never woken for it."""
     return bool(actor) and bool(_h().task_private_readable(conn, actor, row))
-
-
-def _manager(conn: "sqlite3.Connection", row: Row, seen: dict[str, str | None]) -> str | None:
-    """The pipeline's manager bot when it can take this task now: it can run, and it reads the task."""
-    manager: str | None = _part(row, "pipeline").get("manager_id")
-    return manager if _usable(conn, manager, seen) and _reads(conn, manager, row) else None
 
 
 # ----------------------------------------------------------------------------- the pass
@@ -167,14 +144,14 @@ def check(
     plan: "_Plan | None" = None,
     redo: "Redo | None" = None,
 ) -> dict[str, int]:
-    """One pass. Returns what it did: snoozes ended, tasks moved, bots woken, tasks handed to a manager bot, tasks
-    whose ladder rests (`to_person`). A task that raised is rolled back on its own and added to
+    """One pass. Returns what it did: snoozes ended, tasks moved, bots woken, quiet tasks put to a person
+    (`flagged`). A task that raised is rolled back on its own and added to
     `failures` with its error; without the list, the error is raised. `plan` is the read pass's (`check_read_first`):
     it notes each unit of the pass (a task, a step) that asked to write. `redo` runs only the units a read pass
     noted, each read again, under the write lock."""
     H = _h()
     at: str = now or H.now()
-    done = {"snoozes_ended": 0, "moved": 0, "woken": 0, "to_manager": 0, "to_person": 0}
+    done = {"snoozes_ended": 0, "moved": 0, "woken": 0, "flagged": 0}
     seen: dict[str, str | None] = {}
 
     def unit(key: str) -> AbstractContextManager[None]:
@@ -191,7 +168,7 @@ def check(
             question_marks.clear_gone(conn)
     from . import dream_auto  # lazy: dream_auto reads the views, which read this module
 
-    # An auto dream that never ran goes quietly: nobody waits on it, and the ladder passes it over (_OPEN).
+    # An auto dream that never ran goes quietly: nobody waits on it, and the pass passes it over (_OPEN).
     stamp = H.parse_ts(at)
     if stamp is not None and runs("close_stale"):
         with unit("close_stale"):
@@ -208,12 +185,12 @@ def check(
     todo = [(str(found[0]), True) for found in due]
     if redo is None:
         todo += [(str(found[0]), False) for found in conn.execute(_OPEN).fetchall()]
-        # The open tasks the ladder does not check (by hand, blocked, snoozed): only their wait spans are kept, from
+        # The open tasks the pass does not check (by hand, blocked, snoozed): only their wait spans are kept, from
         # the same first read.
         listed = {each for each, _ in todo}
         others = [str(found[0]) for found in conn.execute(wait_spans.OPEN_TASKS) if str(found[0]) not in listed]
     else:
-        # Only the tasks the read pass would have written for, each still one the ladder checks: no whole-hub read
+        # Only the tasks the read pass would have written for, each still one the pass checks: no whole-hub read
         # under the write lock.
         mine = set(redo.tasks)
         todo = [each for each in todo if each[0] in mine]
@@ -251,12 +228,12 @@ def check(
                     done["snoozes_ended"] += 1
                 else:
                     read = read or _read(conn, task_id, seen)  # the one read `_one` and the span check share
-                    handed = (done["to_manager"], done["to_person"])
+                    flagged = done["flagged"]
                     _one(conn, task_id, at, done, seen, live, read)
                     # A flip no write made (checks finished, out of credit, room). What was read still holds after a
-                    # wake; a hand-off down the ladder can change whose turn it is, so then the task is read again. A
+                    # wake; a ❓ the Quiet floor asked can change who it waits on, so then the task is read again. A
                     # move synced its own span.
-                    fresh = handed == (done["to_manager"], done["to_person"])
+                    fresh = flagged == done["flagged"]
                     wanted[task_id] = wait_spans.want_of(conn, task_id, read if fresh else None)
             except Exception as error:
                 # SQLite may already have ended the transaction (a full disk, an I/O error): that stops the pass.
@@ -274,8 +251,8 @@ def check(
         quiet = quiet + 1 if conn.total_changes == changes else 0
 
     def room() -> int:
-        # The queued requests are among the open tasks the ladder does not check: read with them, as one read (nothing
-        # more when the ladder's read ahead took them already and nothing was written since).
+        # The queued requests are among the open tasks the pass does not check: read with them, as one read (nothing
+        # more when the pass's read ahead took them already and nothing was written since).
         W.prime(conn, others)
         return _requests(conn)
 
@@ -793,107 +770,46 @@ def _one(
             if not E.advance(conn, task_id):
                 break
         return
-    level: str = row["visit"].get("level") or "owner"
-    if level != "person" and W.unreadable(conn, row, standings):
-        # It waits on someone who may not open it (a stage edited to ask them, its readers narrowed): nothing they can
-        # do and no time to wait out. The ladder rests, and a person who reads it is asked to let them in.
-        _to_person(conn, row, level, done)
+    if W.unreadable(conn, row, standings):
+        # It waits on someone who may not open it: its first wait names a person who reads it and can let them in
+        # (waiting_on.of), and a private task nobody who reads it can move is held for Health (`rules_hold`, rule 3).
         return
-    _ladder(conn, row, waits, E.progress_mark(conn, row["visit"]["id"], standings), at, done, seen, live)
+    _keep(conn, row, waits, E.progress_mark(conn, row["visit"]["id"], standings), at, done, live)
 
 
-# ----------------------------------------------------------------------------- the ladder
-def _ladder(
+# ----------------------------------------------------------------------------- mechanical housekeeping
+def _keep(
     conn: "sqlite3.Connection",
     row: Row,
     waits: list[W.Wait],
     mark: str,
     at: str,
     done: dict[str, int],
-    seen: dict[str, str | None],
     live: set[str],
 ) -> None:
-    H = _h()
+    """What the pass does for an open task that did not move: a change nothing announced is noted (`E.changed`), every
+    bot with a turn gets back a wake it lost (`_recover`), a run that was cut off starts again once (`_cut_off`), and
+    a bot's task quiet for QUIET_FLOOR_S is put to a person once (`quiet_floor`). Whether a stalled task needs more is
+    its Monitors' to judge (the Stuck check, backend/stage_rule_timers.py), never a count of tries here."""
     visit = row["visit"]
-    level: str = visit.get("level") or "owner"
     kept = visit.get("progress_mark")
     if kept is None:
         conn.execute("UPDATE visits SET progress_mark=? WHERE id=?", (mark, visit["id"]))
     elif kept != mark:
-        # The task changed and nothing announced it: a bot did part of the work in a run. No try is counted, and the
-        # check looks again after the first gap.
+        # The task changed and nothing announced it: a bot did part of the work in a run, or its checks finished.
+        if _settling(conn, row, waits, at, live):
+            return  # read again on a later pass, once the run's own writes have settled
         E.changed(conn, row["id"], SYSTEM)
+        _turn_back(conn, str(row["id"]), waits, at, done, live)
         return
-    if level == "person" and visit.get("next_try_at"):
-        _rested_due(conn, row)
-        return
-    # Whoever has the task's own work, before a bot that was only asked for an OK or an answer; the manager bot at
-    # level manager.
     target = W.turn(conn, row, waits)
-    manager = _manager(conn, row, seen)
-    if target and ((level == "manager" and not manager) or (is_bot(target) and not _reads(conn, target, row))):
-        # The manager bot cannot take it any more, or the bot whose turn it is cannot read this private task: the
-        # ladder rests.
-        _to_person(conn, row, level, done)
-        return
     epoch: str = visit.get("last_change_at") or visit["entered_at"]
-    tries = int(visit.get("tries") or 0)
-    # Before the ladder tries anyone, every bot that has a turn gets back a wake it lost (R3).
-    woken, spent_by = _recover(conn, row, target, waits, level, tries, epoch, at, done, live)
-    if not target or target in woken:
-        return
-    if task_wakes.live_run(conn, row, target, at, live) or task_wakes.queued(conn, row["id"], target):
-        return
-    inbox = task_wakes.inbox(conn, row, target)
-    if inbox and not inbox["read_at"]:
-        # A bot that reads its own inbox has not read its wake yet: it is on its way, as a queued one is, for
-        # INBOX_GRACE_S. Past that it has stopped reading: the task goes up, to the manager bot or a person.
-        if _unread_too_long(inbox, at):
-            why = f"{_name(conn, target)} has not read its wake on this task for {INBOX_GRACE_S // 3600} h."
-            if level == "owner" and manager and manager != target:
-                _to_manager(conn, row, manager, why, at, done)
-            else:
-                _to_person(conn, row, level, done)
-        return
-    read: str | None = inbox["read_at"] if inbox else None  # it took its wake then, and nothing ran on the engine
-    spent = target in spent_by  # its wake for this try was lost twice: the try is spent
-    last = task_wakes.last_run(conn, row, target)
-    gap = GAPS[tries] if tries < TRIES else GAPS[0]
-    if tries == 0 and (last or {}).get("state") == "completed":
-        # Its last run finished and said where it stands: no wake 2 minutes on (it stopped on purpose, and a wake that
-        # soon finds nothing new). The first look waits the second gap. A run cut off (a crash, a limit) or a wake that
-        # never ran keeps the 2 minutes.
-        gap = GAPS[1]
-    due: str | None = visit.get("next_try_at")
-    if not due:
-        conn.execute("UPDATE visits SET next_try_at=? WHERE id=?", (H.shift(at, seconds=gap), visit["id"]))
-        return
-    stopped: str | None = (last or {}).get("finished_at") or read
-    if stopped and not _snoozed_since(conn, visit, stopped):
-        due = max(due, str(H.shift(stopped, seconds=gap)))  # the gap runs from when the bot stopped, or read its wake
-    if at < due:
-        return
-    runs = task_wakes.runs_since(conn, row)
-    cut_off = bool(last) and (last or {}).get("state") in CUT_OFF
-    if level == "owner" and tries == 0 and not runs and not read and not spent:
-        # Nothing has taken a wake since the task last changed (it changed during a run, and nothing announced it):
-        # this wake starts it again and is not a try. A try is counted only after a run that started since the change
-        # ended without one, or a wake the bot read in its own inbox (R3). The count of runs stays what really ran.
-        lead = "Your last run on this task was cut off." if cut_off else "This task is not finished. Carry on."
-        if _wake(conn, row, target, lead, level, 0, epoch):
-            conn.execute("UPDATE visits SET next_try_at=? WHERE id=?", (H.shift(at, seconds=GAPS[0]), visit["id"]))
-            done["woken"] += 1
-            return
-        # This change's free wake was written already and no run came of it: the try is spent, below.
-    if tries < TRIES and runs < (OWNER_RUNS if level == "owner" else RUNS):
-        lead = "Your last run on this task was cut off." if cut_off else "You stopped before this task was finished."
-        if level == "manager" and tries == 0:
-            lead = f"{_name(conn, row.get('owner_id'))} could not take this task further. {MANAGER_HAS_IT}"
-        _try(conn, row, target, level, tries + 1, f"{lead} Try {tries + 1} of {TRIES}.", at, epoch, done)
-    elif level == "owner" and manager and manager != target and runs < RUNS:
-        _to_manager(conn, row, manager, f"{_name(conn, target)} stopped {TRIES} times without finishing it.", at, done)
-    else:
-        _to_person(conn, row, level, done)
+    woken = _recover(conn, row, target, waits, epoch, at, done, live)
+    if target and target not in woken and _reads(conn, target, row):
+        _cut_off(conn, row, target, at, done, live)
+    if woken or (target and task_wakes.queued(conn, str(row["id"]), target)):
+        return  # a wake on its way is the bot's next go: the Quiet floor waits for what it does
+    quiet_floor(conn, row, waits, at, done)
 
 
 def _recover(
@@ -901,24 +817,22 @@ def _recover(
     row: Row,
     target: str | None,
     waits: list[W.Wait],
-    level: str,
-    tries: int,
     epoch: str,
     at: str,
     done: dict[str, int],
     live: set[str],
-) -> tuple[set[str], set[str]]:
+) -> set[str]:
     """Write again the lost wake of every bot that has a turn and is not on it: no live run, no queued wake, no wake
-    unread in its own inbox. The same words, on this pass, and nothing is counted (R3). Once per bot, level, try and
-    change: when that one is lost too, the bot's try is spent. A bot named on an ask that was never woken for it (the
-    ask came while a person had the task) gets that wake now. Returns the bots woken, and those whose try is spent.
+    unread in its own inbox. The same words, once per bot and change (the key holds the change): when that one is lost
+    too, nothing more is written until the task changes, and its Monitors and the Quiet floor see it stall. A bot named
+    on an ask that was never woken for it (the ask came while a person had the task) gets that wake now. Returns the
+    bots woken.
 
-    For the bot the ladder tries (`target`) a wake is lost only since the last change: after a change the ladder wakes
-    it anyway. Any other bot (one named on an OK or an answer) is woken by nothing else, so its newest wake in the
-    whole visit counts: it gets a turn back only when the task leaves a person or a snooze ends."""
+    For the bot whose turn it is (`target`) a wake is lost only since the last change: after a change the change's own
+    wake is the one that counts. Any other bot (one named on an OK or an answer) is woken by nothing else, so its newest
+    wake in the whole visit counts: it gets a turn back only when the task leaves a person or a snooze ends."""
     visit = row["visit"]
     woken: set[str] = set()
-    spent: set[str] = set()
     for bot in sorted(W.turns(conn, row, waits)):
         if task_wakes.live_run(conn, row, bot, at, live) or task_wakes.queued(conn, row["id"], bot):
             continue
@@ -928,11 +842,11 @@ def _recover(
         lost = task_wakes.lost(conn, row, bot, whole_visit=bot != target)
         if not lost:
             asks = [w.requirement_id for w in waits if w.who == bot and w.ask and w.requirement_id]
-            if any([task_wakes.ask(conn, row, R.get(conn, rid), bot) for rid in asks]):
+            if any([task_wakes.ask(conn, row, R.get(conn, rid), bot) for rid in asks]) or _first_turn(conn, row, bot):
                 done["woken"] += 1
                 woken.add(bot)
             continue
-        key = f"{row['id']}:{visit['id']}:lost:{_slug(bot)}:{level}:{tries}:{epoch}"
+        key = f"{row['id']}:{visit['id']}:lost:{_slug(bot)}:{epoch}"
         # The lost wake's references ride on (an automation's run and step, what woke it), so the run on the new one
         # is still that work: its turn answers the automation and is charged to it.
         refs = lost["refs"]
@@ -943,8 +857,6 @@ def _recover(
             bot,
             visit,
             lost["body"],
-            level=level,
-            try_n=tries,
             wake_key=key,
             refs=refs,
             trigger=trigger,
@@ -952,26 +864,79 @@ def _recover(
         ):
             done["woken"] += 1
             woken.add(bot)
-        else:
-            spent.add(bot)
-    return woken, spent
+    return woken
 
 
-def _unread_too_long(inbox: Row, at: str) -> bool:
-    """Whether an outside agent's wake has sat unread in its inbox past INBOX_GRACE_S."""
-    written = inbox.get("at")
-    return bool(written) and str(written) <= str(_h().shift(at, seconds=-INBOX_GRACE_S))
+def _first_turn(conn: "sqlite3.Connection", row: Row, bot: str) -> bool:
+    """A bot whose turn came with no wake at all in this visit (it was Paused on a cause a person fixed, Connect
+    GitHub) is woken once for the visit. True when it was."""
+    if task_wakes.woken_in_visit(conn, row, bot) or not _reads(conn, bot, row):
+        return False
+    visit = row["visit"]
+    key = f"{row['id']}:{visit['id']}:turn:{_slug(bot)}"
+    text = task_wakes.body(conn, row, "It is your turn on this task now.", to=bot)
+    return bool(task_wakes.add(conn, row, bot, visit, text, wake_key=key))
 
 
-def _rested_due(conn: "sqlite3.Connection", row: Row) -> None:
-    """A task resting at level `person` that is due again: a snooze of it ended, or it rested on an install whose quiet
-    timer rule (which would have told the manager) retired before telling (migration 20261203210802_retire_while_here
-    marks those). It is asked about once, as `_to_person` asks, when no manager hears of it and nothing is asked yet:
-    the due time is cleared first, so a later pass leaves it be."""
-    conn.execute("UPDATE visits SET next_try_at=NULL WHERE id=?", (row["visit"]["id"],))
-    rested = E.task(conn, row["id"]) or row
-    if not W.unreadable(conn, rested, R.standings(conn, rested)) and not manager_hears(conn, rested):
-        ask_person(conn, rested)
+def _cut_off(conn: "sqlite3.Connection", row: Row, target: str, at: str, done: dict[str, int], live: set[str]) -> None:
+    """A run cut off before it could say where the task stands (a crash, a limit, a lease that expired) starts again
+    once, E.FIRST_TRY_S after it stopped, when nothing else is on the way: no live run, no queued wake, no wake unread
+    in the bot's own inbox. Once per cut-off run (the key holds when it stopped), and only within CUT_OFF_WITHIN_S of
+    it: an older one is its Monitors' to judge. The run it starts is an automatic run like any other, charged to
+    `task.auto_run` at its claim, so a task whose runs keep failing waits behind that limit, never loops."""
+    H = _h()
+    if task_wakes.live_run(conn, row, target, at, live) or task_wakes.queued(conn, row["id"], target):
+        return
+    inbox = task_wakes.inbox(conn, row, target)
+    if inbox and not inbox["read_at"]:
+        return
+    last = task_wakes.last_run(conn, row, target) or {}
+    stopped = str(last.get("finished_at") or "")
+    if last.get("state") not in CUT_OFF or not stopped:
+        return
+    if at < str(H.shift(stopped, seconds=E.FIRST_TRY_S)) or stopped < str(H.shift(at, seconds=-CUT_OFF_WITHIN_S)):
+        return
+    visit = row["visit"]
+    key = f"{row['id']}:{visit['id']}:cut_off:{_slug(target)}:{stopped}"
+    text = task_wakes.body(conn, row, "Your last run on this task was cut off. Carry on.", to=target)
+    if task_wakes.add(conn, row, target, visit, text, wake_key=key):
+        done["woken"] += 1
+
+
+def _turn_back(
+    conn: "sqlite3.Connection", task_id: str, waits: list[W.Wait], at: str, done: dict[str, int], live: set[str]
+) -> None:
+    """The task changed with nobody announcing it while its bot was not running (its PR's checks finished failed, a
+    source moved, its PR was closed by hand): the turn is the bot's again and nothing told it, so it is woken once for
+    this change, never sooner than E.FIRST_TRY_S after its last run ended (`_settling`)."""
+    row = E.task(conn, task_id)
+    if not row:
+        return
+    target = W.turn(conn, row, waits)
+    if not target or not _reads(conn, target, row):
+        return
+    if task_wakes.live_run(conn, row, target, at, live) or task_wakes.queued(conn, task_id, target):
+        return
+    inbox = task_wakes.inbox(conn, row, target)
+    if inbox and not inbox["read_at"]:
+        return
+    visit = row["visit"]
+    epoch = visit.get("last_change_at") or visit["entered_at"]
+    key = f"{task_id}:{visit['id']}:changed:{_slug(target)}:{epoch}"
+    text = task_wakes.body(conn, row, "This task changed since your last run and is not finished. Carry on.", to=target)
+    if task_wakes.add(conn, row, target, visit, text, wake_key=key):
+        done["woken"] += 1
+
+
+def _settling(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: str, live: set[str]) -> bool:
+    """Whether an unannounced change is held for a later pass: the bot whose turn it is stopped running less than
+    E.FIRST_TRY_S ago, so its run's last writes (a push, a PR it opened) may still be landing. Held, the change is read
+    once they have, and wakes the bot at most once for all of them (`_turn_back`), never once per write."""
+    target = W.turn(conn, row, waits)
+    if not target or task_wakes.live_run(conn, row, target, at, live):
+        return False
+    stopped = str((task_wakes.last_run(conn, row, target) or {}).get("finished_at") or "")
+    return bool(stopped) and at < str(_h().shift(stopped, seconds=E.FIRST_TRY_S))
 
 
 def _slug(actor: str) -> str:
@@ -979,159 +944,92 @@ def _slug(actor: str) -> str:
     return str(_h().actor_id(actor))
 
 
-def _snoozed_since(conn: "sqlite3.Connection", visit: Row, since: str) -> bool:
-    """A snooze of this visit ended after `since`: the task was set aside after the bot stopped, so its next try is due
-    at once, with no gap."""
-    from . import read_cache
+# ----------------------------------------------------------------------------- the Quiet floor
+# A bot's open task with no activity and no Monitor action for this long is put to a person once (`quiet_floor`).
+QUIET_FLOOR_S = 72 * 3600
+QUIET_FLAG = "quiet.flag"  # the limited action: one Needs-you line a task a week (backend/limits.py)
+QUIET_UNREACHABLE = "quiet.unreachable"  # the event: no person who reads the task can be asked (rules_hold rule 3)
+MONITOR_UNREACHABLE = "monitor.unreachable"  # the same, found by a Monitor's ask (monitor_actions.UNREACHABLE)
+QUIET_ASK = "Quiet for {days} days on {stage}: {what}. Can you look at it or tell me what to do?"
+QUIET_WHY = "Nothing has happened on this task for three days and no Monitor acted on it."
+# A task's last activity besides its visit's own marks: someone other than Tico wrote in its room (not a Monitor's own
+# note: `refs.monitor`), or a snooze of this visit ended.
+_LAST_ACTIVE = (
+    "SELECT MAX(COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.conversation_id = t.conversation_id "
+    "AND m.sender_id <> 'keeper' AND json_extract(m.refs, '$.monitor') IS NULL), ''), "
+    "COALESCE((SELECT MAX(z.ended_at) FROM snoozes z WHERE z.task_id = t.id AND z.visit_id = ?), '')) "
+    "FROM tasks t WHERE t.id = ?"
+)
+# Any Monitor's action on the target that was not to leave it alone (monitor_checks.last_acted_at).
+_MONITOR_ACTED = "SELECT 1 FROM monitor_checks WHERE target_id=? AND last_acted_at > ? LIMIT 1"
 
-    found = cast("Any", read_cache).one(conn, _SNOOZE_ENDED, (visit["id"],))  # read for many ahead
-    return bool(found and found[0] and str(found[0]) > since)
 
-
-def _wake(conn: "sqlite3.Connection", row: Row, target: str | None, lead: str, level: str, n: int, epoch: str) -> bool:
-    key = f"{row['id']}:{row['visit']['id']}:{level}:{n}:{epoch}"
-    text = task_wakes.body(conn, row, lead, to=target)
-    return bool(task_wakes.add(conn, row, target, row["visit"], text, level=level, try_n=n, wake_key=key))
-
-
-def _try(
-    conn: "sqlite3.Connection",
-    row: Row,
-    target: str | None,
-    level: str,
-    n: int,
-    lead: str,
-    at: str,
-    epoch: str,
-    done: dict[str, int],
-) -> None:
-    """Try `n` of 3 at this level. It is counted whether or not the wake could be written, so the ladder always
-    climbs."""
+def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: str, done: dict[str, int]) -> bool:
+    """The floor under every Monitor: a task whose turn is a bot's (its first wait is BOT or PAUSED; never a snoozed
+    or blocked one, which the pass does not read), with no activity for QUIET_FLOOR_S and no Monitor action other than
+    leaving it alone in that time, is put to a person who reads it (`waiting_on.person_for`) with one ❓ in their Needs
+    you, at most once a week a task (limits `quiet.flag`). A Monitor's repeated "leave it alone" never hides a task
+    for ever. With nobody who reads it, it is held for Health (`QUIET_UNREACHABLE`, rules_hold rule 3). A task already
+    asking a person (an open ❓) is not asked again, nor is one held on a cause a person fixes first (`Wait.fix`,
+    Connect GitHub): that person has its row in Needs you already. Returns whether it asked."""
     H = _h()
-    if _wake(conn, row, target, lead, level, n, epoch):
-        done["woken"] += 1
-    look = H.shift(at, seconds=GAPS[n]) if n < TRIES else at
-    conn.execute("UPDATE visits SET tries=?, next_try_at=? WHERE id=?", (n, look, row["visit"]["id"]))
-    _event(conn, row["id"], "woken_again", None, target, {"level": level, "try": n})
-
-
-def _to_manager(
-    conn: "sqlite3.Connection", row: Row, manager: str | None, why: str, at: str, done: dict[str, int]
-) -> None:
-    """Hand the task to the pipeline's manager bot, told who tried and what is missing: its first of 3 tries. A wake
-    still queued for a bot that has no turn now is canceled: it would start a run about a turn that is over. A bot
-    named on an OK or an answer that still waits keeps its wake (R2). A live run goes on. When the visit has used its
-    7 runs since the last change, the ladder rests instead."""
-    visit = row["visit"]
-    epoch: str = visit.get("last_change_at") or visit["entered_at"]
-    if task_wakes.runs_since(conn, row) >= RUNS:
-        _to_person(conn, row, visit.get("level") or "owner", done)
-        return
-    conn.execute("UPDATE visits SET level='manager', tries=0, next_try_at=? WHERE id=?", (at, visit["id"]))
-    handed = E.task(conn, row["id"]) or row
-    task_wakes.drop(conn, row["id"], keep=W.turns(conn, handed) | {str(manager)})
-    _event(conn, row["id"], "ladder", visit.get("level") or "owner", "manager", {"why": why})
-    done["to_manager"] += 1
-    lead = f"{why} {MANAGER_HAS_IT} Try 1 of {TRIES}."
-    _try(conn, handed, manager, "manager", 1, lead, at, epoch, done)
-
-
-def _to_person(conn: "sqlite3.Connection", row: Row, level: str, done: dict[str, int]) -> None:
-    """The ladder's last step: it rests (level `person`). Nothing more is woken for the task until it changes, and
-    every wake still queued for it is canceled; a live run goes on. The task stays with its bot (waiting_on.holder)
-    and a quiet timer rule over its stage tells the pipeline's manager. When none can reach a manager
-    (`manager_hears`), a person who reads it is asked instead, by the bot that stalled (`ask_person`), so a stopped
-    task always reaches someone. A task that waits on someone who may not open it is in the list of `_person`, who may
-    let them in."""
-    visit = row["visit"]
-    person = _person(conn, row)
-    unread = bool(W.unreadable(conn, row, R.standings(conn, row)))
-    conn.execute("UPDATE visits SET level='person', person_id=?, next_try_at=NULL WHERE id=?", (person, visit["id"]))
-    task_wakes.drop(conn, row["id"])
-    _event(conn, row["id"], "ladder", level, "person", {"person": person})
-    done["to_person"] += 1
-    stopped = E.task(conn, row["id"]) or row
-    if not unread and not manager_hears(conn, stopped):
-        ask_person(conn, stopped)
-
-
-# The question a stopped task's bot asks a person when no manager hears of it, in its own voice (only bots write
-# questions): a first line that says what is asked, then why, no paths (hubdb_text.plain_ask_refusal). `{who}` is "I" from the
-# stalled bot, or the bot's name when Agent Ops asks for it.
-STUCK_ASK = "{who} stuck on {stage}: {line}. Can you help or tell me what to do?"
-STUCK_LINES = {
-    "stopped": "{me} stopped 3 times without finishing",
-    "unanswered": "{me} could not answer your ask",
-    "other": "nothing has moved it",
-}
-STUCK_WHY = "The ladder tried it and no manager can take it. Reply to try again, or close it."
-
-
-def manager_hears(conn: "sqlite3.Connection", row: Row) -> bool:
-    """Whether a quiet timer rule will tell a manager about this stopped task (backend/stage_rule_timers.py): a bot owns
-    it, it waits on a bot, an active quiet rule covers its stage, and the pipeline has a manager bot that is not its
-    owner and may read it."""
-    waits = W.of(conn, row)
-    if not is_bot(row.get("owner_id")):
+    if not waits or waits[0].state not in (W.BOT, W.PAUSED) or waits[0].fix:
         return False
-    if not is_bot(W.turn(conn, row, waits, resting=True)):
-        return False
-    timers: Any = stage_rule_timers
-    task = {"id": row["id"], "pipeline_id": row.get("pipeline_id"), "stage_id": row.get("stage_id")}
-    quiet = [r for r in timers.rules(conn) if r["timer_kind"] == "quiet" and r["then"] != "tell_owner"]
-    if not any(timers._in_scope(rule, task) for rule in quiet):
-        return False
-    return bool(timers._manager(conn, {**task, "owner_id": row.get("owner_id")}))
-
-
-def ask_person(conn: "sqlite3.Connection", row: Row) -> str | None:
-    """The stopped task's bot asks a person who reads it what to do: its owner when a person owns it, else the person it
-    falls to (`_person`). The bot that stalled asks, in its own words, with a ❓ on the task's chat
-    (backend/question_marks.py); when it cannot run, Agent Ops asks for it. Once per stop: a task with an open ❓ is not
-    asked again. The ❓ keeps the ladder stopped; the person's reply is a change, which starts it again. Returns the
-    ❓'s wait id (`qmark:<id>`), or None when nobody can ask or be asked."""
     visit = row["visit"]
-    kept = visit.get("person_id")
+    since = str(H.shift(at, seconds=-QUIET_FLOOR_S))
+    if max(str(visit.get("entered_at") or ""), str(visit.get("last_change_at") or "")) > since:
+        return False  # the cheap read first: most tasks moved within the three days
+    found = conn.execute(_LAST_ACTIVE, (visit["id"], row["id"])).fetchone()
+    if found and str(found[0] or "") > since:
+        return False
+    if _monitors_ready(conn) and conn.execute(_MONITOR_ACTED, (row["id"], since)).fetchone():
+        return False
     if question_marks.on_task(conn, row["id"]):
-        return None
-    owner = row.get("owner_id")
-    person = owner if is_human(owner) and R.active_person(conn, owner) else _person(conn, row)
+        return False
+    person = W.person_for(conn, row)
     if not person:
-        return None  # no person reads it: held, and Health counts it (rules_hold rule 3)
-    waits = W.of(conn, row)
-    stalled = W.turn(conn, row, waits, resting=True)
-    bot = stalled if is_bot(stalled) else owner if is_bot(owner) else None
-    kind = ("unanswered" if is_human(owner) else "stopped") if is_bot(stalled) else "other"
+        if not conn.execute(
+            "SELECT 1 FROM events WHERE action=? AND target=? AND json_extract(detail, '$.visit')=? LIMIT 1",
+            (QUIET_UNREACHABLE, row["id"], visit["id"]),
+        ).fetchone():
+            H.event(conn, H.TICO_ACTOR, QUIET_UNREACHABLE, row["id"], {"visit": visit["id"]})
+        return False
+    from . import limits
+
+    stamp = limits.ms(at)
+    week = stamp // (limits.WINDOWS["wk"] * 1000)
+    key = f"quiet:{row['id']}:{visit['id']}:{week}"
+    taken = limits.take(conn, key, {f"task:{row['id']}": QUIET_FLAG}, now_ms=stamp)
+    if not isinstance(taken, limits.Admit) or taken.already:
+        return False
+    owner = row.get("owner_id")
+    bot = waits[0].who if is_bot(waits[0].who) else owner if is_bot(owner) else None
     author = bot if bot and _usable(conn, bot, {}) else _agent_ops(conn) or bot
     if not author:
-        return None
-    me = "I" if author == bot else str(_name(conn, bot)) if bot else "This task"
-    said = STUCK_LINES[kind].format(me=me)
-    who = "I'm" if author == bot else f"{_name(conn, bot)} is" if bot else "This task is"
-    line = STUCK_ASK.format(who=who, stage=row["stage"]["name"], line=said)
-    H = _h()
+        return False
+    days = QUIET_FLOOR_S // 86_400
+    what = "I stopped without finishing it" if author == bot else f"{_name(conn, bot)} stopped without finishing it"
+    line = QUIET_ASK.format(days=days, stage=row["stage"]["name"], what=what)
     try:
-        asked = question_marks.ask(conn, author, str(row["id"]), person, f"{line}\n\n{STUCK_WHY}", checked=False)
+        question_marks.ask(
+            conn, author, str(row["id"]), person, f"{line}\n\n{QUIET_WHY}", checked=False, refs={"monitor": "quiet"}
+        )
     except H.Refused:
-        return None  # they left, or the chat is not theirs to read: what they see there is the way in
-    # The ❓ is a change, which starts the ladder again: it stays stopped until the person replies.
-    conn.execute("UPDATE visits SET level='person', person_id=?, next_try_at=NULL WHERE id=?", (kept, visit["id"]))
-    task_wakes.drop(conn, row["id"])
-    return question_marks.wait_id(asked)
+        return False  # they left, or the chat is not theirs to read: what they see there is the way in
+    _event(conn, row["id"], "quiet_floor", None, person, {"days": days})
+    done["flagged"] += 1
+    return True
+
+
+def _monitors_ready(conn: "sqlite3.Connection") -> bool:
+    """Whether the database has `monitor_checks` (a hub from before the Monitors release does not)."""
+    return bool(_h()._has_table(conn, "monitor_checks"))
 
 
 def _agent_ops(conn: "sqlite3.Connection") -> str | None:
     """Agent Ops, when the company has it and it can run: it asks for a stalled bot that cannot."""
     bot = "bot:" + str(_h().FLEET_MAINTAINER)
     return bot if _usable(conn, bot, {}) else None
-
-
-def _person(conn: "sqlite3.Connection", row: Row) -> str | None:
-    """The person a task falls to: `waiting_on.person_for`, the one selection the turn read and this check share. On a
-    private task, one who may read it already (its reader list's groups by their members); nobody is made a reader.
-    With no such person, None: it goes to no person and takes no bot turns; Health counts it for the company's owner
-    and Admins without naming it, and the rules check reports it held for that cause."""
-    return W.person_for(conn, row)
 
 
 # ----------------------------------------------------------------------------- the rules that hold at all times
@@ -1182,26 +1080,27 @@ def rules_hold(conn: "sqlite3.Connection") -> list[str]:
             # Set aside: nobody's turn is chased. A bot's snooze still hides no ask from the person it names (rule 3).
             waits = W.listed(waits, row)
         visit = row["visit"]
-        ladder = W.turn(conn, row, waits)  # the one bot a next try is for
         for wait in [] if row.get("snooze") else waits:
             if wait.state == W.BOT and not (
-                (visit.get("level") or "owner") != "owner"
-                or task_wakes.live_run(conn, row, wait.who, now, live)
+                task_wakes.live_run(conn, row, wait.who, now, live)
                 or task_wakes.queued(conn, task_id, wait.who)
-                or (
-                    bool(visit.get("next_try_at"))
-                    if wait.who == ladder
-                    # Any other bot with a turn (an OK or an answer it is named on) was told in this visit: its wake
-                    # ran, or it was lost and is written again on the ladder's next try.
-                    else _told(task_wakes.told_in_visit(conn, row, wait.who), visit)
-                )
+                # Told in this visit: its wake ran, or it was lost and the pass wrote it again once (`_recover`). What
+                # happens to a task its bot then leaves is its Monitors' and the Quiet floor's.
+                or _told(task_wakes.told_in_visit(conn, row, wait.who))
             ):
-                broken.append(
-                    Break(f"2: task {task_id} is {wait.who}'s turn with no run, no wake and no next try", [task_id])
-                )
+                broken.append(Break(f"2: task {task_id} is {wait.who}'s turn with no run and no wake", [task_id]))
         private = H.task_private(conn, row)
-        # The ladder rested on a private task that no person reads: no one could move it if its bot never does.
-        unread = private and visit.get("level") == "person" and not W.person_for(conn, row)
+        # The Quiet floor or a Monitor's ask found a private task no person reads: no one could move it if its bot never
+        # does.
+        unread = (
+            private
+            and conn.execute(
+                "SELECT 1 FROM events WHERE action IN (?, ?) AND target=? AND json_extract(detail, '$.visit')=? LIMIT 1",
+                (QUIET_UNREACHABLE, MONITOR_UNREACHABLE, task_id, visit["id"]),
+            ).fetchone()
+            is not None
+            and not W.person_for(conn, row)
+        )
         if unread or any(wait.state == W.PERSON and not wait.who for wait in waits):
             if someone is None:
                 someone = W.company_person(conn) is not None
@@ -1260,8 +1159,8 @@ def _waits_for_its_room(conn: "sqlite3.Connection", row: Row, filed: str, seen: 
     return any(wait.state == W.ROOM for wait in W.of(conn, child, seen))
 
 
-def _told(told: str | None, visit: Row) -> bool:
-    return told == "told" or told == "lost" and bool(visit.get("next_try_at"))
+def _told(told: str | None) -> bool:
+    return told in ("told", "lost")
 
 
 def _lines(conn: "sqlite3.Connection", sql: str, text: str, tasks: tuple[int, ...] = ()) -> list[str]:
@@ -1332,9 +1231,10 @@ def _rule_6(conn: "sqlite3.Connection") -> list[str]:
     (`waiting_on.slots`: a task
     waiting only on a person's OK or answer holds none). A task that came back, was reopened or had a snooze end may sit
     one over. So may a sub-task filed by a task while it was in the stage: it comes in on its filer's slot
-    (task_engine.rides_with_filer). So may one a person answered on this visit, or whose ask was withdrawn: its turn
+    (task_engine.rides_with_filer). So may one a person answered on this visit (an OK, an answer, or a reply to a ❓),
+    or whose ask was withdrawn: its turn
     went back to a bot after it gave up its slot, and it keeps its place, as after Back. So may one whose every wait is a
-    person's OK or answer, though its bot is Paused or its ladder reached a person (`_persons_turn`)."""
+    person's OK or answer, though its bot is Paused (`_persons_turn`)."""
     found = conn.execute(
         "SELECT s.id, s.task_limit, t.id FROM stages s JOIN tasks t ON t.stage_id = s.id AND t.status='open' "
         "AND t.pipeline_id IS NOT NULL JOIN visits v ON v.task_id = t.id AND v.left_at IS NULL "
@@ -1344,6 +1244,8 @@ def _rule_6(conn: "sqlite3.Connection") -> list[str]:
         "AND NOT EXISTS (SELECT 1 FROM links l JOIN visits f ON f.id = l.visit_id "
         "WHERE l.to_task_id = t.id AND f.stage_id = s.id) "
         "AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.visit_id = v.id AND a.by_id LIKE 'human:%') "
+        "AND NOT EXISTS (SELECT 1 FROM question_marks q WHERE q.task_id = t.id AND q.cleared_reason = 'replied' "
+        "AND q.cleared_at >= v.entered_at) "
         "AND NOT EXISTS (SELECT 1 FROM requirements r WHERE r.visit_id = v.id AND r.withdrawn_at IS NOT NULL) "
         "ORDER BY s.id"
     ).fetchall()
@@ -1366,7 +1268,7 @@ def _rule_6(conn: "sqlite3.Connection") -> list[str]:
 
 def _persons_turn(conn: "sqlite3.Connection", task_id: str) -> bool:
     """Every wait on the task is a person's OK or answer. Its slot went back when its turn became a person's; a Paused
-    bot or a ladder at level person makes it hold one again without moving, so it may sit over the limit."""
+    bot makes it hold one again without moving, so it may sit over the limit."""
     waits = W.waiting_on(conn, task_id)
     return bool(waits) and all(wait.state == W.PERSON and wait.ask for wait in waits)
 

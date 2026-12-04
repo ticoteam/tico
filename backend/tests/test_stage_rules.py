@@ -68,7 +68,7 @@ def test_the_retired_defaults_are_never_made(c):
     """Snooze only for a real wait and Quiet bot tasks are not defaults any more: a start makes neither."""
     assert SR.ensure_defaults(c) == []
     assert SR.get(c, "sr_real_wait") is None and SR.get(c, "sr_quiet_bot_tasks") is None
-    assert {r["id"] for r in SR.DEFAULTS} == {SR.OWNER_ON_TEAM, SR.SUPPORT_WAITS, SR.URGENT_SUPPORT}
+    assert {r["id"] for r in SR.DEFAULTS} == {SR.OWNER_ON_TEAM, SR.SUPPORT_WAITS, SR.URGENT_SUPPORT, SR.STUCK_CHECK}
 
 
 def test_a_rule_with_a_decision_model_question_never_acts_and_a_bots_snooze_asks_no_model(c, model_calls):
@@ -82,7 +82,7 @@ def test_a_rule_with_a_decision_model_question_never_acts_and_a_bots_snooze_asks
     row = _task(c)
     for why in ("waiting for #304 to push its PR", "waiting for rc.23"):
         assert SR.snooze_block(c, row, "bot:ops", why, None) is None
-    out = E.snooze(c, row["id"], "bot:ops", "waiting for rc.23", "2099-01-05T08:00:00.000000Z", row["version"])
+    out = E.snooze(c, row["id"], "bot:ops", "waiting for rc.23", H.shift(H.now(), days=5), row["version"])
     assert out["snooze"]["why"] == "waiting for rc.23"
     assert model_calls == []
 
@@ -113,7 +113,7 @@ def test_the_snooze_route_asks_no_decision_model_for_a_bot(api, model_calls):
     post(
         api,
         f"tasks/{task['id']}/snooze",
-        {"version": version, "why": "waiting for #304 to merge", "until": "2099-01-05"},
+        {"version": version, "why": "waiting for #304 to merge", "until": H.shift(H.now(), days=5)[:10]},
         token,
     )
     with api.app.state.store.read() as c:
@@ -311,7 +311,7 @@ def test_a_saved_rule_with_a_condition_nothing_reads_is_not_acting_and_never_hol
     assert listed["sr_sent_back_timer"]["not_acting"] == SR.UNREAD["sent_back"]
     row = _task(c)
     # Neither Block refuses the bot's snooze, and the timer does not tell anyone about every task.
-    assert E.snooze(c, row["id"], "bot:ops", "Back later", "2099-01-05T08:00:00.000000Z", row["version"]).get("snooze")
+    assert E.snooze(c, row["id"], "bot:ops", "Back later", H.shift(H.now(), days=5), row["version"]).get("snooze")
     assert SR.matches(c, SR.get(c, "sr_sent_back_timer"), row) == (False, "")
     # A person takes the condition out and the rule acts again.
     assert SR.edit(c, ANA, "sr_turn", {"cond": {}})["not_acting"] == ""
