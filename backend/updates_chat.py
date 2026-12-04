@@ -6,15 +6,14 @@ bot beside the Updates page: their Assistant, the owner's included.
   type or cap: each question is one turn of that bot on the company's usual model path, and a reply is a chat message,
   never a Needs you item, so it does not count toward the Strategy Owner's 5 a day (backend/strategy_bot.py).
 - What its turn is handed (`for_turn`, backend/execution.py; rendered by runner-rs/src/prompt.rs): only a turn the
-  person started from the Updates chat, in their own chat, gets `updates`: the recent daily and weekly updates that
+  person started from the Updates chat, in their own chat, gets `updates`: the updates of the last two weeks that
   person may read, read now by the same rules as their Updates page (`updates.visible_authors`, the meetings flag), less
   any update that links or names by id a task, chat or bot the turn may not open. The filter is on what the bot is
   handed, not a rule in its prompt: an update it is not handed it cannot quote or link.
 - Each update comes with a default `rank`: affects a goal (its author has a live goal), then waits on you (its author
   waits on a task of yours, or it names you), then newest. The bot follows what the person taught it, and for the
   owner the company layer, over that order (backend/learned.py).
-- Each update's `link` (`#/updates?kind=&day=&update=`) scrolls the page to that card and highlights it, switching Daily
-  or Weekly and the day as needed (ui/app/updates.ts updGoTo)."""
+- Each update's `link` (`#/updates?day=&update=`) opens the page at that card and highlights it."""
 
 import re
 
@@ -22,8 +21,7 @@ from . import rooms
 from . import updates as U
 from .store import H, Problem
 
-DAILY_DAYS = 4  # today and the days before it, so Monday still has Friday's to offer as the last day's top
-WEEKLY_DAYS = 8  # the latest week in review
+DAYS = 14  # today and the days before it: a fortnightly author's latest update is still offered
 ITEMS_MAX = 40  # every turn from Updates carries them all
 BODY_MAX = 700  # characters of one update's text
 LINKS = re.compile(r"(?:#/|/)(tasks?|bot|chat|conversations?)/([A-Za-z0-9_.:-]+)", re.I)
@@ -122,7 +120,7 @@ def _clip(text):
 
 
 def recent(c, auth, who, at=None, *, bot=None, attempt_id=""):
-    """The recent daily and weekly updates `who` may read, newest first, each with its default rank and its link.
+    """The updates of the last DAYS days `who` may read, newest first, each with its default rank and its link.
     Only what their Updates page would show them (bots they may Read, every person's, the meetings flag), less any
     update that links or names a task, chat or bot they may not open."""
     readable = U.visible_authors(c, auth, who)
@@ -146,17 +144,14 @@ def recent(c, auth, who, at=None, *, bot=None, attempt_id=""):
     if not readable:
         return []
     today = U.today(at)
-    since = {
-        "daily": H.shift(today + "T12:00:00.000000Z", days=-(DAILY_DAYS - 1))[:10],
-        "weekly": H.shift(today + "T12:00:00.000000Z", days=-(WEEKLY_DAYS - 1))[:10],
-    }
+    since = H.shift(today + "T12:00:00.000000Z", days=-(DAYS - 1))[:10]
     clause, values = U._only(sorted(readable))
     rows = c.execute(
         f"SELECT u.id, u.bot, u.kind, u.day, u.body, u.created_at, u.updated_at, r.read_at FROM updates u "
         "LEFT JOIN update_reads r ON r.update_id=u.id AND r.actor=? "
-        f"WHERE {clause} AND {U._kept(U.meeting_reader(who))} AND ((u.kind='daily' AND u.day>=?) "
-        "OR (u.kind='weekly' AND u.day>=?)) AND u.day<=? ORDER BY u.created_at DESC LIMIT ?",
-        (who.actor, *values, since["daily"], since["weekly"], today, ITEMS_MAX * 3),
+        f"WHERE {clause} AND {U._kept(U.meeting_reader(who))} AND u.day>=? AND u.day<=? "
+        "ORDER BY u.created_at DESC LIMIT ?",
+        (who.actor, *values, since, today, ITEMS_MAX * 3),
     ).fetchall()
     rows = [r for r in rows if opens_all(c, auth, who, r["body"], access)][:ITEMS_MAX]
     if not rows:
@@ -219,7 +214,7 @@ def recent(c, auth, who, at=None, *, bot=None, attempt_id=""):
                 "goals": own_goals,
                 "waits_on_you": waits,
                 "text": _clip(r["body"]),
-                "link": f"#/updates?kind={r['kind']}&day={r['day']}&update={r['id']}",
+                "link": f"#/updates?day={r['day']}&update={r['id']}",
             }
         )
     order = sorted(items, key=lambda i: (bool(i["goals"]), i["waits_on_you"], i["posted"]), reverse=True)

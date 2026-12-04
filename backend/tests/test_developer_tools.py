@@ -195,7 +195,7 @@ def test_the_mcp_server_lists_the_developer_tools_for_a_code_bot_and_still_runs_
     assert api.calls == 1  # `GET /me` once, for the kind and the profile
     # A tool off the list still runs when the caller's kind allows it: only the listing is smaller.
     reply = protocol.handle(
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tico_goal_list", "arguments": {}}}
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tico_kpi_show", "arguments": {}}}
     )
     assert "forbidden" not in str(reply)
     # Everyone else keeps the whole list; a profile only applies to a bot.

@@ -7,7 +7,7 @@ from backend.tests.helpers.api import assign, claim, get, post, ready, runner
 
 def queue(c, bot_id="ops", day=None):
     day = day or updates.today()
-    updates.build_queue(c, day, updates.kind_for(day))
+    updates.build_queue(c, day)
     return c.execute("SELECT * FROM update_queue WHERE bot=? AND day=?", (bot_id, day)).fetchone()
 
 

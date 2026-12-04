@@ -29,7 +29,7 @@ def home_cards(c, actor):
 def test_a_new_update_leaves_one_card_in_its_authors_home_that_links_back(api):
     store = api.app.state.store
     with store.transaction() as c:
-        posted = updates.post(c, "human:ana", "- Signed the office lease.", kind="daily", day=DAY)
+        posted = updates.post(c, "human:ana", "- Signed the office lease.", day=DAY)
     with store.transaction() as c:
         cards = home_cards(c, "human:ana")
     assert [card["update"]["id"] for card in cards] == [posted["id"]]
@@ -40,8 +40,8 @@ def test_a_new_update_leaves_one_card_in_its_authors_home_that_links_back(api):
 def test_an_edit_the_same_day_keeps_the_one_card(api):
     store = api.app.state.store
     with store.transaction() as c:
-        updates.post(c, "human:ana", "- Signed the office lease.", kind="daily", day=DAY)
-        updates.post(c, "human:ana", "- Signed the office lease and the offer.", kind="daily", day=DAY)
+        updates.post(c, "human:ana", "- Signed the office lease.", day=DAY)
+        updates.post(c, "human:ana", "- Signed the office lease and the offer.", day=DAY)
         assert len(home_cards(c, "human:ana")) == 1
 
 
@@ -49,7 +49,7 @@ def test_the_card_is_readable_exactly_where_its_home_is(api):
     """The card has no audience of its own: whoever reads the author's Home reads the card, and nobody else does."""
     store = api.app.state.store
     with store.transaction() as c:
-        updates.post(c, "human:ana", "- Signed the office lease.", kind="daily", day=DAY)
+        updates.post(c, "human:ana", "- Signed the office lease.", day=DAY)
         home = threads.home(c, "human:ana")["id"]
         card = home_cards(c, "human:ana")[0]["id"]
         for who in (ANA, CARA):
@@ -62,7 +62,7 @@ def test_a_bots_card_never_wakes_the_bot(api):
     bot(api, "boss", "Manager", reports_to="human:ana")
     store = api.app.state.store
     with store.transaction() as c:
-        updates.post(c, "boss", "- Planned the launch.", kind="daily", day=DAY)
+        updates.post(c, "boss", "- Planned the launch.", day=DAY)
         cards = home_cards(c, "bot:boss")
         assert len(cards) == 1
         woke = c.execute(

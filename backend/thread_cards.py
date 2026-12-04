@@ -8,18 +8,18 @@ Home's audience decides who reads it (threads.post checks it on every read).
 """
 
 
-def post_card(c, uid, author, kind, day):
+def post_card(c, uid, author, day):
     """The card for a new update `uid` by `author` (a bot slug or `human:<id>`), in the author's Home."""
     from . import threads, updates
 
     actor = updates.author_actor(author)
     home = threads.home(c, actor, create=True)
-    label = ("Week in review" if kind == "weekly" else "Daily update") + ", " + day
+    label = "Update, " + day
     return threads.post(
         c,
         actor,
         home["id"],
         label,
         kind="notice",
-        refs={"card": "update", "update": {"id": uid, "kind": kind, "day": day, "author": actor}},
+        refs={"card": "update", "update": {"id": uid, "kind": updates.KIND, "day": day, "author": actor}},
     )

@@ -112,11 +112,8 @@ def test_the_company_goal_has_department_goals_and_one_is_off_track(ana):
     )
 
 
-def test_every_bot_has_a_daily_update_and_the_friday_review_covers_the_team(ana):
-    for slug in sorted(ROSTER):
-        flags = ana.get(f"/api/v2/bots/{slug}/updates").json()
-        assert flags["daily"] and flags["weekly"], slug
-    friday = ana.get("/api/v2/updates?kind=weekly&limit=100").json()["updates"]
+def test_every_bot_posts_its_update_and_friday_covers_the_team(ana):
+    friday = ana.get("/api/v2/updates?include_archive=true&limit=500").json()["updates"]
     reviewed = {update["bot"] for update in friday if update["day"] == "2026-11-06"}
     assert ROSTER <= reviewed, sorted(ROSTER - reviewed)
 
@@ -224,15 +221,13 @@ def test_each_department_lead_reports_to_the_person_who_runs_it(ana):
     assert {slug: bots[slug]["reports_to"] for slug in LEADS} == LEADS
 
 
-def test_each_person_has_a_draft_update_for_every_day_and_the_friday_review(ana):
-    daily = {"2026-10-31", "2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"}
-    fridays = {"2026-10-30", "2026-11-06"}
+def test_each_person_has_a_draft_update_for_every_day(ana):
+    days = {f"2026-{d}" for d in ("10-30", "10-31", "11-01", "11-02", "11-03", "11-04", "11-05", "11-06")}
     for person in PEOPLE:
         rows = ana.get("/api/v2/updates", params={"bot": person, "limit": 100, "include_archive": True}).json()[
             "updates"
         ]
-        assert {row["day"] for row in rows if row["kind"] == "daily"} == daily, person
-        assert {row["day"] for row in rows if row["kind"] == "weekly"} == fridays, person
+        assert {row["day"] for row in rows if row["kind"] == "update"} == days, person
         assert {row["drafted_by"] for row in rows} == {"assistant"}, person
 
 

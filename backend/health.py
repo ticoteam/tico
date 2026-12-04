@@ -12,6 +12,7 @@ import os as os  # read by the moved checks (health_server) through health
 import shlex as shlex  # read by the moved checks (health_fleet, health_github) through health
 import sqlite3
 from datetime import datetime, timezone
+from typing import Any, TypedDict
 
 from fastapi import Request
 
@@ -173,6 +174,16 @@ RESTART_STUCK_MINUTES = 34
 NEEDS_YOU_MINUTES = 30  # this quiet, its owner is asked to bring it back
 RECENT_HOURS = 24
 FAILED_RUNS = "#/settings/history?view=runs&failed=1"
+
+
+class IssueItem(TypedDict):
+    """One row of a check's `items` as the issue list (GET /api/v2/health/issues) sorts and shows it: every row names
+    its bot (or "") and itself, so a row without a name fails the type check instead of the read."""
+
+    bot: str
+    name: str
+    text: str
+    fixes: list[dict[str, Any]]
 
 
 def _fix(label, href="", tab="", click=""):
@@ -1051,7 +1062,7 @@ def _payer_waits(c, who, auth, loads, settings):
         "ORDER BY b.slug"
     ).fetchall()
     access = auth.bot_accesses(c, who, [r["id"] for r in rows]) if rows else {}
-    items = []
+    items: list[IssueItem] = []
     for r in rows:
         if not access[r["id"]]["read"] or not (runner := loads.runner_of(c, r["runner_id"], live=True)):
             continue
@@ -1087,7 +1098,7 @@ def _lost_payers(c, who, auth):
         "AND e.target=r.bot AND e.rowid>r.seq AND json_extract(e.detail,'$.runtime')=r.runtime) "
         "ORDER BY r.seq DESC"
     )
-    items = []
+    items: list[IssueItem] = []
     while len(items) < DIAGNOSTIC_LIMIT and (rows := cursor.fetchmany(DIAGNOSTIC_LIMIT)):
         access = auth.bot_accesses(c, who, sorted({row["bot"] for row in rows}))
         items.extend(

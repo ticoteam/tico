@@ -7,15 +7,6 @@ from backend.store import H
 from backend.tests.helpers.api import as_member, get, headers, post, restrict, setup_attempt  # noqa: F401
 
 
-SLIDES = {
-    "goal": "Grow signups to 400 a month; at 310 and on pace.",
-    "kpis": [],
-    "done": ["Shipped the signup page"],
-    "focus": ["Check conversion"],
-    "blockers": [],
-}
-
-
 def day_offset(offset):
     return (date.fromisoformat(updates.today()) + timedelta(days=offset)).isoformat()
 
@@ -25,28 +16,25 @@ def bot_id(c, slug):
     return H.resolve_bot(c, slug)["id"]
 
 
-def allow_redo(api, bot, kind, day):
+def allow_redo(api, bot, day):
     with api.app.state.store.transaction() as c:
         c.execute(
             "INSERT INTO update_queue(id,bot,kind,day,rank,state,redo) VALUES(?,?,?,?,0,'queued',1)",
-            (H.new_id(), bot_id(c, bot), kind, day),
+            (H.new_id(), bot_id(c, bot), updates.KIND, day),
         )
 
 
-def publish(api, bot_token, kind, day, key, *, body="- Finished the work", slides=None):
+def publish(api, bot_token, day, key, *, body="- Finished the work"):
     if day != updates.today():
-        allow_redo(api, "ops", kind, day)
-    payload = {"kind": kind, "day": day, "body": body}
-    if slides is not None:
-        payload["slides"] = slides
-    return api.post("/api/v2/updates", json=payload, headers=headers(bot_token, key))
+        allow_redo(api, "ops", day)
+    return api.post("/api/v2/updates", json={"day": day, "body": body}, headers=headers(bot_token, key))
 
 
 def ids(result):
     return [item["id"] for item in result["updates"]]
 
 
-def test_the_tree_leaves_out_what_this_reader_archived_and_keeps_the_reports_below(api, monkeypatch):
+def test_an_archive_is_this_readers_own_and_a_restore_brings_it_back(api, monkeypatch):
     from backend.tests.helpers.bot_contact import bot
 
     monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")
@@ -56,33 +44,19 @@ def test_the_tree_leaves_out_what_this_reader_archived_and_keeps_the_reports_bel
         boss_id = bot_id(c, "boss")
         mine = updates.post(c, boss_id, "- Planned the launch", day="2026-09-29")
         updates.post(c, bot_id(c, "analyst"), "- Sized the market", day="2026-09-29")
-    find = lambda nodes, key: (
-        next((n for n in nodes if n["key"] == key), None)
-        or next((hit for n in nodes if (hit := find(n["children"], key))), None)
-    )
-    boss = lambda token="ana-test": find(get(api, "updates/tree?scope=all", token=token)["roots"], "b:" + boss_id)
-
-    post(api, "updates/archive", {"ids": [mine["id"]], "archived": True}, key="tree-archive")
-    archived = boss()
-    assert archived["update"] is None, "an archived card stays out of the tree on the next load"
-    assert [k["update"]["body"] for k in archived["children"]] == ["- Sized the market"], (
-        "the manager stays in the tree with its reports below it"
-    )
-    assert boss("ben-test")["update"]["id"] == mine["id"], "the archive is this reader's only"
+    post(api, "updates/archive", {"ids": [mine["id"]], "archived": True}, key="feed-archive")
     assert mine["id"] not in ids(get(api, "updates")) and mine["id"] in ids(get(api, "updates?archive=true"))
-
-    post(api, "updates/archive", {"ids": [mine["id"]], "archived": False}, key="tree-restore")
-    assert boss()["update"]["id"] == mine["id"], "restore brings it back into the tree"
+    assert mine["id"] in ids(get(api, "updates", token="ben-test")), "the archive is this reader's only"
+    post(api, "updates/archive", {"ids": [mine["id"]], "archived": False}, key="feed-restore")
+    assert mine["id"] in ids(get(api, "updates")), "restore brings it back"
 
 
 def test_archive_batches_are_human_only_permission_checked_and_atomic(api):
     as_member(api, "ben@acme.example")
     _, _, attempt = setup_attempt(api, "ops")
-    ops_update = publish(api, attempt["token"], "daily", updates.today(), "ops-visible").json()["update"]
+    ops_update = publish(api, attempt["token"], updates.today(), "ops-visible").json()["update"]
     with api.app.state.store.transaction() as c:
-        private_update = updates.post(
-            c, bot_id(c, "inbox"), "- Ana's private update", kind="daily", day=updates.today()
-        )
+        private_update = updates.post(c, bot_id(c, "inbox"), "- Ana's private update", day=updates.today())
         restrict(c, "inbox", people=["ana"])
 
     # Ben can read ops but cannot see Ana's private inbox bot update. A mixed request must reject
@@ -149,7 +123,7 @@ def test_archive_and_explicit_history_filters_are_in_the_stable_contract(api):
     result_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
     assert result_schema["$ref"].endswith("/UpdateArchiveResult")
     with api.app.state.store.transaction() as c:
-        item = updates.post(c, bot_id(c, "ops"), "- Retain this history", kind="daily")
+        item = updates.post(c, bot_id(c, "ops"), "- Retain this history")
     response = api.post("/api/v2/updates/archive", json={"ids": [item["id"]], "archived": True}, headers=headers())
     assert response.status_code == 200, response.text
     assert set(response.json()) == {"updated", "archived", "unread"}

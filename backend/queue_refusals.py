@@ -1,6 +1,6 @@
 """Continuous claim observations, evaluated without holding the scheduler's write lock."""
 
-from typing import Any, cast
+from typing import Any, NotRequired, TypedDict, cast
 
 from clients import gateway
 
@@ -16,9 +16,25 @@ MAX_GAP_SECONDS = 300
 ON_PURPOSE = frozenset({'lane_held', 'on_ice', 'task_wait'})
 
 
-def state(c, bot):
+class RefusalState(TypedDict, total=False):
+    """A bot's last claim observation (`plan` writes it; Health, the chat and the update pump read it): its oldest
+    queued job, why the claim refused it, since when, and the plan or limit it waits on. Empty when nothing is refused."""
+
+    bot: str
+    runner_id: str
+    name: str
+    job: str
+    oldest: str
+    reason: str
+    payer: dict[str, Any]
+    since: str
+    observed_at: str
+    refused_since: NotRequired[str]
+
+
+def state(c, bot) -> RefusalState:
     row = c.execute('SELECT value FROM registry_metadata WHERE key=?', (KEY + bot,)).fetchone()
-    return H._json(row[0], {}) if row else {}
+    return cast(RefusalState, H._json(row[0], {}) if row else {})
 
 
 def states(c, bots):

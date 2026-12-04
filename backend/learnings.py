@@ -609,9 +609,11 @@ def shared_item(c, item, bot):
 
 
 def pending(c, bot, batch_id=None):
-    """The top fifteen items across pending runs, or the items already sent in this batch."""
+    """The top fifteen items across pending runs, or the items already sent in this batch. An item waits for the
+    bot's next update request: a week, or the bot's cadence when that is longer, so a slow bot never loses one."""
     now = H.now()
-    since = H.shift(now, days=-7)
+    every = c.execute("SELECT every_days FROM update_settings WHERE bot=?", (bot,)).fetchone()
+    since = H.shift(now, days=-max(7, every[0] if every else 7))
     # Read-only previews exclude old items too; only the store's write transactions record expiry.
     if getattr(c, "write_transaction", False):
         for row in c.execute(

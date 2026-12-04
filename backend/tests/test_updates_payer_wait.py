@@ -44,7 +44,7 @@ def row(c, bot):
 def test_a_bot_waiting_out_a_usage_limit_is_passed_over_kept_queued_and_its_wait_named_at_days_end(api, monkeypatch):
     store = api.app.state.store
     with store.transaction() as c:
-        updates.build_queue(c, "2026-09-29", "daily")
+        updates.build_queue(c, "2026-09-29")
         waiting = c.execute("SELECT bot FROM update_queue ORDER BY rank LIMIT 1").fetchone()["bot"]
     cooling(monkeypatch, waiting)
     with store.transaction() as c:
@@ -66,7 +66,7 @@ def test_a_bot_waiting_out_a_usage_limit_is_passed_over_kept_queued_and_its_wait
 def test_a_bot_whose_limit_cleared_is_asked_and_loses_its_wait_reason(api, monkeypatch):
     store = api.app.state.store
     with store.transaction() as c:
-        updates.build_queue(c, "2026-09-29", "daily")
+        updates.build_queue(c, "2026-09-29")
         first = c.execute("SELECT bot FROM update_queue ORDER BY rank LIMIT 1").fetchone()["bot"]
         c.execute("UPDATE update_queue SET state='skipped' WHERE bot<>?", (first,))
         c.execute("UPDATE update_queue SET reason=? WHERE bot=?", (updates.WAIT_PREFIX + COOLING, first))
@@ -101,7 +101,7 @@ def test_a_released_request_refused_for_its_plan_does_not_hold_the_queue(api, re
 def test_stale_wait_reason_clears_even_when_bot_is_busy(api, monkeypatch):
     store = api.app.state.store
     with store.transaction() as c:
-        updates.build_queue(c, "2026-09-29", "daily")
+        updates.build_queue(c, "2026-09-29")
         first = c.execute("SELECT bot FROM update_queue ORDER BY rank LIMIT 1").fetchone()["bot"]
         c.execute("UPDATE update_queue SET state='skipped' WHERE bot<>?", (first,))
         c.execute("UPDATE update_queue SET reason=? WHERE bot=?", (updates.WAIT_PREFIX + COOLING, first))
@@ -117,7 +117,7 @@ def test_a_manager_does_not_wait_on_a_report_waiting_out_its_plan(api):
     bot(api, "analyst", "Analyst", reports_to="boss")
     store = api.app.state.store
     with store.transaction() as c:
-        updates.build_queue(c, "2026-09-29", "daily")
+        updates.build_queue(c, "2026-09-29")
         analyst, boss = H.resolve_bot(c, "analyst")["id"], H.resolve_bot(c, "boss")["id"]
         assert updates.waits_on_reports(c, row(c, boss)), "a queued report holds its manager"
         c.execute("UPDATE update_queue SET reason=? WHERE bot=?", (updates.WAIT_PREFIX + COOLING, analyst))
@@ -131,7 +131,7 @@ def test_a_manager_does_not_wait_on_a_report_whose_sent_request_waits_out_its_pl
     with store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to=? WHERE bot=?", (boss, analyst))
     with store.transaction() as c:
-        updates.build_queue(c, "2026-09-29", "daily")
+        updates.build_queue(c, "2026-09-29")
         c.execute("UPDATE update_queue SET state='skipped' WHERE bot NOT IN (?,?)", (analyst, boss))
         assert updates.dispatch(c, MORNING) == analyst, "the report is asked first"
         job = c.execute("SELECT id FROM jobs WHERE bot_id=? ORDER BY rowid DESC LIMIT 1", (analyst,)).fetchone()[0]

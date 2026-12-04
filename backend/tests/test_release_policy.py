@@ -335,9 +335,8 @@ def test_a_routine_is_not_queued_again_while_its_last_run_is_running_and_waits_1
 
 
 # ---------------------------------------------------------------------------------------------------- who gets which values
-def test_shipped_update_routines_wait_one_interval_cold_and_fresh(api):
-    assert U.shipped_release("daily") == W.policy(wait=DAY, warm=True, deadline=W.RUN, session=W.FRESH)
-    assert U.shipped_release("weekly") == W.policy(wait=7 * DAY, warm=True, deadline=W.RUN, session=W.FRESH)
+def test_shipped_update_routines_wait_a_day_cold_and_fresh(api):
+    assert U.shipped_release() == W.policy(wait=DAY, warm=True, deadline=W.RUN, session=W.FRESH)
 
 
 def test_a_team_routine_starts_with_wait_0_and_its_settings_set_the_policy():

@@ -729,9 +729,9 @@ class Builder:
         self.write(work)
 
     def updates(self):
-        """A week of daily updates and Friday's review, posted from mid-morning Pacific. Every bot posts, and each bot
-        posts after the bots that report to it, so a lead's summary reads its reports' same-day updates. Older ones are
-        read. Eight days, so a Friday morning before the review is posted still has last Friday's on the Weekly tab."""
+        """A week of updates, posted from mid-morning Pacific. Every bot posts each day (its cadence is a day), and
+        each bot posts after the bots that report to it, so a lead's summary reads its reports' same-day updates.
+        Older ones are read. Eight days, so last Friday's is still there on a Friday morning."""
         parent = {slug: reports_to for slug, _, reports_to in D.BOTS}
         depth = {}
 
@@ -751,49 +751,26 @@ class Builder:
             for back in range(7, -1, -1):
                 day = updates.local_now(self.ago(days=back)).date()
                 when = datetime.combine(day, datetime.min.time(), updates.ZONE).replace(hour=7, minute=10)
-                kind = updates.kind_for(day.isoformat())
                 for slot, (bot, _, _) in enumerate(order):
                     if (bot, back) in D.UPDATE_GAPS:
                         continue
                     at = when.astimezone(timezone.utc) + timedelta(minutes=slot * 2)
                     if at > self.now - timedelta(minutes=5):
                         continue
-                    goal, first, second, next_week, blockers = D.UPDATES[bot]
+                    _, first, second, _, _ = D.UPDATES[bot]
                     self.clock.at = at
-                    if kind == "weekly":
-                        done = [*first, second[0]]
-                        slides = {"goal": goal, "done": done, "focus": list(next_week), "blockers": list(blockers)}
-                        if bot in D.WEEK_KPIS:
-                            slides["kpis"] = D.WEEK_KPIS[bot]
-                        body = "\n".join("- " + line for line in done)
-                        row = updates.post(c, bot, body, kind=kind, day=day.isoformat(), slides=slides)
-                    else:
-                        lines = (first, second)[(7 - back + roster[bot]) % 2]
-                        body = "\n".join("- " + line for line in lines)
-                        row = updates.post(c, bot, body, kind=kind, day=day.isoformat())
+                    lines = (first, second)[(7 - back + roster[bot]) % 2]
+                    row = updates.post(c, bot, "\n".join("- " + line for line in lines), day=day.isoformat())
                     posted.append((row, at))
                 for position, person in enumerate(people):
                     at = when.astimezone(timezone.utc) + timedelta(minutes=(len(order) + position) * 2)
                     if at > self.now - timedelta(minutes=5):
                         continue
-                    content = D.PEOPLE_UPDATES[person]
                     self.clock.at = at
-                    if kind == "weekly":
-                        week = content["week"]
-                        slides = {
-                            "goal": week["goal"],
-                            "done": list(week["done"]),
-                            "focus": list(week["focus"]),
-                            "blockers": list(week["blockers"]),
-                        }
-                        body = "\n".join("- " + line for line in week["done"])
-                        row = updates.post(
-                            c, person, body, kind=kind, day=day.isoformat(), slides=slides, drafted_by="assistant"
-                        )
-                    else:
-                        lines = content["daily"][(7 - back + position) % 2]
-                        body = "\n".join("- " + line for line in lines)
-                        row = updates.post(c, person, body, kind=kind, day=day.isoformat(), drafted_by="assistant")
+                    content = D.PEOPLE_UPDATES[person]
+                    lines = content["daily"][(7 - back + position) % 2]
+                    body = "\n".join("- " + line for line in lines)
+                    row = updates.post(c, person, body, day=day.isoformat(), drafted_by="assistant")
                     posted.append((row, at))
             # Everything older than yesterday is read; the last day's stays unread so the page has a badge.
             edge = self.now - timedelta(hours=30)
@@ -802,7 +779,7 @@ class Builder:
                     self.clock.at = at + timedelta(hours=1)
                     updates.mark(c, "human:ana", [row["id"]])
             for slug, _, _ in D.BOTS:
-                updates.set_settings(c, slug, daily=True, weekly=True)
+                updates.set_settings(c, slug, every_days=1)
 
         self.write(work)
 

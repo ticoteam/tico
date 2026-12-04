@@ -28,7 +28,7 @@ from backend.tests.helpers.org_rules import as_bot, edit, org, rule  # noqa: F40
 
 @pytest.fixture(autouse=True)
 def _not_a_friday(monkeypatch):
-    """A Friday's update must be a week in review (updates.kind_for); these tests post daily ones, so pin a Tuesday."""
+    """Pin the update day, so every test posts for the same day whatever today is."""
     from backend import updates as _updates
 
     monkeypatch.setattr(_updates, "today", lambda at=None: "2026-09-29")
@@ -1872,62 +1872,48 @@ def chat(api, text, to="finance", token="ops-test"):
 
 def test_chat_and_updates_are_held_under_a_block_rule(ruled, monkeypatch):
     api, judge = ruled
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a Tuesday: a daily, whatever today is
+    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
     color_rule(api)
     assert chat(api, "Our favorite color is blue.")["held"]
-    assert post(api, "updates", {"kind": "daily", "body": "- Our favorite color is blue."}, token="ops-test")["held"]
-    weekly = {
-        "goal": "Ship the palette",
-        "done": ["Our favorite color is teal"],
-        "focus": ["Launch"],
-        "blockers": ["None"],
-    }
-    assert post(api, "updates", {"slides": weekly}, token="ops-test")["held"]
+    assert post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")["held"]
     assert sql(api, "SELECT id FROM messages WHERE sender_id='bot:ops'") == []
     assert sql(api, "SELECT id FROM updates WHERE bot='ops'") == []
     held = sql(api, "SELECT operation FROM org_rule_holds ORDER BY created_at")
-    assert [h["operation"] for h in held] == ["message", "update", "update"]
+    assert [h["operation"] for h in held] == ["message", "update"]
     # An update is judged for the whole company, which reads it.
     assert "Cara" in judge.calls[1]["state"]["to"]
-    assert "Our favorite color is teal" in judge.calls[2]["state"]["output"]
 
 
 def test_the_update_tool_answers_with_the_hold_or_the_warning(ruled, monkeypatch):
     from backend.tests.helpers.org_rules_surfaces import mcp  # noqa: F401
 
     api, _ = ruled
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a Tuesday: a daily, whatever today is
+    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
     made = color_rule(api)
-    error, held = mcp(
-        api, "tico_update_create", {"kind": "daily", "body": "- Our favorite color is blue."}, token="ops-test"
-    )
+    error, held = mcp(api, "tico_update_create", {"body": "- Our favorite color is blue."}, token="ops-test")
     assert not error and held["held"]["outcome"] == "blocked"
     edit(api, made["id"], {"if_broken": "warn", "version": made["version"]})
-    error, posted = mcp(
-        api, "tico_update_create", {"kind": "daily", "body": "- Our favorite color is blue."}, token="ops-test"
-    )
+    error, posted = mcp(api, "tico_update_create", {"body": "- Our favorite color is blue."}, token="ops-test")
     assert not error and posted["rule_warning"] and posted["body"].startswith("Warning:")
 
 
 def test_chat_and_updates_carry_a_warn_rules_line(ruled, monkeypatch):
     api, _ = ruled
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a Tuesday: a daily, whatever today is
+    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
     color_rule(api, if_broken="warn")
     got = chat(api, "Our favorite color is blue.")
     assert got["rule_warning"] and got["message"]["body"].startswith("Warning:")
-    update = post(api, "updates", {"kind": "daily", "body": "- Our favorite color is blue."}, token="ops-test")
+    update = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")
     assert update["rule_warning"] and update["update"]["body"].startswith("Warning:")
 
 
 def test_send_anyway_delivers_a_held_chat_and_update_once(ruled, monkeypatch):
     api, judge = ruled
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a Tuesday: a daily, whatever today is
+    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
     color_rule(api, if_broken="escalate", reviewer="ben")
     holds = [
         chat(api, "Our favorite color is blue.")["held"]["id"],
-        post(api, "updates", {"kind": "daily", "body": "- Our favorite color is blue."}, token="ops-test")["held"][
-            "id"
-        ],
+        post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")["held"]["id"],
     ]
     for hold_id in holds:
         assert send_anyway(api, hold_id)["hold"]["state"] == "sent"
@@ -2025,7 +2011,7 @@ def test_public_task_text_is_checked_for_the_whole_company(ruled):
 
 def test_with_no_rule_in_force_bot_writes_resolve_no_audience(ruled, monkeypatch):
     api, judge = ruled
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a Tuesday: a daily, whatever today is
+    monkeypatch.setattr(updates, "today", lambda at=None: "2026-09-29")  # a fixed day, whatever today is
     rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}}, token="ops-test")  # suggested only
     resolved = []
     monkeypatch.setattr(K, "company", lambda c: resolved.append("company") or [])
@@ -2033,7 +2019,7 @@ def test_with_no_rule_in_force_bot_writes_resolve_no_audience(ruled, monkeypatch
     monkeypatch.setattr(threads, "mentioned_people", lambda *a, **k: resolved.append("mentions") or [])
     task = task_for_ops(api)
     post(api, f"tasks/{task['id']}/comments", {"text": "Ask @ana or ben@acme.example about it."}, token="ops-test")
-    assert "held" not in post(api, "updates", {"kind": "daily", "body": "- Shipped the launch note."}, token="ops-test")
+    assert "held" not in post(api, "updates", {"body": "- Shipped the launch note."}, token="ops-test")
     aid = post(
         api,
         "automations",
@@ -2053,7 +2039,7 @@ def test_with_no_rule_in_force_bot_writes_resolve_no_audience(ruled, monkeypatch
     assert resolved == [] and judge.calls == []
 
 
-# ---- a warning on the copy its reader reads: the public text, a daily with slides --------------
+# ---- a warning on the copy its reader reads: the public text, a legacy post with slides ------
 
 
 def public_output(api, task_id):
@@ -2128,7 +2114,8 @@ def test_publishing_while_clearing_a_summary_judges_only_what_is_published(ruled
     assert shown["title"] == "Safe title" and not shown["summary"]
 
 
-def test_a_warned_daily_with_slides_carries_its_line_on_the_stored_bullets(ruled):
+def test_a_warned_update_replayed_with_legacy_slides_carries_its_line_on_the_stored_bullets(ruled):
+    """A post held before one kind took over may carry a kind and slides; both are taken and ignored."""
     api, judge = ruled
     color_rule(api, if_broken="warn")
     weekly = {"goal": "Ship the palette", "done": ["Launched"], "focus": ["Launch"], "blockers": ["None"]}
@@ -2137,9 +2124,9 @@ def test_a_warned_daily_with_slides_carries_its_line_on_the_stored_bullets(ruled
     )
     assert got["rule_warning"]
     [row] = sql(api, "SELECT kind, body FROM updates WHERE bot='ops'")
-    assert row["kind"] == "daily"
+    assert row["kind"] == "update"
     assert row["body"].startswith("Warning:") and row["body"].endswith("- Our favorite color is blue.")
-    # The slides a daily drops are not judged.
+    # The slides it drops are not judged.
     assert "Ship the palette" not in judge.calls[-1]["state"]["output"]
 
 
@@ -2174,16 +2161,16 @@ def test_send_anyway_posts_the_held_days_update_or_nothing(ruled, monkeypatch):
     monkeypatch.setattr(updates, "today", lambda at=None: "2026-10-29")  # a Thursday
     thursday = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")["held"]["id"]
     payload = json.loads(hold_row(api, thursday)["payload"])["replay"]["body"]
-    assert payload["day"] == "2026-10-29" and payload["kind"] == "daily"
-    monkeypatch.setattr(updates, "today", lambda at=None: "2026-10-30")  # Friday: a week in review's day
+    assert payload["day"] == "2026-10-29"
+    monkeypatch.setattr(updates, "today", lambda at=None: "2026-10-30")  # the next day
     got = send_anyway(api, thursday, expected=409)
     assert got["error"]["code"] == "changed"
     assert hold_row(api, thursday)["state"] == "held" and sql(api, "SELECT id FROM updates WHERE bot='ops'") == []
-    # Sent the day it was held, it is that day's daily.
+    # Sent the day it was held, it is that day's update.
     monkeypatch.setattr(updates, "today", lambda at=None: "2026-10-29")
     send_anyway(api, thursday)
     assert [(r["kind"], r["day"]) for r in sql(api, "SELECT kind, day FROM updates WHERE bot='ops'")] == [
-        ("daily", "2026-10-29")
+        ("update", "2026-10-29")
     ]
 
 
@@ -2231,16 +2218,13 @@ def test_a_warned_update_passes_refusing_writing_checks_and_keeps_its_line(ruled
     api, _ = ruled
     color_rule(api, if_broken="warn")
     monkeypatch.setattr(hubdb, "STYLE_LINT", "refuse")
-    daily = post(api, "updates", {"kind": "daily", "body": "- Our favorite color is blue."}, token="ops-test")
+    daily = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")
     assert daily["rule_warning"] and daily["update"]["body"].startswith("Warning:")
     assert daily["update"]["body"].endswith("\n\n- Our favorite color is blue.")
     # The hub's start-up sweep lints the update's own words, so the line does not get it deleted.
     with api.app.state.store.transaction() as c:
         assert updates.purge_rejected(c) == []
-    weekly = {"goal": "Our favorite color is blue", "done": ["Launched"], "focus": ["Launch"], "blockers": ["None"]}
-    got = post(api, "updates", {"kind": "weekly", "slides": weekly}, token="ops-test")
-    assert got["rule_warning"] and got["update"]["slides"]["goal"].startswith("Warning:")
-    assert sql(api, "SELECT count(*) AS n FROM updates WHERE bot='ops'")[0]["n"] == 2
+    assert sql(api, "SELECT count(*) AS n FROM updates WHERE bot='ops'")[0]["n"] == 1
 
 
 def test_an_impossible_update_day_is_refused_as_a_day(ruled):
@@ -2265,14 +2249,14 @@ def move_day_during_check(api, monkeypatch, before, after):
     api.app.state.judge = past_midnight
 
 
-def test_a_live_update_naming_no_day_is_for_the_day_it_is_written_and_keeps_its_kind(ruled, monkeypatch):
+def test_a_live_update_naming_no_day_is_for_the_day_it_is_written(ruled, monkeypatch):
     api, _ = ruled
     color_rule(api, if_broken="warn")
-    move_day_during_check(api, monkeypatch, "2026-10-29", "2026-10-30")  # a Thursday's daily, written Friday
+    move_day_during_check(api, monkeypatch, "2026-10-29", "2026-10-30")  # begun Thursday, written Friday
     got = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")
     assert got["rule_warning"]
     assert [(r["kind"], r["day"]) for r in sql(api, "SELECT kind, day FROM updates WHERE bot='ops'")] == [
-        ("daily", "2026-10-30")
+        ("update", "2026-10-30")
     ]
 
 
@@ -2295,11 +2279,11 @@ def test_a_held_live_update_naming_no_day_is_held_for_the_day_it_is_written(rule
     move_day_during_check(api, monkeypatch, "2026-10-29", "2026-10-30")
     held = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")["held"]["id"]
     payload = json.loads(hold_row(api, held)["payload"])["replay"]["body"]
-    assert payload["day"] == "2026-10-30" and payload["kind"] == "daily"
-    # The hold keeps the day it was written for, so Send anyway posts that daily.
+    assert payload["day"] == "2026-10-30"
+    # The hold keeps the day it was written for, so Send anyway posts that day's update.
     send_anyway(api, held)
     assert [(r["kind"], r["day"]) for r in sql(api, "SELECT kind, day FROM updates WHERE bot='ops'")] == [
-        ("daily", "2026-10-30")
+        ("update", "2026-10-30")
     ]
 
 
@@ -2333,7 +2317,7 @@ def test_the_market_pointer_keeps_a_warned_daily_line_on_top(ruled, monkeypatch)
     api, _ = ruled
     color_rule(api, if_broken="warn")
     monkeypatch.setattr(hubdb, "STYLE_LINT", "refuse")
-    daily = post(api, "updates", {"kind": "daily", "body": "- Our favorite color is blue."}, token="ops-test")
+    daily = post(api, "updates", {"body": "- Our favorite color is blue."}, token="ops-test")
     line = daily["update"]["body"].split("\n\n")[0]
     with api.app.state.store.transaction() as c:
         pointed = AA._pointer(c, "ops", "Northwind moved")

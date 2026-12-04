@@ -35,7 +35,7 @@ def test_a_bots_task_with_an_open_ask_to_a_person_waits_on_that_person(c):
     H.task_create(c, ANA, "Plain work", "Please.", "bot:ops", lint=False)
     private = H.task_create(c, ANA, "Private renewal", "Please.", "bot:ops", lint=False, private=True)
     question_marks.ask(c, "bot:ops", private["id"], ANA, "Secret question?")
-    waiting = section(updates.request_text(c, "ops", "daily", DAY), "Waiting on a person:")
+    waiting = section(updates.request_text(c, "ops", DAY), "Waiting on a person:")
     assert len(waiting) == 1 and waiting[0].startswith("Renew the Acme domain (")
     assert H.actor_name(c, BEN) in waiting[0]
 
@@ -45,7 +45,7 @@ def test_a_persons_draft_lists_what_waits_on_someone_else(c):
     H.task_ask(c, ANA, mine["id"], BEN, "OK the 12th for you?", kind="ok")
     given = H.task_create(c, ANA, "Draft the brief", "Please.", "bot:ops", lint=False)
     H.task_create(c, ANA, "My own work", "Please.", ANA, lint=False)
-    facts = updates.draft_facts(c, ANA, "daily", DAY)[0]
+    facts = updates.draft_facts(c, ANA, DAY)[0]
     waiting = section(facts, "Waiting on someone else:")
     assert sorted(w.split(" (")[0] for w in waiting) == ["Book the venue", "Draft the brief"], waiting
     assert given["id"]
@@ -60,6 +60,6 @@ def test_a_persons_draft_reads_her_answers_from_the_answers(c):
     hidden = H.task_create(c, "bot:ops", "Private pick", "Please.", "bot:ops", lint=False, private=True)
     other = ok_ask(c, hidden["id"], "bot:ops", ANA, "OK the secret?")
     H.task_answer(c, ANA, hidden["id"], other["requirement_id"], "no", "Secret answer")
-    facts = updates.draft_facts(c, ANA, "daily", DAY)[0]
+    facts = updates.draft_facts(c, ANA, DAY)[0]
     assert "On Pick the launch date: OK: The 11th works after all" in facts
     assert "Secret answer" not in facts and "clashes" not in facts

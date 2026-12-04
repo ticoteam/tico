@@ -55,8 +55,6 @@ def test_the_order_is_kept_for_everyone_and_a_new_report_goes_last(api):
     # A new report goes last, whatever its name; one that leaves and comes back is new again.
     report_to(api, "cpo", "assistant")
     assert order(api, "assistant") == ["finance", "doc-updater", "ops", "cpo"]
-    coo = next(n for n in get(api, "updates/tree?scope=all")["roots"][0]["children"] if n["key"] == "b:assistant")
-    assert [n["key"] for n in coo["children"]] == ["b:finance", "b:doc-updater", "b:ops", "b:cpo"], "Updates too"
     report_to(api, "ops", "human:ben")
     report_to(api, "ops", "assistant")
     assert order(api, "assistant") == ["finance", "doc-updater", "cpo", "ops"]
@@ -125,15 +123,6 @@ def test_reports_that_join_go_last_in_the_order_they_came_whatever_their_names(a
         == order(api, "assistant", token="cara-test")
         == ["ops", "doc-updater", "finance", "alpha", "zulu"]
     )
-    coo = next(n for n in get(api, "updates/tree?scope=all")["roots"][0]["children"] if n["key"] == "b:assistant")
-    names = slugs(api)
-    assert [names.get(n["key"].removeprefix("b:"), n["key"]) for n in coo["children"]] == [
-        "ops",
-        "doc-updater",
-        "finance",
-        "alpha",
-        "zulu",
-    ]
     places = {
         e["name"]: e.get("report_position") for e in api.get("/api/employees", headers=headers("cara-test")).json()
     }
@@ -189,5 +178,3 @@ def test_reports_nobody_placed_follow_one_rule_humans_then_a_bots_order_then_nam
             (encode({"bot:doc-updater": {"manager": "bot:assistant", "position": 0}}),),
         )
     assert order(api, "assistant") == ["doc-updater", "ops", "finance"]
-    coo = next(n for n in get(api, "updates/tree?scope=all")["roots"][0]["children"] if n["key"] == "b:assistant")
-    assert [n["key"] for n in coo["children"]] == ["b:doc-updater", "b:ops", "b:finance"], "Updates the same"

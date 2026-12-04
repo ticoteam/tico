@@ -211,27 +211,8 @@ BOT_NAMES = {
 # The two computers: Ana's Mac runs most bots; the Linux box hosts Inbox alone. (label, platform, runtimes)
 RUNNERS = (("Ana's MacBook", "darwin", ("claude", "codex")), ("acme-runner-1", "linux", ("claude",)))
 
-# The seven department leads and the bots that post a week's numbers beside their goal.
-WEEK_KPIS = {
-    "assistant": [{"name": "Requests routed", "value": "31", "series": [22, 25, 27, 24, 31]}],
-    "operations-manager": [{"name": "Orders shipped this week", "value": "2,310", "series": [1900, 2050, 2310]}],
-    "product-manager": [
-        {
-            "name": "First-try calibration",
-            "value": "84",
-            "unit": "%",
-            "series": [88, 87, 84],
-            "note": "Target 95. Off track.",
-        }
-    ],
-    "growth-manager": [{"name": "Home Pro share of home sales", "value": "38", "unit": "%", "series": [33, 35, 38]}],
-    "success-manager": [{"name": "Tickets handled", "value": "63", "series": [48, 55, 51, 60, 63]}],
-    "finance-owner": [{"name": "Bills paid on time", "value": "100", "unit": "%", "series": [96, 98, 100]}],
-}
-
-# Each bot's week, as (week's goal, Day A bullets, Day B bullets, next week's focus, blockers). A daily update
-# is one of the two Day lists, alternating by day and by roster position, so no two bots read alike. Friday's
-# week in review is built from the same lists: done is Day A plus the first line of Day B.
+# Each bot's week, as (week's goal, Day A bullets, Day B bullets, next week's focus, blockers). An update is one of
+# the two Day lists, alternating by day and by roster position, so no two bots read alike.
 # Leads summarise what their reports did. Bullets are plain lines with no labels.
 UPDATES = {
     "assistant": (
@@ -871,7 +852,7 @@ UPDATES = {
 # A bot that skipped a day, as real ones do: (slug, days back). Four days back is never a Friday.
 UPDATE_GAPS = (("creators", 4),)
 # A person's update is the Assistant's draft of their day, from their leads' same-day updates (the seed posts it as a draft
-# labelled so). Two sets of daily bullets alternate by day, as the bots' do; Friday's is their week in review.
+# labelled so). Two sets of bullets alternate by day, as the bots' do.
 PEOPLE_UPDATES = {
     "human:ben": {
         "daily": (
@@ -886,18 +867,6 @@ PEOPLE_UPDATES = {
                 "The $310 port fee is still open; the freight invoice waits on it.",
             ),
         ),
-        "week": {
-            "goal": "Owners get calibrated on the first try, and the port hold clears before the next sailing.",
-            "done": [
-                "Support ran 14 calibration redos and closed nine.",
-                "Ops has 4,450 units out; customs holds 300.",
-            ],
-            "focus": [
-                "Decide the unit swap rule for owners who fail twice.",
-                "Clear the port hold before the next sailing.",
-            ],
-            "blockers": ["The port fee decision is mine, and it holds the freight invoice."],
-        },
     },
     "human:cara": {
         "daily": (
@@ -912,18 +881,6 @@ PEOPLE_UPDATES = {
                 "The Crown Hotel follow-up waits on my approval before it goes.",
             ),
         ),
-        "week": {
-            "goal": "Holiday demand builds through ads and the downtown shops, within the $4,000 weekly budget.",
-            "done": [
-                "Paid search and social spent $3,700 of the $4,000 budget.",
-                "Eleven downtown shop calls logged; two want a demo.",
-            ],
-            "focus": [
-                "Book the two shop demos for next week.",
-                "Hold ad spend to the cap until Ana rules on December.",
-            ],
-            "blockers": ["The December ad cap waits on Ana."],
-        },
     },
     "human:eli": {
         "daily": (
@@ -938,15 +895,6 @@ PEOPLE_UPDATES = {
                 "Ring 3 stays held until cloud confirms the Thursday load numbers.",
             ),
         ),
-        "week": {
-            "goal": "Firmware 2.4 reaches every owner with no crash spike and calibration that passes first try.",
-            "done": [
-                "Ring 2 ran 48 hours on 1,100 devices with no crashes.",
-                "The lens-mount fix is in the test build; retries fell to 3 in 100.",
-            ],
-            "focus": ["Clear the fix review and give ring 3 a date.", "Sign off ring 3 once cloud confirms the load."],
-            "blockers": ["Ring 3 holds on my sign-off and cloud's load check."],
-        },
     },
     "human:ana": {
         "daily": (
@@ -961,16 +909,6 @@ PEOPLE_UPDATES = {
                 "Three decisions are on my list; the rest are with the team.",
             ),
         ),
-        "week": {
-            "goal": "Ship the season's 6,000 units at a Home Pro price that keeps the margin up.",
-            "done": ["Ops has 4,450 of 6,000 units out.", "Firmware 2.4 ring 2 ran 48 hours with no crashes."],
-            "focus": [
-                "Decide the Home Pro price for December.",
-                "Sign the FCC filing for Home Pro 2.",
-                "Choose the Larkford bid price.",
-            ],
-            "blockers": ["Three decisions wait on me, and the port fee waits on Ben."],
-        },
     },
 }
 

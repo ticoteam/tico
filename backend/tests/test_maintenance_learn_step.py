@@ -241,7 +241,7 @@ def test_maintenance_listing_shows_seven_day_delivery_stats_on_learn(api, monkey
     store = api.app.state.store
     with store.transaction() as c:
         row = queue(c)
-        updates.send_request(c, row, delivery=True)
+        updates.send_request(c, row)
         learnings.record_saved(c, "ops", row["id"], 2)
         old = H.shift(H.now(), days=-8)
         c.execute(
@@ -281,9 +281,8 @@ def test_update_sends_fifteen_across_runs_and_binds_the_exact_batch_once(api, mo
     run_step(api)
     run_step(api)  # A custom frequency can leave several pending runs on one day.
     with store.transaction() as c:
-        assert update_step.plan_request(c, "ops", updates.today()) == "deliver"
         row = queue(c)
-        message = updates.send_request(c, row, delivery=True)
+        message = updates.send_request(c, row)
         assert "Learnings for you:" in message["body"] and row["id"] in message["body"]
         assert len([line for line in message["body"].splitlines() if line.startswith("- Rule ")]) == 15
         rows = c.execute("SELECT * FROM learning_deliveries WHERE recipient='ops'").fetchall()
@@ -291,7 +290,7 @@ def test_update_sends_fifteen_across_runs_and_binds_the_exact_batch_once(api, mo
         assert {r["message_id"] for r in rows} == {message["id"]}
         assert sum(len(json.loads(r["sent_item_keys"])) for r in rows) == 15
         assert updates.request_slots(c, "ops")["learnings"] == []
-        retry = updates.send_request(c, row, delivery=True)
+        retry = updates.send_request(c, row)
         assert retry["body"] == message["body"]
         assert {r[0] for r in c.execute("SELECT message_id FROM learning_deliveries")} == {message["id"]}
         detail = json.loads(c.execute("SELECT detail FROM learning_runs LIMIT 1").fetchone()[0])
@@ -308,7 +307,7 @@ def test_a_refused_request_leaves_items_pending(api, monkeypatch):
     monkeypatch.setattr(updates.H, "say", refuse)
     with pytest.raises(RuntimeError, match="request refused"):
         with api.app.state.store.transaction() as c:
-            updates.send_request(c, queue(c), delivery=True)
+            updates.send_request(c, queue(c))
     with api.app.state.store.read() as c:
         assert c.execute("SELECT update_batch_id FROM learning_deliveries").fetchone()[0] is None
         assert len(learnings.pending(c, "ops")) == 2
@@ -317,12 +316,12 @@ def test_a_refused_request_leaves_items_pending(api, monkeypatch):
 def test_no_pending_items_add_no_learning_block_and_redos_do_not_consume_items(api, monkeypatch):
     store = api.app.state.store
     with store.read() as c:
-        empty = updates.request_text(c, "ops", "daily", updates.today())
+        empty = updates.request_text(c, "ops", updates.today())
         assert "Learnings for you" not in empty and "learnings_saved" not in empty
     scoring(api, monkeypatch, count=2)
     run_step(api)
     with store.transaction() as c:
-        text = updates.request_text(c, "ops", "weekly", "2026-10-30")
+        text = updates.request_text(c, "ops", "2026-10-30")
         assert "Learnings for you" in text
         row = dict(queue(c))
         row["redo"] = 1
@@ -337,8 +336,7 @@ def test_private_or_deleted_sources_stay_out_of_company_update(api, monkeypatch)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE tasks SET private=1 WHERE id=?", (task["id"],))
         assert updates.request_slots(c, "ops")["learnings"] == []
-        assert update_step.plan_request(c, "ops", updates.today()) == "skip"
-        assert "Keep rule" not in updates.request_text(c, "ops", "daily", updates.today())
+        assert "Keep rule" not in updates.request_text(c, "ops", updates.today())
         c.execute("UPDATE tasks SET private=0 WHERE id=?", (task["id"],))
         assert len(updates.request_slots(c, "ops")["learnings"]) == 1
         c.execute("DELETE FROM tasks WHERE id=?", (task["id"],))
@@ -471,7 +469,7 @@ def test_only_what_the_company_may_read_reaches_the_company_update(api, fake_gma
         assert item["source"] == "task" and item["audience"] is None
         keep_items(c, [item])
         assert learnings.pending(c, "ops") == []
-        assert "between us" not in updates.request_text(c, "ops", "daily", updates.today())
+        assert "between us" not in updates.request_text(c, "ops", updates.today())
 
     fresh()  # The bot's home corrections follow home access and message privacy.
     with store.transaction() as c:
@@ -502,7 +500,7 @@ def test_only_what_the_company_may_read_reaches_the_company_update(api, fake_gma
         )
         assert learnings.pending(c, "ops") == []
         c.execute("UPDATE bot_config SET access=NULL WHERE bot='ops'")
-        request = updates.send_request(c, queue(c), delivery=True)
+        request = updates.send_request(c, queue(c))
         assert "Use the Friday cutoff." in request["body"]
         assert "Old restricted history" not in request["body"] and "private billing rule" not in request["body"]
 
@@ -513,7 +511,7 @@ def test_completed_delivery_parses_saved_count_and_logs_stats_once(api, monkeypa
     run_step(api, ctx)
     with store.transaction() as c:
         row = queue(c)
-        updates.send_request(c, row, delivery=True)
+        updates.send_request(c, row)
         sent = c.execute("SELECT * FROM update_queue WHERE id=?", (row["id"],)).fetchone()
     turn = start(api, sent)
     complete(api, turn, "Kept two rules.\nlearnings_saved: 2")
@@ -522,10 +520,8 @@ def test_completed_delivery_parses_saved_count_and_logs_stats_once(api, monkeypa
         assert attempt["state"] == "completed"
         assert all(attempt[key] is not None for key in ("runner_id", "generation", "token_hash", "lease_until"))
         assert updates.settle_sent(c, sent) is False
-        assert (
-            c.execute("SELECT state FROM update_queue WHERE id=?", (row["id"],)).fetchone()[0]
-            == "delivered_without_update"
-        )
+        # Every request asks for an update: a turn that posted none is asked again, and its saved count still counts.
+        assert c.execute("SELECT state FROM update_queue WHERE id=?", (row["id"],)).fetchone()[0] == "queued"
         delivery = c.execute("SELECT * FROM learning_deliveries").fetchone()
         assert delivery["learnings_saved"] == 2 and delivery["settled_at"]
         learnings.record_saved(c, "ops", row["id"], 0)
@@ -590,7 +586,7 @@ def test_delivery_retry_reports_its_final_saved_count(api, monkeypatch, first_st
         assert updates.settle_sent(c, sent) is False
         retry = c.execute("SELECT * FROM update_queue WHERE id=?", (row["id"],)).fetchone()
         assert retry["state"] == "queued" and retry["tries"] == 1
-        message = updates.send_request(c, retry, delivery=True)
+        message = updates.send_request(c, retry)
         assert message["id"] != sent["message_id"]
         retry = c.execute("SELECT * FROM update_queue WHERE id=?", (row["id"],)).fetchone()
         assert c.execute("SELECT feedback_message_id FROM learning_deliveries").fetchone()[0] == retry["message_id"]
@@ -601,10 +597,7 @@ def test_delivery_retry_reports_its_final_saved_count(api, monkeypatch, first_st
     with store.transaction() as c:
         updates.settle_sent(c, retry)
         updates.settle_learnings(c)
-        assert (
-            c.execute("SELECT state FROM update_queue WHERE id=?", (row["id"],)).fetchone()[0]
-            == "delivered_without_update"
-        )
+        assert c.execute("SELECT state FROM update_queue WHERE id=?", (row["id"],)).fetchone()[0] == "missed"
         delivery = c.execute("SELECT learnings_saved,settled_at FROM learning_deliveries").fetchone()
         assert delivery["learnings_saved"] == 1 and delivery["settled_at"]
         stats = learnings.beta_stats(c)
@@ -628,7 +621,7 @@ def test_redo_keeps_the_original_delivery_turn_for_feedback_and_history(api, mon
     docs = Docs(api.app, store, api.app.state.auth, None)
     with store.transaction() as c:
         row = queue(c, bot_id="librarian")
-        updates.send_request(c, row, delivery=True)
+        updates.send_request(c, row)
         sent = c.execute("SELECT * FROM update_queue WHERE id=?", (row["id"],)).fetchone()
     turn = start(api, sent)
     post(
@@ -655,7 +648,7 @@ def test_redo_keeps_the_original_delivery_turn_for_feedback_and_history(api, mon
         entity, _ = market.create_entity(
             c, "bot:librarian", type="organization", name="Acme Billing", evidence_ids=[evidence["id"]]
         )
-        updates.redo(c, row["kind"], row["day"], bots=["librarian"])
+        updates.redo(c, row["day"], bots=["librarian"])
         redo = c.execute("SELECT * FROM update_queue WHERE id=?", (row["id"],)).fetchone()
         assert redo["message_id"] is None
         if resend:
@@ -695,7 +688,7 @@ def test_missing_or_out_of_range_feedback_is_unreported(api, monkeypatch):
     store = api.app.state.store
     with store.transaction() as c:
         row = queue(c)
-        updates.send_request(c, row, delivery=True)
+        updates.send_request(c, row)
         sent = c.execute("SELECT * FROM update_queue WHERE id=?", (row["id"],)).fetchone()
     complete(api, start(api, sent), "Nothing new.")
     with store.transaction() as c:
@@ -731,7 +724,7 @@ def test_pending_expires_after_seven_days_without_writing_on_a_read_connection(a
         detail = json.loads(c.execute("SELECT detail FROM learning_runs WHERE id=?", (old,)).fetchone()[0])
         assert detail["expired"] == learnings.beta_stats(c, days=30)["expired"] == 1
         row = queue(c)
-        updates.send_request(c, row, delivery=True)
+        updates.send_request(c, row)
         assert c.execute("SELECT update_batch_id FROM learning_deliveries WHERE run_id=?", (old,)).fetchone()[0] is None
         c.execute("UPDATE learning_deliveries SET created_at=? WHERE run_id=?", (H.shift(H.now(), days=-8), fresh))
         assert [i["run_id"] for i in learnings.pending(c, "ops", row["id"])] == [fresh]
@@ -776,7 +769,7 @@ def test_learnings_page_reads_pending_update_and_old_packet_receipts(api, monkey
     assert api.get("/api/v2/learnings/old/packets/ops", headers=headers()).status_code == 200
     with store.transaction() as c:
         row = queue(c)
-        updates.send_request(c, row, delivery=True)
+        updates.send_request(c, row)
         learnings.record_saved(c, "ops", row["id"], 1)
     packet = api.get(f"/api/v2/learnings/{ctx['run_id']}/packets/ops", headers=headers())
     assert packet.status_code == 200 and len(packet.json()["items"]) == 2
@@ -800,6 +793,6 @@ def test_learnings_night_counts_one_item_in_the_singular(api):
     assert status(fresh) == "1 item waiting for Update"
     with store.transaction() as c:
         learnings.pending(c, "ops")  # expires the eight-day-old delivery
-        updates.send_request(c, queue(c), delivery=True)
+        updates.send_request(c, queue(c))
     assert status(old) == "1 item expired"
     assert status(fresh) == "1 item sent in Update"

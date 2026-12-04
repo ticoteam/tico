@@ -2060,31 +2060,15 @@ class HarnessActionReport(Contract):
     message: str = Field(default="", max_length=500)
 
 
-class UpdateKpi(Contract):
-    name: Annotated[str, Field(min_length=1, max_length=80)]
-    value: Annotated[str, Field(min_length=1, max_length=40)] | float
-    unit: Annotated[str, Field(max_length=20)] | None = None
-    series: list[float] | None = Field(default=None, max_length=60)
-    note: Annotated[str, Field(max_length=300)] | None = None
-
-
-class UpdateSlides(Contract):
-    """A week in review's slides; the word limits are the linter's, so a long one is refused with how to fix it."""
-
-    goal: Annotated[str, Field(max_length=1000)] = ""
-    kpis: list[UpdateKpi] = Field(default_factory=list, max_length=20)
-    done: list[Annotated[str, Field(max_length=1000)]] = Field(default_factory=list, max_length=20)
-    focus: list[Annotated[str, Field(max_length=1000)]] = Field(default_factory=list, max_length=20)
-    blockers: list[Annotated[str, Field(max_length=1000)]] = Field(default_factory=list, max_length=20)
-
-
 class UpdatePost(Contract):
-    body: Annotated[str, Field(max_length=20_000)] = ""  # a daily's bullets
+    body: Annotated[str, Field(max_length=20_000)] = ""  # its bullets
     headline: Annotated[str, Field(max_length=300)] | None = None  # ignored: an update is its bullets
-    kind: Literal["daily", "weekly"] | None = None
-    slides: UpdateSlides | None = None  # a week in review
+    # Ignored: every update is one kind of bullets. `kind`, `slides` and `skip` are accepted so a post held under the
+    # old shapes still validates when Send anyway replays it; a skip is refused (every asked author posts).
+    kind: Literal["daily", "weekly", "update"] | None = None
+    slides: dict[str, Any] | None = None
     day: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")] | None = None  # only a day Tico asked to redo
-    skip: bool = False  # nothing real to report: nothing is posted, and the request finishes skipped
+    skip: bool = False
     replace_draft: bool = False  # a person's own words over their Assistant draft
     # What a bot's turn reports back (a learning or suggestion delivery): how many learnings it kept (at most 15),
     # the suggestions it acted on, and the delivery this post answers.
@@ -2094,7 +2078,7 @@ class UpdatePost(Contract):
 
 
 class UpdateRedo(Contract):
-    kind: Literal["daily", "weekly"] = "weekly"
+    kind: Literal["daily", "weekly", "update"] | None = None  # ignored: every update is one kind
     day: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
     bots: list[Annotated[str, Field(max_length=80)]] | None = Field(default=None, max_length=200)
     managers: bool = False  # also the bots above `bots`
