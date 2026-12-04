@@ -132,7 +132,8 @@ def defang(text, c=None):
 
 
 def live(task):
-    return bool(task) and task["status"] != "closed"
+    """A task a watcher's event wakes the bot on: open. A Done one is reopened by a comment, a Closed one replaced."""
+    return bool(task) and task["status"] == "open"
 
 
 def _open(c, auth, bot, title, body, owner=None, *, incident=False, help_key=""):
@@ -179,8 +180,123 @@ def _wake(c, bot, task, text, why):
 
 
 def _note(c, task, text):
-    """A note on a held support ticket's task, for the person holding it: the bot is not woken."""
+    """A note on the task that wakes nobody: for the person holding a support ticket, or a task a person snoozed."""
     H.task_comment(c, H.TICO_ACTOR, task["id"], defang(text, c) or "Something changed.", wake=False)
+    return task["id"]
+
+
+def _resume(c, task):
+    """End the snooze a bot put the task under, so the wake that follows can start its run: "resumed". A person's
+    snooze, a bot's idea filed for a person (idea_checks.filed_snooze) and a customer wait stay: "kept", and the event
+    is a note on the task. "awake" when it was not snoozed."""
+    from . import task_engine as E
+
+    snooze = (E.task(c, task["id"]) or {}).get("snooze")
+    if not snooze:
+        return "awake"
+    if not H.is_bot(snooze.get("by_id")) or snooze.get("filed") or snooze.get("wait_thread_id"):
+        return "kept"
+    E.unsnooze(c, task["id"], E.SYSTEM, "Something changed where it was watched", consequence="watcher")
+    return "resumed"
+
+
+def _turn_wake(c, bot, task_id, text, why):
+    """One wake about the task to the bot whose turn it is (the watcher's own bot first), written as the engine's own
+    (task_wakes.add): it folds a wake still queued for that bot (a reopen's), and the never-stuck check counts it as
+    queued, so a reopen or a snooze's end starts one run, with the watcher's text. With no bot to wake (a person has
+    the turn) the text is a note on the task."""
+    from . import task_engine as E
+    from . import task_wakes
+    from . import waiting_on as W
+
+    row = E.task(c, task_id)
+    if row and row["status"] == "open" and not row.get("snooze") and row.get("visit"):
+        waits = W.of(c, row)
+        mine = "bot:" + bot
+        target = mine if mine in W.turns(c, row, waits) else W.turn(c, row, waits)
+        if target and H.is_bot(target):
+            said = defang(text, c) or "Something changed."
+            words = said if task_wakes.queued(c, task_id, target) else task_wakes.body(c, row, said, to=target)
+            if task_wakes.add(
+                c,
+                row,
+                target,
+                row["visit"],
+                words,
+                wake_key=f"{task_id}:{row['visit']['id']}:{why}:{H.new_id()}",
+                trigger="comment" if why == "watcher" else "status_or_relation",
+            ):
+                return task_id
+    return _note(c, H.task(c, task_id), text)
+
+
+def _tell(c, bot, task, text, why):
+    """Tell the bot about its open task: a wake, after ending a bot's snooze of it; a note while a person's holds it."""
+    state = _resume(c, task)
+    if state == "kept":
+        return _note(c, task, text)
+    if state == "resumed":
+        return _turn_wake(c, bot, task["id"], text, why)
+    _wake(c, bot, task, text, why)
+    return task["id"]
+
+
+def _reopened(c, bot, task, text, help_key):
+    """Reopen a Done task in the same session for a new comment, with one wake that carries it. None when the engine
+    refuses the reopen: a new task is opened then, as for a Closed one, so the watcher is not stuck on it."""
+    why = (
+        "The customer wrote again at HQ"
+        if help_key and desk.watched(c, bot, help_key)
+        else "Something new where it was watched"
+    )
+    c.execute("SAVEPOINT watcher_reopen")
+    try:
+        H.task_move(c, H.TICO_ACTOR, task["id"], "reopen", why)
+    except H.Refused:
+        c.execute("ROLLBACK TO watcher_reopen")
+        c.execute("RELEASE watcher_reopen")
+        return None
+    c.execute("RELEASE watcher_reopen")
+    return _turn_wake(c, bot, task["id"], text, "watcher")
+
+
+def _screened(c, auth, bot, event, triage, help_key):
+    """A new task for the event, once screening or support triage lets it through; None while it waits for them."""
+    waits = triage(c, event) if triage else False
+    if waits is True:
+        return None
+    event = waits or event
+    return _open(c, auth, bot, event.title or event.key, event.body, incident=event.incident, help_key=help_key)
+
+
+def _apply(c, auth, bot, event, item, task, pending, triage, *, help_event, help_key):
+    if pending:
+        desk.later(c, bot, event)  # a note on its task once triage opens it
+        return None
+    if screening.waiting(c, "watcher", bot, event.key):
+        screening.later(c, "watcher", bot, event)  # a note on its task once screening opens it
+        return None
+    if event.op != "task" and desk.held(c, bot, event.key, task):
+        return _note(c, task, event.text or event.note) if task and task["status"] != "closed" else None
+    if event.op == "task":
+        if item:
+            return None
+        task = _screened(c, auth, bot, event, triage, help_key)
+    elif event.op == "comment":
+        if live(task):
+            return _tell(c, bot, task, event.text, "watcher")
+        if task and task["status"] == "done":
+            reopened = _reopened(c, bot, task, event.text, help_key)
+            if reopened:
+                return reopened
+        task = _screened(c, auth, bot, event.model_copy(update={"body": event.body or event.text}), triage, help_key)
+    else:
+        if not live(task):
+            return None  # it ended here too, or was replaced: nothing to tell
+        return _tell(c, bot, task, event.note or "This ended where it was watched.", "watcher-done")
+    if task is None:
+        return None
+    remember(c, bot, event.key, task["id"], help_event=help_event)
     return task["id"]
 
 
@@ -188,7 +304,8 @@ def deliver(c, auth, bot, event, triage=None, *, help_event=False):
     """Apply one event. Returns the id of the task it touched, or None when it changed nothing.
 
     `triage(c, event)` is True when the event waits for support triage or screening instead (backend/modules/support/support_triage.py,
-    backend/screening.py); screening may instead give back the event to apply, with a warning line on its body."""
+    backend/screening.py); screening may instead give back the event to apply, with a warning line on its body. It is
+    asked only when the event opens a new task. An event applies whole or not at all: its `ref` with it."""
     item = c.execute("SELECT task_id FROM watcher_items WHERE bot=? AND key=?", (bot, event.key)).fetchone()
     task = H.task(c, item["task_id"]) if item else None
     pending = desk.pending(c, bot, event.key)
@@ -202,42 +319,19 @@ def deliver(c, auth, bot, event, triage=None, *, help_event=False):
         ).fetchone()
     ):
         return None
-    if event.ref:
-        c.execute("INSERT INTO watcher_refs VALUES(?,?,?)", (bot, event.key, event.ref))
-    if pending:
-        desk.later(c, bot, event)  # a note on its task once triage opens it
-        return None
-    if screening.waiting(c, "watcher", bot, event.key):
-        screening.later(c, "watcher", bot, event)  # a note on its task once screening opens it
-        return None
-    if event.op != "task" and desk.held(c, bot, event.key, task):
-        return _note(c, task, event.text or event.note) if live(task) else None
-    if event.op == "task":
-        if item:
-            return None
-        waits = triage(c, event) if triage else False
-        if waits is True:
-            return None
-        event = waits or event
-        task = _open(c, auth, bot, event.title or event.key, event.body, incident=event.incident, help_key=help_key)
-    elif event.op == "comment":
-        if task and live(task):
-            if task["status"] == "done" and help_key and desk.watched(c, bot, help_key):
-                _note(c, task, event.text)
-                H.task_move(c, H.TICO_ACTOR, task["id"], "reopen", "The customer wrote again at HQ")
-                return task["id"]
-            _wake(c, bot, task, event.text, "watcher")
-            return task["id"]
-        task = _open(
-            c, auth, bot, event.title or event.key, event.body or event.text, incident=event.incident, help_key=help_key
-        )
-    else:
-        if not live(task):
-            return None
-        _wake(c, bot, task, event.note or "This ended where it was watched.", "watcher-done")
-        return task["id"]
-    remember(c, bot, event.key, task["id"], help_event=help_event)
-    return task["id"]
+    # The ref is kept first (an HQ ticket's origin mark is read while its task opens: support_hq.watched), and taken
+    # back with everything else when the event fails, so a failed event is never taken as seen.
+    c.execute("SAVEPOINT watcher_event")
+    try:
+        if event.ref:
+            c.execute("INSERT INTO watcher_refs VALUES(?,?,?)", (bot, event.key, event.ref))
+        out = _apply(c, auth, bot, event, item, task, pending, triage, help_event=help_event, help_key=help_key)
+    except BaseException:
+        c.execute("ROLLBACK TO watcher_event")
+        c.execute("RELEASE watcher_event")
+        raise
+    c.execute("RELEASE watcher_event")
+    return out
 
 
 def report(c, auth, runner, body, triage=None):
@@ -253,12 +347,14 @@ def report(c, auth, runner, body, triage=None):
         raise Problem("forbidden", "That bot is not active on this computer", 403)
     touched = {}
     for event in body.events:
-        waits = (
-            (triage if desk.applies(body.name, event) else (lambda c, e: screening.watcher_check(c, bot, e)))
-            if triage and event.op == "task"
-            else None
-        )
         help_event = desk.help_event(body.name, event.key)
+        # A new task is screened whether a `task` or a `comment` opens it; a new HQ ticket goes to support triage. A
+        # comment on an HQ ticket whose task closed opens its new one at once: triage reads only new tickets.
+        waits = None
+        if triage and event.op == "task" and desk.applies(body.name, event):
+            waits = triage
+        elif triage and (event.op == "task" or (event.op == "comment" and not help_event)):
+            waits = lambda c, e: screening.watcher_check(c, bot, e)
         touched[event.key] = deliver(c, auth, bot, event, waits, help_event=help_event) or touched.get(event.key)
     c.execute(
         "INSERT INTO watcher_runs(bot,name,runner_id,started_at,finished_at,exit_code,timed_out,every,output,events) "

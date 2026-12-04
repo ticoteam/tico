@@ -684,9 +684,14 @@ def deliver(store, auth, row, v, waited=False):
             "DELETE FROM screening_pending WHERE source=? AND bot=? AND key=?", (row["source"], row["bot"], row["key"])
         )
         watcher = row["source"] == "watcher"
+        # A key whose task closed is opened again by a comment (watchers.deliver): only a task still there is kept.
         if (
             watcher
-            and c.execute("SELECT 1 FROM watcher_items WHERE bot=? AND key=?", (row["bot"], row["key"])).fetchone()
+            and c.execute(
+                "SELECT 1 FROM watcher_items w JOIN tasks t ON t.id=w.task_id "
+                "WHERE w.bot=? AND w.key=? AND t.status!='closed'",
+                (row["bot"], row["key"]),
+            ).fetchone()
         ):
             return None
         name = _name(c, row["bot"])
