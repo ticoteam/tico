@@ -1566,17 +1566,21 @@ describe('an approved email on its card @s0', () => {
     const sending = { id: 's1', state: 'pending' as const, send_after: '2026-11-19T13:21:40Z', finished_at: null, detail: '' };
     // No memory on this device: the row the server sent carries the send, for every device and every person.
     const card = task('a1', 7, 'Acme lease: reply letter', 's1', { email_send: sending });
+    let rows: TaskItem[] = [card];
     const reads: string[] = [];
     serve((url) => {
       reads.push(url);
-      return { status: 200, body: url.includes('/api/v2/tasks?') ? { tasks: queryClient.getQueryData<{ tasks: TaskItem[] }>(listKey)?.tasks ?? [], cursor: '9' } : {} };
+      return { status: 200, body: url.includes('/api/v2/tasks?') ? { tasks: rows, cursor: '9' } : {} };
     });
     seed([card]);
     show(<TasksPage pipeline="eng" search={{ view: 'board' }} />, '/tasks/eng?view=board');
     const el = (await screen.findByTitle('Acme lease: reply letter')).closest('.card') as HTMLElement;
     expect(await within(el).findByText('Sending · 1:40')).toBeTruthy();
     const at = '2026-11-19T13:21:41Z';
-    act(() => dispatch('tasks', [{ seq: 2, id: 'a1', kind: 'email_send', kinds: ['email_send'], task: { ...card, email_send: { ...sending, state: 'sent', finished_at: at } } }]));
+    const sent: TaskItem = { ...card, version: 2, email_send: { ...sending, state: 'sent', finished_at: at } };
+    // the stream says the row moved; the board's list reads it again, never the send
+    rows = [sent];
+    act(() => dispatch('tasks', [{ seq: 2, id: 'a1', kind: 'email_send', kinds: ['email_send'], task: sent }]));
     const time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(new Date(at));
     expect(await within(el).findByText(`Sent ${time}`)).toBeTruthy();
     expect(reads.filter((u) => u.includes('/email/sends/'))).toEqual([]);

@@ -1,90 +1,67 @@
 import { ApiError } from '@/api/client';
 import { keys, queryClient } from '@/data';
-import { describe, expect, it } from 'vitest';
-import { applyThreadEvents, mentionMayHaveMoved, patchThreadList, type ThreadListData, type ThreadListRow } from './patch';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { dispatch, installPatchers, resetPatchState } from './patch';
 
-const at = (min: number) => new Date(Date.UTC(2026, 0, 1, 12, min)).toISOString();
-const row = (id: string, min: number, extra: Partial<ThreadListRow> & { title?: string } = {}) => ({ id, title: `Thread ${id}`, last_message_at: at(min), ...extra });
-type Row = ReturnType<typeof row>;
-const list = (...rows: Row[]): ThreadListData<Row> => ({ pages: [{ rows, next: null }], pageParams: [null] });
-const ids = (d: ThreadListData<Row> | null) => d?.pages.flatMap((p) => p.rows.map((t) => t.id));
+// The `threads` topic only says what moved: the list, Catch up and a thread's view are the server's to answer (its
+// ranks, unread counts, @ marks), so each reads again and none is spliced here.
 
-describe('the Threads list from the threads topic', () => {
-  it('keeps a refused list hidden when a thread is renamed, until the list is fetched again', async () => {
+const list = { pages: [{ rows: [{ id: 'a', title: 'Thread a', me: { unread: 2 } }], next: null }], pageParams: [null] };
+const view = { id: 'a', title: 'Thread a', members: { members: [] } };
+const catchUp = { count: 1, ids: ['a'], mentions: [], dms: [{ id: 'a', with: 'human:p2' }] };
+
+/** The cache held, one event of the topic, and which of the list, Catch up and the view are marked to read again. */
+function stale(event: Record<string, unknown>): [boolean, boolean, boolean] {
+  resetPatchState();
+  queryClient.setQueryData(keys.threads.list(), list);
+  queryClient.setQueryData(keys.threads.catchUp(), catchUp);
+  queryClient.setQueryData(keys.threads.view('a'), view);
+  dispatch('threads', [{ thread_id: 'a', root_id: 'a', ...event }]);
+  const marked = (key: readonly unknown[]) => !!queryClient.getQueryState(key)?.isInvalidated;
+  return [marked(keys.threads.list()), marked(keys.threads.catchUp()), marked(keys.threads.view('a'))];
+}
+
+beforeAll(() => installPatchers());
+afterEach(() => {
+  resetPatchState();
+  queryClient.clear();
+});
+
+describe('the Threads list, Catch up and a view from the threads topic', () => {
+  it('read again on a change that moves them, and keep what they hold until the server answers', () => {
+    // [list, Catch up, view]
+    expect(stale({ kind: 'activity', unread: true, unread_count: 1, thread: { id: 'a' } }), 'a message').toEqual([true, true, false]);
+    expect(stale({ kind: 'read', last_read_seq: 9 }), 'read').toEqual([true, true, false]);
+    expect(stale({ kind: 'archived', thread: { id: 'a' } }), 'archived').toEqual([true, true, true]);
+    for (const kind of ['renamed', 'members', 'audience', 'pinned', 'sub_thread'])
+      expect(stale({ kind, thread: { id: 'a' } }), kind).toEqual([true, false, true]);
+    for (const kind of ['counters', 'ranked', 'attention']) expect(stale({ kind }), kind).toEqual([true, false, false]);
+    // nothing spliced in place: the rows, the Dots and the view are as the server last gave them
+    expect(queryClient.getQueryData(keys.threads.list())).toBe(list);
+    expect(queryClient.getQueryData(keys.threads.catchUp())).toBe(catchUp);
+    expect(queryClient.getQueryData(keys.threads.view('a'))).toBe(view);
+  });
+
+  it('leave them alone for what no row holds: reactions, routing, the agents at work, a call', () => {
+    for (const kind of ['reactions', 'routed', 'bot_status', 'call.ring']) expect(stale({ kind }), kind).toEqual([false, false, false]);
+  });
+
+  it('drop the view of a thread the reader lost at once, and read the list and Catch up again', () => {
+    const [list, caught] = stale({ kind: 'members', gone: true });
+    expect(queryClient.getQueryData(keys.threads.view('a'))).toBeUndefined();
+    expect([list, caught]).toEqual([true, true]);
+  });
+
+  it('keep a refused list refused when a thread changes, until the list is read again', async () => {
     const key = keys.threads.list();
     const denied = new ApiError(403, 'forbidden', 'No access', false);
-    const cached = list(row('public', 5), row('private', 1));
-    queryClient.setQueryData(key, cached);
-    try {
-      await expect(queryClient.fetchQuery({
-        queryKey: key,
-        queryFn: () => Promise.reject(denied),
-        staleTime: 0,
-        retry: false,
-      })).rejects.toBe(denied);
-      applyThreadEvents([{ kind: 'renamed', thread_id: 'public', root_id: 'public', thread: row('public', 5, { title: 'Renamed' }) }]);
-      expect(queryClient.getQueryState(key)?.error).toBe(denied);
-
-      const allowed = list(row('public', 5, { title: 'Renamed' }));
-      await queryClient.fetchQuery({ queryKey: key, queryFn: () => Promise.resolve(allowed) });
-      expect(queryClient.getQueryState(key)?.status).toBe('success');
-      expect(queryClient.getQueryData(key)).toEqual(allowed);
-    } finally {
-      queryClient.removeQueries({ queryKey: key, exact: true });
-    }
-  });
-
-  it('moves a thread with new activity to the top and shows its unread count', () => {
-    const next = patchThreadList(list(row('a', 5), row('b', 1)), { kind: 'activity', thread_id: 'b', root_id: 'b', unread_count: 3, thread: { id: 'b', last_message_at: at(9) } });
-    expect(ids(next)).toEqual(['b', 'a']);
-    expect(next?.pages[0]?.rows[0]?.me?.unread).toBe(3);
-  });
-
-  it('asks for a read when activity comes for a thread it never held and cannot place', () => {
-    expect(patchThreadList(list(row('a', 5)), { kind: 'activity', thread_id: 'x/sub', root_id: 'x' })).toBeNull();
-  });
-
-  it('takes an archived thread out and puts a renamed one right in place', () => {
-    const start = list(row('a', 5), row('b', 1));
-    expect(ids(patchThreadList(start, { kind: 'archived', thread_id: 'a', root_id: 'a' }))).toEqual(['b']);
-    const renamed = patchThreadList(start, { kind: 'renamed', thread_id: 'b', root_id: 'b', thread: { ...row('b', 1), title: 'Launch plan' } });
-    expect(renamed?.pages[0]?.rows.find((t) => t.id === 'b')?.title).toBe('Launch plan');
-  });
-
-  it('asks for a list read on every attention event, and on activity in a marked thread', () => {
-    const start = list(row('plain', 5), row('task', 4, { task_id: 'k1' }), row('marked', 3, { mentioned: true }));
-    const moved = (kind: string, id: string) => mentionMayHaveMoved(start, { kind, thread_id: id, root_id: id });
-    expect(['task', 'marked', 'new', 'plain'].map((id) => moved('attention', id))).toEqual([true, true, true, true]);
-    expect(['marked', 'task', 'plain'].map((id) => moved('activity', id))).toEqual([true, false, false]);
-    expect(patchThreadList(start, { kind: 'attention', thread_id: 'task', root_id: 'task' })).toBe(start);
-  });
-
-  it('clears the unread count on read, and leaves the list as it was when nothing changed', () => {
-    const start = list(row('a', 5, { me: { unread: 4 } }));
-    expect(patchThreadList(start, { kind: 'read', thread_id: 'a', root_id: 'a', last_read_seq: 9 })?.pages[0]?.rows[0]?.me?.unread).toBe(0);
-    expect(patchThreadList(start, { kind: 'counters', thread_id: 'zz', root_id: 'zz' })).toBe(start);
-  });
-
-  it('adds activity unread_count as a delta on held rows and sets it on newly added rows', () => {
-    const held = list(row('a', 5, { me: { unread: 2 } }));
-    const bumped = patchThreadList(held, { kind: 'activity', thread_id: 'a', root_id: 'a', unread: true, unread_count: 1, thread: { id: 'a', last_message_at: at(9) } });
-    expect(bumped?.pages[0]?.rows[0]?.me?.unread).toBe(3);
-
-    const added = patchThreadList(list(row('a', 5)), { kind: 'activity', thread_id: 'b', root_id: 'b', unread: true, unread_count: 2, thread: { id: 'b', last_message_at: at(10) } });
-    expect(added?.pages[0]?.rows[0]?.id).toBe('b');
-    expect(added?.pages[0]?.rows[0]?.me?.unread).toBe(2);
-  });
-
-  it('removes a thread on members gone, reads nested counters, updates pinned, and asks for a read on ranked', () => {
-    const start = list(row('a', 5, { last_seq: 1, last_unread_seq: 1 }), row('b', 1));
-    expect(ids(patchThreadList(start, { kind: 'members', thread_id: 'a', gone: true }))).toEqual(['b']);
-
-    const counted = patchThreadList(start, { kind: 'counters', thread_id: 'a', root_id: 'a', counters: { last_seq: 9, last_unread_seq: 7 } });
-    expect(counted?.pages[0]?.rows[0]).toMatchObject({ id: 'a', last_seq: 9, last_unread_seq: 7 });
-
-    const pinned = patchThreadList(start, { kind: 'pinned', thread_id: 'a', root_id: 'a', pinned: true, pinned_for_everyone: true });
-    expect(pinned?.pages[0]?.rows[0]).toMatchObject({ id: 'a', pinned: true, pinned_for_everyone: true });
-
-    expect(patchThreadList(start, { kind: 'ranked', thread_id: 'a', root_id: 'a' })).toBeNull();
+    queryClient.setQueryData(key, list);
+    await expect(queryClient.fetchQuery({ queryKey: key, queryFn: () => Promise.reject(denied), staleTime: 0, retry: false })).rejects.toBe(denied);
+    dispatch('threads', [{ kind: 'renamed', thread_id: 'a', root_id: 'a', thread: { id: 'a', title: 'Renamed' } }]);
+    expect(queryClient.getQueryState(key)?.error).toBe(denied);
+    const allowed = { pages: [{ rows: [{ id: 'a', title: 'Renamed' }], next: null }], pageParams: [null] };
+    await queryClient.fetchQuery({ queryKey: key, queryFn: () => Promise.resolve(allowed) });
+    expect(queryClient.getQueryState(key)?.status).toBe('success');
+    expect(queryClient.getQueryData(key)).toEqual(allowed);
   });
 });

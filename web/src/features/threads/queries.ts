@@ -15,7 +15,7 @@ const qs = (params: Record<string, string | number | boolean | null | undefined>
 
 /* ---------------------------------------------------------------- keys */
 
-// The list, a view and Catch up sit under `keys.threads`, where live/patch.ts patches them from the `threads` topic.
+// The list, a view and Catch up sit under `keys.threads`, which live/patch.ts reads again on the `threads` topic.
 export const threadKeys = {
   list: keys.threads.list(),
   view: keys.threads.view,

@@ -3,18 +3,20 @@ import type { TaskEvent as ApiTaskEvent } from '@/api/schema';
 import { queryClient } from '@/data/query-client';
 import { keys } from '@/data/keys';
 import { invalidateOnScreen, tabHidden, takeOwed, under } from '@/data/onScreen';
-import { asksGone } from '@/data/needs';
 import { faultHides } from '@/data/readFault';
 import { taskMoved } from '@/data/taskReads';
 import { withStatuses, type Directory, type StatusLine } from '@/data/directory';
 import type { Topic, LiveEvent } from './stream';
 
 // How the stream's rows reach the cache. A feature registers, once, what a topic's events do to its query keys:
-// - a topic that carries rows (tasks, messages, letters, threads, bots, needs): `onTopic`, patching rows in place
-//   by id and version (the tasks and messages patchers below are the ones to copy);
-// - a topic that only says "read again" (calendar, setup, meeting_items, presence): `onRefetch`, which marks the
-//   keys stale and refetches only what is on screen, at most once a second per key;
+// - `onRefetch`, the default: the keys an event makes stale, read again when on screen, at most once a second per key
+//   (HEAVY_GAP_MS for slow reads) and after any read already out. Which rows a list holds, their order and its counts
+//   are the server's (filters, ranks, pages, unread, @ marks): a list reads again and is never spliced here;
+// - `onTopic`, patching rows in place by id and version, only where waiting for a read would show: a chat's messages
+//   as they are posted, edited and deleted (patchMessages), a task's status line (patchTasks), an agent's status line
+//   (patchDirectory), an email send's state (patchSends), and a row the reader lost, taken out at once;
 // - an area with no topic (goals, KPIs, budgets, finance, records): `quietRoot` in data/optimistic.ts.
+// The person's own writes invalidate directly (data/optimistic.ts), so they never wait on a gap here.
 
 /** A handler's channel: a topic, or `reset` (the stream could not replay: everything was marked stale). */
 export type Channel = Topic | 'reset';
@@ -182,7 +184,7 @@ export function resetPatchState(): void {
 
 // ---------------------------------------------------------------- tasks
 
-/** The fields of a task row the patcher reads (GET /api/v2/tasks rows carry many more). */
+/** The fields of a task row its live readers read (GET /api/v2/tasks rows carry many more). */
 export interface TaskRow {
   id: string;
   version?: number;
@@ -214,60 +216,12 @@ export function listSeq(list: { cursor?: unknown } | undefined): number {
   return Number.isFinite(n) ? n : -1;
 }
 
-// `exact` changes only whether an unknown name is refused, never which rows a list holds.
-const PAGING = new Set(['limit', 'per_stage_limit', 'sort', 'brief', 'offset', 'after', 'snoozed', 'exact', 'counts']);
 /** A task sent again only for its status line (backend task_reads: a run, or what lets its agent run, moved): it
-    changes no filter's answer a list read, so a row held is replaced in place and nothing is read again. */
+    changes no filter's answer, order or count, so a row held takes it in place and nothing is read again. */
 const STATUS_KINDS = new Set(['run', 'status']);
 export const statusOnly = (e: { kind?: string; kinds?: string[] }) => (e.kinds?.length ? e.kinds : [e.kind ?? '']).every((k) => STATUS_KINDS.has(k));
-/** Whether a task event may change how many tasks a shelf on `pipeline` holds: any change but its status line to a task
-    on it, as a shelf's count takes the list's filters (a search on its title, its labels, Waiting on through its
-    relations and asks, Late through a visit) and a task shared with the reader arrives without `was`. One whose status,
-    owner, pipeline or readers moved (`was`) counts on the pipeline it left too (`was.pipeline`); from a server that does
-    not say which, on every pipeline. A task on neither moves nothing here. */
-export const shelfMoved = (e: TaskEvent, pipeline: unknown): boolean =>
-  !statusOnly(e) &&
-  (!!e.gone || !e.task || e.task.pipeline_id === pipeline || (!!e.was && (!('pipeline' in e.was) || e.was.pipeline === pipeline)));
-/** Change kinds that may bring a task into a list whose filter only the server answers by who may take it up
-    (`claimable`, backend task_list_routes claimable_match: its owner, privacy, pipeline, assignee and status, which move
-    with `was`): a new task, a snooze put or lifted, a delete. An edit of a task not held changes nothing there. */
-const JOINS = new Set(['insert', 'snooze', 'delete']);
-const mayJoin = (e: TaskEvent) => !!e.was || (e.kinds?.length ? e.kinds : [e.kind ?? '']).some((k) => JOINS.has(k));
-const isActor = (v: unknown) => typeof v === 'string' && /^(human|bot):/.test(v);
-
-/**
- * Whether a task belongs in a list read with these GET /api/v2/tasks params: true, false, or null when a filter is
- * one only the server can answer (search, labels, Late, Waiting on...). Rules from backend task_filters.
- */
-export function taskMatches(t: TaskRow, params: Record<string, unknown> | undefined): boolean | null {
-  const p = params ?? {};
-  let unsure = false;
-  for (const [k, v] of Object.entries(p)) {
-    if (v == null || v === '' || PAGING.has(k)) continue;
-    const s = String(v);
-    if (k === 'status') {
-      if (s !== 'all' && !s.split(',').includes(String(t.status))) return false;
-    } else if (k === 'pipeline') {
-      if (t.pipeline_id !== s) return false;
-    } else if (k === 'stage') {
-      if (t.stage_id !== s) return false;
-    } else if (k === 'lane') {
-      if (t.lane !== s) return false;
-    } else if (k === 'owner' || k === 'requester' || k === 'assignee') {
-      if (!isActor(v)) unsure = true;
-      else if ((k === 'owner' ? t.owner_id : k === 'requester' ? t.requester_id : t.assignee_id) !== s) return false;
-    } else if (k === 'owners') {
-      // any of them (backend/task_match.py), as a team's list reads its members' tasks
-      const ids = s.split(',');
-      if (!ids.every(isActor)) unsure = true;
-      else if (!ids.includes(String(t.owner_id))) return false;
-    } else unsure = true;
-  }
-  const snoozed = p.snoozed ?? (p.status === 'all' ? 'all' : 'hide');
-  if (snoozed === 'hide' && t.snoozed) return false;
-  if (snoozed === 'only' && !t.snoozed) return false;
-  return unsure ? null : true;
-}
+/** A change to a held row's status line and nothing else. */
+const lineOnly = (e: TaskEvent) => !e.gone && !e.bulk && !!e.task && statusOnly(e);
 
 function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -282,223 +236,93 @@ function same(a: unknown, b: unknown): boolean {
 const older = (incoming: { version?: number }, held: { version?: number }) =>
   incoming.version != null && held.version != null && incoming.version < held.version;
 
-/**
- * Fold a frame's task events into one list. Returns the same list when nothing changed, and keeps every row
- * that did not change, so only changed rows redraw. `unsure`: an event touched the list in a way only the server
- * can settle (its filters), so the caller reads the list again.
- */
-export function patchTaskList<T extends TaskRow>(
-  list: TaskList<T>,
-  events: TaskEvent<T>[],
-  params?: Record<string, unknown>,
-): { list: TaskList<T>; unsure: boolean; reset?: boolean } {
+/** One read's rows with a frame's status lines put in place and its gone tasks taken out, by id and never by a filter:
+    a change the read was made after (its cursor), or a line older than the row held, changes nothing. The same object
+    when nothing changed, and every row that did not change kept, so only changed rows redraw. */
+function placeRows<L extends TaskList>(list: L, batch: readonly TaskEvent[]): L {
   const at = listSeq(list);
-  let tasks = list.tasks;
-  let unsure = false;
-  // in made order (the list beside an open task's Newest, Oldest) with rows past this page, a new task may sort past
-  // the rows read, and moves the page's end: the list starts again from its first page (`reset`), its pages read so far
-  // and a More on its way dropped
-  const paged = !!list.next_after && (params?.sort === 'newest' || params?.sort === 'oldest');
-  // a stage by priority (Tico's order for the reader): a task new to it is read again in its place, never added at the end
-  const ranked = params?.sort === 'priority';
-  const queued = inQueue(params);
-  const edit = () => {
-    if (tasks === list.tasks) tasks = [...tasks];
-    return tasks;
-  };
-  for (const e of events) {
-    if (e.seq != null && at >= e.seq) continue; // the list was read after this change
-    const id = e.id ?? e.task_id;
-    if (!id) continue;
-    const i = tasks.findIndex((t) => t.id === id);
-    if (e.gone || !e.task) {
-      if (e.gone && i >= 0) edit().splice(i, 1);
-      continue;
-    }
-    if (statusOnly(e)) {
-      const held = i >= 0 ? (tasks[i] as T) : undefined;
-      if (held && !older(e.task, held) && !same(held, e.task)) edit()[i] = e.task;
-      continue;
-    }
-    const fits = taskMatches(e.task, params);
-    if (i < 0) {
-      if (fits && paged) return { list, unsure: false, reset: true };
-      if (fits && ranked) unsure = true;
-      else if (fits) {
-        // shown at once; in a queue order its place may be elsewhere, so the list is read again for it
-        edit().push(e.task);
-        if (queued) unsure = true;
-      }
-      else if (fits === null) unsure = true;
-      continue;
-    }
-    const held = tasks[i] as T;
-    if (fits === false) edit().splice(i, 1);
-    else if (!older(e.task, held) && !same(held, e.task)) {
-      if (queued && moves(held, e.task)) unsure = true;
-      edit()[i] = e.task;
-    }
-    if (fits === null) unsure = true;
-  }
-  return { list: tasks === list.tasks ? list : { ...list, tasks }, unsure };
-}
-
-/** A Flow shelf's loaded pages with each status-only change (a run, the status line) to a row they hold put in place,
-    when newer than its page's read and not older than the row: it moves no row, page boundary or claimability. The
-    same object when nothing changed, and every page and row that did not change kept. */
-export function patchFlowStatus<D extends { pages: TaskList[] }>(data: D, batch: readonly TaskEvent[]): D {
-  let pages = data.pages;
+  let tasks: TaskRow[] = list.tasks;
   for (const e of batch) {
-    if (e.gone || !e.task || !statusOnly(e)) continue;
+    if (e.seq != null && e.seq <= at) continue;
     const id = e.id ?? e.task_id;
-    for (let p = 0; p < pages.length; p++) {
-      const page = pages[p];
-      if (!page || (e.seq != null && e.seq <= listSeq(page))) continue;
-      const i = page.tasks.findIndex((t) => t.id === id);
-      const held = page.tasks[i];
-      if (!held || older(e.task, held) || same(held, e.task)) continue;
-      if (pages === data.pages) pages = [...pages];
-      const tasks = [...page.tasks];
-      tasks[i] = e.task;
-      pages[p] = { ...page, tasks };
-    }
+    const i = tasks.findIndex((t) => t.id === id);
+    const held = tasks[i];
+    if (!held) continue;
+    if (e.gone) tasks = tasks.toSpliced(i, 1);
+    else if (e.task && !older(e.task, held) && !same(held, e.task)) tasks = tasks.with(i, e.task);
   }
-  return pages === data.pages ? data : { ...data, pages };
+  return tasks === list.tasks ? list : { ...list, tasks };
 }
 
-/** A pipeline in the server's queue order (a board, and the list beside a task in Board order): a task new to it, or a
-    row whose rank or stage changes, may belong elsewhere in it, so the list is read again for its place. */
-const inQueue = (params: Record<string, unknown> | undefined): boolean => !!params?.pipeline && !params.sort;
+/** A read's patched copy into the cache: never over a read that was refused (a task event cannot restore access), and a
+    read out when the frame came may answer from before it, so it reads again after that one. */
+function placeIn(key: QueryKey, data: unknown, next: unknown): void {
+  if (next === data) return;
+  const state = queryClient.getQueryState(key);
+  if (state && faultHides({ isError: state.status === 'error', error: state.error, data })) return;
+  queryClient.setQueryData(key, next);
+  if (state?.fetchStatus === 'fetching') refetchSoon(key, true);
+}
 
-/** Whether a change may move a task in a pipeline's queue order (rank, then no rank, then oldest, then id, within its
-    stage). An event that leaves rank out says nothing about it. */
-const moves = (held: { rank?: unknown; stage_id?: unknown }, next: { rank?: unknown; stage_id?: unknown }): boolean =>
-  ('rank' in next && next.rank !== held.rank) || ('stage_id' in next && next.stage_id !== held.stage_id);
+/** The reads a task change makes stale beyond the task itself: which rows a list or Flow shelf holds, their order and a
+    shelf's count are the server's (its filters, ranks, pages, claimability), so any change but a status line reads
+    them again. A bulk change reads every task read again. */
+const taskReads = (e: TaskEvent): QueryKey[] =>
+  e.bulk
+    ? [['tasks', 'list'], ['tasks', 'flow'], ['tasks', 'shelf-count'], ['tasks', 'detail']]
+    : lineOnly(e)
+      ? []
+      : [['tasks', 'list'], ['tasks', 'flow'], ['tasks', 'shelf-count']];
 
+/** One frame of the `tasks` topic, in place: status lines and gone rows on every held list and Flow page (placeRows),
+    the row on its open task. The open task, and the task above a sub-task, read again on any other change: its
+    relations, waits, dates and children are not in the row. Lists and shelves read again through `taskReads`. */
 function patchTasks(batch: TaskEvent[]): void {
-  const bulk = batch.some((e) => e.bulk);
-  if (bulk) {
-    invalidateOnScreen({ queryKey: ['tasks'], predicate: (q) => q.queryKey[1] !== 'flow' }, { cancelRefetch: false });
-    refetchSoon(['tasks', 'flow'], true);
-    batch = batch.filter((e) => !e.bulk);
-  }
-  if (!batch.length) return;
-  for (const [key, data] of queryClient.getQueriesData<TaskList>({ queryKey: ['tasks', 'list'] })) {
-    // A stage by priority is in the server's order, which any change to its rows may move: whatever touches it reads
-    // it again, after any read already out (that read may be from before this). The patch only shows the change meanwhile.
-    const ranked = (key[2] as { sort?: unknown } | undefined)?.sort === 'priority';
-    // either order is the server's: a read already out may be from before the change, so it reads again after it
-    const ordered = ranked || inQueue(key[2] as Record<string, unknown> | undefined);
-    if (!data || !Array.isArray(data.tasks)) {
-      if (ranked) refetchSoon(key, true);
-      continue;
+  const edits = batch.filter((e) => e.gone || lineOnly(e));
+  if (edits.length) {
+    for (const [key, data] of queryClient.getQueriesData<TaskList>({ queryKey: ['tasks', 'list'] }))
+      if (Array.isArray(data?.tasks)) placeIn(key, data, placeRows(data, edits));
+    for (const [key, data] of queryClient.getQueriesData<{ pages: TaskList[] }>({ queryKey: ['tasks', 'flow'] })) {
+      if (!Array.isArray(data?.pages)) continue;
+      const pages = data.pages.map((p) => placeRows(p, edits));
+      placeIn(key, data, pages.some((p, i) => p !== data.pages[i]) ? { ...data, pages } : data);
     }
-    const state = queryClient.getQueryState(key);
-    // A task event cannot restore access to a list whose read was refused.
-    if (state && faultHides({ isError: state.status === 'error', error: state.error, data })) continue;
-    const { list, unsure, reset } = patchTaskList(data, batch, key[2] as Record<string, unknown> | undefined);
-    if (reset) {
-      void queryClient.invalidateQueries({ queryKey: key, exact: true });
-      continue;
-    }
-    if (list !== data) queryClient.setQueryData(key, list);
-    if (unsure || (ranked && list !== data)) refetchSoon(key, ordered);
   }
-  // A shelf's count (its pill's, a one-row read) is the server's total: a row patched in or out would leave it as it
-  // was, so a change that may move a task onto or off a shelf (shelfMoved) reads it again.
-  for (const [key] of queryClient.getQueriesData({ queryKey: ['tasks', 'shelf-count'] })) {
-    const pipeline = (key[2] as { pipeline?: unknown } | undefined)?.pipeline;
-    if (batch.some((e) => shelfMoved(e, pipeline))) refetchSoon(key, true);
-  }
-  // Flow needs the server's claimability and page boundaries (relationship names come from their own query). A status
-  // line moves none of them: a row a page holds takes it in place, and nothing is read again for it.
-  for (const [key, data] of queryClient.getQueriesData<{ pages: TaskList[] }>({ queryKey: ['tasks', 'flow'] })) {
-    const params = key[2] as Record<string, unknown>;
-    if (bulk) continue;
-    if (!data) {
-      refetchSoon(key, true);
-      continue;
-    }
-    const patched = patchFlowStatus(data, batch);
-    if (patched !== data) {
-      queryClient.setQueryData(key, patched);
-      // If a read was already out before this event, its older answer can still overwrite the patch: reread after it.
-      if (queryClient.getQueryState(key)?.fetchStatus === 'fetching') refetchSoon(key, true);
-    }
-    if (batch.some((e) => {
-      if (!e.gone && e.task && statusOnly(e)) return false;
-      const id = e.id ?? e.task_id;
-      const held = data.pages.some((page) => (e.seq == null || e.seq > listSeq(page)) && page.tasks.some((task) => task.id === id));
-      if (held) return true;
-      if (!e.task || statusOnly(e) || taskMatches(e.task, params) === false) return false;
-      // a claimable list's filter is the server's alone: only a change that may bring a task into it reads it again
-      return !params.claimable || mayJoin(e);
-    })) refetchSoon(key, true);
-  }
+  // Per task, its last event, and whether any event of the frame said more than its status line (a later update of the
+  // same task in the frame never hides a relation or a file before it).
   const last = new Map<string, TaskEvent>();
-  // A relation (a sub-task filed or taken off) on any event of the batch, not only its last: a later update of the same
-  // task in the frame never hides it.
-  const related = new Set<string>();
-  // A matter's key date changed or was marked done (an `obligations` change), or a ❓ was put or cleared (`question`: who
-  // it waits on is in the task's waits, which the row leaves out), on any event of the batch, likewise.
-  const dated = new Set<string>();
-  // Its two-way issue sync was held, paused or settled (a `sync` change): the row leaves out the pair, read under its own key.
+  const moved = new Set<string>();
   const synced = new Set<string>();
   const files = new Set<string>();
   for (const e of batch) {
     const id = e.id ?? e.task_id;
-    if (id) last.set(id, e);
-    // A paid shot to reconcile came or went (backend/paid_renders.py): the row carries no waits, so the task reads them again.
-    if (id && (e.kinds?.includes('relation') || e.kinds?.includes('shots'))) related.add(id);
-    if (id && (e.kinds?.includes('obligations') || e.kinds?.includes('question'))) dated.add(id);
-    if (id && e.kinds?.includes('sync')) synced.add(id);
-    if (id && e.kinds?.includes('files')) files.add(id);
+    if (!id || e.bulk) continue;
+    last.set(id, e);
+    if (!lineOnly(e)) moved.add(id);
+    if (e.kinds?.includes('sync')) synced.add(id);
+    if (e.kinds?.includes('files')) files.add(id);
   }
   for (const [id, e] of last) {
     taskMoved(id);
-    const detail = ['tasks', 'detail', id];
+    const detail = keys.tasks.detail(id);
     if (e.gone) {
+      // what the reader may no longer read leaves the cache; the task above it reads its children again
       queryClient.removeQueries({ queryKey: detail });
-      // A sub-task gone from the reader: the task above that holds it reads its children again.
-      for (const [key, held] of queryClient.getQueriesData<{ children?: { id: string }[] }>({ queryKey: ['tasks', 'detail'] }))
-        if (key.length === 3 && held?.children?.some((c) => c.id === id)) invalidateOnScreen({ queryKey: key, exact: true }, { cancelRefetch: true });
+      invalidateOnScreen({ queryKey: ['tasks', 'detail'], predicate: (q) => q.queryKey.length === 3 }, { cancelRefetch: true });
       continue;
     }
-    const held = queryClient.getQueryData<TaskRow & { waits?: { requirement_id: string | null }[] }>(detail);
-    const task = e.task;
-    // Writing the same data still counts as a write (and a redraw): only a real change is set. Set before any read is
-    // asked for below: a write marks the detail fresh, so after one it would hide that the read is still owed.
-    if (task && held && !older(task, held) && !same({ ...held, ...task }, held)) queryClient.setQueryData(detail, { ...held, ...task });
-    // A sub-task filed under it or taken off (a relation): its children are read again (a second review's pill).
-    // A read already in flight is from before the change: it starts again. A task with paid shots to reconcile reads its
-    // waits again on any change: the row carries only their summary, and who they wait on may have moved.
-    const shots = !!held?.waits?.some((w) => w.requirement_id?.startsWith('paid_render:'));
-    if (held && (related.has(id) || shots)) invalidateOnScreen({ queryKey: detail, exact: true }, { cancelRefetch: true });
-    // A matter's key date changed or was marked done (an `obligations` change on its task): the stream's row leaves out
-    // the matter, so the task's read, with its dates, starts again.
-    if (dated.has(id)) invalidateOnScreen({ queryKey: detail, exact: true }, { cancelRefetch: true });
-    // A first read in flight may be from before the change (a pause): it reads again once that read lands.
+    const held = queryClient.getQueryData<TaskRow>(detail);
+    // Writing the same data still counts as a write (and a redraw): only a real change is set. Set before the read below
+    // is asked for: a write marks the detail fresh, so after one it would hide that the read is still owed.
+    if (e.task && held && !older(e.task, held) && !same({ ...held, ...e.task }, held)) queryClient.setQueryData(detail, { ...held, ...e.task });
+    if (!moved.has(id)) continue;
+    // A read already in flight is from before the change: it starts again. A file or a linked page changed: whatever
+    // the task view reads under its key reads again too.
+    invalidateOnScreen({ queryKey: detail, exact: !files.has(id) }, { cancelRefetch: true });
+    // A first read of the sync pair in flight may be from before the change (a pause): it reads again once that lands.
     if (synced.has(id)) refetchAfterRead([...detail, 'sync']);
-    // A file or a linked page changed: whatever the task view reads under its detail key (not the detail itself).
-    if (files.has(id))
-      invalidateOnScreen(
-        { predicate: (q) => q.queryKey.length > 3 && same(q.queryKey.slice(0, 3), detail) },
-        { cancelRefetch: false },
-      );
-  }
-  // A sub-task's change shows on the task above it (the ask card's review pill), found by the row's parent_id: its status
-  // lands in that task's children. One those children do not hold yet (just filed), or a read of them in flight from
-  // before the change, reads them again.
-  for (const [id, e] of last) {
     const above = e.task?.parent_id;
-    const key = ['tasks', 'detail', above ?? ''];
-    const held = above ? queryClient.getQueryData<{ children?: { id: string; status: string }[] }>(key) : undefined;
-    if (!held) continue;
-    const kids = held.children ?? [];
-    const kid = kids.find((c) => c.id === id);
-    const status = e.task?.status;
-    if (kid && status && kid.status !== status) queryClient.setQueryData(key, { ...held, children: kids.map((c) => (c.id === id ? { ...c, status } : c)) });
-    if (!kid || queryClient.getQueryState(key)?.fetchStatus === 'fetching') invalidateOnScreen({ queryKey: key, exact: true }, { cancelRefetch: true });
+    if (above) invalidateOnScreen({ queryKey: keys.tasks.detail(above), exact: true }, { cancelRefetch: true });
   }
 }
 
@@ -766,205 +590,43 @@ function patchDirectory(batch: BotEvent[]): void {
 
 // ---------------------------------------------------------------- threads
 
-/** A row of the Threads list (GET /api/v2/threads `threads` and `dms`), as much of it as a patch reads. */
-export interface ThreadListRow {
-  id: string;
-  last_message_at?: string | null;
-  archived_at?: string | null;
-  parent_id?: string | null;
-  last_seq?: number;
-  last_unread_seq?: number;
-  pinned?: boolean;
-  pinned_for_everyone?: boolean;
-  me?: { unread?: number; activity?: boolean; pinned?: boolean };
-  members?: unknown;
-  task_id?: string | null;
-  /** Holds an open @ of the viewer: only a fresh list read knows (the sidebar's `attention`). */
-  mentioned?: boolean;
-}
-
-/** The Threads list as cached under `keys.threads.list()`: pages of rows, newest first. */
-export interface ThreadListData<T extends ThreadListRow = ThreadListRow> {
-  pages: { rows: T[]; next: string | null }[];
-  pageParams: unknown[];
-}
-
-/** One frame of the `threads` topic (docs/dev/threads-contract.md 9). */
-export interface ThreadEvent<T extends ThreadListRow = ThreadListRow> {
+/** One frame of the `threads` topic (docs/dev/threads-contract.md 9), as much of it as says which reads it touches. */
+interface ThreadEvent {
   thread_id?: string;
-  root_id?: string;
   kind?: string;
-  thread?: Partial<T> & { id?: string };
   gone?: boolean;
-  counters?: { last_seq?: number; last_unread_seq?: number };
-  pinned?: boolean;
-  pinned_for_everyone?: boolean;
-  last_read_seq?: number;
-  last_seq?: number;
-  last_unread_seq?: number;
-  unread?: boolean;
-  unread_count?: number;
-  message_id?: string;
 }
 
-const FULL_THREAD = new Set(['created', 'renamed', 'unarchived', 'audience', 'members']);
-const unreadIn = (t: ThreadListRow) => Number(t.me?.unread) || 0;
+/** Changes to a thread's own view: its title, audience, members, sub-threads, archive and pins. */
+const VIEW_KINDS = new Set(['created', 'renamed', 'archived', 'unarchived', 'audience', 'members', 'sub_thread', 'pinned']);
+/** Changes to Catch up's count or its Dots: a message posted or deleted, a read, an archive. */
+const CATCH_UP_KINDS = new Set(['activity', 'read', 'archived']);
+/** Changes no row of the list holds: a message's reactions or routing, the agents at work (conversation/queries.ts), a
+    call (its own keys, in installPatchers). */
+const listQuiet = (kind = '') => kind === 'bot_status' || kind === 'reactions' || kind === 'routed' || kind.startsWith('call.');
 
-function mapThreads<T extends ThreadListRow>(data: ThreadListData<T>, fn: (t: T) => T | null): ThreadListData<T> {
-  let changed = false;
-  const pages = data.pages.map((p) => {
-    const rows: T[] = [];
-    for (const t of p.rows) {
-      const next = fn(t);
-      if (next !== t) changed = true;
-      if (next) rows.push(next);
-    }
-    return changed ? { ...p, rows } : p;
-  });
-  return changed ? { ...data, pages } : data;
-}
-
-function threadFirst<T extends ThreadListRow>(data: ThreadListData<T>, row: T): ThreadListData<T> {
-  const rest = mapThreads(data, (t) => (t.id === row.id ? null : t));
-  const [first, ...more] = rest.pages;
-  if (!first) return data;
-  return { ...rest, pages: [{ ...first, rows: [row, ...first.rows] }, ...more] };
-}
-
-/**
- * The Threads list after one event. The same object when nothing it holds changed; null when the event names a row
- * the list never read and cannot place by itself (the caller reads the first page again).
- */
-export function patchThreadList<T extends ThreadListRow>(data: ThreadListData<T>, e: ThreadEvent<T>): ThreadListData<T> | null {
-  const id = e.root_id ?? e.thread_id;
-  if (!id) return data;
-  const sub = !!e.thread_id && e.thread_id !== id;
-  if (e.gone) return mapThreads(data, (t) => (t.id === id ? null : t));
-  switch (e.kind) {
-    case 'archived':
-      return mapThreads(data, (t) => (t.id === id ? null : t));
-    case 'read':
-      return mapThreads(data, (t) => (t.id === id && unreadIn(t) ? { ...t, me: { ...t.me, unread: 0, activity: false } } : t));
-    case 'counters': {
-      if (sub) return data;
-      const lastSeq = e.counters?.last_seq ?? e.last_seq;
-      const lastUnreadSeq = e.counters?.last_unread_seq ?? e.last_unread_seq;
-      return mapThreads(data, (t) =>
-        t.id === id ? { ...t, last_seq: lastSeq ?? t.last_seq, last_unread_seq: lastUnreadSeq ?? t.last_unread_seq } : t,
-      );
-    }
-    case 'pinned':
-      if (sub) return data;
-      return mapThreads(data, (t) =>
-        t.id === id
-          ? {
-              ...t,
-              ...(typeof e.pinned === 'boolean' ? { pinned: e.pinned, me: { ...t.me, pinned: e.pinned } } : {}),
-              ...(typeof e.pinned_for_everyone === 'boolean' ? { pinned_for_everyone: e.pinned_for_everyone } : {}),
-            }
-          : t,
-      );
-    case 'ranked':
-      return null;
-    case 'activity': {
-      const delta = typeof e.unread_count === 'number' ? e.unread_count : e.unread ? 1 : 0;
-      const lastSeq = e.counters?.last_seq ?? e.last_seq;
-      const lastUnreadSeq = e.counters?.last_unread_seq ?? e.last_unread_seq;
-      const held = data.pages.flatMap((p) => p.rows).find((t) => t.id === id);
-      if (!held) {
-        if (!e.thread || sub || e.thread.id !== id) return null;
-        const row = e.thread as T;
-        return threadFirst(data, {
-          ...row,
-          ...(lastSeq !== undefined ? { last_seq: lastSeq } : {}),
-          ...(lastUnreadSeq !== undefined ? { last_unread_seq: lastUnreadSeq } : {}),
-          me: { ...row.me, unread: unreadIn(row) + delta },
-        });
-      }
-      const unread = unreadIn(held) + delta;
-      const at = e.thread?.last_message_at ?? new Date().toISOString();
-      return threadFirst(data, {
-        ...held,
-        ...(sub ? {} : e.thread),
-        id,
-        last_message_at: at,
-        ...(lastSeq !== undefined && !sub ? { last_seq: lastSeq } : {}),
-        ...(lastUnreadSeq !== undefined && !sub ? { last_unread_seq: lastUnreadSeq } : {}),
-        me: { ...held.me, unread },
-      });
-    }
-    default: {
-      if (!FULL_THREAD.has(e.kind ?? '') || sub || !e.thread?.id) return data;
-      const row = e.thread as T;
-      if (row.archived_at || row.parent_id) return mapThreads(data, (t) => (t.id === id ? null : t));
-      if (!data.pages.some((p) => p.rows.some((t) => t.id === id))) return threadFirst(data, row);
-      return mapThreads(data, (t) => (t.id === id ? { ...t, ...row } : t));
-    }
-  }
-}
-
-/**
- * Whether the list must be read again for `mentioned` (the sidebar's `attention`: a task's thread with an open @ of the
- * reader is listed, #4762), which only a list read gives: on every `attention` event (it is the reader's own: an @
- * came, was edited in, or was answered), and on new activity in a marked thread, which may be the reply that answers
- * it (from the CLI, say, where no `attention` reaches this browser first).
- */
-export function mentionMayHaveMoved<T extends ThreadListRow>(data: ThreadListData<T>, e: ThreadEvent<T>): boolean {
-  if (e.kind === 'attention') return true;
-  const id = e.root_id ?? e.thread_id;
-  return e.kind === 'activity' && !!id && !!data.pages.some((p) => p.rows.some((t) => t.id === id && t.mentioned));
-}
-
-/** The list, the open threads' views and Catch up's count, from one frame of the `threads` topic. */
-export function applyThreadEvents(batch: ThreadEvent[]): void {
-  let readFirstPage = false;
-  for (const e of batch) {
-    if (e.kind === 'ranked') readFirstPage = true;
-    const list = queryClient.getQueryData<ThreadListData>(keys.threads.list());
-    if (list) {
-      const next = patchThreadList(list, e);
-      if (next === null) readFirstPage = true;
-      else if (next !== list) queryClient.setQueryData(keys.threads.list(), next);
-      if (mentionMayHaveMoved(next ?? list, e)) readFirstPage = true;
-    }
-    const id = e.thread_id;
-    if (id && e.gone) {
-      queryClient.removeQueries({ queryKey: keys.threads.view(id) });
-    } else {
-      if (id && e.thread && queryClient.getQueryData(keys.threads.view(id)))
-        queryClient.setQueryData<ThreadListRow>(keys.threads.view(id), (t) => t && { ...t, ...e.thread, members: t.members });
-      if (e.kind === 'pinned' && id && queryClient.getQueryData(keys.threads.view(id)))
-        queryClient.setQueryData<ThreadListRow>(
-          keys.threads.view(id),
-          (t) =>
-            t && {
-              ...t,
-              ...(typeof e.pinned === 'boolean' ? { pinned: e.pinned, me: { ...t.me, pinned: e.pinned } } : {}),
-              ...(typeof e.pinned_for_everyone === 'boolean' ? { pinned_for_everyone: e.pinned_for_everyone } : {}),
-            },
-        );
-      if (e.kind === 'members' && id) invalidateOnScreen({ queryKey: keys.threads.view(id) });
-    }
-    // a DM read leaves the menu's Dots now (Catch up's `dms`), before the count is read again
-    const root = e.root_id ?? e.thread_id;
-    if (e.kind === 'read' && root)
-      queryClient.setQueryData<{ dms?: { id: string }[] }>(keys.threads.catchUp(), (d) =>
-        d?.dms?.some((m) => m.id === root) ? { ...d, dms: d.dms.filter((m) => m.id !== root) } : d,
-      );
-    if (e.kind === 'activity' || e.kind === 'read' || e.kind === 'archived' || e.gone) refetchSoon(keys.threads.catchUp());
-  }
-  if (readFirstPage) refetchSoon(keys.threads.list());
+/** The reads a `threads` event makes stale. The list's rows are the reader's own, ranked by the server (Needs attention,
+    unread, recent) with counts and @ marks only it knows, so the list reads again rather than being placed here (the
+    contract: "a client reads GET /api/v2/threads again, at most every few seconds"); so do Catch up and the thread's
+    view. A thread the reader lost leaves the cache at once (installPatchers). */
+function threadReads(e: ThreadEvent): QueryKey[] {
+  const out: QueryKey[] = [];
+  if (!listQuiet(e.kind)) out.push(keys.threads.list());
+  if (e.gone || CATCH_UP_KINDS.has(e.kind ?? '')) out.push(keys.threads.catchUp());
+  if (e.thread_id && !e.gone && VIEW_KINDS.has(e.kind ?? '')) out.push(keys.threads.view(e.thread_id));
+  return out;
 }
 
 // ---------------------------------------------------------------- the built-in patchers
 
 let installed = false;
-/** Tasks and messages patch rows in place; calendar, setup, letters, meeting items and presence only mark keys stale. */
+/** Messages, status lines and email sends patch rows in place; every other change marks its keys stale. */
 export function installPatchers(): void {
   if (installed) return;
   installed = true;
   onTopic<TaskEvent>('tasks', patchTasks);
   onTopic<TaskEvent>('tasks', patchSends);
+  onRefetch<TaskEvent>('tasks', taskReads, true);
   onTopic<MessageEvent>('messages', patchMessages);
   onRefetch('calendar', () => [['calendar']]);
   onRefetch<{ area?: string }>('setup', (e) => e.area === 'availability' || e.area === 'stage_order' ? [] : [['setup']]);
@@ -975,9 +637,6 @@ export function installPatchers(): void {
     e.area === 'availability' ? [keys.tasks.flow({ claimable: true })] : [], true);
   // A letter out changed: Tools' mailing address reads its list again.
   onRefetch('letters', () => [['letters']]);
-  // An ask that left Needs you (`removed`) leaves the Agent bar now, before the read below: first, as a write after
-  // the mark to read again would clear it.
-  onTopic<{ removed?: string[] | null }>('needs', (batch) => asksGone(batch.flatMap((e) => e.removed ?? [])));
   // What waits on the person changed: Flow's list and the start page's read again. A company rule's hold decided (its
   // reviewer's call, its author's withdraw, its expiry) moves the Needs you of each person it names
   // (backend/events_triggers.py changes_org_rule_holds_update): the holds on screen read again, so a held reply's card
@@ -1037,7 +696,10 @@ export function installPatchers(): void {
     const key = [...keys.team.paidBy(), e.bot, true];
     return queryClient.getQueryState(key) ? [key] : [];
   }, true);
-  onTopic<ThreadEvent>('threads', applyThreadEvents);
+  onTopic<ThreadEvent>('threads', (batch) => {
+    for (const e of batch) if (e.gone && e.thread_id) queryClient.removeQueries({ queryKey: keys.threads.view(e.thread_id) });
+  });
+  onRefetch<ThreadEvent>('threads', threadReads, true);
   // An agent added, archived or brought back.
   onRefetch<{ area?: string }>('setup', (e) =>
     // the page owners too: an archived owner gives its pages to the next in line (backend/page_owners.py)

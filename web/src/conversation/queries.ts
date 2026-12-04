@@ -604,10 +604,13 @@ export async function sendMessage(given: Send): Promise<ChatMessage | null> {
 const marked = new Map<string, number>();
 
 /** Read up to `seq`. The highest mark wins on the server too, so only a higher one is sent. The timelines held for the
-    thread take the new mark too, so a page opened again from them does not count what was read as new. */
+    thread take the new mark too, so a page opened again from them does not count what was read as new. A DM read
+    leaves the menu's Dots (Catch up's `dms`) at once; the stream's `read` reads Catch up's count again after it. */
 export function markRead(id: string, seq: number): void {
   if ((marked.get(id) ?? 0) >= seq) return;
   marked.set(id, seq);
+  const caught = queryClient.getQueryData<{ dms?: { id: string }[] }>(keys.threads.catchUp());
+  if (caught?.dms?.some((m) => m.id === id)) queryClient.setQueryData(keys.threads.catchUp(), { ...caught, dms: caught.dms.filter((m) => m.id !== id) });
   for (const [key, d] of queryClient.getQueriesData<Timeline>({ queryKey: timelineKey(id) })) {
     const first = d?.pages[0];
     if (!first || (first.read_marks?.[id] ?? 0) >= seq) continue;
@@ -1018,7 +1021,7 @@ async function taskPages(params: Record<string, string | number>, signal: AbortS
   return { ...first, tasks, next_after: null };
 }
 
-/* Both reads sit under the tasks root, so the stream's tasks events patch them in place (live/patch.ts). They name the
+/* Both reads sit under the tasks lists, so the stream's tasks events read them again (live/patch.ts). They name the
    actor by id, never `me`, and send exact: one the server does not know answers 422, never every task. The default
    snooze filter leaves snoozed tasks out, and a snooze starting or ending moves them out and back live. */
 
