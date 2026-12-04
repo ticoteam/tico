@@ -835,16 +835,19 @@ def page(
         nonlocal size, full
         if stored.get("deleted_at") or stored.get("deleted"):
             return False
+        if not threads.legacy_gate(c, reader, stored):
+            return False
         try:
             # A carrier is read as the message it carries (message_readable): with that message gone or closed to this
             # reader it leaves the page, and a run's claim, which checks every message it hands out, is not refused for it.
             if '"carries"' in (stored.get("refs") or "") and not message_readable(c, reader, stored, current=True):
                 return False
+            checked = _no_reconcile(stored) if _shared_run(c, reader) else stored
             # A row that names a live meeting, or replies to one at any depth, is read only by someone who may read that
             # meeting (message_readable's meeting check, which walks the reply chain): a page shows the same answer.
-            if not meeting_sources(c).message_readable(reader, stored):
+            if not meeting_sources(c).message_readable(reader, checked):
                 return False
-            tasks = message_tasks(c, stored, current=True)
+            tasks = message_tasks(c, checked, current=True)
             if task_id and task_id not in tasks:
                 return False
             if not readable(c, reader, tasks):

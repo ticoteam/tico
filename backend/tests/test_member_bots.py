@@ -5,6 +5,7 @@ add teammates through Agent Ops, which acts as her, checked with her full rights
 """
 
 from backend.store import H, encode
+from backend.tests.helpers.agent_ops_confirm_cards import confirm
 from backend.tests.helpers.api import claim, get, headers, post, put, runner
 from backend.tests.helpers.member_bots import agent_ops, call, close_computer, finish, register, turn
 
@@ -42,7 +43,11 @@ def test_a_member_registers_a_bot_through_agent_ops_and_owns_it(api, agent_ops):
         == 200
     )
     added = call(api, "post", "bots/jira-manager/co-owners", attempt["token"], {"add": ["ben"], "on_behalf_of": "turn"})
-    assert added.status_code == 200 and {o["id"] for o in added.json()["bot_owners"]} == {"cara", "ben"}
+    assert added.status_code == 200 and added.json().get("needs_confirm") is True
+    confirmed = confirm(api, added.json(), "cara-test")
+    assert confirmed["action"]["status"] == "done"
+    updated = next(b for b in get(api, "bots", "cara-test") if b["slug"] == "jira-manager")
+    assert {o["id"] for o in updated["bot_owners"]} == {"cara", "ben"}
 
 
 def test_a_bot_made_with_only_a_name_gets_a_free_slug_from_it(api, agent_ops):
@@ -106,16 +111,15 @@ def test_a_member_cannot_change_a_bot_that_is_not_hers_even_through_agent_ops(ap
     register(api, attempt, "jira-manager")
     current = get(api, "bots/jira-manager/access", "cara-test")
     private = {"see": {"everyone": True}, "read": {"people": ["cara"]}, "write": {"everyone": True}}
-    assert (
-        call(
-            api,
-            "put",
-            "bots/jira-manager/access",
-            attempt["token"],
-            {**private, "revision": current["revision"], "on_behalf_of": "turn"},
-        ).status_code
-        == 200
+    card = call(
+        api,
+        "put",
+        "bots/jira-manager/access",
+        attempt["token"],
+        {**private, "revision": current["revision"], "on_behalf_of": "turn"},
     )
+    assert card.status_code == 200 and card.json().get("needs_confirm") is True
+    assert confirm(api, card.json(), "cara-test")["action"]["status"] == "done"
     with api.app.state.store.read() as c:
         jira_id = H.resolve_bot(c, "jira-manager")["id"]
         assert (

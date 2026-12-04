@@ -140,10 +140,10 @@ class Identity:
 
 
 def delegated_unconfirmed(who: Identity) -> bool:
-    """Agent Ops acting with a person's rights before the person's own click on its Confirm card. The Assistant's turns
-    are judged at the door (backend/assistant.py `allowed`), Agent Ops' are not, so a route that its class keeps from an
-    unconfirmed turn refuses this one itself."""
-    return who.via == "botops" and not who.confirmed
+    """Agent Ops or Tools Owner acting with a person's rights before the person's own click on its Confirm card. The
+    Assistant's turns are judged at the door (backend/assistant.py `allowed`), delegated ops turns are not, so a route
+    that its class keeps from an unconfirmed turn refuses this one itself."""
+    return who.via in ("botops", "tools-owner") and not who.confirmed
 
 
 def not_in_person(who: Identity, tap: bool = False) -> bool:
@@ -1621,8 +1621,8 @@ class Auth:
         except Problem:
             return NOBODY
 
-    def task_row(self, c, who, row):
-        if self.task_snapshot(c) and row:
+    def task_row(self, c, who, row, *, fresh=True):
+        if fresh and self.task_snapshot(c) and row:
             row = H.task(c, row["id"])
         self.domain(who)
         if not row:
