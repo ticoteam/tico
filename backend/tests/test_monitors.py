@@ -1063,3 +1063,167 @@ def test_bot_wake_rule_crud_resolves_renamed_slug_and_stores_bot_id(api):
         headers=headers("ana-test"),
     )
     assert r_del.status_code == 200 and r_del.json().get("removed") is True
+
+
+def test_bot_wake_rule_edit_conflict_and_auto_wakes_crud(api):
+    """Covers rules-table edits/conflicts/validation, auto_wakes_* edits/conflicts/removal, and /api/v2/rules filters."""
+    from backend import redesign_migration as RM
+    from backend.tests.helpers.api import headers
+
+    with api.app.state.store.transaction() as c:
+        X.bot(c, "bot-wake-99")
+        H.rename_bot(c, "bot-wake-99", "triage-bot")
+
+    # 404 for nonexistent agent, 422 for missing monitor_id on remove, 422 for overlong ask
+    assert api.get("/api/v2/monitors?on=bot:no-such-bot", headers=headers("ana-test")).status_code == 404
+    assert (
+        api.post(
+            "/api/v2/monitors/bot:triage-bot",
+            json={"remove": True},
+            headers=headers("ana-test"),
+        ).status_code
+        == 422
+    )
+    assert (
+        api.post(
+            "/api/v2/monitors/bot:triage-bot",
+            json={"name": "Too long", "ask": "x" * 2000, "event": "comment", "outcome": "wake"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 422
+    )
+
+    # Create + missing-revision 422 + edit + stale-revision 409 on rules-table wake rule
+    r_new = api.post(
+        "/api/v2/monitors/bot:triage-bot",
+        json={"name": "Escalate watch", "ask": "Is this urgent?", "event": "comment", "outcome": "wake"},
+        headers=headers("ana-test"),
+    )
+    assert r_new.status_code == 200, r_new.text
+    w = r_new.json()
+
+    assert (
+        api.post(
+            "/api/v2/monitors/bot:triage-bot",
+            json={"monitor_id": w["id"], "ask": "No rev"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 422
+    )
+    r_edit = api.post(
+        "/api/v2/monitors/bot:triage-bot",
+        json={"monitor_id": w["id"], "revision": w["revision"], "ask": "Is this critical?", "enabled": False},
+        headers=headers("ana-test"),
+    )
+    assert r_edit.status_code == 200, r_edit.text
+    edited = r_edit.json()
+    assert edited["revision"] == 2 and edited["enabled"] is False and edited["ask"] == "Is this critical?"
+
+    assert (
+        api.post(
+            "/api/v2/monitors/bot:triage-bot",
+            json={"monitor_id": w["id"], "revision": 1, "ask": "Stale"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 409
+    )
+
+    # Seed an auto_wakes_* automation wake rule and exercise edit, stale 409, and removal
+    with api.app.state.store.transaction() as c:
+        RM.add_wake_rules(
+            c,
+            "bot",
+            "bot-wake-99",
+            [
+                {
+                    "id": "wr_auto_1",
+                    "scope_kind": "bot",
+                    "scope_id": "bot-wake-99",
+                    "event": "comment",
+                    "condition": "{}",
+                    "then_outcome": "wake",
+                    "params": "{}",
+                    "enabled": 1,
+                    "position": 10,
+                    "note": "Auto wake rule",
+                    "revision": 1,
+                }
+            ],
+        )
+
+    r_ae = api.post(
+        "/api/v2/monitors/bot:triage-bot",
+        json={"monitor_id": "wr_auto_1", "revision": 1, "ask": "Is this a P0?", "enabled": False},
+        headers=headers("ana-test"),
+    )
+    assert r_ae.status_code == 200, r_ae.text
+    ae = r_ae.json()
+    assert ae["revision"] == 2 and ae["enabled"] is False and ae["ask"] == "Is this a P0?"
+
+    assert (
+        api.post(
+            "/api/v2/monitors/bot:triage-bot",
+            json={"monitor_id": "wr_auto_1", "revision": 1, "ask": "Stale auto"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 409
+    )
+
+    r_ar = api.post(
+        "/api/v2/monitors/bot:triage-bot",
+        json={"monitor_id": "wr_auto_1", "revision": 2, "remove": True},
+        headers=headers("ana-test"),
+    )
+    assert r_ar.status_code == 200 and r_ar.json().get("removed") is True
+
+    assert (
+        api.post(
+            "/api/v2/monitors/bot:triage-bot",
+            json={"monitor_id": "wr_missing", "revision": 1, "ask": "Nope"},
+            headers=headers("ana-test"),
+        ).status_code
+        == 404
+    )
+
+    # Flat /api/v2/monitors?scope=... with scope, action, q, and who filters
+    for qs in (
+        "scope=agents&action=wake&q=critical",
+        "scope=all&action=hold",
+        "scope=all&who=bot:triage-bot",
+        "scope=all&who=human:ana",
+    ):
+        rr = api.get(f"/api/v2/monitors?{qs}", headers=headers("ana-test"))
+        assert rr.status_code == 200, rr.text
+
+
+def test_task_monitors_lists_stage_checks_participant_org_rules_and_floor(api):
+    """GET /api/v2/monitors?on=task:<id> includes stage check requirements, participant-scoped internal org rules,
+    and the 72h quiet floor."""
+    from backend.tests.helpers.api import headers, post
+
+    task = post(api, "tasks", {"title": "Ship billing v2", "owner": "bot:ops"})
+    tid = task["id"]
+    post(
+        api,
+        "rules",
+        {
+            "kind": "internal",
+            "text": "Never expose customer PII in summaries",
+            "who": {"all_bots": True},
+            "if_broken": "block",
+        },
+    )
+    with api.app.state.store.transaction() as c:
+        stage_id = c.execute("SELECT stage_id FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+        if stage_id:
+            c.execute(
+                "INSERT INTO requirements (id, stage_id, kind, settings, position, created_at) VALUES (?,?,?,?,?,?)",
+                ("req_chk_1", stage_id, "check", json.dumps({"rubric": "Has a rollback plan"}), 1, H.now()),
+            )
+
+    r = api.get(f"/api/v2/monitors?on=task:{tid}", headers=headers("ana-test"))
+    assert r.status_code == 200, r.text
+    groups = {g["level"]: g["monitors"] for g in r.json()["groups"]}
+    assert any(m["id"] == "floor:quiet-72h" for m in groups.get("floor", []))
+    assert any(m["id"].startswith("org:") for m in groups.get("company", []))
+    assert any(m["id"] == "req:req_chk_1" for m in groups.get("stage", []))

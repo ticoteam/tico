@@ -358,3 +358,15 @@ def test_a_persons_message_the_back_off_holds_shows_the_wait(api, monkeypatch, d
         assert "is pausing" in label
         assert holds.queued_reason(c, "ops", human=True) is None  # new work sent now goes with the next try
     assert not claim(api, machine)
+
+
+def test_task_limited_until_reads_earliest_future_limited_hold(api, monkeypatch):
+    monkeypatch.setattr(H, "now", lambda: NOW)
+    t = post(api, "tasks", {"title": "Rate limited work", "owner": "bot:ops"})
+    tid = t["id"]
+    with api.app.state.store.transaction() as c:
+        assert holds.task_limited_until(c, tid, "ops") is None
+        holds.put(c, holds.LIMITED, "task", tid, actor=H.TICO_ACTOR, bot_id="ops", action="task.auto_run", until_at=LATER, reason="rate limit")
+        holds.put(c, holds.LIMITED, "task", tid, actor=H.TICO_ACTOR, bot_id="ops", action="task.wake", until_at="2026-10-25T12:00:00.000000Z", reason="later")
+        assert holds.task_limited_until(c, tid, "ops") == LATER
+        assert holds.task_limited_until(c, tid, "other") is None
