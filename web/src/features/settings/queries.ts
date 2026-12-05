@@ -1,7 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { ApiError, api, operation, type OperationAnswer } from '@/api/client';
 import type {
-  AssistantOkSettingsResult,
   BotTaskChoice,
   CloudSupportView,
   DirectoryCredentials,
@@ -339,22 +338,6 @@ export const setSupport = (on: boolean) =>
     key: supportQuery.queryKey,
     optimistic: (v: CloudSupportView | undefined) => v && { ...v, on },
     send: (idempotencyKey) => operation('PUT /api/v2/cloud-machines/support', { body: { on } }, { idempotencyKey }),
-  });
-
-// ---------------------------------------------------------------- your Assistant gives OKs for you (/api/v2/assistant/settings)
-
-/** Whether your Assistant gives OKs for you when you tell it to, and whether this caller may change it: only the
-    person's own click (false for their Assistant, Agent Ops or a personal token; backend/assistant_oks.py). */
-export const assistantOksQuery = queryOptions({
-  queryKey: ['settings', 'assistant-oks'],
-  queryFn: ({ signal }) => operation('GET /api/v2/assistant/settings', {}, { signal }),
-});
-
-export const setAssistantOks = (on: boolean) =>
-  write({
-    key: assistantOksQuery.queryKey,
-    optimistic: (v: AssistantOkSettingsResult | undefined) => v && { ...v, gives_oks: on },
-    send: (idempotencyKey) => operation('POST /api/v2/assistant/settings', { body: { gives_oks: on } }, { idempotencyKey }),
   });
 
 // ---------------------------------------------------------------- billing (owners and admins; money in micro-dollars)

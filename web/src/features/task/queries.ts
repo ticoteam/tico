@@ -1,7 +1,6 @@
 import { keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-query';
 import { answered, ApiError, api, operation, toError, type OperationAnswer, type OperationInput } from '@/api/client';
-import type { HistoryEvent } from './Delegated';
-import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
+import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskDetailEvent, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
 import { asksGone, keys, meQuery, queryClient, quietRoot, readLanded, readStarts, write } from '@/data';
 import { newId } from '@/lib/ids';
 import { timelineQuery } from '@/conversation';
@@ -40,8 +39,8 @@ export type TaskData = TaskDetail['task'] & {
   stopped_agent: NonNullable<TaskDetail['stopped_agent']> | null;
   /** The task's note (a legal matter's case in brief): the task read carries it, the schema does not name it yet. */
   note?: string | null;
-  /** Its history as the task read gives it (Details draws the OKs given via the person's Assistant from it). */
-  events?: HistoryEvent[];
+  /** Its history as the task read gives it (Comments draws its lines among the messages). */
+  events?: TaskDetailEvent[];
   /** Whether its chat is its own thread (else its owner's main chat): the chat opens on it without reading the
       thread first. Undefined on a copy made before the read said. */
   own_thread?: boolean;

@@ -144,10 +144,7 @@ def test_screening_read_and_saved_by_a_teammate_who_is_not_an_admin_is_a_refusal
     refused(document, "setScreening", saved, 403, "forbidden")
 
 
-def test_assistant_oks_cloud_support_and_a_computer_rename_answer_their_declared_shape(api, call):
-    read = ["$.gives_oks", "$.may_change"]
-    assert call("getAssistantOkSettings", "get", "/api/v2/assistant/settings", reads=read)["may_change"] is True
-    call("setAssistantOkSettings", "post", "/api/v2/assistant/settings", json={"gives_oks": True}, reads=read)
+def test_cloud_support_and_a_computer_rename_answer_their_declared_shape(api, call):
     off = call("getCloudMachineSupport", "get", "/api/v2/cloud-machines/support", reads=["$.on", "$.machines"])
     assert off == {"available": False, "on": None, "machines": []}  # HQ's branch: test_cloud_machine_support
     rid = runner(api, label="Test Mac")["runner_id"]

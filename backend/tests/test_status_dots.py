@@ -211,13 +211,12 @@ def test_what_the_task_page_does_not_show_never_moves_it(api):
         ana = threads.actor_viewer(c, "human:ana")
         sub = threads.post(c, ana, row["conversation_id"], "Agreed.", parent_message_id=said["id"])
         room = H.conversation(c, threads.create(c, ana, title="Budget", audience="company")["id"])
-        receipt = {"assistant_ok": {"answer_id": "a1", "task_id": tid, "title": "Close the month", "stage": ""}}
         H._write_message(
-            c, "bot:assistant", "human:ana", "OK'd: Close the month", room, "say", {**receipt, "task": tid}, None, None
+            c, "bot:assistant", "human:ana", "About: Close the month", room, "say", {"task": tid}, None, None
         )
         H.task_comment(c, H.TICO_ACTOR, tid, "Ops started.", wake=False, checked=False)
     assert sub["conversation_id"] != row["conversation_id"]
-    assert not bumped(api, tid), "a sub-thread reply, an OK receipt in another chat and Tico's line are not updates"
+    assert not bumped(api, tid), "a sub-thread reply, a line about it in another chat and Tico's line are not updates"
 
 
 def test_nothing_moves_a_done_task(api):

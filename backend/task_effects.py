@@ -290,8 +290,7 @@ def _write_report(conn: "sqlite3.Connection", after: Row, by: str, why: str | No
 
 
 def assistant_line(conn: "sqlite3.Connection", person: str, body: str, refs: Row, key: str) -> None:
-    """One delivered message from the Assistant in the person's Assistant chat, with no run: a report back, or another
-    agent's reply relayed (backend/assistant_relay.py). The room is opened if missing, a paused Assistant too, and a
+    """One delivered message from the Assistant in the person's Assistant chat, with no run: a report back. The room is opened if missing, a paused Assistant too, and a
     deleted one gives up its place first. `key` goes on the message as its wake key: the caller's dedupe record."""
     H = _h()
     from . import assistant, rooms

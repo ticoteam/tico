@@ -17,7 +17,7 @@ import { LearnedPage } from './LearnedPage';
 import { MenuThreads } from './MenuThreads';
 import { MessagePick } from './MessagePick';
 import type { Thread, ThreadList } from './model';
-import { archivedQuery, browseQuery, chatQuery, learnedQuery, membersQuery, renameThread, threadKeys, threadQuery, viewersQuery } from './queries';
+import { archivedQuery, browseQuery, chatQuery, learnedQuery, membersQuery, renameThread, threadKeys, threadQuery } from './queries';
 import { loadThreads } from './routing';
 import { TeamThread } from './TeamThread';
 import { ThreadHead } from './ThreadHead';
@@ -845,7 +845,6 @@ describe('Learned @s213', () => {
 
   it('says so when nothing is learned yet', async () => {
     queryClient.setQueryData(learnedQuery.queryKey, { personal: [], company: null });
-    queryClient.setQueryData(viewersQuery.queryKey, { bots: [], include_learned: false });
     show(<LearnedPage />, '/learned');
     expect(await screen.findByRole('heading', { name: 'Nothing learned yet' })).toBeTruthy();
   });
@@ -858,10 +857,8 @@ describe('Learned @s213', () => {
       ],
       company: null,
     });
-    queryClient.setQueryData(viewersQuery.queryKey, { bots: [{ bot: 'qa', slug: 'qa', name: 'QA' }], include_learned: false });
     show(<LearnedPage />, '/learned');
     expect(await screen.findByText('Wants one message each morning.')).toBeTruthy();
-    expect(screen.getByText('QA', { selector: '.lr-text' })).toBeTruthy();
     fireEvent.change(screen.getByRole('textbox', { name: 'Search' }), { target: { value: 'table' } });
     await waitFor(() => expect(screen.queryByText('Wants one message each morning.')).toBeNull());
     fireEvent.click(within(screen.getByText('Prefers a table to a paragraph.').closest('.lr-row')!).getByRole('button', { name: 'More' }));
@@ -870,19 +867,15 @@ describe('Learned @s213', () => {
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
   });
 
-  it("names the company's section after the company, and adds a reader from the head's ⋯", async () => {
+  it("names the company's section after the company", async () => {
     queryClient.setQueryData(configQuery.queryKey, { company_name: 'Fernhill', app_name: 'Tico' } as never);
     queryClient.setQueryData(learnedQuery.queryKey, {
       personal: [],
       company: { entries: [{ id: 'c1', layer: 'company', text: 'Ships on Tuesdays.', created_at: ago(60) }] },
     });
-    queryClient.setQueryData(viewersQuery.queryKey, { bots: [], include_learned: false });
     show(<LearnedPage />, '/learned');
     expect(await screen.findByText('Fernhill')).toBeTruthy();
-    expect(screen.queryByRole('switch')).toBeNull();
-    fireEvent.click(screen.getAllByRole('button', { name: 'More' })[0]!);
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Add an agent' }));
-    expect(await screen.findByRole('dialog', { name: 'Add an agent' })).toBeTruthy();
+    expect(screen.getByText('Ships on Tuesdays.')).toBeTruthy();
   });
 
   it('resets ThreadHead local dialog/rename state when switching to another thread', async () => {

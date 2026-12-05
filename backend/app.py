@@ -20,7 +20,7 @@ from starlette.requests import ClientDisconnect
 from . import agents, app_view, mcp_oauth, oidc, runner_online, views
 from . import outcome_stats
 from . import pipeline_judges
-from . import assistant_changes, why_here
+from . import why_here
 from . import tools_delegation
 from . import routine_principal
 from . import setup_failures
@@ -2625,8 +2625,6 @@ def _install_features(
 
     api_routing.include(app, pipeline_notes_api.router)  # pipeline and stage notes, served to a bot's first turn
     api_routing.include(app, why_here.router)  # GET /api/v2/origins/{ref}: why an item is on the list
-    assistant_changes.wire(app, settings_admin=settings_admin)
-    api_routing.include(app, assistant_changes.router)  # the Assistant's changes, and undoing one
     from . import page_history
 
     api_routing.include(app, page_history.router)  # the pages a person opened, kept for Tico (backend/page_history.py)
@@ -2695,12 +2693,6 @@ def _install_features(
     from . import learned
 
     api_routing.include(app, learned.router)
-    from . import assistant_share
-
-    api_routing.include(app, assistant_share.router)  # bots a person lets view their Assistant chat (docs/assistant.md)
-    from . import assistant_oks
-
-    api_routing.include(app, assistant_oks.router)  # a person lets their Assistant give OKs on their word
     from . import mcp
 
     mcp.wire(app)

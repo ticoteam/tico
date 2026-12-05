@@ -166,10 +166,7 @@ def automation_template(api, args):
     "version 1 pending, for a person to turn on): Agent Ops for a bot that may not change that owner's "
     "automations, and a request from someone who may change them whose flow sets a task model or compaction "
     "they may not set (a person who may change it and may set that model approves it). Agent Ops saves off "
-    "unless `enabled` is sent. In Assistant chat a Message routine saves off and must omit `enabled` or send "
-    "false (true is refused with 403 confirm_required); unless it is a proposal, its person's card click turns "
-    "it on, and a chooser without "
-    "a mode defaults to Draft there. Any other caller sends `choose.mode` (draft or reply) with a chooser. "
+    "unless `enabled` is sent. Send `choose.mode` (draft or reply) with a chooser. "
     "Use reply only when the person explicitly asks for replies and the inbox permits sending. `ends_at` "
     "stops it starting new runs from that time.",
     {k: v for k, v in _AUTO_FIELDS.items()},
@@ -183,9 +180,7 @@ def automation_create(api, args):
 
 @tool(
     "tico_automation_update",
-    "Change an automation. A new trigger, steps or batch times is a new version. The Assistant "
-    "must propose Message routine edits with tico_assistant_propose (PATCH "
-    "/api/v2/automations/<id>); pausing with enabled:false is direct. A bot without edit rights "
+    "Change an automation. A new trigger, steps or batch times is a new version. A bot without edit rights "
     "gets `pending` (a proposal a person restores). Action args are named in `steps`. Then check "
     "`problems`. An ended one (`ended`) turns back on only with a later `ends_at` or null.",
     {"id": _s("auto_..."), **_AUTO_FIELDS, "summary": _s("A few words on the change")},

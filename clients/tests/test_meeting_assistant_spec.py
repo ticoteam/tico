@@ -89,7 +89,6 @@ def test_assistant_propose_refuses_a_body_that_is_not_json(monkeypatch):
             "tico_assistant_morning",
             {"body": "Hi", "for_person": "human:ana"},
         ),
-        (["assistant", "change", "list", "--days", "7"], "tico_assistant_change_list", {"days": 7}),
         (["assistant", "proposals", "--proposer", "botops"], "tico_assistant_proposals", {"proposer": "botops"}),
     ],
 )

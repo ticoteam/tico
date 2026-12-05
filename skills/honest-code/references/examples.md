@@ -385,8 +385,6 @@ Delete or rewrite:
 - An incident story: `backend/execution.py:82` ("Oct 17-18 eight finished turns reached the hub 15 to 76 minutes
   after..."). Keep the rule it led to, in the present tense.
 - A person's name and a date: `backend/bookkeeper.py:466`.
-- A restatement of the next line: `backend/tests/test_assistant_routines.py:151` ("Saving Draft remains possible while
-  sending is disabled.").
 - A banner: `backend/access.py:198` (`# ------... per-bot access`).
 
 ## A throttle test and the commands it leaves

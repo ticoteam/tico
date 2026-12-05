@@ -123,10 +123,6 @@ def write_allowed(method, path, settings=None, body=b"", actor="", owns=None, di
     # Taking back a card the Assistant itself proposed (backend/assistant.py action_withdraw): it only ever stops one.
     if re.fullmatch(r"/api/v2/assistant/actions/[^/]+/withdraw", path):
         return True
-    # Undoing one of the person's own Assistant changes (backend/assistant_changes.py): the route takes a person only, and
-    # `restore` checks each change against that person's own rights, so the undo runs on the person's cited turn.
-    if re.fullmatch(r"/api/v2/assistant/changes/[^/]+/restore", path):
-        return True
     # Queuing mail does not deliver it: the shared send gate owns approval, undo, revocation and dispatch.
     if path == "/api/v2/email/sends" or re.fullmatch(r"/api/v2/email/sends/[^/]+/cancel", path):
         return True
@@ -289,21 +285,43 @@ ASSISTANT_RULES = route_policy.ASSISTANT_RULES
 OUTSIDE_ACTIONS = ("call_webhook", "send_reply", "forward")
 
 
+def _replies(node):
+    """Whether parsed flow JSON holds a chooser that sends its reply itself, at any depth (a step, a path's or
+    otherwise's steps, the sweep): `choose.mode` reply, or anything but draft, which validation refuses anyway."""
+    if isinstance(node, dict):
+        choose = node.get("choose")
+        if isinstance(choose, dict) and choose.get("mode") != "draft":
+            return True
+        return any(_replies(value) for value in node.values())
+    if isinstance(node, list):
+        return any(_replies(value) for value in node)
+    return False
+
+
 def _sends(flow):
-    """Whether a flow (stored text, or the parsed JSON of a request's `flow` or `steps`) holds an outside action."""
+    """Whether a flow (stored text, or the parsed JSON of a request's `flow` or `steps`) holds an outside action or a
+    chooser in Reply mode."""
     text = flow if isinstance(flow, str) else json.dumps(flow or "")
-    return any(action in text for action in OUTSIDE_ACTIONS)
+    if any(action in text for action in OUTSIDE_ACTIONS):
+        return True
+    if not isinstance(flow, str):
+        return _replies(flow)
+    try:
+        return _replies(json.loads(text))
+    except ValueError:
+        return '"choose"' in text  # unreadable stored text with a chooser is read as one that may send
 
 
 def _body_sends(fields):
-    """Whether a write's body holds an outside action in the fields that become its steps. The name, trigger and batch
-    send nothing, and checking the whole body would make a rename to "Forward the invoices" a card."""
-    return any(_sends(fields.get(key)) for key in ("flow", "steps"))
+    """Whether a write's body holds an outside action in the fields that become its steps (the steps, the sweep's and
+    the destinations' actions). The name, trigger and batch send nothing, and checking the whole body would make a
+    rename to "Forward the invoices" a card."""
+    return any(_sends(fields.get(key)) for key in ("flow", "steps", "sweep", "destinations"))
 
 
 def automation_sends_outside(store, method, path, body=None):
     """Whether this write makes or changes an automation that sends something outside (its steps hold one of
-    `OUTSIDE_ACTIONS`): a create whose body holds one, a change to a stored one (its stored flow, or the body's steps), a
+    `OUTSIDE_ACTIONS`, or a chooser in Reply mode): a create whose body holds one, a change to a stored one (its stored flow, or the body's steps), a
     run of one, and a restore of a version that holds one. Only the person's own tap does those, so a turn's change is a
     card (`confirm_required`)."""
     p = canonical(path) or ""
@@ -330,10 +348,7 @@ def automation_sends_outside(store, method, path, body=None):
 
 
 def automation_needs_confirm(store, method, path, body=None):
-    from . import assistant_routines
-
-    decision = assistant_routines.gate(store, method, canonical(path) or "", _fields(body))
-    return decision if decision is not None else automation_sends_outside(store, method, path, body)
+    return automation_sends_outside(store, method, path, body)
 
 
 def settings_route_unmatched(method, path, body=None):
@@ -1503,15 +1518,7 @@ def create_proposal(
             "Only the person does this themselves in Tico; it cannot be proposed on a card",
             422,
         )
-    from . import assistant_routines
-
-    routine_route = (method == "POST" and path == assistant_routines.CREATE) or (
-        method == "PATCH" and assistant_routines.EDIT.fullmatch(path)
-    )
-    if proposer == "assistant" and (
-        not route_policy.is_assistant_direct_proposable(method, path)
-        or (routine_route and not assistant_routines.request_is_message(c, method, path, body))
-    ):
+    if proposer == "assistant" and not route_policy.is_assistant_direct_proposable(method, path):
         # A setting the Assistant puts on a card is one catalogue entry's body, and never a person-only one.
         from . import settings_catalog
 
@@ -1541,21 +1548,6 @@ def create_proposal(
         path, body = runnable(c, method, path, body)
     if routes is not None:
         refuse_unrunnable(routes, method, path, body)
-    body, routine = (
-        assistant_routines.prepare(c, settings, who, method, path, body) if proposer == "assistant" else (body, None)
-    )
-    routine_steps = {}
-    if path == BATCH_PATH and proposer == "assistant":
-        for i, step in enumerate(body["actions"]):
-            if routes is not None:
-                refuse_unrunnable(routes, step["method"], step["path"], step["body"])
-            step["body"], planned = assistant_routines.prepare(
-                c, settings, who, step["method"], step["path"], step["body"]
-            )
-            if planned:
-                routine_steps[i] = planned
-    if routes is not None:
-        refuse_unrunnable(routes, method, path, body)
         # A bulk card's own model takes any step body: each step is checked against its own route, and one refused
         # step refuses the whole card.
         for s in body["actions"] if path == BATCH_PATH else ():
@@ -1573,8 +1565,6 @@ def create_proposal(
         getattr(settings, "credential_admins", ()) or ()
     )  # who may see a key's name on the card (backend/api_tools.py `visible`)
     said, diff = describe(c, method, path, body, who, admins)
-    if routine:
-        said, diff = routine
     if not what and (m := re.fullmatch(r"/api/v2/bots/([^/]+)/repositories", path)) and method == "PUT":
         # What confirming does, from the change tried as this person and rolled back, not read off the request.
         from .repositories import preview_change
@@ -1588,25 +1578,16 @@ def create_proposal(
     if path == BATCH_PATH:
         # One line per step: what it does to which task, and the fields it changes.
         diff = groups(c, body["actions"])
-        for i, s in enumerate(body["actions"]):
-            line, changes = routine_steps.get(i) or describe(c, s["method"], s["path"], s["body"], who, admins)
+        for s in body["actions"]:
+            line, changes = describe(c, s["method"], s["path"], s["body"], who, admins)
             fields = changes or [{"field": k, "new": v} for k, v in s["body"].items()]
             diff.append(
                 {
                     "field": line,
                     "new": ", ".join(f"{d['field']}: {d['new']}" for d in fields if d["field"] != "version"),
-                    **(
-                        {
-                            "routine": True,
-                            "routine_path": s["path"],
-                            "routine_revision": fields[0].get("routine_revision"),
-                        }
-                        if i in routine_steps
-                        else {}
-                    ),
                 }
             )
-    elif not routine and not re.fullmatch(r"/api/v2/tasks/[^/]+", path):
+    elif not re.fullmatch(r"/api/v2/tasks/[^/]+", path):
         # The card lists every field the request carries, so nothing that runs is missing from what is confirmed.
         # (A task update lists what changes: its old and new values.)
         diff = [{"field": k, "new": v} for k, v in body.items()]
