@@ -256,17 +256,12 @@ def test_budgets_set_a_monthly_company_limit_and_leave_one_group_and_one_bot_nea
     assert not [bot for bot, row in bots.items() if row["blocked"]]
 
 
-def test_run_and_task_budgets_are_set_for_the_team_two_bots_and_ana(ana):
+def test_run_budgets_and_paces_are_set_for_the_team_and_two_bots(ana):
     team = ana.get("/api/v2/settings/turn-budgets").json()
     assert (team["turns_per_hour"], team["turns_per_day"]) == (60, 500)
     for bot, body in B.CONTENT["runs_bots"].items():
         own = ana.get(f"/api/v2/bots/{bot}/budget").json()["own"]
         assert {k: own[k] for k in body} == body
-    tasks = ana.get("/api/v2/ask-ingest/settings").json()
-    assert {k: tasks["team"][k] for k in B.CONTENT["tasks_team"]} == B.CONTENT["tasks_team"]
-    assert (
-        tasks["settings"]["own"] and {k: tasks["settings"][k] for k in B.CONTENT["tasks_ana"]} == B.CONTENT["tasks_ana"]
-    )
     company_pace = {r["id"]: r for r in ana.get("/api/v2/limits").json()["pace"]["rows"]}
     auto_hr = next(w for w in company_pace["task.auto_run"]["windows"] if w["window"] == "hr")
     assert auto_hr["ceiling"] == 12 and auto_hr["origin"] == "company"

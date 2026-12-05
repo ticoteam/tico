@@ -1,8 +1,8 @@
 """Org rule checks (docs/dev/rules-plan.md §3): a bot's output is checked against the org rules that apply to it before it
 is delivered (`questions/rule-check.json`, asked through the server's Decide engine, on Decide's one monthly budget).
 
-Like ask ingest (backend/ask_ingest.py): one call per output, outside the write's transaction (`preflight`); plain
-code then applies the verdict inside the write (`apply`). Nothing here calls an engine under `store.transaction()` or
+One call per output, outside the write's transaction (`preflight`); plain code then applies the verdict inside the
+write (`apply`). Nothing here calls an engine under `store.transaction()` or
 `mutate`: `apply` only reads the verdict and writes rows.
 
 - Whose writes: every person's and every bot's, however it was sent. `checked_as` gives the principal a write is held
@@ -149,10 +149,11 @@ OPERATIONS = {
 }
 DRAFT_AS = {"message": "message", "comment": "comment", "task": "task_create", "assign": "task_owner"}
 
-# Send anyway's writes, by operation: fn(c, bot identity, hold, replay data, ingest) -> the write's answer. Registered
+# Send anyway's writes, by operation: fn(c, bot identity, hold, replay data, prepared) -> the write's answer. Registered
 # by the module that owns the write (backend/app.py, execution, automations), so the replay is the normal write.
 REPLAY = {}
-# An optional step outside the transaction before a replay (ask ingest's own call): fn(store, bot identity, replay).
+# An optional step outside the transaction before a replay (the write's own check, such as the Task Creation Rule's on
+# a task create): fn(store, bot identity, replay); what it answers reaches the replay as `prepared`.
 PREPARE = {}
 # Who a held write would reach now, from its replay data: fn(c, bot identity, replay) -> actors. Send anyway refuses
 # when that is not the audience the hold was checked for (`_same_audience`).
@@ -165,9 +166,9 @@ SUMMARY_RULES, SUMMARY_CHARS, SUMMARY_NAMES = 3, 200, 10  # a hold summary's rul
 
 
 class ReplayPreparation(NamedTuple):
-    """Ask-ingest verdict and optional inputs read before the replay's write transaction."""
+    """The write's own verdict and optional inputs, read before the replay's write transaction."""
 
-    ingest: Any
+    verdict: Any
     inputs: Any
 
 
@@ -1263,8 +1264,8 @@ def holding_rules(verdict):
 
 
 def holds(verdict):
-    """Whether a verdict will hold the write (so a caller skips ask ingest's own call: a block skips it, and so does a
-    refusal). A bot's unchecked verdict on a Block or Escalate rule holds too (`fails_closed`): Send anyway, a replay
+    """Whether a verdict will hold the write (so a caller skips the write's own later checks: a block skips them, and
+    so does a refusal). A bot's unchecked verdict on a Block or Escalate rule holds too (`fails_closed`): Send anyway, a replay
     or an approved mail never takes it for a pass."""
     if verdict and "refused" in verdict:
         return True
@@ -2663,7 +2664,7 @@ def _hold_nonce_matches(hold, nonce):
     return bool(nonce) and secrets.compare_digest(str(nonce).encode(), hold["nonce"].encode())
 
 
-def send(c, who, hold_id, nonce, ingest=None, table=None, check=None, auth=None, audience=None):
+def send(c, who, hold_id, nonce, prepared=None, table=None, check=None, auth=None, audience=None):
     """Send anyway: the normal write runs once, as the bot, with the hold's one-shot nonce; no Decide call for the
     rules it was held on. `check` is `recheck`'s answer: rules changed since the hold are checked again first. The
     write's route guard runs again as the bot and its run (`auth` given), and the replayer runs the write's own access
@@ -2703,10 +2704,10 @@ def send(c, who, hold_id, nonce, ingest=None, table=None, check=None, auth=None,
     waived = "org_rule_hold.waived" if hold.get("check_kind") == "structured" else ""
     _decide(c, who, hold, "sent", waived)
     replay = stored.get("replay") or {}
-    if isinstance(ingest, ReplayPreparation):
-        result = fn(c, bot, hold, replay, ingest.ingest, gate, ingest.inputs)
+    if isinstance(prepared, ReplayPreparation):
+        result = fn(c, bot, hold, replay, prepared.verdict, gate, prepared.inputs)
     else:
-        result = fn(c, bot, hold, replay, ingest, gate)
+        result = fn(c, bot, hold, replay, prepared, gate)
     if isinstance(result, dict) and result.get("refs"):
         from .files import readable_page_refs
 
@@ -2963,7 +2964,7 @@ def supersede_mail(c, hold_id):
 
 
 @replayer("mail")
-def _replay_mail(c, bot, hold, replay, ingest, gate=None):
+def _replay_mail(c, bot, hold, replay, prepared, gate=None):
     """A held mail is never queued: Send anyway lets that exact mail pass its next check in the send queue
     (backend/modules/channels/mail/email_sending.py), once, and tells the bot to send it again."""
     _tell_bot(
@@ -2975,7 +2976,7 @@ def _replay_mail(c, bot, hold, replay, ingest, gate=None):
 
 
 @replayer("letter")
-def _replay_letter(c, bot, hold, replay, ingest, gate=None):
+def _replay_letter(c, bot, hold, replay, prepared, gate=None):
     """A held letter is never sent from here: Send anyway lets that letter pass its next check, once, and tells the bot
     to send it again (as a held mail)."""
     _tell_bot(
@@ -3027,7 +3028,7 @@ def edit_people(c, replay):
 
 
 @replayer("threads", audience=lambda c, bot, replay: thread_people(c, replay))
-def _replay_thread(c, bot, hold, replay, ingest, gate=None):
+def _replay_thread(c, bot, hold, replay, prepared, gate=None):
     """A message held in a thread: Send anyway posts it again through `threads.post`, as the person it was held for
     (`bot` is their replay identity), with the check skipped; the hold's nonce and the reviewer's send are the check.
     `replay` is what core's post passed to `apply`: `thread_id` and `body`, and the post's own arguments
@@ -3396,7 +3397,7 @@ def rule_hold_send(request: Request, hold_id: str, body: HoldSend, deps: Injecte
     mutate = deps.mutate
     table, prepare, audience = request.app.state.rule_tables
     who = request.state.identity
-    ingest, check, ident = None, None, None
+    prepared, check, ident = None, None, None
     with store.read() as c:
         hold = _hold(c, hold_id)
         ready = (
@@ -3417,22 +3418,16 @@ def rule_hold_send(request: Request, hold_id: str, body: HoldSend, deps: Injecte
                 _expire(c, SimpleNamespace(actor=H.TICO_ACTOR, via="", task_actor=""), fresh)
         raise Problem("expired", EXPIRED, 409)
     if ready:
-        # Both outside the write: rules changed since the hold are a new check, and ask ingest runs as it would
-        # have for the original write (the rules it was held on are not asked again).
+        # Both outside the write: rules changed since the hold are a new check, and the write's own check runs as it
+        # would have for the original write (the rules it was held on are not asked again).
         check = recheck(store, request.app.state.judge, hold, audience, auth)
         if ident is not None and not holds(check[1]):
             stored = json.loads(hold["payload"] or "{}")
             try:
-                ingest = prepare[hold["operation"]](store, ident, stored.get("replay") or {})
-            except Exception as exc:  # noqa: BLE001 - ask ingest's own preflight never stops the send
+                prepared = prepare[hold["operation"]](store, ident, stored.get("replay") or {})
+            except Exception as exc:  # noqa: BLE001 - the write's own preflight never stops the send
                 LOG.warning("Hold replay preflight failed: %s", type(exc).__name__)
-    from . import ask_ingest
-
-    prep = ingest.ingest if isinstance(ingest, ReplayPreparation) else ingest
-    run = lambda: mutate(
-        request, body, lambda c: send(c, who, hold_id, body.nonce, ingest, table, check, auth, audience)
-    )
-    return ask_ingest.judged(store, prep, run) if isinstance(prep, dict) else run()
+    return mutate(request, body, lambda c: send(c, who, hold_id, body.nonce, prepared, table, check, auth, audience))
 
 
 @router.post(

@@ -1,6 +1,7 @@
 """Server-owned Task Creation Rule (`kind:task_for_person`) + `task.for_person` rate limit.
 
-Replaces `ask_ingest.py` on the `POST /api/v2/tasks` create path without reusing normal hold-producing org-rule Blocks:
+Checks a bot's task for a person (`POST /api/v2/tasks`) and a bot handing its own task to one
+(`POST /api/v2/tasks/{tid}/owner`) without reusing normal hold-producing org-rule Blocks:
 - Evaluates active `org_rules` carrying `where=["kind:task_for_person"]` (pre-seeded once as an editable/removable
   Internal rule) via the single plain-English `holds` noul question (`questions/monitor.json`) in an isolated
   `decision_slots.Calls` pool outside the write transaction (`preflight`).
@@ -13,7 +14,9 @@ Replaces `ask_ingest.py` on the `POST /api/v2/tasks` create path without reusing
 - Charges `task.for_person` ONLY when a new bot->person ask commits, in the same write transaction as the task and ❓.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import hashlib
+import json
 import logging
 import threading
 from typing import Any
@@ -59,6 +62,7 @@ class Verdict:
     rule_id: str
     rule_text: str
     status: str  # "passed" | "refused" | "unsure" | "unconfigured" | "failed_open" | "no_rules"
+    judged: str = ""  # a hand-over's: the digest of the task's title and request as Decide read them (`opening`)
 
 
 class StaleVerdict(Exception):
@@ -273,11 +277,14 @@ def enforce(
         raise Problem("ask_refused", _refusal_message(verdict), 422)
 
 
-def charge(c: Any, owner: str, task_id: str) -> None:
+def charge(c: Any, owner: str, task_id: str, handoff: Any = None) -> None:
     """Charge `task.for_person` inside the commit transaction ONLY when a new bot->person ask commits.
-    Raises 422 ask_refused (rolling back the transaction with zero task/❓/hold) when the recipient's limit is full."""
+    Raises 422 ask_refused (rolling back the transaction with zero task/❓/hold) when the recipient's limit is full.
+    `handoff`: the task's version a hand-over is made from, so each hand-over of one task to a person is charged on
+    its own while a retry of the same one is not charged twice."""
     scope = f"person:{H.actor_id(owner)}"
-    taken = limits.take(c, f"{ACTION}:{task_id}", {scope: ACTION})
+    action_id = f"{ACTION}:{task_id}" if handoff is None else f"{ACTION}:{task_id}:handoff:{handoff}"
+    taken = limits.take(c, action_id, {scope: ACTION})
     if isinstance(taken, limits.Limited):
         person_name = H.person_name(c, H.actor_id(owner)) or H.actor_id(owner)
         raise Problem(
@@ -285,3 +292,44 @@ def charge(c: Any, owner: str, task_id: str) -> None:
             f"Too many bot tasks for {person_name}: {taken.words()}.",
             422,
         )
+
+
+def _digest(title: Any, asked: Any) -> str:
+    raw = json.dumps([str(title or ""), str(asked or "")], separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def opening(c: Any, task_id: str) -> str:
+    """The digest of what a hand-over's check reads of the task now: its title and request. A verdict whose `judged`
+    differs was made on words since edited, so the hand-over is checked again (`StaleVerdict`)."""
+    row = H.task(c, task_id)
+    return _digest(row["title"] if row else "", H.task_request_text(c, task_id))
+
+
+def handoff(
+    store: Any,
+    primary_engine: Any,
+    who: Any,
+    task_id: str,
+    owner_raw: Any,
+    note: Any = None,
+    *,
+    assistant_bot: str = "",
+) -> Verdict | None:
+    """`preflight` for a bot handing its own task to `owner_raw`: checked like a task it files for them, on the task's
+    title and request with the hand-over's `note`, and the title and request kept as `judged` for `opening`."""
+    with store.read() as c:
+        row = H.task(c, task_id)
+        if not row:
+            return None
+        title, asked = row["title"], H.task_request_text(c, task_id)
+    verdict = preflight(
+        store,
+        primary_engine,
+        who,
+        owner_raw,
+        title,
+        "\n\n".join(filter(None, (asked, note))),
+        assistant_bot=assistant_bot,
+    )
+    return None if verdict is None else replace(verdict, judged=_digest(title, asked))

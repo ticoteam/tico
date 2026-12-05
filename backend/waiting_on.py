@@ -1487,7 +1487,6 @@ def needs(
     person: str,
     snoozed: str = "hide",
     *,
-    own_work: bool = False,
     among: Callable[[list[str]], list[str]] | None = None,
     shots: bool = False,
 ) -> list[Row]:
@@ -1509,9 +1508,6 @@ def needs(
     An ask the person snoozed for themselves (`ask_snoozes`) is left out until its time, or until it is asked again;
     `snoozed` "keep" lists it too, with its `snoozed_until`, and "only" lists only those.
 
-    `own_work` adds one entry (`kind` "task") for each task whose own work is theirs: not Needs you, but the load ask
-    ingest weighs before a bot hands a person more (backend/ask_ingest.py).
-
     `among` narrows the tasks worked out (it is given the candidates and returns those to keep): Risk asks only about
     the tasks that carry a risk (backend/risk.py). The ❓ questions asked of the person are listed whatever it keeps, as
     they reach the person from outside the candidates."""
@@ -1520,7 +1516,7 @@ def needs(
     found = candidates(conn, person, shots)
     if among is not None:
         found = among(found)
-    return _lists(conn, found, person, snoozed=snoozed, own_work=own_work, shots=shots).get(person, [])
+    return _lists(conn, found, person, snoozed=snoozed, shots=shots).get(person, [])
 
 
 def needs_by_person(conn: "sqlite3.Connection") -> dict[str, list[Row]]:
@@ -1616,7 +1612,6 @@ def _lists(
     task_ids: list[str],
     *only_people: str,
     snoozed: str = "hide",
-    own_work: bool = False,
     shots: bool = False,
 ) -> dict[str, list[Row]]:
     """Needs you from these open tasks (in id order), for every person, or only for `only_people`: each task's waits
@@ -1666,7 +1661,7 @@ def _lists(
             # What is asked of them, each OK or answer its own entry. The task's own work is not: a task they have with
             # nothing asked lives in Tasks. A task that waits on someone being let in is theirs to share (`share`),
             # once: nothing else can move it.
-            work = [wait for wait in mine if not wait.ask and (wait.share or own_work)]
+            work = [wait for wait in mine if not wait.ask and wait.share]
             for wait in [wait for wait in mine if wait.ask] + work[:1]:
                 asked = asks.get(str(wait.requirement_id))
                 until = snoozed_until(conn, snoozes, person, row, wait, asked) if snoozes else None

@@ -10,11 +10,9 @@ import { Select } from '@/kit/Select';
 import { Section } from '@/pagekinds';
 import { act } from './parts';
 import { FIELD_KINDS, contactTypeQuery, contactTypesQuery, type FieldKind } from './queries';
-import { AskSection } from './TasksMore';
 
-/* Tasks (what agents may ask) and Contacts (the types and their fields): the two catalogs
-   Settings edits. What the mock draws that the server cannot keep yet
-   (new task defaults, sharing) is left out. */
+/* Contacts (the types and their fields): the catalog Settings edits. What the mock draws that the server cannot keep
+   yet (sharing) is left out. */
 
 const KIND_NAME: Record<string, string> = {
   text: 'Text',
@@ -33,12 +31,6 @@ const KIND_NAME: Record<string, string> = {
   rating: 'Rating',
   actor: 'Person or agent',
 };
-
-// ---------------------------------------------------------------- tasks
-
-export function Tasks() {
-  return <AskSection />;
-}
 
 // ---------------------------------------------------------------- contacts
 

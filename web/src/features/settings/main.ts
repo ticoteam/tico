@@ -6,7 +6,6 @@ import { modulesQuery } from '@/features/modules/routing';
 import { syncConnectionsQuery } from '@/features/sync/routing';
 import {
   accessQuery,
-  askQuery,
   billingQuery,
   changelogQuery,
   contactTypesQuery,
@@ -53,8 +52,6 @@ export function mainQuery(section: SectionId) {
       return computersQuery;
     case 'providers':
       return subscriptionsQuery;
-    case 'tasks':
-      return askQuery;
     case 'issue-sync':
       return syncConnectionsQuery;
     case 'modules':

@@ -7,7 +7,6 @@ from contextlib import closing
 
 import pytest
 
-from backend import ask_ingest as A
 from backend import maintenance as M
 from backend import migrations
 
@@ -52,9 +51,6 @@ def test_what_something_else_depends_on_stays(c):
     assert not {"factory_manager_runs", "call_voice_options", "memory_tidy_passes"} & left
     assert "chores_budget" in columns(c, "ask_ingest_settings")
     assert "keep_warm_hours" in columns(c, "pipelines")
-    # The settings write still fills the column it left (NOT NULL, no default).
-    A.save(c, "human:ana", "human:ana", {"mode": "on", "budget": 10, "criteria": []})
-    assert c.execute("SELECT chores_budget FROM ask_ingest_settings WHERE person='human:ana'").fetchone()[0] == 5
 
 
 def test_a_past_collect_run_still_shows_its_step(c):

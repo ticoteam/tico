@@ -2,7 +2,8 @@
 (backend/person_asks.py):
 Needs you holds only what is asked of a person, and a plain task handed to them would be in no list they are told of.
 One test per feature here; the Strategy Owner's asks (test_goal_asks.py, test_strategy.py, test_strategy_bot_acts.py),
-legal mail (test_postal_mail.py) and a bot's task for a person through the API (test_ask_ingest.py) are in their own.
+legal mail (test_postal_mail.py) and the Task Creation Rule on a bot's task for a person (test_task_creation_rule.py)
+are in their own.
 
 Synthetic rows only (backend/tests/helpers/engine.py).
 """
@@ -16,7 +17,7 @@ from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, headers  # noqa: F401
-from backend.tests.helpers.ask_ingest import gate  # noqa: F401
+from backend.tests.helpers.asking_bot import asking_bot  # noqa: F401
 
 ANA = X.ANA
 
@@ -107,8 +108,8 @@ def test_market_insights_ask_the_company_owner_on_the_curators_task(c):
     assert made["owner_id"] == "bot:builder" and len(asked(c, ANA, made["id"], by="bot:builder")) == 1
 
 
-def test_a_bots_task_for_a_person_through_the_api_is_its_own_with_a_question_to_them(gate):  # noqa: F811
-    api, _model, token = gate
+def test_a_bots_task_for_a_person_through_the_api_is_its_own_with_a_question_to_them(asking_bot):  # noqa: F811
+    api, _model, token = asking_bot
     r = api.post(
         "/api/v2/tasks", json={"owner": "ben", "title": "Pick the payroll vendor", "body": "x"}, headers=headers(token)
     )

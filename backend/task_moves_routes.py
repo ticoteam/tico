@@ -20,13 +20,14 @@ from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request
 
 from . import api_routing
-from . import ask_ingest as _ask_ingest
 from . import models as M
 from . import org_rule_check as _org_rule_check
+from . import person_asks
 from . import reach as _reach
 from . import setup_live as _setup_live
 from . import task_asks as _task_asks
 from . import task_caps as _task_caps
+from . import task_creation_rule
 from . import task_rule_gate as _task_rule_gate
 from . import task_engine as _task_engine
 from . import task_privacy as _task_privacy
@@ -35,7 +36,7 @@ from . import thread_api as _thread_api
 from .store import H as _H
 from .store import Problem
 from . import store as _store_module
-from .api_contract import QUESTION_REFUSED, api_v2
+from .api_contract import ASK_REFUSED, QUESTION_REFUSED, api_v2, error
 from .auth import delegated_unconfirmed
 from .api_answers.tasks import OkPreview, TaskManyResult, TaskMoved, TaskMoveResult, TaskResult
 from .deps import Deps, Injected
@@ -43,7 +44,6 @@ from .task_rule_gate import Row, TaskRules
 
 # Untyped modules, reached through Any in this strict module.
 H: Any = _H
-ask_ingest: Any = _ask_ingest
 org_rule_check: Any = _org_rule_check
 reach: Any = _reach
 setup_live: Any = _setup_live
@@ -183,6 +183,28 @@ def _acting(m: _Moves, c: Any, caller: Any, body: Any) -> Any:
     return delegated_identity(c, caller, ref) if ref else caller
 
 
+def _acting_now(m: _Moves, caller: Any, body: Any) -> Any:
+    """`_acting` outside the store's write, for a check made before it: nothing it lends stays lent, and a request it
+    cannot resolve is the caller (the write refuses it)."""
+    ref = getattr(body, "on_behalf_of", None)
+    if not ref:
+        return caller
+    store = m.deps.store
+    delegated_identity = m.services.delegated_identity
+    probe = H.CLOSE_PROBE.set(True)  # nothing is written here
+    lent = H.DELEGATION.get()
+    via = H.VIA.get()
+    try:
+        with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+            return delegated_identity(c, caller, ref)
+    except Problem:
+        return caller
+    finally:
+        H.DELEGATION.set(lent)
+        H.VIA.set(via)
+        H.CLOSE_PROBE.reset(probe)
+
+
 def _answer(m: _Moves, c: Any, who: Any, task_id: str, **more: Any) -> dict[str, Any]:
     auth = m.deps.auth
     task_view = m.services.task_view
@@ -223,7 +245,7 @@ def _requirement_on(c: Any, task_id: str, requirement_id: str) -> str:
 # Each write that carries words, by its rule check operation: its body's model, what it says ((label, text)
 # pairs), who it reaches besides the task's people, whether it hands the task over or asks, and the write itself:
 # `call(m, c, who, task_id, body, gate, params, ingest)`, where `gate` is the verdict applied (a warning line goes
-# on what the recipient reads: `carry`).
+# on what the recipient reads: `carry`) and `ingest` the Task Creation Rule's verdict on a bot's hand-over, else None.
 _writes: dict[str, dict[str, Any]] = {}
 
 
@@ -372,7 +394,12 @@ def _replays(m: _Moves) -> None:
             if row and getattr(body, "version", None) is not None:
                 body = body.model_copy(update={"version": row["version"]})
             decided = org_rule_check.decided(gate)
-            done = _gated(m, c, who, task_id, body, decided, operation, data.get("params"), replaying=True)
+            try:
+                done = _gated(
+                    m, c, who, task_id, body, decided, operation, data.get("params"), ingest=ingest, replaying=True
+                )
+            except task_creation_rule.StaleVerdict:
+                raise Problem("rule_changed", "Task creation rules changed while sending; try again.", 409) from None
             return _answer(m, c, who, task_id, **done)
 
         def audience(c: Any, bot: Any, data: Any) -> Any:
@@ -383,9 +410,15 @@ def _replays(m: _Moves) -> None:
 
         return replay, audience
 
+    def owner_prepare(store: Any, bot: Any, data: Any) -> Any:
+        # A bot's held hand-over to a person is checked by the Task Creation Rule before Send anyway writes it.
+        body = M.TaskOwner.model_validate(data.get("body") or {})
+        return _owner_verdict(m, _acting_now(m, bot, body), str(data.get("task") or ""), body)
+
+    prepares: dict[str, Callable[..., Any]] = {"task_owner": owner_prepare}
     for operation in _writes:
         replay, audience = replay_of(operation)
-        org_rule_check.replayer(operation, audience=audience)(replay)
+        org_rule_check.replayer(operation, prepare=prepares.get(operation), audience=audience)(replay)
 
 
 # ------------------------------------------------------------------ where it is
@@ -792,10 +825,11 @@ def place_many(app: FastAPI) -> None:
     routes[at:at] = mine
 
 
-def _reassign(m: _Moves, c: Any, who: Any, task_id: str, body: Any, ingest: Any = None) -> Any:
+def _reassign(m: _Moves, c: Any, who: Any, task_id: str, body: Any, verdict: Any = None) -> Any:
     """H.task_reassign, with the checks a hand-over makes before it: the new owner is someone the caller may give
-    work to and reach, within the caller's task cap for them, and ask ingest's verdict on a bot handing its own
-    task to a person."""
+    work to and reach, within the caller's task cap for them, and, for a bot handing its own task to a person, the
+    Task Creation Rule (backend/task_creation_rule.py) `verdict` checked again here before anything is written, then
+    charged to the person's `task.for_person` limit as a task the bot files for them is."""
     auth = m.deps.auth
     mover = m.services.mover
     row = H.task(c, task_id)
@@ -807,14 +841,13 @@ def _reassign(m: _Moves, c: Any, who: Any, task_id: str, body: Any, ingest: Any 
     auth.require_bot_contact(c, who, target, task_id=task_id, kind="task")  # pyright: ignore[reportUnknownMemberType] - untyped Auth.require_bot_contact
     reach.check(c, who, target, "task", task_id=task_id)
     task_caps.check(c, who.actor, target)
-    gate = None
-    if ingest and ingest["person"] == target and row["owner_id"] == who.actor:
-        gate = ask_ingest.apply(c, ingest)
-        ask_ingest.record(c, ingest, gate, task_id)
-        if gate["acts"]:
-            return ask_ingest.reply(gate)  # the bot keeps the task: its ask joins one the person has
-    elif ingest:
-        ask_ingest.skipped(c, ingest, "not_applied")
+    assistant_bot = str(auth.settings.assistant_bot)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.settings
+    asks_person = row["owner_id"] == who.actor and person_asks.gated(who, assistant_bot) and H.is_human(target)
+    if asks_person:
+        # No verdict, or one on a title or request edited since, is checked again (`StaleVerdict`), never let through.
+        if verdict is not None and verdict.judged != task_creation_rule.opening(c, task_id):
+            raise task_creation_rule.StaleVerdict(who, target)
+        task_creation_rule.enforce(c, who, target, verdict, assistant_bot=assistant_bot)
     H.task_reassign(
         c,
         who.actor,
@@ -826,31 +859,47 @@ def _reassign(m: _Moves, c: Any, who: Any, task_id: str, body: Any, ingest: Any 
         set_anyway=bool(getattr(body, "set_anyway", False)),
     )
     task_caps.record(c, task_id, who.actor, target)
-    return ask_ingest.reply(gate) if gate else None
+    if asks_person:
+        task_creation_rule.charge(c, target, task_id, handoff=row["version"])
+    return None
 
 
-def _owner_ingest(m: _Moves, caller: Any, tid: str, body: Any) -> Any:
-    """Ask ingest for a bot handing its own task to a person, judged outside the write like a task filed for them."""
+def _owner_verdict(m: _Moves, who: Any, tid: str, body: Any, owner: Any = None) -> Any:
+    """The Task Creation Rule's verdict on `who`, the bot acting (the caller, or the bot Agent Ops acts for), handing
+    its own task to a person (`owner`, else the body's), checked outside the write like a task it files for them;
+    None when nothing is checked (a person's hand-over, or a bot's for a person)."""
     auth = m.deps.auth
     store = m.deps.store
     handoff_preflight = m.services.handoff_preflight
-    if not ask_ingest.gated(caller, auth.settings.assistant_bot):  # pyright: ignore[reportUnknownMemberType] - untyped Auth.settings
+    if not person_asks.gated(who, str(auth.settings.assistant_bot)):  # pyright: ignore[reportUnknownMemberType] - untyped Auth.settings
         return None
     with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
         try:
-            row = cast(Row, auth.task(c, caller, auth.resolve_task(c, caller, tid)))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task and Auth.resolve_task
+            row = cast(Row, auth.task(c, who, auth.resolve_task(c, who, tid)))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task and Auth.resolve_task
         except Problem:
             return None
-    if row["owner_id"] != caller.actor:
+    if row["owner_id"] != who.actor:
         return None
-    return handoff_preflight(caller, row, body.owner, body.why)
+    return handoff_preflight(who, row, owner or body.owner, body.why)
 
 
-def _owner_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, params: Any, ingest: Any) -> Any:
+def _owner_call(m: _Moves, c: Any, who: Any, task_id: str, body: Any, gate: Any, params: Any, verdict: Any) -> Any:
     # A warned hand-off's line goes on its why, or with none before the task's note (kept whole).
     why, version = _carry(m, c, who, task_id, gate, body.why, body.version)
-    return _reassign(m, c, who, task_id, body.model_copy(update={"why": why, "version": version}), ingest)
+    return _reassign(m, c, who, task_id, body.model_copy(update={"why": why, "version": version}), verdict)
 
+
+def _unchecked_retry(c: Any, who: Any, task_id: str) -> Any:
+    # Runs only when the saved answer a retry was read to have is gone by the write: it was never checked, so it is
+    # sent again from the start.
+    raise Problem("task_changed", task_rule_gate.CHANGED, 409, retryable=True)
+
+
+# The 409 of a hand-over whose Task Creation Rule check went stale twice (`task_owner`).
+RULE_CHANGED = error(
+    "rule_changed: the Task Creation Rule, the person or the task's words changed while a bot's hand-over was "
+    "checked, twice; nothing is changed. Try again."
+)
 
 _says(
     "task_owner",
@@ -864,20 +913,40 @@ _says(
 
 @late_router.post(
     "/api/v2/tasks/{tid}/owner",
-    **api_v2("Tasks", "reassignTask", "Give the task to another owner for this stage, with a why", TaskResult),
+    **api_v2(
+        "Tasks",
+        "reassignTask",
+        "Give the task to another owner for this stage, with a why",
+        TaskResult,
+        responses={"409": RULE_CHANGED, "422": ASK_REFUSED},
+    ),
 )
 def task_owner(request: Request, tid: str, body: M.TaskOwner, deps: Injected):
     """Give the task to another owner for this stage."""
     m = _moves(request, deps)
-    store = deps.store
+    store = m.deps.store
     caller = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+        # A retry `mutate` answers from its saved answer is not checked again: no Decide call, no limit charged.
+        saved = store.saved(c, caller, request.url.path, request.headers.get("idempotency-key"))
+    if saved:
+        return _work(m, request, tid, body, _unchecked_retry)
     rc = _check(m, caller, tid, body, "task_owner")
-    ingest = None if org_rule_check.holds(rc) else _owner_ingest(m, caller, tid, body)
+    verdict = None if org_rule_check.holds(rc) else _owner_verdict(m, _acting_now(m, caller, body), tid, body)
 
     def call(c: Any, who: Any, task_id: str) -> Any:
-        return _gated(m, c, who, task_id, body, rc, "task_owner", ingest=ingest)
+        return _gated(m, c, who, task_id, body, rc, "task_owner", ingest=verdict)
 
-    return ask_ingest.judged(store, [ingest] if ingest else [], lambda: _work(m, request, tid, body, call))
+    try:
+        return _work(m, request, tid, body, call)
+    except task_creation_rule.StaleVerdict as stale:
+        # The person, the rules or the task's words moved between the check and the write: check once more, as the
+        # create route does.
+        verdict = _owner_verdict(m, stale.who, tid, body, stale.owner)
+    try:
+        return _work(m, request, tid, body, call)
+    except task_creation_rule.StaleVerdict:
+        raise Problem("rule_changed", "Task creation rules changed while handing over; try again.", 409) from None
 
 
 # ------------------------------------------------------------------ set aside, hand back

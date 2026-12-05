@@ -12,7 +12,7 @@ import { Section, Settings, SkRows, StateBody } from '@/pagekinds';
 import { Billing, Changelog, CheckNow, Health } from './Records';
 import { History, type HistoryWho } from './HistoryViews';
 import { Account, General, People, Security } from './Basics';
-import { Contacts, Tasks } from './Catalog';
+import { Contacts } from './Catalog';
 import { AddPersonButton } from './People';
 import { AddComputer, Agents, Computers, Providers, mainQuery } from './main';
 import { NO_ACCESS, isForbidden } from './parts';
@@ -29,7 +29,6 @@ const BODY: Record<SectionId, (p: { open?: string; who?: HistoryWho }) => ReactN
   agents: ({ open }) => <Agents open={open} />,
   computers: ({ open }) => <Computers open={open} />,
   providers: ({ open }) => <Providers open={open} />,
-  tasks: () => <Tasks />,
   'issue-sync': ({ open }) => <IssueSyncSettings open={open} />,
   modules: () => <ModulesSettings />,
   contacts: ({ open }) => <Contacts open={open} />,
@@ -82,7 +81,6 @@ const TAB: Record<string, SectionId> = {
   models: 'providers',
   providers: 'providers',
   subscriptions: 'providers',
-  tasks: 'tasks',
   security: 'security',
   billing: 'billing',
   history: 'history',

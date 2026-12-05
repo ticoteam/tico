@@ -133,7 +133,7 @@ const CASES: [old: string, now: string | null][] = [
   ['#/settings/webhooks/outgoing', '/library/tools?kind=webhook'],
   ['#/settings/webhooks/gateway', '/settings/providers'],
   ['#/health', '/settings/health'],
-  ['#/settings/roadmap', '/settings/tasks'],
+  ['#/settings/roadmap', '/settings/general'],
   ['#/settings/storage', '/settings/general'],
   ['#/settings/rules', '/company/routines?panel=builtin:system'],
   ['#/settings/people', '/settings/people'],

@@ -13,7 +13,7 @@ from . import person_asks
 from . import teammate_access
 from . import task_documents, task_followers
 from . import sources as SRC
-from . import ask_ingest, delivery
+from . import delivery
 from . import org_rule_check, task_creation_rule
 from .roadmaps import exact_approval
 from . import bot_stops, holds, task_caps, reach
@@ -46,8 +46,8 @@ from .api_contract import ASK_REFUSED
 
 
 class ClaimGone(Exception):
-    """A find-or-create whose ask-ingest judgment was skipped because a task held its item finds the item free at the
-    write: the write is rolled back and the route judges the filing before trying again."""
+    """A find-or-create whose Task Creation Rule check was skipped because a task held its item finds the item free at
+    the write: the write is rolled back and the route checks the filing before trying again."""
 
 
 class CompanyRuleMoved(Exception):
@@ -399,8 +399,8 @@ def core(
             found = held_by if held_by and _readable_task(c, who, held_by) else None
             hidden = bool(held_by) and not found
             if not held_by and not judged:
-                # Ask ingest was skipped because a task held the item; it no longer does, so this is a filing after all:
-                # nothing is written, and the route judges it and tries again (`create_task`).
+                # The Task Creation Rule check was skipped because a task held the item; it no longer does, so this is a
+                # filing after all: nothing is written, and the route checks it and tries again (`create_task`).
                 raise ClaimGone()
             same = lambda _c, _task_id: False  # another item's task with this title is other work
         else:
@@ -858,7 +858,7 @@ def core(
 
     def saved_retry(request, who):
         """Whether this request's Idempotency-Key already has a saved answer: `mutate` replays it without the write, so
-        ask ingest does not judge it again (a retry makes no judge call, and so writes no second row either)."""
+        the Task Creation Rule does not check it again (a retry makes no Decide call and charges no limit)."""
         with store.read() as c:
             return store.saved(c, who, request.url.path, request.headers.get("idempotency-key"))
 
@@ -1100,17 +1100,10 @@ def core(
         return task_update_one(c, bot, replay["task"], body, rule=org_rule_check.decided(gate))
 
     def handoff_preflight(caller, row, owner, note=None):
-        """Ask ingest for a bot handing its own task `row` to `owner`: judged like a task filed for them."""
-        with store.read() as c:
-            asked = H.task_request_text(c, row["id"])
-        return ask_ingest.preflight(
-            store,
-            app.state.judge,
-            caller,
-            owner,
-            row["title"],
-            "\n\n".join(filter(None, (asked, note))),
-            kind="task",
+        """The Task Creation Rule (backend/task_creation_rule.py) for a bot handing its own task `row` to `owner`,
+        outside the write: checked like a task the bot files for them, so a handoff is no way around it."""
+        return task_creation_rule.handoff(
+            store, app.state.judge, caller, row["id"], owner, note, assistant_bot=settings.assistant_bot
         )
 
     wire(
@@ -1144,14 +1137,6 @@ def core(
     api_routing.include(app, task_factories_routes.router)
     api_routing.include(app, preferences_routes.router)
     api_routing.include(app, release_schedule_routes.router)
-
-    def readable_task(who, tid):
-        """The task `who` may read, or None: what an ingest preflight outside the write judges."""
-        with store.read() as c:
-            try:
-                return auth.task(c, who, auth.resolve_task(c, who, tid))
-            except Problem:
-                return None
 
     task_comments_routes.wire(
         app,
@@ -1564,7 +1549,7 @@ def create_task(request: Request, body: M.TaskFile):
         return read
 
     # A write the rule check holds, a saved retry, or a create whose item a task already holds (nothing is filed)
-    # skips ask ingest's call.
+    # skips the Task Creation Rule's call.
     with store.read() as c:
         held = bool(body.primary_link) and s.held_item(c, who, body.primary_link) is not None
     close_read = None if saved or held or org_rule_check.holds(rc) else lookup_close()

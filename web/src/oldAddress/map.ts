@@ -359,7 +359,7 @@ export const ROWS: readonly Row[] = [
     to: ([part]) => (part === 'outgoing' ? at('/library/tools', { kind: 'webhook' }) : part === 'gateway' ? '/settings/providers' : at('/company/routines', { tab: 'webhooks' })),
   },
   { page: 'Health', path: /^#\/health$/, to: () => '/settings/health' },
-  { page: 'Settings › roadmap suggestions', path: /^#\/settings\/roadmap$/, to: () => '/settings/tasks' },
+  { page: 'Settings › roadmap suggestions', path: /^#\/settings\/roadmap$/, to: () => '/settings/general' },
   { page: 'Settings › storage', path: /^#\/settings\/storage$/, to: () => '/settings/general' },
   { page: 'Settings › System (Rules, Routines)', path: /^#\/settings\/(?:rules|routines)$/, to: () => SYSTEM_JOBS },
   { page: 'Settings › People', path: /^#\/settings\/people$/, to: () => '/settings/people' },

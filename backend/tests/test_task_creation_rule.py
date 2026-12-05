@@ -6,6 +6,7 @@
 - Revalidates actor, recipient, and rule version inside commit transaction; replays idempotency answers without charging.
 """
 
+import dataclasses
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -466,3 +467,214 @@ def test_task_creation_rule_never_hides_live_replies_or_appears_as_standing_norm
         active = OR._active(c)
         assert not any(r["text"] == OR.TASK_FOR_PERSON_TEXT for r in OR.followed_by(c, "ops", active))
         assert not any(r["text"] == OR.TASK_FOR_PERSON_TEXT for r in OR.applies_to(c, "ops", active))
+
+
+def _own_task(api, token, title="Pick the launch date"):
+    r = api.post(
+        "/api/v2/tasks", json={"owner": "ops", "title": title, "body": "Dates and venue."}, headers=headers(token)
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["task"]
+
+
+def _hand_to_ben(api, token, task, **more):
+    hdrs = {**headers(token), **more.pop("hdrs", {})}
+    return api.post(
+        f"/api/v2/tasks/{task['id']}/owner",
+        json={"version": task["version"], "owner": "ben", "why": "Ben picks the date", **more},
+        headers=hdrs,
+    )
+
+
+def test_a_bot_handing_its_own_task_to_a_person_is_refused_by_the_rule_with_nothing_written(api):
+    """A handoff is no way around the rule: the bot's own task handed to a person is checked as a task filed for them."""
+    token = bot_token(api, "ops")
+    task = _own_task(api, token)
+    model = PlainDecide(noul=0.92, reason="It is the bot's own work")
+    api.app.state.judge = model
+    before = _snapshot(api)
+
+    r = _hand_to_ben(api, token, task)
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "ask_refused" and "the bot's own work" in r.json()["error"]["detail"]
+    assert _snapshot(api) == before
+    assert [call["label"] for call in model.calls] == [TCR.LABEL]
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["owner_id"] == "bot:ops"
+
+
+def test_a_bot_handoff_that_passes_charges_the_persons_limit_and_a_persons_own_does_not(api, time_machine):
+    time_machine.move_to(datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc), tick=False)
+    token = bot_token(api, "ops")
+    task = _own_task(api, token)
+    api.app.state.judge = PlainDecide(noul=0.05)
+
+    r = _hand_to_ben(api, token, task)
+    assert r.status_code == 200, r.text
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["owner_id"] == "human:ben"
+        assert limits.count(c, "person:ben", TCR.ACTION, 0) == 1
+
+    # A person's hand-over is never checked or charged.
+    mine = api.post("/api/v2/tasks", json={"owner": "ana", "title": "Book the venue"}, headers=headers("ana-test"))
+    assert mine.status_code == 200, mine.text
+    mine = mine.json()["task"]
+    r = api.post(
+        f"/api/v2/tasks/{mine['id']}/owner",
+        json={"version": mine["version"], "owner": "ben", "why": "Ben books it"},
+        headers=headers("ana-test"),
+    )
+    assert r.status_code == 200, r.text
+    with api.app.state.store.read() as c:
+        assert limits.count(c, "person:ben", TCR.ACTION, 0) == 1
+
+
+def test_a_rule_edited_while_a_bot_hands_over_is_checked_again_at_its_new_version(api):
+    token = bot_token(api, "ops")
+    task = _own_task(api, token)
+    calls = 0
+
+    def flip_rule():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            with api.app.state.store.transaction() as c:
+                c.execute(
+                    "UPDATE org_rules SET text=?, version=version+1 WHERE where_terms=?",
+                    ("Refuse anything about launch dates.", OR.TASK_FOR_PERSON_ONLY),
+                )
+
+    model = PlainDecide(noul=lambda _s, _q: 0.1 if calls == 1 else 0.95, reason="About dates", before=flip_rule)
+    api.app.state.judge = model
+
+    r = _hand_to_ben(api, token, task)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "ask_refused", r.text
+    assert len(model.calls) == 2
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["owner_id"] == "bot:ops"
+
+
+def test_a_second_handoff_of_one_task_to_the_same_person_is_charged_again(api, time_machine):
+    """Each hand-over is its own charge: a task handed back and handed over again cannot slip past the limit."""
+    time_machine.move_to(datetime(2030, 1, 7, 9, 0, tzinfo=timezone.utc), tick=False)
+    token = bot_token(api, "ops")
+    task = _own_task(api, token)
+    api.app.state.judge = PlainDecide(noul=0.05)
+    assert _hand_to_ben(api, token, task).status_code == 200
+
+    back = api.post(
+        f"/api/v2/tasks/{task['id']}/owner", json={"owner": "ops", "why": "Over to you"}, headers=headers("ben-test")
+    )
+    assert back.status_code == 200, back.text
+    again = _hand_to_ben(api, token, back.json()["task"])
+    assert again.status_code == 200, again.text
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["owner_id"] == "human:ben"
+        assert limits.count(c, "person:ben", TCR.ACTION, 0) == 2
+
+
+def test_a_handoff_whose_request_is_edited_while_decide_reads_it_is_checked_again(api):
+    token = bot_token(api, "ops")
+    task = _own_task(api, token)
+    with api.app.state.store.read() as c:
+        request_id = H.task_request(c, task["id"])["id"]
+    calls = 0
+
+    def edit_request():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            with api.app.state.store.transaction() as c:
+                c.execute("UPDATE messages SET body=? WHERE id=?", ("Just so you know, the date is set.", request_id))
+
+    model = PlainDecide(noul=lambda _s, _q: 0.1 if calls == 1 else 0.95, reason="An FYI", before=edit_request)
+    api.app.state.judge = model
+
+    r = _hand_to_ben(api, token, task)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "ask_refused", r.text
+    assert len(model.calls) == 2
+    assert "the date is set" in model.calls[1]["state"]["evidence"][0]["quote"]
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["owner_id"] == "bot:ops"
+        assert limits.count(c, "person:ben", TCR.ACTION, 0) == 0
+
+
+def test_a_saved_handoff_retry_makes_no_decide_call_and_no_second_charge(api):
+    token = bot_token(api, "ops")
+    task = _own_task(api, token)
+    model = PlainDecide(noul=0.05)
+    api.app.state.judge = model
+    hdrs = {"Idempotency-Key": "tc-handoff-1"}
+
+    first = _hand_to_ben(api, token, task, hdrs=hdrs)
+    assert first.status_code == 200, first.text
+    # Ben hands it back, so a check made again would find the bot's own task to hand over and ask Decide.
+    back = api.post(
+        f"/api/v2/tasks/{task['id']}/owner", json={"owner": "ops", "why": "Over to you"}, headers=headers("ben-test")
+    )
+    assert back.status_code == 200, back.text
+    retry = _hand_to_ben(api, token, task, hdrs=hdrs)
+    assert retry.status_code == 200 and retry.json() == first.json(), retry.text
+    assert len(model.calls) == 1
+    with api.app.state.store.read() as c:
+        assert limits.count(c, "person:ben", TCR.ACTION, 0) == 1
+
+
+def test_a_handoff_agent_ops_makes_as_the_bot_itself_is_checked_by_the_rule(api, monkeypatch):
+    """`on_behalf_of` that resolves to the gated bot itself (Agent Ops with no requester to lend) is no way around it."""
+    token = bot_token(api, "ops")
+    task = _own_task(api, token)
+    services = api.app.state.task_moves_routes_services
+    monkeypatch.setattr(
+        api.app.state,
+        "task_moves_routes_services",
+        dataclasses.replace(services, delegated_identity=lambda c, who, ref, **_: who),
+    )
+    model = PlainDecide(noul=0.92, reason="It is the bot's own work")
+    api.app.state.judge = model
+
+    r = _hand_to_ben(api, token, task, on_behalf_of="turn")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "ask_refused", r.text
+    assert [call["label"] for call in model.calls] == [TCR.LABEL]
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["owner_id"] == "bot:ops"
+
+
+def test_send_anyway_on_a_held_bot_handoff_is_checked_by_the_task_creation_rule(api):
+    token = bot_token(api, "ops")
+    task = _own_task(api, token, title="Project Falcon launch")
+    created = api.post(
+        "/api/v2/rules",
+        json={
+            "kind": "internal",
+            "text": "Never mention the secret launch codename.",
+            "who": {"all_bots": True},
+            "if_broken": "block",
+        },
+        headers=headers("ana-test"),
+    )
+    assert created.status_code == 200, created.text
+
+    def rule_check_breaks(state, questions, label=None):
+        noul = 0.95 if label and label.startswith("rule-check@") else 0.05
+        return {
+            "model": "jev-1.14",
+            "usage": {"input_tokens": 100, "output_tokens": 10},
+            "ms": 20,
+            "answers": {qid: {"type": "noul", "noul": noul} for qid in questions},
+        }
+
+    api.app.state.judge = rule_check_breaks
+    held = _hand_to_ben(api, token, task, why="Ben signs off on Falcon")
+    assert held.status_code == 200 and held.json()["held"]["outcome"] == "blocked", held.text
+
+    hold_id = held.json()["held"]["id"]
+    nonce = api.get(f"/api/v2/rule-holds/{hold_id}", headers=headers("ana-test")).json()["nonce"]
+    model = PlainDecide(noul=0.95, reason="Still the bot's own work")
+    api.app.state.judge = model
+    sent = api.post(f"/api/v2/rule-holds/{hold_id}/send", json={"nonce": nonce}, headers=headers("ana-test"))
+    assert sent.status_code == 422 and sent.json()["error"]["code"] == "ask_refused", sent.text
+    assert [call["label"] for call in model.calls] == [TCR.LABEL]
+    with api.app.state.store.read() as c:
+        assert H.task(c, task["id"])["owner_id"] == "bot:ops"
+        assert limits.count(c, "person:ben", TCR.ACTION, 0) == 0

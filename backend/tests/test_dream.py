@@ -8,9 +8,8 @@ from backend import dream as dream_module
 from backend import hubdb as H
 from backend import question_marks as Q
 from backend import task_wakes
-from backend.tests.helpers import ask_ingest as ingest
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, restrict, runner  # noqa: F401
-from backend.tests.helpers.ask_ingest import gate, plate  # noqa: F401  (the ask ingest fixture)
+from backend.tests.helpers.asking_bot import asking_bot  # noqa: F401  (the fixture)
 
 # The dream's questions, numbered, in one message marked ❓ (dream.INSTRUCTIONS).
 QUESTIONS = (
@@ -89,17 +88,12 @@ def test_someone_who_may_not_give_the_bot_work_is_refused(api):
     assert dream(api)["dream"]["task"]
 
 
-def test_a_dreams_ask_skips_ask_ingest_and_reaches_the_person(gate):
-    api, model, token = gate
-    plate(api, 15)  # a plate full enough that ingest would send a question back
+def test_a_dreams_ask_reaches_the_person(asking_bot):  # noqa: F811
+    api, model, token = asking_bot
     tid = dream(api)["dream"]["task"]
     r = ask(api, tid, token)
     assert r.status_code == 200, r.text
-    assert (
-        "ingest" not in r.json()
-        and [x for x in model.calls if x["label"] != "rule-check@1"] == []
-        and ingest.items(api) == []
-    )
+    assert [x for x in model.calls if x["label"] != "rule-check@1"] == []
     seen = current(api)
     assert seen["state"] == "asking" and seen["questions"]["requirement_id"].startswith("qmark:")
     with api.app.state.store.read() as c:
@@ -198,9 +192,7 @@ def test_someone_who_may_give_work_but_not_read_never_gets_another_persons_open_
     assert "weekly reports" not in r.text and tid not in r.text
 
 
-def test_a_hand_labelled_task_is_no_dream(gate):
-    api, model, token = gate
-    plate(api, 15)
+def test_a_hand_labelled_task_is_no_dream(api):
     r = api.post(
         "/api/v2/tasks",
         json={"title": "Dream", "body": "Anything.", "owner": "bot:ops", "labels": ["dream"]},
