@@ -20,12 +20,18 @@ export const Route = createFileRoute('/company/strategy')({
   }),
   // Only what the first reads use: a version, an open panel or a chat does not read again.
   loaderDeps: ({ search: { segment, month } }) => ({ segment, month }),
-  // The strategy is awaited; the numbers are too, but their failure is theirs to show, beside the strategy.
-  loader: ({ context: { queryClient }, deps }) => Promise.all([loadStrategy(queryClient, 'strategy'), loadGrowth(queryClient, deps).catch(() => undefined)]),
+  // Both reads start here and neither is awaited: each half of the board draws its own loading and failure, so a slow
+  // or failed one never holds back the other.
+  loader: ({ context: { queryClient }, deps }) => {
+    void loadStrategy(queryClient, 'strategy').catch(() => undefined);
+    void loadGrowth(queryClient, deps).catch(() => undefined);
+  },
   component: Strategy,
 });
 
 function Strategy() {
   const search = Route.useSearch({ select: (s) => pageSearch(s), structuralSharing: true });
-  return <GrowthPage search={search} head={strategyHead('strategy')} lead={<StrategyRead v={search.v} />} leadEmpty={useNoStrategy()} />;
+  // a past version asked for is the strategy's to read, or to say why it could not
+  const noStrategy = useNoStrategy() && !search.v;
+  return <GrowthPage search={search} head={strategyHead('strategy')} lead={<StrategyRead v={search.v} />} leadEmpty={noStrategy} />;
 }

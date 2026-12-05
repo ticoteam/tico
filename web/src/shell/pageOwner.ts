@@ -42,8 +42,9 @@ const COMPANY: Record<string, [string, string]> = {
 const MARKET = /^(?:\/next)?\/company\/market\/?$/;
 const STRATEGY = /^(?:\/next)?\/company\/strategy\/?$/;
 /** A channel or a KPI open beside Strategy's numbers: `?panel=channel:<slug>`, `kpi:<id>` or one of its forms, or Add
-    KPI (`kpi-new`, on a goal `kpi-new:<goal>`), which has no item yet. */
-const GROWTH_PANEL = /^(channel|kpi|kpi-edit|kpi-place):(.+)$|^kpi-new(?::.*)?$/;
+    KPI (`kpi-new`, on a goal `kpi-new:<goal>`), which has no item yet. The panels Strategy's address keeps
+    (money/search.ts GROWTH_PANEL), `kpi-new:` included, which it reads as `kpi-new`. */
+const GROWTH_PANEL = /^(channel|kpi|kpi-edit|kpi-place):(\S+)$|^kpi-new(?::\S*)?$/;
 const LIBRARY: Record<string, [string, string]> = {
   docs: ['docs', 'Docs'],
   files: ['docs', 'Files'],

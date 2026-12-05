@@ -115,6 +115,9 @@ describe('the page map', () => {
     expect(pageAt('/company/strategy', '?v=2').page).toBe('strategy');
     expect(pageAt('/company/strategy/brand', '?panel=channel%3Asearch').page).toBe('strategy');
     expect(pageAt('/company/strategy', '?panel=channelx').page).toBe('strategy');
+    // the panels Strategy's address keeps, and no others: Add KPI on no goal is Growth's, a spaced id is dropped there
+    expect(pageAt('/company/strategy', '?panel=kpi-new%3A').page).toBe('growth');
+    expect(pageAt('/company/strategy', '?panel=channel%3Aa%20b').page).toBe('strategy');
   });
 
   it('carries the open item as a pointer, with no words, in from_page', () => {

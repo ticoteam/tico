@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import Request
 
@@ -1029,7 +1030,7 @@ def _load_resource_for_caller(
             "row": group,
             "doc": doc,
             "caller_can_list_others": bool(caller_lv["read"] and not _is_support(who)),
-            "deep_link": "/alignment",
+            "deep_link": f"/alignment?team={quote(gid, safe='')}",
         }
 
     # meeting (recorded or live)

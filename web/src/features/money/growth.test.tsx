@@ -27,9 +27,10 @@ const refused = new Set<string>();
 /** What a message to an agent's DM answers: the message and the thread it went to, or a hold. */
 let dmReply: Record<string, unknown> | Promise<Record<string, unknown>> = { id: 'm1', conversation_id: 'dm-gm1', thread_id: 'dm-gm1' };
 
-/** Growth's reads, each replaceable (`path?scope=` for one scope); anything else is not found. Every POST is kept. */
-function serve(over: Record<string, Reply> = {}, urls: URL[] = []) {
-  const base: Record<string, Reply> = {
+/** Growth's reads, each replaceable (`path?scope=` for one scope; a promise answers when it settles); anything else is
+    not found. Every POST is kept. */
+function serve(over: Record<string, Reply | Promise<Reply>> = {}, urls: URL[] = []) {
+  const base: Record<string, Reply | Promise<Reply>> = {
     '/growth/segments': ok({ segments: [] }),
     '/growth/read': ok(READ),
     '/page-owners': ok({ pages: {} }),
@@ -48,7 +49,7 @@ function serve(over: Record<string, Reply> = {}, urls: URL[] = []) {
     }
     urls.push(u);
     const scope = u.searchParams.get('scope');
-    const r = (scope && base[`${path}?scope=${scope}`]) || base[path] || missing;
+    const r = await ((scope && base[`${path}?scope=${scope}`]) || base[path] || missing);
     return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
   });
 }
@@ -451,6 +452,37 @@ describe("Strategy's board: the strategy and the numbers stand apart", () => {
     expect(screen.getByRole('group', { name: 'Headline' })).toBeTruthy();
   });
 
+  it('a strategy that fails says so in its place; the numbers and an open channel stay', async () => {
+    queryClient.removeQueries({ queryKey: strategyQuery.queryKey });
+    serve({ '/strategy': broken, '/growth/read?scope=channel:search': ok(CHANNEL) });
+    show('/company/strategy?month=2026-10&panel=channel:search');
+    expect(await screen.findByText(/^Strategy didn't load/)).toBeTruthy();
+    expect(await screen.findByRole('table', { name: 'Channels' })).toBeTruthy();
+    expect(await screen.findByRole('complementary', { name: 'Search ads' })).toBeTruthy();
+  });
+
+  it('numbers still on their way never hold the strategy back', async () => {
+    serve({ '/growth/read': new Promise<Reply>(() => {}) });
+    show('/company/strategy?month=2026-10');
+    expect(await screen.findByText('Sell kits to new gardeners.')).toBeTruthy();
+    expect(screen.queryByRole('table', { name: 'Channels' })).toBeNull();
+  });
+
+  it('a channel in the address opens from its month even when the board read failed', async () => {
+    serve({ '/growth/read': broken, '/growth/read?scope=channel:search': ok(CHANNEL) });
+    show('/company/strategy?month=2026-10&panel=channel:search');
+    expect(await screen.findByText(/^Growth didn't load/)).toBeTruthy();
+    expect(await screen.findByRole('complementary', { name: 'Search ads' })).toBeTruthy();
+  });
+
+  it('a past version asked for on an empty workspace is read, and says why it did not load', async () => {
+    queryClient.setQueryData(strategyQuery.queryKey, { ...STRATEGY, current: null, bets: [] } as never);
+    serve({ '/growth/read': ok(blankRead()) });
+    show('/company/strategy?v=99');
+    expect(await screen.findByText(/^v99 didn't load/)).toBeTruthy();
+    expect(screen.queryByText('No strategy or numbers yet')).toBeNull();
+  });
+
   it('with no strategy, no bets and no numbers, says so once', async () => {
     queryClient.setQueryData(strategyQuery.queryKey, { ...STRATEGY, current: null, bets: [] } as never);
     serve({ '/growth/read': ok(blankRead()) });
@@ -489,6 +521,7 @@ describe("Growth's and Org's old addresses", () => {
     ['/company/growth?segment=rental&month=2026-10&panel=channel:search', { segment: 'rental', month: '2026-10', panel: 'channel:search' }],
     ['/company/growth?panel=kpi:k1', { panel: 'kpi:k1' }],
     ['/company/growth?panel=kpi-new', { panel: 'kpi-new' }],
+    ['/company/growth?panel=kpi-new:', { panel: 'kpi-new' }],
     [`/company/growth?month=2026-10&${SHELL}`, { month: '2026-10', chat: 'thread:t1', via: 'thread' }],
   ])('%s lands on Strategy in one step, keeping every word', async (at, want) => {
     serve({ '/growth/read?scope=segment:rental': ok({ ...READ, scope: 'segment:rental' }) });
@@ -696,6 +729,8 @@ describe('A KPI on Growth', () => {
     // Add KPI, on its own or on a goal
     expect(validateGrowthSearch({ panel: 'kpi-new' })).toEqual({ panel: 'kpi-new' });
     expect(validateGrowthSearch({ panel: 'kpi-new:g1' })).toEqual({ panel: 'kpi-new:g1' });
+    // Add KPI on no goal, as an old Goals address writes it
+    expect(validateGrowthSearch({ panel: 'kpi-new:' })).toEqual({ panel: 'kpi-new' });
   });
 
   it('lists every KPI the reader may read that the read does not show, each opening beside the board', async () => {

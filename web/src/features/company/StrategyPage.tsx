@@ -11,7 +11,7 @@ import { SkeletonRows } from '@/kit/Skeleton';
 import { fmtDate } from '@/lib';
 import { Document, type PageTab, ReadFault } from '@/pagekinds';
 import { Face, NameOf, readState, useDo } from './parts';
-import { brandProposalsQuery, brandQuery, brandVersionQuery, strategyQuery, strategyVersionQuery, strategyVersionsQuery, type Brand, type BrandBody, type BrandProposal, type VersionRow } from './queries';
+import { brandProposalsQuery, brandQuery, brandVersionQuery, strategyQuery, strategyVersionQuery, strategyVersionsQuery, type Brand, type BrandBody, type BrandProposal, type Strategy, type VersionRow } from './queries';
 import type { StrategySections } from '@/api/schema';
 import { STRATEGY_TABS, type StrategyTab } from './routing';
 import './company.css';
@@ -84,13 +84,30 @@ const paragraphs = (text: string) =>
     .map((p) => p.trim().replace(/^#+\s*/, ''))
     .filter(Boolean);
 
-/** No strategy and no bets: with no numbers either, the page says it has nothing yet. */
-export const useNoStrategy = () => useSuspenseQuery({ ...strategyQuery, select: (s) => !s.current && !s.bets.length }).data;
+/** No strategy and no bets, once read: with no numbers either, the page says it has nothing yet. */
+export const useNoStrategy = () => useQuery({ ...strategyQuery, select: (s) => !s.current && !s.bets.length }).data === true;
 
 /** The strategy as written, at the reading measure: who published it and its version, the summary, the bets and each
-    part. A past version (`v`) is its own read with its own states, kept here so it never blanks the numbers beside it. */
-export function StrategyRead({ v: want }: { v?: number }) {
-  const s = useSuspenseQuery(strategyQuery).data;
+    part. It and a past version (`v`) are reads with their own states, kept here so they never blank the numbers
+    beside them. */
+export function StrategyRead({ v }: { v?: number }) {
+  const q = useQuery(strategyQuery);
+  if (!q.data)
+    return (
+      <article className="read strategy-read" data-target="strategy:read">
+        {readState(q) === 'loading' ? (
+          <SkeletonRows rows={4} />
+        ) : (
+          <p className="none">
+            <ReadFault what="Strategy" reads={[q]} inline />
+          </p>
+        )}
+      </article>
+    );
+  return <StrategyText s={q.data} v={v} />;
+}
+
+function StrategyText({ s, v: want }: { s: Strategy; v?: number }) {
   const versions = useQuery(strategyVersionsQuery);
   const latest = s.current?.n;
   const asked = want && want !== latest ? want : undefined;

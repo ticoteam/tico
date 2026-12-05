@@ -143,7 +143,8 @@ export function GrowthPage({ search, head, lead, leadEmpty = false }: { search: 
   const manager = useDirectory((dir) => growthManager(owners, dir)) ?? null;
   const segs = segments.data?.segments ?? [];
   const series = d?.series ?? [];
-  const month = d?.period;
+  // the address's month opens a channel even while the board's read is missing
+  const month = d?.period ?? search.month;
   const day = d ? readDay(d.as_of) : '';
   const months = d ? growthMonths(d.period, new Date(`${day}T00:00:00`)) : [];
   const thisMonth = day.slice(0, 7);
