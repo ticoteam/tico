@@ -1,13 +1,9 @@
-"""A new Tico Cloud company's first go-lives, with no computer but the cloud machines HQ makes.
+"""Agent Ops takes a planned Feature Owner live on a new cloud company.
 
-Setup seeds the default org; every bot goes on a cloud machine once HQ lists its sizes: the Builder on its own, the
-rest on the shared one. The shared machine is made for Agent Ops' setup work, and Agent Ops then takes each seat bot live.
-The Builder's own machine does not exist yet (a machine is made for work, and a bot that is not live has none), so
-its go-live found no computer and answered 409 `no_computer`: the first Engineering seat a ticket needs never went
-live. HQ is a fake (helpers/cloud_machines.py); the routes, Agent Ops' turn token, the runner's enroll, report and claim
-are the real ones.
-
-Nov 14: the default org has no Builder; the Feature Owner builds, and starts on the shared machine like the rest."""
+Agent Ops' queued work starts the shared machine. Once it enrolls, Agent Ops takes the Feature Owner live while its
+repository is still missing. A runner heartbeat finishes the go-live, and the runner can then claim work for the
+Feature Owner. HQ is a fake (helpers/cloud_machines.py). Agent Ops' turn token and the runner routes are real.
+"""
 
 import uuid
 
@@ -15,7 +11,15 @@ from backend import cloud_access
 from backend.tests.helpers.agent_ops_parity import act
 from backend.tests.helpers.cloud_access import signals
 from backend.tests.helpers.cloud_machines import FakeHQ
-from backend.tests.helpers.fresh_install import booted, environment, machine, rows, signed_in  # noqa: F401
+from backend.tests.helpers.fresh_install import (
+    booted,
+    environment,
+    planned_bot,
+    queue_agent_ops_task,
+    queue_task,
+    rows,
+    signed_in,
+)  # noqa: F401
 
 
 def _post(api, path, body, token):
@@ -54,30 +58,32 @@ def _state(api, bot):
     return rows(api, "SELECT state FROM bots WHERE id=?", (bot,))[0]
 
 
-def test_agent_ops_takes_the_builder_live_on_a_cloud_company_before_its_own_machine_exists(environment, monkeypatch):
+def test_agent_ops_takes_the_feature_owner_live_on_the_shared_cloud_machine(environment, monkeypatch):
     api = environment()
     done = api.post("/api/v2/setup/complete", json={}, headers=signed_in())
     assert done.status_code == 200, done.text
+    slug = "feature-owner"
+    bot = planned_bot(api, slug)
+    setup = queue_agent_ops_task(api, "Take the Feature Owner live", "Start the teammate that builds features.")
     cloud_access.apply(api.app.state.store, cloud_access.parse(signals("open")))
     hq, manager = FakeHQ(), api.app.state.cloud_machines
     monkeypatch.setattr(manager, "client", hq)
-    manager.tick()  # HQ lists sizes: the bots go on cloud machines, and Agent Ops' setup work makes the shared one
+    manager.tick()
     assert [call[1] for call in hq.calls if call[0] == "create"] == ["_shared"]
-    seats = {r["id"]: r["slug"] for r in rows(api, "SELECT id,slug FROM bots WHERE state='planned'")}
-    builder = next(bot for bot, slug in seats.items() if slug == "feature-owner")
-    assert rows(api, "SELECT placement FROM cloud_machines WHERE bot=?", (builder,)) == [{"placement": "shared"}]
-    computer = _post(api, "runners/enroll", {"code": hq.calls[-1][3], "label": "boat-vm", "platform": "linux"}, "")
-    computer = computer.json()
+    assert rows(api, "SELECT placement FROM cloud_machines WHERE bot=?", (bot,)) == [{"placement": "shared"}]
+    enrolled = _post(api, "runners/enroll", {"code": hq.calls[-1][3], "label": "boat-vm", "platform": "linux"}, "")
+    assert enrolled.status_code == 200, enrolled.text
+    computer = enrolled.json()
     manager.tick()
     _report(api, computer)
     attempt = _claim(api, computer, "botops")
-    assert attempt, "Agent Ops claims its setup work on the shared machine"
-    for bot, slug in seats.items():
-        live = act(api, attempt, "POST", f"bots/{slug}/go-live", {})
-        assert live.status_code == 202, f"Agent Ops cannot take {slug} live: {live.status_code} {live.text[:300]}"
-    _report(api, computer, present=list(seats))  # the machine has their repositories: each go-live finishes
-    for bot, slug in seats.items():
-        assert _state(api, bot)["state"] == "active", f"{slug} never went live: {_state(api, bot)}"
-    work = _claim(api, computer, builder)
-    assert work and work["task"]["title"] == "Set yourself up", f"the Feature Owner takes no work once live: {work}"
+    assert attempt and attempt["task"]["id"] == setup, "Agent Ops claims its setup work on the shared machine"
+    live = act(api, attempt, "POST", f"bots/{slug}/go-live", {})
+    assert live.status_code == 202, live.text
+    assert _state(api, bot)["state"] == "planned"
+    _report(api, computer, present=[bot])
+    assert _state(api, bot)["state"] == "active"
+    task = queue_task(api, bot, "Build the first feature", "Add a negate function.")
+    work = _claim(api, computer, bot)
+    assert work and work["task"]["id"] == task, f"the Feature Owner takes no work once live: {work}"
     assert not rows(api, "SELECT 1 FROM events WHERE action='bot.needs_onboarding'")

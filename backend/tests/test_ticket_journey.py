@@ -5,9 +5,9 @@ the Spec; the owner builds it, two reviewers review it and the owner fixes what 
 report and the person approves it; the owner writes the Release report and the person approves it, the Release Owner
 merges it, and the owner checks it in production. Each approval is of the version the bot wrote in that stage.
 
-The company is the one setup makes (one Manager per team, the built-ins under the General Manager, reach Nearby). Every
-bot acts through the real `tico` CLI inside a run the computer claimed for it; the person acts through the API; only
-GitHub and the model behind Jev are doubles (helpers/ticket_journey.py). One journey per test."""
+The fixture adds the teammates the legacy Features pipeline needs. Every bot acts through the real `tico` CLI
+inside a run the computer claimed for it. The person acts through the API. Only GitHub and the model behind Jev are
+doubles (helpers/ticket_journey.py). One journey per test."""
 
 import pytest
 
@@ -17,7 +17,7 @@ from backend import stage_rule_timers as T
 from backend.store import H
 from backend.tests.helpers import ticket_journey as J
 from backend.tests.helpers.fake_github import FakeGitHub
-from backend.tests.helpers.fresh_install import booted, environment  # noqa: F401
+from backend.tests.helpers.fresh_install import booted, environment, queue_task  # noqa: F401 - fixtures
 from backend.tests.helpers.product_engineering_presets import features, legacy_review_stages
 from backend.tests.live import live  # noqa: F401
 from evals.never_stuck.fake_jev import FakeJev
@@ -29,7 +29,7 @@ PR = f"https://github.com/{REPO}/pull/1"
 @pytest.fixture
 def made(environment):
     # The one-task Features flow this journey walks: Features as a company set up from 0.6 until Nov 26 has it.
-    api, computer = J.default_company(environment, before=features)
+    api, computer = J.features_company(environment, features)
     with api.app.state.store.transaction() as c:
         PS.save(c, PS.SYSTEM, legacy_review_stages(c, PS.read(c, "product")))
     return api, computer
@@ -42,7 +42,7 @@ def api(made):
 
 @pytest.fixture
 def co(made, live, tmp_path, monkeypatch, time_machine):
-    """The default company with its seat bots live, GitHub connected with one repository, and a clock that can move."""
+    """The company with its Features teammates live, GitHub connected with one repository, and a clock that can move."""
     jev = FakeJev()
     with jev.installed():
         # The legacy PR read behind `tico task link` would call GitHub itself: it finds nothing there.
@@ -413,8 +413,8 @@ def test_qa_files_a_product_bug_for_its_areas_feature_owner(co):
     area. It is not set aside: it starts in Spec, where its owner is woken to write the Spec, and nothing reaches the
     person's list before that."""
     before = co.needs_you()
-    qa = co.turn("qa-owner")
-    assert qa, "the QA Owner has no run on a new company"
+    check = queue_task(co.api, co.bot("qa-owner"), "Check zero handling", "Run the negate tests and file any bug.")
+    qa = co.turn_on("qa-owner", check)
     qa.cli(
         "task",
         "create",

@@ -10,21 +10,32 @@ import uuid
 from backend import cloud_access, task_wakes, waiting_on
 from backend.tests.helpers.cloud_access import signals
 from backend.tests.helpers.cloud_machines import FakeHQ
-from backend.tests.helpers.fresh_install import booted, environment, rows, signed_in  # noqa: F401
+from backend.tests.helpers.fresh_install import booted, environment, planned_bot, queue_agent_ops_task, rows, signed_in  # noqa: F401
 
 
-def _cloud_company(environment, monkeypatch):
-    """Setup finished on Tico Cloud: HQ lists its sizes and makes the shared machine, which has not enrolled."""
+FEATURE_OWNER = "feature-owner"
+
+
+def _company(environment):
+    """Give Agent Ops work and a planned teammate to take live."""
     api = environment()
     done = api.post("/api/v2/setup/complete", json={}, headers=signed_in())
     assert done.status_code == 200, done.text
+    bot = planned_bot(api, FEATURE_OWNER)
+    queue_agent_ops_task(api, "Prepare the Feature Owner", "Set up the teammate that builds features.")
+    return api, bot
+
+
+def _cloud_company(environment, monkeypatch):
+    """HQ lists its sizes and makes the shared machine, which has not enrolled."""
+    api, bot = _company(environment)
     cloud_access.apply(api.app.state.store, cloud_access.parse(signals("open")))
     hq, manager = FakeHQ(), api.app.state.cloud_machines
     monkeypatch.setattr(manager, "client", hq)
     manager.tick()
     assert [call[1] for call in hq.calls if call[0] == "create"] == ["_shared"]
     assert not rows(api, "SELECT 1 FROM assignments WHERE bot='botops'")
-    return api, hq, manager
+    return api, hq, manager, bot
 
 
 def _waits(api, bot="bot:botops"):
@@ -43,7 +54,7 @@ def _issue(api):
 
 
 def test_a_bot_waiting_for_its_cloud_machine_names_it_links_to_computers_and_asks_nobody(environment, monkeypatch):
-    api, _, _ = _cloud_company(environment, monkeypatch)
+    api, _, _, _ = _cloud_company(environment, monkeypatch)
     cause, line, href, needs = _waits(api)
     assert cause == task_wakes.CLOUD_STARTING
     assert line == "Agent Ops is waiting for Shared cloud machine to start"
@@ -57,7 +68,7 @@ def test_a_bot_waiting_for_its_cloud_machine_names_it_links_to_computers_and_ask
 
 
 def test_a_failed_cloud_machine_or_no_credit_is_the_persons_with_where_to_fix_it(environment, monkeypatch):
-    api, _, _ = _cloud_company(environment, monkeypatch)
+    api, _, _, _ = _cloud_company(environment, monkeypatch)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE cloud_machines SET problem='no_enroll' WHERE bot='_shared'")
     cause, line, href, needs = _waits(api)
@@ -76,9 +87,7 @@ def test_a_failed_cloud_machine_or_no_credit_is_the_persons_with_where_to_fix_it
 
 
 def test_a_self_hosted_bot_with_no_computer_keeps_add_a_computer(environment):
-    api = environment()
-    done = api.post("/api/v2/setup/complete", json={}, headers=signed_in())
-    assert done.status_code == 200, done.text
+    api, _ = _company(environment)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bots SET state='active' WHERE id='botops'")
     cause, line, href, _ = _waits(api)
@@ -86,19 +95,17 @@ def test_a_self_hosted_bot_with_no_computer_keeps_add_a_computer(environment):
     assert cause and line == "Agent Ops has no computer"
     assert "registered computer" in _issue(api)["action"]
     assert "cloud_coming" in api.get("/api/v2/operations", headers=signed_in()).json()
-    seat = rows(api, "SELECT slug FROM bots WHERE state='planned' LIMIT 1")[0]["slug"]
-    live = api.post(f"/api/v2/bots/{seat}/go-live", json={}, headers=signed_in())
+    live = api.post(f"/api/v2/bots/{FEATURE_OWNER}/go-live", json={}, headers=signed_in())
     assert live.status_code == 409 and live.json()["error"]["code"] == "no_computer", live.text
 
 
 def test_going_live_before_the_cloud_machine_enrolls_finishes_once_it_is_up(environment, monkeypatch):
-    api, hq, manager = _cloud_company(environment, monkeypatch)
-    seat = rows(api, "SELECT id,slug FROM bots WHERE state='planned' AND slug<>'builder' ORDER BY slug LIMIT 1")[0]
-    live = api.post(f"/api/v2/bots/{seat['slug']}/go-live", json={}, headers=signed_in())
+    api, hq, manager, bot = _cloud_company(environment, monkeypatch)
+    live = api.post(f"/api/v2/bots/{FEATURE_OWNER}/go-live", json={}, headers=signed_in())
     assert live.status_code == 202, live.text
     answer = live.json()
     assert answer["computer"] == "Shared cloud machine" and "to start" in answer["message"]
-    assert rows(api, "SELECT state FROM bots WHERE id=?", (seat["id"],)) == [{"state": "planned"}]
+    assert rows(api, "SELECT state FROM bots WHERE id=?", (bot,)) == [{"state": "planned"}]
     # The machine enrolls: the bot is put on it, and its report of the repository finishes the go-live.
     computer = api.post(
         "/api/v2/runners/enroll",
@@ -106,15 +113,13 @@ def test_going_live_before_the_cloud_machine_enrolls_finishes_once_it_is_up(envi
         headers={"Idempotency-Key": str(uuid.uuid4())},
     ).json()
     manager.tick()
-    assert rows(api, "SELECT runner_id FROM assignments WHERE bot=?", (seat["id"],)) == [
-        {"runner_id": computer["runner_id"]}
-    ]
+    assert rows(api, "SELECT runner_id FROM assignments WHERE bot=?", (bot,)) == [{"runner_id": computer["runner_id"]}]
     ready = {"ready": True, "runtime": "codex", "repository_present": True, "configuration_valid": True, "problems": []}
     body = {
         "version": "test",
         "platform": "test",
         "capacity": 4,
-        "readiness": {"schema_version": 1, "bots": {seat["id"]: ready, "botops": ready}},
+        "readiness": {"schema_version": 1, "bots": {bot: ready, "botops": ready}},
     }
     beat = api.post(
         "/api/v2/runners/heartbeat",
@@ -122,14 +127,13 @@ def test_going_live_before_the_cloud_machine_enrolls_finishes_once_it_is_up(envi
         headers={"Authorization": "Bearer " + computer["token"], "Idempotency-Key": str(uuid.uuid4())},
     )
     assert beat.status_code == 200, beat.text
-    assert rows(api, "SELECT state FROM bots WHERE id=?", (seat["id"],)) == [{"state": "active"}]
+    assert rows(api, "SELECT state FROM bots WHERE id=?", (bot,)) == [{"state": "active"}]
 
 
 def test_going_live_on_a_failed_cloud_machine_says_so(environment, monkeypatch):
-    api, _, _ = _cloud_company(environment, monkeypatch)
+    api, _, _, _ = _cloud_company(environment, monkeypatch)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE cloud_machines SET problem='no_enroll' WHERE bot='_shared'")
-    seat = rows(api, "SELECT slug FROM bots WHERE state='planned' AND slug<>'builder' ORDER BY slug LIMIT 1")[0]
-    live = api.post(f"/api/v2/bots/{seat['slug']}/go-live", json={}, headers=signed_in())
+    live = api.post(f"/api/v2/bots/{FEATURE_OWNER}/go-live", json={}, headers=signed_in())
     assert live.status_code == 409 and live.json()["error"]["code"] == "cloud_computer_failed", live.text
     assert "Settings > Computers" in live.json()["error"]["detail"]
