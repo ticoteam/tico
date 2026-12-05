@@ -8,7 +8,7 @@ import { bind } from '@/actions/bind';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { FinancePage } from './Finance';
-import { addMonths, budgetDay, monthSpan, pnlRange } from './model';
+import { addMonths, budgetDay, monthName, monthSpan, pnlRange } from './model';
 import { budgetsKey, pnlQuery, type Budget, type Pnl } from './queries';
 import { validateFinanceSearch } from './search';
 
@@ -204,8 +204,11 @@ describe('Finance tabs @s398 @s402', () => {
   });
 });
 
+/** Growth's read and the Limits catalog, with no channel budget and no cap to show. */
+const quiet = (url: string) => (url.includes('/growth/read') ? ok({ channels: [] }) : url.includes('/api/v2/limits') ? ok({ money: { rows: [] } }) : null);
+
 describe('Budgets @s404 @s462 @s463', () => {
-  const access = (url: string) => (url.endsWith('/finance/access') ? ok(OWNER) : null);
+  const access = (url: string) => (url.endsWith('/finance/access') ? ok(OWNER) : quiet(url));
 
   it('retries the failed budget list on the quarterly view', async () => {
     let listReads = 0;
@@ -368,6 +371,8 @@ describe('Budgets @s404 @s462 @s463', () => {
       }
       if (String(url).includes('budget_vs_actual')) return json({ columns: [], budgets: [] });
       if (String(url).endsWith('/finance/access')) return json(OWNER);
+      const side = quiet(String(url));
+      if (side) return json(side.body);
       return json({});
     });
     seed();
@@ -410,6 +415,159 @@ describe('Budgets @s404 @s462 @s463', () => {
     expect((screen.getByRole('textbox', { name: /^Budget for / }) as HTMLInputElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'New budget' })).toBeNull();
+  });
+});
+
+describe('Growth channels and spend limits on Budgets', () => {
+  const CHANNEL = (slug: string, name: string, budget: number | null, cost: number, over_budget: number | null = null) => ({
+    slug,
+    name,
+    signups: 0,
+    new_customers: null,
+    new_share: null,
+    budget,
+    cost,
+    over_budget,
+  });
+  const CAP = (id: string, title: string, more: Record<string, unknown> = {}) => ({
+    id,
+    target: id,
+    scope_id: 'company',
+    title,
+    subtitle: '',
+    summary: '$500 a month',
+    window_label: 'This month',
+    behavior: 'Stops',
+    cap_usd: 500,
+    spent_usd: 120,
+    percent: 24,
+    origin: 'company',
+    overrides_count: 0,
+    can_edit: true,
+    redacted: false,
+    supported_periods: ['month'],
+    periods: [],
+    href: null,
+    ...more,
+  });
+  const GROWTH = ok({ channels: [CHANNEL('ads', 'Paid ads', 1000, 1000.25, 0.25), CHANNEL('seo', 'Search', 300, 100), CHANNEL('events', 'Events', null, 50)] });
+  const CAPS = ok({ money: { rows: [CAP('ai_company_pool', 'Company AI'), CAP('ai_agent', 'Hidden cap', { redacted: true })] } });
+  const sideReads = () => gets.filter((u) => u.includes('/growth/read') || u.includes('/api/v2/limits'));
+  const answer = (growth: Reply, caps: Reply) => (url: string) => {
+    if (url.endsWith('/finance/access')) return ok(OWNER);
+    if (url.includes('/finance/budgets')) return ok({ budgets: [BUDGET('b1', 'Tools', { teammate: 'human:me' })] });
+    if (url.includes('budget_vs_actual')) return ok({ columns: [], budgets: [] });
+    if (url.includes('/growth/read')) return growth;
+    if (url.includes('/api/v2/limits')) return caps;
+    return ok({});
+  };
+  const growthName = `Growth channels, ${monthName(ym)}`;
+
+  it("sit below the operating budgets, this month's channels with a budget and the caps in sight, and the Total stays operating only", async () => {
+    serve(answer(GROWTH, CAPS));
+    show('/company/finance?tab=budgets');
+    const growth = await screen.findByRole('region', { name: growthName });
+    const ads = within(growth).getByRole('link', { name: 'Paid ads' });
+    expect(searchOf(ads.getAttribute('href'))).toEqual({ month: ym, panel: 'channel:ads' });
+    expect(new URL(ads.getAttribute('href') ?? '', 'http://x').pathname).toBe('/company/growth');
+    const adsRow = ads.closest('tr')!;
+    expect(within(adsRow).getByText('$1,000.25')).toBeTruthy();
+    expect(within(adsRow).getByText('−$0.25').className).toBe('word-late');
+    expect(within(within(growth).getByRole('link', { name: 'Search' }).closest('tr')!).getAllByText('$200')).toHaveLength(1);
+    expect(within(growth).queryByText('Events')).toBeNull();
+    expect(gets.find((u) => u.includes('/growth/read'))).toContain(`period=${ym}`);
+
+    const ai = await screen.findByRole('region', { name: 'Spend limits' });
+    expect(within(ai).getByText('Company AI')).toBeTruthy();
+    expect(within(ai).queryByText('Hidden cap')).toBeNull();
+    expect(within(ai).getByRole('link', { name: 'Change in Limits' }).getAttribute('href')).toBe('/limits');
+
+    const total = within(screen.getByRole('table', { name: 'Budgets' })).getByText('Total').closest('tr')!;
+    expect(within(total).getAllByRole('cell').map((c) => c.textContent)).toEqual(['Total', '$200', '$500', '$300', '']);
+
+    // A quarter or a year changes the operating budgets, never the month the channels are read for.
+    fireEvent.click(screen.getByRole('button', { name: 'Quarter' }));
+    await waitFor(() => expect(gets.some((u) => u.includes('budget_vs_actual'))).toBe(true));
+    expect(await screen.findByRole('region', { name: growthName })).toBeTruthy();
+    expect(gets.filter((u) => u.includes('/growth/read'))).toHaveLength(1);
+  });
+
+  it('with a budget open beside, each gives up a column as the operating table does', async () => {
+    serve(answer(GROWTH, CAPS));
+    show('/company/finance?tab=budgets&panel=budget:b1');
+    expect(await screen.findByRole('complementary', { name: 'Tools' })).toBeTruthy();
+    const growth = await screen.findByRole('table', { name: 'Growth channels' });
+    expect(within(growth).queryByRole('columnheader', { name: 'Left' })).toBeNull();
+    expect(within(growth).getByRole('columnheader', { name: 'Budget' })).toBeTruthy();
+    const limits = await screen.findByRole('table', { name: 'Spend limits' });
+    expect(within(limits).queryByRole('columnheader', { name: 'Window' })).toBeNull();
+    expect(within(limits).getAllByRole('cell').map((c) => c.textContent)).toEqual(['Company AI', '$500 a month', '$120', '']);
+  });
+
+  it('on a phone each is a list of cards under its own head', async () => {
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      serve(answer(GROWTH, CAPS));
+      show('/company/finance?tab=budgets');
+      const growth = await screen.findByRole('list', { name: 'Growth channels' });
+      expect(within(growth).getAllByRole('listitem')).toHaveLength(2);
+      expect(within(growth).getByRole('link', { name: 'Paid ads' })).toBeTruthy();
+      const ai = await screen.findByRole('list', { name: 'Spend limits' });
+      expect(within(ai).getAllByRole('listitem').map((r) => r.querySelector('.row-title')?.textContent)).toEqual(['Company AI']);
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
+  });
+
+  it.each([
+    ['My budget', '/company/finance?tab=mine', 'My budget'],
+    ['the owner reading as a teammate', '/company/finance?tab=budgets&as=human:lee', 'Budgets'],
+  ])('%s never asks Growth or Limits, and shows neither', async (_, at, table) => {
+    serve(answer(GROWTH, CAPS));
+    show(at);
+    expect(await within(await screen.findByRole('table', { name: table })).findByText('Tools')).toBeTruthy();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(sideReads()).toEqual([]);
+    expect(screen.queryByRole('region', { name: growthName })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Spend limits' })).toBeNull();
+  });
+
+  it('switching to My budget while either read is under way cancels it', async () => {
+    const held: AbortSignal[] = [];
+    const reply = answer(GROWTH, CAPS);
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/growth/read') || u.includes('/api/v2/limits')) {
+        held.push(init!.signal!);
+        return new Promise<Response>(() => {});
+      }
+      return Promise.resolve(new Response(JSON.stringify(reply(u).body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    const router = show('/company/finance?tab=budgets');
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(held.some((s) => s.aborted)).toBe(false);
+    await router.navigate({ to: '/company/finance', search: { tab: 'mine' } as never });
+    expect(await screen.findByRole('table', { name: 'My budget' })).toBeTruthy();
+    await waitFor(() => expect(held.every((s) => s.aborted)).toBe(true));
+  });
+
+  it('a refused read, or one with nothing to show, leaves its section out; another failure says so in it; the operating budgets stay', async () => {
+    serve(answer({ status: 403, body: {} }, ok({ money: { rows: [CAP('ai_agent', 'Hidden cap', { redacted: true })] } })));
+    show('/company/finance?tab=budgets');
+    expect(await screen.findByRole('link', { name: 'Tools' })).toBeTruthy();
+    await waitFor(() => expect(sideReads()).toHaveLength(2));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole('region', { name: growthName })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Spend limits' })).toBeNull();
+  });
+
+  it('a failed read says so inside its own section, under the operating budgets', async () => {
+    serve(answer({ status: 500, body: {} }, { status: 500, body: {} }));
+    show('/company/finance?tab=budgets');
+    expect(await screen.findByRole('link', { name: 'Tools' })).toBeTruthy();
+    expect(within(await screen.findByRole('region', { name: growthName })).getByText(/didn't load/)).toBeTruthy();
+    expect(within(await screen.findByRole('region', { name: 'Spend limits' })).getByRole('link', { name: 'Change in Limits' })).toBeTruthy();
+    expect(screen.getByRole('table', { name: 'Budgets' })).toBeTruthy();
   });
 });
 
