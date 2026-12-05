@@ -3237,7 +3237,29 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
             )
             return ("claimed", {**row, "path": path, "body": json.dumps(sent)})
 
-    claimed = await asyncio.to_thread(claim)
+    claim_task = asyncio.create_task(asyncio.to_thread(claim))
+    try:
+        claimed = await asyncio.shield(claim_task)
+    except asyncio.CancelledError:
+        try:
+            done_claim = await asyncio.shield(claim_task)
+        except (Problem, sqlite3.Error, OSError, RuntimeError, ValueError, KeyError):
+            done_claim = None
+        if isinstance(done_claim, tuple) and done_claim[0] == "claimed":
+            await asyncio.shield(
+                asyncio.to_thread(
+                    _settle,
+                    store,
+                    settings,
+                    aid,
+                    who,
+                    "failed",
+                    {"status_code": 0, "error": "Canceled before dispatch"},
+                    "Canceled before dispatch.",
+                    confirm_hash,
+                )
+            )
+        raise
     if claimed[0] == "expired":
         raise Problem("expired", claimed[2], claimed[1])
     if claimed[0] == "invalidated":

@@ -2404,8 +2404,8 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     if (rooted and successor) or cleared:
         c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode(roster),))
     fallback_parent = parent
-    if not successor and BA.is_private_bot(c, fallback_parent):
-        seen = {bot}
+    if BA.is_private_bot(c, fallback_parent) or (successor and fallback_parent in (successor, "bot:" + successor)):
+        seen = {b for b in (bot, successor) if b}
         cur = str(fallback_parent or "").strip()
         fallback_parent = None
         while cur:
@@ -2421,10 +2421,14 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
                 break
             nxt = c.execute("SELECT reports_to FROM bot_config WHERE bot=?", (ref,)).fetchone()
             cur = str((nxt["reports_to"] if nxt else "") or "").strip()
+    if successor and not rooted:
+        succ_row = c.execute("SELECT reports_to FROM bot_config WHERE bot=?", (successor,)).fetchone()
+        if succ_row and succ_row["reports_to"] in (bot, "bot:" + bot):
+            _set_parent(c, actor, successor, fallback_parent, ts)
     for row in c.execute(
         "SELECT bot FROM bot_config WHERE reports_to=? OR reports_to=?", (bot, "bot:" + bot)
     ).fetchall():
-        if row["bot"] != successor or not rooted:
+        if row["bot"] != successor:
             _set_parent(c, actor, row["bot"], successor or fallback_parent, ts)
 
     heir = "bot:" + successor if successor else H.human_actor(config["owner_id"])

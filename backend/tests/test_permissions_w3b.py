@@ -1094,3 +1094,101 @@ def test_opus_r2_http_5xx_recovery_and_acknowledge_done(api, monkeypatch):
     assert b_done["outcome"] == "done" and b_done["action"]["status"] == "done"
     assert b_done["action"]["result"]["completed_steps"] == [0]
     assert b_done["action"]["result"]["unknown_steps"] == [1]
+
+
+def test_coderabbit_page_chat_batch_messages_card_permissions_view_and_claim_cancel(api, monkeypatch):
+    """Regression coverage for CodeRabbit #4, #5, #9, #13."""
+    import asyncio
+    from backend import assistant, route_policy
+    from backend.tests.helpers.api_tools import tool as add_tool
+
+    # CR #4: Page-chat batch cards are proposable via page:<id> while ordinary bot proposers remain refused.
+    assert route_policy.is_proposable("POST", "/api/v2/assistant/batch", proposer="page:pg-1") is True
+    assert route_policy.is_proposable("POST", "/api/v2/assistant/batch", proposer="bot:finance") is False
+
+    # CR #9: Human-directed POST /api/v2/messages stays carded even when delegated_bots_direct=True.
+    to_bot = lambda target: str(target or "").startswith("bot:")  # noqa: E731
+    assert (
+        route_policy.agent_ops_card_for_person(
+            "POST",
+            "/api/v2/messages",
+            {"to": "human:ana", "text": "Hi"},
+            rules={"delegated_bots_direct": True},
+            to_bot=to_bot,
+        )
+        is True
+    )
+    assert (
+        route_policy.agent_ops_card_for_person(
+            "POST",
+            "/api/v2/messages",
+            {"to": "bot:finance", "text": "Hi"},
+            rules={"delegated_bots_direct": True},
+            to_bot=to_bot,
+        )
+        is False
+    )
+
+    # CR #13: Tool request with no vault key stays visible to owner in permissions view with can_decide=False.
+    tid = add_tool(api, name="CR13 Keyless Tool")["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO access_requests(id,subject,resource_type,resource_id,resource_name,level,kind,reason,"
+            "requested_by,state,created_at) VALUES('ar-cr13','bot:finance','tool',?,'CR13 Keyless Tool',"
+            "'read_write','tool_write','Need access','bot:finance','open',?)",
+            (tid, H.now()),
+        )
+    pv = get(api, "permissions/requests", "ana-test")
+    matched = [r for r in pv.get("requests") or [] if r["id"] == "ar-cr13"]
+    assert len(matched) == 1 and matched[0]["can_decide"] is False
+
+    # CR #5: Cancelling confirm_card while claim commits in worker thread settles the card as failed (never stuck).
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "CR5 cancel target", "Details.", "bot:ops")
+    card = post(
+        api,
+        "assistant/actions",
+        {
+            "summary": "CR5 cancel race",
+            "path": f"/api/v2/tasks/{task['id']}/comments",
+            "body": {"text": "CR5 cancel race"},
+        },
+        "ana-test",
+    )["action"]
+    cid = card["id"]
+    with api.app.state.store.read() as c:
+        who = api.app.state.auth.identity_for_actor(c, "human:ana")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    orig_to_thread = assistant.asyncio.to_thread
+
+    async def slow_claim(fn, *args, **kwargs):
+        result = await orig_to_thread(fn, *args, **kwargs)
+        if isinstance(result, tuple) and result and result[0] == "claimed":
+            entered.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(assistant.asyncio, "to_thread", slow_claim)
+
+    from types import SimpleNamespace
+
+    fake_req = SimpleNamespace(state=SimpleNamespace(identity=who), app=api.app)
+    fake_deps = SimpleNamespace(store=api.app.state.store, auth=api.app.state.auth)
+
+    async def run_cancel():
+        task = asyncio.create_task(assistant.action_confirm(fake_req, cid, fake_deps))
+        await entered.wait()
+        task.cancel()
+        release.set()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(run_cancel())
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT status, result FROM assistant_actions WHERE id=?", (cid,)).fetchone()
+    assert row["status"] == "failed"
+    assert "Canceled before dispatch" in str(row["result"] or "")

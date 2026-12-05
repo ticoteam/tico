@@ -355,10 +355,10 @@ def confirm_rules(body):
     return route_policy.confirm_rules(body)
 
 
-def card_for_person(method, path, body=None, rules=None, lowers=None, *, force_confirm=False):
+def card_for_person(method, path, body=None, rules=None, lowers=None, *, force_confirm=False, to_bot=None):
     """Whether Agent Ops acting for a person answers with a Confirm card in their chat instead of making the change."""
     return route_policy.agent_ops_card_for_person(
-        method, path, body=body, rules=rules, lowers=lowers, force_confirm=force_confirm
+        method, path, body=body, rules=rules, lowers=lowers, force_confirm=force_confirm, to_bot=to_bot
     )
 
 
@@ -1537,7 +1537,13 @@ def configure(app, assistant_valid, auth, create_proposal, settings, store):
             and (gateway_connection.connected(c, settings) and not gateway_connection.env_key(settings))
         )
         if not path or not card_for_person(
-            method, path, body, rules, lowers, force_confirm=gateway_key_address_change or bool(moved)
+            method,
+            path,
+            body,
+            rules,
+            lowers,
+            force_confirm=gateway_key_address_change or bool(moved),
+            to_bot=lambda target: H.is_bot(target) or bool(H.resolve_bot(c, target)),
         ):
             return None
         if not assistant_valid(method, path, settings, AGENT_OPS):

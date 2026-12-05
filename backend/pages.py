@@ -880,9 +880,11 @@ class Pages:
             if not self.may_manage(c, who, r) and not (archive_only and page_links.may_write(c, self.auth, who, r)):
                 raise Problem("forbidden", "Only page managers change page settings; writers may archive", 403)
             H._writer(c, who.actor, task_id=r["task_id"])
+            audience_changed = False
             if "audience" in body.model_fields_set:
                 value = body.audience.model_dump() if body.audience is not None else None
-                self.set_audience(c, who, r, checked_audience(c, value))
+                apply_audience(c, self.auth, who, r, checked_audience(c, value), files_svc=self.files, settle=False)
+                audience_changed = True
             fields = {}
             if body.cadence is not None:
                 fields["cadence"] = check_cadence(body.cadence)
@@ -924,6 +926,11 @@ class Pages:
                         from . import access_requests
 
                         access_requests.settled(c, who, resource_type="page", resource_id=fid, auth=self.auth)
+            is_archived_after = fields.get("archived") == 1 or (fields.get("archived") is None and r["page_archived"])
+            if audience_changed and not is_archived_after:
+                from . import access_requests
+
+                access_requests.settled(c, who, resource_type="page", resource_id=fid, auth=self.auth)
             r = self.rows(c, [fid])[fid]
             return {"page": self.view(c, who, r, self.page_of(r), {}, include_audience=True)}
 

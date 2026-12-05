@@ -147,12 +147,31 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
             "retired_overrides": team_rules.retired_overrides(c),
         }
 
+    def _rules_retry_body(c, _result):
+        from . import store as store_mod
+
+        candidates = (
+            {legacy.get(k, k): v for k, v in fingerprint.items()},
+            {legacy.get(k, k): v for k, v in dumped.items()},
+        )
+        key = request.headers.get("idempotency-key") or ""
+        if key:
+            row = c.execute(
+                "SELECT request_hash FROM idempotency WHERE binding IS NULL AND operation='/api/v2/access/rules' AND key=?",
+                (key,),
+            ).fetchone()
+            if row:
+                for cand in candidates:
+                    if row["request_hash"] == store_mod.digest(store_mod.encode(cand)):
+                        return cand
+        return candidates[0]
+
     result = mutate(
         request,
         _RulesReceipt(),
         work,
         check=_again(auth, gate, who, what),
-        retry_body=lambda _c, _result: {legacy.get(k, k): v for k, v in fingerprint.items()},
+        retry_body=_rules_retry_body,
     )
     with store.read() as c:
         auth.sync_access(c)  # who is a credential administrator follows the rule

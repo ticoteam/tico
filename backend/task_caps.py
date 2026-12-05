@@ -204,7 +204,7 @@ def _payload(c, sender, receiver, cap, today):
 
 def _blocked_line(c, sender, receiver):
     return c.execute(
-        "SELECT id, per_day, blocked, org_rule_id, updated_at, updated_by_id FROM reach_lines "
+        "SELECT id, per_day, blocked, explicit_line, org_rule_id, updated_at, updated_by_id FROM reach_lines "
         "WHERE sender_id=? AND receiver_id=? AND task_blocked=1 LIMIT 1",
         (sender, receiver),
     ).fetchone()
@@ -242,7 +242,12 @@ def _clear_block(c, actor_, sender, receiver):
     blocked = _blocked_line(c, sender, receiver)
     if not blocked:
         return
-    if blocked["per_day"] is not None or blocked["blocked"] or blocked["org_rule_id"] is not None:
+    if (
+        blocked["explicit_line"]
+        or blocked["per_day"] is not None
+        or blocked["blocked"]
+        or blocked["org_rule_id"] is not None
+    ):
         c.execute(
             "UPDATE reach_lines SET task_blocked=0, updated_at=?, updated_by_id=? WHERE id=?",
             (H.now(), actor_, blocked["id"]),
@@ -273,8 +278,8 @@ def apply(c, actor_, sender, receiver, per_day, via=None):
             )
         else:
             c.execute(
-                "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, task_blocked, org_rule_id, "
-                "created_at, updated_at, created_by_id, updated_by_id) VALUES(?,?,?,NULL,0,1,NULL,?,?,?,?)",
+                "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, task_blocked, explicit_line, "
+                "org_rule_id, created_at, updated_at, created_by_id, updated_by_id) VALUES(?,?,?,NULL,0,1,0,NULL,?,?,?,?)",
                 (H.new_id(), sender, receiver, now, now, actor_, actor_),
             )
         audit_log.write(

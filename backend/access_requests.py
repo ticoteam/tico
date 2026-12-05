@@ -727,7 +727,7 @@ def _auto_repository(c: Any, auth: Any, row: Any) -> Any:
         return False
 
 
-def _give_page(c: Any, auth: Any, who: Any, row: Any, level: Any) -> dict[str, bool]:
+def _give_page(c: Any, auth: Any, who: Any, row: Any, level: Any) -> dict[str, Any]:
     """Grant a bot read or write access on a page via the canonical audience path. Returns what this grant added."""
     pages_mod = _mod("pages")
     page_links = _mod("page_links")
@@ -738,7 +738,10 @@ def _give_page(c: Any, auth: Any, who: Any, row: Any, level: Any) -> dict[str, b
     bot_id = str(H.actor_id(row["subject"]))
     added_bot = False
     added_writer = False
-    if page["audience"] is not None:
+    audience_event_rowid: int | None = None
+    writer_link_id: str | None = None
+    # Preserve existing indirect read access (e.g. via team membership) instead of pinning a direct bot entry.
+    if page["audience"] is not None and not _page_subject_reads(c, page, row["subject"]):
         aud: Row = H._json(page["audience"], {"everyone": False, "people": [], "teams": [], "bots": []}) or {}
         if not aud.get("everyone") and bot_id not in (aud.get("bots") or ()):
             after = {
@@ -751,6 +754,12 @@ def _give_page(c: Any, auth: Any, who: Any, row: Any, level: Any) -> dict[str, b
                 c, auth, who, page, json.dumps(after, sort_keys=True, separators=(",", ":")), settle=False
             )
             added_bot = True
+            ev = c.execute(
+                "SELECT rowid FROM events WHERE action='page.access_changed' AND target=? ORDER BY rowid DESC LIMIT 1",
+                (page["id"],),
+            ).fetchone()
+            if ev is not None:
+                audience_event_rowid = int(ev[0])
     if level == "read_write" and str(page["bot_id"]) != bot_id:
         already_writer = bool(
             c.execute(
@@ -762,7 +771,18 @@ def _give_page(c: Any, auth: Any, who: Any, row: Any, level: Any) -> dict[str, b
             page_links.link(c, page["id"], row["subject"], "writer", who.actor)
             H.event(c, who.actor, "page.link", page["id"], {"target": row["subject"], "role": "writer"})
             added_writer = True
-    return {"added_bot": added_bot, "added_writer": added_writer}
+            link_row = c.execute(
+                "SELECT id FROM page_links WHERE page_id=? AND target=? AND role='writer'",
+                (page["id"], row["subject"]),
+            ).fetchone()
+            if link_row is not None:
+                writer_link_id = str(link_row["id"])
+    detail: dict[str, Any] = {"added_bot": added_bot, "added_writer": added_writer}
+    if audience_event_rowid is not None:
+        detail["audience_event_rowid"] = audience_event_rowid
+    if writer_link_id is not None:
+        detail["writer_link_id"] = writer_link_id
+    return detail
 
 
 def _give_repository(c: Any, row: Any, actor: Any, person: Any = False, only: Any = False) -> Any:
@@ -1269,6 +1289,9 @@ def open_for(c: Any, who: Any, vault: Any, auth: Any) -> Any:
                 owner_handles = True
                 break
         if not owner_handles:
+            task = H.task(c, row["task_id"]) if row.get("task_id") else None
+            if task and not H.task_private_readable(c, who.actor, task):
+                continue
             out.append(card_of(c, row) | {"created_at": row["created_at"]})
     return out
 
@@ -1293,21 +1316,50 @@ def take_back(c: Any, who: Any, rid: Any, vault: Any, auth: Any) -> Any:
         page = _page_row(c, row["resource_id"])
         if page is not None:
             if detail.get("added_writer"):
-                # Preserve last-writer refusal (409) rather than silently swallowing it.
-                page_links.unlink(c, page["id"], row["subject"], "writer", who.actor)
+                link_id = detail.get("writer_link_id")
+                same_writer_link = (
+                    c.execute(
+                        "SELECT 1 FROM page_links WHERE id=? AND page_id=? AND target=? AND role='writer'",
+                        (link_id, page["id"], row["subject"]),
+                    ).fetchone()
+                    is not None
+                    if link_id
+                    else True
+                )
+                if same_writer_link:
+                    # Preserve last-writer refusal (409) rather than silently swallowing it.
+                    page_links.unlink(c, page["id"], row["subject"], "writer", who.actor)
             if detail.get("added_bot") and page["audience"] is not None:
                 aud: Row = H._json(page["audience"], {}) or {}
                 bot_id = str(H.actor_id(row["subject"]))
                 if bot_id in (aud.get("bots") or ()):
-                    after = {**aud, "bots": [b for b in aud.get("bots") or [] if b != bot_id]}
-                    pages_mod.apply_audience(
-                        c,
-                        auth,
-                        who,
-                        page,
-                        json.dumps(after, sort_keys=True, separators=(",", ":")),
-                        settle=False,
-                    )
+                    ev_rowid = detail.get("audience_event_rowid")
+                    replaced = False
+                    if ev_rowid is not None:
+                        for ev_row in c.execute(
+                            "SELECT detail FROM events WHERE action='page.access_changed' AND target=? AND rowid>? "
+                            "ORDER BY rowid",
+                            (page["id"], int(ev_rowid)),
+                        ).fetchall():
+                            ev_detail = H._json(ev_row["detail"], {}) or {}
+                            after_ev = ev_detail.get("after")
+                            if (
+                                not isinstance(after_ev, dict)
+                                or after_ev.get("everyone")
+                                or bot_id not in (after_ev.get("bots") or ())
+                            ):
+                                replaced = True
+                                break
+                    if not replaced:
+                        after = {**aud, "bots": [b for b in aud.get("bots") or [] if b != bot_id]}
+                        pages_mod.apply_audience(
+                            c,
+                            auth,
+                            who,
+                            page,
+                            json.dumps(after, sort_keys=True, separators=(",", ":")),
+                            settle=False,
+                        )
     else:
         bot, org = H.actor_id(row["subject"]), _org(c)
         current = R.access(c, bot, org)

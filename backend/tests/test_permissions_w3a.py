@@ -199,10 +199,8 @@ def test_parent_id_sunset_migration_revokes_dead_and_flattens_live_children():
     assert "parent_id" not in cols
     rows = {r["id"]: dict(r) for r in c.execute("SELECT * FROM credential_grants")}
     assert rows["g-live-owner"]["revoked_at"] is None and rows["g-live-owner"]["access_level"] == "read"
-    # Co-owner child grant (parent holder in bot_owners but != owner_id) was ineffective pre-upgrade and MUST be revoked!
-    assert (
-        rows["g-live-coowner"]["revoked_at"] is not None and rows["g-live-coowner"]["revoked_by"] == "system:migration"
-    )
+    # Co-owner child grant (parent holder in bot_owners) was live pre-upgrade (_PARENT_OWNER_SQL) and MUST be preserved!
+    assert rows["g-live-coowner"]["revoked_at"] is None and rows["g-live-coowner"]["access_level"] == "read_write"
     for dead in ("g-dead-owner", "g-dead-revoked", "g-dead-missing"):
         assert rows[dead]["revoked_at"] is not None and rows[dead]["revoked_by"] == "system:migration", dead
     # Idempotent re-run
@@ -1150,3 +1148,240 @@ def test_opus_r2_blockers_and_should_fixes(api):
             raise AssertionError("expected reach.Refused")
         except reach.Refused as exc:
             assert exc.code == "reach_line"
+
+
+def test_coderabbit_page_access_requests_team_read_private_reason_replacement_and_archive(api):
+    """Regression coverage for CodeRabbit #1, #2, #3, #7 on page access requests."""
+    from backend import page_links
+    from backend.tests.helpers.api_tools import key as add_key, tool as add_tool
+    from backend.tests.helpers.bot_contact import bot as make_bot, token as bot_token
+
+    setup_vault(api)
+    make_bot(api, "cr-author", "CR Author")
+    make_bot(api, "cr-reader", "CR Reader")
+    make_bot(api, "cr-team-bot", "CR Team Bot")
+    with api.app.state.store.transaction() as c:
+        author_id = H.resolve_bot(c, "cr-author")["id"]
+        reader_id = H.resolve_bot(c, "cr-reader")["id"]
+        team_bot_id = H.resolve_bot(c, "cr-team-bot")["id"]
+        roster = json.loads(c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()[0])
+        roster.setdefault("org_groups", {})["eng"] = {"name": "Engineering"}
+        c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode(roster),))
+        from backend import bot_settings as BS
+
+        BS.update(c, team_bot_id, {"team": "eng"})
+        c.execute("UPDATE bot_config SET team='eng' WHERE bot=?", (team_bot_id,))
+
+    open_task = make_task(api, "bot:" + author_id, "CR Page Task")
+
+    def _make_page(pid, title, aud):
+        with api.app.state.store.transaction() as c:
+            now = H.now()
+            c.execute(
+                "INSERT INTO bot_files(id,bot_id,scope,task_id,identity,title,kind,mime,locator,current_version,state,"
+                "first_activity_at,last_activity_at,archived) VALUES(?,?,?,?,?,?, 'page',"
+                "'text/html','tico_blob',1,'ready',?,?,0)",
+                (pid, author_id, "task:" + open_task, open_task, pid, title, now, now),
+            )
+            c.execute(
+                "INSERT INTO pages(file_id,cadence,audience,archived,created_at,updated_at) VALUES(?,'none',?,0,?,?)",
+                (pid, encode(aud), now, now),
+            )
+            page_links.link(c, pid, "bot:" + author_id, "writer", "human:ana")
+
+    # CR #1: Bot already has indirect team read -> granting read_write adds writer link ONLY (does not pin direct bot).
+    pg1 = "pg-cr-1"
+    _make_page(pg1, "CR Team Page", {"everyone": False, "people": [], "teams": ["eng"], "bots": []})
+    req1 = post(
+        api,
+        "access-requests",
+        {"resource": f"page:{pg1}", "level": "read_write", "why": "Need write"},
+        bot_token(api, "cr-team-bot"),
+    )
+    post(api, f"access-requests/{req1['id']}/grant", {}, "ana-test")
+    with api.app.state.store.read() as c:
+        detail1 = json.loads(
+            c.execute("SELECT grant_detail FROM access_requests WHERE id=?", (req1["id"],)).fetchone()[0]
+        )
+        aud1 = json.loads(c.execute("SELECT audience FROM pages WHERE file_id=?", (pg1,)).fetchone()[0])
+    assert detail1["added_bot"] is False and detail1["added_writer"] is True
+    assert team_bot_id not in aud1["bots"]
+    assert aud1["teams"] == ["eng"]
+    # Taking back removes the writer link and leaves team read intact.
+    post(api, f"access-requests/{req1['id']}/take-back", {}, "ana-test")
+    with api.app.state.store.read() as c:
+        aud1_after = json.loads(c.execute("SELECT audience FROM pages WHERE file_id=?", (pg1,)).fetchone()[0])
+        writer_after = c.execute(
+            "SELECT 1 FROM page_links WHERE page_id=? AND target=? AND role='writer'", (pg1, "bot:" + team_bot_id)
+        ).fetchone()
+    assert aud1_after["teams"] == ["eng"] and writer_after is None
+
+    # CR #3: Take back on an old page request does NOT strip a later manual replacement grant (audience or writer).
+    pg3 = "pg-cr-3"
+    _make_page(pg3, "CR Replace Page", {"everyone": False, "people": ["ana"], "teams": [], "bots": []})
+    req3 = post(
+        api,
+        "access-requests",
+        {"resource": f"page:{pg3}", "level": "read_write", "for_bot": reader_id, "why": "Initial grant"},
+        "ana-test",
+    )
+    post(api, f"access-requests/{req3['id']}/grant", {}, "ana-test")
+    # Remove and re-grant manually (both audience and writer link).
+    assert (
+        api.patch(
+            f"/api/v2/pages/{pg3}",
+            json={"audience": {"everyone": False, "people": ["ana"], "teams": [], "bots": []}},
+            headers=headers("ana-test"),
+        ).status_code
+        == 200
+    )
+    assert (
+        api.patch(
+            f"/api/v2/pages/{pg3}",
+            json={"audience": {"everyone": False, "people": ["ana"], "teams": [], "bots": [reader_id]}},
+            headers=headers("ana-test"),
+        ).status_code
+        == 200
+    )
+    with api.app.state.store.transaction() as c:
+        page_links.unlink(c, pg3, "bot:" + reader_id, "writer", "human:ana")
+        page_links.link(c, pg3, "bot:" + reader_id, "writer", "human:ana")
+    post(api, f"access-requests/{req3['id']}/take-back", {}, "ana-test")
+    with api.app.state.store.read() as c:
+        aud3_after = json.loads(c.execute("SELECT audience FROM pages WHERE file_id=?", (pg3,)).fetchone()[0])
+        writer3_after = c.execute(
+            "SELECT 1 FROM page_links WHERE page_id=? AND target=? AND role='writer'", (pg3, "bot:" + reader_id)
+        ).fetchone()
+    assert reader_id in aud3_after["bots"] and writer3_after is not None
+
+    # CR #7: Single edit combining audience widening + archived=True withdraws open request instead of granting it.
+    pg7 = "pg-cr-7"
+    _make_page(pg7, "CR Archive Page", {"everyone": False, "people": ["ana"], "teams": [], "bots": []})
+    req7 = post(
+        api,
+        "access-requests",
+        {"resource": f"page:{pg7}", "level": "read", "for_bot": reader_id, "why": "Read before archive"},
+        "ana-test",
+    )
+    assert (
+        api.patch(
+            f"/api/v2/pages/{pg7}",
+            json={"audience": {"everyone": True, "people": [], "teams": [], "bots": []}, "archived": True},
+            headers=headers("ana-test"),
+        ).status_code
+        == 200
+    )
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT state FROM access_requests WHERE id=?", (req7["id"],)).fetchone()[0] == "withdrawn"
+
+    # CR #2: AR.open_for no-owner fallback must not leak private task reasons to non-readers of that task.
+    tid = add_tool(api, name="CR Private Tool")["id"]
+    add_key(api, tid, "acme-cr2-secret-00112233", level="read_write")
+    priv_task_id = post(
+        api,
+        "tasks",
+        {"owner": "cr-reader", "title": "Secret Task", "body": "Private", "private": True},
+        "cara-test",
+    )["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot=?", (reader_id,))
+    req_priv = post(
+        api,
+        "access-requests",
+        {
+            "resource": tid,
+            "level": "read_write",
+            "for_bot": reader_id,
+            "task": priv_task_id,
+            "why": "Top secret private task reason",
+        },
+        "cara-test",
+    )
+    with api.app.state.store.read() as c:
+        t_priv = H.task(c, priv_task_id)
+        ben = api.app.state.auth.identity_for_actor(c, "human:ben")
+        assert not H.task_private_readable(c, ben.actor, t_priv)
+        ben_ids = [r["id"] for r in AR.open_for(c, ben, api.app.state.vault, api.app.state.auth)]
+        assert req_priv["id"] not in ben_ids
+
+
+def test_coderabbit_reach_task_blocks_shared_branches_archive_successor_and_nested_manager(api):
+    """Regression coverage for CodeRabbit #8, #10, #11, #12, #12b."""
+    from backend import task_caps
+    from backend.auth import Identity
+    from backend.tests.helpers.bot_contact import bot as make_bot
+
+    setup_vault(api)
+    make_bot(api, "cr-vp", "CR VP")
+    make_bot(api, "cr-mgr", "CR Mgr", reports_to="cr-vp")
+    make_bot(api, "cr-leaf", "CR Leaf", reports_to="cr-mgr")
+    make_bot(api, "cr-peer", "CR Peer")
+    make_bot(api, "cr-orig", "CR Orig")
+    make_bot(api, "cr-branch", "CR Branch")
+    with api.app.state.store.transaction() as c:
+        vp_id = H.resolve_bot(c, "cr-vp")["id"]
+        mgr_id = H.resolve_bot(c, "cr-mgr")["id"]
+        leaf_id = H.resolve_bot(c, "cr-leaf")["id"]
+        peer_id = H.resolve_bot(c, "cr-peer")["id"]
+        orig_id = H.resolve_bot(c, "cr-orig")["id"]
+        branch_id = H.resolve_bot(c, "cr-branch")["id"]
+        roster = json.loads(c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()[0])
+        roster.setdefault("org_groups", {})["cr-team"] = {"name": "CR Team"}
+        c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (encode(roster),))
+        from backend import bot_settings as BS
+
+        BS.update(c, leaf_id, {"team": "cr-team"})
+        ana = api.app.state.auth.identity_for_actor(c, "human:ana")
+
+        # CR #12: Explicit unlimited reach line survives task_caps per_day=0 merge and later clear.
+        line = reach.add_line(c, api.app.state.auth, ana, {"sender": "bot:" + leaf_id, "receiver": "bot:" + mgr_id})
+        task_caps.apply(c, "human:ana", "bot:" + leaf_id, "bot:" + mgr_id, 0)
+        ctx = reach.context(c)
+        assert reach.decide(ctx, "bot:" + leaf_id, "bot:" + mgr_id, kind="chat").allowed is True
+        assert reach.decide(ctx, "bot:" + leaf_id, "bot:" + mgr_id, kind="task").allowed is False
+        assert any(r["id"] == line["id"] for r in reach.listing(c, api.app.state.auth, ana)["lines"])
+        task_caps.apply(c, "human:ana", "bot:" + leaf_id, "bot:" + mgr_id, None)
+        still = c.execute("SELECT explicit_line, task_blocked FROM reach_lines WHERE id=?", (line["id"],)).fetchone()
+        assert still is not None and still["explicit_line"] == 1 and still["task_blocked"] == 0
+
+        # CR #8: Synthetic task-block-only pair row must NOT mask a broader team block or grant may_book('nearby').
+        reach.save_setting(c, api.app.state.auth, ana, "bot:" + leaf_id, {"book": "nearby"})
+        task_caps.apply(c, "human:ana", "bot:" + leaf_id, "bot:" + peer_id, 0)
+        ok_book, _ = reach.may_book(c, "bot:" + leaf_id, "bot:" + peer_id)
+        assert ok_book is False
+        reach.add_line(c, api.app.state.auth, ana, {"sender": "group:cr-team", "receiver": "*", "blocked": True})
+        ctx = reach.context(c)
+        assert reach.decide(ctx, "bot:" + leaf_id, "bot:" + peer_id, kind="chat").allowed is False
+        ok_book2, _ = reach.may_book(c, "bot:" + leaf_id, "bot:" + peer_id)
+        assert ok_book2 is False
+
+        # CR #12b: Nested manager (2 levels up) commenting on subordinate's task succeeds under nearby mode.
+        reach.save_setting(c, api.app.state.auth, ana, "bot:" + vp_id, {"mode": "nearby"})
+        sub_tid = H.new_id()
+        now_ts = H.now()
+        c.execute(
+            "INSERT INTO tasks(id,title,body,owner_id,requester_id,status,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,'open',?,?)",
+            (sub_tid, "Sub task", "", "bot:" + leaf_id, "bot:" + peer_id, now_ts, now_ts),
+        )
+        reach.check(c, Identity("bot:" + vp_id, "bot"), "bot:" + leaf_id, kind="chat", task_id=sub_tid)
+
+        # CR #11: Shared branch inherits original's replies_only and tasks_only restrictions.
+        BS.update(c, branch_id, {"shared_from": orig_id})
+        reach.save_setting(c, api.app.state.auth, ana, "bot:" + orig_id, {"replies_only": True})
+        ctx = reach.context(c)
+        d_ro = reach.decide(ctx, "bot:" + peer_id, "bot:" + branch_id, kind="chat")
+        assert d_ro.allowed is False and d_ro.why == "reach_replies_only"
+        reach.save_setting(c, api.app.state.auth, ana, "bot:" + orig_id, {"replies_only": False})
+        c.execute("UPDATE reach_settings SET tasks_only=1 WHERE party_id=?", ("bot:" + orig_id,))
+        ctx = reach.context(c)
+        d_to = reach.decide(ctx, "bot:" + peer_id, "bot:" + branch_id, kind="chat")
+        assert d_to.allowed is False and d_to.why == "reach_replies_only"
+
+    # CR #10: Archiving a non-root manager with its direct report as successor never makes successor report to itself.
+    with api.app.state.store.read() as c:
+        mgr_rev = c.execute("SELECT revision FROM bot_config WHERE bot=?", (mgr_id,)).fetchone()["revision"]
+    post(api, "bots/cr-mgr/archive", {"successor": "cr-leaf", "expected_revision": mgr_rev}, "ana-test")
+    with api.app.state.store.read() as c:
+        leaf_parent = c.execute("SELECT reports_to FROM bot_config WHERE bot=?", (leaf_id,)).fetchone()["reports_to"]
+    assert leaf_parent == vp_id and leaf_parent != leaf_id

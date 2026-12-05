@@ -3319,6 +3319,7 @@ def agent_ops_card_for_person(
     lowers: Any = None,
     *,
     force_confirm: bool = False,
+    to_bot: Any = None,
 ) -> bool:
     """Whether Agent Ops or Tools Owner acting for a person answers with a Confirm card instead of running directly."""
     norm = normalize_path(path)
@@ -3333,6 +3334,8 @@ def agent_ops_card_for_person(
     if m == "PUT" and norm == API + "access/rules" and confirm_rules(body):
         return True
     direct_on = _delegated_direct_enabled(rules)
+    if m == "POST" and norm == API + "messages":
+        return (not direct_on) or refine_messages(body, to_bot) == "confirm"
     if any(h.agent_ops == "tightened" for h in hits):
         if direct_on:
             return False
@@ -3342,7 +3345,6 @@ def agent_ops_card_for_person(
     if not direct_on and (
         any(h.agent_ops in ("do", "threads") or h.tools_owner for h in hits)
         or (m == "PUT" and norm in (API + "access/rules", API + "system/suggestions"))
-        or (m == "POST" and norm == API + "messages")
     ):
         return True
     return False
@@ -3459,6 +3461,8 @@ def is_proposable(method: Any, path: Any, settings: Any = None, proposer: str = 
         return False
     hits = _matches(SURFACE_POLICIES, m, norm)
     if any(proposer in h.proposable for h in hits):
+        return True
+    if str(proposer).startswith("page:") and m == "POST" and norm == API + "assistant/batch":
         return True
     if proposer == "assistant":
         if assistant_mod.catalogue_card(m, norm):

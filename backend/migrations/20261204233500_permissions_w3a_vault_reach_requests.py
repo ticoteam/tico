@@ -116,14 +116,32 @@ def _sunset_parent_id(conn, tables, ts):
     cols = _columns(conn, "credential_grants")
     if "parent_id" not in cols:
         return
-    bot_owner = {}
+    bot_owners_map = {}
     if "bot_config" in tables:
         bc_cols = _columns(conn, "bot_config")
-        if "owner_id" in bc_cols:
-            for bot, owner_id in conn.execute("SELECT bot, owner_id FROM bot_config"):
+        has_owner = "owner_id" in bc_cols
+        has_coowners = "bot_owners" in bc_cols
+        if has_owner or has_coowners:
+            select = (
+                "SELECT bot, owner_id, bot_owners FROM bot_config"
+                if (has_owner and has_coowners)
+                else (
+                    "SELECT bot, owner_id, NULL FROM bot_config"
+                    if has_owner
+                    else "SELECT bot, NULL, bot_owners FROM bot_config"
+                )
+            )
+            for bot, owner_id, raw_coowners in conn.execute(select):
+                owners = set()
                 clean = str(owner_id or "").strip().removeprefix("human:")
                 if clean:
-                    bot_owner[str(bot)] = clean
+                    owners.add(clean)
+                for co in _json_obj(raw_coowners, []):
+                    co_clean = str(co or "").strip().removeprefix("human:")
+                    if co_clean:
+                        owners.add(co_clean)
+                if owners:
+                    bot_owners_map[str(bot)] = owners
     grants = {
         str(r[0]): {
             "id": str(r[0]),
@@ -146,8 +164,8 @@ def _sunset_parent_id(conn, tables, ts):
             if subj.startswith("bot:") and psubj.startswith("human:"):
                 bot_id = subj[4:]
                 holder = psubj[6:]
-                # Match pre-upgrade effective_grant: parent holder must be the bot's current owner_id (not merely co-owner).
-                if holder and holder == bot_owner.get(bot_id):
+                # Match pre-upgrade _PARENT_OWNER_SQL: parent holder must be the bot's current owner_id or co-owner (bot_owners).
+                if holder and holder in bot_owners_map.get(bot_id, ()):
                     live = True
         if not live:
             conn.execute(
@@ -457,6 +475,10 @@ def _migrate_zero_blocks(conn, tables, ts):
             conn.execute(
                 "ALTER TABLE reach_lines ADD COLUMN task_blocked INTEGER NOT NULL DEFAULT 0 CHECK (task_blocked IN (0, 1))"
             )
+        if "explicit_line" not in rl_cols:
+            conn.execute(
+                "ALTER TABLE reach_lines ADD COLUMN explicit_line INTEGER NOT NULL DEFAULT 1 CHECK (explicit_line IN (0, 1))"
+            )
         conn.execute("UPDATE reach_lines SET blocked=1, per_day=NULL WHERE per_day=0")
         if "task_caps" in tables:
             zeros = conn.execute(
@@ -469,15 +491,16 @@ def _migrate_zero_blocks(conn, tables, ts):
                     "SELECT id FROM reach_lines WHERE sender_id=? AND receiver_id=?", (sender, receiver)
                 ).fetchone()
                 if existing:
-                    # Preserve any independently configured reach_lines.blocked / per_day (> 0) / org_rule_id.
+                    # Preserve any independently configured reach_lines row (including explicit unlimited lines).
                     conn.execute(
                         "UPDATE reach_lines SET task_blocked=1, updated_at=?, updated_by_id=? WHERE id=?",
                         (at, by, existing[0]),
                     )
                 else:
                     conn.execute(
-                        "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, task_blocked, org_rule_id, "
-                        "created_at, updated_at, created_by_id, updated_by_id) VALUES(?,?,?,NULL,0,1,NULL,?,?,?,?)",
+                        "INSERT INTO reach_lines(id, sender_id, receiver_id, per_day, blocked, task_blocked, "
+                        "explicit_line, org_rule_id, created_at, updated_at, created_by_id, updated_by_id) "
+                        "VALUES(?,?,?,NULL,0,1,0,NULL,?,?,?,?)",
                         (uuid.uuid4().hex, sender, receiver, at, at, by, by),
                     )
             if zeros:
