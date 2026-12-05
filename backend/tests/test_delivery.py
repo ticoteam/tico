@@ -304,16 +304,16 @@ def test_someone_off_the_task_cannot_wake_its_bot_with_a_deadline(api):
     setup(api)
     task = post(api, "tasks", {"owner": "ops", "title": "Plan the launch", "body": "For the team."})
     path = f"tasks/{task['id']}/comments"
-    # Ben is not on the task: he may not write to its bot's session, so no deadline of his can wake it.
+    # Cara (plain member, not Admin) is not on the task: she may not write to its bot's session, so no deadline of hers can wake it.
     r = api.post(
         f"/api/v2/{path}",
         json={"to": "ops", "text": "Mine first.", "delivery": "defer", "defer_for": "1m"},
-        headers=headers("ben-test"),
+        headers=headers("cara-test"),
     )
     assert r.status_code == 403, r.text
-    # His plain comments, deadline or not, are in the log only.
-    held = post(api, path, {"text": "When you can.", "delivery": "defer"}, token="ben-test")
-    never = post(api, path, {"text": "Whenever.", "delivery": "defer", "defer_for": "never"}, token="ben-test")
+    # Her plain comments, deadline or not, are in the log only.
+    held = post(api, path, {"text": "When you can.", "delivery": "defer"}, token="cara-test")
+    never = post(api, path, {"text": "Whenever.", "delivery": "defer", "defer_for": "never"}, token="cara-test")
     assert (held["woke"], never["woke"]) == (False, False)
     tick(api, 2 * 24 * 60)
     assert fired(api) == [] and job_of(api, held["comment"]["id"]) is None

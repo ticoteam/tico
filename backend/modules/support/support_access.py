@@ -33,7 +33,7 @@ import httpx
 from fastapi import Request
 from pydantic import Field
 
-from backend import api_routing, background, team_rules
+from backend import api_routing, background, route_policy, team_rules
 from . import support
 from backend.auth import Identity
 from backend.models import Contract
@@ -57,38 +57,9 @@ HQ_SESSION = re.compile(r"sa_[0-9a-f]{24}")
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")
 API_PATH = re.compile(r"/api/v2/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*")
 
-# Refused to both tiers: sessions themselves, signing in and out, anything that makes or shows a token, key or
-# credential value, and handing the install to someone else.
-ALWAYS_REFUSED = re.compile(
-    r"/api/v2/(?:"
-    r"support/access(?:/.*)?|logout|local-signin|oauth/.*|mcp/oauth.*"
-    r"|me/tokens(?:/.*)?|access/tokens(?:/.*)?|service-keys(?:/.*)?|enrollments"
-    r"|agents/pairings(?:/.*)?|skills/devices(?:/.*)?|directory/scim-token|github/token"
-    r"|bots/[^/]+/(?:agent-credential(?:/revoke)?|repository-read-token)"
-    r"|access/owner(?:/email)?"
-    r"|credentials/[^/]+/reveal|credential-runtime|runner-[a-z-]*credential[a-z-]*(?:/.*)?"
-    r"|tasks/[^/]+/asks/[^/]+/(?:ok|answer)|oks/[^/]+/use"  # an OK or an answer is the person's own (task_asks)
-    r")"
-)
-# Pages that open a person's own room or calendar: Tico support has neither, so it gets a plain refusal.
-PERSONAL = re.compile(r"/api/v2/(?:assistant|calendar/upcoming)")
-# The one path form the gate reads: no empty, dot or percent-encoded segment, so the gate and the router read the same
-# address.
-PLAIN_PATH = re.compile(r"/api/v2(?:/[A-Za-z0-9_~@+=:-][A-Za-z0-9._~@+=:-]*)+")
-# The app tier reads what an admin reads, except a run's raw provider stream, which may hold what the secret scrub missed,
-# and a model sign-in's link and code: whoever enters the code first chooses the account the computer runs on.
-APP_READS_REFUSED = re.compile(r"/api/v2/(?:attempts/[^/]+/capture|computers/[^/]+/logins(?:/.*)?)")
-# The app tier's only writes: setup. A bot's model, fallback and context size; a computer's runner restart; and asking
-# a computer to read its subscriptions' allowance again. No model sign-in (its code would let support choose the
-# account a computer runs on), OKs, messages, tasks, runs, publishing, spending, people, access or credentials.
-APP_WRITES = tuple(
-    (method, re.compile(pattern))
-    for method, pattern in (
-        ("POST", r"/api/v2/bots/[^/]+/(?:model|task-model|fallback|compact-at)"),
-        ("POST", r"/api/v2/computers/[^/]+/restart"),
-        ("POST", r"/api/v2/subscriptions/refresh"),
-    )
-)
+# Support access route capabilities are declared once in `backend/route_policy.py` (`support_cap` / `support_read_refused`).
+PLAIN_PATH = route_policy.PLAIN_PATH
+APP_WRITES = tuple(route_policy.patterns_where(lambda p: p.support_cap == "app"))
 
 
 class AccessStart(Contract):
@@ -189,23 +160,10 @@ def check_live(c, who):
 
 
 def gate(who, path, method):
-    """What a support identity may reach: refused (403) here before any route runs."""
-    method = (method or "").upper()
-    path = path[:-1] if path.endswith("/") else path
-    if not PLAIN_PATH.fullmatch(path) or ALWAYS_REFUSED.fullmatch(path) or PERSONAL.fullmatch(path):
-        raise Problem("support_access", "Tico support cannot do this.", 403)
-    if who.support == "full":
-        return
-    if method in ("GET", "HEAD"):
-        if APP_READS_REFUSED.fullmatch(path):
-            raise Problem("support_access", "Tico support cannot do this.", 403)
-        return
-    if not any(method == allowed and pattern.fullmatch(path) for allowed, pattern in APP_WRITES):
-        raise Problem(
-            "support_access",
-            "Tico support (app access) can read and change setup only. Ask for full access, or do this yourself.",
-            403,
-        )
+    """What a support identity may reach: refused (403) here before any route runs (backend/route_policy.py)."""
+    allowed, detail = route_policy.support_allowed(who.support, method, path)
+    if not allowed:
+        raise Problem("support_access", detail, 403)
 
 
 # ---------------------------------------------------------------------- the link to HQ

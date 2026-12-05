@@ -176,10 +176,16 @@ def seed_agent_payers(c, runners, bots):
         "INSERT INTO assignments VALUES(?,?,1,?,'human:ana')",
         [(bot, runners[i % len(runners)], NOW) for i, bot in enumerate(bots)],
     )
+    # 20261122220441_agent_subscriptions predates the removal of credential_grants.parent_id; recreate it for the replay.
+    had_parent = "parent_id" in {r[1] for r in c.execute("PRAGMA table_info(credential_grants)")}
+    if not had_parent:
+        c.execute("ALTER TABLE credential_grants ADD COLUMN parent_id TEXT")
     people = migration.active_people(c)
     migration.copy_bindings(c, people)
     migration.copy_key_grants(c, people)
     migration.revoke_key_grants(c)
+    if not had_parent:
+        c.execute("ALTER TABLE credential_grants DROP COLUMN parent_id")
 
 
 def percentile(values, p):

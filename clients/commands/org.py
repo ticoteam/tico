@@ -727,14 +727,18 @@ def _per_day(value):
 
 @tool(
     "tico_reach_set",
-    "Set one party's reach: mode (open, nearby, closed), chats_per_day, tasks_per_day; `inherit` clears a field so it "
-    "comes from the teams above again. Only what you give changes. The owner and admins set any party but the owner; "
-    "a team lead their teams and those in them; a bot's managers that bot; nobody their own.",
+    "Set one party's reach: mode (open, nearby, closed), chats_per_day, tasks_per_day, replies_only; `inherit` clears "
+    "a field so it comes from the teams above again. Only what you give changes. The owner and admins set any party "
+    "but the owner; a team lead their teams and those in them; a bot's managers that bot; nobody their own.",
     {
         "party": _s("`*` (everyone), group:<id>, human:<id> or a bot's slug"),
         "mode": _s("open, nearby or closed; inherit clears it", enum=["open", "nearby", "closed", "inherit"]),
         "chats_per_day": {"type": ["integer", "string"], "description": "0-100000, or inherit"},
         "tasks_per_day": {"type": ["integer", "string"], "description": "0-100000, or inherit"},
+        "replies_only": {
+            "type": ["boolean", "string"],
+            "description": "true (only replies from other bots), false (any bot reach), or inherit",
+        },
     },
     required=("party",),
     writes=True,
@@ -747,8 +751,20 @@ def reach_set(api, args):
         value = _per_day(args.get(field))
         if value is not None:
             body[field] = None if value == "inherit" else value
+    if "replies_only" in args and args["replies_only"] is not None:
+        raw = args["replies_only"]
+        if isinstance(raw, bool):
+            body["replies_only"] = raw
+        elif str(raw).strip().lower() in ("inherit", "default", ""):
+            body["replies_only"] = None
+        elif str(raw).strip().lower() in ("true", "1", "yes"):
+            body["replies_only"] = True
+        elif str(raw).strip().lower() in ("false", "0", "no"):
+            body["replies_only"] = False
+        else:
+            raise ValueError(f"replies_only is true, false, or inherit, not {raw!r}")
     if not body:
-        raise ValueError("Give at least one of mode, chats_per_day, tasks_per_day")
+        raise ValueError("Give at least one of mode, chats_per_day, tasks_per_day, replies_only")
     party = quote(_party(args["party"]), safe=":")
     return _person_api(api).call("PUT", f"reach/settings/{party}", body, _key(args))
 
@@ -856,7 +872,11 @@ SPEND = (
     Command(
         "reach set",
         "set a party's mode and daily counts; inherit clears one (owner, admins, team leads, a bot's managers)",
-        args=(Arg("chats_per_day", type=str), Arg("tasks_per_day", type=str)),  # a number, or inherit
+        args=(
+            Arg("chats_per_day", type=str),
+            Arg("tasks_per_day", type=str),
+            Arg("replies_only", action="store", type=str),
+        ),  # a number/bool, or inherit
         example="tico reach set bot:builder --mode closed --tasks-per-day 20",
     ),
 )

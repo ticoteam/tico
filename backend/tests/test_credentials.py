@@ -26,7 +26,7 @@ def test_ciphertext_only_and_authorizers_and_validation_redaction(api):
     assert 'do-not-echo' not in json.dumps(bad)
 
 
-def test_explicit_human_grants_delegate_only_to_owned_bots_and_revoke_cascades(api):
+def test_explicit_human_grants_do_not_delegate_and_direct_bot_grants_work(api):
     setup(api)
     row = create(api)
     cid = row['id']
@@ -38,7 +38,9 @@ def test_explicit_human_grants_delegate_only_to_owned_bots_and_revoke_cascades(a
     post(api, f'credentials/{cid}/grants', {'subject': 'bot:ops'}, 'cara-test', expected=403)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='finance'")
-    child = post(api, f'credentials/{cid}/grants', {'subject': 'bot:finance'}, 'cara-test')
+    # Members cannot delegate company credentials they did not add (`parent_id` sunset).
+    post(api, f'credentials/{cid}/grants', {'subject': 'bot:finance'}, 'cara-test', expected=403)
+    bot_grant = post(api, f'credentials/{cid}/grants', {'subject': 'bot:finance'}, 'ben-test')
     explicit_only(api)  # what explicit grants alone give
     machine = runner(api)
     assign(api, machine, 'finance')
@@ -51,10 +53,10 @@ def test_explicit_human_grants_delegate_only_to_owned_bots_and_revoke_cascades(a
     assert held['value'].startswith('tpx1.') and 'phx-' not in str(held)
     get(api, 'credential-runtime', machine['token'], expected=403)
     post(api, f'credentials/{cid}/grants/{parent["id"]}/revoke', {}, 'ben-test')
-    assert get(api, 'credential-runtime', attempt['token'])['credentials'] == []
     post(api, f'credentials/{cid}/reveal', {}, 'cara-test', expected=403)
-    # Regranting a person does not resurrect their old delegated grants.
-    post(api, f'credentials/{cid}/grants', {'subject': 'human:cara'})
+    # Direct bot grant stays live until explicitly revoked.
+    assert len(get(api, 'credential-runtime', attempt['token'])['credentials']) == 1
+    post(api, f'credentials/{cid}/grants/{bot_grant["id"]}/revoke', {}, 'ben-test')
     assert get(api, 'credential-runtime', attempt['token'])['credentials'] == []
 
 
@@ -173,16 +175,15 @@ def test_a_company_credential_is_never_its_adders_and_a_members_own_ends_when_ro
     r = api.put('/api/v2/access/rules', json={'members_store_credentials': False}, headers=headers())
     assert r.status_code == 200, r.text
     post(api, f'credentials/{own}/grants', {'subject': 'bot:finance'}, 'cara-test', expected=403)
-    get(api, 'credentials', 'cara-test', expected=403)
+    rule_off_list = get(api, 'credentials', 'cara-test')['credentials']
+    assert all(r.get('remove_only') and not r['can_reveal'] and r['grants'] == [] for r in rule_off_list)
 
 
 def test_admin_deletes_the_value_and_all_grants_with_metadata_only_history(api):
     setup(api)
     row = create(api)
-    parent = post(api, f"credentials/{row['id']}/grants", {'subject': 'human:cara'})
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='finance'")
-    post(api, f"credentials/{row['id']}/grants", {'subject': 'bot:finance'}, 'cara-test')
+    post(api, f"credentials/{row['id']}/grants", {'subject': 'human:cara'})
+    post(api, f"credentials/{row['id']}/grants", {'subject': 'bot:finance'}, 'ben-test')
     assert api.delete('/api/v2/credentials/' + row['id'], headers=headers('cara-test')).status_code == 403
     token = post(api, 'me/tokens', {'label': 'QA cleanup'}, 'ben-test')['token']
     from backend.tests.helpers.mcp import call

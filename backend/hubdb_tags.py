@@ -208,8 +208,7 @@ def _tag_bot_writers(conn: Any, actor: Any, row: Any, writers: Any, mover: Any =
     if mover is None:
         mover = actor == TICO_ACTOR or H.can_move(conn, actor)
     if not mover:
-        teams = ", ".join(H.MOVER_TEAMS)
-        H.refuse(conn, actor, "identity", f"the bots that may set a tag are chosen by a person on the {teams} teams")
+        H.refuse(conn, actor, "identity", "the bots that may set a tag are chosen by the Owner or an Admin")
     if row["key"] in H.WORKFLOW_LABELS and any(str(w).strip() for w in writers):
         H.refuse(conn, actor, "kind", f"{row['key']} changes how Tico runs a task, so only a person sets it")
     wanted: list[Any] = []
@@ -296,14 +295,13 @@ def _label_writer(conn: Any, actor: Any, row: Any, labels: Any):
     changed = [k for k in changed if k not in granted]
     if not changed:
         return
-    teams = ", ".join(H.MOVER_TEAMS)
     if not H.task_participant(conn, actor, row) and not H.task_pipeline_head(conn, actor, row):
         H.refuse(
             conn,
             actor,
             "label",
             f"{H.actor_name(conn, actor)} changes labels only on a task it owns, asked for, whose party it manages or "
-            f"whose pipeline it manages or owns; labels on {row['id']} are changed by a person on the {teams} teams",
+            f"whose pipeline it manages or owns; labels on {row['id']} are changed by the Owner or an Admin",
             task=row["id"],
         )
     flow = [k for k in changed if k in H.WORKFLOW_LABELS]
@@ -313,16 +311,16 @@ def _label_writer(conn: Any, actor: Any, row: Any, labels: Any):
             conn,
             actor,
             "label",
-            H._held_labels(flow, teams) + (f". {', '.join(rest)} you may change on its own" if rest else ""),
+            H._held_labels(flow) + (f". {', '.join(rest)} you may change on its own" if rest else ""),
             task=row["id"],
         )
 
 
-def _held_labels(flow: Any, teams: Any):
+def _held_labels(flow: Any):
     """The clause of a `label` refusal for `flow`, the labels Tico acts on."""
     return (
         f"{', '.join(flow)} {'changes' if len(flow) == 1 else 'change'} how Tico runs the task, so "
-        f"a person on the {teams} teams changes {'it' if len(flow) == 1 else 'them'}"
+        f"the Owner or an Admin changes {'it' if len(flow) == 1 else 'them'}"
     )
 
 
@@ -334,10 +332,9 @@ def _create_labels(conn: Any, actor: Any, keys: Any):
     flow = [k for k in keys if k in H.WORKFLOW_LABELS]
     if flow:
         rest = [k for k in keys if k not in flow]
-        teams = ", ".join(H.MOVER_TEAMS)
         H.refuse(
             conn,
             actor,
             "label",
-            H._held_labels(flow, teams) + (f". {', '.join(rest)} you may set on its own" if rest else ""),
+            H._held_labels(flow) + (f". {', '.join(rest)} you may set on its own" if rest else ""),
         )

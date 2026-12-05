@@ -487,9 +487,8 @@ def test_attachment_requires_write_and_tico_delivery_keeps_human_contact_policy(
             read={"people": ["cara"]},
             write={"people": ["ana"], "bots": ["finance"]},
         )
-        config = BS.read(c, 'ops')
-        config["bot_contact"] = "tasks"
-        BS.write(c, 'ops', config)
+    r = live.put("/api/v2/reach/settings/bot:ops", json={"replies_only": True}, headers=headers())
+    assert r.status_code == 200, r.text
 
     meeting = connect(live, title="Write-authorized contact")
     mid = meeting["id"]
@@ -501,10 +500,10 @@ def test_attachment_requires_write_and_tico_delivery_keeps_human_contact_policy(
     assert "Write access" in denied.json()["error"]["detail"]
 
     # The meeting turn is authorized by the recorded human's Write grant. That contact does not
-    # let another bot bypass the target's tasks-only contact setting.
+    # let another bot bypass the target's replies_only reach setting.
     bot_chat = live.post("/api/v2/chat/ops", json={"text": "Can you check this?"}, headers=headers("finance-live"))
-    assert bot_chat.status_code == 403
-    assert bot_chat.json()["error"]["code"] == "bot_contact"
+    assert bot_chat.status_code == 409
+    assert bot_chat.json()["error"]["code"] == "reach_replies_only"
 
     with live.app.state.store.transaction() as c:
         restrict(c, "ops", see={"people": ["cara"]}, read={"people": ["cara"]}, write={"people": ["cara"]})

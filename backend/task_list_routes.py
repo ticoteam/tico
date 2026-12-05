@@ -982,7 +982,6 @@ def _note_visible(c, auth, who, row, levels=None):
 
 def _note_write(c, auth, who, body, rc=None):
     to = auth.target(c, who, body.to, need="write")
-    auth.require_bot_contact(c, who, to, kind="note")
     reach.check(c, who, to, "chat")
     lifecycle.refuse_send(c, who, to, what="a note")
     rule = org_rule_check.apply(c, rc, body.text, {"body": body.model_dump(mode="json", by_alias=True)})
@@ -1106,7 +1105,7 @@ LIST_TAG_FIELDS = ("id", "key", "label", "kind", "owner", "metadata")
 
 # The task columns a list row never shows, each up to pages of text: `body` is a server column (SERVER_COLUMNS) and
 # `checkpoint` is the full task view's alone. A list page reads its rows without them.
-LIST_LEAVE_OUT = ("body", "checkpoint")
+LIST_LEAVE_OUT = ("body", "checkpoint", "delegation_origin")
 
 
 def readers(auth):
@@ -1123,6 +1122,7 @@ def readers(auth):
         "prefix",
         "body",
         "human_id",
+        "delegation_origin",
     )
 
     def plain_view(row, c=None):
@@ -1398,7 +1398,7 @@ def readers(auth):
         return teammate_access.Known(c, who, auth).tasks(result)  # people the reader may not see
 
     def mover(c, who):
-        """Whether this person may move any task: the owner, or a person on a mover team."""
+        """Whether this person may move any task: the Owner or an Admin."""
         return who.role == "owner" or who.role == "human" and H.can_move(c, who.actor)
 
     def visible_tasks(

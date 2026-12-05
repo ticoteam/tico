@@ -28,7 +28,6 @@ FIELDS = (
     ("session", "text"),
     ("wake_preset", "text"),
     ("shared_from", "text"),
-    ("bot_contact", "text"),
     ("repo_access_mode", "text"),
     ("folder", "text"),
     ("github_login", "text"),

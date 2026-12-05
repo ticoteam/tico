@@ -64,6 +64,7 @@ REQUEST_SCOPED: tuple[tuple[contextvars.ContextVar[Any], Any], ...] = (
     (hubdb_audit.BY_TOKEN, False),
     (hubdb_audit.RUN, ""),
     (hubdb_audit.DELEGATION, None),
+    (hubdb_audit.DELEGATION_ORIGIN, None),
     (wake_rules.CAUSE, ""),
 )
 

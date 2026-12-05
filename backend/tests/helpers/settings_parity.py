@@ -228,7 +228,9 @@ def _allowed(c, e, role, person):
 def expected(c, e, role, person):
     if not _allowed(c, e, role, person):
         return "refused"
-    kind = settings_catalog.kind_for(e, settings_catalog.parse(e, _sample(e)) if e.value == "json" else {})
+    sample = settings_catalog.parse(e, _sample(e))
+    body = sample if e.value == "json" else ({e.field: sample} if e.field else {})
+    kind = settings_catalog.kind_for(e, body)
     return {"direct": "ran", "confirm": "card", "person": "refused"}[kind]
 
 

@@ -229,7 +229,6 @@ def require_recipient(
         conversation_id = rooms.chat_room(c, auth, who, H.actor_id(to))["id"]
     # An onboarding bot only learns: it answers in chat and talks with its manager, and sends nothing else.
     lifecycle.refuse_send(c, who, to, H.conversation(c, conversation_id) if conversation_id else None)
-    Auth.require_bot_contact(c, who, to, conversation_id, H.refs_task_id(refs), kind="message")
     reach.check(
         c,
         who,

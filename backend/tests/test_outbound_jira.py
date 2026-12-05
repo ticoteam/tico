@@ -363,24 +363,28 @@ def _enqueue_as(api, actor, connection, key):
         )
 
 
-def test_a_bot_given_a_key_by_a_person_who_only_reads_it_holds_it_at_read_and_does_not_write(api, jira):
+def test_a_bot_given_a_key_at_read_does_not_write_and_members_cannot_delegate_company_keys(api, jira):
     from backend import credentials, tool_templates
 
     jira.status["HM-12"] = "To Do"
     key = _key(api, jira.tool, "read_write")
-    ana, ben = (
+    ana, priya = (
         Identity("human:ana", "owner", "ana@acme.example"),
         Identity("human:priya", "human", "priya@acme.example"),
     )
     vault = api.app.state.vault
-    with _store(api).transaction() as c:  # Priya (no administrator) reads it; she passes it on to cmo, her bot
+    with _store(api).transaction() as c:
         c.execute("UPDATE bot_config SET owner_id='priya' WHERE bot='cmo'")
         credentials.set_grant_level(c, vault.grant(c, ana, key, "human:priya")["id"], "read")
-        child = vault.grant(c, ben, key, "bot:cmo")
-        stored = c.execute(
-            "SELECT parent_id, access_level FROM credential_grants WHERE id=?", (child["id"],)
-        ).fetchone()
-    assert stored["parent_id"] and stored["access_level"] == "read"  # stored at no more than his
+        # Priya cannot pass a company key she did not add onward to her bot (`parent_id` sunset).
+        with pytest.raises(OA.Problem) as refused_grant:
+            vault.grant(c, priya, key, "bot:cmo")
+        assert refused_grant.value.status == 403
+        # Direct Read grant from Owner holds cmo at Read.
+        direct = vault.grant(c, ana, key, "bot:cmo")
+        credentials.set_grant_level(c, direct["id"], "read")
+        stored = c.execute("SELECT access_level FROM credential_grants WHERE id=?", (direct["id"],)).fetchone()
+    assert stored["access_level"] == "read"
     with pytest.raises(OA.Problem) as refused:
         _enqueue_as(api, "bot:cmo", jira.tool, "cmo")
     assert refused.value.status == 403
@@ -394,25 +398,6 @@ def test_a_bot_given_a_key_by_a_person_who_only_reads_it_holds_it_at_read_and_do
         keys = c.execute("SELECT * FROM credentials WHERE id IN (?, 'k-other')", (key,)).fetchall()
         made = {g["subject"]: g["level"] for g in tool_templates._union(c, keys)}
     assert made["bot:cmo"] == "read"
-
-
-def test_a_persons_grant_lowered_to_read_lowers_what_their_bots_hold_from_it(api, jira):
-    from backend import credentials
-
-    key = _key(api, jira.tool, "read_write")
-    ana, ben = (
-        Identity("human:ana", "owner", "ana@acme.example"),
-        Identity("human:priya", "human", "priya@acme.example"),
-    )
-    vault = api.app.state.vault
-    with _store(api).transaction() as c:
-        c.execute("UPDATE bot_config SET owner_id='priya' WHERE bot='cmo'")
-        parent = vault.grant(c, ana, key, "human:priya")["id"]
-        child = vault.grant(c, ben, key, "bot:cmo")["id"]
-        level = lambda: c.execute("SELECT access_level FROM credential_grants WHERE id=?", (child,)).fetchone()[0]  # noqa: E731
-        assert level() == "read_write"
-        credentials.set_grant_level(c, parent, "read")
-        assert level() == "read"
 
 
 def test_the_level_that_counts_is_on_the_key_a_write_goes_with(api, jira):

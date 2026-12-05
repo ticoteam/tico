@@ -618,10 +618,12 @@ def test_agent_ops_archives_a_report_and_the_change_is_recorded_and_restorable(a
 
 
 def test_a_manager_bot_files_an_instruction_change_as_a_task_for_its_report_and_not_for_a_stranger(api):
+    from backend.tests.helpers.api import put
+
     lead = bot(api, "lead", reports_to="human:cara")
     bot(api, "counsel", reports_to="lead")
     bot(api, "stranger", reports_to="human:cara")
-    post(api, "bots/stranger/definition", {"bot_contact": "replies", "expected_revision": revision(api, "stranger")})
+    put(api, "reach/settings/bot:stranger", {"replies_only": True})
     filed = post(
         api,
         "tasks",
@@ -639,5 +641,5 @@ def test_a_manager_bot_files_an_instruction_change_as_a_task_for_its_report_and_
         "tasks",
         {"owner": "stranger", "title": "Change the steps", "body": "Do it."},
         token=lead,
-        expected=403,
+        expected=409,
     )

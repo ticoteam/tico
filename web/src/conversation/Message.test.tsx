@@ -589,3 +589,65 @@ describe('mayFold', () => {
     expect(mayFold('```\nx\n```')).toBe(true);
   });
 });
+
+describe('Interrupted Confirm card recovery (`outcome_unknown`)', () => {
+  it('shows Check again, Already applied, and Not applied controls and calls POST /reconcile', async () => {
+    let status: 'outcome_unknown' | 'done' | 'failed' = 'outcome_unknown';
+    serve((url, method) => {
+      const body = calls[calls.length - 1]?.body;
+      if (url.endsWith('/api/v2/assistant/actions/act-1') && method === 'GET') {
+        return {
+          status: 200,
+          body: {
+            action: {
+              id: 'act-1',
+              summary: 'Update providers',
+              description: 'Update AI providers',
+              status,
+              result: {
+                status_code: 0,
+                error: 'The outcome could not be confirmed after an interruption.',
+                outcome_unknown: true,
+              },
+            },
+          },
+        };
+      }
+      if (url.endsWith('/api/v2/assistant/actions/act-1/reconcile') && method === 'POST') {
+        const res = (body as { resolution?: string })?.resolution;
+        if (res === 'acknowledge_done') status = 'done';
+        if (res === 'acknowledge_failed') status = 'failed';
+        return {
+          status: 200,
+          body: {
+            action: {
+              id: 'act-1',
+              summary: 'Update providers',
+              description: 'Update AI providers',
+              status,
+              result: null,
+            },
+          },
+        };
+      }
+      return undefined;
+    });
+    show([{ ...msg(1, 'bot:tico', 'Needs your OK: Update providers'), refs: { assistant: true, action: 'act-1' } }]);
+    expect(await screen.findByText(/Outcome unknown: Update AI providers/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    await waitFor(() =>
+      expect(
+        calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v2/assistant/actions/act-1/reconcile') && (c.body as { resolution?: string })?.resolution === 'check'),
+      ).toBeTruthy(),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Already applied' }));
+    await waitFor(() =>
+      expect(
+        calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v2/assistant/actions/act-1/reconcile') && (c.body as { resolution?: string })?.resolution === 'acknowledge_done'),
+      ).toBeTruthy(),
+    );
+    expect(await screen.findByText('Done')).toBeTruthy();
+  });
+});

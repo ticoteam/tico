@@ -40,11 +40,13 @@ SYSTEM_JOBS = "#/automations/system-jobs"
 INBOUND, TEXTS, MAIL = (INBOXES + " > Settings > " + s for s in ("Email", "Texts", "Letters in"))
 
 _RULE_NAMES = {
+    "delegated_bots_direct": ("Delegated bots act on safe requests", "confirm", ""),
     "assistant_direct": ("Assistant acts without asking", "confirm", ""),
     "assistant_approvals": ("People may let their Assistant decide their approvals", "confirm", ""),
     "agent_ops_direct": ("Agent Ops changes providers and limits without asking", "confirm", ""),
     "agent_ops_manages_bots": ("Agent Ops manages every bot", "confirm", ""),
     "managers_manage_reports": ("Managers change their reports' model, tasks, name and description", "confirm", ""),
+    "members_add_bots_and_keys": ("Members add bots and store vault keys", "confirm", ""),
     "admin_credentials": ("Admins store credentials", "confirm", ""),
     "members_store_credentials": ("Members store credentials for their bots", "confirm", ""),
     "admin_sql": ("Admins see SQL", "confirm", ""),

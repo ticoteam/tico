@@ -18,11 +18,11 @@ built-in that acted is never given a key itself, and through the Tools Owner a p
 import re
 from typing import Any
 
-from . import agent_ops_act as agent_ops_act_module
+from . import route_policy as route_policy_module
 from .store import H as hub_helpers
 
 # Untyped neighbours, typed as Any at the door (as backend/tool_settings.py does).
-agent_ops_act: Any = agent_ops_act_module
+route_policy: Any = route_policy_module
 H: Any = hub_helpers
 API = "/api/v2/"
 
@@ -31,32 +31,15 @@ VIA = "tools-owner"
 # Every `via` that means "a built-in acting with a person's rights": Agent Ops, and the Tools Owner on Tools changes.
 DELEGATE_VIAS = ("botops", VIA)
 
-_S = r"[^/]+"
-# The Tools changes a person may ask the Tools Owner or their Assistant for, each checked with the person's own rights by
-# its route: give or take back a key, set a level, share a website account, add or change a tool and its settings, and
-# a bot's bot.yaml `tools:` entries. A key's value, its reveal and deleting a tool or a key stay the person's own tap.
-ROUTES: list[tuple[str, re.Pattern[str]]] = agent_ops_act._routes(
-    ("GET", r"credentials"),  # the person's key list, to find the key they named (names and grants, never a value)
-    ("POST", rf"credentials/{_S}/grants"),
-    ("POST", rf"credentials/{_S}/grants/{_S}/revoke"),
-    ("POST", r"api-tools"),
-    ("PATCH", rf"api-tools/{_S}"),
-    ("PUT", rf"api-tools/{_S}/access/{_S}"),
-    ("POST", rf"api-tools/{_S}/settings"),
-    ("PATCH", rf"api-tools/{_S}/settings/{_S}"),
-    ("DELETE", rf"api-tools/{_S}/settings/{_S}"),
-    ("POST", r"mcp-tools"),
-    ("PUT", rf"website-tools/{_S}/accounts/{_S}/access/{_S}"),
-    ("POST", rf"bots/{_S}/tools"),
-    ("POST", rf"bots/{_S}/tools/{_S}/(update|delete)"),
-    ("DELETE", rf"bots/{_S}/tools/{_S}"),
-)
+# Derived from the single declarative route-policy table (backend/route_policy.py).
+ROUTES: list[tuple[str, re.Pattern[str]]] = [
+    (m, pat) for m, pat in route_policy.patterns_where(lambda p: p.tools_owner) if m is not None
+]
 
 
 def route(method: str, path: str) -> bool:
     """Whether this call is a Tools change a built-in makes for the person who asked it."""
-    path, method = agent_ops_act.normalize(path) or "", str(method or "").upper()
-    return bool(path) and any(m == method and p.fullmatch(path) for m, p in ROUTES)
+    return bool(route_policy.tools_owner_route(method, path))
 
 
 def tools_owner(c: Any) -> str | None:

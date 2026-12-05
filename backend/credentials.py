@@ -161,34 +161,17 @@ def ask_admin_detail(c, admins, what):
     return f'Only a credential administrator can {what}' + ('. Ask ' + ', '.join(names[:3]) if names else '')
 
 
-# A delegated grant (`parent_id`) stays valid while its parent grant belongs to the bot's primary owner or a co-owner.
-_PARENT_OWNER_SQL = (
-    "(p.subject='human:'||bc.owner_id OR (bc.bot_owners IS NOT NULL AND json_valid(bc.bot_owners) "
-    "AND EXISTS (SELECT 1 FROM json_each(bc.bot_owners) bo WHERE p.subject='human:'||bo.value)))"
-)
-
-
 def effective_grant(c, credential, subject):
-    """`subject`'s grant on the credential in force, or None. A grant a person passed on to their bot (`parent_id`)
-    holds only while theirs does; its stored level is never above theirs (`set_grant_level`, `Vault.grant`)."""
+    """`subject`'s active direct grant on the credential, or None."""
     return c.execute(
-        'SELECT g.* FROM credential_grants g LEFT JOIN credential_grants p ON p.id=g.parent_id '
-        # By the bot's key, so the grant seeks its bot rather than scanning bot_config.
-        "LEFT JOIN bot_config bc ON substr(g.subject,1,4)='bot:' AND bc.bot=substr(g.subject,5) "
-        'WHERE g.credential_id=? AND g.subject=? AND g.revoked_at IS NULL '
-        f"AND (g.parent_id IS NULL OR (p.revoked_at IS NULL AND p.id IS NOT NULL AND {_PARENT_OWNER_SQL}))",
+        'SELECT g.* FROM credential_grants g WHERE g.credential_id=? AND g.subject=? AND g.revoked_at IS NULL',
         (credential, subject),
     ).fetchone()
 
 
 def set_grant_level(c, grant_id, level):
-    """Set a grant's level, in the caller's write: a grant passed on from it (`parent_id`) is never left above it, so a
-    person's Read lowers what their bots hold from them in the same write."""
+    """Set a grant's level, in the caller's write."""
     c.execute('UPDATE credential_grants SET access_level=? WHERE id=?', (level, grant_id))
-    if level == 'read':
-        c.execute(
-            "UPDATE credential_grants SET access_level='read' WHERE parent_id=? AND access_level<>'read'", (grant_id,)
-        )
 
 
 def granted(c, subject):
@@ -223,13 +206,7 @@ def explicitly_granted(c, subject):
     found = frozenset(
         r[0]
         for r in c.execute(
-            'SELECT g.credential_id FROM credential_grants g '
-            'LEFT JOIN credential_grants p ON p.id=g.parent_id '
-            # By the bot's key, so each grant seeks its bot rather than scanning bot_config.
-            "LEFT JOIN bot_config bc ON substr(g.subject,1,4)='bot:' AND bc.bot=substr(g.subject,5) "
-            'WHERE g.subject=? AND g.revoked_at IS NULL '
-            "AND (g.parent_id IS NULL OR (p.revoked_at IS NULL AND p.id IS NOT NULL "
-            f"AND {_PARENT_OWNER_SQL}))",
+            'SELECT g.credential_id FROM credential_grants g WHERE g.subject=? AND g.revoked_at IS NULL',
             (subject,),
         )
     )
@@ -252,13 +229,8 @@ def prime_granted(c, subjects):
     found = {s: set() for s in wanted}
     for part in H.chunks(wanted):
         for subject, credential in c.execute(
-            'SELECT g.subject,g.credential_id FROM credential_grants g '
-            'LEFT JOIN credential_grants p ON p.id=g.parent_id '
-            # By the bot's key, so each grant seeks its bot rather than scanning bot_config.
-            "LEFT JOIN bot_config bc ON substr(g.subject,1,4)='bot:' AND bc.bot=substr(g.subject,5) "
-            f"WHERE g.subject IN ({','.join('?' * len(part))}) AND g.revoked_at IS NULL "
-            "AND (g.parent_id IS NULL OR (p.revoked_at IS NULL AND p.id IS NOT NULL "
-            f"AND {_PARENT_OWNER_SQL}))",
+            f"SELECT g.subject,g.credential_id FROM credential_grants g "
+            f"WHERE g.subject IN ({','.join('?' * len(part))}) AND g.revoked_at IS NULL",
             part,
         ):
             found[subject].add(credential)
@@ -331,12 +303,22 @@ def may_remove(who, added_by, *, manages=False):
 
 
 def adder_may_remove(c, who, row, admins, auth):
-    """The extra removal right in the vault, where a credential can have a tool or be stored on its own."""
+    """The extra removal right in the vault, where a credential can have a tool or be stored on its own.
+    A member-stored credential (`member_stored=1`) keeps its original adder's delete right across rotation unless
+    its tool is hidden by an Only-listed audience; a company credential (`member_stored=0`) requires the tool to
+    be visible (`api_tools.visible`), so a demoted admin cannot remove company tool keys they can no longer see."""
     from . import api_tools
 
-    return may_remove(who, row['created_by']) and (
-        not row['tool_id'] or api_tools.visible(c, who, row['tool_id'], admins, auth)
-    )
+    if not may_remove(who, row['created_by']):
+        return False
+    if not row['tool_id']:
+        return True
+    tool = c.execute('SELECT * FROM tools WHERE id=?', (row['tool_id'],)).fetchone()
+    if tool is None:
+        return True
+    if api_tools.visible(c, who, tool, admins, auth):
+        return True
+    return bool(row['member_stored']) and api_tools.audience_of(tool) is None
 
 
 def has_removable_loose_key(c, who):
@@ -900,7 +882,11 @@ class Vault:
                 'created_at',
                 'updated_at',
             )
-        } | {'stored': row['ciphertext'] is not None, 'env': model_env(row['name'], row['kind'], row['env'])}
+        } | {
+            'stored': row['ciphertext'] is not None,
+            'env': model_env(row['name'], row['kind'], row['env']),
+            'added_by': row['created_by'],
+        }
 
     def write(self, c, who, body, cid=None, for_bot=None):
         """`for_bot`: storing it for that bot (backend/credential_cards.py `store_for_bot`), which a member who manages the bot
@@ -1005,9 +991,9 @@ class Vault:
         elif subject.startswith('group:'):
             # Groups take a website login only: never an API key or any other credential.
             raise Problem('subject', 'Choose a registered person or bot.', 422)
-        # One rule (backend/tool_access.py): All bots, a group, every computer are an administrator's; `parent` is the
-        # grant a holder passing it on to a bot they own hangs it on.
-        parent = TA.require(c, who, TA.key(cid), subject, TA.GRANT, admins=self.admins, auth=self.auth).parent
+        # One rule (backend/tool_access.py): Owner/Admins grant any company credential; members grant only
+        # credentials they added to bots they manage.
+        TA.require(c, who, TA.key(cid), subject, TA.GRANT, admins=self.admins, auth=self.auth)
         inferred = model_env(row['name'], row['kind'], row['env'])
         if (
             subject.startswith('bot:')
@@ -1041,7 +1027,7 @@ class Vault:
         if not exists:
             raise Problem('subject', 'Choose a registered person or bot', 422)
         old = effective_grant(c, cid, subject)
-        if old and (parent is not None or old['parent_id'] is None):
+        if old:
             return {'id': old['id'], 'subject': subject, 'credential': row['name'], 'env': row['env']}
         if subject.startswith('bot:'):
             refuse_reserved(row['env'])
@@ -1071,23 +1057,13 @@ class Vault:
                         'first, then try again.' + ask,
                         409,
                     )
-        # Replace expired delegated rows, or promote a delegated grant to direct admin authorization.
-        c.execute(
-            'UPDATE credential_grants SET revoked_at=?,revoked_by=? WHERE credential_id=? AND subject=? AND revoked_at IS NULL',
-            (H.now(), who.actor, cid, subject),
-        )
         gid = H.new_id()
-        # A grant passed on from a person's own (`parent`) is stored at no more than theirs.
-        held = (
-            c.execute('SELECT access_level FROM credential_grants WHERE id=?', (parent,)).fetchone() if parent else None
-        )
-        level = 'read' if held and held['access_level'] == 'read' else 'read_write'
         c.execute(
-            'INSERT INTO credential_grants(id,credential_id,subject,granted_by,parent_id,created_at,access_level) '
-            'VALUES(?,?,?,?,?,?,?)',
-            (gid, cid, subject, who.actor, parent, H.now(), level),
+            'INSERT INTO credential_grants(id,credential_id,subject,granted_by,created_at,access_level) '
+            "VALUES(?,?,?,?,?,'read_write')",
+            (gid, cid, subject, who.actor, H.now()),
         )
-        H.event(c, who.actor, 'credential.granted', cid, {'grant': gid, 'subject': subject, 'parent': parent})
+        H.event(c, who.actor, 'credential.granted', cid, {'grant': gid, 'subject': subject})
         if subject.startswith('bot:') and row['env']:
             # A task waiting for this variable on its reconnect card goes on (backend/reconnects.py).
             from . import reconnects
@@ -1569,6 +1545,7 @@ def inventory(request: Request, deps: Injected, on_behalf_of: str = ''):
                         {k: row[k] for k in ('id', 'name', 'kind', 'env', 'tool_id')}
                         | {
                             'stored': row['ciphertext'] is not None,
+                            'added_by': row['created_by'],
                             'can_reveal': False,
                             'can_remove': True,
                             'remove_only': True,
@@ -1592,7 +1569,7 @@ def inventory(request: Request, deps: Injected, on_behalf_of: str = ''):
                     )
                 }
                 for g in c.execute(
-                    'SELECT id,subject,granted_by,parent_id,created_at FROM credential_grants WHERE credential_id=? AND revoked_at IS NULL',
+                    'SELECT id,subject,granted_by,created_at FROM credential_grants WHERE credential_id=? AND revoked_at IS NULL',
                     (row['id'],),
                 )
                 if effective_grant(c, row['id'], g['subject'])
@@ -1676,8 +1653,8 @@ def grant(request: Request, cid: str, body: CredentialGrant, deps: Injected):
         # and a holder passing on what they were granted.
         with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
             validate_identity(c, who)
-            found = TA.require(c, who, TA.key(cid), body.subject, TA.GRANT, admins=vault.admins, auth=vault.auth)
-            if (not body.subject.startswith('bot:') and body.subject != who.actor) or found.parent:
+            TA.require(c, who, TA.key(cid), body.subject, TA.GRANT, admins=vault.admins, auth=vault.auth)
+            if not body.subject.startswith('bot:') and body.subject != who.actor:
                 name = vault.row(c, cid)['name']
                 if who.via != 'botops':
                     # The Tools Owner gives bots, and the person who asked, keys; anyone else's access is their tap.

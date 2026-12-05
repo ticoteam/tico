@@ -53,6 +53,7 @@ import {
   contactTypeQuery,
   contactTypesQuery,
   FIELD_KINDS,
+  clearRetiredOverride,
   setRole,
   setRule,
   setScreening,
@@ -1130,6 +1131,20 @@ export const restoreLeft = defineAction({
   run: (_ctx, { person: p }) => restorePerson(p),
   did: (_input, out) => restoredText(out, 'They'),
   target: ({ person: p }) => person(p),
+});
+
+export const clearRetiredRule = defineAction({
+  id: 'settings.clearRetiredOverride',
+  title: 'Clear a retired company rule restriction',
+  kind: 'change',
+  input: z.strictObject({
+    key: z.enum(['admin_credentials', 'admin_sql', 'member_tokens'] as const),
+  }),
+  // Widening a stored retired restriction requires the owner's own direct click.
+  tico: false,
+  run: (_ctx, { key }) => clearRetiredOverride(key),
+  did: () => 'Restriction cleared',
+  target: () => setting('people'),
 });
 
 export const forget = defineAction({

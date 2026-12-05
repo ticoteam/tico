@@ -425,11 +425,16 @@ def test_the_buttons_a_reader_is_offered_are_the_ones_the_calls_allow(api):
     assert next(r for r in ana["to_leave"] if r["kind"] == "owner_done")["may"] == ["done", "give"]
     assert "give" in leave(ana, rid)["may"]
     ben = show(api, tid, token="ben-test")
-    assert next(r for r in ben["to_leave"] if r["kind"] == "owner_done")["may"] == []
-    assert leave(ben, rid)["may"] == ["ok", "no", "give"]
+    # Wave 3a: MOVER_TEAMS retired; Admins (Ben) can move/complete tasks, while plain Members (Cara) cannot.
+    assert next(r for r in ben["to_leave"] if r["kind"] == "owner_done")["may"] == ["done", "give"]
+    assert leave(ben, rid)["may"] == ["ok", "no", "give", "withdraw"]
     post(api, f"tasks/{tid}/asks/{rid}/answer", {"value": "ok"}, token="ben-test")
     assert "undo" in leave(show(api, tid, token="ben-test"), rid)["may"]
     assert "undo" not in leave(show(api, tid), rid)["may"]
+    cara_rid = ask(api, tid, to="cara")
+    cara_after = show(api, tid, token="cara-test")
+    assert next(r for r in cara_after["to_leave"] if r["kind"] == "owner_done")["may"] == []
+    assert leave(cara_after, cara_rid)["may"] == ["ok", "no", "give"]
 
 
 def test_an_old_install_sending_an_ask_thumb_is_told_plainly_it_was_removed(api):

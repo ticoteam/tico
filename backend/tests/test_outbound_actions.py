@@ -206,7 +206,8 @@ def test_an_unknown_row_never_goes_back_in_line_and_a_person_settles_it(api, sto
     cancel = api.post(f"/api/v2/outbound-actions/{row['id']}/cancel", json={}, headers=headers())
     assert cancel.status_code == 409  # it may have gone: nobody says it did not
     path = f"/api/v2/outbound-actions/{row['id']}/confirm-sent"
-    assert api.post(path, json={}, headers=headers("ben-test")).status_code == 404  # not his to say
+    # Priya is a plain member (Ben is seeded as an Admin in tasks_board.py): not hers to say.
+    assert api.post(path, json={}, headers=headers("priya-test")).status_code == 404  # not hers to say
     settled = api.post(path, json={}, headers=headers()).json()["action"]
     assert settled["state"] == "done" and fake.calls == [row["id"]]
 
@@ -347,7 +348,7 @@ def test_only_a_bot_queues_and_only_an_admin_sets_the_policy(api, fake):
     )
     assert put.status_code == 200 and put.json()["effective"]["webhook:external"] == "never"
     member = api.put(
-        "/api/v2/outbound-actions/policy", json={"settings": {"webhook:external": None}}, headers=headers("ben-test")
+        "/api/v2/outbound-actions/policy", json={"settings": {"webhook:external": None}}, headers=headers("priya-test")
     )
     assert member.status_code == 403
 

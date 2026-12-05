@@ -93,7 +93,6 @@ PROFILE = (
     "repo",
     "repo_url",
     "folder",
-    "bot_contact",
     "private_tasks_default",
     "template",
     "template_version",
@@ -187,7 +186,6 @@ def _bot_view(
                 "repo_url": repo_url(repo, settings.github_owner),
                 # Its checkout's folder on a computer: clients find its files by this, never by its slug.
                 "folder": H.bot_folder(bot["id"], declared),
-                "bot_contact": declared.get("bot_contact") or "open",
                 "private_tasks_default": H.private_tasks_default(c, "bot:" + bot["id"], rows.declared),
                 "template": declared.get("template") or "",
                 "template_version": declared.get("template_version") or "",
@@ -228,7 +226,7 @@ def _bot_view(
         and not str(row["reports_to"]).startswith("human:")
         and not access.get(row["reports_to"], auth.FULL)["see"]
     ):
-        row["reports_to"] = ""  # a bot this caller may not see is not named to them
+        row["reports_to"] = ""  # defense-in-depth: a bot this caller may not see is never named to them
     if not level["read"]:
         return {k: v for k, v in row.items() if k in SEE_ONLY}
     if not activity:
@@ -576,8 +574,8 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
                 "access": level,
                 "onboarding_state": configs.get(row["id"], {}).get("onboarding_state") or "",
             }
-            # A bot the caller may not see is not in the chart, so those under it hang from
-            # the nearest thing above it that is: another bot, else its person or department.
+            # A bot the caller may not see (or a hidden Strategy Owner) is not in the chart, so those under it hang
+            # from the nearest thing above it that is: another bot, else its person or department.
             parent, seen = row["org_parent"], set()
             while parent.startswith("b:") and parent[2:] in by_id and parent not in seen and not drawn(parent[2:]):
                 seen.add(parent)

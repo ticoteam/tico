@@ -75,7 +75,6 @@ MOVED = {
         "typed_by_person_sql",
     ),
     hubdb_task_wakes: (
-        "tasks_only",
         "parked_bots",
         "setup_hold",
         "_session_lanes",
@@ -118,6 +117,8 @@ MOVED = {
     hubdb_audit: (
         "VIA",
         "DELEGATION",
+        "DELEGATION_ORIGIN",
+        "make_delegation_origin",
         "BY_TOKEN",
         "PRIVATE_WRITE",
         "CLOSE_PROBE",

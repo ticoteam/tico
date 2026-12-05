@@ -435,8 +435,9 @@ def test_someone_who_may_work_the_task_supersedes_an_unknown_write_they_were_not
     assert F.deliver(w.api) == ["unknown"]
     S.reconcile(w.store, [w.pair])
     lost = field(w, "title")["action_id"]
-    with w.store.transaction() as c:  # Cara now asked for the task; the outcome question went to Ben
+    with w.store.transaction() as c:  # Cara now asked for the task; Ben is a plain member who no longer works it
         c.execute("UPDATE tasks SET requester_id='human:cara' WHERE id=?", (w.tid,))
+        c.execute("UPDATE registry_metadata SET value=? WHERE key='access'", (json.dumps({"admins": []}),))
     url = f"/api/v2/outbound-actions/{lost}/superseded"
     r = w.api.post(url, json={"winner": "tico"}, headers=headers("cara-test"))
     assert r.status_code == 200, r.text
@@ -771,8 +772,9 @@ def test_a_sync_owner_who_may_no_longer_work_the_task_cannot_move_it_as_themselv
     w.fake.issues["ENG-7"].status_id = "s-ship"
     turn(w)
     assert field(w, "status")["hold"]["code"] == "held"
-    with w.store.transaction() as c:  # the task changes hands: Ben, who owns its sync, no longer asked for it
+    with w.store.transaction() as c:  # the task changes hands: Ben (plain member) no longer works it
         c.execute("UPDATE tasks SET requester_id='human:ana' WHERE id=?", (w.tid,))
+        c.execute("UPDATE registry_metadata SET value=? WHERE key='access'", (json.dumps({"admins": []}),))
     r = resolve(w, "status", "move_as_me", why="Shipped in the tracker")
     assert r.status_code == 403, r.text
     assert task(w)["stage_id"] == "eng-qa"

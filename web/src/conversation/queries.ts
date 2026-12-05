@@ -173,12 +173,22 @@ export const waitsQuery = (id: string) =>
     enabled: !!id,
   });
 
+export interface ProposalResult {
+  status_code?: number;
+  error?: string | null;
+  outcome_unknown?: boolean;
+  completed_steps?: number[];
+  failed_steps?: number[];
+  unknown_steps?: number[];
+}
+
 export interface Proposal {
   id: string;
   summary: string;
   description?: string;
-  status: 'pending' | 'running' | 'done' | 'failed' | 'canceled' | 'expired';
+  status: 'pending' | 'running' | 'done' | 'failed' | 'canceled' | 'expired' | 'outcome_unknown' | 'invalidated' | 'withdrawn';
   by_name?: string;
+  result?: ProposalResult | null;
 }
 
 /** An assistant action proposal: the confirm card a message points to with `refs.action`. */
@@ -190,6 +200,15 @@ export const proposalQuery = (aid: string) =>
 
 export async function decideProposal(aid: string, yes: boolean): Promise<Proposal> {
   const { action } = await api.post<{ action: Proposal }>(`/api/v2/assistant/actions/${enc(aid)}/${yes ? 'confirm' : 'cancel'}`, {});
+  queryClient.setQueryData(proposalKey(aid), action);
+  return action;
+}
+
+export async function reconcileProposal(
+  aid: string,
+  resolution: 'check' | 'acknowledge_done' | 'acknowledge_failed' = 'check',
+): Promise<Proposal> {
+  const { action } = await api.post<{ action: Proposal }>(`/api/v2/assistant/actions/${enc(aid)}/reconcile`, { resolution });
   queryClient.setQueryData(proposalKey(aid), action);
   return action;
 }

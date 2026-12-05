@@ -346,14 +346,61 @@ function ConnectCards({ m, me }: { m: ChatMessage; me: string | undefined }) {
   );
 }
 
-const ASKED: Record<string, string> = { done: 'Done', running: 'Doing it now', failed: 'Did not work', canceled: 'Turned down', expired: 'Expired' };
+const ASKED: Record<string, string> = {
+  done: 'Done',
+  running: 'Doing it now',
+  failed: 'Did not work',
+  canceled: 'Turned down',
+  expired: 'Expired',
+  invalidated: 'No longer valid',
+  withdrawn: 'Withdrawn',
+  outcome_unknown: 'Outcome unknown',
+};
 
 /** An agent asks first: the filled button names the act, "Not now" turns it down. Answered, one quiet line. */
 function Proposal({ aid }: { aid: string }) {
   const { data } = useQuery(proposalQuery(aid));
   const yes = useAction('conversation.confirm');
   const no = useAction('conversation.cancel');
+  const reconcile = useAction('conversation.reconcile');
   if (!data) return null;
+  if (data.status === 'outcome_unknown') {
+    const note =
+      data.result?.error ||
+      'The outcome could not be confirmed after an interruption. Check the target before retrying.';
+    return (
+      <div data-target={`proposal:${aid}`}>
+        <section className="ask" aria-label="Proposal outcome unknown">
+          <div className="ask-head t-label-2">
+            <Dot state="wait" size={12} />
+            <span>Outcome unknown: {data.description || data.summary}</span>
+          </div>
+          <p className="ask-note">{note}</p>
+          <div className="ask-row">
+            <Button
+              variant="primary"
+              busy={reconcile.pending}
+              onClick={() => reconcile.run({ action: aid, resolution: 'check' })}
+            >
+              Check again
+            </Button>
+            <Button
+              disabled={reconcile.pending}
+              onClick={() => reconcile.run({ action: aid, resolution: 'acknowledge_done' })}
+            >
+              Already applied
+            </Button>
+            <Button
+              disabled={reconcile.pending}
+              onClick={() => reconcile.run({ action: aid, resolution: 'acknowledge_failed' })}
+            >
+              Not applied
+            </Button>
+          </div>
+        </section>
+      </div>
+    );
+  }
   if (data.status !== 'pending') return <p className="ask-said">{ASKED[data.status] ?? data.status}</p>;
   return (
     <div data-target={`proposal:${aid}`}>

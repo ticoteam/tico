@@ -94,9 +94,24 @@ def access_limits(request: Request, body: M.AccessLimits, deps: Injected):
     return result
 
 
+def _direct_human_owner_only(owner_only: Callable[..., Any], who: Any, what: str) -> None:
+    """Direct signed-in human owner only: never a personal token, delegated bot, Confirm card, or Tico Support."""
+    owner_only(who, what)
+    if who.via or who.via_token or who.support:
+        raise Problem(
+            "forbidden",
+            "Clearing a retired rule override requires the owner signed in directly in a browser",
+            403,
+        )
+
+
+def _clears_retired(dumped: dict[str, Any]) -> bool:
+    return bool(dumped.get("clear_retired")) or any(dumped.get(k) is True for k in team_rules.RETIRED_KEYS)
+
+
 @router.put("/api/v2/access/rules")
 def access_rules(request: Request, body: M.AccessRules, deps: Injected):
-    """Turn the team's fast defaults off, or back on (backend/team_rules.py). The owner; an admin may change only
+    """Turn the company's rules off, or back on (backend/team_rules.py). The owner; an admin may change only
     the rules in `team_rules.ADMIN_RULES` (Stale ticket review, Start fresh when the topic changes)."""
     store = deps.store
     auth = deps.auth
@@ -104,23 +119,93 @@ def access_rules(request: Request, body: M.AccessRules, deps: Injected):
     admin_only = _services(request).admin_only
     owner_only = _services(request).owner_only
     who = request.state.identity
-    sent = {name for name, value in body.model_dump().items() if value is not None}
-    if sent and sent <= set(team_rules.ADMIN_RULES):
+    dumped = body.model_dump()
+    sent = {name for name, value in dumped.items() if value is not None}
+    if _clears_retired(dumped):
+        gate = lambda w, what: _direct_human_owner_only(owner_only, w, what)
+        what = "clears a retired rule override"
+    elif sent and sent <= set(team_rules.ADMIN_RULES):
         gate, what = admin_only, "changes " + ", ".join(sorted(sent))
     else:
         gate, what = owner_only, "changes the team's rules"
     gate(who, what)
-    # A retry of a request made before the rename hashed the rules' old names (team_rules.OLD_NAMES).
+    # Pre-Wave-3b retries hashed AccessRules without the newly added None fields (Should-fix 7) and pre-rename
+    # retries hashed the old rule names (team_rules.OLD_NAMES).
     legacy = {new: old for old, new in team_rules.OLD_NAMES.items()}
+    new_fields = ("delegated_bots_direct", "members_add_bots_and_keys", "clear_retired")
+    fingerprint = {k: v for k, v in dumped.items() if k not in new_fields or v is not None}
+
+    class _RulesReceipt:
+        def model_dump(self):
+            return fingerprint
+
+    def work(c):
+        saved = team_rules.save(c, who.actor, dumped)
+        return {
+            **saved,
+            "company_rules": team_rules.company_rules(c),
+            "retired_overrides": team_rules.retired_overrides(c),
+        }
+
+    def _rules_retry_body(c, _result):
+        from . import store as store_mod
+
+        candidates = (
+            {legacy.get(k, k): v for k, v in fingerprint.items()},
+            {legacy.get(k, k): v for k, v in dumped.items()},
+        )
+        key = request.headers.get("idempotency-key") or ""
+        if key:
+            row = c.execute(
+                "SELECT request_hash FROM idempotency WHERE binding IS NULL AND operation='/api/v2/access/rules' AND key=?",
+                (key,),
+            ).fetchone()
+            if row:
+                for cand in candidates:
+                    if row["request_hash"] == store_mod.digest(store_mod.encode(cand)):
+                        return cand
+        return candidates[0]
+
     result = mutate(
         request,
-        body,
-        lambda c: team_rules.save(c, who.actor, body.model_dump()),
+        _RulesReceipt(),
+        work,
         check=_again(auth, gate, who, what),
-        retry_body=lambda _c, _result: {legacy.get(k, k): v for k, v in body.model_dump().items()},
+        retry_body=_rules_retry_body,
     )
     with store.read() as c:
         auth.sync_access(c)  # who is a credential administrator follows the rule
+    return result
+
+
+@router.delete("/api/v2/access/rules/retired/{key}")
+def access_rules_clear_retired(request: Request, key: str, deps: Injected):
+    """Explicitly clear one retired restrictive rule override (`admin_credentials`, `admin_sql`, `member_tokens`).
+    Direct signed-in owner only (never delegated bots, Confirm cards, personal tokens, or Tico Support)."""
+    store = deps.store
+    auth = deps.auth
+    mutate = deps.mutate
+    owner_only = _services(request).owner_only
+    who = request.state.identity
+    gate = lambda w, what: _direct_human_owner_only(owner_only, w, what)
+    gate(who, "clears a retired rule override")
+
+    def work(c):
+        saved = team_rules.clear_retired_override(c, who.actor, key)
+        return {
+            "rules": saved,
+            "company_rules": team_rules.company_rules(c),
+            "retired_overrides": team_rules.retired_overrides(c),
+        }
+
+    result = mutate(
+        request,
+        M.Empty(),
+        work,
+        check=_again(auth, gate, who, "clears a retired rule override"),
+    )
+    with store.read() as c:
+        auth.sync_access(c)
     return result
 
 

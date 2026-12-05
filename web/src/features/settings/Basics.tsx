@@ -24,7 +24,7 @@ import { AllTokens, EXPIRES } from './CompanyTokens';
 import { TicoSection } from './Desktop';
 import { NoticeSwitch } from './Notices';
 import { leavingQuery, movesAnything, otherLines, removeLabel } from './leaving';
-import { Joining, LeftPeople } from './People';
+import { Joining, LeftPeople, RetiredRuleOverrides } from './People';
 import { ScreeningMore, SupportAccess } from './SecurityMore';
 import { Foot, Line, SwitchLine, Verb, act, useAgentFaces, useFaces } from './parts';
 import {
@@ -454,6 +454,7 @@ export function People({ open }: { open?: string }) {
       )}
     </Section>
     {mayEdit && <Joining v={v} />}
+    <RetiredRuleOverrides v={v} />
     <LeftPeople v={v} />
     {v.you === 'owner' && <DirectorySync />}
     </>

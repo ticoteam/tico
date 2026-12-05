@@ -49,6 +49,9 @@ def test_migration_copies_pools_exact_choices_and_effective_grants_for_placed_ag
     with api.app.state.store.transaction() as c:
         c.execute("DROP TABLE agent_subscriptions")
         c.execute("DROP INDEX model_subscriptions_pool")
+        had_parent = "parent_id" in {r[1] for r in c.execute("PRAGMA table_info(credential_grants)")}
+        if not had_parent:
+            c.execute("ALTER TABLE credential_grants ADD COLUMN parent_id TEXT")
         bot, coworker, out, ownerless, unplaced = (
             bot_id(c, slug) for slug in ("ops", "cpo", "finance", "doc-updater", "product-design")
         )
@@ -94,6 +97,8 @@ def test_migration_copies_pools_exact_choices_and_effective_grants_for_placed_ag
                 (H.new_id(), name, "bot:" + subject, H.now(), revoked),
             )
         MIGRATION.up(c)
+        if not had_parent:
+            c.execute("ALTER TABLE credential_grants DROP COLUMN parent_id")
         chosen = paid_by.picks(c, bot)
         assert (chosen["claude"]["kind"], chosen["claude"]["person"], chosen["claude"]["subscription_id"]) == (
             "pool",

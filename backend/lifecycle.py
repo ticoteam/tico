@@ -218,6 +218,11 @@ def _reports_to(c, value, seat_id=""):
     bot = H.resolve_bot(c, slug) if slug else None
     if not bot or bot.get("state") == "archived":
         raise Problem("not_found", "Reports-to bot was not found", 404)
+    from . import bot_access as BA
+
+    parent_access = c.execute("SELECT access FROM bot_config WHERE bot=?", (bot["id"],)).fetchone()
+    if parent_access and BA.is_private_raw(parent_access["access"]):
+        raise Problem("private_manager", "A private bot cannot have direct reports", 422)
     return bot["id"]
 
 
@@ -509,15 +514,16 @@ def all_seats(c):
 
 def chart_seats(c, roster, employees, archived=(), may_see=lambda slug: True):
     """The open seats as the sidebar's team chart draws them (GET /api/humans): each with its title, job description and
-    where it hangs. One under a bot the caller may not see hangs from the nearest thing above that bot they may, as
-    that bot's own reports do on the chart."""
+    where it hangs. Private bots are leaf-only; unseen bots are still skipped as defense-in-depth."""
     from . import people as P
 
     every, out, bare = all_seats(c), [], True
     for row in every.values():
         if row["closed_at"]:
             continue
-        parent, seen = org_parent(row, roster, employees, archived, every, bare), set()
+        parent = org_parent(row, roster, employees, archived, every, bare)
+        # Defense-in-depth: never hang an open seat beneath a bot the caller cannot see.
+        seen: set[str] = set()
         while parent.startswith("b:") and parent not in seen and not may_see(parent[2:]):
             seen.add(parent)
             parent = P.org_parent("bot", parent[2:], roster, employees, archived, bare)

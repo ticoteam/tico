@@ -436,6 +436,11 @@ def submit_linked(conn: "sqlite3.Connection", file_id: str, version: int | None,
         name = str(document)
         if made := submit(conn, task_id, name, file_id, version, by):
             submitted[(task_id, name)] = made
+    if version is None:
+        # Archive or permanent page deletion (file_library.purge_rows) withdraws open Page access requests immediately.
+        from . import access_requests
+
+        access_requests.settled(conn, resource_type="page", resource_id=file_id, actor=by)
     return submitted
 
 

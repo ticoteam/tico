@@ -573,7 +573,7 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
         grant = Creds.effective_grant(c, cid, actor)
         if grant is not None:
             level = str(grant["access_level"] or crow["access_level"] or "read_write")
-            source = "Inherited grant" if grant["parent_id"] else "Direct grant"
+            source = "Direct grant"
         elif cid not in explicit_cids:
             level = "read"
             source = "Everyone can read"
@@ -1304,7 +1304,7 @@ def _evaluate_actor_on_resource(
         elif check_action == "manage":
             source = "Credential creator" if is_creator else "Credential admin"
         elif grant is not None:
-            source = "Inherited grant" if grant["parent_id"] else "Direct grant"
+            source = "Direct grant"
         elif group_grant is not None:
             source = "Group grant"
         elif default_read_hit:
@@ -1682,9 +1682,11 @@ def _requests_view(c: Any, auth: Auth, settings: Any, vault: Any, who: Identity,
         else:
             needs_unblock_flag = r["state"] == "open" or (r["state"] == "granted" and bool(r["auto_approved"]))
             if is_recipient or is_party:
-                live_unblock = bool(needs_unblock_flag and vault is not None and AR.may_unblock(c, who, r, vault, auth))
+                live_unblock = bool(
+                    needs_unblock_flag and vault is not None and AR.may_unblock(c, who, r, vault, auth, for_grant=False)
+                )
             else:
-                live_unblock = bool(vault is not None and AR.may_unblock(c, who, r, vault, auth))
+                live_unblock = bool(vault is not None and AR.may_unblock(c, who, r, vault, auth, for_grant=False))
                 if not live_unblock:
                     return False
 
@@ -1704,8 +1706,20 @@ def _requests_view(c: Any, auth: Auth, settings: Any, vault: Any, who: Identity,
             if not _can_read_request_task(str(r["task_id"])):
                 reason_out = ""
 
-        can_decide = r["state"] == "open" and live_unblock
-        can_grant_read_only = bool(can_decide and r["level"] == "read_write")
+        if r["resource_type"] == AR.TOOL:
+            can_grant_full = bool(
+                r["state"] == "open" and vault is not None and AR.may_unblock(c, who, r, vault, auth, for_grant=True)
+            )
+            can_decide = can_grant_full
+            can_grant_read_only = bool(
+                r["state"] == "open"
+                and r["level"] == "read_write"
+                and vault is not None
+                and AR.may_unblock(c, who, r, vault, auth, for_grant=True, level="read")
+            )
+        else:
+            can_decide = r["state"] == "open" and live_unblock
+            can_grant_read_only = bool(can_decide and r["level"] == "read_write")
         can_take_back = bool(r["state"] == "granted" and r["auto_approved"] and live_unblock)
         bot_info = H.bot(c, H.actor_id(subj)) if subj.startswith("bot:") else None
         subj_name = (bot_info.get("display_name") or bot_info.get("slug")) if bot_info else subj

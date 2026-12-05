@@ -826,10 +826,6 @@ def _attachment_authority(c, auth, rid, bot):
         return "meeting_requires_human_contact"
     if not auth.bot_access(c, initiator, bot)["write"]:
         return "bot_write_access_revoked"
-    # The runner message is Tico-delivered, but contact policy belongs to the human who
-    # attached the bot. This prevents that transport from silently creating bot contact.
-    if not auth.bot_contact(c, initiator, bot, kind="message"):
-        return "bot_contact_policy"
     return None
 
 
