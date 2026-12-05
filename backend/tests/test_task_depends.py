@@ -210,18 +210,6 @@ def test_a_blocked_task_holds_no_slot_and_is_not_handed_on(c):
     assert (E.task(c, blocked)["visit"].get("level") or "owner") == "owner"
 
 
-def test_a_blocked_task_leaves_its_person_owners_plate(c):
-    """Its own work leaves the load ask ingest weighs (`own_work`); it was never in Needs you, which holds only asks."""
-    build(c)
-    X.pipeline(c)  # General: To do, the assignee's
-    blocker = task(c, "Part 1")
-    mine = X.new_task(c, X.ANA, "Write the copy", assignee=X.ANA)["id"]
-    assert any(item.get("task_id") == mine for item in W.needs(c, X.ANA, own_work=True))
-    assert not any(item.get("task_id") == mine for item in W.needs(c, X.ANA))
-    TR.relate(c, X.ANA, mine, blocker, "depends_on")
-    assert not any(item.get("task_id") == mine for item in W.needs(c, X.ANA, own_work=True))
-
-
 def blocked_since(c, task_id, minutes):
     """The task entered its stage and its dependency was written `minutes` ago."""
     at = H.shift(H.now(), minutes=-minutes)
@@ -318,11 +306,11 @@ def test_a_person_owner_is_sent_nothing_when_a_dependency_is_taken_off(c):
     blocker = task(c, "Part 1")
     mine = X.new_task(c, X.ANA, "Write the copy", assignee=X.ANA)["id"]
     TR.relate(c, X.ANA, mine, blocker, "depends_on")
-    assert not any(item.get("task_id") == mine for item in W.needs(c, X.ANA, own_work=True))
+    assert D.blocked(c, mine)
     sent = c.execute("SELECT count(*) FROM messages").fetchone()[0]
     TR.relate(c, X.ANA, mine, blocker, "depends_on", remove=True)
     assert c.execute("SELECT count(*) FROM messages").fetchone()[0] == sent
-    assert any(item.get("task_id") == mine for item in W.needs(c, X.ANA, own_work=True))
+    assert not D.blocked(c, mine)
 
 
 def test_a_dependency_holds_only_until_its_task_first_ends(c):

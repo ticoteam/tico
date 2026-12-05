@@ -261,34 +261,6 @@ def readout(c, settings, days=7, at=None, monitor_id=None):
                 "answers": {q: dict(sorted(v.items())) for q, v in sorted(row["answers"].items())},
             }
         )
-    # Ask ingest's own outcomes (backend/ask_ingest.py): through, merged, refused (SENT_BACK or FYI), failed open,
-    # and how many a person let through. Counts only; the items are the person's to read.
-    # Each of the set's judge calls is reconciled to its item row, or a named reason, or counted as unexplained.
-    from .ask_ingest import QUESTION_SET, outcome_counts, reconcile
-
-    gate = outcome_counts(c, stamp(start), stamp(end))
-    recon = reconcile(c, stamp(start), stamp(end))
-    if gate["outcomes"] or recon["calls"] or recon["no_call"]:
-        row = next((r for r in out if r["set"] == QUESTION_SET), None)
-        if row is None:
-            row = {
-                "set": QUESTION_SET,
-                "versions": [],
-                "calls": 0,
-                "jev": 0,
-                "decision_model": 0,
-                "fallback": 0,
-                "tiers": {},
-                "failed": {},
-                "jev_share": None,
-                "decision_model_share": None,
-                "cost_usd": 0.0,
-                "ceiling_priced": 0,
-                "answers": {},
-            }
-            out.append(row)
-        row["gate"] = gate
-        row["reconcile"] = recon
     calls = sum(r["calls"] for r in out)
     native = sum(r["jev"] for r in out)
     decisions = sum(r["decision_model"] for r in out)
@@ -354,21 +326,6 @@ def text(data):
             lines.append(f"  {qid}: " + ", ".join(f"{value} {n}" for value, n in values.items()))
         if row["calls"] and not row["answers"] and row["set"] != OTHER_LABELS:
             lines.append("  answers: not kept in this set's audit")
-        if row.get("gate"):
-            gate = row["gate"]
-            if gate["outcomes"]:
-                lines.append(
-                    "  outcomes: "
-                    + ", ".join(f"{k} {n}" for k, n in gate["outcomes"].items())
-                    + f"; let through {gate['let_through']}"
-                )
-        if row.get("reconcile"):
-            rec = row["reconcile"]
-            named = "".join(f", {k} {n}" for k, n in rec["reasons"].items())
-            lines.append(
-                f"  calls reconciled: {rec['calls']} = {rec['landed']} with an item row{named}; "
-                f"unexplained {rec['unexplained']}; rows with no call {rec['no_call']}"
-            )
     if total["calls"]:
         lines.append(
             f"All sets: {total['calls']} calls, {_usd(total['cost_usd'])}; Decision model answered "

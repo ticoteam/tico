@@ -9,7 +9,6 @@ from . import models as M
 from .store import Problem
 from fastapi import Request
 from . import api_routing
-from . import ask_ingest
 from . import org_rule_check
 from . import updates
 from . import views
@@ -388,7 +387,7 @@ def reply(request: Request, cid: str, body: M.ChatCreate, deps: Injected):
         defer_for=body.defer_for,
     )
     # The same checks as `/messages`: a bot's message to this conversation is one message, however it is posted.
-    rc, ingest = message_checks(who, message) if target else (None, None)
+    rc = message_checks(who, message) if target else None
 
     def work(c):
         sent = message.model_copy(update={"to": _conversation_target(c, auth, who, cid)})
@@ -399,12 +398,10 @@ def reply(request: Request, cid: str, body: M.ChatCreate, deps: Injected):
             recipients = rule_message_audience(c, who, sent)
             place = org_rule_check.place_for(c, author, recipients, sent.conversation_id or "") if author else None
             check = org_rule_check.changed(c, rc, author, "message", recipients, place=place)
-        if ingest and sent.to != target:
-            ask_ingest.skipped(c, ingest, "target")  # judged for the first recipient, delivered to another
-        out = message_write(c, who, sent, check, ingest if sent.to == target else None)
+        out = message_write(c, who, sent, check)
         if out.get("held"):
             return out
         extra = {k: out.pop(k) for k in ("rule_warning",) if k in out}
         return {"message": out, **extra}
 
-    return ask_ingest.judged(store, ingest, lambda: mutate(request, body, work))
+    return mutate(request, body, work)

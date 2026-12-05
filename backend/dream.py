@@ -8,15 +8,13 @@ session resumes across the one ❓ it may put to its requester on the task's cha
 task, and the panel filters them by this task. Nothing is stored here beyond the task.
 
 What makes a task a dream is the `dream.start` event this route writes on it, with the person as its actor: labels
-are anyone's to edit, but only this route writes that event. A hand-labelled task is never a dream, so its question
-still goes through ask ingest. A dream's question skips ask ingest (backend/ask_ingest.py): the person started it to
-be asked.
+are anyone's to edit, but only this route writes that event. A hand-labelled task is never a dream.
 
 An auto dream (backend/dream_auto.py) is the same task, queued by the Maintenance pass with its wake held on the release
 policy: it starts while the bot's cache is warm, on a fork of the bot's latest session. Its marker is a `dream.auto` event
 under the system actor, and its instructions open with the reason line the pass wrote. Its requester is Tico (it is
 routine upkeep, `tasks.routine`), while the person it is filed for (the bot's manager, else the owner) files and routes
-it and is the one its questions go to; those questions go through the same exemption.
+it and is the one its questions go to.
 """
 
 import json
@@ -134,16 +132,6 @@ def stateless(c, bot):
     return H.stateless(config) or bool(original and H.stateless(declared(c, original)))
 
 
-def started_here(c, row):
-    """Whether dream_start filed this task: its `dream.start` event, written by the person who requested it."""
-    return bool(
-        c.execute(
-            "SELECT 1 FROM events WHERE actor=? AND action=? AND target=? LIMIT 1",
-            (row["requester_id"], MARK, row["id"]),
-        ).fetchone()
-    )
-
-
 def auto_event(c, row):
     """The `dream.auto` event that started this task, as its detail (the reason line), or None for a person's dream."""
     found = c.execute(
@@ -153,14 +141,6 @@ def auto_event(c, row):
     if not found:
         return None
     return json.loads(found[0]) if found[0] else {}
-
-
-def exempt(c, row):
-    """A dream's question to the person who started it is never judged by ask ingest: they asked to be asked. The
-    label alone does not count; a bot can put it on any task. An auto dream (Tico its requester) counts by its event."""
-    if not row:
-        return False
-    return auto_event(c, row) is not None or (H.is_human(row.get("requester_id") or "") and started_here(c, row))
 
 
 # A finished dream counts as the bot's last one only when it ran: an auto dream skipped at its release deadline (no warm

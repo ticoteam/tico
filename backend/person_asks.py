@@ -62,6 +62,21 @@ def gated(who: Any, assistant_bot: str = "") -> bool:
     )
 
 
+def manager_of(conn: "sqlite3.Connection", bot_actor: str) -> tuple[str | None, str]:
+    """The bot's manager from the org chart (`bot_config.reports_to`): (actor, name), or (None, '') when it has none
+    or names a bot this company no longer has."""
+    H = _h()
+    row: Any = conn.execute("SELECT reports_to FROM bot_config WHERE bot=?", (H.actor_id(bot_actor),)).fetchone()
+    target = str((row["reports_to"] if row else "") or "")
+    if not target:
+        return None, ""
+    actor = str(target if H.actor_kind(target) else H.bot_actor(target))
+    if is_bot(actor):
+        found: Any = H.bot(conn, H.actor_id(actor))
+        return (actor, str(found.get("display_name") or H.actor_id(actor))) if found else (None, "")
+    return actor, str(H.person_name(conn, H.actor_id(actor)) or H.actor_id(actor))
+
+
 def owner_bot(conn: "sqlite3.Connection", bot: str | None) -> str | None:
     """`bot` as an actor when it is a bot this company has, set up and not archived, else None."""
     if not bot or not is_bot(bot):

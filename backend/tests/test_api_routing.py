@@ -355,7 +355,6 @@ MOVED += (
     "account_routes",
     "api_tools",
     "archive",
-    "ask_ingest",
     "assistant_changes",
     "assistant_share",
     "automation_overview",

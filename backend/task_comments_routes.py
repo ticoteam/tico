@@ -86,7 +86,6 @@ def wire(
             bot,
             replay["task"],
             M.TaskComment.model_validate(replay["body"]),
-            ingest,
             org_rule_check.decided(gate),
         )
 
@@ -103,7 +102,7 @@ def wire(
     def rule_replay_question(c, bot, hold, replay, ingest, gate=None):
         text = replay["body"].get("text") or ""
         return _question_write(
-            app, auth, services, c, bot, replay["task"], text, replay["to"], org_rule_check.decided(gate), ingest
+            app, auth, services, c, bot, replay["task"], text, replay["to"], org_rule_check.decided(gate)
         )
 
 
@@ -270,7 +269,7 @@ def _addressed_bot(c, who, row, text, replied):
     return next((a for a, _ in found if H.is_bot(a) and H.task_private_readable(c, a, row)), None)
 
 
-def _comment_write(app, auth, s, c, who, tid, body, ingest=None, rc=None, reader=None, ask_to=None):
+def _comment_write(app, auth, s, c, who, tid, body, rc=None, reader=None, ask_to=None):
     """One task comment, as `POST /api/v2/tasks/{tid}/comments` writes it and Send anyway replays it. `ask_to`: the
     person a ❓ on it will ask (`question_write`), who is in its audience too."""
     reader = reader or who
@@ -545,7 +544,7 @@ def task_comment(request: Request, tid: str, body: M.TaskComment, deps: Injected
     result = mutate(
         request,
         body,
-        lambda c: _comment_write(request.app, auth, s, c, who, tid, sent, None, rc, request.state.identity),
+        lambda c: _comment_write(request.app, auth, s, c, who, tid, sent, rc, request.state.identity),
     )
     if body.attachments:
         request.app.state.file_metadata.wake.set()  # a chat file shared here is a new task copy: preview it now
@@ -624,13 +623,13 @@ def task_question_take_back(request: Request, tid: str, deps: Injected):
     return mutate(request, M.Empty(), write)
 
 
-def _question_write(app, auth, s, c, who, tid, text, to, rc, ingest=None, choices=()):
+def _question_write(app, auth, s, c, who, tid, text, to, rc, choices=()):
     """A ❓ on a task's chat, as the route writes it and Send anyway replays it: the comment, then its mark, in one
     transaction. A Block or Escalate rule it breaks refuses it back to the bot, nothing written or held
     (task_rule_gate.refuse_question); a hold from before (with no choices) still replays here. `choices`: its
     suggested answers."""
     question_marks.clean_choices(c, who.actor, choices)  # refused before anything is written
-    done = _comment_write(app, auth, s, c, who, tid, M.TaskComment(text=text), ingest, rc, who, ask_to=to)
+    done = _comment_write(app, auth, s, c, who, tid, M.TaskComment(text=text), rc, who, ask_to=to)
     said = done.get("comment") or {}
     if not said.get("id"):
         return done

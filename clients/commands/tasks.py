@@ -58,9 +58,9 @@ def same_people(readers, shared):
     "you need and what happens after, at most 40 words, with no ids, hashes, file paths, s3:// links or tool names "
     "(\"PR #1555\" is fine; refused otherwise), e.g. \"Approve the video tool trial for Thursday? If yes, I'll send "
     "the invite.\" Details go below. It starts in the first stage of its pipeline (General when none is named). "
-    "`dry_run` reports the checks a create would fail and writes nothing. A person’s asking criteria can refuse "
-    "the write as ask_refused, with the reason and fix; no task is created. To ask a person on your own "
-    "task, use tico_task_ask. Access: tico_access_request.",
+    "`dry_run` reports the checks a create would fail and writes nothing. The Task Creation Rule or the person's "
+    "task limit can refuse the write as ask_refused, with the reason and fix; no task is created. To ask a person "
+    "on your own task, use tico_task_ask. Access: tico_access_request.",
     {
         "owner": _s(
             "Who does it: a bot slug, a person id, or `me`. Left out, a pipeline's first stage that picks from several "

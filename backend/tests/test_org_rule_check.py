@@ -898,7 +898,7 @@ def test_a_check_decide_could_not_make_delivers_under_warn_and_holds_under_block
     elif how == "budget":
         api.app.state.store.settings.decisions_monthly_usd = 1.0
         with api.app.state.store.transaction() as c:
-            H.event(c, H.TICO_ACTOR, "judge.spend", "person-ask-ingest@1", {"cost_usd": 5.0})
+            H.event(c, H.TICO_ACTOR, "judge.spend", "task-creation-rule@2", {"cost_usd": 5.0})
     else:
         judge.fail = RuntimeError("provider down")
     got = say(api, "Our favorite color is gold")
@@ -946,7 +946,7 @@ def test_a_spent_decisions_cap_stops_rule_checks(ruled):
     store = api.app.state.store
     store.settings.decisions_monthly_usd = 1.0
     with store.transaction() as c:
-        H.event(c, H.TICO_ACTOR, "judge.spend", "person-ask-ingest@1", {"cost_usd": 5.0})
+        H.event(c, H.TICO_ACTOR, "judge.spend", "task-creation-rule@2", {"cost_usd": 5.0})
     got = say(api, "Our favorite color is gold")
     assert "held" not in got and judge.calls == [] and len(bodies(api, "favorite color is gold")) == 1
     assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["budget"]
@@ -959,7 +959,7 @@ def test_a_decisions_cap_spent_while_a_check_waits_its_turn_is_the_budget_too(ru
     store = api.app.state.store
     store.settings.decisions_monthly_usd = 1.0
     with store.transaction() as c:  # under the cap, but with no room for one more call's most
-        H.event(c, H.TICO_ACTOR, "judge.spend", "person-ask-ingest@1", {"cost_usd": 0.999995})
+        H.event(c, H.TICO_ACTOR, "judge.spend", "task-creation-rule@2", {"cost_usd": 0.999995})
     got = say(api, "Our favorite color is gold")
     assert "held" not in got and judge.calls == [] and len(bodies(api, "favorite color is gold")) == 1
     assert [json.loads(e["detail"])["reason"] for e in events(api, "rules.unchecked")] == ["budget"]
@@ -1516,7 +1516,7 @@ def test_a_draft_matching_45_rules_is_checked_in_2_calls_each_rule_once(ruled):
     assert [json.loads(e["detail"])["questions"] for e in events(api, "judge.call")] == [40, 5]
 
 
-def test_rule_checks_and_ask_ingest_count_their_own_daily_calls(ruled, monkeypatch):
+def test_rule_checks_and_other_decide_calls_count_their_own_daily_calls(ruled, monkeypatch):
     api, _ = ruled
     from backend import judge as B
     from backend import limits
@@ -1526,7 +1526,7 @@ def test_rule_checks_and_ask_ingest_count_their_own_daily_calls(ruled, monkeypat
     monkeypatch.setitem(limits.CEILINGS, B.DECIDE_CALL, {"day": 1})
     assert isinstance(K.reserve_rules(store, False, 1), list)
     assert isinstance(K.reserve_rules(store, False, 1), limits.Limited)
-    # Filling decide.rules does not consume decide.call (used by ask ingest, postal, etc.).
+    # Filling decide.rules does not consume decide.call (used by postal and other Decide callers).
     assert isinstance(B.reserve_call(store, H.TICO_ACTOR, B.DECIDE_CALL), str)
     assert isinstance(B.reserve_call(store, H.TICO_ACTOR, B.DECIDE_CALL), limits.Limited)
     with store.read() as c:

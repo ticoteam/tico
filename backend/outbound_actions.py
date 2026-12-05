@@ -36,7 +36,7 @@ from pydantic import Field
 
 from . import background, channel_hooks, outbound_email, outbound_slack
 from . import outbox as _O
-from . import api_routing, task_asks
+from . import api_routing, person_asks, task_asks
 from .api_answers.outbound_actions import (
     OutboundActionDetail,
     OutboundActionList,
@@ -193,8 +193,6 @@ def _mod(name: str) -> Any:
         from . import lifecycle as found
     elif name == "org_rule_check":
         from . import org_rule_check as found
-    elif name == "ask_ingest":
-        from . import ask_ingest as found
     elif name == "api_tools":
         from . import api_tools as found
     elif name == "issue_sync":
@@ -350,7 +348,7 @@ def _people_for(c: Any, actor: str) -> list[str]:
 
     found: list[str | None] = []
     if H.is_bot(actor):
-        found.append(_mod("ask_ingest").manager_of(c, actor)[0])
+        found.append(person_asks.manager_of(c, actor)[0])
     default = H.default_human(c)
     found.append(H.human_actor(default) if default else None)
     return [p for p in dict.fromkeys(found) if p and H.is_human(p) and R.active_person(c, p)]

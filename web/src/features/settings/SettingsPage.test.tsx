@@ -17,7 +17,6 @@ import { loadSection } from './main';
 import { AddPersonButton } from './People';
 import {
   accessQuery,
-  askQuery,
   computersQuery,
   contactTypeQuery,
   contactTypesQuery,
@@ -1175,28 +1174,6 @@ describe('Settings › People: joining, left and adds @s1073', () => {
     expect(sent).toEqual([]);
     expect(await run('settings.setJoining', { allowed: [], domains: [] }, { via: 'tico' })).toMatchObject({ ok: true });
     expect(sent[0]).toMatchObject({ url: '/api/v2/access/allow', method: 'PUT', body: { allowed: [], allowed_domains: [] } });
-  });
-});
-
-describe('Settings › Tasks @s1077', () => {
-  const RULES = { mode: 'on', budget: 10, criteria: ['Spending', 'Hiring'], own: false };
-
-  it('what agents may ask: Screen asks saves your own rules, Everyone saves the team default', async () => {
-    const ASK = { settings: RULES, team: { ...RULES, own: true }, may_edit_team: true };
-    serve((url, method) => (method === 'GET' && url === '/api/v2/ask-ingest/settings' ? ok(ASK) : undefined));
-    queryClient.setQueryData(askQuery.queryKey, ASK);
-    show(<SettingsPage section="tasks" />, '/settings/tasks');
-    const ask = await screen.findByRole('region', { name: 'What agents may ask' });
-    fireEvent.click(within(ask).getByRole('switch', { name: 'Screen asks' }));
-    await waitFor(() =>
-      expect(sent.at(-1)).toMatchObject({ url: '/api/v2/ask-ingest/settings', method: 'PUT', body: { mode: 'off', budget: 10, criteria: ['Spending', 'Hiring'], team: false } }),
-    );
-    fireEvent.click(within(ask).getByRole('button', { name: 'Everyone' }));
-    fireEvent.change(within(ask).getByRole('spinbutton', { name: 'Tighten after' }), { target: { value: '25' } });
-    fireEvent.keyDown(within(ask).getByRole('spinbutton', { name: 'Tighten after' }), { key: 'Enter' });
-    await waitFor(() => expect(sent.at(-1)).toMatchObject({ method: 'PUT', body: { budget: 25, team: true } }));
-    const lines = screen.getByRole('region', { name: /Ask me about/ });
-    expect(within(lines).getByTitle('Spending')).toBeTruthy();
   });
 });
 
