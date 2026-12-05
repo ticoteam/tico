@@ -490,15 +490,19 @@ link nothing is stopped: `would` marks an outcome that did not happen.
   spend the room that task writes, which fail closed, are held on.
   Email keeps its own judge exactly as before this PR, fallback provider included, and logs the rule ids
   its decision used with any unchecked reason.
-- **When.** A proxied write is judged after its destination is checked and pinned, before the key goes in; its event
-  goes in the same transaction as the call's own row. Reads, and read-only MCP calls sent to exactly the tool's MCP
-  address (the final URL), are never counted; the read-only hints this trusts belong to that tool as made (id, MCP
+- **When.** A proxied write is judged after its destination is checked and pinned, before the key goes in (a key that
+  goes in the query is put there only after the gate, and an MCP sign-in's access token is fetched only then); its
+  event goes in the same transaction as the call's own row. Reads, and read-only MCP calls sent to exactly the tool's
+  MCP address (the URL without the key's own query parameters), are never counted; the read-only hints this trusts belong to that tool as made (id, MCP
   address, created_at). A write that would not be made (no right, no usable Idempotency-Key or a replay of one, a
   paused endpoint, a duplicate email, a release already open) is not judged. A proxied write is judged with or without
   an Idempotency-Key (`tico tools call` sends one), and a retry under one is checked again, so it never gets past a
   refusal: the same names are the cached verdict (no second call), and a retry within a day with the same outcome logs
-  no second event. A POST over 1 MB to the tool's MCP address that no Read-authorization parse read is recorded unchecked,
-  never counted as a write; other large POSTs keep the name-only check, and a batch is read up to its first 50 calls. A
+  no second event (a would-be event logged before never hides the first one carried out). A POST over 1 MB to the
+  tool's MCP address that no Read-authorization parse read is never judged: the strictest rule it meets decides it (a
+  Block or Escalate rule refuses it, else it is recorded unchecked). Other large POSTs keep the name-only check. A
+  batch's every kind of write is read, however long, then its reads up to 50 lines in all. A judge's verdict holds
+  when caching it fails. A
   webhook send that became eligible after its preflight is recorded unchecked. A report to Tico support is checked at
   its first delivery to HQ (the route's and Maintenance's alike), as the agent that asked (an OK'd report: the bot that asked for the OK, else the person's
   Assistant or Agent Ops sending it); its event goes with the ticket it makes, so one ticket is one event. A message on a

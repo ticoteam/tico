@@ -146,7 +146,8 @@ def test_a_link_check_makes_one_call_at_most(ruled, monkeypatch):
 def test_a_tool_links_check_stops_and_names_its_rules_while_an_informed_links_only_logs(ruled, monkeypatch):
     """A proxied tool's link is Enforced: a Block rule broken stops the write with the rule's words and its event has no
     `would`; a webhook's is Informed only and its event says what would have happened. Both checks stay advisory for
-    the budget. A retry under one Idempotency-Key logs one event per outcome, never a second of the same."""
+    the budget. A retry under one Idempotency-Key logs one event per outcome, never a second of the same, and a
+    would-be refusal logged before the link stopped writes never hides the first one carried out."""
     api, _ = ruled
     store = api.app.state.store
     made = rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block"})
@@ -161,13 +162,18 @@ def test_a_tool_links_check_stops_and_names_its_rules_while_an_informed_links_on
     assert "cannot wait" in L.refusal({**tool, "outcome": "held"}, "Close")
     with store.transaction() as c:
         L.record(c, hook)
+        H.event(c, "bot:ops", "rules.refused", "link:tool:close", {"key": L.key_digest("k1"), "would": True})
         for found in ({**tool, "key": "k1"}, {**tool, "key": "k1"}, {**tool, "key": "k1", "outcome": "passed"}):
             L.record(c, found)
     [(_, action, detail)] = link_events(api, "webhook")
     assert (action, detail["would"]) == ("rules.refused", True)
     tools = link_events(api, "tool:close")
-    assert [a for _, a, _ in tools] == ["rules.refused", "rules.passed"]
-    assert tools[0][2]["broken"] == [made["id"]] and "would" not in tools[0][2] and "texts" not in tools[0][2]
+    assert [(a, "would" in d) for _, a, d in tools] == [
+        ("rules.refused", True),
+        ("rules.refused", False),
+        ("rules.passed", False),
+    ]
+    assert tools[1][2]["broken"] == [made["id"]] and "texts" not in tools[1][2]
 
 
 def test_a_failure_to_log_leaves_the_write_as_it_was(ruled, monkeypatch):
@@ -408,7 +414,7 @@ def test_a_mail_decision_keeps_its_unchecked_reason_beside_a_directory_warning(r
     assert (found["rules"], found["unchecked"]) == (["r9"], "timeout")
 
 
-def test_a_large_mcp_batch_is_read_up_to_its_first_calls():
+def test_a_large_mcp_batch_is_read_up_to_its_first_calls_when_no_call_is_known_to_write():
     calls = [("tools/call", {"name": f"tool_{n}"}) for n in range(L.CALLS_READ + 10)]
     read = L.proxy_output("Close CRM", "POST", None, calls).split("\n")
     assert read[1] == f"(the first {L.CALLS_READ} of {L.CALLS_READ + 10} MCP calls)"

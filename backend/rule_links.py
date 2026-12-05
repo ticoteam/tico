@@ -99,21 +99,30 @@ def proxy_output(
     """What the check reads of a proxied write, names only: the tool's name and the HTTP method; for MCP calls (`calls`,
     tool_proxy.rpc_calls) each call's method and tool name; for a JSON object body its top-level key names. Never a
     value, the path, the query or a header. `body` is None when it is not read (over MAX_JUDGED). `writes(call)`: whether
-    a call may write; those are read first when a batch holds more than CALLS_READ."""
+    a call may write. Without it the check reads a batch's first CALLS_READ calls; with it, every call that may write
+    (each line once, however long the batch: none is left out) and then reads up to CALLS_READ lines in all. A batch
+    whose writes do not fit beside the rules in one call is too large to check, decided by the strictest rule it meets
+    (`outcome`)."""
     lines = [f"{method} to {tool_name}"]
     every: list[tuple[Any, Any]] = calls or []
-    if writes and len(every) > CALLS_READ:
-        # The calls that may write (`writes`) first, in their order, then the rest: a long run of reads never pushes a
-        # write out of the calls the check reads.
-        every = [call for call in every if writes(call)] + [call for call in every if not writes(call)]
-    listed = every[:CALLS_READ]  # a batch of any size is classified in full; the check reads its first CALLS_READ
-    if len(every) > CALLS_READ:
-        lines.append(f"(the first {CALLS_READ} of {len(every)} MCP calls)")
-    for called, params in listed:
+
+    def line(call: tuple[Any, Any]) -> str | None:
+        called, params = call
         named = _name(called, METHOD)
-        if named:
-            tool = _name(cast("dict[str, Any]", params).get("name")) if called == "tools/call" else None
-            lines.append(f"MCP {named}" + (f" {tool}" if tool else ""))
+        if not named:
+            return None
+        tool = _name(cast("dict[str, Any]", params).get("name")) if called == "tools/call" else None
+        return f"MCP {named}" + (f" {tool}" if tool else "")
+
+    if writes and len(every) > CALLS_READ:
+        wrote = list(dict.fromkeys(x for x in (line(call) for call in every if writes(call)) if x))
+        read = [x for x in (line(call) for call in every if not writes(call)) if x][: max(CALLS_READ - len(wrote), 0)]
+        lines.append(f"({len(every)} MCP calls: each kind that may write, then the first {len(read)} that only read)")
+        lines += wrote + read
+    else:
+        if len(every) > CALLS_READ:
+            lines.append(f"(the first {CALLS_READ} of {len(every)} MCP calls)")
+        lines += [x for x in (line(call) for call in every[:CALLS_READ]) if x]
     if body and not calls:
         try:
             data: Any = json.loads(body)
@@ -126,12 +135,12 @@ def proxy_output(
     return "\n".join(lines)
 
 
-def mcp_endpoint(tool: Any, forwarded: str) -> bool:
-    """Whether the final address a proxied call is forwarded to (its query, the key's own parameters included) is exactly
-    the tool's MCP server, trailing slash included: the one address the gate's MCP read exemption and the read-only
-    hints it trusts cover. A tool whose key goes in the query never matches: its writes are all checked."""
+def mcp_endpoint(tool: Any, address: str) -> bool:
+    """Whether the address a proxied call goes to (its query included, without the parameters the key goes in:
+    tool_proxy.without_key) is exactly the tool's MCP server, trailing slash included: the one address the gate's MCP
+    read exemption and the read-only hints it trusts cover."""
     url = str(tool.get("mcp_url") or "")
-    return bool(url) and forwarded == url
+    return bool(url) and address == url
 
 
 # ----------------------------------------------------------------------------- the check and its one event
@@ -185,6 +194,25 @@ def check_as(
     }
 
 
+def unread(store: Any, principal: str, sender: str, link: str, operation: str) -> Found:
+    """The outcome of an agent's write whose body was not read (an MCP POST over MAX_JUDGED: whether it writes, and
+    what, is unknown), decided as a write too large to check is: by the strictest rule it meets. A Block or an Escalate
+    rule refuses it on an Enforced link; with none (only Warn rules, or none in force) it goes unchecked."""
+    meets: list[Any] = ORC.meeting(store, principal)
+    stopping = [r for r in meets if r["if_broken"] in ("block", "escalate")]
+    found = unchecked(principal, sender, link, operation, "too_large")
+    if not stopping:
+        return found
+    strictest = max(stopping, key=lambda r: ORC.STRICT[r["if_broken"]])["if_broken"]
+    return {
+        **found,
+        "outcome": "refused" if strictest == "block" else "held",
+        "rules": sorted({str(r["id"]) for r in meets}),
+        "broken": sorted(str(r["id"]) for r in stopping),
+        **({"texts": {str(r["id"]): str(r["text"]) for r in stopping}} if enforced(link) else {}),
+    }
+
+
 def stops(found: Found | None) -> bool:
     """Whether a checked write on an Enforced link is not made: a Block or an Escalate rule broken."""
     return bool(found) and enforced(found["link"]) and found["outcome"] in ("refused", "held")
@@ -195,9 +223,12 @@ def refusal(found: Found, name: str) -> str:
     Escalate rule refuses it too: a proxied call has no hold to wait in for review."""
     texts: dict[str, str] = found.get("texts") or {}
     quoted = "; ".join(f"'{texts[r]}'" if texts.get(r) else r for r in found["broken"]) or "an org rule"
-    why = "is too long to check against" if found["unchecked"] == "too_large" else "breaks"
+    large = found["unchecked"] == "too_large"
+    why = "is too large to check against" if large else "breaks"
     rules = "rules" if len(found["broken"]) > 1 else "rule"
     told = f"This write to {name} was refused before it was sent: it {why} the org {rules} {quoted}."
+    if large:
+        told += " Send it as smaller calls (under 1 MB, fewer MCP calls in one batch) so each can be checked."
     if found["outcome"] == "held":
         told += " The rule asks for review, and a tool call cannot wait for one: ask a person to make it."
     return told + " An owner or an admin can change the rule in Rules."
@@ -250,14 +281,26 @@ def key_digest(key: str) -> str:
     return hashlib.sha256(str(key).encode()).hexdigest()[:32]
 
 
-def logged(c: Any, actor: str, link: str, key: str, actions: tuple[str, ...] = OUTCOMES) -> bool:
+def logged(
+    c: Any, actor: str, link: str, key: str, actions: tuple[str, ...] = OUTCOMES, would: bool | None = None
+) -> bool:
     """Whether `actor`'s write on `link` under Idempotency-Key `key` already has an outcome event among `actions`
-    (within KEY_DAYS): a retry, which logs no second one. One seek on events_action_target per action."""
+    (within KEY_DAYS): a retry, which logs no second one. `would`: only an event that was (True) or was not (False) a
+    would-be outcome counts, so a logged would-be refusal never hides the first one carried out. One seek on
+    events_action_target per action."""
+    marked = "" if would is None else " AND ifnull(json_extract(detail, '$.would'), 0)=?"
     return bool(
         c.execute(
             f"SELECT 1 FROM events WHERE action IN ({','.join('?' * len(actions))}) AND target=? AND created_at>=? "
-            "AND actor=? AND json_extract(detail, '$.key')=? LIMIT 1",
-            (*actions, "link:" + link, H.shift(H.now(), days=-KEY_DAYS), actor, key_digest(key)),
+            "AND actor=? AND json_extract(detail, '$.key')=?" + marked + " LIMIT 1",
+            (
+                *actions,
+                "link:" + link,
+                H.shift(H.now(), days=-KEY_DAYS),
+                actor,
+                key_digest(key),
+                *(() if would is None else (int(would),)),
+            ),
         ).fetchone()
     )
 
@@ -281,10 +324,10 @@ def record(c: Any, found: Found | None, stopped: bool = False) -> Any:
     # Not judged (or the judge out) and nothing found: its own outcome, counted apart from a write that passed.
     action = "rules.unchecked" if found["unchecked"] and found["outcome"] == "passed" else "rules." + found["outcome"]
     if found.get("key"):
-        # The caller's Idempotency-Key, as a digest: a retry under it within KEY_DAYS with the same outcome logs no
-        # second event.
+        # The caller's Idempotency-Key, as a digest: a retry under it within KEY_DAYS with the same outcome, carried out
+        # or not alike, logs no second event.
         detail["key"] = key_digest(found["key"])
-        if logged(c, found["actor"], found["link"], found["key"], (action,)):
+        if logged(c, found["actor"], found["link"], found["key"], (action,), bool(detail.get("would"))):
             return None
     c.execute("SAVEPOINT rule_link")
     try:
