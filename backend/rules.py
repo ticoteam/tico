@@ -47,12 +47,13 @@ import contextvars
 import json
 import logging
 import sqlite3
+from contextlib import contextmanager
 from typing import NamedTuple, Optional
 
 from fastapi import Request
 
 from . import api_routing
-from . import event_catalog as CAT, hubdb as H, templating, tico_notices, task_trigger_rules as TTR
+from . import event_catalog as CAT, hubdb as H, templating, tico_notices
 from .store_hooks import OFF, NotRegistered, Off, StoreHooks
 from .migrations import renames
 from .api_contract import api_v2
@@ -837,7 +838,22 @@ def claimed_rule(msg, job=None):
 # ----------------------------------------------------------------------------- ask and action
 # While a rule's action runs, what it writes is judged as news: an action never starts another action or ask.
 _CARRYING = contextvars.ContextVar("rule_carrying", default=False)
+# Whether a rule's action is writing now: a write it makes sets off no stage rule (stage_rules.from_rule).
+_ACTING = contextvars.ContextVar("rule_acting", default=False)
 ASKED = "rule.ask"
+
+
+@contextmanager
+def from_action():
+    token = _ACTING.set(True)
+    try:
+        yield
+    finally:
+        _ACTING.reset(token)
+
+
+def acting():
+    return _ACTING.get()
 
 
 def carry_out(conn, decision, actor, target, kind, refs, body, conv):
@@ -856,7 +872,7 @@ def carry_out(conn, decision, actor, target, kind, refs, body, conv):
     try:
         tid = H.message_task_id({"refs": refs or {}}, conv)
         row = H.task(conn, tid) if tid else None
-        with TTR.from_action(decision.rule):
+        with from_action():
             if decision.outcome == ASK:
                 _ask(conn, decision, row, actor, body, target, conv)
             else:
@@ -1341,7 +1357,6 @@ def _run_create_task(conn, rule_id, by, params, values, *, event, subject, revis
             return {**result, "ok": True, "detail": waits}
     conn.execute("SAVEPOINT rule_task")
     try:
-        private = True if event in TTR.TRIGGERS and task and H.task_private(conn, task) else None
         row = H.task_create(
             conn,
             by or H.TICO_ACTOR,
@@ -1350,19 +1365,7 @@ def _run_create_task(conn, rule_id, by, params, values, *, event, subject, revis
             H.bot_actor(slug),
             lint=False,
             deduplicate=False,
-            private=private,
         )
-        if event in TTR.TRIGGERS and task:
-            from . import task_relations as TR
-
-            TR.relate(
-                conn,
-                H.TICO_ACTOR,
-                row["id"],
-                task["id"],
-                mover=True,
-                note=f"Trigger: {event}. Action: create task. Rule {rule_id}",
-            )
         conn.execute("RELEASE rule_task")
     except Exception as exc:  # noqa: BLE001 - the rule's other rows still run
         conn.execute("ROLLBACK TO rule_task")
@@ -1599,7 +1602,7 @@ def _judge_event(conn, event, ctx, actor):
         elif outcome == ASK:
             ok, detail = _event_ask(conn, row, name, params, values, ctx)
         elif outcome == ACTION and (run := event_runner(conn, params.get("action"))) is not None:
-            with TTR.from_action(row["id"]):
+            with from_action():
                 found = run(
                     conn,
                     row["id"],
@@ -1653,7 +1656,7 @@ def prune_events(conn):
 
 
 # ----------------------------------------------------------------------------- reading
-def view(row, conn=None):
+def view(row):
     """A table row as the API shows it."""
     return {
         "id": row["id"],
@@ -1673,7 +1676,6 @@ def view(row, conn=None):
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "revision": row["revision"],
-        **(TTR.state(conn, row["id"]) if conn is not None and row["event"] in TTR.TRIGGERS else {}),
     }
 
 

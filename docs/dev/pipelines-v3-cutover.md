@@ -118,8 +118,8 @@ caller does these, and none may be skipped:
 | On | Effect |
 |---|---|
 | any move | one `history_events` row; cancel wakes queued for bots that no longer have the turn; wake the new owner |
-| a new stage | `task.step_changed` to the task trigger rules, the outgoing webhooks and the automations |
-| done, closed, reopened | `task.done`, `task.closed`, `task.reopened` to the same three; `reconnects.moved` |
+| a new stage | `task.step_changed` to the outgoing webhooks and the automations |
+| done, closed, reopened | `task.done`, `task.closed`, `task.reopened` to the same two; `reconnects.moved` |
 | done, closed, reopened | `rule_due.on_task_status`, with the actor whose act caused it |
 | done, closed | `RT.turn_result` (the run view) |
 | done, closed | `delivery.task_closed` (deferred deliveries for the task are dropped) |

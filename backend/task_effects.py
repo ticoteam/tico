@@ -95,12 +95,8 @@ def _event_name(old: str, new: str) -> str | None:
 
 
 def _publish(conn: "sqlite3.Connection", name: str, row: Row, actor: str, change: Row, revision: str | None) -> None:
-    """One event for the task trigger rules, the outgoing webhooks and the automations."""
+    """One event for the outgoing webhooks and the automations."""
     H = _h()
-    from . import task_trigger_rules
-
-    triggers: Any = task_trigger_rules
-    triggers.enqueue(conn, name, row["id"], actor, revision, field=change["field"], new=change["to"])
     facts: Row = {
         "id": row["id"],
         "title": row.get("title"),

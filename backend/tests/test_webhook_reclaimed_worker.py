@@ -5,7 +5,6 @@ clears it, and release and settlement require it. The automation half is test_au
 
 import pytest
 
-from backend import task_trigger_rules
 from backend import webhook_delivery as D
 from backend.store import H
 from backend.tests.helpers.tasks_board import api  # noqa: F401
@@ -31,10 +30,8 @@ def two_claims(api):
 
 
 @pytest.mark.parametrize("old_first", [True, False], ids=["old-503-then-new-200", "new-200-then-old-503"])
-def test_an_old_webhook_failure_after_reclaim_cannot_reset_the_send_or_cause_a_resend(api, net, monkeypatch, old_first):
+def test_an_old_webhook_failure_after_reclaim_cannot_reset_the_send_or_cause_a_resend(api, net, old_first):
     store, hook, row_a, b, row_b, future = two_claims(api)
-    results = []
-    monkeypatch.setattr(task_trigger_rules, "webhook_result", lambda c, event, status: results.append(status))
     answers = [(row_a, 503), (row_b, 200)] if old_first else [(row_b, 200), (row_a, 503)]
     won = [D.record(store, row, 0, status, "", "", False, 1) for row, status in answers]
     assert won == ([False, True] if old_first else [True, False])
@@ -44,8 +41,7 @@ def test_an_old_webhook_failure_after_reclaim_cannot_reset_the_send_or_cause_a_r
         logged = [r[0] for r in c.execute("SELECT status FROM webhook_attempts WHERE send_id=? ORDER BY n", (b.id,))]
         failing = c.execute("SELECT failing_since FROM webhooks WHERE id=?", (hook["id"],)).fetchone()[0]
     assert sorted(logged) == [200, 503]  # the late answer is history
-    assert failing is None  # and changed neither the endpoint's health
-    assert results == [200]  # nor a task rule
+    assert failing is None  # and did not change the endpoint's health
     # Nothing is due: the delivered send is not sent again.
     assert not D.step(store, api.app.state.vault, transport=net.transport, now=H.shift(future, days=2))
     assert net.seen == []

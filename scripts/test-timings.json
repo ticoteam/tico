@@ -1434,7 +1434,6 @@
   "backend/tests/test_task_sweep.py": 4.84,
   "backend/tests/test_task_text_keys.py": 38.98,
   "backend/tests/test_task_thread_mentions.py": 20.22,
-  "backend/tests/test_task_trigger_rules.py": 2.91,
   "backend/tests/test_task_verdicts.py": 11.92,
   "backend/tests/test_task_wakes.py": 9.34,
   "backend/tests/test_tasks_board.py": 42.61,
