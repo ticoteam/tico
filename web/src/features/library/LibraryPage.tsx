@@ -34,7 +34,7 @@ import {
 const sandbox = 'allow-popups allow-popups-to-escape-sandbox';
 const markedSandbox = `allow-scripts ${sandbox}`;
 
-export function LibraryPage({ id, search }: { id: string; search: PagesSearch }) {
+export function LibraryPage({ id, search, basePath = '/library/pages' }: { id: string; search: PagesSearch; basePath?: string }) {
   const router = useRouter();
   const openedFromThread = useLocation({ select: (location) => (location.search as Record<string, unknown>).via === 'thread' });
   const { data, error } = useSuspenseQuery(libraryPageQuery(id));
@@ -88,9 +88,9 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
       setRequesting(false);
     }
   };
-  const replace = (change: PagesSearch) => void router.navigate({ href: pageHref({ ...search, ...change }), replace: openedFromThread });
-  const leave = () => router.navigate({ href: pageHref({ ...search, file: undefined, v: undefined, vs: undefined }), replace: true });
-  const navigateTo = (file: string) => router.navigate({ href: pageHref({ file }) });
+  const replace = (change: PagesSearch) => void router.navigate({ href: pageHref({ ...search, ...change }, basePath), replace: openedFromThread });
+  const leave = () => router.navigate({ href: pageHref({ ...search, file: undefined, v: undefined, vs: undefined }, basePath), replace: true });
+  const navigateTo = (file: string) => router.navigate({ href: pageHref({ file }, basePath) });
   const latest = versions.find((v) => v.version === version);
   const writtenAt = validAt(latest?.created_at) ?? validAt(page.updated_at);
   // A phone's head has room for the version, Download and the menu only: Latest and Close changes go in the menu.
@@ -111,7 +111,7 @@ export function LibraryPage({ id, search }: { id: string; search: PagesSearch })
     <>
       <Document
         title={page.title}
-        path={pageHref({ file: id })}
+        path={pageHref({ file: id }, basePath)}
         className="lib lib-page"
         sub={
           <span className="page-meta">

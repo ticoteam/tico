@@ -284,6 +284,24 @@ export function lockDoc(id: string, version: number, locked: boolean) {
   });
 }
 
+/** Star or unstar a doc so it shows in the Library Starred group. */
+export function starDoc(id: string, version: number, starred: boolean) {
+  return write<InternalDocResult>({
+    key: [['docs', 'detail', id], docsListQuery.queryKey],
+    optimistic: (cur: Doc | DocPages | undefined) => {
+      if (!cur) return cur;
+      if ('pages' in cur) return mapDocRows(cur, (docs) => docs.map((d) => (d.id === id ? { ...d, starred } : d)));
+      return { ...cur, starred };
+    },
+    send: (idempotencyKey) => operation('PATCH /api/v2/docs/{doc_id}', { path: { doc_id: id }, body: { version, starred } }, { idempotencyKey }),
+    settle: (cur: Doc | DocPages | undefined, answer) => {
+      if (!cur) return cur;
+      if ('pages' in cur) return mapDocRows(cur, (docs) => docs.map((d) => (d.id === id ? { ...d, starred: answer.doc.starred } : d)));
+      return answer.doc;
+    },
+  });
+}
+
 /** The types the import reads (backend/docs_import.py), up to 20 MB. */
 export const IMPORT_TYPES = '.md,.markdown,.txt,.html,.htm,.docx,.pdf';
 export const IMPORT_MAX = 20_000_000;
@@ -339,18 +357,54 @@ export interface FileVersion {
   signed?: Signed | null;
 }
 
-export const filesQuery = (kind: string, tag = '') =>
+export interface FilesListExtra {
+  linked?: string;
+  writer?: string;
+  stale?: boolean;
+  archived?: boolean;
+}
+
+const hasExtra = (extra?: FilesListExtra) => !!(extra?.linked || extra?.writer || extra?.stale || extra?.archived);
+
+export const filesQuery = (kind: string, tag = '', extra?: FilesListExtra) =>
   infiniteQueryOptions({
-    queryKey: ['files', 'list', kind, tag],
-    queryFn: ({ pageParam }) => operation('GET /api/v2/files', { query: { limit: 100, kind: kind || undefined, tag: tag || undefined, cursor: pageParam || undefined } }),
+    queryKey: hasExtra(extra) ? ['files', 'list', kind, tag, extra] : ['files', 'list', kind, tag],
+    queryFn: ({ pageParam }) =>
+      operation('GET /api/v2/files', {
+        query: {
+          limit: 100,
+          kind: kind || undefined,
+          tag: tag || undefined,
+          linked: extra?.linked || undefined,
+          writer: extra?.writer || undefined,
+          stale: extra?.stale || undefined,
+          archived: extra?.archived || undefined,
+          cursor: pageParam || undefined,
+        },
+      }),
     initialPageParam: '',
     getNextPageParam: (last) => (last.has_more && last.next_cursor ? last.next_cursor : undefined),
   });
 
-export const fileSearchQuery = (text: string, kind = '', tag = '') =>
+export const fileSearchQuery = (text: string, kind = '', tag = '', extra?: Omit<FilesListExtra, 'archived'>) =>
   queryOptions({
-    queryKey: ['files', 'search', text, kind, tag],
-    queryFn: ({ signal }) => operation('GET /api/v2/files/search', { query: { q: text, limit: 50, kind: kind || undefined, tag: tag || undefined } }, { signal }),
+    queryKey: hasExtra(extra) ? ['files', 'search', text, kind, tag, extra] : ['files', 'search', text, kind, tag],
+    queryFn: ({ signal }) =>
+      operation(
+        'GET /api/v2/files/search',
+        {
+          query: {
+            q: text,
+            limit: 50,
+            kind: kind || undefined,
+            tag: tag || undefined,
+            linked: extra?.linked || undefined,
+            writer: extra?.writer || undefined,
+            stale: extra?.stale || undefined,
+          },
+        },
+        { signal },
+      ),
     enabled: text.trim().length > 1,
   });
 
@@ -2046,12 +2100,12 @@ export const libraryPageQuery = (id: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/pages/{fid}', { path: { fid: id } }, { signal }),
   });
 
-export function pageHref({ file, v, vs, ...filters }: PagesSearch) {
+export function pageHref({ file, v, vs, ...filters }: PagesSearch, base = '/library/pages') {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries({ ...filters, file, v, vs })) {
     if (value) query.set(key, String(value));
   }
-  return `/library/pages${query.size ? '?' + query.toString() : ''}`;
+  return `${base}${query.size ? '?' + query.toString() : ''}`;
 }
 
 export function refreshPages(id: string) {

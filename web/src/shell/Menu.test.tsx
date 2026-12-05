@@ -163,16 +163,18 @@ describe('Menu', () => {
   });
 
   it('opens the Library fold on a library page, leaving out what the person cannot open @s1199', async () => {
-    const nav = await show({ can: page => page !== 'library/tools' }, '/library/docs');
-    for (const name of ['Files', 'Docs', 'Skills', 'Contacts']) expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/library/${name.toLowerCase()}`);
+    const nav = await show({ can: page => page !== 'library/tools' }, '/library/files');
+    for (const name of ['Files', 'Skills', 'Contacts']) expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/library/${name.toLowerCase()}`);
     expect(within(nav).queryByRole('link', { name: 'Tools' })).toBeNull();
-    expect(within(nav).getByRole('link', { name: 'Docs' }).getAttribute('aria-current')).toBe('page');
+    expect(within(nav).queryByRole('link', { name: 'Docs' })).toBeNull();
+    expect(within(nav).queryByRole('link', { name: 'Pages' })).toBeNull();
+    expect(within(nav).getByRole('link', { name: 'Files' }).getAttribute('aria-current')).toBe('page');
     expect(within(nav).queryByRole('link', { name: 'Finance' })).toBeNull();
   });
 
   it.each([
     ['Company', '/company/finance', 'Finance'],
-    ['Library', '/library/docs', 'Docs'],
+    ['Library', '/library/files', 'Files'],
   ])('folds and reopens %s without losing the current page', async (name, path, child) => {
     const nav = within(await show({}, path));
     const section = nav.getByRole('button', { name, expanded: true });
@@ -231,7 +233,7 @@ describe('Menu', () => {
       expect(m.nav().getByRole('button', { name: '3 under Engineering Manager', expanded: false })).toBeTruthy();
       expect(m.nav().queryByRole('link', { name: 'QA Owner' })).toBeNull();
       fireEvent.click(m.nav().getByRole('link', { name: /^Library/ }));
-      expect(await m.nav().findByRole('link', { name: 'Docs' })).toBeTruthy();
+      expect(await m.nav().findByRole('link', { name: 'Files' })).toBeTruthy();
       expect(m.nav().queryByRole('link', { name: 'Finance' })).toBeNull();
     });
 

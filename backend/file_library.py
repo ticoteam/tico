@@ -390,7 +390,7 @@ class Library:
         ]
         return [p for p in places if p in readable_places] if readable_places is not None else places
 
-    def row_view(self, c, who, r, caches, known):
+    def row_view(self, c, who, r, caches, known, tags=None):
         page = r["page_cadence"] is not None
         value = self.files.view(c, who, r, caches, page=page)
         pin_places = caches.get("pin_places")
@@ -405,9 +405,16 @@ class Library:
             page={"cadence": r["page_cadence"], "archived": bool(r["page_archived"])} if page else None,
             archived=bool(r["archived"] or (page and r["page_archived"])),
             pins=self._pins(c, r["id"], pin_places),
+            tags=tags if tags is not None else [],
+            may_write=who.role in ("owner", "human", "bot") and page_links.may_write(c, self.auth, who, r),
         )
         if page:
             value.update(self.page_info(c, who, r))
+        else:
+            links = page_links.links_of(c, self.auth, who, r["id"])
+            if links:
+                value["links"] = links[:5]
+                value["links_more"] = max(0, len(links) - 5)
         for key in ("poster_blob_id", "thumb_blob_id"):
             value.pop(key, None)
         return value
@@ -437,6 +444,7 @@ class Library:
         until="",
         pinned=False,
         archived=False,
+        stale=False,
         limit=50,
         cursor="",
     ):
@@ -445,6 +453,10 @@ class Library:
         where = ["f.state<>'deleted'", "(f.locator<>'tico_blob' OR f.current_version>0)"]
         params = []
         where.append("(f.archived=1 OR p.archived=1)" if archived else "f.archived=0 AND COALESCE(p.archived,0)=0")
+        if stale:
+            if kind and kind != "page":
+                raise Problem("validation", "Staleness filters pages", 422)
+            kind = "page"
         if kind:
             sql, args = kind_filter(kind)
             where.append(sql)
@@ -491,12 +503,17 @@ class Library:
                 return spent[0] <= LIST_BYTES
 
             with page_links.visible_filters(c, self.auth, who, linked, role, writer) as (sql, args):
+                page_sql, page_args = [], []
+                if stale:
+                    from .pages import page_list_filters
+
+                    page_sql, page_args = page_list_filters(c, stale=True)
                 rows, nxt = scan(
                     c,
                     "SELECT f.*,p.cadence AS page_cadence,p.archived AS page_archived FROM bot_files f "
                     "LEFT JOIN pages p ON p.file_id=f.id",
-                    [*where, *sql],
-                    [*params, *args],
+                    [*where, *sql, *page_sql],
+                    [*params, *args, *page_args],
                     limit,
                     cursor,
                     lambda r: self.files.visible(c, who, r, cache),
@@ -504,8 +521,9 @@ class Library:
                     cursor_key=visuals.key_for(self.app, self.store.settings),
                 )
             page_links.prime(c, rows)
+            tags_by_file = file_details.tags_of(c, who, [r["id"] for r in rows])
             known = names.lookup(c, {"bot:" + r["bot_id"] for r in rows})
-            files = [self.row_view(c, who, r, caches, known) for r in rows]
+            files = [self.row_view(c, who, r, caches, known, tags=tags_by_file.get(r["id"], [])) for r in rows]
             known.update(names.lookup(c, {f["actor"] for f in files if f.get("actor")}))
             for f in files:
                 f["actor_name"] = known.get(f.get("actor") or "", "")
@@ -569,6 +587,7 @@ class Library:
                 out.sort(key=lambda pair: (-pair[0], pair[1]["title"].casefold()))
             out = out[:limit]
             page_links.prime(c, [r for _, r in out])
+            tags_by_file = file_details.tags_of(c, who, [r["id"] for _, r in out])
             known = names.lookup(c, {"bot:" + r["bot_id"] for _, r in out})
             from .pages import list_marks
 
@@ -588,6 +607,9 @@ class Library:
                         "page": r["page_cadence"] is not None,
                         "excerpt": excerpt(texts.get(r["id"], ""), tokens),
                         "score": round(score, 3),
+                        "tags": tags_by_file.get(r["id"], []),
+                        "may_write": who.role in ("owner", "human", "bot")
+                        and page_links.may_write(c, self.auth, who, r),
                         **({"page_marks": page_marks[r["id"]]} if r["id"] in page_marks else {}),
                         **(self.page_info(c, who, r) if r["page_cadence"] is not None else {}),
                     }
@@ -1036,6 +1058,7 @@ def listing(
     until: str = "",
     pinned: bool = False,
     archived: bool = False,
+    stale: bool = False,
     limit: int = 50,
     cursor: str = "",
 ):
@@ -1054,6 +1077,7 @@ def listing(
         until=until,
         pinned=pinned,
         archived=archived,
+        stale=stale,
         limit=max(1, min(limit, LIST_MAX)),
         cursor=cursor,
     )

@@ -55,6 +55,7 @@ def test_info_is_the_rail_row_of_a_file_the_viewer_sees(api):
     assert {k: row[k] for k in listed} == listed
     assert {k: v for k, v in row.items() if k not in listed} == {
         "tags": [],
+        "links": [],
         "metadata": {},
         "parent": None,
         "may_edit": True,
