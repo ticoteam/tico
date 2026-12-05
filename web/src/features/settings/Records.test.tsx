@@ -216,6 +216,108 @@ describe('Settings › Health @s1082', () => {
     expect(within(region).getByTitle('Dev on QA box').textContent).toContain('2 worktrees, 1.5 GB');
     expect(within(region).queryByText(/Spare/)).toBeNull();
   });
+
+  it('shows the plain Rules block above live checks with /limits link and revision-checked Only if edit', async () => {
+    const health = { checks: [{ id: 'db', label: 'Database', status: 'ok', summary: 'Fine' }] };
+    const healthMon = {
+      on: 'system:health',
+      truncated: false,
+      groups: [
+        {
+          level: 'system',
+          monitors: [
+            {
+              id: 'sys_health',
+              name: 'Health',
+              status: 'active',
+              revision: 3,
+              ask: 'Is this a real issue?',
+              do: 'file',
+              on_kind: 'system',
+              can_edit: true,
+            },
+          ],
+        },
+      ],
+    };
+    serve((url, method) => {
+      if (url === '/api/v2/health') return ok(health);
+      if (method === 'GET' && url.includes('/api/v2/monitors?on=system%3Ahealth')) return ok(healthMon);
+      if (method === 'POST' && url.includes('/api/v2/monitors/system%3Ahealth')) return ok({ ...healthMon.groups[0]!.monitors[0], revision: 4, ask: 'Only page on real outages' });
+      return undefined;
+    });
+    show(<SettingsPage section="health" />, '/settings/health');
+    const rulesSec = await screen.findByRole('region', { name: 'Rules' });
+    expect(within(rulesSec).getByText('On a health warning → Create task for Agent Ops')).toBeTruthy();
+    expect(await within(rulesSec).findByText('Is this a real issue?')).toBeTruthy();
+    expect(within(rulesSec).getByRole('link', { name: 'Limits' }).getAttribute('href')).toBe('/limits');
+
+    fireEvent.click(within(rulesSec).getByRole('button', { name: 'Edit rule' }));
+    fireEvent.change(within(rulesSec).getByRole('textbox', { name: 'Only if' }), { target: { value: 'Only page on real outages' } });
+    fireEvent.click(within(rulesSec).getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(sent.at(-1)).toMatchObject({
+        url: '/api/v2/monitors/system%3Ahealth',
+        method: 'POST',
+        body: { monitor_id: 'sys_health', revision: 3, ask: 'Only page on real outages', do: 'file' },
+      }),
+    );
+  });
+
+  it('locks revision at edit start, surfaces 409 intervening edits without overwriting, and shows Paused for intentional queue waits', async () => {
+    let rev = 3;
+    let savedAsk = 'Original question';
+    const health = {
+      checks: [
+        { id: 'queue', label: 'Queue', status: 'info', summary: 'Work is waiting on purpose' },
+        { id: 'idle', label: 'Idle check', status: 'resting', summary: 'Quiet' },
+      ],
+    };
+    const makeMon = () => ({
+      on: 'system:health',
+      truncated: false,
+      groups: [
+        {
+          level: 'system',
+          monitors: [{ id: 'sys_health', name: 'Health', status: 'active', revision: rev, ask: savedAsk, do: 'file', on_kind: 'system', can_edit: true }],
+        },
+      ],
+    });
+    serve((url, method) => {
+      if (url === '/api/v2/health') return ok(health);
+      if (method === 'GET' && url.includes('/api/v2/monitors?on=system%3Ahealth')) return ok(makeMon());
+      if (method === 'POST' && url.includes('/api/v2/monitors/system%3Ahealth')) {
+        return { status: 409, body: { error: { code: 'conflict', detail: 'Changed by someone else' } } };
+      }
+      return undefined;
+    });
+    show(<SettingsPage section="health" />, '/settings/health');
+
+    // Queue waiting on purpose renders Paused and resting renders Fine/Paused (never is-bad)
+    const queueRow = await screen.findByTitle('Queue');
+    expect(within(queueRow).getByText('Paused')).toBeTruthy();
+    expect(queueRow.className).not.toContain('is-bad');
+    const idleRow = screen.getByTitle('Idle check');
+    expect(idleRow.className).not.toContain('is-bad');
+
+    // Open edit at rev 3, then simulate intervening update to rev 4 before saving
+    const rulesSec = await screen.findByRole('region', { name: 'Rules' });
+    fireEvent.click(within(rulesSec).getByRole('button', { name: 'Edit rule' }));
+    rev = 4;
+    savedAsk = 'Updated by another admin';
+    fireEvent.change(within(rulesSec).getByRole('textbox', { name: 'Only if' }), { target: { value: 'My conflicting edit' } });
+    fireEvent.click(within(rulesSec).getByRole('button', { name: 'Save' }));
+
+    // Sends locked rev 3, receives 409, and surfaces the intervening edit without clobbering
+    await waitFor(() =>
+      expect(sent.at(-1)).toMatchObject({
+        url: '/api/v2/monitors/system%3Ahealth',
+        method: 'POST',
+        body: { monitor_id: 'sys_health', revision: 3, ask: 'My conflicting edit', do: 'file' },
+      }),
+    );
+    expect(await within(rulesSec).findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('Updated by another admin'));
+  });
 });
 
 describe('Settings › Account', () => {

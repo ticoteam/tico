@@ -1172,14 +1172,13 @@ class Gateway:
             return over_spend_cap(c, self.settings) is not None
 
     # ------------------------------------------------------------------ budget and audit
-    def over_budget(self, actor, person):
-        """Whether the sender has used their daily decision cap (backend/judge.py): routing their message is a
-        decision call on the server's key, counted like one they made themselves."""
-        from backend.judge import daily_cap, used_today
+    def reserve_budget(self, actor):
+        """Reserve one `decide.call` hit for `actor` (backend/limits.py): routing their message is a decision call on
+        the server's key, counted like one they made themselves."""
+        from backend import limits
+        from backend.judge import DECIDE_CALL, reserve_call
 
-        role = "owner" if person.get("email") and person["email"] == self.settings.owner_email else "human"
-        with self.store.read() as c:
-            return used_today(c, actor, at=self.clock()) >= daily_cap(self.settings, role)
+        return reserve_call(self.store, actor, DECIDE_CALL, now_ms=limits.ms(self.clock()))
 
     def audit(self, c, actor, event, fleet, outcome):
         """One `judge.call` per message, the way `/api/v2/decisions` audits: the answers' values and confidences
@@ -1577,12 +1576,15 @@ class Gateway:
             state = self.state(c, event, person, channel)
         fleet, thread = state["roster"], state["thread"]
         actor = "human:" + person["id"]
+        from backend import limits
+        from backend.judge import release_call
+
         called = None
         if self.judge is None:
             decision = self.default_decision(fleet)
         elif self.spend_capped():
             decision = self.default_decision(fleet, spend=True)
-        elif self.over_budget(actor, person):
+        elif isinstance((budget_hit := self.reserve_budget(actor)), limits.Limited):
             decision = self.default_decision(fleet, budget=True)
         else:
             started = time.monotonic()
@@ -1590,8 +1592,13 @@ class Gateway:
                 answers = self.ask(state, fleet)
             except J.JudgeError as exc:
                 if exc.code != "spend_cap":
-                    return self.routing_error(event, person, exc, fleet, paid=self.paid())
+                    outcome = self.routing_error(event, person, exc, fleet, paid=self.paid())
+                    if outcome.get("state") == "received":
+                        release_call(self.store, budget_hit)
+                    return outcome
                 # The cap was reached partway through: route as if Decide were off, and audit what was paid.
+                if not self.paid():
+                    release_call(self.store, budget_hit)
                 answers = None
                 called = {
                     **(self.paid() or {"model": None, "usage": [], "cost_usd": 0.0}),

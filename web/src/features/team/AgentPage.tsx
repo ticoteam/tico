@@ -1,10 +1,13 @@
 import { useInfiniteQuery, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useAction } from '@/actions';
-import { meQuery, pageOwnersQuery, useActors, type Actor, type PageOwnerRow } from '@/data';
+import { ApiError } from '@/api/client';
+import { meQuery, pageOwnersQuery, queryClient, useActors, type Actor, type PageOwnerRow } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
+import { Button } from '@/kit/Button';
+import { Field } from '@/kit/Field';
 import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
@@ -15,10 +18,10 @@ import { toast } from '@/kit/Toast';
 import { fmtMoney } from '@/lib';
 import { FiguresStrip, PageMore, Record as RecordPage, Section } from '@/pagekinds';
 import { questionLine } from '@/features/task/exports';
-import { flowQuery, useNeedsYou, type FlowItem } from '@/features/tasks/routing';
+import { flowQuery, pipelinesQuery, useNeedsYou, type FlowItem } from '@/features/tasks/routing';
 import type { Tab } from './actions';
 import { ComputerPage } from './ComputerPage';
-import { bareId, historyOf, modelLine, runFigures, startOfWeek, teamOf, type HistLine } from './model';
+import { bareId, historyOf, managedPipelines, modelLine, ownedStages, runFigures, startOfWeek, teamOf, type HistLine } from './model';
 import { ModelPicker } from './ModelPicker';
 import { PaidBy } from './PaidBy';
 import { ReposSection } from './Repos';
@@ -36,6 +39,7 @@ import {
   agentQuery,
   agentsQuery,
   agentToolsQuery,
+  agentWakeRulesQuery,
   changesQuery,
   computersQuery,
   doneTasksQuery,
@@ -50,17 +54,21 @@ import {
   othersPage,
   othersQuery,
   pauseQuery,
+  removeAgentWakeRule,
   rulesQuery,
   runsQuery,
   readable,
+  saveAgentWakeRule,
   toolRows,
   refused,
   showsPins,
   sidebarPinsQuery,
   taskTabsQuery,
   type AgentRow,
+  type AgentTriggerItem,
   type OwnTask,
   type RuleLine,
+  type WakeRuleItem,
 } from './queries';
 
 export interface AgentPageProps {
@@ -159,6 +167,9 @@ function AgentHead({
   const [copying, setCopying] = useState(false);
   const canCopy = useCanMakeCopy(slug);
   const { data: stop } = useQuery(lastStopQuery(slug));
+  const { data: pipelines } = useQuery(pipelinesQuery);
+  const owns = ownedStages(pipelines ?? [], actor.id, slug);
+  const manages = managedPipelines(pipelines ?? [], actor.id, slug);
   const head: Head = {
     title: actor.name,
     path,
@@ -175,6 +186,20 @@ function AgentHead({
           <LastRun slug={slug} actor={actor} manage={row?.can_manage !== false} open={stopOpen} onOpenChange={setStopOpen} />
         </span>
         {sub && <p className="col-sub">{sub}</p>}
+        {(owns.length > 0 || manages.length > 0) && (
+          <div className="col-links">
+            {owns.map((o) => (
+              <Link key={`${o.pipelineId}:${o.stageId}`} className="col-link" href={`/tasks/${encodeURIComponent(o.pipelineId)}?panel=${encodeURIComponent(`stage:${o.stageId}`)}`}>
+                {`Owns: ${o.stageName} in ${o.pipelineName}`}
+              </Link>
+            ))}
+            {manages.map((p) => (
+              <Link key={p.id} className="col-link" href={`/tasks/${encodeURIComponent(p.id)}?panel=pipeline`}>
+                {`Manages: ${p.name}`}
+              </Link>
+            ))}
+          </div>
+        )}
       </>
     ),
     actions: (
@@ -436,6 +461,7 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
   const open = useAction('team.open');
   const actors = useActors();
   const groups = useQuery(groupsQuery);
+  const pipelines = useQuery(pipelinesQuery);
   const computers = useQuery(computersQuery);
   const detail = useQuery(agentQuery(slug));
   const { data: models } = useQuery(modelsQuery);
@@ -451,6 +477,9 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
 
   const botId = bareId(actor.id);
   const team = teamOf(groups.data ?? [], 'agent', botId);
+  const manages = managedPipelines(pipelines.data ?? [], actor.id, slug);
+  const owns = ownedStages(pipelines.data ?? [], actor.id, slug);
+  const triggers = ((detail.data as { watchers?: AgentTriggerItem[] } | undefined)?.watchers ?? []) as AgentTriggerItem[];
   const reportsTo = row?.reports_to ?? detail.data?.reports_to ?? '';
   const bossName = detail.data?.reports_to_name;
   const boss = reportsTo ? actors.find((a) => bareId(a.id) === bareId(reportsTo)) : bossName ? actors.find((a) => a.name === bossName) : undefined;
@@ -499,6 +528,28 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
                 action={manage ? 'agents.setReportsTo' : undefined}
                 input={(to) => ({ slug, to })}
               />
+              {owns.length > 0 && (
+                <LabelValue label="Owns">
+                  <span className="fact-links">
+                    {owns.map((o) => (
+                      <Link key={`${o.pipelineId}:${o.stageId}`} className="verb" href={`/tasks/${encodeURIComponent(o.pipelineId)}?panel=${encodeURIComponent(`stage:${o.stageId}`)}`}>
+                        {`${o.stageName} in ${o.pipelineName}`}
+                      </Link>
+                    ))}
+                  </span>
+                </LabelValue>
+              )}
+              {manages.length > 0 && (
+                <LabelValue label="Manages">
+                  <span className="fact-links">
+                    {manages.map((p) => (
+                      <Link key={p.id} className="verb" href={`/tasks/${encodeURIComponent(p.id)}?panel=pipeline`}>
+                        {p.name}
+                      </Link>
+                    ))}
+                  </span>
+                </LabelValue>
+              )}
               <LabelValue label="Works for" onEdit={manage ? () => setEditing('users') : undefined}>
                 {users.length ? users.map((u) => u.name ?? u.id).join(', ') : 'Nobody'}
               </LabelValue>
@@ -554,6 +605,8 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
             )}
           </Section>
           <ReposSection slug={slug} name={actor.name} />
+          <WakeRulesSection slug={slug} name={actor.name} manage={manage} />
+          <TriggersSection name={actor.name} triggers={triggers} />
           <Section
             name="Rules"
             count={rules.data?.length}
@@ -583,7 +636,7 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
                     <MenuItem
                       label="Open"
                       icon="arrow"
-                      onSelect={() => void openRule.run({ rule: r.key, kind: 'org', ...(r.how === 'outside' ? { tab: 'outside' } : {}) })}
+                      onSelect={() => void openRule.run({ rule: r.key, kind: 'org', ...(r.how === 'outside' ? { scope: 'external' } : {}) })}
                     />
                   </Menu>
                 )}
@@ -619,6 +672,194 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
         </>
       }
     />
+  );
+}
+
+const WAKE_EVENT_WORDS: Record<string, string> = {
+  comment: 'On a message',
+  message: 'On a message',
+  status_or_relation: 'On a task change',
+  task_created: 'When a task opens',
+  '*': 'On any event',
+};
+
+const wakeEventLine = (event: string) => WAKE_EVENT_WORDS[event] ?? `On ${event.replaceAll('_', ' ')}`;
+
+const wakeOutcomeLine = (outcome: string, name: string) => {
+  if (outcome === 'wake') return `Wake ${name}`;
+  if (outcome === 'note') return 'Keep as a note';
+  if (outcome === 'ignore') return 'Archive';
+  if (outcome === 'ask') return 'Leave for you';
+  return outcome.replaceAll('_', ' ');
+};
+
+type WakeDraft = { id: string | null; revision?: number; event: string; outcome: string; ask: string };
+
+/** Wake rules on the agent page: calm always-wakes floor + editable rule cards. */
+function WakeRulesSection({ slug, name, manage }: { slug: string; name: string; manage: boolean }) {
+  const q = useQuery(agentWakeRulesQuery(slug));
+  const items = q.data ?? [];
+  const [editing, setEditing] = useState<WakeDraft | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    if (!editing) return;
+    setBusy(true);
+    try {
+      await saveAgentWakeRule(slug, {
+        ...(editing.id
+          ? { id: editing.id, revision: editing.revision }
+          : { event: editing.event, outcome: 'wake' }),
+        ask: editing.ask,
+      });
+      setEditing(null);
+      toast({ text: 'Saved the rule', kind: 'done' });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: agentWakeRulesQuery(slug).queryKey });
+        toast({ text: 'Someone else changed this rule. Review the latest version.', kind: 'failed' });
+        setEditing(null);
+      } else {
+        toast({ text: "Couldn't save the rule", kind: 'failed' });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (r: WakeRuleItem) => {
+    setBusy(true);
+    try {
+      await removeAgentWakeRule(slug, r.id, r.revision);
+      if (editing?.id === r.id) setEditing(null);
+      toast({ text: 'Rule removed', kind: 'done' });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: agentWakeRulesQuery(slug).queryKey });
+        toast({ text: 'Someone else changed this rule. Review the latest version.', kind: 'failed' });
+      } else {
+        toast({ text: "Couldn't remove the rule", kind: 'failed' });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Section
+      name="Wake rules"
+      count={items.length || undefined}
+      actions={
+        manage && (
+          <Button variant="quiet" onClick={() => setEditing({ id: null, event: 'comment', outcome: 'wake', ask: '' })}>
+            Add rule
+          </Button>
+        )
+      }
+    >
+      <p className="wake-calm">Always wakes for people, @mentions, replies, and its own tasks.</p>
+      <div className="wake-list">
+        {items.map((r: WakeRuleItem) =>
+          editing?.id === r.id ? (
+            <div key={r.id} className="wake-edit">
+              <div className="wake-meta">
+                <span>{wakeEventLine(editing.event)}</span>
+                <span>→</span>
+                <span>{wakeOutcomeLine(editing.outcome, name)}</span>
+              </div>
+              <Field
+                label="Only if"
+                area
+                value={editing.ask}
+                onValueChange={(v) => setEditing({ ...editing, ask: v })}
+                placeholder="Optional — leave blank to always run"
+                autoFocus
+              />
+              <div className="wake-acts">
+                <Button variant="quiet" disabled={busy} onClick={() => void remove(r)}>
+                  Remove
+                </Button>
+                <span className="grow" />
+                <Button variant="quiet" onClick={() => setEditing(null)}>
+                  Cancel
+                </Button>
+                <Button variant="primary" busy={busy} onClick={() => void save()}>
+                  Save
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div key={r.id} className={r.enabled ? 'wake-card' : 'wake-card is-off'}>
+              <div className="wake-main">
+                <span className="wake-top">{`${wakeEventLine(r.event)} → ${wakeOutcomeLine(r.outcome, name)}`}</span>
+                <span className={r.ask ? 'wake-if' : 'wake-if is-free'}>{r.ask || 'Always runs'}</span>
+              </div>
+              {manage && r.canEdit && (
+                <span className="wake-tools">
+                  <IconButton
+                    icon="edit"
+                    size="sm"
+                    quiet
+                    label="Edit rule"
+                    onClick={() => setEditing({ id: r.id, revision: r.revision, event: r.event, outcome: r.outcome, ask: r.ask })}
+                  />
+                  <IconButton icon="close" size="sm" quiet label="Remove rule" onClick={() => void remove(r)} />
+                </span>
+              )}
+            </div>
+          ),
+        )}
+        {editing && editing.id === null && (
+          <div className="wake-edit">
+            <div className="wake-meta">
+              <span>{wakeEventLine(editing.event)}</span>
+              <span>→</span>
+              <span>{wakeOutcomeLine(editing.outcome, name)}</span>
+            </div>
+            <Field
+              label="Only if"
+              area
+              value={editing.ask}
+              onValueChange={(v) => setEditing({ ...editing, ask: v })}
+              placeholder="Optional — leave blank to always run"
+              autoFocus
+            />
+            <div className="wake-acts">
+              <span className="grow" />
+              <Button variant="quiet" onClick={() => setEditing(null)}>
+                Cancel
+              </Button>
+              <Button variant="primary" busy={busy} onClick={() => void save()}>
+                Save
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+/** Triggers (repo watcher scripts) that open or update tasks for this agent. */
+function TriggersSection({ name, triggers }: { name: string; triggers: readonly AgentTriggerItem[] }) {
+  return (
+    <Section name="Triggers" count={triggers.length || undefined}>
+      <p className="wake-calm">{`Scripts that open or update tasks for ${name}`}</p>
+      {triggers.length === 0 ? (
+        <p className="wake-none">None</p>
+      ) : (
+        triggers.map((t) => (
+          <div key={t.name} className="trigger-row">
+            <Icon name="rules" />
+            <span>
+              <b>{t.name}</b>
+              {t.where ? ` (${t.where})` : ''}
+            </span>
+            {t.last && <Ago at={t.last} className="row-age" />}
+          </div>
+        ))
+      )}
+    </Section>
   );
 }
 

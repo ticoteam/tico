@@ -5,8 +5,8 @@ Two parts. Plain rules first (`noise_sql`): a task's thread is noise once the ta
 its owner or requester (bots handing each other work); noise never lists in Important, whatever a model said. Then the
 decision model (`questions/thread-rank.json`, one `score` question on ten levels): on its own timer
 (backend/scheduler.py, every RUN_SECONDS) a pass ranks the roots with new messages since their last ranking, newest
-first, each at most once an hour, CALLS_PER_PASS a pass and CALLS_PER_HOUR an hour, and only while the server's Decide
-calls today stay under DAILY_SHARE of the daily cap, so the checks that act on tasks keep their room. A thread
+first, each at most once an hour, CALLS_PER_PASS a pass, under `decide.rank` in `backend/limits.py` (hourly and daily
+ceilings so the checks that act on tasks keep their room). A thread
 never ranked reads as DEFAULT; level 1 is noise too. The model sees the title, the kind, who is in it and the last few
 messages cut short; every call is audited as `judge.call` with the thread id, and a failed or missing model leaves the
 rank as it was (fails open). One pass at a time per process, on its own thread, never under the scheduler's lock."""
@@ -14,10 +14,12 @@ rank as it was (fails open). One pass at a time per process, on its own thread, 
 import logging
 import threading
 import time
+from typing import Any
 
 from clients import judge as J
 from . import decide_groups as DG
-from .judge import CHAIN_SECONDS, daily_cap, primary_engine, server_engine, used_today
+from . import limits
+from .judge import CHAIN_SECONDS, DECIDE_RANK, primary_engine, release_call, reserve_call, server_engine
 from .store import H
 
 LOG = logging.getLogger("tico.thread_rank")
@@ -32,8 +34,7 @@ CALLS_PER_PASS = 20  # threads a pass ranks at most
 # Threads asked about in one call (backend/decide_groups.py). One until the replay through real Jev shows grouped
 # verdicts match the ones given alone (no more than 2 in 100 changed); then DG.MOST.
 GROUP = 1
-CALLS_PER_HOUR = 40
-DAILY_SHARE = 0.8  # ranking stops once the server's Decide calls today reach this share of the daily cap
+RANK_SCOPE = "system:thread_rank"
 RERANK_SECONDS = 3600  # a thread is ranked again at most this often
 WINDOW_DAYS = 14  # only threads with a message this recent are ranked
 PASS_SECONDS = 4 * 60
@@ -149,13 +150,6 @@ def state_of(c, thread_id):
     return {"thread": state}
 
 
-def calls_this_hour(c, at, label):
-    return c.execute(
-        "SELECT count(*) FROM events WHERE action='judge.call' AND target=? AND created_at>?",
-        (label, H.shift(at, seconds=-3600)),
-    ).fetchone()[0]
-
-
 def save(c, thread_id, level, seq, at):
     """Keep a thread's new level as of message `seq`; a level that moved tells the readers' lists (`ranked`)."""
     old = c.execute("SELECT score FROM thread_rankings WHERE thread_id=?", (thread_id,)).fetchone()
@@ -199,34 +193,28 @@ def run_pass(store, at=None, engine=None, clock=time.monotonic):
         found = candidates(c, at)
         if found and engine is None:
             engine = server_engine(store, c, primary_engine(settings, store))
-    summary = {"candidates": len(found), "ranked": 0, "errors": 0, "cost_usd": 0.0, "routes": {}}
+    summary: dict[str, Any] = {"candidates": len(found), "ranked": 0, "errors": 0, "cost_usd": 0.0, "routes": {}}
     if not found:
         return summary
     if engine is None:
         return {**summary, "why": "unavailable"}
     questions = {"importance": qset["questions"]["importance"]}
 
-    def gate():
-        """Why the pass stops before its next call, or None."""
-        with store.read() as c:
-            if calls_this_hour(c, at, label) >= CALLS_PER_HOUR:
-                return "hourly_cap"
-            if used_today(c, H.TICO_ACTOR, at) >= DAILY_SHARE * daily_cap(settings, "bot"):
-                return "daily_cap"
-        if clock() - started > PASS_SECONDS - CHAIN_SECONDS:
-            return "time"
-        return None
-
     def ask(rows):
         """Several threads to a call (backend/decide_groups.py), each ranked from its own answer only."""
         pairs = [(state, questions) for _, state in rows]
         for run in DG.packs(pairs, GROUP):
-            why = gate()
-            if why:
-                summary["why"] = why
+            if clock() - started > PASS_SECONDS - CHAIN_SECONDS:
+                summary["why"] = "time"
+                return False
+            taken = reserve_call(store, RANK_SCOPE, DECIDE_RANK, now_ms=limits.ms(at))
+            if isinstance(taken, limits.Limited):
+                summary["why"] = "hourly_cap" if taken.first.window == "hr" else "daily_cap"
                 return False
             calls = []
             replies = DG.ask_run(engine, [pairs[n] for n in run], label, calls, run)
+            if not any(call.sent for call in calls):
+                release_call(store, taken)
             with store.transaction() as c:
                 for call in calls:
                     detail = DG.audit_row(call, label, types=["score"])

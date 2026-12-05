@@ -131,7 +131,7 @@ def _where_terms(c, value):
         text = str(raw or "").strip()
         head, sep, rest = text.partition(":")
         rest = rest.strip()
-        if text in ("has_outside_members", "kind:dm", ASK):
+        if text in ("has_outside_members", "kind:dm", ASK, TASK_FOR_PERSON):
             term = text
         elif head == "thread" and sep and rest and len(rest) <= WHERE_THREAD_CHARS:
             term = "thread:" + rest
@@ -141,11 +141,13 @@ def _where_terms(c, value):
         else:
             raise Problem(
                 "validation",
-                f"Where takes thread:<id>, team:<group>, kind:dm, kind:ask or has_outside_members, not {text or raw}",
+                f"Where takes thread:<id>, team:<group>, kind:dm, kind:ask, kind:task_for_person or has_outside_members, not {text or raw}",
                 422,
             )
         if term not in out:
             out.append(term)
+    if TASK_FOR_PERSON in out and len(out) > 1:
+        raise Problem("validation", "kind:task_for_person cannot be combined with other Where terms", 422)
     return out
 
 
@@ -153,11 +155,20 @@ def _where_terms(c, value):
 # that write meets it: no chat reply, comment or note does.
 ASK = "kind:ask"
 ASKS_ONLY = json.dumps([ASK], sort_keys=True, separators=(",", ":"))  # such a rule's where_terms, as `_json` stores it
+# A `where` term: a bot filing a task for a person (backend/task_creation_rule.py). Never matched by ordinary
+# org_rule_check holds: evaluated on its dedicated server-owned create path returning 422 ask_refused with zero holds.
+TASK_FOR_PERSON = "kind:task_for_person"
+TASK_FOR_PERSON_ONLY = json.dumps([TASK_FOR_PERSON], sort_keys=True, separators=(",", ":"))
 
 
 def asks_only(terms):
     """Whether a rule's `where` is met only by a bot's question to a person: no live reply is ever checked by it."""
     return bool(terms) and all(term == ASK for term in terms)
+
+
+def task_for_person_only(terms):
+    """Whether a rule's `where` is met only by the server-owned bot->person task creation gate."""
+    return bool(terms) and all(term == TASK_FOR_PERSON for term in terms)
 
 
 def _exact_name(value, what):
@@ -245,6 +256,8 @@ def _where_hits(terms, place):
             hit = place.get("kind") == "dm"
         elif term == ASK:
             hit = bool(place.get("ask"))
+        elif term == TASK_FOR_PERSON:
+            hit = bool(place.get("task_for_person"))
         elif term.startswith("thread:"):
             # A sub-thread's write is in its root's thread too: a rule on the root names its sub-threads.
             wanted = term[len("thread:") :]
@@ -605,10 +618,12 @@ def _active(c):
 def any_active(c, ask=False):
     """Whether any rule is in force: one indexed row, read before anything else on every bot write (most writes meet no
     rule, and an install with none never builds the roster for them). A rule met only by a bot's question to a person
-    (`asks_only`) counts only for one (`ask`): every other write reads as if it were not there."""
+    (`asks_only`) counts only for one (`ask`); a server-owned task-creation rule (`TASK_FOR_PERSON_ONLY`) is never
+    matched by ordinary org_rule_check holds."""
     return (
         c.execute(
-            "SELECT 1 FROM org_rules WHERE status='active' AND (? OR where_terms != ?) LIMIT 1", (int(ask), ASKS_ONLY)
+            "SELECT 1 FROM org_rules WHERE status='active' AND where_terms != ? AND (? OR where_terms != ?) LIMIT 1",
+            (TASK_FOR_PERSON_ONLY, int(ask), ASKS_ONLY),
         ).fetchone()
         is not None
     )
@@ -617,8 +632,38 @@ def any_active(c, ask=False):
 def any_where(c):
     """Whether a rule in force names a place (`where`): a write's place is read only then."""
     return (
-        c.execute("SELECT 1 FROM org_rules WHERE status='active' AND where_terms!='[]' LIMIT 1").fetchone() is not None
+        c.execute(
+            "SELECT 1 FROM org_rules WHERE status='active' AND where_terms NOT IN ('[]', ?) LIMIT 1",
+            (TASK_FOR_PERSON_ONLY,),
+        ).fetchone()
+        is not None
     )
+
+
+def task_creation_rules(c, author, recipient):
+    """Active internal/company task-creation rules (`kind:task_for_person`) matching `author` (bot) and `recipient`
+    (human) for the dedicated server-owned task-creation gate (backend/task_creation_rule.py)."""
+    if (
+        c.execute(
+            "SELECT 1 FROM org_rules WHERE status='active' AND where_terms LIKE ? LIMIT 1",
+            (f'%"{TASK_FOR_PERSON}"%',),
+        ).fetchone()
+        is None
+    ):
+        return []
+    ctx = _ctx(c)
+    author_key = who_key(c, author, ctx)
+    recipient_key = who_key(c, recipient, ctx)
+    out = []
+    for row in _active(c):
+        if row["toward_scope"] or TASK_FOR_PERSON not in (row.get("where") or ()):
+            continue
+        if not _hits(row["who"], author_key):
+            continue
+        if _has(row["with"]) and not _hits(row["with"], recipient_key):
+            continue
+        out.append(row)
+    return out
 
 
 def matching(c, author, recipients=(), place=None):
@@ -633,7 +678,7 @@ def matching(c, author, recipients=(), place=None):
     out = []
     for row in _active(c):
         # A structured rule (toward_scope) is checked in code by backend/entities/rules.py; the judge never reads it.
-        if row["toward_scope"]:
+        if row["toward_scope"] or TASK_FOR_PERSON in (row.get("where") or ()):
             continue
         if not _hits(row["who"], author_key) or not _where_hits(row["where"], place):
             continue
@@ -652,15 +697,17 @@ def _names(rule, key):
 
 
 def applies_to(c, bot, rules, ctx=None):
-    """The rules a bot reads as its own: those whose Who names it, and those whose With names it."""
+    """The rules a bot reads as its own: those whose Who names it, and those whose With names it.
+    Excludes `kind:task_for_person` (phrased as a server-side refusal condition, not a norm to follow)."""
     key = who_key(c, "bot:" + bot, ctx)
-    return [r for r in rules if any(_names(r, key))]
+    return [r for r in rules if TASK_FOR_PERSON not in (r.get("where") or ()) and any(_names(r, key))]
 
 
 def followed_by(c, bot, rules, ctx=None):
-    """Active rules this bot itself must follow (Who only — excludes rules where another actor targets this bot via With)."""
+    """Active rules this bot itself must follow (Who only — excludes rules where another actor targets this bot via With,
+    and excludes `kind:task_for_person` server-side refusal conditions)."""
     key = who_key(c, "bot:" + bot, ctx)
-    return [r for r in rules if _names(r, key)[0]]
+    return [r for r in rules if TASK_FOR_PERSON not in (r.get("where") or ()) and _names(r, key)[0]]
 
 
 # ----------------------------------------------------------------------------- permissions
@@ -1030,6 +1077,29 @@ def _exact_fits(toward, check):
         raise Problem("validation", NO_EXACT_WITH_TOWARD, 422)
 
 
+def _task_for_person_fits(where, text, if_broken, exact_check, toward_scope=None):
+    """Enforce the dedicated Task Creation Rule contract on add and edit: plain-English text <= 500 chars,
+    if_broken='block', no exact_check, no toward_scope, and kind:task_for_person alone."""
+    if TASK_FOR_PERSON not in (where or ()):
+        return
+    from . import monitor_core
+
+    if len(where) > 1:
+        raise Problem("validation", "kind:task_for_person cannot be combined with other Where terms", 422)
+    if len(str(text or "").strip()) > monitor_core.ASK_CHARS:
+        raise Problem(
+            "validation",
+            f"A task creation rule must be at most {monitor_core.ASK_CHARS} characters",
+            422,
+        )
+    if if_broken != "block":
+        raise Problem("validation", "A task creation rule uses if_broken=block", 422)
+    if exact_check:
+        raise Problem("validation", "A task creation rule does not take an exact_check", 422)
+    if toward_scope:
+        raise Problem("validation", "A task creation rule does not take a toward_scope", 422)
+
+
 def _exact_json(value):
     check = exact_check_in(value)
     return _json(check) if check else None
@@ -1090,7 +1160,10 @@ def add_rule(c, auth, who, body):
     )
     where = _where_terms(c, body.get("where"))
     toward, applies = _structured_terms(body.get("toward_scope"), body.get("applies_when"))
-    _exact_fits(toward, exact_check_in(body.get("exact_check")))
+    exact_parsed = exact_check_in(body.get("exact_check"))
+    _exact_fits(toward, exact_parsed)
+    if_broken_val = _if_broken(body.get("if_broken") or "block")
+    _task_for_person_fits(where, text, if_broken_val, exact_parsed, toward)
     # A bot's add is a suggestion, and so is a person's add they may not manage (the rule is theirs to suggest). Whoever may
     # manage the rule, Everyone included, makes it active at once.
     status = "active" if who.role != "bot" and may_manage(c, auth, who, scope, ctx) else "suggested"
@@ -1181,6 +1254,10 @@ def edit_rule(c, auth, who, rule_id, body):
         changes["source_entity_id"] = _source_named(c, body["source_id"])
     final_check = json.loads(changes["exact_check"] or "null") if "exact_check" in changes else row["exact_check"]
     _exact_fits(row["toward_scope"], final_check)  # the check the rule ends with
+    final_where = json.loads(changes["where_terms"]) if "where_terms" in changes else (row.get("where") or [])
+    final_text = changes.get("text", row["text"])
+    final_broken = changes.get("if_broken", row["if_broken"])
+    _task_for_person_fits(final_where, final_text, final_broken, final_check, row["toward_scope"])
     if not changes:
         return view(c, auth, who, row, ctx, quote=False)
     before = _core(row)
@@ -1538,11 +1615,55 @@ ASKS_TO_A_PERSON = (
     "file paths. Choices are optional."
 )
 ASKS_TO_A_PERSON_ADDED = "rules.asks_to_a_person"  # registry_metadata: added once; never again
+TASK_FOR_PERSON_TEXT = "It is an FYI or the bot's own work, not real work for the person."
+TASK_FOR_PERSON_ADDED = "rules.task_for_person"  # registry_metadata: added once; never again
+
+
+def ensure_task_creation_rule(c):
+    """Add the editable/removable Internal Task Creation Rule once per team, active: its marker is written with it,
+    so a rule the team edited, turned off or deleted is left as they left it."""
+    if c.execute("SELECT 1 FROM registry_metadata WHERE key=?", (TASK_FOR_PERSON_ADDED,)).fetchone():
+        return None
+    now = H.now()
+    row = {
+        "id": H.new_id(),
+        "kind": "internal",
+        "text": TASK_FOR_PERSON_TEXT,
+        "description": (
+            "Built in. Checked before a bot files a task for a person; refuses with 422 ask_refused instead of "
+            "creating a task or hold."
+        ),
+        "who": _json({"everyone": False, "all_bots": True, "groups": [], "bots": [], "people": []}),
+        "with_scope": _json({"groups": [], "bots": [], "people": []}),
+        "where_terms": TASK_FOR_PERSON_ONLY,
+        "if_broken": "block",
+        "status": "active",
+        "suggested_by": H.TICO_ACTOR,
+        "decided_by": H.TICO_ACTOR,
+        "decided_at": now,
+        "version": 1,
+        "created_at": now,
+        "updated_at": now,
+    }
+    c.execute(
+        "INSERT INTO org_rules (id, kind, text, description, who, with_scope, where_terms, if_broken, status, "
+        "suggested_by, decided_by, decided_at, version, created_at, updated_at) VALUES (:id, :kind, :text, "
+        ":description, :who, :with_scope, :where_terms, :if_broken, :status, :suggested_by, :decided_by, :decided_at, "
+        ":version, :created_at, :updated_at)",
+        row,
+    )
+    c.execute(
+        "INSERT INTO registry_metadata VALUES(?,?)", (TASK_FOR_PERSON_ADDED, _json({"rule": row["id"], "at": now}))
+    )
+    _event(c, H.TICO_ACTOR, "added", row["id"], {"kind": "internal", "status": "active", "built_in": True})
+    return row["id"]
 
 
 def ensure_builtin(c):
-    """Add "Asks to a person" once per team, active: its marker is written with it, so a rule the team edited, turned
-    off or deleted is left as they left it. Returns the rule's id when it was added now, else None."""
+    """Add built-in company rules once per team, active: their markers are written with them, so any rule the team
+    edited, turned off or deleted is left as they left it. Returns the Asks-to-a-person rule id when it was added now,
+    else None."""
+    ensure_task_creation_rule(c)
     if c.execute("SELECT 1 FROM registry_metadata WHERE key=?", (ASKS_TO_A_PERSON_ADDED,)).fetchone():
         return None
     now = H.now()

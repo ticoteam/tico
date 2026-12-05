@@ -395,6 +395,23 @@ def rate_limited_sql(many: bool = False) -> str:
     )
 
 
+def task_limited_until(c: Any, task_id: str, bot: str) -> str | None:
+    """When a rate limit's hold on `bot`'s work on the task lets its run start (the earliest future `until_at`), or
+    None. Reads through the same `rate_limited_sql` query primed by `on_tasks` so batched task lists issue no extra
+    SQL."""
+    found = _read(c, rate_limited_sql(), (task_id,))
+    raw = str(found[0] or "") if found else ""
+    if not raw:
+        return None
+    now = str(H.now())
+    untils: list[str] = []
+    for each in raw.split(","):
+        who, _, until = each.partition(" ")
+        if who == bot and until and until > now:
+            untils.append(until)
+    return min(untils) if untils else None
+
+
 def _task_reads() -> list[tuple[str, str]]:
     """Each task-scoped kind with its one-task read."""
     return [

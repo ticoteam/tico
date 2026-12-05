@@ -145,7 +145,7 @@ SPEC = {
     },
     MONITOR: {
         **BASE,
-        "label": "Monitor",
+        "label": "Watcher",
         "sweeps": False,
         "takes": "watcher",
         "description": "Watches something. Wakes for its watcher and for people; takes its watcher's tasks only.",

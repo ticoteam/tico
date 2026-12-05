@@ -118,13 +118,13 @@ def test_at_the_monthly_cap_a_call_is_refused_before_any_model_is_asked(api, mon
     api.app.state.store.settings.decisions_monthly_usd = 50.0
     spend(api, 60.0, ts="2000-01-15T00:00:00Z")  # an older month never counts
     spend(api, 30.0)
-    spend(api, 19.7, actor="human:ben")  # every actor's calls count: the cap is the team's
+    spend(api, 9.7, actor="human:ben")  # non-gate cap is 80% ($40.00): $39.70 leaves ~$0.30 room
     post(api, "decisions", {"state": {"team": "Acme"}, "questions": QUESTIONS})  # its most (~$0.21) fits
     assert len(engine.calls) == 1
     shown = get(api, "decisions")
-    assert shown["monthly_usd"] == 50.0 and shown["spent_this_month_usd"] == pytest.approx(49.7, abs=0.001)
+    assert shown["monthly_usd"] == 50.0 and shown["spent_this_month_usd"] == pytest.approx(39.7, abs=0.001)
 
-    spend(api, 0.2)  # under the cap, but a call's most no longer fits
+    spend(api, 0.2)  # under 80% ($39.90), but a call's most no longer fits
     result = api.post("/api/v2/decisions", json={"state": {"team": "Acme"}, "questions": QUESTIONS}, headers=headers())
     assert result.status_code == 429 and result.json()["error"]["code"] == "spend_cap"
     assert len(engine.calls) == 1, "Jev is not asked at the cap"
@@ -269,14 +269,32 @@ def test_a_batch_stops_calling_once_its_own_answers_reach_the_cap(api, monkeypat
     assert api.post("/api/v2/learnings/run", json={}, headers=headers()).status_code == 200
 
 
+def test_non_gate_stops_at_80_percent_while_enforcing_gate_uses_reserved_headroom(api):
+    store = api.app.state.store
+    store.settings.decisions_monthly_usd = 50.0
+    jev = FakeJudge()
+    spend(api, 40.0)  # 80% of $50: non-gate callers stop, enforcing gates keep the reserved 20% headroom
+    with store.read() as c:
+        assert B.over_spend_cap(c, store.settings) == (40.0, 40.0)
+        assert B.over_spend_cap(c, store.settings, gate=True) is None
+        assert B.server_engine(store, c, jev) is None
+        gate_engine = B.server_engine(store, c, jev, gate=True)
+    assert gate_engine is not None
+    assert "cost_usd" in gate_engine({"team": "Acme"}, QUESTIONS) and len(jev.calls) == 1
+    spend(api, 10.0)  # 100% of $50: enforcing gates stop too
+    with store.read() as c:
+        assert B.over_spend_cap(c, store.settings, gate=True) is not None
+        assert B.server_engine(store, c, jev, gate=True) is None
+
+
 def test_a_call_in_flight_holds_its_most_against_the_cap_for_every_other_request(api, monkeypatch):
     """Two requests at once: the second sees what the first may cost while it is still out, not only what is written."""
     import threading
 
     store = api.app.state.store
-    store.settings.decisions_monthly_usd = 1.0
+    store.settings.decisions_monthly_usd = 1.0  # non-gate limit is 80% ($0.80)
     priced(store.settings, 0, 0)  # Jev unpriced, so a call in flight holds a lot
-    spend(api, 0.6)
+    spend(api, 0.4)
     entered, release = threading.Event(), threading.Event()
 
     class Slow(Paid):
@@ -295,15 +313,15 @@ def test_a_call_in_flight_holds_its_most_against_the_cap_for_every_other_request
     thread.start()
     assert entered.wait(5)
     slow.inner = lambda state, questions, label=None: {"model": "an-unpriced-model", "ms": 1, "answers": {}}
-    with pytest.raises(J.JudgeError) as refused:  # $0.60 written + the first call's most in flight + its own
+    with pytest.raises(J.JudgeError) as refused:  # $0.40 written + the first call's most in flight + its own > $0.80
         second({"team": "Acme"}, QUESTIONS)
     assert refused.value.code == "spend_cap"
     release.set()
     thread.join(5)
     assert out["cost_usd"] == 0.05 and B._RESERVED[0] == 0
-    second({"team": "Acme"}, QUESTIONS)  # $0.65 written, nothing in flight: it fits
+    second({"team": "Acme"}, QUESTIONS)  # $0.45 written, nothing in flight: it fits
     with store.read() as c:
-        assert B.spent_this_month(c) == pytest.approx(0.7)
+        assert B.spent_this_month(c) == pytest.approx(0.5)
         rows = [
             json.loads(r[0])
             for r in c.execute("SELECT detail FROM events WHERE action='judge.spend' AND target='unpriced'")
@@ -313,14 +331,14 @@ def test_a_call_in_flight_holds_its_most_against_the_cap_for_every_other_request
     )
 
 
-@pytest.mark.parametrize("written", [0.009999, 0.0099])
+@pytest.mark.parametrize("written", [0.007999, 0.0079])
 def test_two_processes_admitted_at_once_pass_the_cap_by_at_most_the_larger_reservation(
     gateway, hub, monkeypatch, written
 ):
-    """QA's repro on the v0.3.58 candidate: cap $0.01 and $0.009999 written; a server_engine call and a Slack
-    Gateway.ask in the gateway's own process (its own meter) both checked before either answer is written; each
-    answers 1000 tokens in, 0 out, on Jev. Each admits a call only if it fits with its own most, so the month ends
-    at most the larger reservation over the cap. Before the fix both were let in at $0.009999: $0.010083 written."""
+    """QA's repro on the v0.3.58 candidate: cap $0.01 (non-gate limit $0.008) and $0.007999 written; a server_engine
+    call and a Slack Gateway.ask in the gateway's own process (its own meter) both checked before either answer is
+    written; each answers 1000 tokens in, 0 out, on Jev. Each admits a call only if it fits with its own most, so the
+    month ends at most the larger reservation over the cap."""
     from backend.tests.helpers import slack_gateway as S
 
     hub.settings.decisions_monthly_usd = 0.01
@@ -367,12 +385,12 @@ def test_two_processes_admitted_at_once_pass_the_cap_by_at_most_the_larger_reser
     with hub.read() as c:
         spent = B.spent_this_month(c)
     assert len(held) == 2 and max(held) < 0.0001  # Jev at $0.042 per 1M in: a few hundredths of a cent each
-    assert spent <= 0.01 + max(held), f"${spent} written against a $0.01 cap"
-    if written == 0.009999:  # neither fits with its own most: nothing more is spent
+    assert spent <= 0.008 + max(held), f"${spent} written against a $0.008 non-gate cap"
+    if written == 0.007999:  # neither fits with its own most: nothing more is spent
         assert spent == pytest.approx(written) and slack_answered == []
         assert out["slack"]["decision"]["routed_by"] == "spend_cap"
-    else:  # both fit: both answer, and the month stays under the cap
-        assert len(slack_answered) == 1 and spent == pytest.approx(written + 2 * 0.000042) and spent <= 0.01
+    else:  # both fit: both answer, and the month stays under the non-gate cap
+        assert len(slack_answered) == 1 and spent == pytest.approx(written + 2 * 0.000042) and spent <= 0.008
     assert B._RESERVED[0] == 0
 
 

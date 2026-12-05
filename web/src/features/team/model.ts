@@ -75,6 +75,49 @@ export function managerOf(group: Group, agents: readonly AgentRow[], people: rea
 export const teamOf = (groups: readonly Group[], kind: 'agent' | 'person', id: string) =>
   groups.find((g) => (kind === 'agent' ? g.bots : g.people).includes(id));
 
+export interface OwnedStage {
+  pipelineId: string;
+  pipelineName: string;
+  stageId: string;
+  stageName: string;
+}
+
+export interface ManagedPipeline {
+  id: string;
+  name: string;
+}
+
+type OwnershipPipeline = {
+  id: string;
+  name: string;
+  manager?: string | null;
+  stages: readonly { id: string; name: string; owner?: string | null }[];
+};
+
+const matchesAgent = (who: string | null | undefined, actorId: string, slug: string): boolean => {
+  if (!who) return false;
+  const bare = bareId(actorId);
+  return who === actorId || who === bare || who === slug || who === `bot:${slug}`;
+};
+
+/** Pipelines this agent manages (derived from each pipeline's manager). */
+export function managedPipelines(pipelines: readonly OwnershipPipeline[], actorId: string, slug: string): ManagedPipeline[] {
+  return pipelines.filter((p) => matchesAgent(p.manager, actorId, slug)).map((p) => ({ id: p.id, name: p.name }));
+}
+
+/** Stages this agent owns (derived from each stage's owner). */
+export function ownedStages(pipelines: readonly OwnershipPipeline[], actorId: string, slug: string): OwnedStage[] {
+  const out: OwnedStage[] = [];
+  for (const p of pipelines) {
+    for (const s of p.stages) {
+      if (matchesAgent(s.owner, actorId, slug)) {
+        out.push({ pipelineId: p.id, pipelineName: p.name, stageId: s.id, stageName: s.name });
+      }
+    }
+  }
+  return out;
+}
+
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const CLAUDE = new Set(['opus', 'sonnet', 'haiku', 'fable']);
 /** The server names models in lower case ("opus 5.5", "gpt 6.2 sol"); on screen they read "Claude Opus 5.5" and

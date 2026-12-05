@@ -978,6 +978,26 @@ def test_an_upgraded_install_keeps_its_open_task_and_its_waiting_wake(install, f
     assert state(install, "health-task:" + sig, {})["task"] == task["id"]
 
 
+def test_health_monitor_owns_tags_wake_queue_and_registry_state(install):
+    assert HM.tag_of("push_stuck") == "urgent"
+    assert HM.tag_of("inv:worker_died") == "urgent"
+    assert HM.tag_of("page:disk:runner-1") == "noisy"
+    assert HM.tag_of("unknown_check") == "noisy"
+    assert check_health.TAGS is HM.TAGS and check_health.tag_of is HM.tag_of and check_health.WAKE_KEY == HM.WAKE_KEY
+    with install.app.state.store.transaction() as c:
+        assert HM.wake_waiting(c) == []
+        HM.set_wake_waiting(c, ["t1", "t2"])
+        assert HM.wake_waiting(c) == ["t1", "t2"]
+        HM.set_wake_waiting(c, [])
+        assert HM.wake_waiting(c) == []
+        assert c.execute("SELECT 1 FROM registry_metadata WHERE key=?", (HM.WAKE_KEY,)).fetchone() is None
+        HM.save_registry(c, "sig:a", {"task": "t1", "count": 2})
+        assert HM.registry(c, "sig:a") == {"task": "t1", "count": 2}
+        assert "sig:a" in HM.registered_signatures(c)
+        HM.save_offline_state(c, {"page:computers": ["c1"]})
+        assert HM.offline_state(c) == {"page:computers": ["c1"]}
+
+
 # ----------------------------------------------------------------------------- the API
 def test_the_health_monitor_is_listed_to_teammates_and_has_no_preview(api, monkeypatch):
     store = api.app.state.store

@@ -316,9 +316,6 @@ def task_text(task, actors=None, events=()):
     if repos:
         # Where the work is (backend/stage_inputs.repositories): `tico task worktree add <one>` makes a worktree of it.
         lines.append(("Repository: " if len(repos) == 1 else "Repositories: ") + ", ".join(repos))
-    late = task.get("late")
-    if late:
-        lines.append(f"Late since {late.get('since')}" + (", with a person" if late.get("level") == "person" else ""))
     to_leave = task.get("to_leave") or []
     lines.append(f"To leave {stage.get('name') or 'this stage'}:" + ("" if to_leave else " nothing"))
     for item in to_leave:
@@ -541,12 +538,12 @@ def task_reassign(api, args):
 
 @tool(
     "tico_task_snooze",
-    "Set a task aside in its stage, with why: no wakes, no Late, and it leaves Needs you until its date or until "
+    "Set a task aside in its stage, with why: no wakes, and it leaves Needs you until its date or until "
     "someone unsnoozes it; its owner is then woken once. Give a date wherever there is one (\"vendor replies by Nov "
-    "14\"); with none it is On ice and the manager bot is told. A bot's fourth snooze in one stage goes to the manager "
-    "bot instead. Any move ends a snooze. `from_pipeline` + `from_stage` instead of `id`: all that stage's open tasks "
-    "(a person's change only). A single task can wait for a customer's reply: give `wait_thread_id`, `wait_sender`, "
-    "`until` as the fallback, and either `wait_after_seq` or `wait_provider_reply_id` for the outbound message.",
+    "14\"); with none it is On ice and the manager bot is told. Any move ends a snooze. `from_pipeline` + "
+    "`from_stage` instead of `id`: all that stage's open tasks (a person's change only). A single task can wait for a "
+    "customer's reply: give `wait_thread_id`, `wait_sender`, `until` as the fallback, and either `wait_after_seq` or "
+    "`wait_provider_reply_id` for the outbound message.",
     {
         "id": TASK_ID,
         **FROM_STAGE,

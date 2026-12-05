@@ -29,7 +29,7 @@ export const routinesSearch = defineSearch({
           title: r.text,
           meta: 'Rule',
           lead: { icon: 'rules' as const },
-          run: { id: 'rules.open', input: r.kind === 'external' ? { rule: r.id, kind: 'org', tab: 'outside' } : { rule: r.id, kind: 'org' } },
+          run: { id: 'rules.open', input: r.kind === 'external' ? { rule: r.id, kind: 'org', scope: 'external' } : { rule: r.id, kind: 'org' } },
         })),
       ...(stage?.items ?? [])
         .filter((r) => matches(r.name, q))

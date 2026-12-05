@@ -4,6 +4,7 @@ import type { Task } from '@/api/schema';
 import { meQuery } from '@/data';
 import { FlowMark } from '@/kit/FlowMark';
 import { Link } from '@/kit/Link';
+import { fmtWhen } from '@/lib';
 import { newAddressFor } from '@/oldAddress/map';
 import './status.css';
 import { useNeedsYouRead } from '@/features/tasks/routing';
@@ -23,6 +24,20 @@ const WORDS: Record<Line, string> = {
   paused: 'Paused',
 };
 
+/** A limit's hold on its run (task_wakes.RATE_LIMITED, the turn's line): it starts by itself once the window has room. */
+const LIMIT_CAUSE = 'paused by a rate limit';
+/** Whether Paused is a limit's: said as Paused by a limit, with when it starts again where the turn knows it. */
+export const pausedByLimit = (t: Shown): boolean => t.status_line === 'paused' && !!t.turn?.line?.includes(LIMIT_CAUSE);
+
+/** "Paused by a limit, until Today, 3:40 PM", or the line's own word. Past deadlines are omitted. */
+export function lineWords(line: Line, t: Shown): string {
+  if (line !== 'paused' || !pausedByLimit(t)) return WORDS[line];
+  const raw = t.turn?.until;
+  const ts = raw ? Date.parse(raw) : NaN;
+  const until = Number.isFinite(ts) && ts > Date.now() ? fmtWhen(raw!) : '';
+  return until ? `Paused by a limit, until ${until}` : 'Paused by a limit';
+}
+
 /** The line this reader sees, or null: none, or Needs you for someone else. `waits`, where the caller knows it (a board
     card): whether Needs you names the task, which then decides Needs you over the turn (Paused keeps its Fix). */
 export const lineFor = (t: Shown, me: string | undefined, waits?: boolean): Line | null => {
@@ -39,15 +54,16 @@ export const fixHref = (href: string | null | undefined) => (href ? (href.starts
 export function StatusLine({ t, me, inLink = false, waits }: { t: Shown; me: string | undefined; inLink?: boolean; waits?: boolean }) {
   const line = lineFor(t, me, waits);
   if (!line) return null;
-  const href = line === 'paused' ? fixHref(t.turn?.href) : null;
+  // A limit's hold ends by itself: there is nothing to fix.
+  const href = line === 'paused' && !pausedByLimit(t) ? fixHref(t.turn?.href) : null;
   return (
-    <span className={`status-line is-${line}`} data-state={line} title={line === 'paused' ? t.turn?.line : undefined}>
+    <span className={`status-line is-${line}`} data-state={line} data-limit={pausedByLimit(t) || undefined} title={line === 'paused' ? t.turn?.line : undefined}>
       {(waits ?? line === 'needs_you') && (
         <span aria-hidden="true">
           <FlowMark size={8} />
         </span>
       )}
-      {WORDS[line]}
+      {lineWords(line, t)}
       {href && (
         <>
           {' · '}
@@ -70,7 +86,7 @@ export function StatusLine({ t, me, inLink = false, waits }: { t: Shown; me: str
     over the place the card's line keeps for it. */
 export function CardFix({ t, me }: { t: Shown; me: string | undefined }) {
   const ref = useRef<HTMLAnchorElement>(null);
-  const href = lineFor(t, me) === 'paused' ? fixHref(t.turn?.href) : null;
+  const href = lineFor(t, me) === 'paused' && !pausedByLimit(t) ? fixHref(t.turn?.href) : null;
   useLayoutEffect(() => {
     const a = ref.current;
     const item = a?.parentElement;

@@ -117,7 +117,6 @@ describe('linkedOk', () => {
     pipeline_id: 'ops',
     stage_id: 's',
     owner_id: 'bot:ops',
-    late: false,
     stuck: false,
     since: '',
     ...(kind && { ask: { kind, by: 'bot:ops', shows: [] } }),

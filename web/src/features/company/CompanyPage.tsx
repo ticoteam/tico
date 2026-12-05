@@ -8,7 +8,6 @@ import { Sparkline } from '@/kit/Chart';
 import { FlowMark } from '@/kit/FlowMark';
 import { MenuItem } from '@/kit/Menu';
 import { FoldButton } from '@/kit/SectionHead';
-import { LatePill } from '@/kit/Pill';
 import { chatAddress, fmtAge } from '@/lib';
 import { Dashboard, type Figure, FiguresStrip, PageMore, ReadFault, SidePanel } from '@/pagekinds';
 import { Face, Go, NameOf, PanelLink, usd } from './parts';
@@ -241,10 +240,7 @@ function StagePanel({ pipeline, stage, onClose }: { pipeline: Pipeline; stage: S
         {list.map((t) => (
           <Go key={t.id} to={t.number != null ? `/tasks/${encodeURIComponent(pipeline.id)}/${t.number}` : `/task/${encodeURIComponent(t.id)}`} className="pt" data-target={`task:${t.number ?? t.id}`}>
             <span className="pt-mark">{mine(t) && <FlowMark size={10} />}</span>
-            <span className="pt-title">
-              {t.title}
-              {t.late && <LatePill />}
-            </span>
+            <span className="pt-title">{t.title}</span>
             <span className="row-age">{t.stage_since ? fmtAge(t.stage_since) : ''}</span>
           </Go>
         ))}

@@ -10,7 +10,7 @@ import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field, Search } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
-import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
+import { Menu, MenuItem, MenuSub } from '@/kit/Menu';
 import { TaskRow } from '@/kit/Row';
 import { Table, Td, Th } from '@/kit/Table';
 import { FilterRow, List, PageMore, Section, type FilterChip } from '@/pagekinds';
@@ -24,14 +24,13 @@ import './tasks.css';
 
 /** What narrows Tags or a tag's page, as the address holds it (`tags.filter`). */
 function useNarrow() {
-  // the three words alone: a task opened over the page draws nothing here
+  // the two words alone: a task opened over the page draws nothing here
   return useLocation({
     select: (l) => {
       const search = l.search as Record<string, unknown>;
       return {
         q: typeof search.q === 'string' ? search.q : '',
         owner: typeof search.owner === 'string' ? search.owner : '',
-        late: search.late === true || search.late === 'true',
       };
     },
     structuralSharing: true,
@@ -176,7 +175,7 @@ export function TagPage({ tag }: { tag: string }) {
   const words = narrow.q.toLowerCase();
   const all = detail.tasks as TaskItem[];
   const tasks = all.filter(
-    (x) => (!words || x.title.toLowerCase().includes(words)) && (!narrow.owner || x.owner_id === narrow.owner) && (!narrow.late || !!x.late),
+    (x) => (!words || x.title.toLowerCase().includes(words)) && (!narrow.owner || x.owner_id === narrow.owner),
   );
   const open = tasks.filter((x) => x.status === 'open');
   const done = tasks.filter((x) => x.status !== 'open');
@@ -197,14 +196,13 @@ export function TagPage({ tag }: { tag: string }) {
         href={p ? taskHref(p.id, x) : `/task/${x.number ?? encodeURIComponent(x.id)}`}
         target={`task:${x.number ?? x.id}`}
         mark={markOf(x, needs)}
-        late={!!x.late}
         pills={<span className="row-stage">{stageName(x, p)}</span>}
         avatar={<Face actor={x.owner_id} />}
         at={x.updated_at}
       />
     );
   };
-  const narrowed = !!(narrow.q || narrow.owner || narrow.late);
+  const narrowed = !!(narrow.q || narrow.owner);
   return (
     <>
       <List
@@ -216,7 +214,7 @@ export function TagPage({ tag }: { tag: string }) {
         search={<Find label="Search tasks" q={narrow.q} />}
         actions={
           <>
-            <TagFilter owner={narrow.owner} late={narrow.late} />
+            <TagFilter owner={narrow.owner} />
             {!!pipes.length && <IconButton icon="plus" label="New task" data-phone onClick={() => setFiling(true)} data-target="tags:new-task" />}
           </>
         }
@@ -227,7 +225,7 @@ export function TagPage({ tag }: { tag: string }) {
             </PageMore>
           )
         }
-        filter={<TagChips owner={narrow.owner} late={narrow.late} onClearAll={() => void filter.run({ owner: null, late: null, q: null })} />}
+        filter={<TagChips owner={narrow.owner} onClearAll={() => void filter.run({ owner: null, q: null })} />}
         sections={
           <>
             {groups.map((g) => (
@@ -259,19 +257,19 @@ export function TagPage({ tag }: { tag: string }) {
           owner={narrow.owner || null}
           tag={{ id: tag, key: t.key }}
           // the tag's page lists its tasks from every pipeline, narrowed here as `tasks` above is, the task as saved
-          shows={(x) => (!words || x.title.toLowerCase().includes(words)) && (!narrow.owner || x.owner_id === narrow.owner) && (!narrow.late || !!x.late)}
+          shows={(x) => (!words || x.title.toLowerCase().includes(words)) && (!narrow.owner || x.owner_id === narrow.owner)}
         />
       )}
     </>
   );
 }
 
-/** Filter on a tag's page: its owner, and Late. */
-function TagFilter({ owner, late }: { owner: string; late: boolean }) {
+/** Filter on a tag's page: its owner. */
+function TagFilter({ owner }: { owner: string }) {
   const filter = useAction('tags.filter');
   const actors = useActors();
   return (
-    <Menu trigger={<IconButton icon="filter" label="Filter" on={!!owner || late} data-target="tags:filter" />}>
+    <Menu trigger={<IconButton icon="filter" label="Filter" on={!!owner} data-target="tags:filter" />}>
       <MenuSub label="Owner">
         {actors.map((a) => (
           <MenuItem
@@ -283,18 +281,15 @@ function TagFilter({ owner, late }: { owner: string; late: boolean }) {
           />
         ))}
       </MenuSub>
-      <MenuRule />
-      <MenuItem label="Late" on={late} onSelect={() => void filter.run({ late: !late })} />
     </Menu>
   );
 }
 
-function TagChips({ owner, late, onClearAll }: { owner: string; late: boolean; onClearAll: () => void }) {
+function TagChips({ owner, onClearAll }: { owner: string; onClearAll: () => void }) {
   const filter = useAction('tags.filter');
   const actors = useActors();
   const chips: FilterChip[] = [];
   if (owner) chips.push({ label: `${actors.find((a) => a.id === owner)?.name ?? 'Someone'} Owner`, onClear: () => void filter.run({ owner: null }) });
-  if (late) chips.push({ label: 'Late', onClear: () => void filter.run({ late: null }) });
   return <FilterRow filters={chips} onClearAll={onClearAll} />;
 }
 

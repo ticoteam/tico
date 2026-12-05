@@ -309,8 +309,8 @@ def test_a_retry_from_before_the_new_fields_keeps_its_answer(api, jira):
 
 
 def test_a_claim_gone_before_the_write_is_judged_before_it_is_filed(api, jira, monkeypatch):
-    from backend import ask_ingest
     from backend import item_sources as IS
+    from backend import task_creation_rule
 
     acme = jira.tools["acme.atlassian.net"]
     real, calls, judged = IS.lookup, [], []
@@ -321,8 +321,8 @@ def test_a_claim_gone_before_the_write_is_judged_before_it_is_filed(api, jira, m
         return (primary, "a-task-gone-by-the-write") if len(calls) == 1 else (primary, held_by)
 
     monkeypatch.setattr(IS, "lookup", lookup)
-    preflight = ask_ingest.preflight
-    monkeypatch.setattr(ask_ingest, "preflight", lambda *a, **k: judged.append(a) or preflight(*a, **k))
+    preflight = task_creation_rule.preflight
+    monkeypatch.setattr(task_creation_rule, "preflight", lambda *a, **k: judged.append(a) or preflight(*a, **k))
     made = _create(api, f"jira:issue:PROJ-61@{acme}")
     assert "found" not in made and len(judged) == 1  # skipped while held, judged once it was not
     assert [link["is_primary"] for link in _links(api, "PROJ-61")] == [1]

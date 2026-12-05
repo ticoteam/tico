@@ -139,10 +139,14 @@ describe('the tasks address', () => {
     expect(navigate).toHaveBeenCalledWith({ to: '/tasks/p1', search: { new: 1 } });
   });
 
-  it('keeps new=1 (the New task box up) on a pipeline, not on the Roadmap', () => {
-    expect(validateTasksSearch({ new: '1', q: 'frost' })).toEqual({ q: 'frost', new: 1 });
+  it('keeps new=1 (the New task box up) and inline editor panel on a pipeline, not on the Roadmap, and drops late', () => {
+    expect(validateTasksSearch({ new: '1', q: 'frost', late: 'true' })).toEqual({ q: 'frost', new: 1 });
     expect(validateTasksSearch({ new: 'yes' })).toEqual({});
-    expect(validateRoadmapSearch({ new: '1' })).toEqual({});
+    expect(validateTasksSearch({ panel: 'pipeline' })).toEqual({ panel: 'pipeline' });
+    expect(validateTasksSearch({ panel: 'new-pipeline' })).toEqual({ panel: 'new-pipeline' });
+    expect(validateTasksSearch({ panel: 'stage:review' })).toEqual({ panel: 'stage:review' });
+    expect(validateTasksSearch({ panel: 'bogus' })).toEqual({});
+    expect(validateRoadmapSearch({ new: '1', panel: 'pipeline', late: 'true' })).toEqual({});
   });
 });
 

@@ -30,12 +30,6 @@ class TaskIdName(TypedDict):
 
 
 @answer
-class TaskLate(TypedDict):
-    since: str
-    level: Literal["told", "person"]
-
-
-@answer
 class TaskStage(TypedDict):
     id: str
     name: str
@@ -149,11 +143,10 @@ class TaskFields(TypedDict):
     """The headline wait: whose turn it is"""
     status_line: NotRequired[Literal["starting", "up_next", "working", "needs_you", "paused"] | None]
     """The card's one status line, on every read and the live stream (task_reads.status_line): starting (its agent's computer is waking or starting the run), up_next (its agent's turn, no run yet), working (a run going now), needs_you (a person's turn: `turn.who`), paused (its agent cannot run: `turn.line` says why, `turn.href` where it is fixed); null when none applies"""
-    late: TaskLate | None
     reconcile: NotRequired[TaskReconcile]
     """Paid shots of unknown outcome it waits on a person to reconcile, apart from its turn and status line: who and "Reconcile N shots"; only when there are any"""
     stuck: NotRequired[bool]
-    """Present and true when the never-stuck ladder brought it to a person (stuck or late)"""
+    """Present and true when the quiet floor brought it to a person"""
     lane: str
     labels: list[str]
     acceptance_criteria: NotRequired[list[str]]

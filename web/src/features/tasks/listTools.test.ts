@@ -26,8 +26,8 @@ describe('the list beside a task open over a board', () => {
     expect(sortTasks.can!(ctx, { sort: 'newest' })).toBe(true);
     expect(filterTasks.can!(ctx, {})).toBe(true);
     await sortTasks.run(ctx, { sort: 'newest' });
-    await filterTasks.run(ctx, { q: 'frost', late: true });
-    expect(boardSearch('eng')).toEqual({ view: 'list', owner: 'bot:a', sort: 'newest', q: 'frost', late: true });
+    await filterTasks.run(ctx, { q: 'frost', due: 'week' });
+    expect(boardSearch('eng')).toEqual({ view: 'list', owner: 'bot:a', sort: 'newest', q: 'frost', due: 'week' });
     expect(router.state.location.search).toEqual({ view: 'list', owner: 'bot:a', task: 7, list: 'eng' });
     // another task: the list keeps what it was given
     await router.navigate({ to: '.', search: { view: 'list', owner: 'bot:a', task: 8, list: 'eng' } as never });

@@ -23,6 +23,7 @@ import {
   discardVersion,
   hooksQuery,
   makeRule,
+  orgRuleQuery,
   orgRulesQuery,
   partiesOf,
   readDocument,
@@ -61,10 +62,10 @@ import {
 } from './queries';
 
 import type { ListenSource, OnlyIf, OrgRule, Routine, StageRule, Trigger } from './types';
-import { ROUTINE_STATES, RULE_TABS, RUNS_RANGE, type RuleTab } from './addresses';
+import { ROUTINE_STATES, RULE_ACTIONS, RULE_SCOPES, RUNS_RANGE, type RuleActionFilter, type RuleScope } from './addresses';
 import { browserZone } from './words';
 
-export { ROUTINE_STATES, RULE_TABS, RUNS_RANGE, type RoutineState, type RuleTab } from './addresses';
+export { ROUTINE_STATES, RULE_ACTIONS, RULE_SCOPES, RULE_TABS, RUNS_RANGE, type RoutineState, type RuleActionFilter, type RuleScope, type RuleTab } from './addresses';
 
 /* Every change and every move a person makes on Routines, Rules and Listening. A tab is `?tab=` and one routine, rule
    or webhook opens in `?panel=`, so Back closes it; one watch is `/company/listening?watch=<id>`. Removing asks first in the page (the confirm is the control's, not the
@@ -672,14 +673,44 @@ export const removeWebhook = defineAction({
 
 // ---------------------------------------------------------------- rules: views
 
-const ruleTab = (router: AnyRouter, t: RuleTab, panel?: string) => go(router, RULES, { tab: t || undefined, panel: panel || undefined });
+const rulesUrl = (
+  router: AnyRouter,
+  search: { scope?: RuleScope; action?: RuleActionFilter; q?: string; who?: string; panel?: string; suggested?: boolean },
+) =>
+  router.navigate({
+    to: RULES,
+    search: {
+      ...(search.scope && search.scope !== 'all' ? { scope: search.scope } : {}),
+      ...(search.action ? { action: search.action } : {}),
+      ...(search.q?.trim() ? { q: search.q.trim() } : {}),
+      ...(search.who ? { who: search.who } : {}),
+      ...(search.panel ? { panel: search.panel } : {}),
+      ...(search.suggested ? { suggested: true } : {}),
+    },
+  });
 
 export const openRule = defineAction({
   id: 'rules.open',
   title: 'Open a rule',
   kind: 'view',
-  input: z.strictObject({ rule: id, kind: z.enum(['org', 'stage'] as const), tab: z.optional(z.enum(RULE_TABS)) }),
-  run: ({ router }, i) => ruleTab(router, i.tab ?? (i.kind === 'stage' ? 'stages' : ''), `${i.kind}:${i.rule}`),
+  input: z.strictObject({
+    rule: id,
+    kind: z.enum(['org', 'stage'] as const),
+    scope: z.optional(z.enum(RULE_SCOPES)),
+  }),
+  run: (ctx, i) => {
+    if (i.kind === 'stage') {
+      const sr = stageRule(ctx, i.rule);
+      if (sr?.pipeline_id) {
+        return ctx.router.navigate({
+          to: `/tasks/${encodeURIComponent(sr.pipeline_id)}`,
+          search: { panel: sr.stages[0] ? `stage:${sr.stages[0]}` : 'pipeline' },
+        });
+      }
+    }
+    const scope = i.scope ?? (i.kind === 'stage' ? 'pipelines' : undefined);
+    return rulesUrl(ctx.router, { scope, panel: `${i.kind}:${i.rule}` });
+  },
   did: () => 'Opened the rule',
   target: (i) => ({ kind: 'rule', id: i.rule }),
 });
@@ -688,8 +719,10 @@ export const newRule = defineAction({
   id: 'rules.new',
   title: 'Start a new rule',
   kind: 'view',
-  input: z.strictObject({ kind: z.enum(['org', 'stage', 'outside'] as const) }),
-  run: ({ router }, i) => ruleTab(router, i.kind === 'stage' ? 'stages' : i.kind === 'outside' ? 'outside' : '', `${i.kind === 'stage' ? 'stage' : 'org'}:new`),
+  input: z.strictObject({
+    kind: z.enum(['internal', 'external', 'pipelines', 'agents', 'system'] as const),
+  }),
+  run: ({ router }, i) => rulesUrl(router, { scope: i.kind, panel: 'rule:new' }),
   did: () => 'Opened a new rule',
   target: () => ({ kind: 'panel', id: 'rule:new' }),
 });
@@ -699,24 +732,37 @@ export const pickScope = defineAction({
   title: 'Show the rules for a team, an agent or a person',
   kind: 'view',
   input: z.strictObject({ who: party }),
-  run: ({ router }, i) => go(router, RULES, i.who === '*' ? {} : { who: i.who }),
+  run: ({ router }, i) => {
+    const prev = router.state.location.search as { scope?: RuleScope; action?: RuleActionFilter; q?: string };
+    return rulesUrl(router, { scope: prev.scope, action: prev.action, q: prev.q, who: i.who === '*' ? undefined : i.who });
+  },
   did: () => 'Opened their rules',
   target: (i) => ({ kind: 'scope', id: i.who }),
 });
 
-/** Due dates by status, as the Due tab's filter names them. */
+/** Filter or search the flat Rules list (`scope`, `action`, `q`). */
 export const listRules = defineAction({
   id: 'rules.list',
-  title: 'Search the rules on a tab',
+  title: 'Filter or search the rules',
   kind: 'view',
-  input: z.strictObject({ tab: z.optional(z.enum(RULE_TABS)), q: z.optional(z.string().check(z.maxLength(200))) }),
+  input: z.strictObject({
+    scope: z.optional(z.enum(RULE_SCOPES)),
+    action: z.optional(z.enum(RULE_ACTIONS)),
+    suggested: z.optional(z.boolean()),
+    q: z.optional(z.string().check(z.maxLength(200))),
+  }),
   run: ({ router }, i) => {
-    // whose rules (Company) stay as they are
-    const prev = router.state.location.search as { tab?: string; who?: string };
-    return go(router, RULES, { tab: i.tab === undefined ? prev.tab : i.tab || undefined, who: prev.who, q: i.q?.trim() || undefined });
+    const prev = router.state.location.search as { scope?: RuleScope; action?: RuleActionFilter; who?: string; suggested?: boolean };
+    return rulesUrl(router, {
+      scope: i.scope !== undefined ? i.scope : prev.scope,
+      action: i.action !== undefined ? i.action : prev.action,
+      who: prev.who,
+      q: i.q?.trim() || undefined,
+      suggested: i.suggested !== undefined ? i.suggested : prev.suggested,
+    });
   },
   did: () => 'Listed the rules',
-  target: (i) => ({ kind: 'tab', id: i.tab || 'company' }),
+  target: (i) => ({ kind: 'scope', id: i.scope ?? 'all' }),
 });
 
 export const closeRule = defineAction({
@@ -731,9 +777,12 @@ export const closeRule = defineAction({
 // ---------------------------------------------------------------- rules: changes
 
 const orgRule = (ctx: Ctx, rid: string): OrgRule | undefined =>
+  ctx.queryClient.getQueryData<OrgRule>(orgRuleQuery(rid).queryKey) ??
   [...(ctx.queryClient.getQueryData<OrgRule[]>(orgRulesQuery('active').queryKey) ?? []), ...(ctx.queryClient.getQueryData<OrgRule[]>(orgRulesQuery('suggested').queryKey) ?? [])].find(
     (r) => r.id === rid,
   );
+const loadOrgRule = async (ctx: Ctx, rid: string): Promise<OrgRule | undefined> =>
+  orgRule(ctx, rid) ?? (await ctx.queryClient.ensureQueryData(orgRuleQuery(rid)).catch(() => undefined));
 const stageRule = (ctx: Ctx, rid: string): StageRule | undefined =>
   [...(ctx.queryClient.getQueryData<StageRules>(stageRulesQuery('active').queryKey)?.items ?? []), ...(ctx.queryClient.getQueryData<StageRules>(stageRulesQuery('suggested').queryKey)?.items ?? [])].find(
     (r) => r.id === rid,
@@ -748,12 +797,14 @@ const orgFields = {
   reviewer: z.optional(party),
   // who follows it: ['*'] (Everyone, the default) or teams, agents and people
   who: z.optional(z.array(party).check(z.maxLength(100))),
+  // internal: where terms (e.g. kind:ask, kind:dm, has_outside_members)
+  where: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(120))).check(z.maxLength(20))),
   outside: z.optional(z.boolean()),
   // an outside rule: who it is from, an existing From's id, or a new one by name and kind
   source: z.optional(id),
   newSource: z.optional(z.strictObject({ name: z.string().check(z.minLength(1), z.maxLength(200)), kind: z.enum(SOURCE_KINDS) })),
 };
-type OrgIn = { text: string; ifBroken: 'block' | 'escalate' | 'warn'; reviewer?: string; who?: string[]; outside?: boolean; source?: string; newSource?: { name: string; kind: (typeof SOURCE_KINDS)[number] } };
+type OrgIn = { text: string; ifBroken: 'block' | 'escalate' | 'warn'; reviewer?: string; who?: string[]; where?: string[]; outside?: boolean; source?: string; newSource?: { name: string; kind: (typeof SOURCE_KINDS)[number] } };
 
 /** An outside rule's From: the one picked, or a new one made first. */
 async function sourceOf(o: OrgIn, was?: string): Promise<string | undefined> {
@@ -766,6 +817,7 @@ const orgOut = (o: OrgIn, kind: 'internal' | 'external', source?: string): OrgRu
   if_broken: o.ifBroken,
   reviewer: o.reviewer?.replace(/^human:/, '') || null,
   who: o.who?.length ? o.who : ['*'],
+  ...(o.where !== undefined ? { where: o.where } : {}),
   ...(source ? { source_id: source } : {}),
 });
 const noFrom = () => Object.assign(new Error('Pick who it is from'), { code: 'bad_input: Pick who it is from' });
@@ -795,7 +847,11 @@ export const addRule = defineAction({
       const source = o.outside ? await sourceOf(o) : undefined;
       if (o.outside && !source) throw noFrom();
       const made = await said(addOrgRule(orgOut(o, o.outside ? 'external' : 'internal', source)));
-      await ruleTab(router, made.status === 'suggested' ? 'suggested' : o.outside ? 'outside' : '', made.status === 'suggested' ? '' : `org:${made.id}`);
+      await rulesUrl(router, {
+        scope: o.outside ? 'external' : 'internal',
+        suggested: made.status === 'suggested' ? true : undefined,
+        panel: made.status === 'suggested' ? undefined : `org:${made.id}`,
+      });
       return made.id;
     }
     if (i.kind === 'stage' && i.stage) {
@@ -813,7 +869,7 @@ export const addRule = defineAction({
           reason: t.reason ?? '',
         }),
       );
-      if (!i.stay) await ruleTab(router, 'stages', `stage:${made.id}`);
+      if (!i.stay) await rulesUrl(router, { scope: 'pipelines', panel: `stage:${made.id}` });
       return made.id;
     }
     throw Object.assign(new Error('Say what the rule is'), { code: 'bad_input: org or stage is required' });
@@ -830,7 +886,7 @@ export const updateRule = defineAction({
   can: (ctx, i) => (i.kind === 'org' ? orgRule(ctx, i.rule)?.can_edit !== false : stageRule(ctx, i.rule)?.can_edit !== false),
   run: async (ctx, i) => {
     if (i.kind === 'org' && i.org) {
-      const was = orgRule(ctx, i.rule);
+      const was = await loadOrgRule(ctx, i.rule);
       if (!was) throw missing();
       const o = i.org;
       const source = was.kind === 'external' ? await sourceOf(o, was.source?.id) : undefined;
@@ -869,7 +925,7 @@ export const removeRule = defineAction({
   can: (ctx, i) => (i.kind === 'org' ? orgRule(ctx, i.rule)?.can_edit !== false : stageRule(ctx, i.rule)?.can_edit !== false),
   run: async (ctx, i) => {
     if (i.kind === 'org') {
-      const was = orgRule(ctx, i.rule);
+      const was = await loadOrgRule(ctx, i.rule);
       if (!was) throw missing();
       await said(decideOrgRule(was, 'retire'));
     } else {
@@ -952,14 +1008,14 @@ export const setReachAction = defineAction({
   target: (i) => ({ kind: 'scope', id: i.who }),
 });
 
-// ---------------------------------------------------------------- rules: due dates
+// ---------------------------------------------------------------- rules: due dates (live on Routines)
 
 export const openDue = defineAction({
   id: 'rules.openDue',
   title: 'Open a due date',
   kind: 'view',
   input: z.strictObject({ due: id }),
-  run: ({ router }, i) => ruleTab(router, 'due', `due:${i.due}`),
+  run: ({ router }, i) => go(router, ROUTINES, { panel: `due:${i.due}` }),
   did: () => 'Opened the due date',
   target: (i) => ({ kind: 'due', id: i.due }),
 });
@@ -970,7 +1026,7 @@ export const newDue = defineAction({
   kind: 'view',
   // `rule`: the rule it is for, already picked
   input: z.strictObject({ rule: z.optional(id) }),
-  run: ({ router }, i) => ruleTab(router, 'due', i.rule ? `due:new:${i.rule}` : 'due:new'),
+  run: ({ router }, i) => go(router, ROUTINES, { panel: i.rule ? `due:new:${i.rule}` : 'due:new' }),
   did: () => 'Opened a new due date',
   target: () => ({ kind: 'panel', id: 'due:new' }),
 });
@@ -989,7 +1045,7 @@ export const addDueAction = defineAction({
   }),
   run: async ({ router }, i) => {
     const made = await said(addDue(i.rule, { first_due: i.due, repeats: i.repeats, owner: i.owner, ...(i.taskDays !== undefined ? { task_days: i.taskDays } : {}) }));
-    await ruleTab(router, 'due', `due:${made.id}`);
+    await go(router, ROUTINES, { panel: `due:${made.id}` });
     return made.id;
   },
   did: () => 'Added the due date',
@@ -1018,7 +1074,7 @@ export const updateDueAction = defineAction({
       }),
     );
     // a new date or repeat ends this row and starts another: open the live one
-    if (saved?.id && saved.id !== i.due) await ruleTab(router, 'due', `due:${saved.id}`);
+    if (saved?.id && saved.id !== i.due) await go(router, ROUTINES, { panel: `due:${saved.id}` });
     return saved?.id;
   },
   did: () => 'Saved',

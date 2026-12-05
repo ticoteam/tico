@@ -8,7 +8,6 @@ import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { ContextMenu, Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
-import { LatePill } from '@/kit/Pill';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
 import { faultHides, List, PageMore, ReadFault, Section } from '@/pagekinds';
@@ -231,7 +230,7 @@ function Track({ p, t }: { p: Pipeline; t: TaskItem }) {
   );
 }
 
-/** A roadmap row (more.js roadmapRow): mark, title, Late and the lock, the track, owner, date; "⋯" holds Requesters. */
+/** A roadmap row (more.js roadmapRow): mark, title, the lock, the track, owner, date; "⋯" holds Requesters. */
 function RoadmapRow({ t, p, needs }: { t: TaskItem; p: Pipeline; needs: ReadonlySet<string> | undefined }) {
   const requesters = useAction('tasks.openRequesters');
   const move = useAction('tasks.move');
@@ -242,7 +241,6 @@ function RoadmapRow({ t, p, needs }: { t: TaskItem; p: Pipeline; needs: Readonly
       <span className="row-title">{t.title}</span>
       <span className="row-sub">
         <span className="row-pills">
-          {t.late && <LatePill />}
           {locked && (
             <span className="rm-lock" title="Not public">
               <Icon name="lock" />

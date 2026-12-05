@@ -26,7 +26,7 @@ describe('routines search', () => {
     expect(hits.map((h) => [h.title, h.meta, h.run])).toEqual([
       ['Frost check', 'Routine', { id: 'routines.open', input: { routine: 'r1' } }],
       ['Warn before a frost', 'Rule', { id: 'rules.open', input: { rule: 'o1', kind: 'org' } }],
-      ['Frost notes go to buyers', 'Rule', { id: 'rules.open', input: { rule: 'o2', kind: 'org', tab: 'outside' } }],
+      ['Frost notes go to buyers', 'Rule', { id: 'rules.open', input: { rule: 'o2', kind: 'org', scope: 'external' } }],
       ['Frost gate', 'Rule', { id: 'rules.open', input: { rule: 's1', kind: 'stage' } }],
     ]);
     expect(hits.every((h) => registry.get(h.run.id)?.input.safeParse(h.run.input).success)).toBe(true);

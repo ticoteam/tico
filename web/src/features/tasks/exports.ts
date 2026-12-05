@@ -4,7 +4,6 @@ export type { Pipeline, Stage, TaskItem, Filters, FlowItem, FlowRequest } from '
 export { validateTasksSearch, validateRoadmapSearch, filtersOf, LAST_PREF, VIEW_PREF } from './search';
 export type { TasksSearch, RoadmapSearch, View } from './search';
 export { TasksPage } from './TasksPage';
-export { PipelinePage } from './PipelinePage';
 export { NeedsYouPage } from './NeedsYouPage';
 export { NeedsYouList } from './NeedsYouList';
 export { NeedsYouViews } from './NeedsYouViews';

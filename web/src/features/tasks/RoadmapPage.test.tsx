@@ -56,7 +56,6 @@ const task = (id: string, number: number, title: string, stage: string, extra: P
   stage_id: stage,
   owner_id: null,
   labels: [],
-  late: null,
   turn: null,
   updated_at: '2030-01-01T00:00:00Z',
   version: 1,
@@ -151,7 +150,7 @@ describe('Roadmap @s2', () => {
     serve(() => ({ status: 200, body: {} }));
     seed(
       [
-        task('a', 7, 'Share a list by link', 'qa', { late: { level: 'told', since: '2030-01-01T00:00:00Z' } }),
+        task('a', 7, 'Share a list by link', 'qa'),
         task('b', 8, 'Bulk orders', 'spec', { turn: { state: 'person', who: ME } as TaskItem['turn'] }),
         task('c', 9, 'Seed box', 'pitch', { visibility: 'private' }),
       ],
@@ -163,7 +162,6 @@ describe('Roadmap @s2', () => {
     const now = await screen.findByRole('region', { name: 'Now' });
     const row = within(now).getByTitle('Share a list by link');
     expect(row.getAttribute('href')).toBe('/tasks/feat/7');
-    expect(within(row).getByText('Late')).toBeTruthy();
     expect(within(row).getByRole('img', { name: 'QA' })).toBeTruthy();
     expect(within(row).queryByTitle('Not public')).toBeNull();
     const next = screen.getByRole('region', { name: 'Next' });

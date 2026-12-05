@@ -57,9 +57,12 @@ def edit(api, rule_id, body, token="ana-test", expected=200):
 
 
 def builtin_off(api):
-    """Turn off the built-in "Asks to a person" (org_rules.ensure_builtin), as a team may on the Rules page: for a test
-    that lists the rules it made, where the built-in one would be one more."""
+    """Turn off the built-in rules (`org_rules.ensure_builtin`: "Asks to a person" and the Task Creation Rule),
+    as a team may on the Rules page: for a test that lists the rules it made, where built-ins would be extra rows."""
     from backend import org_rules as OR
 
     with api.app.state.store.transaction() as c:
-        c.execute("UPDATE org_rules SET status='retired' WHERE text=?", (OR.ASKS_TO_A_PERSON,))
+        c.execute(
+            "UPDATE org_rules SET status='retired' WHERE text IN (?, ?)",
+            (OR.ASKS_TO_A_PERSON, OR.TASK_FOR_PERSON_TEXT),
+        )

@@ -580,6 +580,8 @@ def _judge(flow, state, thread, step, services, judged, questions):
         kept = (
             {"error": (str(reply) or type(reply).__name__)[:300]}
             if isinstance(reply, BaseException)
+            else {"result": None}
+            if reply is None
             else {"result": {"answers": reply.get("answers") or {}, "cost_usd": float(reply.get("cost_usd") or 0)}}
         )
         other["grouped"] = {**(other.get("grouped") or {}), step["id"]: {"mark": _mark(o_judged, o_questions), **kept}}

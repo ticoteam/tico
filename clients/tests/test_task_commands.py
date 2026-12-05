@@ -474,7 +474,6 @@ TASK = {
         },
     ],
     "next": {"id": "general-review", "name": "Review"},
-    "late": None,
     "filed_by": "t_parent",
     "filed": [{"id": "t_sub", "kind": "sub_task", "status": "open", "title": None}],
 }

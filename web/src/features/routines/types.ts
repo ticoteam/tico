@@ -222,6 +222,8 @@ export interface OrgRule {
   version: number;
   can_edit: boolean;
   who?: Scope | null;
+  /** Internal: where terms (e.g. `kind:ask`, `kind:dm`, `has_outside_members`). */
+  where?: string[] | null;
   /** Internal: whom it is about (a rule the Who follows toward these teammates). */
   with?: Scope | null;
   description?: string | null;

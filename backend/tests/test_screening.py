@@ -149,7 +149,9 @@ def test_a_model_hold_is_audited_without_the_text_and_kept_per_key(api):
 
 
 @pytest.mark.parametrize("case", ["no_model", "error", "shape", "budget", "spend_cap"])
-def test_every_failure_lets_the_text_through_with_only_the_patterns_warning(api, case):
+def test_every_failure_lets_the_text_through_with_only_the_patterns_warning(api, case, monkeypatch):
+    from backend import limits
+
     engine = model(api, score=0.99)
     if case == "no_model":
         api.app.state.judge = None
@@ -158,7 +160,9 @@ def test_every_failure_lets_the_text_through_with_only_the_patterns_warning(api,
     elif case == "shape":
         engine.answers = {"kind": {"type": "choice", "choice": "none", "confidence": 0.9}}
     elif case == "budget":
-        api.app.state.store.settings.decisions_daily_calls_bot = 0
+        monkeypatch.setitem(limits.CEILINGS, "decide.screen", {"day": 1})
+        with api.app.state.store.transaction() as c:
+            limits.record(c, "screen-spent", {"bot:ops": "decide.screen"})
     else:
         spend(api, 50.0)
     found = screen(api, ATTACK, key="k-" + case)
