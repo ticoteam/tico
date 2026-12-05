@@ -32,6 +32,7 @@ import { AskedAgain, StreamLineRow, YourTurn } from './Stream';
 import type { ChatMessage, StreamAsk, StreamLine, Variant } from './types';
 import { windowOf, type StreamWindow } from './window';
 import { dotFor, useDot } from './TicoDot';
+import { VisibilityChip } from './VisibilityChip';
 
 export { TicoDot } from './TicoDot';
 
@@ -57,6 +58,10 @@ export interface ConversationProps {
   actor?: string;
   /** A second chat's head, under the name: which of the agent's chats this is (a task's, or its main chat). */
   session?: Session;
+  /** Header visibility chip text for DM / Assistant chats (Guard S3). */
+  visibility?: string;
+  /** Whether the chat is tainted with personal integration data (Guard S1). */
+  tainted?: boolean;
   /** The page it was written on, sent as `from_page` with each message (nothing is drawn). Defaults to the address's
       page (shell/pageOwner.ts) with its own name. */
   from?: FromPage | null;
@@ -326,16 +331,21 @@ installConversationLive();
 /** A second chat's head: the face and the name, which go to the teammate's page (one link is read out, the face's is
     for the pointer), and which of their chats this is; the frame adds its fold or close control. Drawn too while the chat
     cannot load, so that control stays. */
-export function SideHead({ actor, name, session, status }: { actor?: string; name: string; session?: Session; status?: ReactNode }) {
+export function SideHead({ actor, name, session, status, visibility, tainted }: { actor?: string; name: string; session?: Session; status?: ReactNode; visibility?: string; tainted?: boolean }) {
   const { data: me } = useQuery(meQuery);
   const mateHref = teammateHref(actor, useActor(actor));
   const face = <Face who={{ ...whoOf({ sender_id: actor ?? '' }, 'side', me?.id), name }} size={28} />;
+  const sub = session ? (
+    <SessionLine session={session} />
+  ) : visibility ? (
+    <VisibilityChip label={visibility} tainted={tainted} />
+  ) : undefined;
   return (
     <SheetHead
       kind="side"
       title={mateHref ? <Link className="head-name" href={mateHref}>{name}</Link> : name}
       lead={mateHref ? <Link className="head-face" href={mateHref} tabIndex={-1} aria-hidden>{face}</Link> : face}
-      sub={session && <SessionLine session={session} />}
+      sub={sub}
       status={status}
     />
   );
@@ -384,7 +394,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, asks, focus, pageReads = false, mentions = true, aim, answering: answerHooks, sendChanges }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, asks, focus, pageReads = false, mentions = true, aim, answering: answerHooks, sendChanges }: ConversationProps) {
   useFollow({ thread: id });
 
   const { data: me } = useQuery(meQuery);
@@ -917,7 +927,7 @@ export function Conversation({ id, variant, title, actor, session, from, starter
   if (variant === 'side') {
     return (
       <>
-        <SideHead actor={actor} name={name} session={session} status={status} />
+        <SideHead actor={actor} name={name} session={session} status={status} visibility={visibility} tainted={tainted} />
         {body}
         {footer}
       </>

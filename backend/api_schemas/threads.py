@@ -18,6 +18,7 @@ SCHEMAS.update(
                         "members",
                         "task",
                         "home",
+                        "shared",
                         "personal",
                         "participants",
                         "meeting",
@@ -54,6 +55,14 @@ SCHEMAS.update(
                     "description": "The thread's live call, or null",
                     "properties": {"id": {"type": "string"}, "live_count": {"type": "integer"}},
                     "required": ["id", "live_count"],
+                },
+                "personal_tainted": {
+                    "type": "boolean",
+                    "description": "True once an Assistant thread has read a personal mailbox, calendar, or Granola source",
+                },
+                "visibility_label": {
+                    "type": ["string", "null"],
+                    "description": "Header visibility chip text for DM and Assistant threads, or null",
                 },
             },
             required=["id", "title", "audience", "root_id", "last_seq", "last_unread_seq", "pinned_for_everyone"],

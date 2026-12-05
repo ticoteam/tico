@@ -221,18 +221,27 @@ def test_a_dm_row_names_the_others_without_a_members_read(acme):
 
 
 def test_a_hidden_person_is_named_only_to_someone_in_the_dm(acme):
+    """Wave 1a-3: active coworkers remain visible (`see=True`), while a hidden/Private bot in a DM is named only to
+    someone in the DM (never to an outsider who cannot see the bot)."""
     api, _ = acme
     made = ok(call(api, "POST", "threads/dm", "fay-test", {"members": ["human:eve"]}))
     set_access(api, "humans/eve", token="eve-test", see=NOBODY, read=NOBODY, write=NOBODY)
-    # Fay is in the DM, and may be told who it is with (teammate_access.Known).
     assert [p["actor"] for p in dm_rows(api, "fay-test")[made["id"]]["dm_with"]] == ["human:eve"]
-    # Anyone else who somehow holds the row is not told.
     with api.app.state.store.read() as c:
         row = dict(c.execute("SELECT * FROM conversations WHERE id=?", (made["id"],)).fetchone())
         outsider = threads.Viewer(api.app.state.auth, who(api, "cara"))
         found = threads.dm_with(c, outsider, [row])[made["id"]]
-    assert "human:eve" not in {p["actor"] for p in found["dm_with"]}
-    assert found["dm_with_count"] == 1 and {p["actor"] for p in found["dm_with"]} == {"human:fay"}
+    assert {"human:fay", "human:eve"} == {p["actor"] for p in found["dm_with"]}
+
+    bot_dm = ok(call(api, "POST", "threads/dm", "fay-test", {"members": ["bot:analyst"]}))
+    set_access(api, "bots/analyst", see=NOBODY, read=NOBODY, write=NOBODY)
+    assert [p["actor"] for p in dm_rows(api, "fay-test")[bot_dm["id"]]["dm_with"]] == ["bot:analyst"]
+    with api.app.state.store.read() as c:
+        brow = dict(c.execute("SELECT * FROM conversations WHERE id=?", (bot_dm["id"],)).fetchone())
+        outsider = threads.Viewer(api.app.state.auth, who(api, "cara"))
+        bfound = threads.dm_with(c, outsider, [brow])[bot_dm["id"]]
+    assert "bot:analyst" not in {p["actor"] for p in bfound["dm_with"]}
+    assert bfound["dm_with_count"] == 1 and {p["actor"] for p in bfound["dm_with"]} == {"human:fay"}
 
 
 def test_a_page_of_dms_reads_its_people_once(acme):

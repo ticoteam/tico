@@ -236,6 +236,8 @@ def test_the_assistant_never_reads_a_check_and_outside_a_run_reads_no_private_ta
 
 
 def test_items_blank_people_the_reader_may_not_see_and_a_hidden_one_reads_as_unknown(acme):
+    """Wave 1a-3: active coworkers remain visible in automation `only_if` items, while a hidden/Private bot reads as
+    unknown (identical error reason to a nonexistent actor)."""
     api, _ = acme
     filed = post(api, "tasks", {"owner": "counsel", "title": "Acme zzqxv lease", "body": "Please."}, token="cara-test")
     only_fay = {"people": ["fay"]}
@@ -243,8 +245,10 @@ def test_items_blank_people_the_reader_may_not_see_and_a_hidden_one_reads_as_unk
     eves = make(api, owner="person:eve", token="eve-test", read=MISSING, at_least=1)
     _, row = run(api, eves)
     item = next(i for i in row["state"]["payload"]["only_if"]["items"] if i["id"] == filed["id"])
-    assert item["requester_id"] == "" and item["owner_id"]  # Cara blanked, as GET /api/v2/tasks does for Eve
-    for name in ("cara", "zed"):  # hidden or not there at all: the same reason
+    assert item["requester_id"] == "human:cara" and item["owner_id"]
+
+    set_access(api, "bots/analyst", see=only_fay, read=only_fay, write=only_fay)
+    for name in ("analyst", "zed"):  # hidden bot or not there at all: the same reason
         named = make(api, owner="person:eve", token="eve-test", read=f"tasks?requester={name}&status=open", at_least=1)
         assert run(api, named)[0]["reason"] == f"Only if check failed: requester {name} is not on the roster"
 

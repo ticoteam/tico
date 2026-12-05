@@ -141,8 +141,21 @@ def remove(c, actor, roster, person):
                 after = [v for v in before if v not in ids]
                 c.execute(f"UPDATE bot_config SET {col}=?,revision=revision+1 WHERE bot=?", (json.dumps(after), bot))
     people = [p for p in roster["people"] if p["id"] != pid]
-    people = [{**p, "reports_to": person.get("reports_to") or ""} if p.get("reports_to") == pid else p for p in people]
-    Access.save_roster(c, {**roster, "people": people})
+    new_boss = person.get("reports_to") or ""
+    reparented = [p["id"] for p in people if p.get("reports_to") == pid]
+    people = [{**p, "reports_to": new_boss} if p.get("reports_to") == pid else p for p in people]
+    updated_roster = {**roster, "people": people}
+    Access.save_roster(c, updated_roster)
+    for rid in reparented:
+        Access.record_reports_to_change(
+            c,
+            actor=str(actor),
+            pid=rid,
+            old_boss=pid,
+            new_boss=new_boss,
+            roster=updated_roster,
+            via="person_removed",
+        )
     heir = "human:" + person["reports_to"] if person.get("reports_to") else str(actor)
     for (seat_id,) in c.execute("SELECT id FROM seats WHERE reports_to=?", ("human:" + pid,)).fetchall():
         c.execute(

@@ -60,8 +60,16 @@ def test_a_team_thread_reads_by_its_group_and_its_sub_threads_follow_it(api):
     t = create_thread(api, title="Campaign", audience="team", group="marketing")
     m = say(api, "ana-test", t["id"], "Campaign outline")
     sub = say(api, "cara-test", t["id"], "Side question", parent_message_id=m["id"])
+    # Group default visibility is Everyone, so non-member Ben can read its team thread until narrowed to Members only.
     assert can_read(api, "cara-test", t["id"])
-    assert read_status(api, "ben-test", t["id"]) == 404, "an admin is not in the group"
+    assert can_read(api, "ben-test", t["id"])
+    assert (
+        ok(call(api, "PUT", "groups/marketing/access", "ana-test", {"visibility": "members", "revision": 0}))[
+            "visibility"
+        ]
+        == "members"
+    )
+    assert read_status(api, "ben-test", t["id"]) == 404, "a non-member cannot read a Members-only team thread"
     assert read_status(api, "ben-test", sub["thread_id"]) == 404
     assert can_read(api, "cara-test", sub["thread_id"])
 

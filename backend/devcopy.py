@@ -361,6 +361,7 @@ HISTORY = {
 # Kept whole, except rows whose parent went (a pruned attempt's events). Tokens on runners are replaced.
 KEEP = frozenset(
     (
+        "acl_epoch",  # singleton surgical ACL epoch counter updated by triggers; no secrets or outbound state
         "skills",
         "skill_versions",
         "skill_proposals",

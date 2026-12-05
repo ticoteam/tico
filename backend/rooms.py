@@ -499,7 +499,7 @@ def personal_room(c, human_actor, bot="assistant", subject="Private control room
             and set(candidate["participants"]) == pair
         ):
             c.execute(
-                "UPDATE conversations SET scope='personal',owner_id=?,room_key=? WHERE id=?",
+                "UPDATE conversations SET scope='personal',audience='personal',owner_id=?,room_key=? WHERE id=?",
                 (human_actor, bot, candidate["id"]),
             )
             return H.conversation(c, candidate["id"])
@@ -548,7 +548,7 @@ def sync_shared_room(c, auth, bot, actor=None, create=False):
             # Preserve the original pair as that person's private archive. Giving each
             # legacy archive its own room key avoids colliding with their active room.
             c.execute(
-                "UPDATE conversations SET scope='personal',owner_id=?,room_key=?,closed_at=? WHERE id=?",
+                "UPDATE conversations SET scope='personal',audience='personal',owner_id=?,room_key=?,closed_at=? WHERE id=?",
                 (humans[0], f"{bot}:legacy:{old['id']}", H.now(), old["id"]),
             )
             H.event(c, H.TICO_ACTOR, "conversation.archived_for_shared_room", old["id"], {"bot": bot})

@@ -122,7 +122,7 @@ def test_a_bot_the_caller_cannot_see_and_an_archived_bot_are_left_out(api):
     assert by_slug(teammates(api), "finance") is None
 
 
-def test_a_hidden_person_and_one_the_caller_cannot_see_are_left_out(api):
+def test_a_hidden_person_is_left_out_while_active_coworkers_stay_visible(api):
     org(api)
     add_people(
         api,
@@ -132,9 +132,10 @@ def test_a_hidden_person_and_one_the_caller_cannot_see_are_left_out(api):
     support = rule(api, {"kind": "internal", "text": "Log every refund.", "who": {"groups": ["support"]}})["id"]
     view = teammates(api)
     assert by_id(view, "dan")["who"] == [support]
-    assert by_id(view, "frank") is None  # off the org chart
+    assert by_id(view, "frank") is None  # offboarded (hidden=1) stays off the org chart
+    # Active humans cannot be hidden with `see` (Wave 1a-3); Cara still sees Dan on the org chart.
     set_access(api, "humans/dan", see={"people": ["ben"]}, read={"people": ["ben"]}, write={"people": ["ben"]})
-    assert by_id(teammates(api, "cara-test"), "dan") is None  # Cara cannot see Dan
+    assert by_id(teammates(api, "cara-test"), "dan")["who"] == [support]
     assert by_id(teammates(api, "ben-test"), "dan")["who"] == [support]
 
 

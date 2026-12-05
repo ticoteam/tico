@@ -181,10 +181,28 @@ def of(store: Any) -> SharedReads:
     return existing
 
 
+def _acl_epoch(store: Any) -> int:
+    """Stamp current surgical `acl_epoch` before sharing or starting a read slot (BeginCacheBuild)."""
+    if store is None or not hasattr(store, "read"):
+        return 0
+    try:
+        from . import visibility
+
+        with store.read() as c:
+            return visibility.begin_cache_build(c)
+    except Exception:  # noqa: BLE001 - bare or mock store in unit tests
+        return 0
+
+
 async def answer(store: Any, request: Any, route: str, compute: Compute) -> Response:
-    """`compute()`'s answer for this request, rate-limited with the same caller's identical requests (see above)."""
+    """`compute()`'s answer for this request, rate-limited with the same caller's identical requests (see above).
+
+    Stamped with the surgical `acl_epoch` so any ACL change immediately starts a fresh slot and never shares a
+    pre-revocation response.
+    """
     key = key_of(request, route)
     seconds = setting()
     if key is None or seconds < 0:
         return await compute()
-    return await of(store).answer(key, compute, seconds)
+    stamped = (*key, _acl_epoch(store))
+    return await of(store).answer(stamped, compute, seconds)

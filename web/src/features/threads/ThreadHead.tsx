@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
-import { Outline, StatusDots } from '@/conversation';
+import { Outline, StatusDots, VisibilityChip, visibilityText } from '@/conversation';
 import { ThreadCallHead } from '@/features/calls/exports';
 import { taskDetailQuery } from '@/features/task/exports';
 import { Count } from '@/kit/Count';
@@ -30,6 +30,7 @@ export function ThreadHead({ id }: { id: string }) {
   const manage = t?.me?.can_manage !== false;
   const other = t && isDm(t) ? people[0] : undefined;
   const tasksOf = tasksAgentOf(t, me);
+  const visibility = visibilityText(t);
 
   const more = (
     <PageMore>
@@ -76,6 +77,7 @@ export function ThreadHead({ id }: { id: string }) {
               {people.length > FACES && <Count n={people.length - FACES} className="ab-n" label={`${people.length - FACES} more`} />}
             </button>
             {t.task_id && <TaskChip task={String(t.task_id)} />}
+            {visibility && <VisibilityChip label={visibility} tainted={Boolean(t.personal_tainted)} />}
           </div>
         </div>
       )}

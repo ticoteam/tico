@@ -291,10 +291,17 @@ def test_status_task_reads_skip_finished_tasks_come_back_as_one_row_and_keep_pri
 
     # A status line with no task id hides its focus when any private task of the bot is unreadable to the viewer:
     # once that task is finished only the private part of the status task read finds it.
+    # Guard S4: Owner chain visibility requires a live browser session (`direct_human=True`), never bearer tokens.
+    from dataclasses import replace
+
     with store.transaction() as c:
         c.execute("UPDATE bot_status SET task_id=NULL, focus='Drafting the offer letter' WHERE bot='busy-1'")
-    for token, focus in (("ana-test", "Drafting the offer letter"), ("ben-test", "")):
-        who = store.settings.test_identities[token]
+    for who, focus in (
+        (replace(store.settings.test_identities["ana-test"], direct_human=True), "Drafting the offer letter"),
+        (store.settings.test_identities["ana-test"], ""),
+        (store.settings.test_identities["ben-test"], ""),
+        (replace(store.settings.test_identities["cara-test"], direct_human=True), ""),
+    ):
         with store.read_transaction() as c:
             row = c.execute("SELECT * FROM bot_status WHERE bot='busy-1'").fetchone()
             batched = privacy.status(c, who, row, **privacy.status_inputs(c, ["busy-1"])["busy-1"])

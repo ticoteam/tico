@@ -197,7 +197,8 @@ def test_org_chart_subordinate_owner_admin_and_redaction(acme):
         assert r.json()["inspected_via"] == "owner_or_admin"
         assert r.json()["chain_browser_only"] is False
 
-    # Hide Dee and Contracts from Fay -> Fay's own /me must not leak hidden group 'contracts' or hidden manager 'dee'
+    # Wave 1a-3: active coworkers (`dee`) and active groups (`contracts`) remain visible on the org chart (`see=True`),
+    # while hidden/Private bots stay strictly redacted (404) for non-authorized viewers.
     set_access(api, "humans/dee", token="ana-test", see=NOBODY, read=NOBODY, write=NOBODY)
     set_access(
         api,
@@ -208,8 +209,12 @@ def test_org_chart_subordinate_owner_admin_and_redaction(acme):
         write={"people": ["ana"]},
     )
     fay_me = api.get("/api/v2/permissions/me", headers=headers("fay-test")).json()
-    assert fay_me["subject"]["group"] != "contracts"
-    assert fay_me["subject"]["reports_to"] != "human:dee"
+    assert fay_me["subject"]["group"] == "contracts"
+    cara_me = api.get("/api/v2/permissions/me", headers=headers("cara-test")).json()
+    assert cara_me["subject"]["reports_to"] == "human:dee"
+    _private_bot(api, "hidden-priv-bot", owner="ana", reports_to="human:ana")
+    assert api.get("/api/v2/permissions/resource/bot/hidden-priv-bot", headers=headers("fay-test")).status_code == 404
+    assert all(b.get("id") != "hidden-priv-bot" for b in fay_me.get("bots") or ())
 
 
 def test_private_bot_resource_explain_and_per_action_provenance(acme):

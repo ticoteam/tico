@@ -145,9 +145,9 @@ def test_a_bot_with_no_row_is_the_company_persons_to_fix(c):
 
 
 def test_two_people_reading_together_each_get_their_own_list(c):
-    """AC-7: a task made private after it asked Cara falls to Ana, who may read it, to share it; Cara may not read it.
-    Read in the same snapshot, one after the other, each list is the one they get reading alone, and only Ana's names
-    it."""
+    """AC-7: a task made private after it asked Cara falls to Ben (its requester, who may read and share it), not Cara
+    or Ana (who is not a direct party under Guard S4). Read in the same snapshot, one after the other, each list is the
+    one they get reading alone, and only Ben's names it."""
     X.bot(c, "builder")
     X.pipeline(c, manager=None)
     secret = X.new_task(c, BEN, "Price the merger", assignee="bot:builder")
@@ -158,8 +158,8 @@ def test_two_people_reading_together_each_get_their_own_list(c):
     alone = {person: W.needs(c, person) for person in PEOPLE}
     together = [(person, W.needs(c, person)) for person in (CARA, ANA, BEN, CARA, ANA)]
     assert all(found == alone[person] for person, found in together)
-    assert [(n["task_id"], n["line"]) for n in alone[ANA]] == [(secret["id"], "Cara can't see this task")]
-    assert alone[CARA] == [] and alone[BEN] == []
+    assert [(n["task_id"], n["line"]) for n in alone[BEN]] == [(secret["id"], "Cara can't see this task")]
+    assert alone[CARA] == [] and alone[ANA] == []
     _same_for_everyone(c)
 
 

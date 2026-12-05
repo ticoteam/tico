@@ -343,7 +343,6 @@ def test_every_reader_reads_every_task_by_one_rule(world):
         ("ben", "own"),
         ("cara", "requester"),
         ("ben", "assignee"),
-        ("cpo", "manager"),
         ("ben", "meeting"),
         ("ben", "readers"),
         ("cara", "group"),
@@ -365,6 +364,7 @@ def test_every_reader_reads_every_task_by_one_rule(world):
         assert reads[reader][task]["sql"], (reader, task, reads[reader][task])
     for reader, task in (
         ("cara", "public_finance"),  # bot-activity fence
+        ("cpo", "manager"),  # Guard S4: bots do not inherit private tasks via reporting-line chain
         ("cara", "public_inbox"),
         ("ben", "rel_cara"),
         ("finance", "copy"),  # a denied page copy

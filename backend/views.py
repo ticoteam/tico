@@ -1873,19 +1873,20 @@ async def needs(
 
 
 def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
-    from . import ask_snoozes, needs_order
+    from . import ask_snoozes, needs_order, visibility
 
     held = needs_cache.of(app)
     viewer = needs_cache.viewer(who)
     if cursor and not count and ids is None:
         # A next page of a list built in the last few seconds is cut from that build (backend/needs_cache.py), once
-        # the caller is seen still to read every task the list names; when one is gone, the list is built again.
+        # the caller is seen still to read every task the list names and `acl_epoch` has not moved; otherwise rebuild.
         built = held.get(viewer, cursor.partition(".")[0])
         if built is not None:
             with store.read_transaction() as c:
                 out = _needs_paged(who, built.items, built.version, limit, cursor, built.snoozed_until, built.counts)
                 if (
-                    needs_still_readable(c, auth, who, built.task_ids)
+                    built.acl_epoch == visibility.acl_epoch(c)
+                    and needs_still_readable(c, auth, who, built.task_ids)
                     and needs_still_shown(c, auth, who, out["items"])
                     and needs_requests_still(c, auth, who, built.items)
                     and needs_taskless_still(c, auth, who, built.items)
@@ -1894,6 +1895,7 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
             held.drop(viewer, built)
     began = needs_cache.begin()
     with store.read_transaction() as c:
+        began_epoch = visibility.begin_cache_build(c)
         if count:
             # Both reads treat a snooze (or a Confirm card, or a notice) as active only until its deadline. Sample
             # before either read so a deadline reached during the count still leaves time to refresh it.
@@ -1921,7 +1923,7 @@ def _needs_answer(app, store, auth, who, count, ids, version, limit, cursor):
             **needs_order.state(order),
         }
     counts = {}  # the page counts, worked out by the first page, kept for the next ones
-    held.keep(viewer, current, items, woken["snoozed_until"], began, counts)
+    held.keep(viewer, current, items, woken["snoozed_until"], began, counts, acl_epoch=began_epoch)
     if version and version == current and not cursor:
         return {"actor": who.actor, "count": len(items), "version": current, "unchanged": True, **woken}
     if ids is not None:

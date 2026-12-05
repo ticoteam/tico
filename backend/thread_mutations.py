@@ -58,12 +58,15 @@ MAX_REACTIONS_PER_MESSAGE = 50  # distinct emoji a message carries; the rest are
 
 
 def _reactable(c: Any, principal: Any, message_id: Any):
-    """The message, when the principal reads it (C1 plus the per-message check); else 404."""
+    """The message, when the principal reads it (C1 plus the per-message check); else 404.
+    Chain-only readers are strictly read-only and refused reaction writes (403 — Blocker 2)."""
     T = _T()
     actor, v = T._actor_of(principal)
     message = H.message(c, message_id)
     if not message or T._carrier_message(message) or (v is not None and not T.message_readable(c, v, message)):
         raise Problem("not_found", "Message not found", 404)
+    if v is not None and T.chain_only(c, v, message["conversation_id"]):
+        raise Problem("forbidden", "You can read this thread but not react in it", 403)
     return actor, message
 
 
@@ -470,7 +473,7 @@ def delete_problem(c: Any, actor: Any, row: Any):
     T = _T()
     if row.get("parent_id"):
         return "Delete the whole thread, not one of its replies"
-    if T.audience_of(T.root_of(c, row)) == "home":
+    if T.audience_of(T.root_of(c, row)) in T.HOME_AUDIENCES:
         return "A Home can't be deleted"
     live = c.execute(
         "SELECT 1 FROM messages m JOIN conversations s ON s.id=m.conversation_id "

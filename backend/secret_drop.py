@@ -321,7 +321,7 @@ def guarded(c: "sqlite3.Connection", thread: dict[str, Any] | None) -> bool:
         return False
     root = cast("dict[str, Any]", threads.root_of(c, thread))  # pyright: ignore[reportUnknownMemberType]
     audience = threads.audience_of(root)  # pyright: ignore[reportUnknownMemberType]
-    if audience == "home":
+    if audience in threads.HOME_AUDIENCES:
         return str(threads.home_owner(root) or "") == bot  # pyright: ignore[reportUnknownMemberType]
     if audience in ("personal", "participants"):
         members = cast("list[str]", threads._dm_members(c, root))  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]

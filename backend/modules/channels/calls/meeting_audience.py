@@ -48,8 +48,10 @@ def check(c, auth, who, owner, *, record=None, live_id=None, roles=None, readers
         live = c.execute("SELECT * FROM live_meetings WHERE id=?", (live_id,)).fetchone()
         if not live or not live_privacy.member(c, who.actor, live):
             raise Problem('not_found', 'Meeting not found', 404)
-    private = bool(record and media.effective_audience(record['metadata']) != 'team') or bool(
-        live and live['visibility'] != 'team'
+    from backend import visibility
+
+    private = bool(record and media.effective_audience(record['metadata']) not in ('company', 'team')) or bool(
+        live and visibility.normalize_meeting_visibility(live['visibility']) != 'company'
     )
     if not private:
         return None
@@ -104,11 +106,9 @@ def saved_read_sql(actor_sql):
 
 def live_read_sql(actor_sql, table='m'):
     # Live grants come from ordinary live rooms, never thread-backed calls.
-    return (
-        f"{table}.discarded_at IS NULL AND {table}.thread_id IS NULL AND "
-        f"({table}.visibility='team' OR {table}.owner_actor={actor_sql} OR "
-        f"EXISTS (SELECT 1 FROM live_meeting_access a WHERE a.meeting_id={table}.id AND a.actor={actor_sql}))"
-    )
+    from backend import visibility
+
+    return visibility.live_meeting_sql(actor_sql, table=table)
 
 
 def participant_sql(c, actor_sql, table='tasks'):

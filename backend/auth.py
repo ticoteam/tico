@@ -5,9 +5,11 @@ import hmac
 import json
 import logging
 import re
+import secrets
 import sqlite3
 import stat
 import threading
+import time
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -142,6 +144,9 @@ class Identity:
     support: str = ""
     # A bot's read-only view of the app (backend/app_view.py): the view's id. `app_view.gate` lets it read only.
     view: str = ""
+    # Guard S4: True ONLY for live signed-in human browser sessions stamped in Auth.authenticate (cookies/proxy session).
+    # NEVER set on bots, personal API tokens (tico_pt_*), service keys, identity_for_actor, run_viewer, webhooks, or Support.
+    direct_human: bool = False
 
 
 # Active confirmed Confirm-card Identity for the current HTTP request (set/reset in `app.py:request_guard`).
@@ -334,6 +339,12 @@ def validate_identity(c, who):
             ):
                 raise Problem("assistant_action", "That confirmed action is no longer running", 409)
         return
+    if who.role == "guest":
+        from . import visibility
+
+        if not visibility.guest_email(who.actor):
+            raise Problem("identity", "Invalid guest principal", 401)
+        return
     if who.role == "bot" and who.agent:
         record = c.execute("SELECT revoked_at FROM agents WHERE bot=?", (H.actor_id(who.actor),)).fetchone()
         if not record or record["revoked_at"]:
@@ -474,6 +485,7 @@ class Auth:
         self._access_seen = None
         self._access_lock = threading.Lock()
         self._credential_followed = None
+        self._local_sessions: dict[str, tuple[str, float]] = {}
         self.proxy = identity_proxy.build(self.settings, store)
 
     @classmethod
@@ -613,7 +625,7 @@ class Auth:
         return token
 
     def local_owner(self, token):
-        """Whether this bearer token or cookie is the loopback owner session secret."""
+        """Whether `token` matches the loopback owner token file (bearer auth or `/api/v2/local-signin` exchange)."""
         expected = self.local_token()
         return bool(expected and token and hmac.compare_digest(expected, str(token)))
 
@@ -627,11 +639,40 @@ class Auth:
         seed = "|".join((self.settings.environment_id, self.settings.public_url, secret))
         return LOCAL_COOKIE + "_" + hashlib.sha256(seed.encode()).hexdigest()[:8]
 
+    def mint_local_session(self, token: str) -> str:
+        """Mint an independent local browser session cookie value (distinct from the raw bearer secret — Guard S4/B1)."""
+        if self.settings.proxy_kind or self.proxy:
+            raise Problem("identity", "Local sign-in is disabled when an identity proxy is configured", 403)
+        if not self.local_owner(token):
+            raise Problem("identity", "This local sign-in link is not valid", 401)
+        now = time.time()
+        self._local_sessions = {k: v for k, v in self._local_sessions.items() if v[1] > now}
+        session = "tico_ls_" + secrets.token_urlsafe(32)
+        expires = now + LOCAL_COOKIE_DAYS * 86400
+        self._local_sessions[digest(session)] = (digest(str(token)), expires)
+        return session
+
+    def revoke_local_session(self, jar) -> None:
+        for val in (jar.get(self.local_cookie(), ""), jar.get(LOCAL_COOKIE, "")):
+            if val:
+                self._local_sessions.pop(digest(val), None)
+
     def local_session(self, jar):
-        """The local owner secret a browser sent (a cookie mapping), under this install's name or the old one."""
-        return next(
-            (v for v in (jar.get(self.local_cookie(), ""), jar.get(LOCAL_COOKIE, "")) if self.local_owner(v)), ""
-        )
+        """Whether `jar` carries a server-minted local browser session cookie (NEVER accepts the raw bearer secret)."""
+        if self.settings.proxy_kind or self.proxy:
+            return ""
+        expected = self.local_token()
+        if not expected:
+            return ""
+        expected_hash = digest(expected)
+        now = time.time()
+        for val in (jar.get(self.local_cookie(), ""), jar.get(LOCAL_COOKIE, "")):
+            if not val or not str(val).startswith("tico_ls_"):
+                continue
+            rec = self._local_sessions.get(digest(str(val)))
+            if rec and rec[1] > now and hmac.compare_digest(rec[0], expected_hash):
+                return str(val)
+        return ""
 
     def identity_from_local_owner_token(self, c, token):
         """Admit a configured local-only bearer when no identity proxy is in use.
@@ -866,7 +907,11 @@ class Auth:
         token = bearer[7:] if bearer.startswith("Bearer ") else ""
         action = headers.get("x-tico-assistant-action", "")
         if token.startswith("tico_st_") and getattr(self.proxy, "sessions", False):
-            # A frontend's bearer session (backend/oidc.py): looked up like the browser's cookie.
+            # Guard S4 session policy: `tico_st_` is an interactive OIDC browser session token backed by the
+            # `oidc_sessions` cookie table (backend/oidc.py), used by the frontend SPA when cross-origin fetch
+            # cannot attach SameSite cookies. It is intentionally treated identically to a live browser session
+            # (`direct_human=True`), strictly distinct from personal CLI/API tokens (`tico_pt_*`, `direct_human=False`)
+            # and local owner bearer tokens (`direct_human=False`).
             headers = {"cookie": self.proxy.cookie + "=" + token[len("tico_st_") :]}
             token = ""
         with self.store.read() as c:
@@ -927,6 +972,9 @@ class Auth:
                     elif not (who := self.identity_from_personal_token(c, token)):
                         raise Problem("identity", "Invalid credential", 401)
             elif self.local_session(cookies(headers)):
+                # Guard S4/B1: local loopback sessions are minted from the same static file secret accepted as a
+                # bearer credential (`/api/v2/local-signin?token=<secret>`), so they MUST NOT elevate to
+                # `direct_human=True` — only an independent interactive identity-proxy browser session does.
                 who = self.owner_identity(c)
             else:
                 if self.proxy and getattr(self.proxy, "sessions", False):
@@ -957,7 +1005,11 @@ class Auth:
                 if not row:
                     raise Problem("identity", "This account is not on the " + self.settings.app_name + " roster", 403)
                 who = Identity(
-                    "human:" + row["id"], "owner" if email == self.owner_email else "human", email=email, via_proxy=True
+                    "human:" + row["id"],
+                    "owner" if email == self.owner_email else "human",
+                    email=email,
+                    via_proxy=True,
+                    direct_human=True,
                 )
             validate_identity(c, who)
             from . import relationship_runs
@@ -966,6 +1018,8 @@ class Auth:
                 relationship_runs.gate(c, self, who, path, method)
             if who.support:
                 _support_sessions.gate(who, path, method)
+            if who.role == "guest" and path and not path.startswith(("/api/v2/live-meetings", "/api/v2/meetings")):
+                raise Problem("forbidden", "Guest access is scoped strictly to Meetings", 403)
             if action:
                 # The person's own click on something the Assistant proposed (backend/assistant.py
                 # confirm), and only that: never the Assistant's own identity or a token credential, and
@@ -1013,6 +1067,7 @@ class Auth:
                     ),
                     confirmed=True,
                     action_id=aid,
+                    direct_human=False,
                     confirm_hash=secret_hash,
                     action_step=step_idx,
                 )
@@ -1295,9 +1350,11 @@ class Auth:
             if hidden
             else "1"
         )
-        from .task_rights import subjects, private_subjects
+        from .task_rights import subjects
 
-        inherited_private = A.qlist(sorted(private_subjects(c, who.actor)))
+        # Guard S4: non-direct-human credentials never receive reporting-line chain inheritance on private tasks.
+        # Full org-chain access (human & bot reports + Owner/Admin) flows exclusively through `task_chain_sql`.
+        inherited_private = A.qlist([who.actor])
         parties = A.qlist(sorted(subjects(c, who.actor)))
         me = A.q(who.actor)
         from . import channel_hooks
@@ -1308,10 +1365,14 @@ class Auth:
         # nothing, and nor does anyone's manager.
         assignee = assignee_sql(who.actor) + " OR " if H.is_human(who.actor) else ""
         # A private task's readers (hubdb.task_reader: by name or through a group) read it as its two parties do.
+        from . import visibility
+
+        chain_sql = visibility.task_chain_sql(c, visibility.viewer_for(c, self, who))
+        chain_term = f" OR ({chain_sql})" if chain_sql != "0" else ""
         audience = (
             f"({assignee}owner_id IN {inherited_private} OR requester_id IN {inherited_private} "
             f"OR (coalesce(private,1)<>0 AND ({reader_sql(c, who.actor)} OR ({participant}) "
-            f"OR {calls.follow_up_reader_sql(c, who.actor)})) "
+            f"OR {calls.follow_up_reader_sql(c, who.actor)}{chain_term})) "
             f"OR (coalesce(private,1)=0 AND (owner_id IN {parties} OR requester_id IN {parties} OR ({clear}))))"
         )
         if who.attempt_id and H.assistant_actor(c) in (who.actor, who.task_actor):
@@ -1342,7 +1403,7 @@ class Auth:
             audience = f"(coalesce(private,1)=0 AND {audience})"
         elif who.task_actor:
             actor = A.q(who.task_actor)
-            carried = A.qlist(sorted(private_subjects(c, who.task_actor)))
+            carried = A.qlist([who.task_actor])
             from .task_asks import FILED_FOR_SQL, assistant_for
 
             # The person's own Assistant also reads the tasks filed for the OKs asked of her (task_asks.assistant_reads_own_ok).
@@ -1488,14 +1549,26 @@ class Auth:
         row = H.conversation(c, conversation_id)
         if not row:
             raise Problem("not_found", "Conversation not found", 404)
-        from . import threads
+        from . import threads, visibility
         from .live_privacy import sources
 
-        if threads.denial(c, threads.Viewer(self, who), row) is not None:
+        tv = threads.Viewer(self, who)
+        if threads.denial(c, tv, row) is not None:
             raise Problem("not_found", "Conversation not found", 404)
         index = sources(c)
         if write and (index.bound_conversation(conversation_id) or index.conversation(conversation_id)):
             raise Problem("forbidden", "Use live meeting chat for scoped meeting replies", 403)
+        if threads.chain_only(c, tv, row):
+            if write:
+                raise Problem("forbidden", "You can read this conversation but not post in it", 403)
+            root = threads.root_of(c, row) or row
+            visibility.record_chain_read(
+                getattr(self, "store", None),
+                c,
+                tv.vis(c),
+                "thread:" + row["id"],
+                target_owner=root.get("owner_id"),
+            )
         return row
 
     def tico_principal(self, c, who):
@@ -1566,19 +1639,19 @@ class Auth:
         except Problem:
             return NOBODY
 
-    def task_row(self, c, who, row, *, fresh=True):
+    def task_row(self, c, who, row, *, fresh=True, audit=True):
         if fresh and self.task_snapshot(c) and row:
             row = H.task(c, row["id"])
         self.domain(who)
         if not row:
             raise Problem("not_found", "Task not found", 404)
-        from . import counsel, relationship_runs, task_privacy
+        from . import counsel, relationship_runs, task_privacy, visibility
 
         if who.actor == relationship_runs.ACTOR:
             bound = self.relationship_scope(c, who)
             if not bound or not relationship_runs.task_matches(c, bound, row):
                 raise Problem("not_found", "Task not found", 404)
-            return self.task_row(c, self.identity_for_actor(c, bound.sponsor), row)
+            return self.task_row(c, self.identity_for_actor(c, bound.sponsor), row, audit=audit)
 
         copied = counsel.page_copies(c).get(row["id"])
         if (
@@ -1598,10 +1671,11 @@ class Auth:
         assigned = H.is_human(who.actor) and (
             who.actor == row["assignee_id"] if "assignee_id" in row else row["id"] in H.assigned_tasks(c, who.actor)
         )
+        private = H.task_private(c, row)
         if (
             not assigned
             and not H.task_participant(c, who.actor, row)
-            and not (H.task_private(c, row) and H.task_private_readable(c, me, row))
+            and not (private and H.task_private_readable(c, me, row))
         ):
             # A party to a task, or a private task's reader, always sees it; anyone else needs Read on every bot it
             # involves.
@@ -1611,6 +1685,14 @@ class Auth:
                     raise Problem("not_found", "Task not found", 404)
                 if not level["read"]:
                     raise Problem("forbidden", f"This task involves {slug}, whose activity you cannot read", 403)
+        if audit and private and visibility.is_direct_human(who) and not H.task_private_readable(c, who.actor, row):
+            visibility.record_chain_read(
+                getattr(self, "store", None),
+                c,
+                visibility.viewer_for(c, self, who),
+                "task:" + row["id"],
+                target_owner=row.get("owner_id") or row.get("requester_id"),
+            )
         return row
 
     def task(self, c, who, task_id, *, tags=True):
@@ -1638,7 +1720,7 @@ class Auth:
             found = []
             for row in rows:
                 try:
-                    self.task_row(c, who, row)
+                    self.task_row(c, who, row, audit=False)
                 except Problem:
                     continue
                 found.append(row)
@@ -1675,6 +1757,19 @@ class Auth:
             if rows:
                 return rows[0]["id"]
 
+        def _audit_disclosed(disclosed_rows):
+            if not (who.direct_human and disclosed_rows):
+                return
+            from . import visibility
+
+            entries = [
+                ("task:" + r["id"], r.get("owner_id") or r.get("requester_id"))
+                for r in disclosed_rows
+                if visibility.task_chain_only(c, self, who, r)
+            ]
+            if entries:
+                visibility.record_chain_reads(self.store, c, visibility.viewer_for(c, self, who), entries)
+
         if TASK_PREFIX_MIN <= len(ident) < 36:
             rows = readable(
                 H._rows(
@@ -1688,13 +1783,15 @@ class Auth:
             if len(rows) == 1:
                 return rows[0]["id"]
             if rows:
+                shown = rows[:10]
+                _audit_disclosed(shown)
                 raise Problem(
                     "ambiguous_id",
                     "Task id %s matches %d tasks: %s. Use more characters of the id."
                     % (
                         ident,
                         len(rows),
-                        "; ".join("%s (%s)" % (r["id"][:TASK_PREFIX_MIN], r["title"]) for r in rows[:10]),
+                        "; ".join("%s (%s)" % (r["id"][:TASK_PREFIX_MIN], r["title"]) for r in shown),
                     ),
                     409,
                 )
@@ -1719,6 +1816,7 @@ class Auth:
                 closest = min(d for d, _ in near)
                 best = readable([row for d, row in near if d == closest])[:3]
                 if best:
+                    _audit_disclosed(best)
                     raise Problem(
                         "not_found",
                         "No task %s. Did you mean %s?"

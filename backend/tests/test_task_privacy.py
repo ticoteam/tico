@@ -13,8 +13,13 @@ from backend.task_rights import private_subjects
 
 @pytest.mark.parametrize('requester,owner', [('human:ben', 'bot:cpo')])
 def test_private_two_party_matrix(api, requester, owner):
+    from dataclasses import replace
+
+    # Guard S4: org-chart chain reads above a bot require a live browser session (`direct_human=True`).
+    ids = api.app.state.store.settings.test_identities
+    ids['ana-browser'] = replace(ids['ana-test'], direct_human=True)
     tokens = {
-        'human:ana': 'ana-test',
+        'human:ana': 'ana-browser',
         'human:ben': 'ben-test',
         'human:priya': 'priya-test',
         **{'bot:' + slug: bot_token(api, slug) for slug in ('ops', 'cpo', 'cmo')},

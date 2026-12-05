@@ -162,27 +162,40 @@ def test_readable_sql_reads_task_rooms_as_before(api):
                 (f"legacy-{n}", kind, task, scope, people, f"ops:{n}" if scope == "shared" else None, H.now()),
             )
             c.execute(
-                "INSERT INTO conversations(id,kind,parent_id,root_id,created_at) VALUES(?,?,?,?,?)",
-                (f"legacy-{n}-sub", "chat", f"legacy-{n}", f"legacy-{n}", H.now()),
+                "INSERT INTO conversations(id,kind,task_id,parent_id,root_id,created_at) VALUES(?,?,?,?,?,?)",
+                (f"legacy-{n}-sub", "chat", task, f"legacy-{n}", f"legacy-{n}", H.now()),
             )
     with api.app.state.store.read_transaction() as c:
-        total = c.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
+        all_ids = [r[0] for r in c.execute("SELECT id FROM conversations")]
+        total = len(all_ids)
         for actor in [*READERS, "bot:ops"]:
             v = threads.actor_viewer(c, actor)
+            readable_tasks = [r[0] for r in c.execute("SELECT id FROM tasks") if threads._task_readable(c, v, r[0])]
+            task_sql = (
+                "SELECT id FROM tasks WHERE id IN ("
+                + ",".join("'" + t.replace("'", "''") + "'" for t in readable_tasks)
+                + ")"
+                if readable_tasks
+                else "SELECT id FROM tasks WHERE 0"
+            )
+            want_scoped = {cid for cid in all_ids if threads.readable(c, v, cid)}
+            want_unscoped = {
+                r[0] for r in c.execute(f"SELECT id FROM conversations WHERE {threads.readable_sql(c, v, '')}")
+            }
             for alias in ("r", "x", ""):
-                new = threads.readable_sql(c, v, alias)
-                old = old_readable_sql(new)
-                assert old != new or actor == "bot:ops", actor
                 table = f"conversations {alias}" if alias else "conversations"
+                scoped = threads.readable_sql(c, v, alias, tasks=task_sql)
+                got_scoped = {r[0] for r in c.execute(f"SELECT id FROM {table} WHERE {scoped}")}
+                assert got_scoped == want_scoped, (actor, alias, got_scoped ^ want_scoped)
+                new = threads.readable_sql(c, v, alias)
                 got = {r[0] for r in c.execute(f"SELECT id FROM {table} WHERE {new}")}
-                want = {r[0] for r in c.execute(f"SELECT id FROM {table} WHERE {old}")}
-                assert got == want, (actor, alias, got ^ want)
+                assert got == want_unscoped, (actor, alias, got ^ want_unscoped)
                 assert 0 < len(got) < total, (actor, len(got))
                 rows = threads.readable_sql(c, v, alias, per_row=True)
                 assert ("rd.id=COALESCE" in rows) == (alias == "r" and actor != "bot:ops"), (alias, rows[:200])
                 if alias:
                     each = {r[0] for r in c.execute(f"SELECT id FROM {table} WHERE {rows}")}
-                    assert each == want, (actor, "per_row", each ^ want)
+                    assert each == want_unscoped, (actor, "per_row", each ^ want_unscoped)
 
 
 def test_the_rail_and_catch_up_answer_as_the_old_sql(api, monkeypatch):
