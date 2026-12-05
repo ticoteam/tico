@@ -40,6 +40,7 @@ const COMPANY: Record<string, [string, string]> = {
   routines: ['automations', 'Routines'],
   usage: ['usage', 'Usage'],
 };
+const MARKET = /^(?:\/next)?\/company\/market\/?$/;
 const LIBRARY: Record<string, [string, string]> = {
   docs: ['docs', 'Docs'],
   files: ['docs', 'Files'],
@@ -52,10 +53,12 @@ const LIBRARY: Record<string, [string, string]> = {
 const own = (map: Record<string, [string, string]>, key: string | undefined) => (key !== undefined && Object.hasOwn(map, key) ? map[key] : undefined);
 
 /** The page an address is; `search` (the address's search) names what is open there when the path does not: a file
-    open over any page (`?file=`, files.view), or the mail open in Mail (`?box=&open=`, as AgentBox names it). */
+    open over any page (`?file=`, files.view), the mail open in Mail (`?box=&open=`, as AgentBox names it), or a watch
+    open in Market's place (`?watch=`), which is Listening's, so its owner answers there. */
 export function pageAt(path: string, search = ''): PageAt {
-  const at = mapped(path);
   const q = new URLSearchParams(search);
+  const watch = q.get('watch');
+  const at = watch && MARKET.test(path) ? page('listening', 'Listening', { kind: 'automation', id: watch.slice(0, 200) }) : mapped(path);
   const file = q.get('file');
   if (file) return { ...at, item: { kind: 'file', id: file.slice(0, 200) } };
   const open = q.get('open');

@@ -98,6 +98,13 @@ describe('the page map', () => {
     expect(pageAt('/threads/mail', '?box=help%40acme.example').item).toBeUndefined();
   });
 
+  it('names a watch open over Market Listening’s, so its owner answers there, and Market alone the Strategy Owner’s', () => {
+    expect(pageAt('/company/market', '?watch=w1&match=m1')).toEqual({ page: 'listening', label: 'Listening', owner: 'page', item: { kind: 'automation', id: 'w1' } });
+    expect(pageAt('/next/company/market', '?watch=w1').page).toBe('listening');
+    expect(pageAt('/company/market', '?panel=definition')).toEqual({ page: 'strategy', label: 'Market', owner: 'page' });
+    expect(pageAt('/company/strategy', '?watch=w1').page).toBe('strategy');
+  });
+
   it('carries the open item as a pointer, with no words, in from_page', () => {
     expect(fromPage(pageAt('/library/d%201'))).toEqual({ page: 'docs', label: 'Docs', item: { kind: 'doc', id: 'd 1' } });
     expect(fromPage(pageAt('/tasks/eng'))).toEqual({ page: 'tasks', label: 'Tasks', item: { kind: 'pipeline', id: 'eng' } });
