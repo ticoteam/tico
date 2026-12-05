@@ -41,11 +41,11 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 | See every tool and connection, who uses it and its status | Tools (`#/tools`) ([Connect tools](connect-tools.md#tools-list)) |
 | Pin a page or card to a bot's sidebar | The bot's sidebar ⋯, or `tico pin add bot:<slug>` ([Company](overview.md#sidebar-cards-and-pins)) |
 | See how full each stage is and who holds it, by factory | Company's Floor; a hall's name opens one factory (`#/overview/floor/<id>`) ([Company](overview.md#floor)) |
-| See the team chart and its factories, or make a factory | Company → Strategy → Org (`#/strategy/org`); **+** beside Factories makes one (owners and admins) |
+| See the team chart | Alignment (`/alignment`; `#/strategy/org` and `/company/strategy/org` open it) |
 | Open a page full size | Tap its card, or `#/page/<id>` ([Pages](pages.md)) |
 | Read or write the team's strategy | Company → Strategy (`#/strategy`); the owner writes it, each save live, the Strategy Owner proposes ([Strategy](strategy.md)) |
 | See the market, its watches, or ask the Librarian about it | Company → Market (`/company/market`; `#/market`, `#/strategy/market` and `/company/listening` redirect there) |
-| See growth numbers and their sources, or marketing tasks | Company → Growth (`#/growth`; Sources is a link on the page, or in Settings for the owner and admins) ([Growth](growth.md)). Marketing tasks are on the Tasks page, type Marketing |
+| See growth numbers, or marketing tasks | Company → Strategy, under the strategy (`/company/strategy`; `#/growth` and `/company/growth` open it) ([Growth](growth.md)). Marketing tasks are on the Tasks page, type Marketing |
 | Review goals and KPIs | Goals; a goal's **Bet** picker links it to a strategy bet |
 | Message Tico support | **?** beside Search (phone: More drawer, beside Search), or any `#/support` link |
 

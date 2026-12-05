@@ -1,7 +1,7 @@
-// Company, Strategy (Org, Brand), Market, Products and Risk. The only file other code imports from this feature.
+// Company, Strategy (and Brand), Market, Products and Risk. The only file other code imports from this feature.
 
 export { CompanyPage, type CompanySearch } from './CompanyPage';
-export { StrategyPage, STRATEGY_TABS, strategyTabs, type StrategySearch, type StrategyTab } from './StrategyPage';
+export { BrandPage, STRATEGY_TABS, strategyHead, StrategyRead, strategyTabs, useNoStrategy, type StrategySearch, type StrategyTab } from './StrategyPage';
 export { MarketPage } from './MarketPage';
 export { ProductsPage, type ProductsSearch } from './ProductsPage';
 export { matterWhen, RiskPage, type RiskSearch, type RiskView } from './RiskPage';
@@ -20,7 +20,6 @@ export {
   panelSearch,
   riskSearch,
   strategySearch,
-  strategyTab,
 } from './routing';
 
 /** Where one goal opens: its row on Alignment, for a link from another page (a teammate's goals). */

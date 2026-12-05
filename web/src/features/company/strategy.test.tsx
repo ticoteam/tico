@@ -6,21 +6,11 @@ import { queryClient } from '@/data';
 // eslint-disable-next-line no-restricted-imports -- the router's error component, as the app wires it
 import { PageFault } from '@/shell/PageFault';
 import type { StrategySections } from '@/api/schema';
-import {
-  brandProposalsQuery,
-  brandQuery,
-  brandVersionQuery,
-  marketSpendQuery,
-  strategyQuery,
-  strategyVersionQuery,
-  strategyVersionsQuery,
-  type Brand,
-  type MarketSpend,
-  type Strategy,
-} from './queries';
-import { StrategyPage, type StrategyTab } from './StrategyPage';
+import { brandProposalsQuery, brandQuery, brandVersionQuery, strategyQuery, strategyVersionQuery, strategyVersionsQuery, type Brand, type Strategy } from './queries';
+import { BrandPage, StrategyRead, type StrategyTab } from './StrategyPage';
 
-/* Strategy's own tabs: the strategy and its versions, and the Brand book. Sample data only. */
+/* Strategy's own tabs: the strategy and its versions (as Growth's board leads with it), and the Brand book. The board
+   itself, with Growth's numbers, is money/growth.test.tsx. Sample data only. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 const toasts = vi.hoisted(() => vi.fn());
@@ -55,7 +45,8 @@ const ok = (body: unknown = {}): Reply => ({ status: 200, body });
 function show(tab: StrategyTab, at: string, search?: Record<string, unknown>) {
   function Routed() {
     const live = useLocation({ select: (l) => l.search as Record<string, unknown> });
-    return <StrategyPage tab={tab} search={search ?? live} />;
+    const s = search ?? live;
+    return tab === 'brand' ? <BrandPage search={s} /> : <StrategyRead v={typeof s.v === 'number' ? s.v : undefined} />;
   }
   const root = createRootRoute({ component: Outlet });
   const route = createRoute({ getParentRoute: () => root, path: at.split('?')[0] ?? '/', component: Routed });
@@ -67,7 +58,6 @@ function show(tab: StrategyTab, at: string, search?: Record<string, unknown>) {
   );
   return router;
 }
-const href = (el: HTMLElement) => decodeURIComponent(el.closest('a')?.getAttribute('href') ?? '');
 
 // ---------------------------------------------------------------- Strategy
 
@@ -100,69 +90,18 @@ describe('Strategy versions @s355', () => {
   });
 });
 
-describe('Strategy: where we play @s304', () => {
-  const spend = {
-    segments: [
-      { id: 'sg1', name: 'Balcony growers', self: true, size: { spend_usd: 2_400_000 }, players: [{ entity_id: 'e1', name: 'Sprout Co' }, { entity_id: 'e2', name: 'Leafbox' }] },
-      { id: 'sg2', name: 'Gift buyers', rolled_usd: { spend_usd: 310_000 }, players: [{ entity_id: 'e1', name: 'Sprout Co' }] },
-      { id: 'sg3', name: 'Schools', players: [] },
-    ],
-  } as unknown as MarketSpend;
-  let asked = 0;
-  /** Every read answers `status`; the market's spend, read for real only at 200, is counted. */
-  function market(status: number) {
-    asked = 0;
-    serve((url) => {
-      if (!url.includes('/market/spend')) return { status, body: { detail: 'down' } };
-      asked += 1;
-      return status === 200 ? ok(spend) : { status, body: { detail: status === 403 ? 'forbidden' : 'down' } };
-    });
-  }
-  const plain: Strategy = { ...page, current: { n: 3, summary: 'Sell kits to new gardeners.', sections: sections(), published_by: 'bot:strat', published_at: '2026-11-18T10:00:00Z', bets: [] }, bets: [] };
-  beforeEach(() => {
-    queryClient.setQueryData(strategyQuery.queryKey, plain);
-    queryClient.setQueryData(strategyVersionsQuery.queryKey, [{ n: 3 }]);
-  });
-
-  it('lists the market’s segments with their sizes, each opening its Market panel @s304', async () => {
-    market(404);
-    queryClient.setQueryData(marketSpendQuery.queryKey, spend);
-    show('strategy', '/company/strategy');
-    const balcony = await screen.findByText('Balcony growers');
-    expect(href(balcony)).toBe('/company/market?panel=segment:sg1');
-    expect(within(balcony.closest('a')!).getByText('$2.4M')).toBeTruthy();
-    expect(within(screen.getByText('Gift buyers').closest('a')!).getByText('$310k')).toBeTruthy();
-    expect(within(screen.getByText('Schools').closest('a')!).getByText('Not sized')).toBeTruthy();
-    // The mock's share column has no server number behind it: no percent is shown.
-    expect(screen.queryByText(/%$/)).toBeNull();
-  });
-
-  it('leaves Where we play out when the market has no segments @s304', async () => {
-    market(404);
-    queryClient.setQueryData(marketSpendQuery.queryKey, { segments: [] } as unknown as MarketSpend);
-    show('strategy', '/company/strategy');
+describe('A past strategy version @s355', () => {
+  it('says why it did not load in its own place, and keeps the versions to go back to', async () => {
+    serve((url) => (url.includes('/strategy/versions/2') ? { status: 500, body: { detail: 'down' } } : nothing()));
+    queryClient.setQueryData(strategyQuery.queryKey, strategy);
+    queryClient.setQueryData(strategyVersionsQuery.queryKey, [{ n: 3 }, { n: 2 }]);
+    const router = show('strategy', '/company/strategy?v=2');
+    expect(await screen.findByText(/^v2 didn't load/)).toBeTruthy();
+    expect(screen.queryByText('Sell kits to new gardeners.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'v2' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /v3/ }));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
     expect(await screen.findByText('Sell kits to new gardeners.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Where we play' })).toBeNull();
-    expect(screen.queryByText('None yet')).toBeNull();
-  });
-
-  it('offers Try again when the market was refused, and reads it again @s304', async () => {
-    market(409);
-    show('strategy', '/company/strategy');
-    expect(await screen.findByText("Market didn't load · request refused")).toBeTruthy();
-    market(200);
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByText('Balcony growers')).toBeTruthy();
-    expect(asked).toBe(1);
-  });
-
-  it('leaves Where we play out, with no Try again, when the market is closed to this person @s304', async () => {
-    market(403);
-    show('strategy', '/company/strategy');
-    expect(await screen.findByText('Sell kits to new gardeners.')).toBeTruthy();
-    await waitFor(() => expect(asked).toBeGreaterThan(0));
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Where we play' })).toBeNull());
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 });
 

@@ -34,13 +34,16 @@ const COMPANY: Record<string, [string, string]> = {
   market: ['strategy', 'Market'],
   products: ['products', 'Products'],
   finance: ['finance', 'Finance'],
-  growth: ['growth', 'Growth'],
   risk: ['risk', 'Risk'],
   rules: ['rules', 'Rules'],
   routines: ['automations', 'Routines'],
   usage: ['usage', 'Usage'],
 };
 const MARKET = /^(?:\/next)?\/company\/market\/?$/;
+const STRATEGY = /^(?:\/next)?\/company\/strategy\/?$/;
+/** A channel or a KPI open beside Strategy's numbers: `?panel=channel:<slug>`, `kpi:<id>` or one of its forms, or Add
+    KPI (`kpi-new`, on a goal `kpi-new:<goal>`), which has no item yet. */
+const GROWTH_PANEL = /^(channel|kpi|kpi-edit|kpi-place):(.+)$|^kpi-new(?::.*)?$/;
 const LIBRARY: Record<string, [string, string]> = {
   docs: ['docs', 'Docs'],
   files: ['docs', 'Files'],
@@ -54,11 +57,18 @@ const own = (map: Record<string, [string, string]>, key: string | undefined) => 
 
 /** The page an address is; `search` (the address's search) names what is open there when the path does not: a file
     open over any page (`?file=`, files.view), the mail open in Mail (`?box=&open=`, as AgentBox names it), or a watch
-    open in Market's place (`?watch=`), which is Listening's, so its owner answers there. */
+    open in Market's place (`?watch=`), which is Listening's, so its owner answers there, or a channel or a KPI open
+    beside Strategy's numbers, which are Growth's, so the Growth Manager does. */
 export function pageAt(path: string, search = ''): PageAt {
   const q = new URLSearchParams(search);
   const watch = q.get('watch');
-  const at = watch && MARKET.test(path) ? page('listening', 'Listening', { kind: 'automation', id: watch.slice(0, 200) }) : mapped(path);
+  const growth = STRATEGY.test(path) ? GROWTH_PANEL.exec(q.get('panel') ?? '') : null;
+  const at =
+    watch && MARKET.test(path)
+      ? page('listening', 'Listening', { kind: 'automation', id: watch.slice(0, 200) })
+      : growth
+        ? page('growth', 'Growth', growth[1] && growth[2] ? { kind: growth[1] === 'channel' ? 'channel' : 'kpi', id: growth[2].slice(0, 200) } : undefined)
+        : mapped(path);
   const file = q.get('file');
   if (file) return { ...at, item: { kind: 'file', id: file.slice(0, 200) } };
   const open = q.get('open');

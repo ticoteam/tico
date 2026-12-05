@@ -505,6 +505,8 @@ def test_resource_scoping_grant_lists_pages_join_and_repos(acme):
     )
     r_group_legal = api.get("/api/v2/permissions/resource/group/legal", headers=headers("ana-test"))
     assert r_group_legal.status_code == 200 and r_group_legal.json()["audience_mode"] == "everyone"
+    # a team opens on Alignment, where the team chart is; Strategy's Org tab is gone
+    assert r_group_legal.json()["deep_link"] == "/alignment"
     for params, want in (
         ({"actor": "human:cara", "kind": "task", "id": pub_task["id"], "action": "manage"}, True),
         ({"actor": "human:eve", "kind": "task", "id": pub_task["id"], "action": "write"}, True),

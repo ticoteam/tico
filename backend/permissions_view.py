@@ -1029,7 +1029,7 @@ def _load_resource_for_caller(
             "row": group,
             "doc": doc,
             "caller_can_list_others": bool(caller_lv["read"] and not _is_support(who)),
-            "deep_link": f"/company/strategy/org?team={gid}",
+            "deep_link": "/alignment",
         }
 
     # meeting (recorded or live)

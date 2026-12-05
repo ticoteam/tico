@@ -11,7 +11,8 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'calendar.tsx': ['/calendar', 'calendar', 'tico'],
   'call.$room.tsx': ['/call/r1', 'call', null],
   'company.finance.tsx': ['/company/finance', 'finance', 'page'],
-  'company.growth.tsx': ['/company/growth', 'growth', 'page'],
+  // the old Growth address: it only passes on to Strategy
+  'company.growth.tsx': ['/company/growth', 'company', 'page'],
   'company.index.tsx': ['/company', 'company', 'page'],
   // the old Listening address: it only passes on to Market
   'company.listening.tsx': ['/company/listening', 'company', 'page'],
@@ -103,6 +104,17 @@ describe('the page map', () => {
     expect(pageAt('/next/company/market', '?watch=w1').page).toBe('listening');
     expect(pageAt('/company/market', '?panel=definition')).toEqual({ page: 'strategy', label: 'Market', owner: 'page' });
     expect(pageAt('/company/strategy', '?watch=w1').page).toBe('strategy');
+  });
+
+  it('names a channel or a KPI open beside Strategy’s numbers Growth’s, so the Growth Manager answers there', () => {
+    expect(pageAt('/company/strategy', '?month=2026-10&panel=channel%3Asearch')).toEqual({ page: 'growth', label: 'Growth', owner: 'page', item: { kind: 'channel', id: 'search' } });
+    expect(pageAt('/next/company/strategy', '?panel=kpi%3Ak1').item).toEqual({ kind: 'kpi', id: 'k1' });
+    expect(pageAt('/company/strategy', '?panel=kpi-edit%3Ak1').item).toEqual({ kind: 'kpi', id: 'k1' });
+    expect(pageAt('/company/strategy', '?panel=kpi-new%3Ag1')).toEqual({ page: 'growth', label: 'Growth', owner: 'page' });
+    // the strategy alone, Brand, and a word that is no Growth panel are the Strategy Owner's
+    expect(pageAt('/company/strategy', '?v=2').page).toBe('strategy');
+    expect(pageAt('/company/strategy/brand', '?panel=channel%3Asearch').page).toBe('strategy');
+    expect(pageAt('/company/strategy', '?panel=channelx').page).toBe('strategy');
   });
 
   it('carries the open item as a pointer, with no words, in from_page', () => {

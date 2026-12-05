@@ -146,12 +146,12 @@ describe('the address', () => {
     expect(fromUpdates({ open: 'u1', day: 'x' })).toEqual({ open: 'u1' });
     expect(fromUpdates({ update: 'u2' })).toEqual({ open: 'u2' });
     expect(fromUpdates({})).toEqual({});
-    expect(fromGoals('kpi:k1')).toEqual({ to: '/company/growth', search: { panel: 'kpi:k1' } });
+    expect(fromGoals('kpi:k1')).toEqual({ to: '/company/strategy', search: { panel: 'kpi:k1' } });
     expect(fromGoals('goal:g1')).toEqual({ to: '/alignment', search: { goal: 'g1' } });
     // Add KPI lands on Growth's own form, on the goal it named
-    expect(fromGoals('kpi-new:g1')).toEqual({ to: '/company/growth', search: { panel: 'kpi-new:g1' } });
-    expect(fromGoals('kpi-new:')).toEqual({ to: '/company/growth', search: { panel: 'kpi-new' } });
-    expect(fromGoals('kpi-new')).toEqual({ to: '/company/growth', search: { panel: 'kpi-new' } });
+    expect(fromGoals('kpi-new:g1')).toEqual({ to: '/company/strategy', search: { panel: 'kpi-new:g1' } });
+    expect(fromGoals('kpi-new:')).toEqual({ to: '/company/strategy', search: { panel: 'kpi-new' } });
+    expect(fromGoals('kpi-new')).toEqual({ to: '/company/strategy', search: { panel: 'kpi-new' } });
     expect(fromGoals(undefined)).toEqual({ to: '/alignment', search: {} });
   });
 });

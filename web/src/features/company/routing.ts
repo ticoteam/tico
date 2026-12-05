@@ -1,13 +1,13 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { brandQuery, floorQuery, groupsQuery, marketBriefingQuery, marketSpendQuery, mattersQuery, productsQuery, revenueQuery, riskQuery, risksQuery, ruleLinksQuery, spendQuery, strategyQuery } from './queries';
+import { brandQuery, floorQuery, marketBriefingQuery, marketSpendQuery, mattersQuery, productsQuery, revenueQuery, riskQuery, risksQuery, ruleLinksQuery, spendQuery, strategyQuery } from './queries';
 import type { StrategySearch } from './StrategyPage';
 
 // What the routes use before a page's code loads: the address checks and the first reads. No components here: the
 // first load imports this file, and a page comes through exports.ts with its route.
 
-/** Strategy's tabs, in the mock's order; each is its own address under /company/strategy. Goals moved to /alignment,
-    Market to /company/market. */
-export const STRATEGY_TABS = ['strategy', 'org', 'brand'] as const;
+/** Strategy's tabs; each is its own address under /company/strategy. Goals and the team chart (Org) moved to
+    /alignment, Market to /company/market; Growth's numbers share the Strategy tab. */
+export const STRATEGY_TABS = ['strategy', 'brand'] as const;
 export type StrategyTab = (typeof STRATEGY_TABS)[number];
 
 const text = (v: unknown) => (typeof v === 'string' && v.length > 0 && v.length <= 200 ? v : undefined);
@@ -23,8 +23,6 @@ const yes = (v: unknown) => (v === true || v === 'true' || v === '1' ? true : un
 export const strategySearch = (s: Record<string, unknown>): StrategySearch => ({ panel: text(s.panel), v: whole(s.v), edit: yes(s.edit) });
 /** Risk: `?risk=` opens one risk as its own page; `?panel=` a matter or the new-risk form. */
 export const riskSearch = (s: Record<string, unknown>): { risk?: string; panel?: string } => ({ risk: text(s.risk), panel: text(s.panel) });
-/** A Strategy tab from the address; anything else is the Strategy page itself. */
-export const strategyTab = (t: unknown): StrategyTab => (STRATEGY_TABS as readonly unknown[]).includes(t) ? (t as StrategyTab) : 'strategy';
 
 // What each page needs for its first paint, awaited: a read that fails is the router's fault (PageFault), a refusal
 // its no-access state. Market reads its many parts itself, each with its own state.
@@ -35,7 +33,6 @@ export function loadCompany(qc: QueryClient) {
   return floor;
 }
 export function loadStrategy(qc: QueryClient, tab: StrategyTab): Promise<unknown> {
-  if (tab === 'org') return qc.ensureQueryData(groupsQuery);
   if (tab === 'brand') return qc.ensureQueryData(brandQuery);
   return qc.ensureQueryData(strategyQuery);
 }

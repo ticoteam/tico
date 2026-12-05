@@ -234,13 +234,13 @@ describe('page intros', () => {
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(BOX);
     const tucked = (
       <div data-shut="">
-        <button type="button" data-target="org:add">
-          Add teammate
+        <button type="button" data-target="skills:new">
+          New skill
         </button>
       </div>
     );
-    mount('/company/strategy/org', tucked);
-    await waitFor(() => expect(said()).toEqual([INTROS.team!.line]));
+    mount('/library/skills', tucked);
+    await waitFor(() => expect(said()).toEqual([INTROS.skills!.line]));
     await wait(1100);
     expect(document.querySelector('.intro-spot')).toBeNull();
     act(() => resetIntros());
@@ -268,9 +268,9 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   // a call is a conversation under way: never interrupted
   'call.$room.tsx': ['/call/r1', null],
   'company.finance.tsx': ['/company/finance', 'finance'],
-  'company.growth.tsx': ['/company/growth', 'growth'],
   'company.index.tsx': ['/company', 'company'],
-  // the old Listening address only passes on to Market
+  // the old Growth and Listening addresses only pass on, to Strategy and Market
+  'company.growth.tsx': ['/company/growth', null],
   'company.listening.tsx': ['/company/listening', null],
   'company.market.tsx': ['/company/market', 'market'],
   'company.products.tsx': ['/company/products', 'products'],
@@ -325,7 +325,7 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   'updates.index.tsx': ['/updates', 'alignment'],
 };
 
-it('maps every route file to its intro, under /next too, and the org chart to Team', () => {
+it('maps every route file to its intro, under /next too', () => {
   const files = Object.keys(import.meta.glob('../routes/*.tsx'))
     .map((f) => f.replace('../routes/', ''))
     .filter((f) => f !== '__root.tsx')
@@ -336,5 +336,4 @@ it('maps every route file to its intro, under /next too, and the org chart to Te
     expect(introKey(`/next${path === '/' ? '' : path}`)).toBe(intro);
     if (intro && intro !== 'who') expect(INTROS[intro]).toBeTruthy();
   }
-  expect(introKey('/company/strategy/org')).toBe('team');
 });

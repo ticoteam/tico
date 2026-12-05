@@ -1,17 +1,13 @@
-import { createFileRoute } from '@tanstack/react-router';
-import { GrowthPage } from '@/features/money/exports';
-import { loadGrowth, validateGrowthSearch } from '@/features/money/routing';
-import { pageSearch } from '@/lib';
+import { createFileRoute, redirect } from '@tanstack/react-router';
+import { validateGrowthSearch } from '@/features/money/routing';
 
-/** Growth: `?segment=` picks the scope, `?month=` the month, `?panel=channel:<slug>` opens a channel beside. */
+/** Growth's old address: its numbers are on Strategy now. A segment, a month and an open channel or KPI come along, so
+    links from Alignment, notifications and runs still open the same panel; so do the shell's own words (a thread's chat
+    beside it, `via=thread`, an open task). */
 export const Route = createFileRoute('/company/growth')({
-  validateSearch: validateGrowthSearch,
-  // Only what the first reads use: an open channel or chat does not read again.
-  loaderDeps: ({ search: { segment, month } }) => ({ segment, month }),
-  loader: ({ context, deps }) => loadGrowth(context.queryClient, deps),
-  component: Page,
+  beforeLoad: ({ search }) => {
+    const { segment: _s, month: _m, panel: _p, ...shell } = search as Record<string, unknown>;
+    throw redirect({ to: '/company/strategy', search: { ...shell, ...validateGrowthSearch(search as Record<string, unknown>) } as never, replace: true });
+  },
+  component: () => null,
 });
-
-function Page() {
-  return <GrowthPage search={Route.useSearch({ select: (s) => pageSearch(s), structuralSharing: true })} />;
-}

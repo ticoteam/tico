@@ -38,7 +38,7 @@ export function Proposals() {
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
-const growthKpi = (kpi: string) => ({ to: '/company/growth', search: { panel: `kpi:${kpi}` } }) as const;
+const growthKpi = (kpi: string) => ({ to: '/company/strategy', search: { panel: `kpi:${kpi}` } }) as const;
 
 function NeedItem({ n }: { n: GoalNeed }) {
   const press = usePress();

@@ -202,8 +202,8 @@ export const ROWS: readonly Row[] = [
   { page: 'Goals (old address)', path: /^#\/goals(?:\/([^/]+))?$/, to: ([id]) => at('/alignment', { goal: id ? dec(id) : null }) },
   { page: 'Listening (old Settings tab and Market view)', path: /^#\/(?:settings\/listening|strategy\/market\/listening)$/, to: () => '/company/market' },
   { page: 'Library', path: /^#\/library$/, to: () => '/library/docs' },
-  { page: 'Growth (old Strategy tab)', path: new RegExp(`^#/strategy/growth${tail}$`), to: () => '/company/growth' },
-  { page: 'Go-to-market sources', path: new RegExp(`^#/strategy/gtm/sources${tail}$`), to: () => '/company/growth' },
+  { page: 'Growth (old Strategy tab)', path: new RegExp(`^#/strategy/growth${tail}$`), to: () => '/company/strategy' },
+  { page: 'Go-to-market sources', path: new RegExp(`^#/strategy/gtm/sources${tail}$`), to: () => '/company/strategy' },
   { page: 'Go-to-market', path: new RegExp(`^#/strategy/gtm${tail}$`), to: () => '/company/strategy' },
   { page: 'Routines (old Tasks view)', path: /^#\/(?:recurring|tasks\/routines)$/, to: () => '/company/routines' },
   // Automations is Routines. One automation opens in its panel; Webhooks is a tab; the built-in jobs are panels.
@@ -236,7 +236,8 @@ export const ROWS: readonly Row[] = [
   { page: 'Tools', path: new RegExp(`^#/tools${tail}$`), to: ([rest], q) => toolsAddress(rest ?? '', q) },
 
   { page: 'Strategy › Brand', path: new RegExp(`^#/strategy/brand${tail}$`), to: () => '/company/strategy/brand' },
-  { page: 'Growth', path: new RegExp(`^#/growth${tail}$`), to: () => '/company/growth' },
+  // Growth's numbers are on Strategy.
+  { page: 'Growth', path: new RegExp(`^#/growth${tail}$`), to: () => '/company/strategy' },
   { page: 'Risk › Disputes', path: /^#\/risk\/disputes\/?$/, to: () => '/company/risk/disputes' },
   { page: 'Risk, one risk', path: /^#\/risk\/r\/([^/]+)$/, to: ([slug]) => at('/company/risk', { risk: dec(slug) }) },
   // Obligations was a tab; the new design shows them as each matter's dates on Risk.
@@ -270,7 +271,8 @@ export const ROWS: readonly Row[] = [
   // A page (a file of kind page) full view: opened in Library › Files.
   { page: 'Page full view', path: /^#\/page\/([^/]+)$/, to: ([id], q) => at('/library/pages', { file: dec(id), v: version(q) }) },
   { page: 'Strategy › Goals', path: /^#\/strategy\/goals(?:\/([^/]+))?$/, to: ([id]) => at('/alignment', { goal: id ? dec(id) : null }) },
-  { page: 'Strategy › Org', path: new RegExp(`^#/strategy/org${tail}$`), to: () => '/company/strategy/org' },
+  // The team chart is on Alignment.
+  { page: 'Strategy › Org', path: new RegExp(`^#/strategy/org${tail}$`), to: () => '/alignment' },
   // Budget is not a Strategy tab in the new design: budgets are Finance's Budgets tab.
   { page: 'Strategy › Budget', path: new RegExp(`^#/strategy/budget${tail}$`), to: () => at('/company/finance', { tab: 'budgets' }) },
   // Finance; QuickBooks and Xero sign-ins come back to #/finance?books=connected (or =error&reason=…,

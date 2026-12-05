@@ -37,9 +37,6 @@
 .co .widget b a{color:inherit}
 
 /* ---------- a panel: a stage, a goal, a KPI, a product, a matter ---------- */
-.pnl .oc-lead{display:flex;flex-direction:column;align-items:flex-start;gap:var(--s-1)}
-.pnl .oc-lead-note{font-size:var(--t-sm);color:var(--ink-2)}
-.pnl .oc-lead-err{font-size:var(--t-sm);color:var(--ink)}
 .pnl .rail-sec h3{display:flex;align-items:center;justify-content:space-between}
 .pnl .rail-sec h3>span{font-size:var(--t-sm);font-weight:var(--w-text);color:var(--muted);font-variant-numeric:tabular-nums}
 .pnl .rail-sec h3 .sec-fold{height:24px}
@@ -69,11 +66,9 @@
 .pnl .kf-c>*{min-width:0;flex:1}
 .pnl .kf-c>.kf-num{width:92px;flex:none}
 /* the Lead row stacks its button and notes in a column: each keeps its own height */
-.pnl .kf-c.oc-lead>*{flex:none}
 .pnl .kf-c .kf-num input{text-align:right;font-variant-numeric:tabular-nums}
 .pnl .kf-rename{margin-bottom:var(--s-2)}
 /* a panel form of stacked fields: the forms' field gap (calls.css .ev-form, task.css .tv-new) */
-.pnl .fac-form{display:grid;gap:var(--s-4)}
 
 /* a record in the panel: fields that save at once, sections with a count */
 .pnl .rec-flds{padding:var(--s-2) var(--s-4) var(--s-2h);border-bottom:1px solid var(--line)}
@@ -94,6 +89,9 @@
 /* ---------- Strategy: a page the Strategy owner keeps ---------- */
 .co .read-by{display:flex;align-items:center;gap:var(--s-2);height:28px;margin-bottom:var(--s-3h);font-size:var(--t-sm);color:var(--muted)}
 .co .read-by b{color:var(--ink);font-weight:var(--w-strong)}
+/* on Strategy's board, the strategy reads first, its text in line with the sections under it */
+.co .strategy-read{padding-bottom:var(--s-4)}
+:where(html:not([data-layout="cards"])) .co .pk-widgets .strategy-read{padding-left:var(--s-8)}
 /* the page's text: section names bigger than the text under them, reading text at the reading size (company.css .read) */
 .co .read h2{font-family:var(--font-text);font-size:var(--t-sec);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink);margin:calc(var(--s-6) + var(--s-1)) 0 var(--s-2)}
 .co .read h2 .sec-fold{height:26px}
@@ -105,14 +103,6 @@
 .co .bet::before{counter-increment:bet;content:counter(bet);color:var(--muted);font-variant-numeric:tabular-nums}
 .co .bet .pill{margin-top:calc(var(--s-0) / 2)}
 .co .brand-frame{margin-top:0}
-/* Where we play: the market's segments as plain lines, each opening Market (mock .play, without its share column: the
-   server has no number for it) */
-.co .play{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-3h);align-items:center;min-height:var(--row);border-top:1px solid var(--line);color:var(--ink);text-decoration:none}
-.co .play:first-of-type{border-top:0}
-.co .play .row-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.co .play.is-us .row-title{font-weight:var(--w-strong)}
-.co a.play:hover .row-title{text-decoration:underline}
-.co .play-fault{display:flex;align-items:center;gap:var(--s-2);min-height:var(--row)}
 
 /* ---------- versions: the pick in the head; who wrote a suggestion and when ---------- */
 .co .ver-pick{gap:var(--s-1);font-variant-numeric:tabular-nums}
@@ -148,15 +138,14 @@
 .co .table .dim,.co .table td.dim{color:var(--muted)}
 .co .table tr.is-us td:first-child{font-weight:var(--w-strong)}
 /* how it reaches buyers: each layer's name, then its organizations as rows, in order */
-/* Org's factories take the same shape: each factory's name, then its pipelines as rows */
-.co .mkt-chain,.co .fac-list{list-style:none;margin:0;padding:0}
-.co .mkt-layer,.co .fac-name{margin:var(--s-2h) 0 var(--s-0);padding:0 var(--s-2);font-size:var(--t-sm);font-weight:var(--w-text);color:var(--muted)}
-.co .mkt-chain>li:first-child .mkt-layer,.co .fac-list>li:first-child .fac-name{margin-top:0}
-.co .mkt-node,.co .fac-pipe{grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-2h)}
+.co .mkt-chain{list-style:none;margin:0;padding:0}
+.co .mkt-layer{margin:var(--s-2h) 0 var(--s-0);padding:0 var(--s-2);font-size:var(--t-sm);font-weight:var(--w-text);color:var(--muted)}
+.co .mkt-chain>li:first-child .mkt-layer{margin-top:0}
+.co .mkt-node{grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-2h)}
 .co .mkt-node.is-us .row-title{font-weight:var(--w-strong)}
 /* these rows hang no mark, so on the sheets their words start on the section name's edge (8 + 24, parts.css
    .stage-head); a phone's name and rows already share one edge */
-:where(html:not([data-layout="cards"])) .co :is(.mkt-layer,.mkt-node,.chg2,.fac-name,.fac-pipe){padding-left:var(--s-8)}
+:where(html:not([data-layout="cards"])) .co :is(.mkt-layer,.mkt-node,.chg2){padding-left:var(--s-8)}
 .co .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--ink-2)}
 /* the four set-up questions, one at a time */
 .co .mkt-setup{grid-template-columns:minmax(0,1fr) auto;column-gap:var(--s-2h)}
@@ -183,55 +172,6 @@
 .pnl .mkt-quote{margin:0 0 var(--s-2);padding-left:var(--s-2h);border-left:2px solid var(--line-strong);color:var(--ink-2);line-height:var(--lh-meta)}
 .pnl .mkt-quote p+p{margin-top:var(--s-1);color:var(--muted)}
 .pnl .mkt-read{line-height:var(--lh-read);color:var(--ink-2)}
-
-/* ---------- Org: a light org chart. A spine runs down the left to each team's lead; a team's teammates hang from it
-   on a comb, row after row. ---------- */
-.co .oc{--ol:var(--line-strong);--og:8px;padding:var(--s-3h) var(--page-x) var(--s-6)}
-.co .oc-root{position:relative;display:flex;align-items:center;gap:calc(var(--s-6) + var(--s-1));height:48px;padding-bottom:var(--s-3)}
-.co .oc-root::after,.co .oc-team::before,.co .oc-team::after,.co .oc-kids::before,.co .oc-row::before,.co .oc-sub::before{content:"";position:absolute;background:var(--ol);pointer-events:none}
-.co .oc-root::after{left:18px;top:42px;bottom:0;width:1px}
-.co .oc-me{display:flex;align-items:center;gap:var(--s-3);min-width:0;font-weight:var(--w-strong)}
-.co .oc-tico{display:flex;align-items:center;gap:var(--s-2h);min-width:0}
-.co .oc-team{position:relative;padding:var(--s-2) 0}
-.co .oc-team::before{left:18px;top:0;bottom:0;width:1px}
-.co .oc-team:last-child::before{bottom:auto;height:29px}
-.co .oc-team::after{left:18px;top:28px;width:18px;height:1px}
-.co .oc-node{display:flex;align-items:center;gap:var(--s-3);height:40px;padding-left:calc(var(--s-10) + var(--s-1))}
-.co .oc-face{display:grid;flex:none;width:var(--av-lg);height:var(--av-lg);border-radius:var(--r-ctl)}
-.co .oc-id{min-width:0;display:flex;flex-direction:column;align-items:flex-start}
-.co .oc-id .sec-fold{height:22px}
-.co .oc-id h2{font-size:var(--t-sec);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink)}
-.co .oc-sub h3{font-size:var(--t-base);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink)}
-.co .oc-who{display:flex;align-items:center;gap:var(--s-2);font-size:var(--t-sm);line-height:18px;color:var(--ink-2)}
-.co .oc-who:hover{color:var(--ink)}
-.co .oc-none{color:var(--muted)}
-.co .oc-sub-face{display:grid;flex:none;margin-left:var(--s-3);border-radius:var(--r-row)}
-.co .oc-sub .oc-who{margin-left:var(--s-2)}
-.co .oc-sub .oc-none{margin-left:var(--s-3)}
-.co .oc-kids{position:relative;margin-left:calc(var(--s-18) + var(--s-1));padding-top:var(--s-3h)}
-.co .oc-kids::before{left:-14px;top:6px;width:1px;height:8px}
-.co .oc-kids.has-subs{padding-top:var(--s-1h)}
-/* a team with no lead: the elbow reaches its name, and its trunk drops from under the name's first letters */
-.co .no-lead>.oc-kids{margin-left:calc(var(--s-12) + var(--s-4))}
-.co .oc-kids.has-subs::before{display:none}
-.co .oc-sub{position:relative;height:36px;display:flex;align-items:center}
-.co .oc-sub::before{left:-14px;top:0;bottom:0;width:1px}
-.co .oc-sub:last-child::before{display:none}
-.co .oc-row{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:var(--s-2)}
-.co .oc-row::before{left:-14px;top:0;bottom:45px;width:1px}
-.co .oc-row:not(:last-child)::before{bottom:0}
-.co .oc-mate{position:relative;height:46px;padding-top:var(--s-2h);min-width:0}
-.co .oc-mate::before{content:"";position:absolute;top:0;height:5px;left:calc(14px - 100% - var(--og));width:calc(100% + var(--og) + 1px);border:solid var(--ol);border-width:1px 1px 0 0;pointer-events:none}
-.co .oc-mate:nth-child(3n+1)::before{left:-14px;width:29px}
-.co .oc-in{display:flex;align-items:center;gap:var(--s-2h);width:fit-content;max-width:calc(100% + 6px);height:32px;margin-left:calc(-1 * var(--s-1h));padding:0 var(--s-2) 0 var(--s-1h);border-radius:var(--r-row);transition:background var(--dur-fast) var(--ease)}
-.co .oc-mate:hover .oc-in{background:var(--hover)}
-.co .oc-mate.is-open .oc-in{background:var(--selected)}
-.co .oc-name{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-@container page (min-width:800px){
-  .co .oc-row{grid-template-columns:repeat(4,minmax(0,1fr))}
-  .co .oc-mate:nth-child(n)::before{left:calc(14px - 100% - var(--og));width:calc(100% + var(--og) + 1px)}
-  .co .oc-mate:nth-child(4n+1)::before{left:-14px;width:29px}
-}
 
 .pnl .pnl-title{font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);margin:var(--s-0) 0 var(--s-2h);text-wrap:balance}
 .pnl .pnl-title .pill{display:inline-block;margin-left:var(--s-2);vertical-align:1px;font-weight:var(--w-text)}
@@ -341,9 +281,6 @@
   .co .st:first-child .st-name,.co .st:last-child .st-name{max-width:calc(50cqi - var(--s-1h));pointer-events:none}
   .co .st:first-child .st-name{align-self:flex-start}
   .co .st:last-child .st-name{align-self:flex-end;margin-right:var(--s-1h)}
-  .co .oc-row{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .co .oc-mate:nth-child(n)::before{left:calc(14px - 100% - var(--og));width:calc(100% + var(--og) + 1px)}
-  .co .oc-mate:nth-child(2n+1)::before{left:-14px;width:29px}
   .co .rk-r,.co .rk-r.is-live{grid-template-columns:12px minmax(0,1fr) auto}
   .co .rk-what,.co .rk-fig,.co .rk-rules,.co .rk-stage,.co .rk-forum,.co .rk-basis,.co .rk-amt,.co .rk-proof{display:none}
   .co .rk-m,.co .rk-m.is-one{grid-template-columns:12px minmax(0,1fr) auto var(--av-sm) 34px}

@@ -35,9 +35,9 @@ const goalOwner = z.string().check(z.minLength(1), z.maxLength(200), z.regex(/^(
 const day = z.string().check(z.regex(/^\d{4}-\d{2}-\d{2}$/), z.describe('a date, 2026-12-31'));
 
 const ALIGNMENT = '/alignment';
+const STRATEGY = '/company/strategy';
 const BRAND = '/company/strategy/brand';
 const MARKET = '/company/market';
-const ORG = '/company/strategy/org';
 const go = (router: AnyRouter, to: string, search: Record<string, string> = {}) => router.navigate({ to, search });
 
 // ---------------------------------------------------------------- views
@@ -272,9 +272,14 @@ export const strategyOpenVersion = defineAction({
   title: 'Open a version of the strategy',
   kind: 'view',
   input: z.strictObject({ v: z.optional(versionN) }),
-  run: ({ router }, { v }) => nav(router, '/company/strategy', v ? { v } : {}),
+  run: ({ router }, { v }) => {
+    const loc = router.state.location;
+    // Growth's numbers beside it stay on the segment and month shown; an open panel closes.
+    const { segment, month } = loc.pathname === STRATEGY ? (loc.search as { segment?: string; month?: string }) : {};
+    return nav(router, STRATEGY, { segment, month, v });
+  },
   did: ({ v }) => (v ? `Opened v${v}` : 'Opened the latest version'),
-  target: () => ({ kind: 'page', id: '/company/strategy' }),
+  target: () => ({ kind: 'page', id: STRATEGY }),
 });
 
 export const brandOpenVersion = defineAction({
@@ -406,17 +411,7 @@ export const marketSetParam = defineAction({
   target: ({ size }) => ({ kind: 'estimate', id: size }),
 });
 
-// ---------------------------------------------------------------- the Org chart
-
-export const openOrgMate = defineAction({
-  id: 'org.openTeammate',
-  title: 'Open a teammate on the Org chart',
-  kind: 'view',
-  input: z.strictObject({ who: actor }),
-  run: ({ router }, { who }) => go(router, ORG, { panel: `mate:${who}` }),
-  did: () => 'Opened the teammate',
-  target: ({ who }) => ({ kind: 'mate', id: who }),
-});
+// ---------------------------------------------------------------- the team chart's changes, for agents and Tico
 
 /** Into another group, or out of its group (`to` empty). The owner moves anyone; a lead within what it leads. */
 export const orgMove = defineAction({

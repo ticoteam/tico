@@ -156,7 +156,7 @@ describe('Menu', () => {
 
   it('opens the Company fold on a company page, with its pages, and keeps the Library shut @s1198', async () => {
     const nav = await show({}, '/company/finance');
-    for (const name of ['Strategy', 'Finance', 'Growth', 'Products', 'Risk', 'Routines', 'Market', 'Rules', 'Usage'])
+    for (const name of ['Strategy', 'Finance', 'Products', 'Risk', 'Routines', 'Market', 'Rules', 'Usage'])
       expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/company/${name.toLowerCase()}`);
     expect(within(nav).getByRole('link', { name: 'Finance' }).getAttribute('aria-current')).toBe('page');
     expect(within(nav).queryByRole('link', { name: 'Docs' })).toBeNull();

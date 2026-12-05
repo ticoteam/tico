@@ -43,7 +43,7 @@ describe("Tico's chips", () => {
     expect(texts('/next/threads/mail')).toEqual(['What needs me?']);
     expect(texts('/next/company')).toEqual(['What changed?']);
     expect(texts('/next/company/finance')).toEqual(['What changed?']);
-    expect(texts('/next/company/growth')).toEqual(['What changed?']);
+    expect(texts('/next/company/strategy')).toEqual(['What changed?']);
     expect(texts('/next/company/routines')).toEqual(['What needs me?']);
   });
 
