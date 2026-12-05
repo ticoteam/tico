@@ -543,11 +543,11 @@ describe("Growth's and Org's old addresses", () => {
     expect(await screen.findByRole('complementary', { name: 'Add KPI' })).toBeTruthy();
   });
 
-  it("Strategy's old Org tab lands on Alignment, keeping the thread beside it", async () => {
+  it("Strategy's old Org tab lands on Alignment, keeping the team the menu shows and the thread beside it", async () => {
     serve();
-    const router = show(`/company/strategy/org?${SHELL}`);
+    const router = show(`/company/strategy/org?team=sales&${SHELL}`);
     await waitFor(() => expect(router.state.location.pathname).toBe('/alignment'));
-    expect(router.state.location.search).toEqual({ chat: 'thread:t1', via: 'thread' });
+    expect(router.state.location.search).toEqual({ team: 'sales', chat: 'thread:t1', via: 'thread' });
     expect(router.history.length).toBe(1);
   });
 
