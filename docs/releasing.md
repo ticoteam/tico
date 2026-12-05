@@ -584,7 +584,8 @@ files, or the browser scripts, into N groups balanced by the times in `scripts/t
 times with `--record-browser-timings` from a validation's browser logs). The hosted workflow selects product, four browser
 shards and 44 Python shards; each shard runs its files slowest first, so one long test cannot finish last. The
 `test-timings` job refreshes `scripts/test-timings.json` from every full validation's JUnit reports and uploads it as
-`test-timings-json`; commit it when shards drift apart. The web journeys run as three Playwright shards
+`test-timings-json` (each shard's latest attempt only, and only when every shard reported); commit it when shards
+drift apart. The web journeys run as three Playwright shards
 (`web-journeys-1..3`), and the verdict needs all three. Every part starts with the candidate and runs its setup while
 the Linux binaries build. Product and Python shards 1–2 wait for those binaries; the other shards start their tests
 immediately. Each image job builds everything but the binary (the Dockerfile's `*-without-binary` stages) while the
@@ -776,12 +777,11 @@ rebuilds and pushes one small layer per image.
 
 ## Desktop apps follow the release
 
-The desktop app (`desktop/`, Electron) never holds up the server release. Only the `release` job runs before core
-publication: it checks the validation, decides whether the Mac binaries changed, and publishes, in one job (the read-only
-checks run before any step that writes, so one job loses no separation that mattered; the API spec comes from the
-validation's `api-spec` artifact, generated there, with a local fallback). The Mac binaries and the desktop app start
-afterwards so their fan-out cannot compete with publication for job slots. A manual rebuild of an already published tag
-still runs them: `release` skips its publishing steps, not the job. A failed desktop build leaves the server release published and the Release run red; rerun the workflow from
+The desktop app (`desktop/`, Electron) never holds up the server release. Only `validated` and `release` run before
+core publication: `validated` checks the validation and decides whether the Mac binaries changed, read-only; `release`,
+the one job with write tokens, then publishes (the API spec comes from the validation's optional `api-spec` job, with a
+local fallback). The Mac binaries and the desktop app start afterwards so their fan-out cannot compete with publication
+for job slots. A manual rebuild of an already published tag still runs them when `release` is skipped. A failed desktop build leaves the server release published and the Release run red; rerun the workflow from
 the tag (Run workflow, `desktop` checked) once it is fixed. When the workflow builds the app, its version is the release's
 (v0.3.6 → app 0.3.6, including any prerelease suffix), stamped from the tag; carried-forward files keep the version
 of the release that built them.
