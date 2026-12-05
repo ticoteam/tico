@@ -37,12 +37,7 @@
       "tar": "^7.5.4"
     },
     "app-builder-lib": {
-      "tar": "8.0.5",
-      "@electron/asar": "4.3.4",
-      "@electron/universal": "3.0.6"
-    },
-    "rimraf": {
-      "glob": "14.0.7"
+      "tar": "8.0.5"
     }
   }
 }
