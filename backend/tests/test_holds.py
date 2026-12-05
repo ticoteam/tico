@@ -366,7 +366,27 @@ def test_task_limited_until_reads_earliest_future_limited_hold(api, monkeypatch)
     tid = t["id"]
     with api.app.state.store.transaction() as c:
         assert holds.task_limited_until(c, tid, "ops") is None
-        holds.put(c, holds.LIMITED, "task", tid, actor=H.TICO_ACTOR, bot_id="ops", action="task.auto_run", until_at=LATER, reason="rate limit")
-        holds.put(c, holds.LIMITED, "task", tid, actor=H.TICO_ACTOR, bot_id="ops", action="task.wake", until_at="2026-10-25T12:00:00.000000Z", reason="later")
+        holds.put(
+            c,
+            holds.LIMITED,
+            "task",
+            tid,
+            actor=H.TICO_ACTOR,
+            bot_id="ops",
+            action="task.auto_run",
+            until_at=LATER,
+            reason="rate limit",
+        )
+        holds.put(
+            c,
+            holds.LIMITED,
+            "task",
+            tid,
+            actor=H.TICO_ACTOR,
+            bot_id="ops",
+            action="task.wake",
+            until_at="2026-10-25T12:00:00.000000Z",
+            reason="later",
+        )
         assert holds.task_limited_until(c, tid, "ops") == LATER
         assert holds.task_limited_until(c, tid, "other") is None
