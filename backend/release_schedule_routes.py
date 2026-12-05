@@ -125,12 +125,15 @@ RELEASE_STAGES = (
     "SELECT DISTINCT stage_id FROM requirements WHERE stage_id IS NOT NULL AND kind='item' AND source='github' "
     "AND condition='in_release' AND withdrawn_at IS NULL"
 )
-# One release stage's open tasks, sought in tasks_stage. A range of one value, not `stage_id=?`: when ANALYZE finds
-# every task in one stage, sqlite_stat1 says a stage matches every row ("N N N"), and SQLite 3.45 (Ubuntu 24.04's, CI's)
-# then scans all of tasks_stage for any equality on it, = or IN, INDEXED BY or not, where 3.51 seeks. A range it costs
-# without sqlite_stat1, and seeks on both (test_scheduler_lock). Stage ids are text: the range is the one id.
+# One release stage's open tasks, sought in tasks_stage (stage_id, status) on both columns: a stage keeps its done and
+# closed tasks, and a read of the stage alone would step through all of them. A row-value range of one value, not
+# `stage_id=? AND status='open'`: when ANALYZE finds every task in one stage, sqlite_stat1 says a stage matches every
+# row ("N N N"), and SQLite 3.45 (Ubuntu 24.04's, CI's) then scans all of tasks_stage for any equality on it, = or IN,
+# INDEXED BY or not, where 3.51 seeks. A range it costs without sqlite_stat1, and seeks on both (test_scheduler_lock).
+# Stage ids and statuses are text: the range is the one (stage, 'open') pair.
 IN_STAGE = (
-    "SELECT id, created_at FROM tasks INDEXED BY tasks_stage WHERE stage_id >= ?1 AND stage_id <= ?1 AND status='open'"
+    "SELECT id, created_at FROM tasks INDEXED BY tasks_stage "
+    "WHERE (stage_id, status) >= (?1, 'open') AND (stage_id, status) <= (?1, 'open')"
 )
 
 

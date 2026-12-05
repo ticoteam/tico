@@ -175,23 +175,49 @@ def test_the_release_hour_reads_only_release_stages_when_every_task_is_in_genera
     store = api.app.state.store
     with store.transaction() as c:
         waiter = release_waiter(c)
-        # Placed as task_engine.enter places a new task, in General's first stage. These rows are only for the query
-        # planner and the read, so the insert trigger is set aside for them and put back in the same transaction.
-        [sql] = c.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='tasks_enter_only'").fetchone()
-        c.execute("DROP TRIGGER tasks_enter_only")
-        c.executemany(
-            "INSERT INTO tasks(id,title,requester_id,owner_id,status,pipeline_id,stage_id,created_at,updated_at) "
-            "VALUES(?,?,'human:ana','bot:assistant','open','general','general-todo',?,?)",
-            [(str(uuid.uuid4()), f"Task {i}", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z") for i in range(TASKS)],
-        )
-        c.execute(sql)
+        placed(c, "general", "general-todo", "open")  # as task_engine.enter places a new task
+    assert read_waiting(store) == [waiter]
+
+
+def test_the_release_hour_reads_only_the_open_tasks_of_a_release_stage_with_a_long_history(api):
+    """A stage keeps the tasks that finished in it: 40,000 done in Ship, one waiting there for a release. Reading
+    what waits seeks the stage's open tasks; it never steps through the ones that are done."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        waiter = release_waiter(c)
+        placed(c, "ship", "ship-ship", "done")
+    assert read_waiting(store) == [waiter]
+
+
+def placed(c, pipeline, stage, status):
+    """TASKS tasks in `stage` with `status`. These rows are only for the query planner and the read, so the insert
+    trigger is set aside for them and put back in the same transaction."""
+    [sql] = c.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='tasks_enter_only'").fetchone()
+    c.execute("DROP TRIGGER tasks_enter_only")
+    c.executemany(
+        "INSERT INTO tasks(id,title,requester_id,owner_id,status,pipeline_id,stage_id,created_at,updated_at) "
+        "VALUES(?,?,'human:ana','bot:assistant',?,?,?,?,?)",
+        [
+            (str(uuid.uuid4()), f"Task {i}", status, pipeline, stage, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+            for i in range(TASKS)
+        ],
+    )
+    c.execute(sql)
+
+
+def read_waiting(store):
+    """RS.pending on a fresh, analysed connection, as the scheduler's write lock reads it: its plan seeks tasks_stage
+    on both columns, and the read stays under 10k instructions. Returns what it found."""
     with closing(sqlite3.connect(store.settings.db_path)) as c:
         c.execute("ANALYZE tasks")
         c.execute("ANALYZE requirements")
         c.commit()
     with closing(sqlite3.connect(store.settings.db_path)) as c:  # a connection reads sqlite_stat1 when it opens
         found = plan(c, RS.IN_STAGE, "ship-ship")
-        assert found.startswith("SEARCH tasks USING INDEX tasks_stage"), (sqlite3.sqlite_version, found)
+        assert found.startswith("SEARCH tasks USING INDEX tasks_stage") and "status" in found, (
+            sqlite3.sqlite_version,
+            found,
+        )
         steps = [0]
 
         def tick():
@@ -199,9 +225,10 @@ def test_the_release_hour_reads_only_release_stages_when_every_task_is_in_genera
             return 0
 
         c.set_progress_handler(tick, STEP)
-        assert RS.pending(c) == [waiter]
+        waiting = RS.pending(c)
         c.set_progress_handler(None, 0)
     assert steps[0] < 10, (sqlite3.sqlite_version, steps[0] * STEP)
+    return waiting
 
 
 def test_a_release_stage_is_sought_when_every_task_sits_in_one_stage(api):
@@ -219,7 +246,7 @@ def test_a_release_stage_is_sought_when_every_task_sits_in_one_stage(api):
     with closing(sqlite3.connect(store.settings.db_path)) as c:  # a connection reads sqlite_stat1 when it opens
         assert c.execute("SELECT stat FROM sqlite_stat1 WHERE idx='tasks_stage'").fetchone() == ("40000 40000 40000",)
         found = plan(c, RS.IN_STAGE, "ship-ship")
-    assert found.startswith("SEARCH tasks USING INDEX tasks_stage"), (
+    assert found.startswith("SEARCH tasks USING INDEX tasks_stage") and "status" in found, (
         sqlite3.sqlite_version,
         found,
     )
