@@ -7,7 +7,7 @@ const doc = (file_id: string, name: string, more: Partial<TaskDocument> = {}) =>
 const req = (id: string, more: Partial<TaskRequirement> = {}) =>
   ({ requirement_id: id, line: 'Spec approved', met: false, may: ['ok', 'no'], ...more }) as TaskRequirement;
 const task = (more: Partial<TaskData> = {}) => ({ id: 't1', number: 12, pipeline_id: 'p1', documents: [], to_leave: [], ...more }) as TaskData;
-/** The tab a task opens on by itself: its first that waits on the person (TaskPage's first ask). */
+/** The first tab in order that waits on the person (tab ordering only; TaskPage's auto-open adds more rules). */
 const firstAsk = (tabs: ReturnType<typeof tabsOf>) => tabs.find((x) => x.mark === 'ask')?.slug;
 
 describe('the open task', () => {

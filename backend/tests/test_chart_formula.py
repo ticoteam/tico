@@ -1,9 +1,6 @@
 """The org chart formula (backend/company_file/chart_formula): the golden cases (tests/fixtures/chart_formula_golden.json),
 the rules the golden cannot show, the rows read back through the company file reader, and the contract additions the
 formula reads: a strategy's channels and a bet's name and segment, in draft.py and yamlfile.py.
-
-The tests that read a chart back need its templates in roles.json: the team managers and new owners
-of the org-v2 template track. Until those cards are on the branch they are skipped and the skip names the cards missing.
 """
 
 import copy
