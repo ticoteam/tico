@@ -68,7 +68,8 @@ def test_sql_private_task_inventory_reuses_snapshot_rights_and_sees_revocation(a
     from backend.tests.helpers.api import unrelated_task_managers
 
     store, auth = api.app.state.store, api.app.state.auth
-    who = Identity("human:cara", "human", email="cara@acme.example")
+    # Guard S4: manager chain read of a bot's private tasks requires a live human browser session (`direct_human=True`).
+    who = Identity("human:cara", "human", email="cara@acme.example", via_proxy=True, direct_human=True)
     with store.transaction() as c:
         unrelated_task_managers(c)
         c.execute("UPDATE bot_config SET reports_to='human:cara' WHERE bot='finance'")

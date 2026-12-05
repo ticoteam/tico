@@ -379,6 +379,57 @@ def _meeting_record_is_private(meta: Any) -> bool:
     return meeting_visibility(meta if isinstance(meta, Mapping) else {}) != "company"
 
 
+def _meeting_task_index(c: Any) -> tuple[dict[str, set[str]], dict[str, list[tuple[Any, Any]]]]:
+    """Snapshot-cached maps of task_id -> saved meeting_ids and task_id -> call (thread_id, live_meeting_id) rows.
+
+    Read once per read snapshot so checking private-task inventories never issues per-task N+1 queries.
+    """
+    from .. import read_cache
+
+    def _build() -> tuple[dict[str, set[str]], dict[str, list[tuple[Any, Any]]]]:
+        saved_by_task: dict[str, set[str]] = {}
+        if H._has_table(c, "meeting_items"):
+            for r in c.execute(
+                "SELECT result_ref, meeting_id FROM meeting_items WHERE status='pushed' AND result_ref IS NOT NULL AND meeting_id IS NOT NULL"
+            ):
+                saved_by_task.setdefault(str(r[0]), set()).add(str(r[1]))
+        if H._has_table(c, "meeting_task_links"):
+            for r in c.execute(
+                "SELECT task_id, meeting_id FROM meeting_task_links WHERE kind='sent' AND task_id IS NOT NULL AND meeting_id IS NOT NULL"
+            ):
+                saved_by_task.setdefault(str(r[0]), set()).add(str(r[1]))
+        if H._has_table(c, "meeting_deliveries"):
+            for r in c.execute(
+                "SELECT task_id, meeting_id FROM meeting_deliveries WHERE task_id IS NOT NULL AND meeting_id IS NOT NULL"
+            ):
+                saved_by_task.setdefault(str(r[0]), set()).add(str(r[1]))
+        calls_by_task: dict[str, list[tuple[Any, Any]]] = {}
+        if H._has_table(c, "call_follow_ups") and H._has_table(c, "calls"):
+            for r in c.execute(
+                "SELECT f.task_id, s.thread_id, s.live_meeting_id FROM call_follow_ups f JOIN calls s ON s.id=f.call_id"
+            ):
+                if r[0]:
+                    calls_by_task.setdefault(str(r[0]), []).append((r[1], r[2]))
+        return saved_by_task, calls_by_task
+
+    return read_cache.value(c, ("visibility_meeting_task_index",), _build, shared=True)
+
+
+def _private_task_meta(c: Any) -> dict[str, dict[str, Any]]:
+    """Snapshot-cached projection of private tasks' chain columns so partial task rows avoid N+1 lookups."""
+    from .. import read_cache
+
+    def _build() -> dict[str, dict[str, Any]]:
+        return {
+            str(r["id"]): dict(r)
+            for r in c.execute(
+                "SELECT id, owner_id, requester_id, assignee_id, live_meeting_id FROM tasks WHERE COALESCE(private,1)<>0"
+            )
+        }
+
+    return read_cache.value(c, ("visibility_private_task_meta",), _build, shared=True)
+
+
 def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: Any = None) -> bool:
     """Blocker 9: private meeting provenance stays strictly within the source meeting's audience even for chain reads."""
     if not task_id:
@@ -408,34 +459,8 @@ def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: An
                         return False
 
     # 2. Pushed meeting items, sent meeting_task_links, and meeting_deliveries pointing to saved private meetings
-    saved_ids: set[str] = set()
-    if H._has_table(c, "meeting_items"):
-        saved_ids.update(
-            str(r[0])
-            for r in c.execute(
-                "SELECT meeting_id FROM meeting_items WHERE result_ref=? AND status='pushed'",
-                (task_id,),
-            )
-            if r[0]
-        )
-    if H._has_table(c, "meeting_task_links"):
-        saved_ids.update(
-            str(r[0])
-            for r in c.execute(
-                "SELECT meeting_id FROM meeting_task_links WHERE task_id=? AND kind='sent'",
-                (task_id,),
-            )
-            if r[0]
-        )
-    if H._has_table(c, "meeting_deliveries"):
-        saved_ids.update(
-            str(r[0])
-            for r in c.execute(
-                "SELECT meeting_id FROM meeting_deliveries WHERE task_id=?",
-                (task_id,),
-            )
-            if r[0]
-        )
+    saved_by_task, calls_by_task = _meeting_task_index(c)
+    saved_ids = saved_by_task.get(task_id) or set()
     if saved_ids and H._has_table(c, "meetings"):
         marks = ",".join("?" * len(saved_ids))
         for rec in c.execute(
@@ -449,15 +474,11 @@ def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: An
                     return False
 
     # 3. Blocker 9: call follow-up tasks (`call_follow_ups` -> `calls` -> private thread or private live meeting)
-    if H._has_table(c, "call_follow_ups") and H._has_table(c, "calls"):
+    call_links = calls_by_task.get(task_id)
+    if call_links:
         from .. import threads
 
-        for cf in c.execute(
-            "SELECT s.thread_id, s.live_meeting_id FROM call_follow_ups f JOIN calls s ON s.id=f.call_id WHERE f.task_id=?",
-            (task_id,),
-        ):
-            call_tid = cf["thread_id"]
-            call_lmid = cf["live_meeting_id"]
+        for call_tid, call_lmid in call_links:
             if call_tid:
                 crow = threads.thread_row(c, call_tid)
                 croot = threads.root_of(c, crow) if crow else None
@@ -559,29 +580,27 @@ def task_chain_readable(c: Any, viewer_or_principal: Any, row: Mapping[str, Any]
     if not v.direct_human or not v.in_good_standing:
         return False
     tid = row.get("id")
-    # Should-fix 5: partial task projections may omit owner_id/requester_id/assignee_id/live_meeting_id.
+    # Should-fix 5: partial task projections may omit owner_id/requester_id/assignee_id/live_meeting_id;
+    # resolve via snapshot-cached private task projection to avoid per-row N+1 queries.
     if tid and any(k not in row for k in ("owner_id", "requester_id", "assignee_id", "live_meeting_id")):
-        full = c.execute(
-            "SELECT id, owner_id, requester_id, assignee_id, live_meeting_id FROM tasks WHERE id=?", (tid,)
-        ).fetchone()
+        full = _private_task_meta(c).get(str(tid))
         if full:
-            row = {**row, **dict(full)}
-    if not _task_meeting_contained(c, v, str(row.get("id") or ""), row.get("live_meeting_id")):
-        return False
-    if v.chain_all:
-        return True
-    # Guard S11 + Blocker 8: if the task's owner is a departed human (`hidden=1`), former managers CANNOT read it
-    # even when an active subordinate is a co-party (requester/assignee).
-    owner = row.get("owner_id")
-    if owner and owner in _departed_humans(c):
-        return False
-    sub = v.org_subtree
-    if not sub:
-        return False
-    assignee = row.get("assignee_id")
-    # Only human assignees (never bot assignees) confer org-chain access to a private task.
-    parties = (owner, row.get("requester_id"), assignee if H.is_human(assignee) else None)
-    return any(p in sub for p in parties if p)
+            row = {**row, **full}
+    if not v.chain_all:
+        # Guard S11 + Blocker 8: if the task's owner is a departed human (`hidden=1`), former managers CANNOT read it
+        # even when an active subordinate is a co-party (requester/assignee).
+        owner = row.get("owner_id")
+        if owner and owner in _departed_humans(c):
+            return False
+        sub = v.org_subtree
+        if not sub:
+            return False
+        assignee = row.get("assignee_id")
+        # Only human assignees (never bot assignees) confer org-chain access to a private task.
+        parties = (owner, row.get("requester_id"), assignee if H.is_human(assignee) else None)
+        if not any(p in sub for p in parties if p):
+            return False
+    return _task_meeting_contained(c, v, str(row.get("id") or ""), row.get("live_meeting_id"))
 
 
 def task_chain_only(c: Any, auth: Any, who: Any, row: Mapping[str, Any] | None) -> bool:

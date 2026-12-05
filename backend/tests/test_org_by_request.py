@@ -27,7 +27,22 @@ def test_the_strategy_bot_makes_the_org_change_the_owner_asked_for(api):
     gid = cited(api, "POST", "groups", {"name": "Research", "add": {"bots": ["ops"]}}, token)["id"]
     cited(api, "PATCH", f"groups/{gid}", {"name": "Lab", "lead": "bot:ops"}, token)
     assert (group(api, gid)["name"], group(api, gid)["lead"]) == ("Lab", "bot:ops")
-    cited(api, "POST", "humans/ben", {"reports_to": "ana"}, token)
+    # Guard S2: changing a person's `reports_to` grants org-chain authority, so an unconfirmed delegated turn is
+    # refused (403) and must go through a Confirm card from the Owner.
+    cited(api, "POST", "humans/ben", {"reports_to": "ana"}, token, expected=403)
+    action = api.post(
+        "/api/v2/assistant/actions",
+        json={
+            "summary": "Set Ben to report to Ana",
+            "method": "POST",
+            "path": "/api/v2/humans/ben",
+            "body": {"reports_to": "ana"},
+        },
+        headers=headers(token),
+    )
+    assert action.status_code == 200, action.text
+    done = api.post(f"/api/v2/assistant/actions/{action.json()['action']['id']}/confirm", json={}, headers=headers())
+    assert done.status_code == 200 and done.json()["action"]["result"]["status_code"] == 200, done.text
     revision = next(b for b in get(api, "bots") if b["slug"] == "ops")["revision"]
     cited(api, "POST", "bots/ops/definition", {"reports_to": "cpo", "expected_revision": revision}, token)
     org = get(api, "org")
