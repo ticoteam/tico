@@ -2431,6 +2431,13 @@ def _calendar_shown(view, row):
     person = ref[6:] if ref.startswith("human:") else None  # away, and a matter's owner (due)
     if kind == "event":
         owner = c.execute("SELECT owner_type, owner_id FROM calendars WHERE id=?", (ref,)).fetchone()
+        if owner and owner["owner_type"] == "bot":
+            from . import teammate_access
+
+            bot_row = H.resolve_bot(c, owner["owner_id"])
+            bot_id = bot_row["id"] if bot_row else owner["owner_id"]
+            if not teammate_access.can(c, view.who, "see", "bot:" + str(bot_id), auth=view.auth):
+                return False
         person = owner["owner_id"] if owner and owner["owner_type"] == "human" else None
     elif kind == "google":
         address = ref[7:].strip().lower() if ref.startswith("google:") else ""

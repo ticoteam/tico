@@ -189,17 +189,27 @@ def test_a_pipeline_names_the_ones_its_tasks_were_moved_into_lately(api):
 
 
 def test_a_person_the_reader_may_not_see_holds_tasks_counted_but_not_named(acme):
+    """Wave 1a-3: active coworkers stay visible on the Floor (`see=True`), while a hidden/Private bot's tasks stay
+    out of both count and owners for viewers who cannot see that bot."""
     api, _ = acme
     legal = {"teams": ["legal"]}
     set_access(api, "humans/cara", token="cara-test", see=legal, read=legal, write=legal)
+    set_access(api, "bots/analyst", see=legal, read=legal, write=legal)
     made = post(api, "factories", {"name": "Legal"})["factory"]
     pipeline(api, "contracts", made["id"], stages=("review",))
     task(api, "Vendor terms", "cara", "contracts")
     task(api, "NDA", "ben", "contracts")
-    # Eve may read Cara's task but not be told of Cara: it counts, and no group names her.
+    task(api, "Private bot review", "analyst", "contracts")
+    # Eve sees active coworkers Cara and Ben, and sees nothing of hidden bot `analyst`.
     [stage] = find(floor(api, "eve-test"), "contracts")["stages"]
-    assert stage["count"] == 2 and stage["owners"] == [{"actor": "human:ben", "count": 1, "needs_you": 0}]
-    assert {o["actor"] for o in find(floor(api), "contracts")["stages"][0]["owners"]} == {"human:ben", "human:cara"}
+    assert stage["count"] == 2
+    assert {o["actor"] for o in stage["owners"]} == {"human:ben", "human:cara"}
+    # Owner Ana sees all three holders.
+    with api.app.state.store.read() as c:
+        analyst_actor = "bot:" + H.resolve_bot(c, "analyst")["id"]
+    [ana_stage] = find(floor(api), "contracts")["stages"]
+    assert ana_stage["count"] == 3
+    assert {o["actor"] for o in ana_stage["owners"]} == {"human:ben", "human:cara", analyst_actor}
 
 
 def test_pipelines_in_no_factory_are_drawn_last_in_other_once_one_holds_a_task(api):
