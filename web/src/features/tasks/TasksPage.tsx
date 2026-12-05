@@ -1,6 +1,6 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
-import { useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { Link, useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
+import { lazy, Suspense, useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useAction } from '@/actions';
 import { meQuery } from '@/data';
 import { CardFix, lineFor, StatusLine, TaskSend } from '@/features/task/exports';
@@ -14,7 +14,7 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
-import { LatePill, Pill } from '@/kit/Pill';
+import { Pill } from '@/kit/Pill';
 import { TaskRow } from '@/kit/Row';
 import { ValueButton } from '@/kit/ValueButton';
 import { Board, BoardColumn, faultHides, List, PageMore, ReadFault, Section, type PageTab } from '@/pagekinds';
@@ -28,6 +28,7 @@ import { SelectBar, StageMenu } from './many';
 import { forYouCount, useNeedsYou, yoursFirst } from './needs';
 import { NeedsYouList } from './NeedsYouList';
 import { landsIn, NewTask } from './NewTask';
+const TasksEditorPanel = lazy(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
 import { Blocks, Face, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe } from './parts';
 import {
   flowQuery,
@@ -74,7 +75,7 @@ export function TasksPage({ pipeline, search }: { pipeline: string; search: Task
   }, [p]);
 
   const head = { path: `/tasks/${pipeline}`, className: 'tasks-page' };
-  if (view === 'archived') return <ArchivedPage pipeline={pipeline} p={p} search={search} head={head} />;
+  if (view === 'archived') return <ArchivedPage pipeline={pipeline} p={p} pipes={pipes} search={search} head={head} />;
   return <OpenPage pipeline={pipeline} p={p} pipes={pipes} search={search} view={view} head={head} />;
 }
 
@@ -96,6 +97,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const needs = useNeedsYou();
   const [folds, setFolds] = usePref<string[]>(`${FOLD_PREF}:${pipeline}`, []);
   const edit = useAction('tasks.editPipeline');
+  const [fromPipeline, setFromPipeline] = useState(false);
   const [newIn, setNewIn] = useState<{ stage: string | null } | null>(null);
   // The head keeps only ＋ and "⋯": "⋯" › Search brings the search up (in the head, or under it on a phone).
   const cards = useCards();
@@ -113,6 +115,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const onNew = () => setNewIn({ stage: null });
   // search's "New task" lands here with `new=1`: the box is up, and closing it takes the word out of the address
   const navigate = useNavigate();
+  const router = useRouter();
   const composing = newIn ?? (search.new ? { stage: null } : null);
   // search's Add: the words searched for, in the step's state (tasks.compose)
   const typed = useRouterState({ select: (r) => (r.location.state as unknown as Record<string, unknown> | undefined)?.[NEW_TITLE] });
@@ -120,6 +123,51 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     setNewIn(null);
     if (search.new) void navigate({ to: '.', search: ((prev: TasksSearch) => ({ ...prev, new: undefined })) as never, replace: true });
   };
+  const setPanel = (panel: string | undefined, replace = true) => {
+    void navigate({
+      to: '.',
+      search: ((prev: TasksSearch) => {
+        const next = { ...prev };
+        if (panel) next.panel = panel;
+        else delete next.panel;
+        return next;
+      }) as never,
+      replace,
+    });
+  };
+  const stageCounts = new Map<string, number>();
+  if (p) {
+    const loadedByStage = new Map<string, number>();
+    for (const t of rows) if (t.stage_id) loadedByStage.set(t.stage_id, (loadedByStage.get(t.stage_id) ?? 0) + 1);
+    for (const s of p.stages) {
+      const n = countOf(s.id, loadedByStage.get(s.id) ?? 0);
+      if (n !== undefined) stageCounts.set(s.id, n);
+    }
+  }
+  const editorPanel = search.panel ? (
+    <Suspense fallback={null}>
+      <TasksEditorPanel
+        pipeline={pipeline}
+        p={p}
+        pipes={pipes}
+        panel={search.panel}
+        stageCounts={stageCounts}
+        fromPipeline={fromPipeline && search.panel.startsWith('stage:')}
+        onOpenPipeline={() => {
+          if (fromPipeline) router.history.back();
+          else setPanel('pipeline');
+        }}
+        onOpenStage={(sid, pushed) => {
+          setFromPipeline(!!pushed);
+          setPanel(`stage:${sid}`, !pushed);
+        }}
+        onClose={() => {
+          setFromPipeline(false);
+          setPanel(undefined);
+        }}
+      />
+    </Suspense>
+  ) : undefined;
 
   const pills = usePills(pipeline, p, search, filters, rows, countOf);
   // For you lists what waits on you here, whatever the filters: it has no search or filter to set
@@ -151,6 +199,7 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
       ) : forYou ? undefined : (
         <Chips search={search} />
       ),
+    panel: editorPanel,
   };
   const toggle = picking
     ? (id: string) => {
@@ -164,7 +213,26 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   const moreStage = (stage: string) => void loadStageMore(pipeline, stage, filters);
   const stageAfter = tasks.stageAfter;
   const body: BodyProps | null = p
-    ? { p, rows, me, needs, folds, fold, more, moreStage, stageAfter, cut, countOf, picking, toggle, onNew: (stage) => setNewIn({ stage }), onEdit: () => void edit.run({ pipeline }) }
+    ? {
+        p,
+        rows,
+        me,
+        needs,
+        folds,
+        fold,
+        more,
+        moreStage,
+        stageAfter,
+        cut,
+        countOf,
+        picking,
+        toggle,
+        onNew: (stage) => setNewIn({ stage }),
+        onEdit: (stage) => {
+          setFromPipeline(false);
+          void edit.run({ pipeline, ...(stage ? { stage } : {}) });
+        },
+      }
     : null;
   const bare = body && !body.rows.length && !filtered && <Bare p={body.p} board={view === 'board'} onNew={onNew} onEdit={body.onEdit} />;
 
@@ -198,12 +266,50 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
   );
 }
 
-function ArchivedPage({ pipeline, p, search, head }: Omit<PageProps, 'pipes'>) {
+function ArchivedPage({ pipeline, p, pipes, search, head }: PageProps) {
   const filters: Filters = filtersOf(search);
   const shelves = useShelves(pipeline, filters);
   const edit = useAction('tasks.editPipeline');
+  const navigate = useNavigate();
+  const router = useRouter();
+  const [fromPipeline, setFromPipeline] = useState(false);
   const empty = !p || (Object.values(shelves).every((read) => !faultHides(read) && !read.data.tasks.length) && !isFiltered(filters));
   const [finding, setFinding] = useState(false);
+  const setPanel = (panel: string | undefined, replace = true) => {
+    void navigate({
+      to: '.',
+      search: ((prev: TasksSearch) => {
+        const next = { ...prev };
+        if (panel) next.panel = panel;
+        else delete next.panel;
+        return next;
+      }) as never,
+      replace,
+    });
+  };
+  const editorPanel = search.panel ? (
+    <Suspense fallback={null}>
+      <TasksEditorPanel
+        pipeline={pipeline}
+        p={p}
+        pipes={pipes}
+        panel={search.panel}
+        fromPipeline={fromPipeline && search.panel.startsWith('stage:')}
+        onOpenPipeline={() => {
+          if (fromPipeline) router.history.back();
+          else setPanel('pipeline');
+        }}
+        onOpenStage={(sid, pushed) => {
+          setFromPipeline(!!pushed);
+          setPanel(`stage:${sid}`, !pushed);
+        }}
+        onClose={() => {
+          setFromPipeline(false);
+          setPanel(undefined);
+        }}
+      />
+    </Suspense>
+  ) : undefined;
   return (
     <List
       {...head}
@@ -213,6 +319,7 @@ function ArchivedPage({ pipeline, p, search, head }: Omit<PageProps, 'pipes'>) {
       crumbUp={p && { label: p.name, to: `/tasks/${encodeURIComponent(p.id)}` }}
       search={finding || search.q ? <TaskFind search={search} focus={finding} /> : undefined}
       actions={<ArchivedActions search={search} />}
+      panel={editorPanel}
       // "⋯" stays last in the head (list.js archived): Search, then the pipeline's own verb, for whoever may change it
       more={
         <PageMore target="tasks:more">
@@ -448,7 +555,7 @@ interface BodyProps {
   picking: ReadonlySet<string> | null;
   toggle: ((id: string) => void) | undefined;
   onNew: (stage: string) => void;
-  onEdit: () => void;
+  onEdit: (stage?: string) => void;
 }
 
 function byStage(stages: readonly Stage[], rows: readonly TaskItem[]) {
@@ -484,7 +591,7 @@ function Card({ t, p, me, waits, picked, onPick }: { t: TaskItem; p: Pipeline; m
     <>
       <span className="card-title">{stripTitleTags(t.title)}</span>
       <span className="card-foot">
-        {(onPick || line || t.stuck || t.late || t.blocks?.length || t.email_send || t.reconcile) && (
+        {(onPick || line || t.stuck || t.blocks?.length || t.email_send || t.reconcile) && (
           <span className="card-marks">
             {onPick ? (
               <Pick on={!!picked} />
@@ -494,7 +601,6 @@ function Card({ t, p, me, waits, picked, onPick }: { t: TaskItem; p: Pipeline; m
                 {t.stuck && <StoppedMark />}
               </>
             )}
-            {t.late && <LatePill />}
             {/* Paid shots to reconcile (backend/paid_renders.py): their own mark, apart from the turn and status line. */}
             {t.reconcile && <Pill>{t.reconcile.line}</Pill>}
             <Blocks t={t} />
@@ -586,7 +692,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
                   p={p}
                   stage={s}
                   ids={list.filter((t) => !isPending(t)).map((t) => t.id)}
-                  onEdit={p.mayChange ? onEdit : undefined}
+                  onEdit={p.mayChange ? () => onEdit(s.id) : undefined}
                   onRename={p.mayChange ? () => setRenaming(s.id) : undefined}
                 />
               )
@@ -663,7 +769,7 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cu
                     p={p}
                     stage={s}
                     ids={list.filter((t) => !isPending(t)).map((t) => t.id)}
-                    onEdit={edit ? onEdit : undefined}
+                    onEdit={edit ? () => onEdit(s.id) : undefined}
                     onRename={edit ? () => setRenaming(s.id) : undefined}
                   />
                 </>
@@ -687,7 +793,7 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, cu
   );
 }
 
-/** A task's row in the list: its mark (the Dot, or Select's box while picking), title, the card's pills (Late, paid
+/** A task's row in the list: its mark (the Dot, or Select's box while picking), title, the card's pills (paid
     shots to reconcile, Blocks), owner and age. */
 function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick<BodyProps, 'p' | 'needs' | 'picking' | 'toggle'>) {
   return (
@@ -702,7 +808,6 @@ function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick<BodyPr
         onClick={picker(toggle, t.id)}
         // opened from its board, as its card is
         data-list={p.id}
-        late={!!t.late}
         pills={
           <>
             {t.reconcile && <Pill>{t.reconcile.line}</Pill>}
@@ -752,8 +857,8 @@ function StageRows({ p, needs, picking, toggle, stage, filters }: BodyProps & { 
 }
 
 /** Stages with no loaded rows: their names folded on one line under the list. Whoever may change the board (`onEdit`)
-    gets each one's menu, Rename and Edit board, as a stage with tasks has. */
-function StageLine({ p, stages, countOf, onEdit }: { p: Pipeline; stages: readonly Stage[]; countOf?: BodyProps['countOf']; onEdit?: () => void }) {
+    gets each one's menu, Rename and Edit stage, as a stage with tasks has. */
+function StageLine({ p, stages, countOf, onEdit }: { p: Pipeline; stages: readonly Stage[]; countOf?: BodyProps['countOf']; onEdit?: (stage?: string) => void }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   if (!stages.length) return null;
   return (
@@ -768,7 +873,7 @@ function StageLine({ p, stages, countOf, onEdit }: { p: Pipeline; stages: readon
               <span className="stage-n">{countOf ? countOf(s.id, 0) : 0}</span>
             </span>
           )}
-          {onEdit && <StageMenu p={p} stage={s} ids={[]} onEdit={onEdit} onRename={() => setRenaming(s.id)} />}
+          {onEdit && <StageMenu p={p} stage={s} ids={[]} onEdit={() => onEdit(s.id)} onRename={() => setRenaming(s.id)} />}
         </h2>
       ))}
     </div>
@@ -777,7 +882,7 @@ function StageLine({ p, stages, countOf, onEdit }: { p: Pipeline; stages: readon
 
 /** Nothing in the pipeline: its stages stay (the board's heads, the list's folded line), with one line and New task
     (list.js listBody, boardBody). */
-function Bare({ p, board, onNew, onEdit }: { p: Pipeline; board: boolean; onNew: () => void; onEdit: () => void }) {
+function Bare({ p, board, onNew, onEdit }: { p: Pipeline; board: boolean; onNew: () => void; onEdit: (stage?: string) => void }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const empty = (
     <Empty title={`Nothing in ${p.name}`}>
@@ -802,7 +907,7 @@ function Bare({ p, board, onNew, onEdit }: { p: Pipeline; board: boolean; onNew:
             name={s.name}
             target={`stage:${s.id}`}
             editing={renaming === s.id ? <RenameBox p={p} stage={s} onDone={() => setRenaming(null)} /> : undefined}
-            menu={p.mayChange && <StageMenu p={p} stage={s} ids={[]} onEdit={onEdit} onRename={() => setRenaming(s.id)} />}
+            menu={p.mayChange && <StageMenu p={p} stage={s} ids={[]} onEdit={() => onEdit(s.id)} onRename={() => setRenaming(s.id)} />}
           />
         ))}
       </div>

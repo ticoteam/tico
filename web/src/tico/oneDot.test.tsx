@@ -27,7 +27,6 @@ const task = (id: string, number: number, title: string, stage: string, more: Pa
   stage_id: stage,
   owner_id: 'bot:qa',
   labels: [],
-  late: null,
   turn: null,
   updated_at: '2026-11-20T09:00:00Z',
   stage_since: '2026-11-20T09:00:00Z',

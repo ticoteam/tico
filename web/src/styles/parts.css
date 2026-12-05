@@ -4,7 +4,7 @@
    and the first-pass task view left behind). The second half, from "New for the system", adds the states and the
    parts the mocks did not draw. system/parts.html draws every rule here; ?part=<name> shows one part alone.
    Copied from the mocks on 2026-11-19, then fixed where marked "fixed:" (design-fidelity.md section 8). The Dot's
-   jade rules moved to dot.css, the avatar rules to avatar.css, Late's amber to late.css. */
+   jade rules moved to dot.css, the avatar rules to avatar.css. */
 
 /* ---------- base ---------- */
 *,*::before,*::after{box-sizing:border-box}

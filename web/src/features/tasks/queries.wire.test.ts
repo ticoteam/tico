@@ -107,8 +107,8 @@ describe('a task list key', () => {
   // The keys these lists had before their params were typed: a boolean is written 'true', as in the URL, so cached
   // pages, the stream's patches and Flow's refetch on an availability change still find them.
   it('keeps the string values the lists were cached under', () => {
-    expect(pipelineTasksQuery('ops', { late: true }).queryKey).toEqual([
-      'tasks', 'list', { pipeline: 'ops', status: 'open', per_stage_limit: 50, counts: 'stage', brief: 'true', late: 'true' },
+    expect(pipelineTasksQuery('ops', { due: 'week' }).queryKey).toEqual([
+      'tasks', 'list', { pipeline: 'ops', status: 'open', per_stage_limit: 50, counts: 'stage', brief: 'true', due: 'week' },
     ]);
     expect(taskHitsQuery('E-12', 5).queryKey).toEqual(['tasks', 'list', { search: 'E-12', limit: 5, brief: 'true', hits: 'true' }]);
     expect(flowListQuery(flowListParams(undefined, 'open')).queryKey).toEqual([

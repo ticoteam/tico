@@ -27,6 +27,7 @@ import type {
   ToolGuideRow,
 } from '@/api/schema';
 import { keys, queryClient, quietRoot, write } from '@/data';
+import { placeMonitorsQuery, saveMonitor } from '@/features/routines/exports';
 
 // Teammates, teams and computers have no live topic of their own (status lines come through the directory): read
 // again after the person's own writes, on reconnect, and when a page opens on a read older than a minute.
@@ -204,6 +205,67 @@ export const rulesQuery = (slug: string) =>
       ];
     },
   });
+
+/** One plain wake rule for an agent, read from GET /api/v2/monitors?on=bot:<slug>. */
+export interface WakeRuleItem {
+  id: string;
+  event: string;
+  outcome: string;
+  ask: string;
+  enabled: boolean;
+  revision: number;
+  canEdit: boolean;
+  last?: string | null;
+}
+
+export interface AgentTriggerItem {
+  name: string;
+  where?: string;
+  last?: string | null;
+}
+
+/** An agent's wake rules from BOTH `rules` and `auto_wakes_*` (`GET /api/v2/monitors?on=bot:<slug>`). */
+export const agentWakeRulesQuery = (slug: string) =>
+  queryOptions({
+    ...placeMonitorsQuery(`bot:${slug}`),
+    select: (res): WakeRuleItem[] =>
+      res.groups.flatMap((g) =>
+        g.monitors.map((m) => ({
+          id: m.id,
+          event: m.event ?? 'comment',
+          outcome: m.outcome ?? m.do ?? 'wake',
+          ask: m.ask ?? '',
+          enabled: m.enabled !== false,
+          revision: m.revision,
+          canEdit: m.can_edit,
+          last: m.last ?? null,
+        })),
+      ),
+  });
+
+export type WakeOutcome = 'wake' | 'note' | 'ignore' | 'ask';
+
+/** Add or update one wake rule for an agent via the server-owned `POST /api/v2/monitors/bot:<slug>` route. */
+export function saveAgentWakeRule(
+  slug: string,
+  fields: { id?: string; revision?: number; ask: string; event?: string; outcome?: WakeOutcome },
+) {
+  return saveMonitor(`bot:${slug}`, {
+    ...(fields.id
+      ? { monitor_id: fields.id, revision: fields.revision }
+      : { event: fields.event ?? 'comment', outcome: fields.outcome ?? 'wake' }),
+    ask: fields.ask.trim(),
+  });
+}
+
+/** Remove one wake rule for an agent via `POST /api/v2/monitors/bot:<slug>` with optimistic revision check. */
+export function removeAgentWakeRule(slug: string, id: string, revision: number) {
+  return saveMonitor(`bot:${slug}`, {
+    monitor_id: id,
+    revision,
+    remove: true,
+  });
+}
 
 /** A run: GET /api/runs?bot= answers the agent's newest 200. */
 export interface Run {
@@ -547,7 +609,7 @@ export const dmQuery = (actor: string) =>
   });
 
 /** The fields a teammate's task rows read. */
-export type OwnTask = Pick<Task, 'id' | 'number' | 'title' | 'status' | 'pipeline_id' | 'stage_id' | 'owner_id' | 'late' | 'turn' | 'updated_at'>;
+export type OwnTask = Pick<Task, 'id' | 'number' | 'title' | 'status' | 'pipeline_id' | 'stage_id' | 'owner_id' | 'turn' | 'updated_at'>;
 export interface OwnTasks {
   tasks: OwnTask[];
   cursor?: string;
@@ -1095,7 +1157,7 @@ export const newCredential = (slug: string) => api.post<Credential>(`/api/v2/bot
 /** A task for a person: theirs at once on their page, taken back if the server refuses. */
 export async function giveTask(actor: string, title: string, message?: string) {
   const now = new Date().toISOString();
-  const row: OwnTask = { id: `tmp:${now}`, number: null, title, status: 'open', pipeline_id: null, stage_id: null, owner_id: actor, late: null, turn: null, updated_at: now } as OwnTask;
+  const row: OwnTask = { id: `tmp:${now}`, number: null, title, status: 'open', pipeline_id: null, stage_id: null, owner_id: actor, turn: null, updated_at: now } as OwnTask;
   return write<{ task?: OwnTask }>({
     key: openTasksQuery(actor).queryKey,
     optimistic: (cur: OwnTasks | undefined) => (cur ? { ...cur, tasks: [row, ...cur.tasks] } : cur),

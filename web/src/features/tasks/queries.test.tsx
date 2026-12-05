@@ -80,7 +80,7 @@ describe('useContactNames', () => {
   });
 });
 
-const row = (id: string, stage = 's1') => ({ id, number: 1, title: id, status: 'open', pipeline_id: 'p1', stage_id: stage, owner_id: null, labels: [], late: null, turn: null, updated_at: '2026-01-01T00:00:00Z', version: 1 }) as TaskItem;
+const row = (id: string, stage = 's1') => ({ id, number: 1, title: id, status: 'open', pipeline_id: 'p1', stage_id: stage, owner_id: null, labels: [], turn: null, updated_at: '2026-01-01T00:00:00Z', version: 1 }) as TaskItem;
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
 describe('a list read again (a live change, the person’s own write)', () => {

@@ -24,6 +24,7 @@ import {
 } from "./model";
 import { Mark } from "./parts";
 import { retiredStagesQuery, type TaskData } from "./queries";
+import { TaskRulesPanel } from "./TaskRulesPanel";
 
 /* The head's controls: moves between stages (the stage sheet's, StageSheet.tsx) with their "Move anyway" and
    "Reopen it?", the owner menu, and "⋯" with the rest. */
@@ -322,7 +323,7 @@ export function OwnerMenu({
   );
 }
 
-type Asking = "move" | "reopen" | "delete" | null;
+type Asking = "move" | "reopen" | "delete" | "rules" | null;
 
 /** "⋯": snooze, done (the due date and tags edit in Details). Then the rest:
     watch the agent's session, copy the link, move to another pipeline, reopen with a reason, delete. Reopen and Delete
@@ -433,6 +434,11 @@ export function MoreMenu({
           />
         )}
         <MenuItem
+          label="Rules on this task"
+          icon="rules"
+          onSelect={() => open("rules")}
+        />
+        <MenuItem
           label="Copy link"
           icon="link"
           onSelect={() => void copyLink()}
@@ -472,6 +478,8 @@ export function MoreMenu({
       )}
 
       {asking === "reopen" && <ReopenAsk t={t} onClose={close} />}
+
+      {asking === "rules" && <TaskRulesPanel t={t} onClose={close} />}
 
       <Dialog
         open={asking === "delete"}

@@ -10,8 +10,8 @@ icon: assignment_turned_in
 default: true
 # The cheap model: it reads a short list and makes small, reversible task fixes.
 model: claude-haiku-5-5
-when: "Built in: the manager of the General pipeline, handed a General task whose owner bot is stuck, that is Late or that has no assignee."
-summary: "Tidies tasks, never the work. It manages the General pipeline: Tico hands it a General task whose owner bot tried three times, that is Late or that has no assignee, and it finishes, moves, snoozes or reassigns it within the owner's department, or asks the person it falls to. Nothing handed to it means no model run."
+when: "Built in: the manager of the General pipeline, handed a General task whose owner bot is stuck or that has no assignee."
+summary: "Tidies tasks, never the work. It manages the General pipeline: Tico hands it a General task whose owner bot tried three times or that has no assignee, and it finishes, moves, snoozes or reassigns it within the owner's department, or asks the person it falls to. Nothing handed to it means no model run."
 owns:
   - Managing the General pipeline: finishing a task that is plainly done, moving one on with a reason, snoozing one that waits on the outside world, and asking the person a task falls to
   - Relating duplicate tasks, and a comment where a person or bot should look

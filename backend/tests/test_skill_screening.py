@@ -488,3 +488,16 @@ def test_the_scheduler_tick_starts_a_pass_that_records_its_run(api, monkeypatch)
     assert [tuple(r) for r in runs] == [(1, "1 not screened")]
     with store_of(api).read() as c:
         assert not S.due(c, "skill-screen@1")
+
+
+def test_skill_screening_respects_decide_screen_limit(api, monkeypatch):
+    from backend import limits
+
+    pid = proposal(api)["id"]
+    store = store_of(api)
+    monkeypatch.setitem(limits.CEILINGS, "decide.screen", {"day": 1})
+    with store.transaction() as c:
+        limits.record(c, "skill-screen-spent", {"system:skill_screening": "decide.screen"})
+    called = []
+    outcome = S.screen(store, row(api, pid), None, engine_for=lambda s, c: lambda *a, **k: called.append(1))
+    assert outcome["status"] == "not_screened" and outcome["reason"] == "cap" and called == []

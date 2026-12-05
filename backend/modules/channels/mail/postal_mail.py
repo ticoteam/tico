@@ -749,7 +749,8 @@ class PostalMail:
             return out
         from clients import judge as J
         from backend import decide_groups as DG
-        from backend.judge import daily_cap, server_engine, used_today
+        from backend import limits
+        from backend.judge import DECIDE_CALL, release_call, reserve_call, server_engine
 
         try:
             qset = J.load_set(QUESTION_SET)
@@ -773,15 +774,20 @@ class PostalMail:
         ]
         for run in DG.packs(pairs, GROUP):
             engine = self.engine
+            taken = None
             if engine is None:
                 with self.store.read() as c:
                     engine = server_engine(self.store, c, getattr(self.app.state, "judge", None))
-                    if engine is not None and used_today(c, H.TICO_ACTOR) >= daily_cap(self.settings, "bot"):
+                if engine is not None:
+                    taken = reserve_call(self.store, H.TICO_ACTOR, DECIDE_CALL)
+                    if isinstance(taken, limits.Limited):
                         engine = None
             if engine is None:
                 return out
             calls = []
             replies = DG.ask_run(engine, [pairs[k] for k in run], label, calls, run)
+            if taken and not any(call.sent for call in calls):
+                release_call(self.store, taken)
             with self.store.transaction() as c:
                 for call in calls:
                     H.event(c, H.TICO_ACTOR, "judge.call", label, DG.audit_row(call, label, types=["choice"]))

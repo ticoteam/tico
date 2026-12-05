@@ -96,7 +96,7 @@ export function StageMenu({ p, stage, ids, onEdit, onRename }: { p: Pipeline; st
       )}
       {(onRename || onEdit) && ids.length > 0 && <MenuRule />}
       {onRename && <MenuItem label="Rename" icon="edit" onSelect={rename} />}
-      {onEdit && <MenuItem label="Edit board" icon="gear" onSelect={onEdit} />}
+      {onEdit && <MenuItem label="Edit stage" icon="gear" onSelect={onEdit} />}
     </Menu>
   );
 }

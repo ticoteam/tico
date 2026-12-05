@@ -52,7 +52,7 @@ code then applies the verdict inside the write (`apply`). Nothing here calls an 
   all. Events never carry the text. Any other failure of the check (a fault here, not the judge) is a 503 and the write
   is not made.
 - Calls a day: a bot's enforcing check (`gates`) spends its own `decide.gate` room (`reserve_gate`, backend/limits.py);
-  drafts, Warn-only and people's checks share the day's rule-check calls (`calls_today`, judge.daily_cap).
+  drafts, Warn-only and people's checks spend `decide.rules` (`reserve_rules`, separate scopes for people and bots).
 - Bounded: at most `rule_check_concurrency` calls run at once in this process (`decision_slots.Calls`), a bot's
   enforcing checks on slots of their own; with every slot in use the output goes unchecked at once (`busy`), never
   waiting. After BREAKER_FAILURES timeouts or errors in a row no call is made for BREAKER_SECONDS (`breaker`), then one
@@ -98,7 +98,7 @@ from .models import Contract
 
 LOG = logging.getLogger("tico.org_rule_check")
 QUESTION_SET = "rule-check"
-RULES_TARGET = B.RULES_TARGET  # the judge.call rows a rule check writes (`rule-check@<version>`)
+RULES_TARGET = "rule-check@%"  # the judge.call rows a rule check writes (`rule-check@<version>`)
 # The most one check waits for its answer, by Decide level (Low is Jev; Medium and High are language models).
 DEADLINES = {"low": 5, "medium": 10, "high": 15}
 CONCURRENCY = 8  # calls at once, per process, when the setting names none
@@ -235,8 +235,9 @@ def asking(place):
 
 def _can_hold_reply(rule):
     """Whether a rule can hold a live reply back: a Block or Escalate rule not met only by a bot's question to a person
-    (`kind:ask`). A Warn rule never holds one (holds), so its bots' replies still stream as they are written."""
-    return rule["if_broken"] != "warn" and not R.asks_only(rule["where"])
+    (`kind:ask`) or the server-owned Task Creation Rule (`kind:task_for_person`). A Warn rule never holds one (holds),
+    so its bots' replies still stream as they are written."""
+    return rule["if_broken"] != "warn" and not R.asks_only(rule["where"]) and not R.task_for_person_only(rule["where"])
 
 
 def watched(c, bot):
@@ -321,13 +322,15 @@ GATE_ACTIONS = ("pass", "warn", "hold", "refuse")
 # Escalate rule covers (fail closed), under the `gate.hold` limit.
 UNCONFIGURED = ("no_engine",)
 GATE_HOLD = "gate.hold"
-# A bot's enforcing check (`gates`) spends its own Decide calls, never the day's rule-check calls that drafts, Warn-only
-# checks and people's checks share (`calls_today`), nor a Monitor's `monitor.call`: one hit per call on the company's
+# A bot's enforcing check (`gates`) spends its own Decide calls, never the `decide.rules` room that drafts, Warn-only
+# checks and people's checks use (`reserve_rules`), nor a Monitor's `monitor.call`: one hit per call on the company's
 # `decide.gate` and on its author's `decide.gate_author` (backend/limits.py), reserved before any call is made
 # (`reserve_gate`). With no room the check is unchecked (`day_cap`), which holds what a Block or Escalate rule covers.
 GATE_CALL = "decide.gate"
 GATE_AUTHOR = "decide.gate_author"
 GATE_COMPANY = "company"
+RULES_CALL = B.DECIDE_RULES
+DRAFT_CALL = B.DECIDE_DRAFT
 # What a call answers when it asked nothing (`_ask`'s busy and breaker, a spend cap refused before the provider): a
 # reserved call it never made goes back (`release_gate`).
 UNASKED = ("busy", "breaker", "budget", "spend_cap", "unconfigured")
@@ -365,27 +368,21 @@ def _cached(raw):
     return list(data), []
 
 
-def calls_today(c, people=False):
-    """Today's rule-check calls: the bots' (`people` False) or the people's, each under its own daily cap (`daily_cap`).
-    A people's call's `judge.call` row says so, with `people`. A bot's enforcing check's calls (`gate`) are under
-    `decide.gate` instead (`reserve_gate`), so they are not counted here."""
-    day = H.now()[:10] + "T00:00:00"
-    flag = "IS 1" if people else "IS NOT 1"
-    return c.execute(
-        "SELECT count(*) FROM events WHERE actor=? AND action='judge.call' AND target LIKE ? "
-        f"AND created_at>=? AND json_extract(detail,'$.people') {flag} AND json_extract(detail,'$.gate') IS NOT 1",
-        (H.TICO_ACTOR, RULES_TARGET, day),
-    ).fetchone()[0]
-
-
-def gates(rules, draft, is_person):
-    """Whether a check is a bot's enforcing check: not a draft, not a person's own write, and a Block or Escalate rule
-    among `rules`. Only such a check fails closed, so only it spends the reserved `decide.gate` room and slots."""
-    return not draft and not is_person and any(r.get("if_broken") in ("block", "escalate") for r in rules)
+def gates(rules, draft, is_person, advisory=False):
+    """Whether a check is a bot's enforcing check: not a draft, not a person's own write, not advisory (log-only), and
+    a Block or Escalate rule among `rules`. Only such a check fails closed, so only it spends the reserved
+    `decide.gate` room, reserved monthly spend headroom, and enforcing slots."""
+    return (
+        not draft and not is_person and not advisory and any(r.get("if_broken") in ("block", "escalate") for r in rules)
+    )
 
 
 def _gate_scope(author):
     return f"bot:{H.actor_id(author)}" if H.is_bot(author) else str(author)
+
+
+def _rules_scope(is_person):
+    return "rules:people" if is_person else "rules:bots"
 
 
 class _NoRoom(Exception):
@@ -394,13 +391,10 @@ class _NoRoom(Exception):
         self.limited = limited
 
 
-def reserve_gate(store, author, calls):
-    """Reserve `calls` Decide calls for a bot's enforcing check, all or none, in one write transaction: two checks
-    racing for the last slot never both get it. Returns the hits' action ids, or the `limits.Limited` that refused."""
+def _reserve(store, wants, calls, prefix):
     from . import limits
 
-    wants = {GATE_COMPANY: GATE_CALL, _gate_scope(author): GATE_AUTHOR}
-    ids = [f"{GATE_CALL}:{H.new_id()}" for _ in range(calls)]
+    ids = [f"{prefix}:{H.new_id()}" for _ in range(calls)]
     try:
         with store.transaction() as c:
             for action_id in ids:
@@ -410,6 +404,17 @@ def reserve_gate(store, author, calls):
     except _NoRoom as full:
         return full.limited
     return ids
+
+
+def reserve_gate(store, author, calls):
+    """Reserve `calls` Decide calls for a bot's enforcing check, all or none, in one write transaction: two checks
+    racing for the last slot never both get it. Returns the hits' action ids, or the `limits.Limited` that refused."""
+    return _reserve(store, {GATE_COMPANY: GATE_CALL, _gate_scope(author): GATE_AUTHOR}, calls, GATE_CALL)
+
+
+def reserve_rules(store, is_person, calls):
+    """Reserve `calls` non-gate Decide calls (`decide.rules`), people and bots on separate scopes, all or none."""
+    return _reserve(store, {_rules_scope(is_person): RULES_CALL}, calls, RULES_CALL)
 
 
 def release_gate(store, ids):
@@ -563,7 +568,7 @@ def _place_now(c, place, author, recipients):
 def _judged(store, engine, qset, level, operation, batch, questions, state, draft, is_person, seconds=None, gate=False):
     """One call of a check, on one batch of its rules: (the ids of the rules it found broken, or None; the error code;
     the `judge.call` event's id, or None when nothing was asked). `seconds`: what is left of the check's deadline.
-    `gate`: a bot's enforcing check (`gates`), on its own slots and marked so `calls_today` leaves it out."""
+    `gate`: a bot's enforcing check (`gates`), on its own slots and its own `decide.gate` room."""
     result, error = _ask(calls_for(store, gate), engine, state, questions, qset["label"], level, seconds)
     if error in ("busy", "breaker", "budget"):
         return None, error, None  # nothing was asked: no judge.call row
@@ -618,6 +623,7 @@ def check_as(
     origin=None,
     most_calls=None,
     first_only=False,
+    advisory=False,
     matched_rules: list[tuple[str, int]] | None = None,
 ):
     """Check one output held as `principal` (a person or a bot). `sender` is who made it and `via` the route
@@ -714,16 +720,12 @@ def check_as(
                 return {**verdict, "outcome": "too_large", "broken": [r["id"] for r in rules]}
             if most_calls is not None and len(batches) > most_calls:
                 return {**verdict, "outcome": "unchecked", "error": "too_many_calls"}
-            engine = B.server_engine(store, c, primary, first_only=first_only)
+            gate = gates(rules, draft, is_person, advisory=advisory)
+            engine = B.server_engine(store, c, primary, first_only=first_only, gate=gate)
             if engine is None:
-                capped = B.over_spend_cap(c, store.settings)
+                capped = B.over_spend_cap(c, store.settings, gate=gate)
                 return {**verdict, "outcome": "unchecked", "error": "budget" if capped else "no_engine"}
-            gate = gates(rules, draft, is_person)
-            if not gate:
-                cap = B.daily_cap(store.settings, "human" if is_person else "bot")
-                if calls_today(c, people=is_person) + len(batches) > cap:
-                    return {**verdict, "outcome": "unchecked", "error": "day_cap"}
-        reserved = reserve_gate(store, author, len(batches)) if gate else []
+        reserved = reserve_gate(store, author, len(batches)) if gate else reserve_rules(store, is_person, len(batches))
         if not isinstance(reserved, list):
             return {**verdict, "outcome": "unchecked", "error": "day_cap"}
         pending = list(reserved)
@@ -1529,7 +1531,9 @@ def apply(
             and _people(audience_now, verdict.get("author")) != list(verdict["recipients"])
         ):
             return {"moved": True}
-        return {"moved": True} if _enforcing_now(c, verdict, set()) else None
+        return (
+            {"moved": True} if in_force(c, asking(verdict.get("place"))) and _enforcing_now(c, verdict, set()) else None
+        )
     if obj_now is not None and verdict.get("obj") and obj_now != verdict["obj"] and not holds(verdict):
         return {"moved": True}
     author, operation = verdict["author"], verdict["operation"]
@@ -3424,13 +3428,11 @@ def rule_hold_send(request: Request, hold_id: str, body: HoldSend, deps: Injecte
                 LOG.warning("Hold replay preflight failed: %s", type(exc).__name__)
     from . import ask_ingest
 
-    return ask_ingest.judged(
-        store,
-        ingest.ingest if isinstance(ingest, ReplayPreparation) else ingest,
-        lambda: mutate(
-            request, body, lambda c: send(c, who, hold_id, body.nonce, ingest, table, check, auth, audience)
-        ),
+    prep = ingest.ingest if isinstance(ingest, ReplayPreparation) else ingest
+    run = lambda: mutate(
+        request, body, lambda c: send(c, who, hold_id, body.nonce, ingest, table, check, auth, audience)
     )
+    return ask_ingest.judged(store, prep, run) if isinstance(prep, dict) else run()
 
 
 @router.post(
@@ -3462,12 +3464,13 @@ def rules_check(request: Request, body: DraftCheck, deps: Injected):
     if not found:
         return {"outcome": "not_checked", "rules": [], "reason": "Nothing to check"}
     author = found[0]
-    with store.read() as c:
+    from . import limits
+
+    with store.transaction() as c:
         to = auth.target(c, who, body.to)
-        used = B.used_today(c, author, action="rules.draft")
-    cap = int(store.settings.rules_check_daily_drafts or 0)
-    if used >= cap:
-        raise Problem("budget", f"{author} has checked {used} drafts today; the cap is {cap} until midnight UTC", 429)
+        taken = limits.take(c, f"{DRAFT_CALL}:{H.new_id()}", {author: DRAFT_CALL})
+    if isinstance(taken, limits.Limited):
+        raise Problem("budget", f"{author} is at the draft check limit: {taken.words()}", 429)
     operation = DRAFT_AS[body.as_]
     verdict = preflight(store, request.app.state.judge, who, operation, body.text, [to], draft=True)
     with store.transaction() as c:

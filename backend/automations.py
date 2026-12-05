@@ -1106,15 +1106,26 @@ class HubServices:
 
     def judge(self, values, questions, label):
         from clients import judge as J
-        from .judge import audit_detail, server_engine
+        from . import limits
+        from .judge import DECIDE_CALL, audit_detail, release_call, reserve_call, server_engine
 
         store = self.hub.store
         with store.read() as c:
             engine = server_engine(store, c, self.hub.app.state.judge)
-        if engine is None:  # no decision model, or the month's decision cap is reached
-            return None
+            scope = A.acts_as(c, self.auto) or H.TICO_ACTOR
+            if engine is None or limits.over(c, scope, DECIDE_CALL, at=limits.clock_ms()):
+                return None
         J.validate(values, questions, label)
-        result = engine(_trim(values), questions, label)
+        taken = reserve_call(store, scope, DECIDE_CALL)
+        if isinstance(taken, limits.Limited):
+            return None
+        try:
+            result = engine(_trim(values), questions, label)
+        except J.JudgeError as exc:
+            code = J.error_code(exc)
+            if code in ("spend_cap", "unconfigured") or (code == "invalid" and not exc.status):
+                release_call(store, taken)
+            raise
         self.dirty = True
         self._write(
             lambda c: H.event(
@@ -1137,16 +1148,33 @@ class HubServices:
         """Several find items' Decide calls (backend/automation_engine.py `_judge`): `items` are (values, questions)
         pairs, asked in as few calls as fit (backend/decide_groups.py), one `judge.call` row per call. Each item's
         reply is its own result, or the exception its call ended in; None when Decide is off."""
+        from clients import judge as J
         from . import decide_groups as DG
-        from .judge import server_engine
+        from . import limits
+        from .judge import DECIDE_CALL, release_call, reserve_call, server_engine
 
         store = self.hub.store
         with store.read() as c:
             engine = server_engine(store, c, self.hub.app.state.judge)
-        if engine is None:  # no decision model, or the month's decision cap is reached
-            return None
+            scope = A.acts_as(c, self.auto) or H.TICO_ACTOR
+            if engine is None or limits.over(c, scope, DECIDE_CALL, at=limits.clock_ms()):
+                return None
+
+        def charged(state, questions, called=None):
+            taken = reserve_call(store, scope, DECIDE_CALL)
+            if isinstance(taken, limits.Limited):
+                raise J.JudgeError("budget", taken.words(), 429)
+            try:
+                return engine(state, questions, called)
+            except J.JudgeError as exc:
+                code = J.error_code(exc)
+                if code in ("spend_cap", "unconfigured") or (code == "invalid" and not exc.status):
+                    release_call(store, taken)
+                raise
+
         pairs = [(_trim(values), questions) for values, questions in items]
-        replies, calls = DG.ask(engine, pairs, label, max(E.GROUP, len(pairs)))
+        replies, calls = DG.ask(charged, pairs, label, max(E.GROUP, len(pairs)))
+        replies = [None if isinstance(r, J.JudgeError) and J.error_code(r) == "budget" else r for r in replies]
         sent = [call for call in calls if call.sent]
         if sent:
             self.dirty = True

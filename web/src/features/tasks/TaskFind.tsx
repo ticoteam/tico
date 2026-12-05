@@ -38,11 +38,10 @@ export function Chips({ search }: { search: Filters }) {
   if (search.asked) chips.push({ label: `Asked by ${asked ?? 'someone'}`, onClear: () => void filter.run({ asked: null }) });
   if (search.tag) chips.push({ label: search.tag, onClear: () => void filter.run({ tag: null }) });
   if (search.due) chips.push({ label: DUE_NAMES[search.due], onClear: () => void filter.run({ due: null }) });
-  if (search.late) chips.push({ label: 'Late', onClear: () => void filter.run({ late: null }) });
   return (
     <FilterRow
       filters={chips}
-      onClearAll={() => void filter.run({ owner: null, waiting: null, asked: null, tag: null, due: null, late: null, q: null })}
+      onClearAll={() => void filter.run({ owner: null, waiting: null, asked: null, tag: null, due: null, q: null })}
     />
   );
 }

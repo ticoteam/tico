@@ -1,5 +1,0 @@
-{
-  "web/src/features/routines/RulePanel.tsx": {
-    "no-volatile-use-actor": 1
-  }
-}

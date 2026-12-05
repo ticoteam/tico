@@ -3,7 +3,7 @@ import { useAction } from '@/actions';
 import { useActors } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { IconButton } from '@/kit/IconButton';
-import { MenuItem, MenuRule, MenuSub, Menu } from '@/kit/Menu';
+import { MenuItem, MenuSub, Menu } from '@/kit/Menu';
 import { isFiltered, tagsQuery, type Due, type Filters, type Sort } from './queries';
 
 /** Due's choices, as the menu and the chip say them (backend/task_match.py DUE). */
@@ -12,7 +12,7 @@ export const DUE_NAMES: Record<Due, string> = { overdue: 'Overdue', week: 'Due t
 type Who = 'owner' | 'waiting' | 'asked';
 
 /**
- * Filter: Owner ›, Waiting on ›, Asked by ›, Tag ›, Due ›, then Late (list.js filterMenu). Each choice is `tasks.filter`,
+ * Filter: Owner ›, Waiting on ›, Asked by ›, Tag ›, Due › (list.js filterMenu). Each choice is `tasks.filter`,
  * so it lands in the address.
  */
 export function FilterMenu({ phone, filters }: { filters: Filters; phone?: boolean }) {
@@ -62,8 +62,6 @@ export function FilterItems({ filters }: { filters: Filters }) {
           <MenuItem key={d} label={DUE_NAMES[d]} on={filters.due === d} onSelect={() => void filter.run({ due: filters.due === d ? null : d })} />
         ))}
       </MenuSub>
-      <MenuRule />
-      <MenuItem label="Late" on={!!filters.late} onSelect={() => void filter.run({ late: !filters.late })} />
     </>
   );
 }

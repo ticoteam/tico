@@ -221,7 +221,8 @@ def ask_many(store, primary, rows):
     [(found, why)] in order. Each call's `judge.call` row and each ticket's answer are written in their own transaction
     straight after that call, so a later failure to open a task keeps both, and a ticket retried (its bot paused
     meanwhile) is not asked again. A failed call fails each of its tickets as one failed call does: it opens untriaged."""
-    from backend.judge import daily_cap, used_today
+    from backend import limits
+    from backend.judge import DECIDE_SCREEN, release_call, reserve_call
 
     out: list[tuple[dict | None, str]] = [(None, "")] * len(rows)
     todo = []
@@ -236,7 +237,7 @@ def ask_many(store, primary, rows):
     bot = rows[todo[0]]["bot"]
     with store.read() as c:
         engine = engine_for(store, c, primary)
-        over = engine is not None and used_today(c, "bot:" + bot) >= daily_cap(store.settings, "bot")
+        over = engine is not None and bool(limits.over(c, "bot:" + bot, DECIDE_SCREEN, at=limits.clock_ms()))
     if engine is None or over:
         why = "Decide is off or at its monthly cap" if engine is None else "the bot's daily decision budget is used"
         for n in todo:
@@ -245,13 +246,20 @@ def ask_many(store, primary, rows):
     qset = question_set()
     items = [({"title": rows[n]["title"], "body": rows[n]["body"]}, qset["questions"]) for n in todo]
     for run in DG.packs(items, GROUP):
+        taken = reserve_call(store, "bot:" + bot, DECIDE_SCREEN)
+        if isinstance(taken, limits.Limited):
+            for p in run:
+                out[todo[p]] = (None, "the bot's daily decision budget is used")
+            continue
         calls = []
         replies = DG.ask_run(engine, [items[p] for p in run], qset["label"], calls, run)
+        if not any(call.sent for call in calls):
+            release_call(store, taken)
         read = {p: _read(qset, reply) for p, reply in zip(run, replies, strict=True)}
         errors = {p: err for p, (_found, _why, err) in read.items() if err is not None}
         with store.transaction() as c:
             for call in calls:
-                if call.sent or len(call.items) == 1:  # a ticket refused before sending is audited, as before
+                if call.sent or len(call.items) == 1 or getattr(call.error, "code", None) in DG.UNSENT_CODES:
                     H.event(c, "bot:" + bot, "judge.call", qset["label"], _call_audit(qset, call, errors))
             for p, (found, why, _err) in read.items():
                 row = rows[todo[p]]

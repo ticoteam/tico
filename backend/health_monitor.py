@@ -70,6 +70,8 @@ REPORT = "health.report"
 # registry_metadata per signature: {task, keys, count, cleared, severity, action, fp, gen, acked_at, acked_fp, acked_gen,
 # task_rev}
 TASK_PREFIX = "health-task:"
+WAKE_KEY = "health-wake:pending"  # registry_metadata: the task ids whose Agent Ops wake waits (gate refused / resting)
+OFFLINE_STATE = "health-offline:state"  # registry_metadata: per offline finding, the computers its last text named
 WATERMARK_KEY = "health_monitor:watermark"
 VERDICTS_KEY = "health_monitor:verdicts"
 DEFERRED_KEY = "health-deferred"
@@ -80,6 +82,65 @@ FILE, LEAVE_ALONE = "file", "leave_alone"
 ACTIONS = (FILE, LEAVE_ALONE)
 TITLE_CHARS = 200
 NAME = "Health"
+
+# How fast a check files. "urgent": on the first run that finds it (and part of the floor). Any check not listed is
+# "noisy": it files on the second run that finds it, so a blip does not wake anyone. Page checks are listed by their
+# Health page id (the part before the first colon: `disk:<computer>` is `disk`).
+TAGS: dict[str, str] = {
+    # urgent: Tico's own pipeline is failing (a push, a worktree, the event stream, runner requests), a busy process
+    # the runner already confirmed over two samples, the database and its write lock, backups, and sign-in
+    "push_stuck": "urgent",
+    "worktree_error": "urgent",
+    "worktree_fallback": "urgent",
+    "cannot_fetch": "urgent",
+    "event_stream": "urgent",
+    "worker_died": "urgent",  # a server's background worker is dead until a restart: nothing comes back on its own
+    "readiness_403": "urgent",
+    "local_busy": "urgent",
+    "lease_overdue": "urgent",
+    "sign_in_held": "urgent",
+    "long_holds": "urgent",
+    "runner_errors": "urgent",
+    "backups": "urgent",
+    "credential_kms": "urgent",
+    "github_auth": "urgent",
+    "computer_signin": "urgent",
+    "models": "urgent",
+    "gateway": "urgent",
+    "hook_relay": "urgent",
+    "never_stuck": "urgent",  # a rule that holds at all times is broken (never_stuck.rules_hold): an engine bug
+    "update_stuck": "urgent",  # already held 45 minutes or still 15 (runner_versions.stuck): no blip
+    # noisy (the default for anything else): a state that can be a blip, a slow or idle computer, a usage limit, a version
+    "runner_outdated": "noisy",
+    "limited_no_fallback": "noisy",
+    "default_login_limited": "noisy",
+    "runner_restarting": "noisy",
+    "stuck_setup": "noisy",
+    "computer_silent": "noisy",
+    "queue_idle": "noisy",
+    "server_cpu": "noisy",
+    "run_hold": "noisy",
+    "new_sessions": "noisy",
+    "turn_budget": "noisy",
+    "reviewer_holds_tasks": "noisy",
+    "responder_has_tasks": "noisy",
+    "doer_idle": "noisy",
+    "org_rules_unchecked": "noisy",
+    "refused_again": "noisy",
+    "webhook_stuck": "noisy",
+    "automation_overdue": "noisy",
+    "relay_silent": "noisy",
+    "recorder_drops": "noisy",
+    "queue": "noisy",
+    "computer_logins": "noisy",
+    "tokens": "noisy",
+    "slow": "noisy",
+    "runner_load": "noisy",
+    "performance": "noisy",
+    "disk": "noisy",
+    "turns": "noisy",
+    "turn_limit": "noisy",  # most often a limit lowered while the bot's turns ran: it clears as they end
+}
 
 DEFAULT_ASK = (
     "Does this health signal need an Agent Ops task now, rather than waiting for the next hourly check "
@@ -152,17 +213,31 @@ def engine(store: "Store") -> Any:
 
 
 # ----------------------------------------------------------------------------- signals
-def urgent(check_id: str) -> bool:
-    from .maintenance_steps import check_health
+def tag_of(check_id: str) -> str:
+    """`urgent` or `noisy` for a finding's check id: a page check by its Health page id (`page:disk:<computer>` is
+    `disk`), a production check by its own id (`inv:lease_overdue` is `lease_overdue`)."""
+    if check_id.startswith("page:"):
+        base = check_id[len("page:") :].split(":", 1)[0]
+    elif check_id.startswith("inv:"):
+        base = check_id[len("inv:") :]
+    else:
+        base = check_id
+    return TAGS.get(base, "noisy")
 
-    tagged: Any = check_health
-    return tagged.tag_of(check_id) == "urgent"
+
+def urgent(check_id: str) -> bool:
+    return tag_of(check_id) == "urgent"
 
 
 def immediate(item: Mapping[str, Any]) -> bool:
     """Whether a finding files on the run that first finds it: an urgent check, a bad one, or a production check."""
     check = str(item.get("check_id") or "")
     return urgent(check) or item.get("severity") == MH.BAD or check.startswith("inv:")
+
+
+def pending_on_run(was_present: bool, item: Mapping[str, Any]) -> bool:
+    """Whether a finding seen this run stays pending (first sighting of a noisy warning) rather than filing now."""
+    return not (was_present or immediate(item))
 
 
 def _title(item: Mapping[str, Any]) -> str:
@@ -279,9 +354,49 @@ def login_wait(
     return str(row[0]) if row and row[0] else None
 
 
+def registry(conn: Any, sig: str) -> Row:
+    """The registry entry for `sig` (`health-task:<sig>`), or {}."""
+    return cast(Row, _get(conn, TASK_PREFIX + sig, {}))
+
+
+def save_registry(conn: Any, sig: str, reg: Mapping[str, Any]) -> None:
+    """Persist the registry entry for `sig` (`health-task:<sig>`)."""
+    _set(conn, TASK_PREFIX + sig, dict(reg))
+
+
+def registered_signatures(conn: Any) -> set[str]:
+    """Every signature with an Agent Ops task registered (open or not)."""
+    rows = conn.execute("SELECT key FROM registry_metadata WHERE key LIKE ?", (TASK_PREFIX + "%",)).fetchall()
+    return {str(row[0])[len(TASK_PREFIX) :] for row in rows}
+
+
+def wake_waiting(conn: Any) -> list[str]:
+    """The task ids whose Agent Ops wake waits (`health-wake:pending`)."""
+    found: Any = _get(conn, WAKE_KEY, [])
+    return [str(t) for t in found if isinstance(t, str) and t]
+
+
+def set_wake_waiting(conn: Any, ids: Sequence[str]) -> None:
+    """Save the pending wake task ids, or clear the key when empty."""
+    cleaned = [str(t) for t in ids if t]
+    if cleaned:
+        _set(conn, WAKE_KEY, cleaned)
+    else:
+        conn.execute("DELETE FROM registry_metadata WHERE key=?", (WAKE_KEY,))
+
+
+def offline_state(conn: Any) -> dict[str, list[str]]:
+    """Per offline aggregate key, the computers its last text named (`health-offline:state`)."""
+    return cast(dict[str, list[str]], _get(conn, OFFLINE_STATE, {}))
+
+
+def save_offline_state(conn: Any, state: Mapping[str, Sequence[str]]) -> None:
+    """Persist the offline aggregate state (`health-offline:state`)."""
+    _set(conn, OFFLINE_STATE, {str(k): list(v) for k, v in state.items()})
+
+
 def _registry(conn: Any, sig: str) -> Row:
-    row = conn.execute("SELECT value FROM registry_metadata WHERE key=?", (TASK_PREFIX + sig,)).fetchone()
-    return _loads(row[0] if row else None, {})
+    return registry(conn, sig)
 
 
 def _task_state(conn: Any, reg: Mapping[str, Any]) -> tuple[str, str, str]:

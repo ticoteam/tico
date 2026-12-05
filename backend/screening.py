@@ -43,7 +43,8 @@ from fastapi import Request
 
 from clients import judge as J
 from . import api_routing
-from .judge import audit_detail, daily_cap, over_spend_cap, server_engine, used_today
+from . import limits
+from .judge import DECIDE_SCREEN, audit_detail, over_spend_cap, release_call, reserve_call, server_engine
 from .models import Contract
 from .store import H, Problem
 from .api_contract import api_v2, error
@@ -355,16 +356,15 @@ def _screen(store, source, text, bot, key, primary, free, actor, role, mode_, ca
     payer = actor or (H.bot_actor(bot) if bot else H.TICO_ACTOR)
     with store.read() as c:
         engine = server_engine(store, c, primary if primary is not None else _primary())
-        why = (
-            ("spend_cap" if over_spend_cap(c, store.settings) else "no_model")
-            if engine is None
-            else "budget"
-            if used_today(c, payer) >= daily_cap(store.settings, role)
-            else ""
-        )
+        why = ("spend_cap" if over_spend_cap(c, store.settings) else "no_model") if engine is None else ""
     if why:
         return verdict(mode_, None, "", patterns, detector, why, thresholds=thresholds)
+    taken = reserve_call(store, payer, DECIDE_SCREEN)
+    if isinstance(taken, limits.Limited):
+        return verdict(mode_, None, "", patterns, detector, "budget", thresholds=thresholds)
     result, error = _ask(engine, {"source": source, "text": _fenced(text)}, qset["questions"], qset["label"])
+    if error in ("spend_cap", "unconfigured"):
+        release_call(store, taken)
     score = kind = None
     if result is not None and not error:
         try:
@@ -502,7 +502,7 @@ def model_ready(c, store, bot):
     if _qset() is None or not layers(c)["model"]:
         return False
     engine = server_engine(store, c, _primary())
-    return engine is not None and used_today(c, H.bot_actor(bot)) < daily_cap(store.settings, "bot")
+    return engine is not None and not limits.over(c, H.bot_actor(bot), DECIDE_SCREEN, at=limits.clock_ms())
 
 
 # ----------------------------------------------------------------------------------------------- webhooks

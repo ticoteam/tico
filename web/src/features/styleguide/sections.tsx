@@ -16,7 +16,7 @@ import { FlowMark } from '@/kit/FlowMark';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { OwnerButton } from '@/kit/OwnerButton';
-import { LatePill, Pill } from '@/kit/Pill';
+import { Pill } from '@/kit/Pill';
 import { TaskRow, ThreadRow, WhoRow } from '@/kit/Row';
 import { SectionHead } from '@/kit/SectionHead';
 import { Segmented } from '@/kit/Segmented';
@@ -43,13 +43,12 @@ const SWATCHES: readonly (readonly [string, readonly (readonly [string, string])
   ['On a sheet', [['--well', 'A well'], ['--hover', 'Under the pointer'], ['--selected', 'Chosen'], ['--bubble', 'Your message'], ['--line', 'A rule'], ['--line-strong', 'A firm rule']]],
   ['Ink', [['--ink', 'Titles, names'], ['--ink-2', 'Text'], ['--muted', 'Second lines'], ['--faint', 'Marks']]],
   ['The one button', [['--fill', 'Filled'], ['--on-fill', 'Its label']]],
-  ['Color', [['--dot', 'The Dot, the Flow mark'], ['--warn-ink', 'Late']]],
+  ['Color', [['--dot', 'The Dot, the Flow mark']]],
 ];
 
-/** The two colors that are not gray are shown as the only things that wear them: the Dot and Late. */
+/** The one color that is not gray is shown as the only thing that wears it: the Dot. */
 function SwatchMark({ name }: { name: string }) {
   if (name === '--dot') return <Dot size={20} still />;
-  if (name === '--warn-ink') return <LatePill />;
   return <i style={{ '--sw': `var(${name})` } as CSSProperties} />;
 }
 
@@ -82,7 +81,7 @@ function ThemeColumn({ theme }: { theme: 'dark' | 'light' }) {
 
 export function ColorArea() {
   return (
-    <Area id="color" title="Color" rule="Grays only. Jade is the Dot and the Flow mark. Amber is Late.">
+    <Area id="color" title="Color" rule="Grays only. Jade is the Dot and the Flow mark.">
       <div className="sg-themes">
         <ThemeColumn theme="dark" />
         <ThemeColumn theme="light" />
@@ -305,7 +304,6 @@ export function RowsArea() {
             ['Plain', <TaskRow title="Gift cards: send on a chosen date" avatar={<Face who="b2" />} at={ago(420)} />],
             ['Waits on you', <TaskRow title="Shipping: QA report for the rate checks" mark={<FlowMark />} avatar={<Face who="qa" />} at={ago(240)} />],
             ['Working', <TaskRow title="Search: rank kits in stock above back orders" avatar={<Face who="b1" live />} at={ago(38)} />],
-            ['Late', <TaskRow title="Planting calendar: wrong frost dates" late avatar={<Face who="rev" />} at={ago(3 * 1440)} />],
             [
               'Chosen',
               <TaskRow title="Order email: round prices as the invoice does" selected pills={<Pill>Blocks E613</Pill>} avatar={<Face who="b2" />} at={ago(1440)} />,
