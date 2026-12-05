@@ -1,7 +1,7 @@
 import { fmtMoney } from '@/lib';
 import type { Budget, GrowthRead, Pnl, PnlCol, PnlRow, SourceGroup } from './queries';
 
-/* The pure parts of Finance and Growth: dates and ranges, the statement, budgets by section, the funnel. Finance
+/* The pure parts of Finance and Growth: dates and ranges, the statement, budgets by section. Finance
    money is cents; Growth's is dollars. */
 
 // ---------------------------------------------------------------- money and numbers
@@ -264,20 +264,6 @@ export function centsOf(text: string): number | null {
 }
 
 // ---------------------------------------------------------------- Growth
-
-/** The funnel from the read's headline: sign-ups, then the shares that activated and paid, then new customers. */
-export function funnelSteps(h: Partial<GrowthRead['headline']>) {
-  const signups = h.signups?.value ?? null;
-  const of = (rate: GrowthRead['headline']['activated_rate'] | undefined) =>
-    rate?.value == null || signups == null ? null : Math.round(rate.value * (rate.n ?? signups));
-  const steps: [string, number | null][] = [
-    ['Sign-ups', signups],
-    ['Activated', of(h.activated_rate)],
-    ['Paid', of(h.paid_rate)],
-    ['New customers', h.new_customers?.value ?? null],
-  ];
-  return steps.filter((s): s is [string, number] => s[1] != null).map(([name, n]) => ({ name, count: n }));
-}
 
 /** The read's day, never after the viewer's today: the server dates a read by its own (UTC) day, which in the evening
     west of UTC is tomorrow here. */

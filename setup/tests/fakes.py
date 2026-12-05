@@ -9,7 +9,6 @@ from setup.remote import Result
 from setup.ui import IO
 from setup.wizard import Deps
 
-AWS_NS = ["ns-1.awsdns-01.org", "ns-2.awsdns-02.co.uk"]
 NETLIFY_NS = ["dns1.p05.nsone.net", "dns2.p05.nsone.net"]
 
 

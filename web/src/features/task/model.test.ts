@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { TaskDocument, TaskFileView, TaskRequirement } from '@/api/schema';
-import { decisionName, decisionOf, defaultTab, reasonOf, refusalOf, reviewOf, slugOf, tabAddress, tabsOf } from './model';
+import { decisionName, decisionOf, reasonOf, refusalOf, reviewOf, slugOf, tabAddress, tabsOf } from './model';
 import type { TaskData } from './queries';
 
 const doc = (file_id: string, name: string, more: Partial<TaskDocument> = {}) => ({ file_id, name, version: 2, ...more }) as TaskDocument;
 const req = (id: string, more: Partial<TaskRequirement> = {}) =>
   ({ requirement_id: id, line: 'Spec approved', met: false, may: ['ok', 'no'], ...more }) as TaskRequirement;
 const task = (more: Partial<TaskData> = {}) => ({ id: 't1', number: 12, pipeline_id: 'p1', documents: [], to_leave: [], ...more }) as TaskData;
+/** The first tab in order that waits on the person (tab ordering only; TaskPage's auto-open adds more rules). */
+const firstAsk = (tabs: ReturnType<typeof tabsOf>) => tabs.find((x) => x.mark === 'ask')?.slug;
 
 describe('the open task', () => {
   it('lists what waits on the person first, then its other pages with their marks, the chat, then Details @approvals', () => {
@@ -30,27 +32,14 @@ describe('the open task', () => {
     expect(slugOf('!!')).toBe('page');
   });
 
-  it('opens on the page that waits on the person, else the first, else Details', () => {
-    const asking = task({ documents: [doc('f1', 'Spec'), doc('f2', 'Plan')], to_leave: [req('r1', { page: { file_id: 'f2' } } as Partial<TaskRequirement>)] });
-    expect(defaultTab(tabsOf(asking))).toBe('plan');
-    expect(defaultTab(tabsOf(task({ documents: [doc('f1', 'Spec')] })))).toBe('spec');
-    expect(defaultTab(tabsOf(task()))).toBe('details');
-  });
-
-  it('never opens on the chat by itself: a ❓ for the person leaves it to the shell (a phone raises its card)', () => {
-    const turn = { state: 'person', who: 'human:me', line: 'Keep it?', requirement_id: 'qmark:q1', ask: true } as TaskData['turn'];
-    expect(defaultTab(tabsOf(task({ conversation_id: 'c7', documents: [doc('f1', 'Spec')], turn })))).toBe('spec');
-    expect(defaultTab(tabsOf(task({ conversation_id: 'c7', turn })))).toBe('details');
-  });
-
   it('opens on the file the ask is about, not a review page it also shows @approvals', () => {
     const pdf = { id: 'f9', name: 'declaration.pdf', title: 'declaration.pdf', archived: false, current_version: 1, versions: [{ n: 1, mime: 'application/pdf' }] } as unknown as TaskFileView;
     // The review page is the newest change, so it is listed first; the ask names the PDF first (its subject).
     const t = task({ documents: [doc('f1', 'Review')], to_leave: [req('r1', { shows: ['file:f9@1', 'page:f1@2'] })] });
-    expect(defaultTab(tabsOf(t, [pdf]))).toBe('declaration-pdf');
+    expect(firstAsk(tabsOf(t, [pdf]))).toBe('declaration-pdf');
     // A stage's own OK names its page: that page opens, whatever else it shows.
     const own = task({ documents: [doc('f1', 'Review'), doc('f2', 'Spec')], to_leave: [req('r1', { page: { file_id: 'f2' }, shows: ['page:f1@2'] } as Partial<TaskRequirement>)] });
-    expect(defaultTab(tabsOf(own))).toBe('spec');
+    expect(firstAsk(tabsOf(own))).toBe('spec');
   });
 
   it('opens a file the ask is about on another task as its own tab, at the version it pinned @approvals', () => {
@@ -59,7 +48,7 @@ describe('the open task', () => {
     expect(tabsOf(t).some((x) => x.other)).toBe(false);
     const tabs = tabsOf(t, []);
     expect(tabs[0]).toMatchObject({ slug: 'file', mark: 'ask', other: 'x9', version: 1 });
-    expect(defaultTab(tabs)).toBe('file');
+    expect(firstAsk(tabs)).toBe('file');
     // one of this task's own files keeps the version it pinned
     const pdf = { id: 'x9', name: 'declaration.pdf', title: '', archived: false, current_version: 2, versions: [{ n: 1, mime: 'application/pdf' }, { n: 2, mime: 'application/pdf' }] } as unknown as TaskFileView;
     expect(tabsOf(t, [pdf])[0]).toMatchObject({ slug: 'declaration-pdf', version: 1, file: pdf });
@@ -71,7 +60,7 @@ describe('the open task', () => {
     // a stage's OK that names no page shows the one pinned on an earlier stage: that page is the ask, at its version
     const earlier = task({ documents: [doc('f2', 'Review'), doc('f1', 'Spec')], to_leave: [req('r1', { earlier: { file_id: 'f1', version: 1 } } as Partial<TaskRequirement>)] });
     expect(tabsOf(earlier)[0]).toMatchObject({ slug: 'spec', mark: 'ask', version: 1 });
-    expect(defaultTab(tabsOf(earlier))).toBe('spec');
+    expect(firstAsk(tabsOf(earlier))).toBe('spec');
   });
 
   it('reads the second review: running while one is open, then reviewed @approvals', () => {

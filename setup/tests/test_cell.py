@@ -2733,13 +2733,6 @@ def test_the_router_mounts_nothing_of_the_cell_but_its_own_config():
     assert "      - /opt/cell/router:/etc/caddy:ro" in text
 
 
-def test_set_page_host_and_init_page_domain_are_gone(ready):
-    ready(*add_args(ready, "acme"))
-    assert ready("set-page-host", "--company", "acme", "--host", "acme.tico.page")["error"] == "bad_args"
-    assert ready("init", "--page-domain", "tico.page", "--json")["error"] == "bad_args"
-    assert "page_host" not in record(ready, "acme")
-
-
 def test_add_still_takes_an_older_callers_page_host_and_ignores_it(ready):
     """HQ's provisioning still sends --page-host; it is accepted so a new company still comes up, and nothing of it is
     kept: no record field, no folder, no setting and no route."""

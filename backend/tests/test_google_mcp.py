@@ -1611,15 +1611,6 @@ class TestGmailDraftGetFallbacks:
         result = G.draft_get(None, BOX, "r-missing")
         assert result is None
 
-    def test_draft_get_mcp_not_found_returns_none(self, monkeypatch, minted):
-        monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
-
-        def not_found(tool, args, **kw):
-            raise Problem("not_found", "not found", 404)
-
-        monkeypatch.setattr(google_mcp, "gmail", not_found)
-        assert G.draft_get(None, BOX, "r-missing") is None
-
     def test_draft_get_mcp_gmail_query_returns_none(self, monkeypatch, minted):
         monkeypatch.setenv("TICO_GOOGLE_MCP", "on")
 

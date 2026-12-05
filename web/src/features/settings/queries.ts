@@ -1008,14 +1008,6 @@ export const setCountPlanRuns = (on: boolean) =>
 export const purgeQueue = (scope: string) =>
   operation('POST /api/v2/usage/queues/purge', { body: { scope } });
 
-export type TagRow = OperationAnswer<'GET /api/v2/tags'>['tags'][number];
-
-export const labelsQuery = queryOptions({
-  queryKey: ['settings', 'labels'],
-  queryFn: async ({ signal }) =>
-    (await operation('GET /api/v2/tags', { query: { is_template: false } }, { signal })).tags.filter((t) => !t.is_template),
-});
-
 // ---------------------------------------------------------------- contacts: types and their fields (/api/v2/entities)
 
 export interface ContactType {

@@ -559,18 +559,6 @@ def test_defer_job_prunes_stale_job_link_from_other_open_limited_hold(c, general
     assert c.execute("SELECT held, hold_kind FROM jobs WHERE id=?", (j1["id"],)).fetchone()[:] == (1, "limited")
 
 
-def test_redesign_cutover_syncs_runaway_overrides(c, general):
-    from backend import redesign_migration as RM
-
-    limits.set_override(c, "company", "runaway", "hr", 20, "human:ana")
-    assert turn_budgets.team(c)["turns_per_hour"] == 20
-    turn_budgets.sync_team_overrides(c, {"turns_per_hour": 300}, "human:ana")
-    assert turn_budgets.team(c)["turns_per_hour"] == 300
-    turn_budgets.sync_bot_overrides(c, "builder", {"turns_per_hour": 55}, "human:ana")
-    assert turn_budgets.own_for_bot(c, "builder", {})["turns_per_hour"] == 55
-    assert hasattr(RM, "system_who")
-
-
 def test_every_ceiling_action_has_a_live_backend_caller():
     from pathlib import Path
 

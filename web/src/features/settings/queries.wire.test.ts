@@ -17,7 +17,6 @@ import {
   forgetPerson,
   healthQuery,
   labelComputer,
-  labelsQuery,
   limitsQuery,
   markChangelogRead,
   modelsQuery,
@@ -317,12 +316,6 @@ describe('usage by operation', () => {
       { method: 'DELETE', url: '/api/v2/task-caps?sender=bot%3Aa+b&receiver=person%3Ap1', body: null },
     ]);
     expect(keyed()).toBe(true);
-  });
-
-  it('reads the labels that are not templates', async () => {
-    answer = () => ({ tags: [{ id: 't1', key: 'k', label: 'K', is_template: false }] });
-    await queryClient.fetchQuery(labelsQuery);
-    expect(urls()).toEqual(['GET /api/v2/tags?is_template=false']);
   });
 });
 

@@ -18,18 +18,3 @@ export function Count({ n, label, className }: CountProps) {
     </span>
   );
 }
-
-export type BadgeProps = {
-  n: number;
-  label: string;
-};
-
-/** A count on an icon. Only the 56px rail and the phone's bar use it; it sits inside a `.slot-ico`. */
-export function Badge({ n, label }: BadgeProps) {
-  if (n <= 0) return null;
-  return (
-    <i className="slot-n" aria-label={label}>
-      {capCount(n)}
-    </i>
-  );
-}
