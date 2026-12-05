@@ -1,7 +1,8 @@
 """Rules › Links (backend/rule_links.py): an agent's write that leaves the company meets the org rules and leaves one
 outcome event on its link, the Assistant's and Agent Ops's for a person included; a person's own write is never gated;
-nothing is stopped yet, except mail, whose held path is older; Rules › Links reads each link's mode and 30-day counts.
-The proxy's case (checked before the key goes in, no credential read) is in test_tool_proxy.py."""
+on an Informed only link nothing is stopped; mail's held path and a proxied tool's refusal stop a write; Rules › Links
+reads each link's mode and 30-day counts. The proxy's case (checked and refused before the key goes in, no credential
+read) is in test_tool_proxy.py."""
 
 import base64
 import json
@@ -140,6 +141,33 @@ def test_a_link_check_makes_one_call_at_most(ruled, monkeypatch):
     asked = len(judge.read)
     found = L.check_as(store, judge, "bot:ops", "bot:ops", "", "tool:x", "tool_call", "Our favorite color is green")
     assert (found["outcome"], found["unchecked"], len(judge.read)) == ("passed", "too_many_calls", asked)
+
+
+def test_a_tool_links_check_stops_and_names_its_rules_while_an_informed_links_only_logs(ruled, monkeypatch):
+    """A proxied tool's link is Enforced: a Block rule broken stops the write with the rule's words and its event has no
+    `would`; a webhook's is Informed only and its event says what would have happened. Both checks stay advisory for
+    the budget. A retry under one Idempotency-Key logs one event per outcome, never a second of the same."""
+    api, _ = ruled
+    store = api.app.state.store
+    made = rule(api, {"kind": "internal", "text": COLOR, "who": {"bots": ["ops"]}, "if_broken": "block"})
+    advisory, real = [], K.check_as
+    monkeypatch.setattr(K, "check_as", lambda *a, **kw: advisory.append(kw["advisory"]) or real(*a, **kw))
+    said = "Our favorite color is gold"
+    tool = L.check_as(store, api.app.state.judge, "bot:ops", "bot:ops", "", "tool:close", "tool_call", said)
+    hook = L.check_as(store, api.app.state.judge, "bot:ops", "bot:ops", "", "webhook", "webhook", said)
+    assert advisory == [True, True]
+    assert (L.stops(tool), L.stops(hook), "texts" in hook) == (True, False, False)
+    assert f"'{COLOR}'" in L.refusal(tool, "Close") and "cannot wait" not in L.refusal(tool, "Close")
+    assert "cannot wait" in L.refusal({**tool, "outcome": "held"}, "Close")
+    with store.transaction() as c:
+        L.record(c, hook)
+        for found in ({**tool, "key": "k1"}, {**tool, "key": "k1"}, {**tool, "key": "k1", "outcome": "passed"}):
+            L.record(c, found)
+    [(_, action, detail)] = link_events(api, "webhook")
+    assert (action, detail["would"]) == ("rules.refused", True)
+    tools = link_events(api, "tool:close")
+    assert [a for _, a, _ in tools] == ["rules.refused", "rules.passed"]
+    assert tools[0][2]["broken"] == [made["id"]] and "would" not in tools[0][2] and "texts" not in tools[0][2]
 
 
 def test_a_failure_to_log_leaves_the_write_as_it_was(ruled, monkeypatch):
@@ -297,13 +325,13 @@ def test_rules_links_lists_each_link_with_its_mode_and_30_day_counts(ruled, monk
         earlier = H.event(c, "bot:ops", "rules.held", "link:tool:close", {})
         c.execute("UPDATE events SET created_at=? WHERE id=?", (H.shift(now, days=-1), earlier["id"]))
     links = {row["id"]: row for row in get(api, "rule-links")["links"]}
-    # Email is the one path that really stops a write; nothing relabels another.
+    # Email and the proxied tools are the paths that really stop a write; nothing relabels another.
     assert {k: v["mode"] for k, v in links.items()} == {
         "email": "enforced",
         "webhook": "informed",
         "release": "informed",
-        "tool:close": "informed",
-        "tool:quiet": "informed",
+        "tool:close": "enforced",
+        "tool:quiet": "enforced",
         "tool:acme": "not_covered",
         "tool:shop": "not_covered",
         "support": "informed",

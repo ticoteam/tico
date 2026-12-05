@@ -640,7 +640,7 @@ def check_as(
     through unchecked, with no warning line and nothing queued for later.
     `most_calls`: the calls this check may make (preflight, recheck and mail_prepare pass it on); needing more is
     unchecked (`too_many_calls`), asking nothing. `first_only`: ask one provider, never a second after it fails (unchecked
-    instead): the Informed only link checks; email keeps its fallback."""
+    instead): the link checks (backend/rule_links.py); email keeps its fallback."""
     author = principal
     if not author:
         return None

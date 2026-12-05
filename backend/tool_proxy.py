@@ -22,6 +22,9 @@ Only reads, backend/mcp_connect.py `only_reads`). A bot held at Read on a
 tool whose keys go to computers is sent here too, when the tool has an API address (backend/api_tools.py
 `computer_way`), and so is a write key of an ads, payments or CRM tool (`proxy_policy`), its writes gated.
 
+An agent's write meets the org rules before the key goes in (backend/rule_links.py): one that breaks a Block or an
+Escalate rule is refused, 403 `rule_blocked` naming the rules, and nothing is sent.
+
 Refusals are the app's error envelope with a `detail` that names the one setting that would change it.
 """
 
@@ -524,15 +527,12 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             rule_links.record(c, gate)  # the write's rule check, in the same transaction as its row (in a savepoint)
 
     def gated(subject, tool_id, name, method, body, calls, key, unread, hinted, marked):
-        """The write's rule check, or None for a retry under an Idempotency-Key whose event is already logged (read
-        first: no judge call, no second event). `unread`: a POST over the gate's 1 MB limit that no parse read, so
-        whether it only reads is unknown: recorded unchecked, never judged or counted as a write."""
-        link = 'tool:' + tool_id
+        """The write's rule check. A retry under an Idempotency-Key is checked again, never let through on its first
+        try's outcome: its names are a cached verdict (no judge call), and `rule_links.record` logs no second event of
+        the same outcome. `unread`: a POST over the gate's 1 MB limit that no parse read, so whether it only reads is
+        unknown: recorded unchecked, never judged or counted as a write."""
+        link = rule_links.TOOL + tool_id
         try:
-            if key:
-                with store.read() as c:
-                    if rule_links.logged(c, subject, link, key):
-                        return None
             if unread:
                 found = rule_links.unchecked(subject, subject, link, 'tool_call', 'too_large')
             else:
@@ -543,10 +543,10 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
                 found = rule_links.check_as(
                     store, getattr(app.state, 'judge', None), subject, subject, '', link, 'tool_call', output
                 )
-            return {**found, 'key': key} if key else found
-        except Exception:  # log-only: a failure to check never stops the write
+        except Exception:  # a fault of the check is unchecked, as the judge being out is: the write goes on
             LOG.exception('The rule check of a proxied write failed')
-            return None
+            found = rule_links.unchecked(subject, subject, link, 'tool_call', 'check_failed')
+        return {**found, 'key': key} if key else found
 
     def plan(request, tool_id, rest, method):
         """Everything the call needs, read once: (refusal, None) or (None, plan)."""
@@ -735,8 +735,9 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
     ):
         # The destination checked and pinned, a write meets the org rules on its names only (the tool, the method,
         # MCP methods and tools, a JSON body's key names: never a value) before it is forwarded with the key
-        # (backend/rule_links.py). Log-only: its one outcome event goes with the call's own row, after forwarding.
-        # Judged with or without an Idempotency-Key; with one, a retry under it is neither judged nor logged again.
+        # (backend/rule_links.py). A Block or an Escalate rule broken refuses it here, before the key goes in: nothing
+        # is sent. Its one outcome event goes with the call's own row. Judged with or without an Idempotency-Key, a
+        # retry under one included.
         sent = b''.join(chunks) if small and not gate_calls else None
         idem = request.headers.get('idempotency-key', '')
         # Only a large POST to the tool's MCP address could be an MCP read no parse saw: that one is unchecked. Any
@@ -756,6 +757,10 @@ async def tool_proxy(request: Request, tool_id: str, path: str, deps: Injected):
             hinted,
             marked,
         )
+        if rule_links.stops(checked['found']):
+            detail = rule_links.refusal(checked['found'], tool['name'] or tool_id)
+            await log(403, 'refused', detail)
+            return refused(403, 'rule_blocked', scrub_text(detail, secrets))
     client = httpx.AsyncClient(
         transport=getattr(app.state, 'tool_proxy_transport', None),
         timeout=TIMEOUT,
