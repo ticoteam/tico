@@ -1,16 +1,20 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
+import { createMemoryHistory, createRootRoute, createRootRouteWithContext, createRoute, createRouter, Outlet, RouterProvider, useSearch } from '@tanstack/react-router';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot, run } from '@/actions';
 import { queryClient } from '@/data';
 import { fmtDate } from '@/lib';
-import { ListeningPage } from './ListeningPage';
+import { Route as oldListeningRoute } from '@/routes/company.listening';
+import { Route as marketRoute } from '@/routes/company.market';
+import { Route as strategyTabRoute } from '@/routes/company.strategy_.$tab';
+import { ListeningPage, WatchesSection, type ListeningSearch } from './ListeningPage';
 import { validateListeningSearch } from './load';
 import { watchesQuery, watchQuery } from './queries';
 import type { Routine } from './types';
 
-/* Listening: the watches, one watch's sources and matches. Sample rows only. */
+/* Listening: the watches (a section of Market), one watch's sources and matches, and the addresses that open them.
+   Sample rows only. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -45,13 +49,17 @@ const pick = async (name: string | RegExp, option: string | RegExp, scope: HTMLE
 };
 const href = (el: HTMLElement) => decodeURIComponent((el.tagName === 'A' ? el : el.closest('a'))?.getAttribute('href') ?? '');
 
-/** The page at its own address, reading its search from the router so an action's move lands, with the action layer bound. */
+/** The watches or one watch at Market's address, as its route picks them, reading the search from the router so an
+    action's move lands, with the action layer bound. */
 function show(at: string) {
-  const Live = () => <ListeningPage search={useSearch({ strict: false })} />;
+  const Live = () => {
+    const s = useSearch({ strict: false }) as ListeningSearch;
+    return s.watch ? <ListeningPage search={s} /> : <WatchesSection q={s.q} />;
+  };
   const root = createRootRoute({ component: Outlet });
   const page = createRoute({
     getParentRoute: () => root,
-    path: '/company/listening',
+    path: '/company/market',
     validateSearch: validateListeningSearch,
     component: () => (
       <>
@@ -86,9 +94,9 @@ describe('The watches', () => {
   it('lists each watch, opening it', async () => {
     record();
     queryClient.setQueryData(watchesQuery.queryKey, [watch()]);
-    show('/company/listening');
+    show('/company/market');
     const row = await screen.findByTitle('Mentions of us');
-    expect(href(row)).toBe('/company/listening?watch=w1');
+    expect(href(row)).toBe('/company/market?watch=w1');
     expect(within(row).getByText('1 source')).toBeTruthy();
     expect(within(row).getByText('10 a day')).toBeTruthy();
   });
@@ -96,14 +104,14 @@ describe('The watches', () => {
   it('with none says so @s516', async () => {
     record();
     queryClient.setQueryData(watchesQuery.queryKey, []);
-    show('/company/listening');
+    show('/company/market');
     expect(await screen.findByText('No watches yet')).toBeTruthy();
   });
 
   it('the watches are searched in the address, and one not reading says so @s516', async () => {
     record();
     queryClient.setQueryData(watchesQuery.queryKey, [watch({ listening: { dot: 'hollow' } }), watch({ id: 'w2', name: 'Seed talk', trigger: { type: 'listening', sources: [], limits: [] } as Routine['trigger'] })]);
-    show('/company/listening?q=raised');
+    show('/company/market?q=raised');
     const row = await screen.findByTitle('Mentions of us');
     expect(within(row).getByText('Not reading')).toBeTruthy();
     expect(screen.queryByTitle('Seed talk')).toBeNull();
@@ -113,7 +121,7 @@ describe('The watches', () => {
   it('adds a watch, off and with no sources, and opens its sources; a paused one is marked @s516', async () => {
     const sent = record((url, method) => (method === 'POST' && url.endsWith('/api/v2/automations') ? ok(watch({ id: 'w9', name: 'Seed talk', enabled: false })) : nothing()));
     queryClient.setQueryData(watchesQuery.queryKey, [watch({ enabled: false })]);
-    const router = show('/company/listening');
+    const router = show('/company/market');
     expect((await screen.findByTitle('Mentions of us')).className).toContain('is-off');
     fireEvent.click(screen.getByRole('button', { name: 'Add watch' }));
     const dialog = await screen.findByRole('dialog', { name: 'Add watch' });
@@ -134,7 +142,7 @@ describe('One watch', () => {
       if (url.startsWith('/api/v2/listening/sources?')) return ok({ sources: [{ id: 'db-source-1', key: 'release-feed', kind: 'github', status: 'blocked' }] });
       return nothing();
     });
-    show('/company/listening?watch=w1&tab=sources');
+    show('/company/market?watch=w1&tab=sources');
     const source = within(await screen.findByTitle('sample/widgets'));
     expect(await source.findByText('Blocked')).toBeTruthy();
   });
@@ -142,7 +150,7 @@ describe('One watch', () => {
   it('its sources, and Add source puts one in its trigger @s540', async () => {
     const sent = record((url, method) => (method === 'PATCH' && url.endsWith('/automations/w1') ? ok(watch()) : nothing()));
     queryClient.setQueryData(watchQuery('w1').queryKey, watch());
-    show('/company/listening?watch=w1&tab=sources');
+    show('/company/market?watch=w1&tab=sources');
     expect(within(await screen.findByRole('region', { name: 'Sources' })).getByTitle('raised bed')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Matches' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Add source' }));
@@ -159,7 +167,7 @@ describe('One watch', () => {
   it('renamed, its rules changed, and a GitHub source added; a push source is not Tico’s @s540', async () => {
     const sent = record((url, method) => (method === 'PATCH' && url.endsWith('/automations/w1') ? ok(watch()) : nothing()));
     queryClient.setQueryData(watchQuery('w1').queryKey, watch());
-    show('/company/listening?watch=w1&tab=sources');
+    show('/company/market?watch=w1&tab=sources');
     await screen.findByRole('region', { name: 'Sources' });
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
@@ -195,9 +203,9 @@ describe('One watch', () => {
     const sent = record((url, method) => (method === 'PATCH' && url.endsWith('/automations/w1') ? ok(watch({ ends_at: new Date(2026, 11, 1).toISOString() })) : nothing()));
     queryClient.setQueryData(watchesQuery.queryKey, [watch({ ended: true, ends_at: endsAt })]);
     queryClient.setQueryData(watchQuery('w1').queryKey, watch({ ended: true, ends_at: endsAt }));
-    const router = show('/company/listening');
+    const router = show('/company/market');
     expect(within(await screen.findByTitle('Mentions of us')).getByText(ended)).toBeTruthy();
-    await router.navigate({ to: '/company/listening', search: { watch: 'w1', tab: 'sources' } });
+    await router.navigate({ to: '/company/market', search: { watch: 'w1', tab: 'sources' } });
     await screen.findByRole('region', { name: 'Sources' });
     expect(screen.getAllByText(ended).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
@@ -217,7 +225,7 @@ describe('One watch', () => {
     let refreshed = false;
     const sent = record((url) => (url.endsWith('/automations/w1') ? ok(watch(refreshed ? { ends_at: ends } : {})) : nothing()));
     queryClient.setQueryData(watchQuery('w1').queryKey, watch());
-    show('/company/listening?watch=w1&tab=sources');
+    show('/company/market?watch=w1&tab=sources');
     await screen.findByRole('region', { name: 'Sources' });
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
@@ -237,7 +245,7 @@ describe('One watch', () => {
     let n = 0;
     record((u) => (u.includes('/listening/items') ? (n++ ? ok({ items: [] }) : { status: 409, body: { error: { code: 'boom', detail: 'boom' } } }) : nothing()));
     queryClient.setQueryData(watchQuery('w1').queryKey, watch({ trigger: { type: 'listening', sources: [] } as unknown as Routine['trigger'] }));
-    show('/company/listening?watch=w1');
+    show('/company/market?watch=w1');
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('No matches yet')).toBeTruthy();
   });
@@ -254,7 +262,7 @@ describe('One watch', () => {
       return ok({ items, total: 150, counts: { kept: 150 }, next_cursor: from ? null : 'c100' });
     });
     queryClient.setQueryData(watchQuery('w1').queryKey, watch());
-    show('/company/listening?watch=w1');
+    show('/company/market?watch=w1');
     expect(await screen.findByText('Showing 100 of 150')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
     expect(await screen.findByText('Showing 150 of 150')).toBeTruthy();
@@ -272,7 +280,7 @@ describe('One watch', () => {
       return ok({ items: Array.from({ length: from ? 50 : 100 }, (_, i) => match(from + i)), total: 150, counts: { kept: 150 }, next_cursor: from ? null : 'c100' });
     });
     queryClient.setQueryData(watchQuery('w1').queryKey, watch());
-    show('/company/listening?watch=w1&match=m120');
+    show('/company/market?watch=w1&match=m120');
     expect(await screen.findByText('Text of post 120')).toBeTruthy();
   });
 
@@ -286,7 +294,7 @@ describe('One watch', () => {
       return second++ ? ok({ items: Array.from({ length: 50 }, (_, i) => match(100 + i)), total: 150, counts: { kept: 150 }, next_cursor: null }) : { status: 503, body: { error: { code: 'busy', detail: 'busy' } } };
     });
     queryClient.setQueryData(watchQuery('w1').queryKey, watch());
-    show('/company/listening?watch=w1&match=m120');
+    show('/company/market?watch=w1&match=m120');
     const retry = await screen.findByRole('button', { name: 'Try again' });
     expect(screen.getByText('Post 5')).toBeTruthy();
     expect(screen.getByText('Showing 100 of 150')).toBeTruthy();
@@ -309,8 +317,83 @@ describe('One watch', () => {
       });
     });
     queryClient.setQueryData(watchQuery('w1').queryKey, watch());
-    show('/company/listening?watch=w1&match=m1');
+    show('/company/market?watch=w1&match=m1');
     expect(await screen.findByText('Malicious payload')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Open source' })).toBeNull();
+  });
+});
+
+/** The app's own Market route and the old Listening and Strategy › Market addresses, as the route tree mounts them, with the loaders' query client. */
+function app(at: string) {
+  const root = createRootRouteWithContext<{ queryClient: typeof queryClient }>()({
+    component: () => (
+      <>
+        <Outlet />
+        <ActionsRoot dot={() => null} fold={() => {}} />
+      </>
+    ),
+  });
+  const routeTree = root.addChildren([
+    marketRoute.update({ getParentRoute: () => root, id: '/company/market', path: '/company/market' } as never),
+    oldListeningRoute.update({ getParentRoute: () => root, id: '/company/listening', path: '/company/listening' } as never),
+    strategyTabRoute.update({ getParentRoute: () => root, id: '/company/strategy_/$tab', path: '/company/strategy/$tab' } as never),
+  ]);
+  const router = createRouter({ routeTree, context: { queryClient }, history: createMemoryHistory({ initialEntries: [at] }) });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+describe("Market's address", () => {
+  it('an old Listening link opens Market with its watch, tab, match and search, replacing itself', async () => {
+    record();
+    queryClient.setQueryData(watchQuery('w1').queryKey, watch());
+    const router = app('/company/listening?watch=w1&match=m1&tab=sources&q=foo');
+    await waitFor(() => expect(router.state.location.pathname).toBe('/company/market'));
+    expect(router.state.location.search).toEqual({ watch: 'w1', tab: 'sources', match: 'm1', q: 'foo' });
+    expect(router.history.length).toBe(1);
+    const list = app('/company/listening?q=raised');
+    await waitFor(() => expect(list.state.location.pathname).toBe('/company/market'));
+    expect(list.state.location.search).toEqual({ q: 'raised' });
+  });
+
+  it("Strategy's old Market tab opens Market with its panel", async () => {
+    record();
+    const router = app('/company/strategy/market?panel=segment:s1');
+    await waitFor(() => expect(router.state.location.pathname).toBe('/company/market'));
+    expect(router.state.location.search).toEqual({ panel: 'segment:s1' });
+  });
+
+  it('?watch= opens that watch and its match in place of the market', async () => {
+    const at = new Date().toISOString();
+    record((u) =>
+      u.includes('/listening/items')
+        ? ok({ items: [{ id: 'm1', source: 'r1', site: 'Reddit', title: 'Price talk', text: 'Too dear for us', status: 'kept', created_at: at, posted_at: at }], total: 1, counts: { kept: 1 }, next_cursor: null })
+        : nothing(),
+    );
+    queryClient.setQueryData(watchQuery('w1').queryKey, watch());
+    app('/company/listening?watch=w1&match=m1');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Mentions of us' })).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('article.match-open[data-target="match:m1"]')?.textContent).toContain('Too dear for us'));
+    expect(screen.queryByRole('region', { name: 'Watches' })).toBeNull();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Market' })).toBeNull();
+  });
+
+  it('a market never set up still lists the watches to someone who is not the owner', async () => {
+    record((u) => {
+      if (u.includes('/market/entities')) return ok({ total: 0, entities: [] });
+      if (u.includes('/market/spend')) return ok({ segments: [] });
+      if (u.includes('/market/briefings/latest')) return ok({ briefing: null });
+      return nothing();
+    });
+    queryClient.setQueryData(watchesQuery.queryKey, [watch()]);
+    app('/company/market');
+    expect(await screen.findByText('Nothing here yet')).toBeTruthy();
+    const watches = screen.getByRole('region', { name: 'Watches' });
+    expect(href(within(watches).getByTitle('Mentions of us'))).toBe('/company/market?watch=w1');
+    expect(screen.getByRole('heading', { level: 1, name: 'Market' })).toBeTruthy();
   });
 });

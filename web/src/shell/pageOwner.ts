@@ -31,13 +31,13 @@ const chat = (key: string, label: string, item?: PageAt['item']): PageAt => ({ p
 
 const COMPANY: Record<string, [string, string]> = {
   strategy: ['strategy', 'Strategy'],
+  market: ['strategy', 'Market'],
   products: ['products', 'Products'],
   finance: ['finance', 'Finance'],
   growth: ['growth', 'Growth'],
   risk: ['risk', 'Risk'],
   rules: ['rules', 'Rules'],
   routines: ['automations', 'Routines'],
-  listening: ['listening', 'Listening'],
   usage: ['usage', 'Usage'],
 };
 const LIBRARY: Record<string, [string, string]> = {

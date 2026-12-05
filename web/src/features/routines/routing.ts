@@ -11,6 +11,7 @@ export {
   type MonitorRule,
   type MonitorSaveInput,
   type StagePreviewWatchRuleDraft,
+  watchesQuery,
 } from './queries';
 export { leaveWords, lockedReq, RULE_TEXT_MAX, skipBlocked, skipRuleOn, type SkipDraft } from './stageHelpers';
 export { wireWords } from './words';

@@ -270,7 +270,9 @@ const ROUTES: Record<string, [path: string, intro: string | null]> = {
   'company.finance.tsx': ['/company/finance', 'finance'],
   'company.growth.tsx': ['/company/growth', 'growth'],
   'company.index.tsx': ['/company', 'company'],
-  'company.listening.tsx': ['/company/listening', 'listening'],
+  // the old Listening address only passes on to Market
+  'company.listening.tsx': ['/company/listening', null],
+  'company.market.tsx': ['/company/market', 'market'],
   'company.products.tsx': ['/company/products', 'products'],
   'company.risk.tsx': ['/company/risk', 'risk'],
   'company.risk_.disputes.tsx': ['/company/risk/disputes', 'risk'],

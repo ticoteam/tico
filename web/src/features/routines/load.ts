@@ -92,7 +92,8 @@ export function validateListeningSearch(raw: Record<string, unknown>): Listening
   const watch = text(raw.watch);
   if (watch) out.watch = watch;
   const q = text(raw.q);
-  if (!watch && q) out.q = q;
+  // Kept beside a watch too, so an old Listening link carries all it said; one watch draws no search box.
+  if (q) out.q = q;
   if (watch && raw.tab === 'sources') out.tab = 'sources';
   const match = text(raw.match);
   if (watch && match) out.match = match;

@@ -129,7 +129,7 @@ describe('Strategy: where we play @s304', () => {
     queryClient.setQueryData(marketSpendQuery.queryKey, spend);
     show('strategy', '/company/strategy');
     const balcony = await screen.findByText('Balcony growers');
-    expect(href(balcony)).toBe('/company/strategy/market?panel=segment:sg1');
+    expect(href(balcony)).toBe('/company/market?panel=segment:sg1');
     expect(within(balcony.closest('a')!).getByText('$2.4M')).toBeTruthy();
     expect(within(screen.getByText('Gift buyers').closest('a')!).getByText('$310k')).toBeTruthy();
     expect(within(screen.getByText('Schools').closest('a')!).getByText('Not sized')).toBeTruthy();

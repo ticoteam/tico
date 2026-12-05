@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
@@ -17,9 +17,9 @@ import {
   type MarketSetupState,
   type MarketSpend,
 } from './queries';
-import { StrategyPage } from './StrategyPage';
+import { MarketPage } from './MarketPage';
 
-/* Strategy's Market tab: its figures, rows and panels, its definition and its set-up. Sample data only. */
+/* Market: its figures, rows and panels, its definition and its set-up, and the watches it carries. Sample data only. */
 
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 const toasts = vi.hoisted(() => vi.fn());
@@ -99,7 +99,7 @@ function market(over: { spend?: MarketSpend; count?: number } = {}) {
   queryClient.setQueryData(valueChainQuery.queryKey, chain);
   queryClient.setQueryData(marketCountQuery.queryKey, over.count ?? 3);
 }
-const at = (panel?: string) => `/company/strategy/market${panel ? `?panel=${panel}` : ''}`;
+const at = (panel?: string) => `/company/market${panel ? `?panel=${panel}` : ''}`;
 
 describe('Market: what buyers say @s326', () => {
   it('counts zero buyer posts today when the latest posts were yesterday', async () => {
@@ -108,7 +108,7 @@ describe('Market: what buyers say @s326', () => {
     vi.setSystemTime(new Date('2026-11-19T05:00:00Z'));
     try {
       queryClient.setQueryData<ListeningStats>(listeningStatsQuery.queryKey, { daily: [{ day: '2026-11-18', sources: { Reddit: 7 } }] });
-      show(<StrategyPage tab="market" />, at());
+      show(<MarketPage search={{}} />, at());
       const figures = await screen.findByRole('group', { name: 'Market figures' });
       expect(within(figures).getByText('Buyer posts').parentElement?.querySelector('b')?.textContent).toBe('0');
     } finally {
@@ -126,7 +126,7 @@ describe('Market: what buyers say @s326', () => {
       ],
     };
     queryClient.setQueryData(listeningStatsQuery.queryKey, stats);
-    show(<StrategyPage tab="market" />, at());
+    show(<MarketPage search={{}} />, at());
     const say = await screen.findByRole('region', { name: 'Buyers talk about' });
     const post = within(say).getByText('Mobile groomers cost too much').closest('a');
     expect(post?.getAttribute('href')).toBe('https://example.com/post/1');
@@ -139,7 +139,7 @@ describe('Market: what buyers say @s326', () => {
     serve(nothing);
     market();
     queryClient.setQueryData(listeningStatsQuery.queryKey, { recent: [] } as ListeningStats);
-    show(<StrategyPage tab="market" />, at());
+    show(<MarketPage search={{}} />, at());
     await screen.findByRole('link', { name: 'Mobile grooming' });
     expect(screen.queryByRole('region', { name: 'Buyers talk about' })).toBeNull();
   });
@@ -149,8 +149,8 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
   it('sizes the market on top, then lists segments, changes, the value chain in order and the organizations, each opening its panel', async () => {
     serve(nothing);
     market();
-    show(<StrategyPage tab="market" />, at());
-    expect(href(await screen.findByRole('link', { name: 'Mobile grooming' }))).toBe('/company/strategy/market?panel=segment:s1');
+    show(<MarketPage search={{}} />, at());
+    expect(href(await screen.findByRole('link', { name: 'Mobile grooming' }))).toBe('/company/market?panel=segment:s1');
     // where the money goes: the market's yearly spend, then each segment's
     const figures = screen.getByRole('group', { name: 'Market figures' });
     expect(figures.textContent).toContain('$48M');
@@ -159,18 +159,18 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
     expect(within(segs).getByText('$12M')).toBeTruthy();
     expect(within(segs).getByText('6.5%')).toBeTruthy();
     expect(within(segs).getByText('Not sized')).toBeTruthy();
-    expect(href(within(screen.getByRole('region', { name: 'Changes' })).getByText('Groomly raised prices'))).toBe('/company/strategy/market?panel=briefing');
+    expect(href(within(screen.getByRole('region', { name: 'Changes' })).getByText('Groomly raised prices'))).toBe('/company/market?panel=briefing');
     const layers = within(screen.getByRole('region', { name: 'How it reaches buyers' })).getAllByRole('listitem');
     expect(layers.map((l) => l.getAttribute('aria-label'))).toEqual(['Suppliers', 'Us and rivals']);
     const groomly = within(layers[1]!).getByRole('link');
-    expect(href(groomly)).toBe('/company/strategy/market?panel=player:e1');
+    expect(href(groomly)).toBe('/company/market?panel=player:e1');
     expect(groomly.textContent).toContain('$3M');
     // who we are up against: each organization with what it sells and its figure, opening its note
     const orgs = screen.getByRole('table', { name: 'Organizations' });
     const row = within(orgs).getByText('Groomly').closest('tr')!;
     expect(row.textContent).toContain('Mobile grooming');
     expect(row.textContent).toContain('$3M');
-    expect(href(within(orgs).getByText('Groomly'))).toBe('/company/strategy/market?panel=player:e1');
+    expect(href(within(orgs).getByText('Groomly'))).toBe('/company/market?panel=player:e1');
     expect(document.querySelector('a[href*="map"]')).toBeNull();
   });
 
@@ -178,21 +178,47 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
     serve(nothing);
     market({ spend: { segments: [] }, count: 0 });
     queryClient.setQueryData(marketBriefingQuery.queryKey, { briefing: null });
-    show(<StrategyPage tab="market" />, at());
+    show(<MarketPage search={{}} />, at());
     expect(await screen.findByText('Nothing here yet')).toBeTruthy();
   });
 
   it('shows the fault when Market does not load', async () => {
     serve((url) => (url.includes('/api/v2/market/') ? { status: 500, body: { detail: 'boom' } } : nothing()));
-    show(<StrategyPage tab="market" />, at());
-    expect(await screen.findByText("Strategy didn't load · server error")).toBeTruthy();
+    show(<MarketPage search={{}} />, at());
+    expect(await screen.findByText("Market didn't load · server error")).toBeTruthy();
+  });
+
+  it('keeps the watches it is given as its last section when the market is sized, never set up, or fails to load', async () => {
+    const watches = <section aria-label="Watches">Mentions of us</section>;
+    const last = () => [...document.querySelectorAll('.pk-widgets > *')].at(-1)?.getAttribute('aria-label');
+    serve(nothing);
+    market();
+    show(<MarketPage search={{}} watches={watches} />, at());
+    await screen.findByRole('link', { name: 'Mobile grooming' });
+    expect(last()).toBe('Watches');
+    cleanup();
+    queryClient.clear();
+    queryClient.setQueryData(['me'], owner);
+    market({ spend: { segments: [] }, count: 0 });
+    queryClient.setQueryData(marketBriefingQuery.queryKey, { briefing: null });
+    queryClient.setQueryData(marketSetupQuery.queryKey, { answers: { sell: '', buyers: '', competitors: '', watch: '' }, can_answer: true, skipped: false, step: 0, task: null });
+    show(<MarketPage search={{}} watches={watches} />, at());
+    await screen.findByRole('textbox', { name: 'What do you sell?' });
+    expect(last()).toBe('Watches');
+    cleanup();
+    queryClient.clear();
+    queryClient.setQueryData(['me'], person);
+    serve((url) => (url.includes('/api/v2/market/') ? { status: 500, body: { detail: 'boom' } } : nothing()));
+    show(<MarketPage search={{}} watches={watches} />, at());
+    expect(await screen.findByText(/Market didn't load/)).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Watches' })).toBeTruthy();
   });
 
   it('opens a segment: its size, estimates and organizations; the owner accepts an estimate', async () => {
     const sent = serve((_url, method) => (method === 'POST' ? { status: 200, body: { size: {} } } : nothing()));
     queryClient.setQueryData(['me'], owner);
     market();
-    show(<StrategyPage tab="market" search={{ panel: 'segment:s1' }} />, at('segment:s1'));
+    show(<MarketPage search={{ panel: 'segment:s1' }} />, at('segment:s1'));
     const panel = await screen.findByRole('complementary', { name: 'Mobile grooming' });
     expect(within(panel).getByText('Medium confidence')).toBeTruthy();
     expect(within(panel).getByText('Bottom up')).toBeTruthy();
@@ -207,7 +233,7 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
     serve((_url, method) => (method === 'POST' ? refused(403, 'forbidden') : nothing()));
     queryClient.setQueryData(['me'], owner);
     market();
-    show(<StrategyPage tab="market" search={{ panel: 'segment:s1' }} />, at('segment:s1'));
+    show(<MarketPage search={{ panel: 'segment:s1' }} />, at('segment:s1'));
     const panel = await screen.findByRole('complementary', { name: 'Mobile grooming' });
     fireEvent.click(within(panel).getByRole('button', { name: 'Accept' }));
     await waitFor(() => expect(toasts).toHaveBeenCalledWith({ text: 'Not allowed', kind: 'failed' }));
@@ -218,7 +244,7 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
     const sent = serve((_url, method) => (method === 'POST' ? { status: 200, body: {} } : nothing()));
     queryClient.setQueryData(['me'], owner);
     market();
-    show(<StrategyPage tab="market" search={{ panel: 'segment:s1' }} />, at('segment:s1'));
+    show(<MarketPage search={{ panel: 'segment:s1' }} />, at('segment:s1'));
     const panel = await screen.findByRole('complementary', { name: 'Mobile grooming' });
     expect(within(panel).queryByText('vans_per_city')).toBeNull();
     fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Vans per city' }), { target: { value: '5000' } });
@@ -230,7 +256,7 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
     serve((_url, method) => (method === 'POST' ? refused(403, 'forbidden') : nothing()));
     queryClient.setQueryData(['me'], owner);
     market();
-    show(<StrategyPage tab="market" search={{ panel: 'segment:s1' }} />, at('segment:s1'));
+    show(<MarketPage search={{ panel: 'segment:s1' }} />, at('segment:s1'));
     const panel = await screen.findByRole('complementary', { name: 'Mobile grooming' });
     fireEvent.change(within(panel).getByRole('spinbutton', { name: 'Vans per city' }), { target: { value: '5000' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Save' }));
@@ -241,7 +267,7 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
   it('reads the week’s briefing in full, with the bets it touches', async () => {
     serve(nothing);
     market();
-    show(<StrategyPage tab="market" search={{ panel: 'briefing' }} />, at('briefing'));
+    show(<MarketPage search={{ panel: 'briefing' }} />, at('briefing'));
     const panel = await screen.findByRole('complementary', { name: 'Week of Nov 9' });
     expect(within(panel).getByText('Bet 1')).toBeTruthy();
     expect(within(panel).getByText('Win mobile grooming')).toBeTruthy();
@@ -257,12 +283,12 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
     };
     serve((url) => (url.includes('/market/entities/e1') ? { status: 200, body: note } : nothing()));
     market();
-    show(<StrategyPage tab="market" search={{ panel: 'player:e1' }} />, at('player:e1'));
+    show(<MarketPage search={{ panel: 'player:e1' }} />, at('player:e1'));
     const panel = await screen.findByRole('complementary', { name: 'Groomly' });
     expect(await within(panel).findByText('Mobile grooming vans.')).toBeTruthy();
     expect(within(panel).getByText('Groomly Inc')).toBeTruthy();
     expect(within(panel).getByText('competes with')).toBeTruthy();
-    expect(href(within(panel).getByText('Wagz'))).toBe('/company/strategy/market?panel=player:e4');
+    expect(href(within(panel).getByText('Wagz'))).toBe('/company/market?panel=player:e4');
     expect(within(panel).getByText('They lead on price.')).toBeTruthy();
   });
 
@@ -271,7 +297,7 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
     const note = { entity: { id: 'e1', name: 'Groomly', type: 'company', summary: 'Mobile grooming vans.' }, edges: {}, evidence: [], neighbors: [] };
     serve((url) => (url.includes('/market/entities/e1') ? (refuse ? { status: 403, body: { error: { code: 'forbidden', detail: 'No.' } } } : { status: 200, body: note }) : nothing()));
     market();
-    show(<StrategyPage tab="market" search={{ panel: 'player:e1' }} />, at('player:e1'));
+    show(<MarketPage search={{ panel: 'player:e1' }} />, at('player:e1'));
     expect(await screen.findByText('Mobile grooming vans.')).toBeTruthy();
     refuse = true;
     await act(() => queryClient.refetchQueries({ queryKey: marketNoteQuery('e1').queryKey }));
@@ -282,7 +308,7 @@ describe('Market @s302 @s319 @s320 @s324 @s325 @s357 @s360 @s361', () => {
   it('says so when a note does not load', async () => {
     serve(nothing);
     market();
-    show(<StrategyPage tab="market" search={{ panel: 'player:e9' }} />, at('player:e9'));
+    show(<MarketPage search={{ panel: 'player:e9' }} />, at('player:e9'));
     expect(await screen.findByText("The note didn't load · not found")).toBeTruthy();
   });
 });
@@ -291,7 +317,7 @@ describe('Market definition @s358 @s359', () => {
   it('shows what a sized market counts, its shared parameters in words, never their keys', async () => {
     serve(nothing);
     market();
-    show(<StrategyPage tab="market" search={{ panel: 'definition' }} />, at('definition'));
+    show(<MarketPage search={{ panel: 'definition' }} />, at('definition'));
     const panel = await screen.findByRole('complementary', { name: 'Definition' });
     expect(within(panel).getByText('What Ohio dog owners spend on grooming')).toBeTruthy();
     expect(within(panel).getByText('Ohio')).toBeTruthy();
@@ -307,7 +333,7 @@ describe('Market definition @s358 @s359', () => {
     const sent = serve((_url, method) => (method === 'POST' ? { status: 200, body: { task_id: 't1', sizing: { id: 't1', turn: 'bot' } } } : nothing()));
     queryClient.setQueryData(['me'], owner);
     market({ spend: { segments: [] } });
-    show(<StrategyPage tab="market" search={{ panel: 'definition' }} />, at('definition'));
+    show(<MarketPage search={{ panel: 'definition' }} />, at('definition'));
     const panel = await screen.findByRole('complementary', { name: 'Definition' });
     expect(within(panel).getByText('Not defined yet')).toBeTruthy();
     fireEvent.change(within(panel).getByRole('textbox', { name: 'The market in a sentence' }), { target: { value: 'What Ohio dog owners spend on grooming' } });
@@ -320,7 +346,7 @@ describe('Market definition @s358 @s359', () => {
     serve((_url, method) => (method === 'POST' ? refused(409, 'librarian') : nothing()));
     queryClient.setQueryData(['me'], owner);
     market({ spend: { segments: [] } });
-    show(<StrategyPage tab="market" search={{ panel: 'definition' }} />, at('definition'));
+    show(<MarketPage search={{ panel: 'definition' }} />, at('definition'));
     const panel = await screen.findByRole('complementary', { name: 'Definition' });
     fireEvent.change(within(panel).getByRole('textbox', { name: 'The market in a sentence' }), { target: { value: 'Grooming' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Size it' }));
@@ -340,7 +366,7 @@ describe('Market set-up @s329', () => {
   it('asks the owner the first question, and keeps the answer on Next', async () => {
     const sent = serve((_url, method) => (method === 'POST' ? { status: 200, body: setup({ step: 1, answers: { sell: 'https://example.com', buyers: '', competitors: '', watch: '' } }) } : nothing()));
     blank(setup());
-    show(<StrategyPage tab="market" />, at());
+    show(<MarketPage search={{}} />, at());
     fireEvent.change(await screen.findByRole('textbox', { name: 'What do you sell?' }), { target: { value: 'https://example.com' } });
     expect(screen.getByText(/1 of 4/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
@@ -351,7 +377,7 @@ describe('Market set-up @s329', () => {
   it('asks for what they sell before starting the research', async () => {
     const sent = serve(nothing);
     blank(setup({ step: 3 }));
-    show(<StrategyPage tab="market" />, at());
+    show(<MarketPage search={{}} />, at());
     fireEvent.click(await screen.findByRole('button', { name: 'Start research' }));
     expect(await screen.findByText('Say what you sell')).toBeTruthy();
     expect(sent).toEqual([]);
@@ -360,7 +386,7 @@ describe('Market set-up @s329', () => {
   it('says the research is under way once filed, and waits with Continue when set aside', async () => {
     serve(nothing);
     blank(setup({ task: { id: 't7', status: 'open', created_at: '2026-11-19T10:00:00Z' } }));
-    show(<StrategyPage tab="market" />, at());
+    show(<MarketPage search={{}} />, at());
     expect(await screen.findByText('Researching your market')).toBeTruthy();
     expect(href(screen.getByText('View task'))).toBe('/task/t7');
   });
@@ -368,7 +394,7 @@ describe('Market set-up @s329', () => {
   it('shows how many were answered when set aside', async () => {
     serve(nothing);
     blank(setup({ skipped: true, answers: { sell: 'Grooming', buyers: '', competitors: '', watch: '' } }));
-    show(<StrategyPage tab="market" />, at());
+    show(<MarketPage search={{}} />, at());
     expect(await screen.findByText('1 of 4 answered')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Continue' })).toBeTruthy();
   });
@@ -376,7 +402,7 @@ describe('Market set-up @s329', () => {
   it('says when the Librarian is not running to start the research', async () => {
     serve((_url, method) => (method === 'POST' ? refused(409, 'librarian') : nothing()));
     blank(setup({ step: 3, answers: { sell: 'Grooming', buyers: '', competitors: '', watch: '' } }));
-    show(<StrategyPage tab="market" />, at());
+    show(<MarketPage search={{}} />, at());
     fireEvent.click(await screen.findByRole('button', { name: 'Start research' }));
     await waitFor(() => expect(toasts).toHaveBeenCalledWith({ text: 'The Librarian is not running yet', kind: 'failed' }));
   });
@@ -409,7 +435,7 @@ describe('Market external URL validation', () => {
       recent: [{ item_id: 'p1', text: 'Unsafe post', source: 'Reddit', url: 'javascript:alert(3)' }],
     });
 
-    show(<StrategyPage tab="market" search={{ panel: 'segment:s1' }} />, at('segment:s1'));
+    show(<MarketPage search={{ panel: 'segment:s1' }} />, at('segment:s1'));
     expect(await screen.findByText('Quoted figure')).toBeTruthy();
     expect(screen.getByText('Unsafe post')).toBeTruthy();
 

@@ -252,11 +252,11 @@ const tabHrefs = (name: string) =>
 describe('Tabs', () => {
   it('sends every Strategy and Risk tab to an address the app has; an empty Risk list says so', async () => {
     serve((url) => (url.includes('/api/v2/risks') ? ok({ risks: [] }) : ok({ matters: [], next_offset: null })));
-    show(<StrategyPage tab="market" />, '/company/strategy/market');
+    show(<StrategyPage tab="brand" />, '/company/strategy/brand');
     await screen.findByRole('navigation', { name: 'Strategy pages' });
     const strategy = tabHrefs('Strategy');
     // Goals are on Alignment now, not a Strategy tab
-    expect(strategy).toHaveLength(5);
+    expect(strategy).toHaveLength(4);
     expect(strategy.some((h) => h.includes('goals'))).toBe(false);
     // Budget is the agents' spend limits, in Usage (old #/strategy/budget)
     expect(strategy).toContain('/limits');

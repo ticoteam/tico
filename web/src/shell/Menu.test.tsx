@@ -156,7 +156,7 @@ describe('Menu', () => {
 
   it('opens the Company fold on a company page, with its pages, and keeps the Library shut @s1198', async () => {
     const nav = await show({}, '/company/finance');
-    for (const name of ['Strategy', 'Finance', 'Growth', 'Products', 'Risk', 'Routines', 'Listening', 'Rules', 'Usage'])
+    for (const name of ['Strategy', 'Finance', 'Growth', 'Products', 'Risk', 'Routines', 'Market', 'Rules', 'Usage'])
       expect(within(nav).getByRole('link', { name }).getAttribute('href')).toBe(`/company/${name.toLowerCase()}`);
     expect(within(nav).getByRole('link', { name: 'Finance' }).getAttribute('aria-current')).toBe('page');
     expect(within(nav).queryByRole('link', { name: 'Docs' })).toBeNull();
@@ -217,7 +217,7 @@ describe('Menu', () => {
       fireEvent.click(await m.nav().findByRole('button', { name: 'Company', expanded: true }));
       const before = m.shape();
       expect(m.nav().queryByRole('link', { name: 'Strategy' })).toBeNull();
-      await m.go('/company/strategy/market');
+      await m.go('/company/market');
       expect(m.nav().getByRole('button', { name: 'Company', expanded: false }).getAttribute('aria-current')).toBe('page');
       expect(m.nav().queryByRole('link', { name: 'Strategy' })).toBeNull();
       expect(m.shape()).toEqual(before);

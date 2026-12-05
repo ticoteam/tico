@@ -5,9 +5,10 @@ market and the numbers, and makes the org chart and the goals follow from them. 
 summary every bot reads on every run, three to five **bets**, where the team plays in its market, its competitors,
 related news, and its sections. The owner writes it, and
 each save is live; the [Strategy Owner](strategy-bot.md) proposes; the [Librarian](librarian.md) keeps the evidence under it current.
-**Market** is a tab of the section (`#/strategy/market`; `#/market` redirects there), unchanged in what it does.
+**Market** is its own page under Company (`/company/market`; `#/market`, `#/strategy/market` and
+`/company/strategy/market` redirect there), and Listening's watches are its last section.
 
-**The Market page.** The Market tab is one page that reads top to bottom. Under the market's name are three tiles:
+**The Market page.** Market is one page that reads top to bottom. Under the market's name are three tiles:
 yearly spend (with its growth, and **Sure** or **Estimated**), the fastest-growing segment, and our share of the
 spend. Then five questions, each with a one-line answer the Librarian writes with the briefing
 ([Market briefing](market-briefing.md)), and each left out when there is nothing to show:
@@ -19,12 +20,13 @@ spend. Then five questions, each with a one-line answer the Librarian writes wit
 - **Who are we up against?** The players in the segments with what they sell, their revenue and share where known, and
   the briefing's last word on each. A row opens the player's note.
 - **How does it reach buyers?** The value chain, with spend or revenue on each node where known.
-- **What are buyers saying?** The items Listening sent: how many a day, and the newest. Sources, rules and rate
-  limits are set under [Listening](listening.md), not here.
+- **What are buyers saying?** The items Listening sent: how many a day, and the newest.
+- **Watches.** Listening's watches, with **+** to add one. A watch opens in Market's place (`/company/market?watch=<id>`);
+  its sources, rules and rate limits are set there ([Listening](listening.md)).
 
 **Open map** opens the graph and its notes (`#/strategy/market/map`); a note link opens the map at that note. The old
 view addresses (`#/strategy/market/briefing`, `/spend`, `/buyers`, `/growth`, `/value-chain`, `/listening`) open the page
-at their question (`/listening` opens Listening), and `/players` opens the map. How the market is defined, cut into segments and sized is in
+at their question (`/listening` opens Market's watches), and `/players` opens the map. How the market is defined, cut into segments and sized is in
 [Librarian](librarian.md#market-spend).
 
 Three activities make one loop:

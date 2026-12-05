@@ -20,7 +20,7 @@ const OLD: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string | null
   [/^#\/tasks\/?$/, () => '/tasks'],
   [/^#\/tasks\/([^/?#]+)$/, (m) => `/task/${m[1]}`],
   [/^#\/usage$/, () => '/company/usage'],
-  [/^#\/listening$/, () => '/company/listening'],
+  [/^#\/listening$/, () => '/company/market'],
   [/^#\/changelog$/, () => '/settings/changelog'],
   // Settings › General's Repositories card, landed on (SettingsPage `open`): Health's "Choose a repository".
   [/^#\/settings\/general\/set-repos$/, () => '/settings/general?open=set-repos'],

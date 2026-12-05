@@ -9,7 +9,7 @@ import { MenuItem } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { Table, Td, Th, Tr } from '@/kit/Table';
 import { fmtAge, fmtDate } from '@/lib';
-import { Dashboard, faultHides, type Figure, FiguresStrip, PageMore, type PageTab, ReadFault, Section, SidePanel } from '@/pagekinds';
+import { Dashboard, faultHides, type Figure, FiguresStrip, PageMore, ReadFault, Section, SidePanel } from '@/pagekinds';
 import { Go, PanelLink, useDo, usdShort } from './parts';
 import {
   listeningStatsQuery,
@@ -36,9 +36,12 @@ import {
    in it, then what buyers talk about (Listening's newest posts, each opening where it was written). A row opens its
    panel: `?panel=segment:<id>`, `player:<entity id>` (an organization's note), `briefing` (the week's briefing in
    full) and `definition` (what the market counts, and the owner's sentence that sizes it). A market
-   never set up asks the owner Market's four questions instead. The map and its lenses are gone: nothing links there. */
+   never set up asks the owner Market's four questions instead. The map and its lenses are gone: nothing links there.
+   Listening's watches come in from the route as the last widget (`watches`): this feature never imports Routines,
+   which imports it. They show in every state but loading, so a market with nothing in it or a failed read still lists
+   them. */
 
-type Head = { title: string; path: string; tabs: readonly PageTab[]; className: string };
+const head = { title: 'Market', path: '/company/market', className: 'co' };
 
 const METHODS: Record<string, string> = { top_down: 'Top down', bottom_up: 'Bottom up', player_sum: 'Player sum', owner: 'Owner' };
 const KINDS: Record<string, string> = { reported: 'Reported', estimated: 'Estimated', claimed: 'Claimed' };
@@ -49,7 +52,7 @@ const OPEN_TASK = (status: unknown) => typeof status === 'string' && !['done', '
 const range = (r: { low_usd?: number | null; high_usd?: number | null }) => (r.low_usd != null && r.high_usd != null ? `${usdShort(r.low_usd)} to ${usdShort(r.high_usd)}` : '');
 export const spendOf = (s: MarketSegment) => s.size?.spend_usd ?? s.rolled_usd?.spend_usd ?? null;
 
-export function MarketTab({ head, search }: { head: Head; search: { panel?: string } }) {
+export function MarketPage({ search, watches }: { search: { panel?: string }; watches?: ReactNode }) {
   const owner = useQuery(meQuery).data?.role === 'owner';
   const spend = useQuery(marketSpendQuery);
   const brief = useQuery(marketBriefingQuery);
@@ -80,7 +83,8 @@ export function MarketTab({ head, search }: { head: Head; search: { panel?: stri
   ];
   const pending = (spend.isPending && brief.isPending) || (blank && owner && setup.isPending);
   const failed = spend.isError && brief.isError;
-  const state = pending ? 'loading' : failed ? 'fault' : blank && !owner ? 'empty' : 'ready';
+  // With the watches on the page, an empty market or a failed read says so in place of the market's widgets.
+  const state = pending ? 'loading' : watches ? 'ready' : failed ? 'fault' : blank && !owner ? 'empty' : 'ready';
   const seg = kind === 'segment' ? segs.find((s) => s.id === ref) : undefined;
   return (
     <Dashboard
@@ -97,8 +101,18 @@ export function MarketTab({ head, search }: { head: Head; search: { panel?: stri
       figures={!blank && figures.length > 0 && <FiguresStrip figures={figures} label="Market figures" />}
       chart={!blank && daily.length > 1 && <PostsChart daily={daily} />}
       widgets={
-        blank ? (
-          setup.data && <SetUp setup={setup.data} />
+        failed ? (
+          <>
+            <p className="none">
+              <ReadFault what="Market" reads={[spend, brief]} inline />
+            </p>
+            {watches}
+          </>
+        ) : blank ? (
+          <>
+            {owner ? setup.data && <SetUp setup={setup.data} /> : <p className="none">Nothing here yet</p>}
+            {watches}
+          </>
         ) : (
           <>
             {segs.length > 0 && <Segments segs={segs} open={seg?.id} />}
@@ -139,6 +153,7 @@ export function MarketTab({ head, search }: { head: Head; search: { panel?: stri
               </Section>
             )}
             <BuyersSay posts={posts.data?.recent ?? []} />
+            {watches}
           </>
         )
       }

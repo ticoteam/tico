@@ -13,7 +13,9 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'company.finance.tsx': ['/company/finance', 'finance', 'page'],
   'company.growth.tsx': ['/company/growth', 'growth', 'page'],
   'company.index.tsx': ['/company', 'company', 'page'],
-  'company.listening.tsx': ['/company/listening', 'listening', 'page'],
+  // the old Listening address: it only passes on to Market
+  'company.listening.tsx': ['/company/listening', 'company', 'page'],
+  'company.market.tsx': ['/company/market', 'strategy', 'page'],
   'company.products.tsx': ['/company/products', 'products', 'page'],
   'company.risk.tsx': ['/company/risk', 'risk', 'page'],
   'company.risk_.disputes.tsx': ['/company/risk/disputes', 'risk', 'page'],
@@ -21,7 +23,7 @@ const ROUTES: Record<string, [path: string, page: string, owner: 'page' | 'tico'
   'company.rules.tsx': ['/company/rules', 'rules', 'page'],
   'company.rules_.links.tsx': ['/company/rules/links', 'rules', 'page'],
   'company.strategy.tsx': ['/company/strategy', 'strategy', 'page'],
-  'company.strategy_.$tab.tsx': ['/company/strategy/market', 'strategy', 'page'],
+  'company.strategy_.$tab.tsx': ['/company/strategy/brand', 'strategy', 'page'],
   'company.usage.tsx': ['/company/usage', 'usage', 'page'],
   // old Flow links: they only pass on, to the task and to Needs you
   'flow.$task.tsx': ['/flow/t1', 'flow', null],

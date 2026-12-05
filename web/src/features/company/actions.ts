@@ -36,7 +36,7 @@ const day = z.string().check(z.regex(/^\d{4}-\d{2}-\d{2}$/), z.describe('a date,
 
 const ALIGNMENT = '/alignment';
 const BRAND = '/company/strategy/brand';
-const MARKET = '/company/strategy/market';
+const MARKET = '/company/market';
 const ORG = '/company/strategy/org';
 const go = (router: AnyRouter, to: string, search: Record<string, string> = {}) => router.navigate({ to, search });
 

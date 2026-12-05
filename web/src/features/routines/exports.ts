@@ -1,7 +1,7 @@
 // Routines, Rules and Listening: the only file other code imports from this feature.
 export { RoutinesPage, type RoutinesSearch } from './RoutinesPage';
 export { RulesPage, type RulesSearch } from './RulesPage';
-export { ListeningPage, type ListeningSearch } from './ListeningPage';
+export { ListeningPage, WatchesSection, type ListeningSearch } from './ListeningPage';
 export { leaveWords, lockedReq, RULE_TEXT_MAX, skipBlocked, skipRuleOn, StageRules, type SkipDraft, type StageEdits, type StageLeave } from './StageRules';
 export { wireWords } from './words';
 export {
