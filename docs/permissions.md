@@ -685,7 +685,7 @@ it as one sentence and the link.
 **Checking the result.** A model change answers with `readiness` (`backend/readiness.py` `can_run`, the one check
 behind a prepared change, `POST bots/<slug>/model` and Health): whether **this bot** can run the new runtime on its
 computer, judged by its computer's login for that runtime, its own API-key Credential for the runtimes that take one
-per bot (Gemini CLI, Pi). Another bot's missing key never blocks it.
+per bot (pi). Another bot's missing key never blocks it.
 `can_run` is true, false (with `fix` and `link`), or null when nothing says (offline, an older computer). A bot an
 external agent runs (Hermes, OpenClaw, Grok Bot) answers `applicable: false`: no computer check applies. A change is
 refused only on false. `reported` turns true once the bot's own readiness row reflects the new runtime, after the

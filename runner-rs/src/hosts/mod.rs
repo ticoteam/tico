@@ -6,16 +6,13 @@
 //! status {state}, tokens {input, output, total, usage{input, cached, output}}, rate_limits, error, diagnostic.
 
 mod acp;
-pub mod acp_host;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub(crate) mod codex_limits;
 pub mod codex_models;
-pub mod copilot;
 pub mod failure;
-pub mod gemini;
-pub mod grok;
+pub mod grants;
 mod hub_paths;
 #[cfg(test)]
 mod isolationtests;
@@ -1174,33 +1171,28 @@ pub enum Host {
     Codex(codex::CodexHost),
     Antigravity(antigravity::AntigravityHost),
     Pi(pi::PiHost),
-    /// A CLI whose manifest says `protocol = "acp"` (Grok Build, the Gemini CLI, Cursor's agent), on the generic ACP
-    /// host.
-    Acp(acp_host::AcpHost),
 }
 
 impl Host {
     /// Whether the newest turn ran on a harness process already running: one pi's pool or the session keeper
-    /// (crate::keeper: Antigravity's, Codex's and Claude's) held. Every other harness starts a process for each turn.
+    /// (crate::keeper: Antigravity's, Codex's and Claude's) held.
     pub fn warm(&self) -> bool {
         match self {
             Host::Pi(h) => h.warm(),
             Host::Antigravity(h) => h.warm(),
             Host::Codex(h) => h.warm(),
             Host::Claude(h) => h.warm(),
-            _ => false,
         }
     }
 
     /// The launch scopes of the processes this attempt ran on that an earlier one may have started (crate::keeper,
-    /// pi's pool), for `turn_limits::oom_failure`. Every other harness's processes are this attempt's own.
+    /// pi's pool), for `turn_limits::oom_failure`.
     pub fn kept_scopes(&self) -> Vec<String> {
         match self {
             Host::Antigravity(h) => h.scopes(),
             Host::Pi(h) => h.scopes(),
             Host::Codex(h) => h.scopes(),
             Host::Claude(h) => h.scopes(),
-            _ => vec![],
         }
     }
 
@@ -1210,7 +1202,6 @@ impl Host {
             Host::Codex(h) => h.track_allocation(turn),
             Host::Antigravity(h) => h.track_allocation(turn),
             Host::Pi(h) => h.track_allocation(turn),
-            Host::Acp(h) => h.track_allocation(turn),
         }
     }
 
@@ -1248,10 +1239,6 @@ impl Host {
                 h.start();
                 Ok(())
             }
-            Host::Acp(h) => {
-                h.start();
-                Ok(())
-            }
         }
     }
 
@@ -1261,7 +1248,6 @@ impl Host {
             Host::Codex(h) => h.stop().await,
             Host::Antigravity(h) => h.stop().await,
             Host::Pi(h) => h.stop().await,
-            Host::Acp(h) => h.stop().await,
         }
     }
 
@@ -1271,7 +1257,6 @@ impl Host {
             Host::Codex(h) => h.alive(),
             Host::Antigravity(h) => h.alive(),
             Host::Pi(h) => h.alive(),
-            Host::Acp(h) => h.alive(),
         }
     }
 
@@ -1282,7 +1267,6 @@ impl Host {
             Host::Codex(_) => "codex",
             Host::Antigravity(_) => "antigravity",
             Host::Pi(_) => "pi",
-            Host::Acp(h) => h.runtime(),
         }
     }
 
@@ -1292,7 +1276,6 @@ impl Host {
         crate::harness_tools::caps(self.runtime()).steer
             && match self {
                 Host::Claude(h) => h.supports_steer(),
-                Host::Acp(h) => h.can_steer(),
                 _ => true,
             }
     }
@@ -1303,7 +1286,6 @@ impl Host {
             Host::Codex(h) => h.start_thread(bot, settings).await,
             Host::Antigravity(h) => Ok(h.start_thread(settings)),
             Host::Pi(h) => Ok(h.start_thread(settings)),
-            Host::Acp(h) => h.start_thread(bot, settings).await,
         }
     }
 
@@ -1331,7 +1313,6 @@ impl Host {
             Host::Codex(h) => h.resume_thread(thread_id, settings).await,
             Host::Antigravity(h) => h.resume_thread(thread_id, settings),
             Host::Pi(h) => Ok(h.resume_thread(thread_id, settings)),
-            Host::Acp(h) => h.resume_thread(thread_id, settings).await,
         }
     }
 
@@ -1349,7 +1330,6 @@ impl Host {
             Host::Codex(h) => h.start_turn(thread_id, text, effort).await,
             Host::Antigravity(h) => h.start_turn(thread_id, text, effort).await,
             Host::Pi(h) => h.start_turn(thread_id, text, effort).await,
-            Host::Acp(h) => h.start_turn(thread_id, text).await,
         }
     }
 
@@ -1359,7 +1339,6 @@ impl Host {
             Host::Codex(h) => h.steer(thread_id, turn_id, text).await,
             Host::Antigravity(h) => h.steer(thread_id, turn_id, text).await,
             Host::Pi(h) => h.steer(thread_id, turn_id, text).await,
-            Host::Acp(h) => h.steer(thread_id, turn_id, text).await,
         }
     }
 
@@ -1374,7 +1353,6 @@ impl Host {
             Host::Codex(h) => return h.interrupt(thread_id, turn_id).await.map(|()| vec![]),
             Host::Antigravity(h) => h.interrupt().await,
             Host::Pi(h) => return Ok(h.interrupt(turn_id).await),
-            Host::Acp(h) => return h.interrupt(thread_id).await.map(|()| vec![]),
         }
         Ok(vec![])
     }
@@ -2249,11 +2227,6 @@ pub(crate) mod tests {
             bot_key_problem("pi", &pi("tico-medium-1.0"), "none", &grants),
             None
         );
-        let gemini = json!({"runtime": "gemini", "harness": "gemini", "model": "gemini-3.7-flash"});
-        assert_eq!(
-            bot_key_problem("gemini", &gemini, "has", &grants),
-            Some("Gemini API key required".into())
-        );
         // Antigravity signs in with a Google account, not a key here.
         let antigravity =
             json!({"runtime": "antigravity", "harness": "antigravity", "model": "gemini-4-neon"});
@@ -2343,9 +2316,7 @@ pub async fn probe_goals(
 /// `sign_in_status.check = "bot-key"`: every bot that runs this host holds its key grant.
 pub fn bot_key_sign_in(runtime: &str, assignments: &[Value]) -> (&'static str, String) {
     match runtime {
-        "gemini" => gemini::sign_in(assignments),
         "pi" => pi::sign_in(assignments),
-        "copilot" => copilot::sign_in(assignments),
         _ => ("unknown", "This harness's key cannot be checked".into()),
     }
 }
@@ -2358,46 +2329,10 @@ pub fn bot_key_problem(
     bot: &str,
     grants: &Map<String, Value>,
 ) -> Option<String> {
-    let (key, label) = match runtime {
-        "gemini" => (
-            gemini::uses_gemini_cli(config).then_some("GEMINI_API_KEY")?,
-            "Gemini",
-        ),
-        "pi" => (
-            pi::needs_grant(config).then_some("OPENROUTER_API_KEY")?,
-            "OpenRouter",
-        ),
-        "copilot" => {
-            return (!gemini::has_grant_in(grants, bot, copilot::KEY))
-                .then(|| "GitHub Copilot token required".to_string())
-        }
-        _ => return None,
-    };
-    (!gemini::has_grant_in(grants, bot, key)).then(|| format!("{label} API key required"))
-}
-
-/// Before an ACP CLI's agent starts, and before each thread opens on it: the CLI's own state in `home`, and what it
-/// needs in `env` to read it (the Gemini CLI's settings file). Err says why the bot cannot run it.
-pub fn prepare_agent(
-    runtime: &str,
-    home: &std::path::Path,
-    model: &str,
-    settings: &Settings,
-    env: &mut Env,
-) -> Result<(), String> {
-    match runtime {
-        "gemini" => gemini::prepare_agent(home, model, settings, env),
-        "copilot" => copilot::prepare_agent(home, env),
-        _ => Ok(()),
-    }
-}
-
-/// Hand a host's default computer-login store to the account that runs its CLI. Profile homes have their own handoff.
-pub fn prepare_login_home(runtime: &str, env: &Env) {
-    match runtime {
-        "grok" => grok::prepare_home(env),
-        _ => {}
-    }
+    (runtime == "pi"
+        && pi::needs_grant(config)
+        && !grants::has_grant_in(grants, bot, "OPENROUTER_API_KEY"))
+    .then(|| "OpenRouter API key required".to_string())
 }
 
 /// A runtime's version the probe just read, for a host that keeps per-version facts (Claude Code's features): read
@@ -2420,22 +2355,6 @@ pub fn version_stamp(runtime: &str) -> Option<String> {
         .flatten()
 }
 
-/// `sign_in_status.check = "file"`: whether the host's login file is there in `env` (None: not readable).
-pub fn file_signed_in(runtime: &str, env: &Env) -> Option<bool> {
-    match runtime {
-        "grok" => grok::signed_in(env),
-        _ => None,
-    }
-}
-
-/// A file-backed host can distinguish a subscription from a saved API-key login.
-pub fn file_sign_in_detail(runtime: &str, env: &Env) -> Option<&'static str> {
-    match runtime {
-        "grok" => grok::sign_in_detail(env),
-        _ => None,
-    }
-}
-
 /// `model_list = "host"`: the models the host offers (for a profile's own login where that matters), at the version the
 /// readiness probe read (`version`, its `--version` line).
 pub fn models(
@@ -2447,10 +2366,7 @@ pub fn models(
         "codex" => crate::readiness::codex_models(profile.and_then(|p| p.home("codex"))),
         "claude" => claude::models(version),
         "pi" => pi::model_names(),
-        // An ACP CLI's own list, from its manifest's `[acp.models]` (the Gemini CLI's, Cursor's).
-        other => crate::harness_tools::acp_spec(other)
-            .map(|spec| spec.model_names())
-            .unwrap_or_default(),
+        _ => vec![],
     }
 }
 

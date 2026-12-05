@@ -56,7 +56,7 @@ CHOICES = {
     "account": ("", "status-json", "app-server"),
     "model_list": ("", "host", "command"),
 }
-CHECKS = ("none", "command", "json", "file", "bot-key")
+CHECKS = ("none", "command", "json", "bot-key")
 TRANSPORTS = ("http", "sse")
 
 

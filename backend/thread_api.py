@@ -1902,22 +1902,7 @@ def say(request: Request, deps: Injected, body: M.MessageCreate):
     who = request.state.identity
     rc = s.message_checks(who, body, retry=s.saved_retry(request, who))
 
-    def legacy_body(c, receipt):
-        # Older checks hashed a bot's resolved Home. Use its saved destination:
-        # a retry must not create a Home or follow today's recipient routing.
-        if (
-            (H.is_human(who.actor) and not body.conversation_id)
-            or not isinstance(receipt, dict)
-            or receipt.get("sender_id") != who.actor
-            or not receipt.get("conversation_id")
-        ):
-            return None
-        cid = receipt["conversation_id"]
-        if body.conversation_id and s.named_destination(c, who, body, create=False) != cid:
-            return None
-        return {**body.model_dump(), "conversation_id": cid}
-
-    return deps.mutate(request, body, lambda c: s.message_write(c, who, body, rc), retry_body=legacy_body)
+    return deps.mutate(request, body, lambda c: s.message_write(c, who, body, rc))
 
 
 @messages_router.post(

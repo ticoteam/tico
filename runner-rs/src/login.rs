@@ -1013,19 +1013,6 @@ fn sign_in_status(runtime: &str, exe: &str, env: &Env) -> Option<(bool, String)>
                 },
             ))
         }
-        // No status command: the login file in this sign-in's config folder is the sign-in, as readiness checks it.
-        "file" => crate::hosts::file_signed_in(runtime, env).map(|on| {
-            (
-                on,
-                if on {
-                    crate::hosts::file_sign_in_detail(runtime, env)
-                        .map(String::from)
-                        .unwrap_or(status.ready_detail)
-                } else {
-                    String::new()
-                },
-            )
-        }),
         _ => None,
     }
 }
@@ -1207,7 +1194,6 @@ fn login_env(
         Some(p) => p.environment(runtime, &process),
         None => process,
     };
-    crate::hosts::prepare_login_home(runtime, &env);
     if profile.as_ref().is_some_and(|p| !p.share_operator) {
         for key in crate::harness_tools::api_key_env(runtime) {
             env.remove(&key);

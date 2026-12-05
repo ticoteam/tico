@@ -19,8 +19,8 @@ def set_task_model(api, choice, bot="ops", expected=200):
 
 
 def ops_on_sonnet(api):
-    """ops on Claude Sonnet at high effort, on a computer signed in to Claude and Grok."""
-    company(api, "anthropic", "xai")
+    """ops on Claude Sonnet at high effort, on a computer signed in to Claude and Antigravity."""
+    company(api, "anthropic", "google")
     with api.app.state.store.transaction() as c:
         config = BS.read(c, 'ops')
         config.update(runtime="claude", harness="claude", model="claude-sonnet-5-5", reasoning_effort="high")

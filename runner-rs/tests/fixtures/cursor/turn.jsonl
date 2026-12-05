@@ -1,5 +1,0 @@
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Checking the files."},"messageId":"msg-1"}}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"tool_1","title":"Read AGENT.md","kind":"read","status":"pending","rawInput":{"path":"AGENT.md"}}}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tool_1","status":"completed"}}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Acme reply."},"messageId":"msg-2"}}}
-{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}

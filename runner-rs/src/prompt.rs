@@ -440,9 +440,9 @@ pub fn before_header(attempt: &Value, text: &str, notes: &str) -> String {
 }
 
 /// Whether a runtime's harness loads the repository's AGENTS.md by itself at the start of a session, as Claude Code,
-/// Codex, Cursor and pi do; any other is told to read it.
+/// Codex and pi do; any other is told to read it.
 pub fn loads_agents_md(runtime: &str) -> bool {
-    matches!(runtime, "" | "claude" | "codex" | "cursor" | "pi")
+    matches!(runtime, "" | "claude" | "codex" | "pi")
 }
 
 /// One line per tool the turn calls through the Tico proxy (crate::env `ProxiedTool`): where to call and what to
@@ -975,7 +975,7 @@ mod tests {
         for attempt in [
             json!({"id": "a", "bot": "ops"}),
             json!({"id": "a", "bot": "ops", "make_page": {"task": {"id": "t1"}}}),
-            json!({"id": "a", "bot": "designer", "config": {"runtime": "cursor"}}),
+            json!({"id": "a", "bot": "designer", "config": {"runtime": "antigravity"}}),
         ] {
             let built = prompt(&attempt, &Names::from_config(None), None, false);
             assert!(
@@ -1347,7 +1347,7 @@ mod tests {
             app: "Tico".into(),
             assistant: "assistant".into(),
         };
-        let mut attempt = json!({"id": "a7", "bot": "ops", "config": {"task_model": {"harness": "grok", "model": "grok-4.6"}},
+        let mut attempt = json!({"id": "a7", "bot": "ops", "config": {"task_model": {"harness": "antigravity", "model": "gemini-4-neon"}},
             "conversation": {"id": "c7", "kind": "task"}, "message": {"id": "m7", "body": "Continue"},
             "task": {"id": "t7", "checkpoint": "Fallback completed the Acme release checklist", "checkpoint_at": "2026-10-24T05:00:00Z"}});
         let checkpoint = "Where this task stood after its last turn (2026-10-24T05:00:00Z):\nFallback completed the Acme release checklist";
@@ -1360,7 +1360,7 @@ mod tests {
         check["config"]["fallback"] = json!({"off": true});
         check["lane"] = json!("task:check7");
         check["task"] = json!({"id": "check7", "session_task_id": "check7",
-            "check": {"runtime": "grok", "model": "grok-4.6", "role": "review"},
+            "check": {"runtime": "antigravity", "model": "gemini-4-neon", "role": "review"},
             "checkpoint": "Reviewed the Acme recovery patch; one finding remains", "checkpoint_at": "2026-10-24T05:10:00Z"});
         let check_prompt = prompt(&check, &names, None, true);
         assert_eq!(crate::execute::session_key(&check), "task:check7");
@@ -1380,7 +1380,8 @@ mod tests {
             !prompt(&attempt, &names, None, true).contains(checkpoint),
             "ordinary task resume is unchanged"
         );
-        attempt["config"]["task_model"] = json!({"harness": "grok", "model": "grok-4.6"});
+        attempt["config"]["task_model"] =
+            json!({"harness": "antigravity", "model": "gemini-4-neon"});
         attempt["task"]["checkpoint"] = Value::Null;
         assert!(!prompt(&attempt, &names, None, true).contains("Where this task stood"));
         attempt["task"] = Value::Null;
@@ -2269,10 +2270,12 @@ mod tests {
             assert!(text.contains(fact), "{fact} is missing: {text}");
         }
         // A harness that does not load AGENTS.md by itself is told to read it.
-        attempt["config"]["runtime"] = json!("gemini");
+        attempt["config"]["runtime"] = json!("antigravity");
         assert!(prompt(&attempt, &names, None, false).contains("Read AGENTS.md first"));
         assert!(
-            loads_agents_md("claude") && loads_agents_md("codex") && !loads_agents_md("gemini")
+            loads_agents_md("claude")
+                && loads_agents_md("codex")
+                && !loads_agents_md("antigravity")
         );
     }
 }

@@ -23,12 +23,8 @@ FAKES = Path(__file__).resolve().parents[1] / "conformance"
 MODELS = {
     "claude": "claude-sonnet-5",
     "codex": "gpt-5.5",
-    "gemini": "gemini-3.8-flash",
     "antigravity": "gemini-4-neon",
     "pi": "kimi-k3",
-    "cursor": "cursor-auto",
-    "grok": "grok-4.6",
-    "copilot": "copilot-auto",
 }
 
 
@@ -36,20 +32,14 @@ MODELS = {
 FAKE_PROGRAMS = {
     "claude": "claude",
     "codex": "codex",
-    "gemini": "gemini",
     "agy": "agy",
     "pi": "pi",
-    "cursor-agent": "cursor",
-    "grok": "grok",
-    "copilot": "copilot",
 }
 
 
 # The model key each harness signs in with, granted to the bot as the server does (readiness wants the grant).
 GRANTED_KEYS = {
-    "gemini": ("Gemini", "GEMINI_API_KEY", "gemini-synthetic-fixture-key-5531"),
     "pi": ("OpenRouter", "OPENROUTER_API_KEY", "openrouter-synthetic-fixture-key-7702"),
-    "copilot": ("GitHub Copilot", "COPILOT_GITHUB_TOKEN", "copilot-synthetic-fixture-token-3307"),
 }
 
 
@@ -108,7 +98,7 @@ class Computer:
                 },
             )
         if harness in GRANTED_KEYS:
-            # The Gemini CLI, Pi and Copilot sign in with the bot's own key; readiness wants it granted.
+            # Pi signs in with the bot's own key; readiness wants it granted.
             from backend.tests.helpers.credentials import create, setup
 
             setup(api)
@@ -140,11 +130,6 @@ class Computer:
                 subprocess.run(["git", *args], check=True, env=git_env, capture_output=True)
         home, bin_dir = tmp_path / "home", tmp_path / "bin"
         (home / ".codex").mkdir(parents=True)
-        # Grok now checks its scoped local login before accepting a turn.
-        (home / ".grok").mkdir()
-        (home / ".grok/auth.json").write_text(
-            json.dumps({"https://accounts.x.ai/sign-in": {"auth_mode": "oidc", "key": "synthetic-grok-login"}})
-        )
         bin_dir.mkdir()
         self.log_path = tmp_path / "harness.jsonl"
         for name, script in FAKE_PROGRAMS.items():
@@ -267,7 +252,7 @@ class Computer:
             return {r[0] for r in c.execute("SELECT key FROM idempotency")}
 
 
-@pytest.fixture(params=["claude", "codex", "gemini", "antigravity", "pi", "cursor", "grok", "copilot"])
+@pytest.fixture(params=["claude", "codex", "antigravity", "pi"])
 def harness(request):
     return request.param
 
