@@ -180,7 +180,8 @@ def check_as(
     except Problem:
         verdict = {"outcome": "unchecked", "error": "check_failed", "rules": []}
     found, checked, broken, unchecked = outcome(verdict)
-    texts = {str(r["id"]): str(r["text"]) for r in (verdict or {}).get("rules") or () if str(r["id"]) in broken}
+    raw_rules: Any = verdict.get("rules") if isinstance(verdict, dict) else None
+    texts = {str(r["id"]): str(r["text"]) for r in (raw_rules or ()) if str(r["id"]) in broken}
     return {
         "link": link,
         "actor": sender,
