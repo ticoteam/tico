@@ -243,6 +243,8 @@ class RunStep(TypedDict):
     """A signal's stored size in bytes"""
     label: NotRequired[str]
     """A signal of a tool call starting: what the reply says it is doing, in a few plain words"""
+    status: NotRequired[str]
+    """A signal of a failed or interrupted tool call: failed, error, cancelled, canceled, declined or interrupted"""
 
 
 @answer
@@ -254,6 +256,10 @@ class RunStepPage(TypedDict):
     """docs/status-and-state.md, Runs"""
     started_at: str | None
     finished_at: str | None
+    request_text: str | None
+    """The run's prompt (the originating message body), on the first page (after=0) only"""
+    request_text_clipped: NotRequired[bool]
+    """true: request_text is the first 64 KB of a longer prompt"""
     final_text: str | None
     """The run's reply, on the last page (next_after null) of a run that completed, unless an org rule's check holds it"""
     final_text_clipped: NotRequired[bool]
