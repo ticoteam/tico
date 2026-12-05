@@ -1067,8 +1067,6 @@ def _save_bot_wake(c: Any, auth: Any, who: Any, place: Row, fields: Row) -> Row:
                     1,
                 ),
             )
-        # If workspace has cut over to What-wakes automations, adopt cleanly into a real auto_wakes_* automation.
-        RM.adopt(c, "wake_rules", ("bot", bot_id))
         return {
             "id": rid,
             "name": str(fields.get("name") or rid),
