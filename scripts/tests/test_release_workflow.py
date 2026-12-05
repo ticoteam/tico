@@ -430,7 +430,11 @@ def test_the_train_checks_out_the_whole_tree_it_diffs_and_never_keeps_its_token(
     assert checkout["with"] == {"persist-credentials": False}
     assert "sparse-checkout" not in checkout["with"]
     fetch = steps[steps.index(checkout) + 1]["run"]
-    assert "--unshallow" in fetch and "refs/heads/main:refs/remotes/origin/main" in fetch and "refs/tags/*:refs/tags/*" in fetch
+    assert (
+        "--unshallow" in fetch
+        and "refs/heads/main:refs/remotes/origin/main" in fetch
+        and "refs/tags/*:refs/tags/*" in fetch
+    )
     assert "git -c" in fetch and "git config" not in fetch
 
 
@@ -664,7 +668,12 @@ def test_the_timings_refresh_reads_each_shards_latest_attempt_and_only_a_complet
     upload(1, "python-2", "only")
     upload(1, "browser-1", "browser")
     matrix = json.dumps(
-        {"include": [{"name": "product", "part": "product"}, *({"name": n, "part": n.split("-")[0]} for n in ("python-1", "python-2", "browser-1"))]}
+        {
+            "include": [
+                {"name": "product", "part": "product"},
+                *({"name": n, "part": n.split("-")[0]} for n in ("python-1", "python-2", "browser-1")),
+            ]
+        }
     )
     output = tmp_path / "output"
     monkeypatch.setenv("MATRIX", matrix)
@@ -675,9 +684,13 @@ def test_the_timings_refresh_reads_each_shards_latest_attempt_and_only_a_complet
     assert output.read_text() == "complete=true\n"
 
     # A shard without a report (or no reports at all) leaves the record as it is.
-    assert latest_reports.collect(tmp_path / "artifacts", tmp_path / "r2", "release-junit-7-", matrix.replace("browser-1", "browser-2")) == ["browser-2"]
+    assert latest_reports.collect(
+        tmp_path / "artifacts", tmp_path / "r2", "release-junit-7-", matrix.replace("browser-1", "browser-2")
+    ) == ["browser-2"]
     assert latest_reports.collect(tmp_path / "none", tmp_path / "r3", "release-junit-7-", matrix) == ["every shard"]
-    assert latest_reports.collect(tmp_path / "artifacts", tmp_path / "r4", "release-junit-7-", "") == ["the gate's shard list"]
+    assert latest_reports.collect(tmp_path / "artifacts", tmp_path / "r4", "release-junit-7-", "") == [
+        "the gate's shard list"
+    ]
 
     jobs = _workflow("ci.yml")[0]["jobs"]
     steps = jobs["test-timings"]["steps"]

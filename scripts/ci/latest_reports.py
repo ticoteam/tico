@@ -31,7 +31,9 @@ def latest(artifacts, prefix):
 
 
 def expected(matrix):
-    return {entry["name"] for entry in json.loads(matrix or "{}").get("include", []) if entry.get("part") in REPORTED_PARTS}
+    return {
+        entry["name"] for entry in json.loads(matrix or "{}").get("include", []) if entry.get("part") in REPORTED_PARTS
+    }
 
 
 def collect(artifacts, dest, prefix, matrix):
