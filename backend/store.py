@@ -708,22 +708,6 @@ def message_page(c, cid, *, before=None, since=None, limit=200):
     return {"messages": messages, "has_more": more, "next_before": messages[0]["id"] if more and messages else None}
 
 
-def task_message_page(c, task, **kwargs):
-    """Messages about this task. A dedicated task thread returns the whole conversation;
-    a shared chat room returns only rows tagged with this task id."""
-    from . import bot_home_merge
-
-    # A person's old chat with the bot moved into its Home (backend/bot_home_merge.py): the task's messages are in the
-    # room, its recorded Home and the Home it is in now. The last one is the room the task's messages belong to.
-    cids = bot_home_merge.history_ids(c, task["conversation_id"])
-    page = message_page(c, cids, **kwargs)
-    conv = H.conversation(c, cids[-1])
-    if conv and conv.get("task_id") == task["id"]:
-        return page
-    page["messages"] = [m for m in page["messages"] if H.message_task_id(m) == task["id"]]
-    return page
-
-
 def seed_operator(slug, team, roster, owner):
     """Who runs a bot's machines on a first import: the person who claims that bot or its team
     in people.yaml, else the environment owner. A company-wide `*` claim is not a team claim."""

@@ -25,7 +25,7 @@ from . import tools_delegation
 from . import routine_principal
 from . import setup_failures
 from . import sources as SRC
-from . import ask_ingest, owner_link, setup_handoff
+from . import owner_link, setup_handoff
 from . import account_routes, org_routes
 from . import org_rule_check
 from . import cors, roadmaps
@@ -2538,7 +2538,6 @@ def _install_features(
 
     judge.wire(app)
     api_routing.include(app, judge.router)
-    api_routing.include(app, ask_ingest.router)
     from . import thread_catchup
 
     api_routing.include(app, thread_catchup.router)

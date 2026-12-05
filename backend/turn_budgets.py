@@ -113,32 +113,6 @@ def limits(c, declared, *, bot=None):
     return {key: mine[key] if mine[key] is not None else shared[key] for key in KEYS}
 
 
-def sync_team_overrides(c, values, actor):
-    """Mirror legacy `turn-budget-defaults` writes (e.g. startup cutover) into `limit_overrides`."""
-    for key in KEYS:
-        if key not in (values or {}):
-            continue
-        win = _KEY_TO_WINDOW[key]
-        val = values[key]
-        if val is None:
-            RL.clear_override(c, "company", RUNAWAY_ACTION, win, actor=actor)
-        else:
-            RL.set_override(c, "company", RUNAWAY_ACTION, win, int(val), actor)
-
-
-def sync_bot_overrides(c, bot, values, actor):
-    """Mirror legacy `bot_settings` runaway writes (e.g. startup cutover) into `limit_overrides`."""
-    for key in KEYS:
-        if key not in (values or {}):
-            continue
-        win = _KEY_TO_WINDOW[key]
-        val = values[key]
-        if val is None:
-            RL.clear_override(c, scope(bot), RUNAWAY_ACTION, win, actor=actor)
-        else:
-            RL.set_override(c, scope(bot), RUNAWAY_ACTION, win, int(val), actor)
-
-
 # The bot's last release from a budget hold: its count starts over there.
 RELEASED_SQL = (
     "SELECT max(released_at) FROM holds WHERE holdable_type='bot' AND holdable_id=? AND kind='runaway' "

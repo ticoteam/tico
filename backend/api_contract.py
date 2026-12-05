@@ -28,9 +28,9 @@ def error(description: str) -> dict[str, Any]:
     return {"description": description, "content": {"application/json": {"schema": ref("Problem")}}}
 
 
-# The 422 of a write a bot may ask through: its ask can fail the person's asking criteria.
+# The 422 of a write a bot may ask through: a bot's task for a person can break the Task Creation Rule or its limit.
 ASK_REFUSED = error(
-    "ask_refused: a bot ask fails the person's asking criteria; "
+    "ask_refused: a bot's task for a person breaks the Task Creation Rule or the person's task limit; "
     "detail gives the reason and fix. Nothing is created or changed; no quarantine "
     "or org-rule hold. Progress notes should be posted as updates."
 )

@@ -582,9 +582,15 @@ frozen can check that candidate without changing it. The candidate's `scripts/re
 It can also run one slice of the gate (`--part product|browser|python`, with `--shard K/N` splitting the Python test
 files, or the browser scripts, into N groups balanced by the times in `scripts/test-timings.json`; refresh the browser
 times with `--record-browser-timings` from a validation's browser logs). The hosted workflow selects product, four browser
-shards and 36 Python shards. Every part starts with the candidate and runs its setup while the Linux
-binaries build. Product and Python shards 1–2 wait for those binaries; the other shards start their tests
-immediately. Only product needs the images and waits for the image builds;
+shards and 44 Python shards; each shard runs its files slowest first, so one long test cannot finish last. The
+`test-timings` job refreshes `scripts/test-timings.json` from every full validation's JUnit reports and uploads it as
+`test-timings-json` (each shard's latest attempt only, and only when every shard reported); commit it when shards
+drift apart. The web journeys run as three Playwright shards
+(`web-journeys-1..3`), and the verdict needs all three. Every part starts with the candidate and runs its setup while
+the Linux binaries build. Product and Python shards 1–2 wait for those binaries; the other shards start their tests
+immediately. Each image job builds everything but the binary (the Dockerfile's `*-without-binary` stages) while the
+binaries build, so only the binary's layer is left once they arrive. Only product needs the images and waits for the
+image builds; while it waits, it pulls the previous release's images and builds the isolation tests' Rust probe;
 without `--part`, the command runs the whole gate. The gate does not build or test the desktop app's installers.
 Python tests marked `alone` run without workers after their shard's parallel tests pass, so wall-clock budgets do not
 compete with other pytest workers. Both passes share one check and contribute to its JUnit report and shard timings.
@@ -771,10 +777,11 @@ rebuilds and pushes one small layer per image.
 
 ## Desktop apps follow the release
 
-The desktop app (`desktop/`, Electron) never holds up the server release. Only `validated`, `runner-changes` and
-`release` run before core publication; the Mac binaries and the desktop app start afterwards so their fan-out cannot
-compete with publication for job slots. A manual rebuild of an already published tag still runs them when `release` is
-skipped. A failed desktop build leaves the server release published and the Release run red; rerun the workflow from
+The desktop app (`desktop/`, Electron) never holds up the server release. Only `validated` and `release` run before
+core publication: `validated` checks the validation and decides whether the Mac binaries changed, read-only; `release`,
+the one job with write tokens, then publishes (the API spec comes from the validation's optional `api-spec` job, with a
+local fallback). The Mac binaries and the desktop app start afterwards so their fan-out cannot compete with publication
+for job slots. A manual rebuild of an already published tag still runs them when `release` is skipped. A failed desktop build leaves the server release published and the Release run red; rerun the workflow from
 the tag (Run workflow, `desktop` checked) once it is fixed. When the workflow builds the app, its version is the release's
 (v0.3.6 → app 0.3.6, including any prerelease suffix), stamped from the tag; carried-forward files keep the version
 of the release that built them.

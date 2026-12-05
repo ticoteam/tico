@@ -1033,10 +1033,6 @@ def task_comment(
         conn.execute('UPDATE messages SET public=1 WHERE id=?', (msg['id'],))
         # Reloaded for its public flag, it keeps the post's warnings (an @mention that reached nobody).
         msg = {**H.message(conn, msg['id']), **({"warnings": msg["warnings"]} if msg.get("warnings") else {})}
-    if H.is_human(actor):
-        from . import ask_ingest
-
-        cast(Any, ask_ingest).on_reply(conn, actor, task_id, text, text_sources=refs.get("body_sources", []))
     return msg
 
 

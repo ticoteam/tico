@@ -604,18 +604,6 @@ def _actor_may_use(c, actor, hook, name):
         raise Refused("Only the person who made this endpoint, or an admin, may send to it")
 
 
-def check_usable(c, actor, endpoint_id, name=None):
-    """When a rule is saved: the endpoint it names exists and `actor` may send to it (and, for a bot, to `name`).
-    Raises Problem with the reason in plain words."""
-    hook = c.execute("SELECT * FROM webhooks WHERE id=? AND deleted_at IS NULL", (endpoint_id,)).fetchone()
-    if not hook:
-        raise Problem("webhook", f"No webhook endpoint {endpoint_id}: see tico webhook list", 422)
-    try:
-        _actor_may_use(c, actor, hook, name)
-    except Refused as exc:
-        raise Problem("webhook", exc.reason, 422) from exc
-
-
 # ------------------------------------------------------------------------------------------------------ endpoint rights
 def is_person(who):
     return who.role in ("owner", "human")

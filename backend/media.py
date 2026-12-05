@@ -796,27 +796,19 @@ async def chat_upload(request: Request, bot: str, deps: Injected):
     store = deps.store
     services = _services(request)
     blobs, chat_checks, chat_write = services.blobs, services.chat_checks, services.chat_write
-    from . import ask_ingest
-
     who = request.state.identity
     human_only(who)
     with store.read() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
     body, uploads = await form(request, M.ChatCreate, blobs, store)
-    # The message is checked as `chat` checks one (the org rule check, then ask ingest), and written with its files.
+    # The message is checked as `chat` checks one (the org rule check), and written with its files.
     sent = M.MessageCreate(
         to="bot:" + bot, text=body.text, refs=body.refs, delivery=body.delivery, defer_for=body.defer_for
     )
 
     def checked():
-        rc, ingest = chat_checks(request, who, bot, sent)
-        return ask_ingest.judged(
-            store,
-            ingest,
-            lambda: _write(
-                request, body, uploads, lambda c: chat_write(c, who, bot, sent, rc, ingest, uploads, body.titles)
-            ),
-        )
+        rc = chat_checks(request, who, bot, sent)
+        return _write(request, body, uploads, lambda c: chat_write(c, who, bot, sent, rc, uploads, body.titles))
 
     return await asyncio.to_thread(checked)
 

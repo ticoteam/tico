@@ -198,7 +198,8 @@ quotes that don't appear in the source text.
 Rules work without relying on a bot's instructions. Decide checks what a bot sends, and the bot can read every rule
 ahead of time so it doesn't try.
 
-- **Shape: `ask_ingest`'s preflight/apply** (`backend/ask_ingest.py`). One Decide call outside the write's transaction
+- **Shape: preflight/apply**, as the retired ask ingest had and the Task Creation Rule keeps
+  (`backend/task_creation_rule.py`). One Decide call outside the write's transaction
   (`preflight`), plain code deciding inside it (`apply`), a deadline per level (Low 5 s, Medium 10 s, High 15 s) that
   the engine call itself stops at (`J.within`), one `judge.call` row per call, fail open. It
   borrows screening's verdict cache and budget helpers (`backend/screening.py`). Screening's deferred thread can't stop
@@ -215,7 +216,7 @@ ahead of time so it doesn't try.
   sender and route kept (`provenance`).
 - **Where it hooks (phase 1):**
   - a bot's reply at run completion. `POST /api/v2/attempts/{aid}/complete` preflights the body *before* `mutate`
-    (as `POST /api/v2/messages` does for ask ingest), and `execution.complete` applies the verdict next to
+    (as `POST /api/v2/tasks` does for the Task Creation Rule), and `execution.complete` applies the verdict next to
     `privacy.require_destination`. `complete` runs inside the write lock, so the Decide call must not.
   - **Live text:** while a run whose bot has matching rules is going, `conversation_execution` shows "Working" and
     tool steps, not the reply text, until the verdict says deliver. On Block or Escalate the text lives only on the
@@ -226,7 +227,7 @@ ahead of time so it doesn't try.
     are judged as a message to a person is, before the write; on Block the message is held and does not reach the thread
     until a reviewer releases it (`message.held` tells the owners and admins);
   - `tico message send` (`POST /api/v2/messages`, and `POST /api/v2/chat/{bot}` through the same check and write),
-    task comments, task create and owner change: the routes `ask_ingest` already gates;
+    task comments, task create and owner change;
   - task questions (`POST /api/v2/task-questions`): title, body and question as one output to the person asked;
     on Block no task, fold, comment or note;
   - updates (`POST /api/v2/updates`), slide text included, for the whole company;
@@ -318,7 +319,7 @@ ahead of time so it doesn't try.
     readable by the author bot, the reviewer and the person it is held for (who may withdraw it, not release it). It is
     never a message or task row: an undelivered message is
     what inboxes and the mailbox loop read. Send anyway submits the hold's one-shot server nonce: the normal write
-    runs once, as the bot, with `bot_access` and ask ingest, but Decide isn't asked again for that exact payload. A
+    runs once, as the bot, with `bot_access` and the write's own checks, but Decide isn't asked again for that exact payload. A
     changed payload or a newer rule version is a new check. A held automation step whose automation now acts as
     someone else (a new owner, a group's new lead) is refused with 409 `changed`. Keep blocked leaves it. A held
     output nobody decides within 24 hours expires unsent: the hourly sweep keeps it blocked (oldest first, 50 a sweep)
@@ -348,8 +349,8 @@ ahead of time so it doesn't try.
   Verdicts are cached by a digest of the full check input (operation, author bot, resolved recipients, exact content
   or change, the object's version) plus the matched rule ids and versions, the question-set version and the Decide
   level. An unchanged retry is free; the same words sent as a message and as a task assignment are two checks.
-- **With `ask_ingest`:** where both apply (a task filed on a person), the rule check runs first, and a block skips
-  ask ingest.
+- **With the Task Creation Rule:** where both apply (a bot's task for a person, or its own task handed to one), the
+  rule check runs first, and a block skips the Task Creation Rule.
 - **Bots read rules; they're not injected.** Every teammate, bots included, can read every rule (`tico rules list`,
   `tico_rules_list`). Bot instructions get one fixed line: "Rules apply to you. Read them: `tico rules list --mine`.
   Check a draft: `tico rules check`." That's a policy text change, not a runner contract bump.

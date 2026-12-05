@@ -7,7 +7,6 @@ from datetime import datetime, timedelta, timezone
 from backend import ask_quality as Q
 from backend import hubdb as H
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.ask_ingest import gate  # noqa: F401
 from backend.tests.helpers.tasks_board import api, get  # noqa: F401
 
 
@@ -50,8 +49,7 @@ def refused(c, at, rule="task_rule"):
     c.execute("UPDATE refusals SET created_at=? WHERE id=(SELECT id FROM refusals ORDER BY rowid DESC LIMIT 1)", (at,))
 
 
-def test_badly_written_send_backs_are_counted_per_bot_over_its_asks_to_people(gate):  # noqa: F811
-    api, _, _ = gate
+def test_badly_written_send_backs_are_counted_per_bot_over_its_asks_to_people(api):  # noqa: F811
     now = datetime.now(timezone.utc)
     with api.app.state.store.transaction() as c:
         asked = [ask(c, n) for n in range(4)]
@@ -71,8 +69,7 @@ def test_badly_written_send_backs_are_counted_per_bot_over_its_asks_to_people(ga
     assert (recent["refused"], recent["stuck"]) == (1, 0)
 
 
-def test_the_decide_readout_names_each_bots_share_and_the_guard(gate):  # noqa: F811
-    api, _, _ = gate
+def test_the_decide_readout_names_each_bots_share_and_the_guard(api):  # noqa: F811
     with api.app.state.store.transaction() as c:
         first = ask(c, 1)
         thumbs_down(c, first[0], first[1], "Badly written")
@@ -83,8 +80,7 @@ def test_the_decide_readout_names_each_bots_share_and_the_guard(gate):  # noqa: 
     assert "Guard: every refused bot asked again within a day" in out["text"]
 
 
-def test_a_thumbs_down_counts_in_the_window_its_badly_written_reason_was_given(gate):  # noqa: F811
-    api, _, _ = gate
+def test_a_thumbs_down_counts_in_the_window_its_badly_written_reason_was_given(api):  # noqa: F811
     now = datetime.now(timezone.utc)
     with api.app.state.store.transaction() as c:
         made, req = ask(c, 1)
@@ -100,12 +96,11 @@ def test_a_thumbs_down_counts_in_the_window_its_badly_written_reason_was_given(g
     assert (row["asks"], row["badly_written"]) == (1, 1)
 
 
-def test_a_question_mark_is_an_ask_and_one_after_a_refusal_means_the_bot_is_not_stuck(gate):  # noqa: F811
+def test_a_question_mark_is_an_ask_and_one_after_a_refusal_means_the_bot_is_not_stuck(api):  # noqa: F811
     """A question is a message marked ❓ now (backend/question_marks.py): it counts as the bot's ask, and as the ask that
     got through after a refusal."""
     from backend import question_marks as QM
 
-    api, _, _ = gate
     now = datetime.now(timezone.utc)
     with api.app.state.store.transaction() as c:
         made = H.task_create(c, "bot:ops", "Launch note", "", "bot:ops", lint=False)

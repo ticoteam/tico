@@ -1,1 +1,1 @@
-export { Count, Badge, capCount, type CountProps, type BadgeProps } from './Count';
+export { Count, capCount, type CountProps } from './Count';

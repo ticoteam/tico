@@ -431,7 +431,7 @@ def test_a_hand_off_checked_safe_then_given_a_forbidden_request_is_not_delivered
         monkeypatch,
         lambda c: given_words(c, task["id"], "Our favorite color is red."),
     )
-    # A person hands it on (no ask ingest, which has its own check of the task).
+    # A person hands it on (no Task Creation Rule, which checks only a bot's hand-over).
     rule(api, {"kind": "internal", "text": COLOR, "who": {"everyone": True}})
     r = api.post(f"/api/v2/tasks/{task['id']}/owner", json={"owner": "ben"}, headers=headers("ana-test"))
     assert r.status_code == 409 and problem(r.json())[0] == "task_changed", r.text

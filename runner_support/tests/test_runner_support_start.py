@@ -2,31 +2,10 @@
 forwarder (`python -m runner.cloud_machine boot`, for cloud machine images saved before v0.6.315) included: once such
 an image has moved to a release without it, its boot unit fails until moved (docs/updates.md)."""
 
-import importlib.util
 import os
-import re
 import runpy
-import subprocess
 import sys
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def run(*args):
-    return subprocess.run([sys.executable, *args], cwd=ROOT, capture_output=True, text=True, timeout=60)
-
-
-def test_the_legacy_runner_package_is_gone():
-    # A reused checkout can keep an ignored runner/__pycache__ after the deletion, which Python then reads as an empty
-    # namespace package: what matters is that no source is left and the old boot command cannot run.
-    assert not list((ROOT / "runner").rglob("*.py"))
-    spec = importlib.util.find_spec("runner")
-    assert spec is None or spec.origin in (None, "namespace")
-    said = run("-m", "runner.cloud_machine", "--help")
-    assert said.returncode != 0
-    # "No module named 'runner'" (no folder) or "No module named runner.cloud_machine" (an empty namespace folder).
-    assert re.search(r"No module named '?runner(\.cloud_machine)?'?(\)|$)", said.stderr.strip()), said.stderr
 
 
 def test_the_retired_connectors_job_waits_idle_until_stopped(monkeypatch, tmp_path, capsys):

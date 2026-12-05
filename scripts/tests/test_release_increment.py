@@ -207,6 +207,8 @@ def test_failures_are_named_from_the_logs_and_by_their_job():
         ri.WEB,
         "backend/tests/test_company_file.py",
     }
+    # the journeys run in shards (web-journeys-1..3); any red shard names the web part
+    assert ri.failed_tokens([("web-journeys-2", "")]) == {ri.WEB}
 
 
 def test_a_failure_nobody_can_name_is_unknown_so_any_commit_may_fix_it():
@@ -455,7 +457,7 @@ def test_a_vm_of_an_incremental_plan_runs_its_own_files_through_the_queue_runner
 def test_the_full_matrix_is_the_gate_and_an_incremental_plan_lists_only_its_vms():
     full = ri.matrix_of("")["include"]
     assert len(full) == ri.FULL_PYTHON_SHARDS + 1
-    assert full[0] == {"name": "product", "part": "product", "shard": "", "workers": "2", "runner": ri.RUNNER}
+    assert full[0] == {"name": "product", "part": "product", "shard": "", "workers": "2", "runner": ri.PRODUCT_RUNNER}
     assert full[1] == {
         "name": "python-1",
         "part": "python",

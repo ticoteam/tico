@@ -1,9 +1,6 @@
 """The org chart formula (backend/company_file/chart_formula): the golden cases (tests/fixtures/chart_formula_golden.json),
 the rules the golden cannot show, the rows read back through the company file reader, and the contract additions the
 formula reads: a strategy's channels and a bet's name and segment, in draft.py and yamlfile.py.
-
-The tests that read a chart back need its templates in roles.json: the team managers and new owners
-of the org-v2 template track. Until those cards are on the branch they are skipped and the skip names the cards missing.
 """
 
 import copy
@@ -25,13 +22,6 @@ HOTMIC = CASES["hotmic"]["inputs"]
 CARDS = {role["slug"]: role["department"] for role in D.ROLES}
 HELPERS = {role["slug"] for role in D.HELPERS}
 CHANNEL_IDS = {channel["id"] for channel in F.FORMULA["channels"]}
-
-CHART_TEMPLATES = {seat["template"] for team in F.FORMULA["teams"] for seat in team["seats"] if "template" in seat}
-CHART_TEMPLATES |= {channel["template"] for channel in F.FORMULA["channels"]}
-MISSING_CARDS = sorted(CHART_TEMPLATES - set(CARDS) - HELPERS)
-needs_cards = pytest.mark.skipif(
-    bool(MISSING_CARDS), reason="waits for the org-v2 template cards in roles.json: " + ", ".join(MISSING_CARDS)
-)
 
 
 def titles_of(result):
@@ -415,7 +405,6 @@ def test_an_industry_owner_takes_no_built_in_card():
 
 
 # ---------------------------------------------------------------------------------------------- vocabulary and cards
-@needs_cards
 def test_a_seat_on_a_card_carries_the_cards_department():
     for case in CASES.values():
         for seat in F.build(case["inputs"], case.get("removed", ()))["employees"]:
@@ -451,7 +440,6 @@ def test_a_blank_draft_is_the_default_channels_and_no_segment_or_bet_seats():
 
 
 # ---------------------------------------------------------------------------------------------- read back
-@needs_cards
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_the_rows_read_back_through_the_company_file_reader(name):
     rows, draft = readback(CASES[name])
@@ -476,7 +464,6 @@ def test_the_rows_read_back_through_the_company_file_reader(name):
             assert manager == "chris" or bots[manager]["dept"] == bot["dept"], row["title"]
 
 
-@needs_cards
 def test_an_industry_seat_with_no_manager_lands_under_its_department_lead_or_the_owner():
     _, draft = readback(CASES["dental_clinic"])
     managers = {bot["title"]: D.manager_of(draft, bot) for bot in draft["bots"]}

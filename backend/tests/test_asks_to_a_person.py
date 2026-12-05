@@ -2,14 +2,12 @@
 (POST /api/v2/tasks/{tid}/questions, backend/question_marks.py), an OK is an ask on the task that shows what it
 approves. Plain code refuses only what the person cannot read in either (hubdb_text.plain_ask_refusal: paths, ids,
 hashes); whether it is clear and short is the built-in rule "Asks to a person", added once and judged only for a bot's ask of a person, in the one call the check already
-makes (org_rules.ensure_builtin, AC-7 to AC-9), a bot's task for a person that is really a decision is refused
-(backend/ask_ingest.py, AC-6), and a reply to a bot's question goes to the bot that asked (AC-13)."""
+makes (org_rules.ensure_builtin, AC-7 to AC-9), and a reply to a bot's question goes to the bot that asked (AC-13)."""
 
 import importlib
 
 import pytest
 
-from backend import ask_ingest as A
 from backend import org_rules as OR
 from backend import question_marks as Q
 from backend.store import H
@@ -328,28 +326,6 @@ def test_a_team_rule_and_the_built_in_one_are_judged_in_the_same_call(ruled):
     assert question(api, task).status_code == 200
     [call] = judge.calls
     assert sorted(r["text"] for r in call["state"]["rules"]) == sorted([COLOR, OR.ASKS_TO_A_PERSON])
-
-
-# ---- a decision filed as a to-do (AC-6) ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("urgency", [1, 3])
-def test_a_decision_filed_for_a_person_is_refused_with_the_ask_it_as_a_question_line(urgency):
-    answers = {
-        "clear": True,
-        "kind": A.DECISION,
-        "meets": "line-1",
-        "urgency": urgency,
-        "recommends": True,
-        "covered": "new",
-    }
-    assert A.decide(answers, 10, 0) == (A.SENT_BACK, "decision")
-    assert A.decide({**answers, "kind": A.CHORE}, 10, 0)[0] == A.THROUGH, "a chore still files as today"
-    said = A.message("decision", "Cara", 0, "Ben", "cara")
-    assert said == (
-        'This asks Cara to decide, so ask it on your own task: tico task ask <task> --to cara "<question>" --choice '
-        '"<your pick>" --choice "<other>" --context "<why>": answers they can tap, your pick first.'
-    )
 
 
 # ---- writing to the bot that asked (AC-13) --------------------------------------------------------------------------
