@@ -2583,6 +2583,9 @@ def _install_features(
     from . import audit_log
 
     api_routing.include(app, audit_log.router)
+    from . import permissions_view
+
+    api_routing.include(app, permissions_view.router)
     from . import module_state
 
     api_routing.include(app, module_state.router)

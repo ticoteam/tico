@@ -159,7 +159,6 @@ OLD_NAME_ALLOWED = {
     "backend/strategy_bot.py",
     "backend/store.py",
     # Written before the rename to Strategy Owner, and never changed after.
-    "backend/redesign_migration.py",
     "backend/migrations/0006_drop_old_strategy_tables.sql",
     "backend/migrations/0035_growth_rethink.py",
     "backend/migrations/0064_history_events.py",

@@ -909,10 +909,7 @@ SHOWN_ONCE = ("requester_token", "push_addresses", "push_address", "signing_secr
 class Store:
     def __init__(self, settings, recorder=None):
         self.settings = settings
-        # Whether this start made the database file: it then has nothing from an older release, so initialize's cutover
-        # sets up the built-ins and says nothing of moving them (backend/redesign_migration.py `_finish`).
         path = getattr(settings, "db_path", None)
-        self.new_file = path is not None and (not path.exists() or not path.stat().st_size)
         # The server's file reader, set by the app once it has one (backend/media.py); None until then.
         self.blobs = None
         self.credential_vault = None
@@ -1010,8 +1007,6 @@ class Store:
         H.connect(self.settings.db_path).close()
 
     def initialize(self, *, seed_market=True):
-        from . import redesign_migration  # the one-time move to Automations, at the end of this method
-
         self.settings.db_path.parent.mkdir(parents=True, exist_ok=True)
         # Refuses a database this code must not open, before anything writes to it (backend/migrations).
         from . import migrations as Migrations
@@ -1155,15 +1150,6 @@ class Store:
                 from . import profiles as Profiles
 
                 Profiles.migrate(c)
-                from . import redesign_migration as Redesign
-
-                # Inboxes the cutover moved with the Inbox Manager's whole instructions go to the short routing
-                # prompt, once (backend/redesign_migration.py repair_inbox_prompts). Idempotent by its marker. A
-                # failure here is logged, never raised: the repair is tried again at the next start.
-                try:
-                    Redesign.repair_inbox_prompts(c)
-                except Exception:  # startup goes on
-                    logging.getLogger(__name__).exception("inbox prompt repair failed; it is tried at the next start")
                 from . import releases as Releases
 
                 Releases.record_start(c, H.now())
@@ -1205,9 +1191,6 @@ class Store:
 
             _status_values.enforce(c)
         c.close()
-        # Once per install: routines and wake rules become automations (backend/redesign_migration.py). Each object
-        # in its own write, so a restart part way goes on where it stopped.
-        redesign_migration.cutover(self, new=self.new_file)
         # Last: how each optional module runs from this start (backend/module_state.py). Every entry point that starts
         # a store reads it here, if create_app did not already: the server and the demo (backend/app.py), manage.py.
         self.boot_modules()

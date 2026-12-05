@@ -18,7 +18,7 @@ import './Menu.css';
    Team is the org chart and your DMs; Threads every other conversation. No counts there: bold is new, and the Dot on
    a row marks a conversation that asks you (never on a tab or a folded row). */
 
-export type MenuRowId = 'tasks' | 'alignment' | 'limits' | 'calendar' | 'company' | 'library';
+export type MenuRowId = 'tasks' | 'alignment' | 'permissions' | 'limits' | 'calendar' | 'company' | 'library';
 export type MenuTalk = 'team' | 'threads';
 
 export interface MenuCounts {
@@ -107,6 +107,7 @@ export interface MenuProps {
 const ROWS: { id: MenuRowId; label: string; icon: IconName }[] = [
   { id: 'tasks', label: 'Tasks', icon: 'tasks' },
   { id: 'alignment', label: 'Alignment', icon: 'updates' },
+  { id: 'permissions', label: 'Permissions', icon: 'lock' },
   { id: 'limits', label: 'Limits', icon: 'sliders' },
   { id: 'calendar', label: 'Calendar', icon: 'calendar' },
   { id: 'company', label: 'Company', icon: 'company' },
