@@ -1018,6 +1018,7 @@ class Store:
 
             c.execute("BEGIN IMMEDIATE")
             try:
+                H.ensure_default_tags(c)
                 # The memory hold, last sample time and a restart under way are runner_states columns; a computer that
                 # sampled before its last-sample mark existed takes its newest kept sample's.
                 _performance.backfill_last_sampled(c)

@@ -494,6 +494,7 @@ class DocEdit(M.Contract):
     body: Body | None = Field(default=None, max_length=MAX_BODY)
     path: str | None = Field(default=None, max_length=300)
     locked: bool | None = None
+    starred: bool | None = None
     archived: bool | None = None
     note: str = Field(default="", max_length=300)
     # A bot's write without the version it read (`tico doc write` without --base-version): it may replace only its
@@ -702,6 +703,7 @@ class Docs:
             "updated_by_id": row["updated_by_id"],
             "updated_by_name": name_of(row["updated_by_id"], names),
             "locked": bool(row["locked"]),
+            "starred": bool(row["starred"]) if "starred" in row.keys() else False,
             "version": row["version"],
         }
         if body:
@@ -733,7 +735,7 @@ class Docs:
             args += [path, path, doc_id]
         with self.store.read() as c:
             rows = c.execute(
-                "SELECT id,path,title,updated_at,updated_by_id,locked,version FROM docs WHERE "
+                "SELECT id,path,title,updated_at,updated_by_id,locked,starred,version FROM docs WHERE "
                 + " AND ".join(marks)
                 + " ORDER BY path COLLATE NOCASE, id LIMIT ?",
                 (*args, limit + 1),
@@ -830,7 +832,13 @@ class Docs:
             version = body.version
             # Only a body-only write to a live doc, read at an older version, may land on the newer one: a rename,
             # move, archive or lock sent with it would overwrite what the newer version set without anyone reading it.
-            body_only = body.title is None and body.path is None and body.archived is None and body.locked is None
+            body_only = (
+                body.title is None
+                and body.path is None
+                and body.archived is None
+                and body.locked is None
+                and body.starred is None
+            )
             if (
                 partial
                 and body_only
@@ -870,10 +878,20 @@ class Docs:
                 path = self.free_path(c, path, own=row["id"])
             changed = (title, text, path, archived) != (row["title"], row["body"], row["path"], row["archived"])
             now = H.now()
+            starring = body.starred is not None and bool(body.starred) != bool(row["starred"])
             if locking:
                 c.execute("UPDATE docs SET locked=? WHERE id=?", (int(body.locked), row["id"]))
                 H.event(
                     c, who.actor, "docs.locked" if body.locked else "docs.unlocked", row["id"], {"path": row["path"]}
+                )
+            if starring:
+                c.execute("UPDATE docs SET starred=? WHERE id=?", (int(body.starred), row["id"]))
+                H.event(
+                    c,
+                    who.actor,
+                    "docs.starred" if body.starred else "docs.unstarred",
+                    row["id"],
+                    {"path": row["path"]},
                 )
             if changed:
                 c.execute(

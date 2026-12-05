@@ -7,11 +7,13 @@ import {
   contactsQuery,
   docQuery,
   docsListQuery,
+  docsSearchQuery,
   externalDocAtQuery,
   externalDocQuery,
   fileQuery,
   fileSearchQuery,
   filesQuery,
+  libraryPageQuery,
   proposalQuery,
   proposalsQuery,
   skillQuery,
@@ -65,15 +67,39 @@ export const loadDoc = (qc: QueryClient, doc: string, revision: string | undefin
   return qc.ensureQueryData(revision ? externalDocAtQuery(id, revision) : externalDocQuery(id));
 };
 // The list and the search with the very filters FilesPage reads, its tag included, so a tagged link warms what it draws.
-export const loadFiles = (qc: QueryClient, s: Pick<FilesSearch, 'kind' | 'file' | 'q' | 'tag'>) => {
-  if (s.file) return qc.ensureQueryData(fileQuery(s.file));
+export const loadFiles = (
+  qc: QueryClient,
+  s: Pick<FilesSearch, 'kind' | 'file' | 'q' | 'tag' | 'linked' | 'writer' | 'stale' | 'archived'>,
+) => {
+  if (s.file) {
+    const id = s.file;
+    return qc.ensureQueryData(fileQuery(id)).then((f) => {
+      if (f.library_kind === 'page') void qc.prefetchQuery(libraryPageQuery(id));
+      return f;
+    });
+  }
   const kind = s.kind ?? '';
   const tag = s.tag ?? '';
+  const archived = !!s.archived;
+  if (kind === 'external') return qc.ensureQueryData(sourcesQuery);
+  if (kind === 'doc') {
+    if (s.q && s.q.trim().length > 1 && !archived) {
+      void qc.prefetchQuery(docsSearchQuery(s.q.trim()));
+      return;
+    }
+    return qc.ensureInfiniteQueryData(archived ? archivedDocsQuery : docsListQuery);
+  }
+  const extra = s.linked || s.writer || s.stale || archived ? { linked: s.linked, writer: s.writer, stale: !!s.stale, archived } : undefined;
   if (s.q && s.q.trim().length > 1) {
-    void qc.prefetchQuery(fileSearchQuery(s.q, kind, tag));
+    void qc.prefetchQuery(fileSearchQuery(s.q, kind, tag, extra));
+    if (!kind && !archived) void qc.prefetchQuery(docsSearchQuery(s.q.trim()));
     return;
   }
-  return qc.ensureInfiniteQueryData(filesQuery(kind, tag));
+  if (!kind) {
+    void qc.prefetchInfiniteQuery(archived ? archivedDocsQuery : docsListQuery);
+    if (!archived) void qc.prefetchQuery(sourcesQuery);
+  }
+  return qc.ensureInfiniteQueryData(filesQuery(kind, tag, extra));
 };
 export const loadSkills = (qc: QueryClient, s: Pick<SkillsSearch, 'skill' | 'proposal'>) => {
   if (s.proposal) return qc.ensureQueryData(proposalQuery(s.proposal));

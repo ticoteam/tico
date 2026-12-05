@@ -155,3 +155,45 @@ def test_an_agent_does_all_three_from_its_command_line(api):
     assert shown["parent"] == {"id": source, "title": "brief.html"} and shown["may_edit"] is True
     found = tico("file", "search", "--tag", "client:acme")["results"]
     assert [f["id"] for f in found] == [source]
+
+
+def test_default_starred_tag_seeded_and_never_widens_private_file_access(api):
+    # Built-in starred tag exists on a fresh install and is idempotent across re-initialization.
+    api.app.state.store.initialize(seed_market=False)
+    tags = api.get("/api/v2/tags", headers=headers("cara-test")).json()["tags"]
+    starred = [t for t in tags if t["key"] == "starred"]
+    assert len(starred) == 1 and starred[0]["label"] == "Starred"
+
+    ops = bot(api, "ops")
+    secret = post(
+        api,
+        "tasks",
+        {"owner": "ops", "title": "Secret", "body": "Work", "private": True, "labels": ["starred"]},
+        "ben-test",
+    )["id"]
+    public = post(api, "tasks", {"owner": "ops", "title": "Public", "body": "Work"})["id"]
+    hidden, shown = page(api, ops, "private-star.html", secret), page(api, ops, "public-star.html", public)
+
+    # Attaching starred to a private task never hides the built-in starred tag from non-members.
+    cara_tags = api.get("/api/v2/tags", headers=headers("cara-test")).json()["tags"]
+    assert any(t["key"] == "starred" for t in cara_tags)
+
+    # Starring both private and public files: Core Safety Fact — non-member still cannot see the private file.
+    for fid in (hidden, shown):
+        assert tag(api, fid, ops, add=["starred"]).status_code == 200
+
+    cara_files = api.get("/api/v2/files", params={"tag": "starred"}, headers=headers("cara-test")).json()["files"]
+    assert [f["id"] for f in cara_files] == [shown]
+    assert [t["key"] for t in cara_files[0]["tags"]] == ["starred"]
+    outsider = bot(api, "cpo")
+    outsider_files = api.get("/api/v2/files", params={"tag": "starred"}, headers=headers(outsider)).json()["files"]
+    assert [f["id"] for f in outsider_files] == [shown]
+    assert outsider_files[0]["may_write"] is False
+
+    cara_search = api.get("/api/v2/files/search", params={"tag": "starred"}, headers=headers("cara-test"))
+    assert [f["id"] for f in cara_search.json()["results"]] == [shown]
+    assert hidden not in cara_search.text and "private-star.html" not in cara_search.text
+
+    ben_files = api.get("/api/v2/files", params={"tag": "starred"}, headers=headers("ben-test")).json()["files"]
+    assert sorted(f["id"] for f in ben_files) == sorted([hidden, shown])
+    assert info(api, shown, ops)["links"] is not None

@@ -99,6 +99,20 @@ def test_a_locked_doc_belongs_to_owners_and_bot_administrators(api):
     assert edit(api, call(api, "GET", "docs/" + doc["id"])["doc"], who=BEN, locked=False)["doc"]["locked"] is False
 
 
+def test_starring_a_doc_persists_without_bumping_version_and_respects_lock(api):
+    doc = make(api, who=CARA)
+    assert doc["starred"] is False
+    starred = edit(api, doc, who=CARA, starred=True)["doc"]
+    assert starred["starred"] is True and starred["version"] == 1
+    listed = call(api, "GET", "docs", who=CARA)["docs"]
+    assert next(d for d in listed if d["id"] == doc["id"])["starred"] is True
+    # Locking restricts starring to owners/bot admins, just like any other edit.
+    locked = edit(api, starred, who=BEN, locked=True)["doc"]
+    assert edit(api, locked, who=CARA, expected=403, starred=False)["error"]["code"] == "locked"
+    unstarred = edit(api, locked, who=ANA, starred=False)["doc"]
+    assert unstarred["starred"] is False and unstarred["version"] == 1
+
+
 def test_search_ranks_internal_docs_and_lists_linked_docs_beside_them(api):
     make(api, "Pricing and plans", "Starter is $35 a month. Growth is $79.", path="sales/pricing.md")
     make(api, "Refund policy", "Refunds happen within 30 days. Pricing questions go to sales.")

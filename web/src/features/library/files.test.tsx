@@ -406,3 +406,69 @@ describe('a picture sent only as a download, shown in two places', () => {
     revoke.mockRestore();
   });
 });
+
+describe('unified Library Files (Starred, Docs, Pages, Relations)', () => {
+  it('shows Starred group first above Today/Earlier and supports 1-click star toggle on files and docs', async () => {
+    const now = new Date().toISOString();
+    const sent = serve((url, method) => {
+      if (url.includes('/api/v2/tags')) return { tags: [{ id: 't-star', key: 'starred', label: 'Starred' }] };
+      if (url.includes('/api/v2/doc-sources')) return { sources: [], next_cursor: null };
+      if (url.includes('/api/v2/docs') && method === 'GET') {
+        return {
+          docs: [
+            { id: 'doc-1', path: 'rules/constitution.md', title: 'Constitution', updated_at: now, updated_by_id: 'human:me', updated_by_name: 'Me', locked: false, starred: true, version: 1 },
+            { id: 'doc-2', path: 'notes.md', title: 'Team notes', updated_at: now, updated_by_id: 'human:me', updated_by_name: 'Me', locked: false, starred: false, version: 1 },
+          ],
+          next_cursor: null,
+        };
+      }
+      if (url.includes('/api/v2/docs/doc-2') && method === 'PATCH') {
+        return { doc: { id: 'doc-2', path: 'notes.md', title: 'Team notes', body: '', updated_at: now, updated_by_id: 'human:me', updated_by_name: 'Me', created_by_id: 'human:me', created_at: now, created_by_name: 'Me', locked: false, starred: true, archived: false, version: 1 } };
+      }
+      if (url.includes('/api/v2/files/f2/tags') && method === 'POST') {
+        return { file: 'f2', tags: [{ id: 't-star', key: 'starred', label: 'Starred' }] };
+      }
+      if (url.includes('/api/v2/files')) {
+        return {
+          files: [
+            file({ id: 'f1', title: 'Pinned brief', last_activity_at: now, tags: [{ id: 't-star', key: 'starred', label: 'Starred' }], may_write: true }),
+            file({ id: 'f2', title: 'Draft report', last_activity_at: now, tags: [], may_write: true }),
+          ],
+          has_more: false,
+          next_cursor: null,
+        };
+      }
+      return {};
+    });
+
+    at('/library/files', <FilesPage search={{}} />);
+    const list = await screen.findByRole('list', { name: 'Files' });
+    await waitFor(() => expect(within(list).getByText('Constitution')).toBeTruthy());
+    const headings = [...list.querySelectorAll('h3, .stage-head')].map((el) => el.textContent);
+    expect(headings.some((h) => h?.includes('Starred'))).toBe(true);
+    expect(headings.findIndex((h) => h?.includes('Starred'))).toBeLessThan(headings.findIndex((h) => h?.includes('Today')));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Star Draft report' }));
+    await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/files/f2/tags') && s.method === 'POST')).toBe(true));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Star Team notes' }));
+    await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/docs/doc-2') && s.method === 'PATCH')).toBe(true));
+  });
+
+  it('shows relations in FilePage side facts', async () => {
+    serve((url) => {
+      if (url.includes('/versions')) return { file: 'f1', versions: [version(2, true)] };
+      if (url.includes('/tags')) return { tags: [] };
+      return 'Hello';
+    });
+    queryClient.setQueryData(
+      fileQuery('f1').queryKey,
+      file({
+        links: [{ target: 'task:42', role: 'related', name: 'D-42 Ship merge', by: 'human:me', at: '2026-11-01T00:00:00Z' }],
+      }) as never,
+    );
+    at('/library/files?file=f1', <FilesPage search={{ file: 'f1' }} />);
+    const relLink = await screen.findByRole('link', { name: 'D-42 Ship merge' });
+    expect(relLink.getAttribute('href')).toBe('/task/42');
+  });
+});
